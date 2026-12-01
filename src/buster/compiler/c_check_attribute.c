@@ -1079,6 +1079,13 @@ static void check_input_attribute_argument_error(CheckInputReader* reader, Check
     }
 }
 
+static void check_input_format_argument_range(CheckInputReport* report, uint32_t first, uint32_t end, uint32_t index_fixit)
+{
+    report->format_argument_range = (CheckInputTokenRange){ first, end };
+    report->format_index_fixit = index_fixit;
+    report->format_ranges = true;
+}
+
 // An alignment specifier's error (#147, C11 6.7.5p2: CHECK_ARGUMENT_ALIGNAS_*), at the keyword of the declaration's first
 // (its specifiers', `common`, then its declarator's, `own`; an underalignment's at the last): on a parameter, a register variable or a bit-field
 // (`declaration` 0, 1 or 3, as clang numbers them) "cannot be applied to", on a typedef or a function (BUSTER_CHECK_NONE)
@@ -1217,6 +1224,11 @@ static bool check_input_attribute_constant_error(CheckInputReader* reader, Check
              kind == CHECK_ATTRIBUTE_ALLOC_SIZE || kind == CHECK_ATTRIBUTE_FORMAT || kind == CHECK_ATTRIBUTE_FORMAT_MATCHES || kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED)
     {
         check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, CHECK_ARGUMENT_PARAMETER_INTEGER, argument + 1);
+        const bool format = kind == CHECK_ATTRIBUTE_FORMAT_ARG || kind == CHECK_ATTRIBUTE_FORMAT || kind == CHECK_ATTRIBUTE_FORMAT_MATCHES;
+        if (format && reader->output->report_count == before + 1)
+        {
+            check_input_format_argument_range(reader->output->reports + before, first, end, 0);
+        }
     }
     return reader->output->report_count > before;
 }
@@ -2368,7 +2380,12 @@ static bool check_input_attribute_value(CheckInputReader* reader, CheckInputAttr
         }
         else if ((kind == CHECK_ATTRIBUTE_ALLOC_ALIGN || kind == CHECK_ATTRIBUTE_FORMAT_ARG) && value <= 0)
         {
+            const uint32_t reported = reader->output->report_count;
             check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, CHECK_ARGUMENT_OUT_OF_BOUNDS, 1);
+            if (kind == CHECK_ATTRIBUTE_FORMAT_ARG && reader->output->report_count == reported + 1)
+            {
+                check_input_format_argument_range(reader->output->reports + reported, attribute->argument_first, attribute->argument_end, 0);
+            }
         }
         else
         {
@@ -10683,13 +10700,53 @@ static void check_input_attribute_nonnull_parameter(CheckInputReader* reader, Ch
     }
 }
 
+// On the first format error that names a directly declared parameter, index its prototype once. Keep the last token
+// of each declarator before any trailing attributes and skip nested groups using the parser's matching delimiters.
+static CheckInputTokenRange* check_input_format_parameter_ranges(CheckInputReader* reader, uint32_t open, uint32_t count)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t close = parser->tree.parents[open];
+    CheckInputTokenRange* ranges = count != 0 && close > open && close < parser->tokens.count ?
+                                    BUSTER_ARENA_PUSH_ARRAY(reader->scratch, CheckInputTokenRange, count) : NULL;
+    if (ranges != NULL)
+    {
+        uint32_t parameter = 0;
+        uint32_t first = open + 1;
+        uint32_t end = first;
+        for (uint32_t at = first; at <= close && parameter < count;)
+        {
+            if (at == close || parser->tokens.kinds[at] == PARSE_KIND_COMMA)
+            {
+                ranges[parameter++] = (CheckInputTokenRange){ check_input_attribute_begin(parser, first, end), end };
+                first = ++at;
+                end = first;
+            }
+            else if (check_input_attribute_starts(parser, at, close))
+            {
+                at = check_input_skip_attributes(parser, at, close);
+            }
+            else
+            {
+                at = check_input_attribute_after_group(parser, at, close);
+                end = at;
+            }
+        }
+        for (; parameter < count; parameter += 1)
+        {
+            ranges[parameter] = (CheckInputTokenRange){ 0 };
+        }
+    }
+    return ranges;
+}
+
 // Run after a full declarator is available, including a function-pointer typedef. Prefix attributes cannot perform
 // these checks before the function's parameters have been read. Warnings with no C semantic effect are retained as
 // ignored metadata; malformed parameter indices/types are errors. Per-argument values must already be evaluated.
 // `lists` is the declarator's first token, or BUSTER_CHECK_NONE for a parameter. Parameter handlers share their subject
 // checks' completion. Their enclosing declaration's handlers complete later, including for a leading attribute list.
-static bool check_input_attribute_function_ordered(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, uint32_t name,
-                                                    uint32_t lists, uint32_t completion)
+// Only a function declaration supplies `format_parameters`, the opening token of its written prototype.
+static bool check_input_attribute_function(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, uint32_t name,
+                                           uint32_t lists, uint32_t completion, uint32_t format_parameters)
 {
     bool valid = type != 0 && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE;
     TypeId function = valid ? type_strip_aligned(reader->types, type) : 0;
@@ -10703,6 +10760,8 @@ static bool check_input_attribute_function_ordered(CheckInputReader* reader, Che
     const TypeId* parameters = is_function ? type_parameters(reader->types, function, &count) : 0;
     const TypeId result = is_function ? type_return(reader->types, function) : 0;
     const bool prototyped = is_function && (reader->types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
+    uint64_t range_mark = 0;
+    const CheckInputTokenRange* parameter_ranges = NULL;
     CheckInputAttributeRecovery recovery = { 0 };
     // The handlers' errors from here on (#1447, check_input_error_waits_before).
     const uint32_t own = reader->output->recovered_count;
@@ -10792,6 +10851,8 @@ static bool check_input_attribute_function_ordered(CheckInputReader* reader, Che
             bool any_pointer = false;
             bool out_of_bounds = false;
             uint32_t failed = begin;
+            uint32_t parameter_index = BUSTER_CHECK_NONE;
+            uint32_t index_fixit = 0;
             // clang's error of an argument past its bounds' (#147): a parameter's type, at the argument (PARAMETER_TYPE), or
             // at the attribute.
             CheckAttributeArgumentError failure = CHECK_ARGUMENT_COUNT;
@@ -10813,6 +10874,7 @@ static bool check_input_attribute_function_ordered(CheckInputReader* reader, Che
                 }
                 if (valid && format)
                 {
+                    parameter_index = (uint32_t)index - 1;
                     valid = check_input_attribute_string_type(reader->types, parameter);
                     failure = valid ? failure : CHECK_ARGUMENT_FORMAT_STRING;
                 }
@@ -10833,12 +10895,15 @@ static bool check_input_attribute_function_ordered(CheckInputReader* reader, Che
             {
                 valid = false;
                 failure = CHECK_ARGUMENT_STRFTIME;
+                failed = 2;
+                index_fixit = 1;
             }
             else if (first_checked != 0 && variadic)
             {
                 valid = first_checked == count + 1;
                 out_of_bounds = !valid;
                 failed = 2;
+                index_fixit = valid ? 0 : count + 2;
             }
             else if (first_checked != 0)
             {
@@ -10870,6 +10935,7 @@ static bool check_input_attribute_function_ordered(CheckInputReader* reader, Che
                 }
                 attribute->ignored |= attribute->argument_count != 0;
             }
+            const uint32_t reported = reader->output->report_count;
             if (!valid && out_of_bounds && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE)
             {
                 // clang's "'X' attribute parameter N is out of bounds", at the attribute.
@@ -10892,6 +10958,29 @@ static bool check_input_attribute_function_ordered(CheckInputReader* reader, Che
                 check_input_attribute_argument(attribute, failed, &first, &after);
                 check_input_attribute_error(reader, attributes, first, after, CHECK_ATTRIBUTE_ERROR_PARAMETER);
             }
+            if (format && !valid && reader->output->report_count == reported + 1 &&
+                (out_of_bounds || failure == CHECK_ARGUMENT_FORMAT_STRING || failure == CHECK_ARGUMENT_FORMAT_RESULT || failure == CHECK_ARGUMENT_STRFTIME))
+            {
+                CheckInputReport* report = reader->output->reports + reported;
+                CheckInputTokenRange range;
+                if (check_input_attribute_argument(attribute, failed, &range.first, &range.end))
+                {
+                    check_input_format_argument_range(report, range.first, range.end, index_fixit);
+                }
+                if (!out_of_bounds && (failure == CHECK_ARGUMENT_FORMAT_STRING || failure == CHECK_ARGUMENT_FORMAT_RESULT) && parameter_index < count)
+                {
+                    if (format_parameters < reader->parser->tokens.count)
+                    {
+                        range_mark = reader->scratch->length;
+                        parameter_ranges = check_input_format_parameter_ranges(reader, format_parameters, count);
+                        format_parameters = BUSTER_CHECK_NONE;
+                    }
+                    if (parameter_ranges != NULL)
+                    {
+                        report->format_parameter_range = parameter_ranges[parameter_index];
+                    }
+                }
+            }
         }
         for (uint32_t w = warning_begin; held && w < reader->warning_events.count; w += 1)
         {
@@ -10908,12 +10997,11 @@ static bool check_input_attribute_function_ordered(CheckInputReader* reader, Che
             }
         }
     }
+    if (parameter_ranges != NULL)
+    {
+        arena_pop_to(reader->scratch, range_mark);
+    }
     return valid;
-}
-
-static bool check_input_attribute_function(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, uint32_t name, uint32_t lists)
-{
-    return check_input_attribute_function_ordered(reader, attributes, type, name, lists, 0);
 }
 
 static uint32_t check_input_skip_attributes(const Parser* parser, uint32_t token, uint32_t end);

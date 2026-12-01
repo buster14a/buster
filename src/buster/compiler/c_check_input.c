@@ -732,6 +732,14 @@ struct CheckInputAvailabilityText
     CheckVersionTuple second;
 };
 
+typedef struct CheckInputTokenRange CheckInputTokenRange;
+struct CheckInputTokenRange
+{
+    // Half-open parser-token range.
+    uint32_t first;
+    uint32_t end;
+};
+
 typedef struct CheckInputReport CheckInputReport;
 struct CheckInputReport
 {
@@ -752,13 +760,31 @@ struct CheckInputReport
     uint32_t detail;
     // The value a message prints (CHECK_ARGUMENT_TOO_LARGE's), the times a CHECK_INPUT_UNAVAILABLE_USE is given again
     // (a tag's, once for each declarator, #147), CHECK_INPUT_FP_EVAL_USE's pragma output token, or 0.
-    uint64_t value;
+    union
+    {
+        uint64_t value;
+        // The expression highlighted by a format attribute argument diagnostic.
+        CheckInputTokenRange format_argument_range;
+    };
     // The type a message names (CHECK_INPUT_VECTOR_ELEMENT's), and its typedef specifier's declaration
     // (check_input_typedef_spelling), or 0.
-    TypeId type;
-    uint32_t type_spelling;
+    union
+    {
+        struct
+        {
+            TypeId type;
+            uint32_t type_spelling;
+        };
+        // The declaration of the referenced parameter when the attribute is on a function declaration.
+        CheckInputTokenRange format_parameter_range;
+    };
     // The note's token and kind (CheckInputNoteKind), or BUSTER_CHECK_NONE and CHECK_INPUT_NOTE_NONE.
-    uint32_t note_token;
+    union
+    {
+        uint32_t note_token;
+        // A format index's replacement value plus one, or zero.
+        uint32_t format_index_fixit;
+    };
     uint8_t note_kind;
     // The multiversioning kind a message names (CheckInputMultiversionKind, c_check_attribute.c), or 0.
     uint8_t multiversion;
@@ -791,6 +817,8 @@ struct CheckInputReport
     bool member_operand;
     // A rejected definition's body is still checked after its declaration fails redeclaration checks.
     bool keeps_body;
+    // The report carries format attribute ranges and an optional replacement index.
+    bool format_ranges;
     // CHECK_INPUT_TAG_INCOMPATIBLE's bit-fields' widths, each plus one (0 for no bit-field), the second definition's in
     // the high half; else 0.
     uint32_t bit_widths;
@@ -9328,7 +9356,7 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         {
             place += 1;
         }
-        valid &= check_input_attribute_function_ordered(reader, attributes, adjusted, place, BUSTER_CHECK_NONE, after);
+        valid &= check_input_attribute_function(reader, attributes, adjusted, place, BUSTER_CHECK_NONE, after, BUSTER_CHECK_NONE);
         attribute_diagnostic |= recovered < reader->output->recovered_count || warnings < reader->warning_events.count;
     }
     if (named)
@@ -13418,8 +13446,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         }
         if (valid && attributes != 0)
         {
-            valid = attribute_completion != 0 ? check_input_attribute_function_ordered(reader, attributes, type, name, first, attribute_completion) :
-                                                check_input_attribute_function(reader, attributes, type, name, first);
+            const uint32_t format_parameters = is_typedef || identifier_list ? BUSTER_CHECK_NONE : function_list;
+            valid = check_input_attribute_function(reader, attributes, type, name, first, attribute_completion, format_parameters);
             valid &= (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0 ||
                      (!is_typedef && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION);
             // _Alignas's errors, each declarator's (#1447): a typedef's or a register variable's place, else its values'; a

@@ -5573,6 +5573,12 @@ parameter's adjusted type and its declarator location. Name binding is a
 separate step, so abstract declarators and parameters that lost a duplicate
 name receive the same validation. The handlers use the subject check's result.
 
+Format attribute diagnostics retain the index expression's source range from
+the checked argument boundaries. A function's written prototype is indexed
+once on the first error that highlights a referenced parameter. The caret
+renderer uses those ranges and the replacement index for variadic and
+`strftime` format checks.
+
 On other declarators, the subject checks' errors (`format(printf,
 1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
 attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
