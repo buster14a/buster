@@ -640,6 +640,11 @@ static bool tape_cc_format_takes(const TapeCC* cc, const TapeValue* v, uint32_t 
 // follows it. Positional arguments (`%1$d`) and scanf's sets are wider: the unit leaves.
 static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc)
 {
+    // (A deprecated or unavailable function's call rides the same mark: -Wdeprecated-declarations, #3820.)
+    if ((cc->compiled->sym_calls[sym] & BUSTER_TAPE_CALL_DEPRECATED) != 0)
+    {
+        tape_cc_bail(cc, "a call of a deprecated or unavailable function (-Wdeprecated-declarations)");
+    }
     uint32_t at = (sym * 2654435761u) >> 22;
     while (cc->format_syms[at] != sym && cc->format_syms[at] != 0)
     {
@@ -913,7 +918,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const args = callee + 1;
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
-    if (__builtin_expect((calls & BUSTER_TAPE_CALL_FORMAT) != 0, 0))
+    if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED)) != 0, 0))
     {
         tape_cc_format_check(cc, callee->sym, args, argc);
     }

@@ -510,6 +510,8 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_TRANSPARENT 0x0200u // transparent_union: a parameter of the union's type takes its first member's
 #define BUSTER_TAPE_ATTR_PURE      0x0800u // const or pure: a call has no effect, and a discarded one is -Wunused-value's (#3820)
 #define BUSTER_TAPE_ATTR_MUST_USE  0x1000u // warn_unused_result: a discarded call is -Wunused-result's (#3820)
+#define BUSTER_TAPE_ATTR_ALIGNAS   0x2000u // _Alignas, a variable's or a member's alone (#3820)
+#define BUSTER_TAPE_ATTR_DEPRECATED 0x4000u // deprecated or unavailable: a function's call, an enumerator, leave (#3820)
 _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
                 BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
                 BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE) ==
@@ -556,6 +558,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_ALIAS,
     TAPE_ATTRIBUTE_PURE,
     TAPE_ATTRIBUTE_MUST_USE,
+    TAPE_ATTRIBUTE_DEPRECATED,
     TAPE_ATTRIBUTE_FORMAT,
     TAPE_ATTRIBUTE_NONNULL,
     TAPE_ATTRIBUTE_TARGET
@@ -589,7 +592,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "format", TAPE_ATTRIBUTE_FORMAT },
     { "format_arg", TAPE_ATTRIBUTE_IGNORE },
     { "warn_unused_result", TAPE_ATTRIBUTE_MUST_USE },
-    { "deprecated", TAPE_ATTRIBUTE_IGNORE },
+    { "deprecated", TAPE_ATTRIBUTE_DEPRECATED },
     { "unused", TAPE_ATTRIBUTE_IGNORE },
     { "noinline", TAPE_ATTRIBUTE_IGNORE },
     { "always_inline", TAPE_ATTRIBUTE_IGNORE },
@@ -626,6 +629,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "section", TAPE_ATTRIBUTE_SECTION },
     { "transparent_union", TAPE_ATTRIBUTE_TRANSPARENT_UNION },
     { "alias", TAPE_ATTRIBUTE_ALIAS },
+    { "unavailable", TAPE_ATTRIBUTE_DEPRECATED },
 };
 
 #define BUSTER_TAPE_ATTRIBUTE_NAMES ((uint32_t)(sizeof(tape_attribute_names) / sizeof(tape_attribute_names[0])))
@@ -724,6 +728,7 @@ static __attribute__((noinline, cold)) void tape_cc_alignas(TapeCC* cc, TapeAttr
         value = tape_cc_const_int_value(cc);
     }
     tape_cc_expect(cc, TAPE_RPAREN, "expected ) after _Alignas");
+    attributes->flags |= BUSTER_TAPE_ATTR_ALIGNAS;
     if (value < 0 || value > 4096 || (value & (value - 1)) != 0)
     {
         tape_cc_bail(cc, "an alignment the path doesn't make");
@@ -900,6 +905,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             case TAPE_ATTRIBUTE_NORETURN: attributes->flags |= BUSTER_TAPE_ATTR_NORETURN; break;
                             case TAPE_ATTRIBUTE_PURE: attributes->flags |= BUSTER_TAPE_ATTR_PURE; break;
                             case TAPE_ATTRIBUTE_MUST_USE: attributes->flags |= BUSTER_TAPE_ATTR_MUST_USE; break;
+                            case TAPE_ATTRIBUTE_DEPRECATED: attributes->flags |= BUSTER_TAPE_ATTR_DEPRECATED; break;
                             case TAPE_ATTRIBUTE_WEAK: attributes->flags |= BUSTER_TAPE_ATTR_WEAK; break;
                             case TAPE_ATTRIBUTE_USED: attributes->flags |= BUSTER_TAPE_ATTR_USED; break;
                             case TAPE_ATTRIBUTE_MODE: attributes->flags |= BUSTER_TAPE_ATTR_MODE; break;
@@ -3256,9 +3262,10 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
             tape_cc_attributes(cc, &ignored);
             // A name a file-scope declaration already has, an enumerator's among them, or a mode on an enumerator:
             // clang's errors (#3820). (A block's enumerator may shadow an outer name: not looked at.)
-            if (__builtin_expect((cc->scope_depth == 0 && cc->bindings[ident].kind != TAPE_VALUE_NONE) || ignored.mode != 0, 0))
+            if (__builtin_expect((cc->scope_depth == 0 && cc->bindings[ident].kind != TAPE_VALUE_NONE) || (ignored.mode | (ignored.flags & BUSTER_TAPE_ATTR_DEPRECATED)) != 0, 0))
             {
-                tape_cc_bail(cc, "an enumerator that redefines a name, or one with a mode");
+                // (A deprecated one leaves where it is declared: wider than clang, which speaks where it is used.)
+                tape_cc_bail(cc, "an enumerator that redefines a name, or one with a mode or deprecated");
             }
             if (tape_cc_accept(cc, TAPE_ASSIGN))
             {

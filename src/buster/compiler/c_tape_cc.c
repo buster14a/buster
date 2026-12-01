@@ -1084,12 +1084,18 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     {
         tape_cc_call_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format, attributes->nonnull | spec->attributes.nonnull);
     }
-    if (is_function && (flags & (BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE)) != 0 && sym != 0)
+    if (is_function && (flags & (BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_ALIGNAS)) != 0 && sym != 0)
     {
-        // What the function's calls are to the full pipeline's checks (#3820), from any of its declarations.
+        // What the function's calls are to the full pipeline's checks (#3820), from any of its declarations. _Alignas
+        // on a function is clang's error.
+        if ((flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0)
+        {
+            tape_cc_bail(cc, "_Alignas on a function");
+        }
         compiled->sym_calls[sym] |= (uint8_t)(((flags & BUSTER_TAPE_ATTR_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u) |
                                               ((flags & BUSTER_TAPE_ATTR_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) |
-                                              ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 ? BUSTER_TAPE_CALL_MUST_USE : 0u));
+                                              ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 ? BUSTER_TAPE_CALL_MUST_USE : 0u) |
+                                              ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0 ? BUSTER_TAPE_CALL_DEPRECATED : 0u));
     }
     if ((flags & BUSTER_TAPE_ATTR_WEAK) != 0)
     {
@@ -2434,12 +2440,12 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         else if (spec.storage == TAPE_STORAGE_TYPEDEF)
         {
-            if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_MUST_USE)) != 0, 0))
+            if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_ALIGNAS)) != 0, 0))
             {
                 // weak is a variable's or a function's: on a typedef it is ignored (-Wignored-attributes, #3820). A
                 // warn_unused_result typedef makes the calls of the functions that return it must-use ones, which
-                // the path's call marks don't carry.
-                tape_cc_bail(cc, "a weak attribute on a typedef (-Wignored-attributes), or a warn_unused_result one");
+                // the path's call marks don't carry. _Alignas on a typedef is clang's error.
+                tape_cc_bail(cc, "a weak attribute on a typedef (-Wignored-attributes), a warn_unused_result one, or _Alignas");
             }
             if (wanted_align > tape_cc_align(cc, type) && cls == TAPE_CLASS_RECORD && tape_cc_type_complete(cc, type))
             {

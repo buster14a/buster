@@ -5574,8 +5574,9 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         // Warnings are not this path's: a well-formed one changes nothing here; any other is clang's diagnostic.
         const char* const third = n >= 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(idents, sink->data[2]) : "";
-        // (One that makes a warning an error would make this path, which gives no warnings, take what clang refuses.)
-        const bool level = strcmp(third, "ignored") == 0 || strcmp(third, "warning") == 0;
+        // (One that makes a warning an error would make this path, which gives no warnings, take what clang refuses;
+        // one that turns a warning on, the many clang has off, would let the path miss what it then says, #3820.)
+        const bool level = strcmp(third, "ignored") == 0;
         if (n == 3 && strcmp(third, "push") == 0)
         {
             F->diagnostic_depth += 1;

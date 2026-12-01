@@ -620,6 +620,31 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "flexible array member",
     },
     {
+        .name = "a #pragma clang diagnostic that turns a warning on",
+        .source = "#pragma clang diagnostic warning \"-Wunused-variable\"\nlong run(long x)\n{\n    long unused;\n    return x;\n}\n",
+        .reason = "#pragma",
+    },
+    {
+        .name = "a call of a deprecated function (-Wdeprecated-declarations)",
+        .source = "static long old(long x) __attribute__((deprecated));\nstatic long old(long x)\n{\n    return x;\n}\nlong run(long x)\n{\n    return old(x);\n}\n",
+        .reason = "deprecated",
+    },
+    {
+        .name = "a deprecated enumerator",
+        .source = "enum E\n{\n    OLD __attribute__((deprecated)) = 1\n};\nlong run(long x)\n{\n    return x + OLD;\n}\n",
+        .reason = "deprecated",
+    },
+    {
+        .name = "_Alignas on a typedef",
+        .source = "_Alignas(8) typedef int I;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "_Alignas",
+    },
+    {
+        .name = "_Alignas on a function",
+        .source = "_Alignas(8) long run(long x);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "_Alignas",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

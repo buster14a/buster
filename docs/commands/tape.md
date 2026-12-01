@@ -553,6 +553,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   mode; a file-scope typedef named again with another handle that isn't the same type (`tape_cc_typedef_again`:
   arrays' sizes and functions' prototypes count, a builtin typedef's type too); a struct that ends with a flexible
   array member (its record is marked FLEXIBLE) before another member (`-Wgnu-variable-sized-type-not-at-end`).
+- **Diagnostics and declarations' attributes**: a `#pragma clang diagnostic` that turns a warning on (or makes one an
+  error): the front takes `ignored`, `push` and `pop` alone, since clang has many warnings off that the path doesn't
+  look for. A deprecated or unavailable function's call (`BUSTER_TAPE_CALL_DEPRECATED`, beside the format mark's
+  test), a deprecated enumerator where it is declared (wider: clang speaks where it is used), and `_Alignas` on a
+  typedef or a function (the declarations' existing attribute tests).
 - **Sizes clang questions**, at sizeof's reduce: of a parameter declared as an array (`-Wsizeof-array-argument`; the
   declarator marks such a definition's parameters, and their bindings get `BUSTER_TAPE_LOCAL_ARRAY_PARAM` only where
   one has it), and of a pointer object as a memory function's length beside the same object as its pointer

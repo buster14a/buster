@@ -65,6 +65,8 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_CALL_MUST_USE 0x04u
 // A printf's or a scanf's, its format checked at each call (TapeCC.format_syms, tape_cc_format_check).
 #define BUSTER_TAPE_CALL_FORMAT   0x08u
+// A deprecated or unavailable function's: a call is clang's -Wdeprecated-declarations, or its error (#3820).
+#define BUSTER_TAPE_CALL_DEPRECATED 0x10u
 // The driver was asked whether the function is one of the library's builtins that are const or pure (`abs`, `isalpha`).
 #define BUSTER_TAPE_CALL_ASKED    0x80u
 
