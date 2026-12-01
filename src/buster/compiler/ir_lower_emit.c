@@ -389,6 +389,13 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
                     classes[depth] = class;
                     depth += 1;
                 }
+                // A call that never returns (#3910) ends its block, the last of it (ir_typed_plan's leaders): no edge
+                // leaves it, so nothing it doesn't use is live across the call.
+                if (ir_typed_noreturn(input, i))
+                {
+                    ir_typed_emit(&sink, IR_UNREACHABLE, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
+                    terminated = true;
+                }
                 break;
             }
             case BUSTER_TYPED_DISCARD:

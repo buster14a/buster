@@ -11619,6 +11619,10 @@ static int run_checker_driver_tests(int argc, char** argv)
             {
                 check_test_driver_tier1_leaf(&test, clang, executable, directory);
             }
+            if (!lazy && check_test_driver_takes())
+            {
+                check_test_driver_tier1_noreturn(&test, clang, executable, directory);
+            }
             if (!lazy && check_test_driver_takes_weighing(380))
             {
                 check_test_driver_tier1_if_convert(&test, clang, executable, directory);

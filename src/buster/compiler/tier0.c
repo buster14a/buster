@@ -740,6 +740,12 @@ struct Tier0Function
     const uint32_t* table_addresses;
     uint32_t table_count;
     const uint8_t* call_tails;
+    // The calls that never return (#3910), an optional column, 0 for a function without one: call_noreturn[c] is 1 for a
+    // row of the calls table whose callee is declared noreturn (C11's _Noreturn, C23's [[noreturn]], GNU's noreturn, or a
+    // library function clang makes so, such as exit and abort) or is called through a noreturn function type, and 0 for any
+    // other. Returning from such a call is undefined, so ir_lower ends its CALL's path there (IR_UNREACHABLE), as clang's
+    // code generation ends it: no value is live across the call. Tier 0 ignores it.
+    const uint8_t* call_noreturn;
     bool entry_records;
     bool choice_requests;
     // Optional lifetimes of the frame's objects (#177), which Tier 0 ignores and ir_lower turns into IR_LIFETIME markers

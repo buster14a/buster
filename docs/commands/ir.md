@@ -83,7 +83,12 @@ objects' slots, `COPY` of every size from 1 to 256, labels and computed gotos
 (one, and two through the dispatch block), a variadic definition's frame, a struct by value's records, guarded source tails
 and transactional failures. Asm register-result fixtures check mixed GPR/XMM
 outputs, legacy single-result normalization, and rejection of malformed bundles
-or branches entering their projections and stores. A loop whose `?:` joins carry a U64 and an I32 at
+or branches entering their projections and stores. A call that never returns
+(#3910, `Tier0Function.call_noreturn`) ends its block in an `unreachable` that
+no edge leaves, at statement level and in an expression's middle, where the
+entries after it start a block that keeps its stack; unmarked, the same call's
+block goes on, and the interpreter, with a callee that does return, reaches the
+`unreachable` only where the row is marked. A loop whose `?:` joins carry a U64 and an I32 at
 one depth (#1189), and the same loop in a statement expression under a pending
 U64, whose slot then crosses the backedge, must lower to a depth slot per depth
 and type, each reached by one type alone, compute what C does, and promote to no
