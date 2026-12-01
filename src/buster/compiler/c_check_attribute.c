@@ -5074,6 +5074,7 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         // The parser can drop an attribute on an ill-formed expression argument before consulting placement.
         // The declaration handlers also check these operands when they run.
         const bool cleanup_expression = (standard || type_name) && known && rule != NULL && rule->kind == CHECK_ATTRIBUTE_CLEANUP;
+        const bool malloc_expressions = known && rule != NULL && rule->kind == CHECK_ATTRIBUTE_MALLOC;
         const bool identifier_expression = (standard || type_name) && known && rule != NULL && !cleanup_expression &&
                                            (rule->schema == CHECK_ATTRIBUTE_IDENTIFIER || rule->schema == CHECK_ATTRIBUTE_IDENTIFIER_LIST ||
                                             rule->schema == CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS);
@@ -5085,7 +5086,7 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         uint32_t literal_argument = BUSTER_CHECK_NONE;
         bool undeclared = false;
         uint32_t index = 0;
-        for (uint32_t argument = attribute.argument_first; valid && !suppress && (read != NULL || cleanup_expression) &&
+        for (uint32_t argument = attribute.argument_first; valid && !suppress && (read != NULL || cleanup_expression || malloc_expressions) &&
              literal == BUSTER_CHECK_NONE && !undeclared && !escaped && argument < attribute.argument_end; index += 1)
         {
             uint32_t stop = argument;
@@ -5105,8 +5106,8 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             const uint32_t suppressed = suppress && stop != argument ? check_input_attribute_suppress_literal(parser, argument, stop) : argument;
             literal = arguments != NULL && string && !identifier && !escaped && (!strings || stop == argument) ? suppressed : BUSTER_CHECK_NONE;
             literal_argument = argument;
-            const bool expression = cleanup_expression ? !lone : identifier_expression && identifier_slot &&
-                                                         parser->tokens.kinds[argument] != PARSE_KIND_IDENTIFIER;
+            const bool named_expression = identifier_expression && identifier_slot && parser->tokens.kinds[argument] != PARSE_KIND_IDENTIFIER;
+            const bool expression = malloc_expressions || (cleanup_expression && !lone) || named_expression;
             if (expression && !attributes->arguments_abandoned && (!standard || check_input_attribute_expression_shape(reader, argument, stop)))
             {
                 undeclared = check_input_attribute_undeclared(reader, attributes, &attribute, argument, stop);

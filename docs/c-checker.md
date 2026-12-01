@@ -12108,9 +12108,8 @@ arguments against the function. The checker now gives these as clang does.
     `mode` before the handler checks whether its argument is an identifier.
     The reading gives up,
     keeping main's error, at what it doesn't follow, one example each:
-    - an argument that starts with an identifier: `mode(y + 1)` (clang's
-      "expected ')'"); malloc's, which clang reads as an expression all the
-      same, keeps the generic error (`malloc(y + 1)`) or none (`malloc(y)`);
+    - an argument in an identifier slot that starts with an identifier:
+      `mode(y + 1)` (clang's "expected ')'");
     - a tag, a brace, `_Generic` or `_Atomic`:
       `mode(sizeof(struct S *) + y)`;
     - a call's or a function declarator's parentheses, or nested
@@ -12144,6 +12143,9 @@ arguments against the function. The checker now gives these as clang does.
     has no side-effect warning. Other valid operands retain that warning.
     The operand parser reports an invalid `__auto_type` type name before
     the attribute handler.
+    The deallocator and argument-index operands of `malloc` are ordinary
+    expressions. They can fail lookup even when they start with an identifier.
+    Clang's deallocator-signature warning and type rejection remain open.
     A GNU declaration attribute on a type name reads these operands
     before it issues the type-placement warning.
   - Parameters: alloc_size's and alloc_align's index of a parameter of no

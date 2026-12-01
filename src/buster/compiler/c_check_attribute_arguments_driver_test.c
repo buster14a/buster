@@ -1752,6 +1752,12 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "void f(void) __attribute__((cpu_dispatch(ivybridge, 5, (int)y)));\n",
         "void f(void) __attribute__((cpu_specific(1, sizeof y)));\n",
         "void *f(int) __attribute__((malloc(sizeof y)));\n",
+        "void *a(void) __attribute__((malloc(y))); int q = missing;\n",
+        "void *a(void) __attribute__((malloc(y + 1))); void *b(void) __attribute__((malloc(y->p)));\n",
+        "void c(void *); void *a(void) __attribute__((malloc(c, y))); void *b(void) __attribute__((malloc));\n",
+        "[[gnu::malloc(y + z)]] void *a(void); int q = missing;\n",
+        "#pragma clang diagnostic ignored \"-Wignored-attributes\"\n"
+        "void c(void *); void *a(void) __attribute__((malloc(c))); [[gnu::malloc(c)]] void *b(void);\n",
         "enum __attribute__((enum_extensibility((int)y))) E { A };\n",
         // Standard spellings read expression operands before placement and handler checks, even on a function chunk.
         "int v [[gnu::mode(sizeof(y))]];\n",
