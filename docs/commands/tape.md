@@ -71,15 +71,45 @@ that file). A unit the path leaves with `-g` goes to the full pipeline (the
 direct path writes no debug information).
 [What is in it, how it is made and what it costs](../tape-path.md#debug-information-3743).
 
-The RAD Debugger's five Linux unity units compile by the path
-([what it took, and how the programs were checked](../tape-path.md#the-rad-debugger-3743)),
-from its `build/` directory with `build.sh`'s options (with `-g` or without):
+The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
+options (with `-g` or without). The design records which Buster revisions compiled them and how the resulting
+programs were checked. [RAD Debugger results](../tape-path.md#the-rad-debugger-3743)
 
 ```sh
 F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"
 ./build/compiler -c --tape -w $F -DLNX_WM_ICON=1 $(pkg-config --cflags freetype2) ../src/raddbg/raddbg_main.c -o raddbg.o
 ./build/compiler -c --tape -w $F ../src/radbin/radbin_main.c -o radbin.o
 ```
+
+### Frozen RAD Debugger inputs
+
+The frozen archive is `raddebugger-tape-5b0d5f6.tar.gz` in the companion measurement record. Its SHA-256 is
+`7ac4a66cce29160e6c4ce45a3ede1615bfab33452cb1c322c884011e5d687604`. [Frozen source bundle](https://github.com/buster14a/buster-performance/blob/5dd464c0abf2d4a15020b8626ac09a7b5a0067fc/docs/measurements/tape-rad-9700x-2026-12-01/raddebugger-tape-5b0d5f6.tar.gz) · [Measurement directory and checksum](https://github.com/buster14a/buster-performance/tree/5dd464c0abf2d4a15020b8626ac09a7b5a0067fc/docs/measurements/tape-rad-9700x-2026-12-01)
+
+The bundle includes
+the upstream sources and generated headers at `5b0d5f67a46af5fffa52322e95a116dabf393103`, the target
+predefines and the external headers for all five builds. The source-only upstream tarball has SHA-256
+`2e5aedf977d1547fddc4a75c3136eddc65e9df24c811c49451d8a48d2e12d01b`. [Pinned upstream source](https://codeload.github.com/EpicGamesExt/raddebugger/tar.gz/5b0d5f67a46af5fffa52322e95a116dabf393103)
+
+From the measurement directory, extract and check the bundle. Set `compiler` to the absolute path of a Buster
+Release executable. On the 9700X, export `EXCLUSIVE_OWNER`, `EXCLUSIVE_TITLE` and `EXCLUSIVE_LINK` for the
+[per-run lock](benchpress.md#working-there). The helper checks the ELF producer. Pass `-g` after the output
+path to exercise the debug writer.
+
+```sh
+sha256sum --check raddebugger-tape-5b0d5f6.tar.gz.sha256
+tar -xzf raddebugger-tape-5b0d5f6.tar.gz
+cd raddebugger-tape-5b0d5f6
+sha256sum --quiet --check SHA256SUMS
+for unit in metagen raddbg_server radbin radlink raddbg assets; do
+    ~/buster-fast-bench/exclusive.sh taskset -c 2 ./compile.sh "$compiler" "$unit" "$unit.o" || exit 1
+done
+```
+
+`assets` compiles a standalone C file containing the four original byte-array initializers from
+`raddbg.meta.h`. Use the five unity units for full-build coverage. For timings, the bundle's `options.sh`
+gives the exact arguments to pass directly to each compiler from `raddebugger/build`. `units.tsv` supplies
+each unit's distinct input byte count for calculating GB/s. [Measured revisions and coverage](../tape-path.md#frozen-rad-workload-and-short-hexadecimal-integers)
 
 ## `test-tape`
 

@@ -88,6 +88,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
     {
+        .name = "a nonhex digit in a short hexadecimal integer",
+        .source = "int value = 0x1g;\n",
+    },
+    {
+        .name = "a sign after hexadecimal e in the same preprocessing number",
+        .source = "int value = 0x1e+2;\n",
+    },
+    {
         .name = "a label's address outside a function",
         .source = "void* place = &&here;\nlong run(long x)\n{\nhere:\n    return x;\n}\n",
     },

@@ -4,12 +4,16 @@ Status: built and opt-in ([#3743](https://github.com/buster14a/buster/issues/374
 [#3745](https://github.com/buster14a/buster/pull/3745)); its tuning is in progress
 ([#3747](https://github.com/buster14a/buster/pull/3747) was the second round and
 [#3749](https://github.com/buster14a/buster/pull/3749), [the generator's](#the-generators-round-3749), the third). The
-owner asked on 2026-11-29 for
-a redesign of a plain `-c` of one C file with one goal: several GB/s of source on **one core** for `sqlite3.c`, or
-the nearest to it that can be reached, on a base that can grow to clang's feature set. This page is that design, the
-measurements it rests on, where it stands and what stands between it and the goal. Every figure is the 9700X's,
-under the lock, on the frozen `sqlite3.c` (9,507,037 bytes) with the 9700X job's options, unless a line says
-otherwise; [the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29)
+owner asked on 2026-11-29 for a plain `-c` of the frozen SQLite amalgamation to approach several GB/s of source
+on **one core**, on a base that can grow to clang's feature set. The throughput target now also covers all five
+Linux unity units of the RAD Debugger. SQLite exercises a large main file. RAD also charges the compiler for
+included source, intrinsic headers and generated tables of bytes. [RAD Debugger](#the-rad-debugger-3743)
+
+Measure each input as a fresh compiler process on one core of the 9700X under its lock. Keep a wall-time median
+and user-cycle count per unit and check the object's `.comment` for `buster tape` before reporting tape throughput.
+Record a refusal against the compiler revision that produced it. The original measurements below use the frozen
+`sqlite3.c` (9,507,037 bytes) with the 9700X job's options wherever a different source is not named.
+[The original record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29)
 has the harnesses, the scripts and every reading. [The guide](commands/tape.md) has the commands.
 
 ## Where it stands
@@ -286,7 +290,7 @@ The path is opt-in because of these, each a place to extend it:
 The owner asked on 2026-11-30 that the path compile the RAD Debugger. At
 [EpicGamesExt/raddebugger `5b0d5f6`](https://github.com/EpicGamesExt/raddebugger/tree/5b0d5f67a46af5fffa52322e95a116dabf393103)
 its five Linux unity units (`raddbg_main.c`, `radbin_main.c`, `raddbg_server_main.c`, `lnk.c`, `metagen_main.c`)
-compile by `-c --tape -w` with `build.sh`'s options but `-g`, and link as `build.sh` links them. What it took, each
+compiled by `-c --tape -w` with `build.sh`'s options but `-g`, and linked as `build.sh` links them. What it took, each
 on a branch the units of `sqlite3.c`'s kind never reach (its object is byte for byte main's; on the 9700X its
 compile runs 157.66 M instructions against main's 157.95 M, and the same cycles over 40 alternating rounds):
 
@@ -348,6 +352,43 @@ has the run):
 
 `sqlite3.c`'s 9.5 MB in 12.2 ms is 0.78 GB/s by the same count. The kernel's share is a fifth of the smaller
 units' cycles: 2,500 to 3,100 page faults a unit, where `sqlite3.c` takes 919.
+
+### Frozen RAD workload and short hexadecimal integers
+
+The [frozen inputs](commands/tape.md#frozen-rad-debugger-inputs) keep RAD's generated files, the headers entered
+by the five Linux builds, the target predefines and the flags. For a RAD unit, report GB/s as the sum of the
+distinct entered files' byte sizes divided by median elapsed time. Measure `-g` separately. For changes to the
+compiler's input handling, compare the emitted object bytes as well. Radlink embeds `__TIME__`, so compile its
+byte-comparison pair in the same second.
+
+On December 1, the baseline at `6b4138cd9` and the change to number parsing both left all five complete units
+at the unused-value check, including with RAD's `-w`. The table therefore identifies two compiler revisions.
+The full-unit comparison applies the same lexer change to `40feac918`, the revision that produced the earlier
+RAD measurements. Both builds there produced tape objects for all five. The four font and icon arrays from
+`raddbg.meta.h` also form a standalone frozen C input that both revisions of the compiler can compile.
+
+In the GUI unit, `front_number` took 13.4% of sampled user cycles. The four arrays contain 1,262,016 two-digit
+hexadecimal literals. The block lexer already knows their token bounds. It now validates and packs up to eight
+hex digits together and writes a value that fits a signed `int` straight to the tape. Suffixes, wider values
+and other numeric spellings follow the existing C literal parser.
+
+Elapsed times are whole-process medians on CPU 2 across four code placements, eleven runs per build and
+placement after two warm-ups. Each measured input produced byte-identical objects before and after the change.
+
+| Input | Compiler base | Before | After |
+| --- | --- | ---: | ---: |
+| RAD GUI (`raddbg_main.c`) | `40feac918` | 101.14 ms | 88.79 ms |
+| RAD metagen | `40feac918` | 14.63 ms | 14.60 ms |
+| RAD server | `40feac918` | 16.42 ms | 16.37 ms |
+| RAD radbin | `40feac918` | 23.97 ms | 23.94 ms |
+| RAD radlink | `40feac918` | 27.37 ms | 27.28 ms |
+| RAD assets alone | `6b4138cd9` | 21.35 ms | 10.84 ms |
+| SQLite amalgamation | `6b4138cd9` | 13.50 ms | 13.51 ms |
+
+The GUI's elapsed time fell 12.2% (11.7–12.5% across placements) and its user cycles fell from 469.4 M to
+401.3 M. Its 35,509,826 input bytes compiled at 0.351 GB/s before and 0.400 GB/s after. The other four
+complete RAD units each moved less than 0.4% in median elapsed time. The SQLite placement comparisons ranged
+from 0.34% faster to 0.23% slower. [Raw timings, source bundle and reproduction commands](https://github.com/buster14a/buster-performance/tree/5dd464c0abf2d4a15020b8626ac09a7b5a0067fc/docs/measurements/tape-rad-9700x-2026-12-01)
 
 ## Debug information (#3743)
 
