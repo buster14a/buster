@@ -1929,6 +1929,9 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "void h(void *(*p)([[gnu::alloc_align(5), gnu::noescape]] void *(*q)(int, ...), ...));\n", NULL },
         { "void h([[gnu::format(printf, 1, 2)]] [[gnu::unknown_attr_xyz]] int (*p)(int, ...));\n", NULL },
         { "void h([[gnu::format(printf, 1, 2), other::unknown_attr_xyz]] int (*p)(int, ...));\n", NULL },
+        { "void h([[gnu::regparm(9), gnu::unknown_attr_xyz]] int (*p)(int, ...) __attribute__((alloc_size(1))));\n", NULL },
+        { "void f([[gnu::unknown_attr_xyz]] Unknown *p __attribute__((cold))) __attribute__((stdcall));\n", NULL },
+        { "void h([[gnu::unknown_attr_xyz]] int (*p)(int (*q)(int, ...) __attribute__((format(printf, 1, 2)))));\n", NULL },
         { "int x = sizeof(void (*)(int (*p)(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1)))));\n", NULL },
         { "void g(void) { (void)sizeof(void (*)([[gnu::format(printf, 1, 2)]] int (*p)(int, ...) __attribute__((sentinel(-1))))); }\n", NULL },
     };
