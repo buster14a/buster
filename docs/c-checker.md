@@ -12005,7 +12005,12 @@ arguments against the function. The checker now gives these as clang does.
     cpu_specific's and cpu_dispatch's the attribute is dropped and its list
     and declaration go on, as clang's parser does; after cleanup's,
     enum_extensibility's and malloc's the rest is read as after their
-    generic error, which stopped the reader. The reading gives up,
+    generic error, which stopped the reader. C23 spellings use the same
+    lookup for expressions of proven shape in these identifier slots and in
+    cleanup's expression slot, before a placement warning or a handler could
+    consume the attribute. A parser error drops that item and continues
+    with the rest of the list and declaration. A function chunk's lists
+    are read with the prototype's names still in scope. The reading gives up,
     keeping main's error, at what it doesn't follow, one example each:
     - an argument that starts with an identifier: `mode(y + 1)` (clang's
       "expected ')'"); malloc's, which clang reads as an expression all the
@@ -12031,10 +12036,9 @@ arguments against the function. The checker now gives these as clang does.
       identifier but is more, whose "expected ')'" skips clang's list:
       `cpu_dispatch(ivybridge, (int)countr, (int)y)`,
       `mode(a + 1), mode((int)y)`;
-    - a C23 attribute's argument, whose syntax the checker's parser doesn't
-      check, so clang's syntax errors may come instead
-      (`[[gnu::mode(-1 y)]]`): `[[gnu::mode(sizeof y)]]` keeps main's error
-      too;
+    - a C23 attribute whose balanced tokens don't prove the operand and
+      operator shape checked here, for example `[[gnu::mode(-1 y)]]` or
+      an array type with a grouped pointer `[[gnu::mode(sizeof(int (*)[y]))]]`;
     - a name where clang's lookup may find a record's member, which the
       bindings don't hold: in a struct's or a union's braces, or in the GNU
       lists right after its `}`, which clang reads in the record's scope
