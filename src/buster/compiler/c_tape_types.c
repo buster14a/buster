@@ -3354,12 +3354,13 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
 // -Waddress-of-packed-member does, and a cast to a pointer to bytes or void, which clang takes as said on purpose,
 // doesn't. The record's own members (its layout, initializers, -g's entries) keep the type: only the lookup's slot has
 // the copy, so a member access costs what it did. (Narrower than clang: a record, an array or a pointer member, the
-// address compared, in sizeof's operand or cast to another aligned pointer.)
+// address compared, in sizeof's operand or cast to another aligned pointer.) Under -w there is no warning to leave for,
+// and an incompatible pointer is an error -w keeps: the member keeps its type (the RAD Debugger's PE headers).
 static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view(TapeCC* cc, uint32_t type)
 {
     const uint32_t cls = tape_cc_class(cc, type);
     uint32_t view = type;
-    if ((type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_align(cc, type) > 1u && cls != TAPE_CLASS_RECORD && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_BITFIELD &&
+    if (!cc->request->quiet && (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_align(cc, type) > 1u && cls != TAPE_CLASS_RECORD && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_BITFIELD &&
         cls != TAPE_CLASS_FUNCTION)
     {
         const uint32_t copy = tape_cc_type_new(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT], cls);

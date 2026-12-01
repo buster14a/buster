@@ -2987,3 +2987,30 @@
           "    return (long)s.v + s.c + t[0].w * 3 + t[1].w + t[1].k + (long)(table[0].x % 1009) + (long)(table[1].x % 1013) + table[1].k + (long)sizeof(struct S) * 1000000 + (long)sizeof(struct T) * 100000 + (long)sizeof table * 10000000;\n"
           "}\n",
     },
+    {
+        .name = "packed members' addresses as plain pointers, under -w (no packed views: tape_cc_packed_view)",
+        .argument = 3,
+        .expected = INT64_C(5572),
+        .source =
+          "struct __attribute__((packed)) Header { char tag; unsigned check_sum; long base; };\n"
+          "struct Late { int a; int b; } __attribute__((packed));\n"
+          "struct Member { char c; long v __attribute__((packed)); };\n"
+          "static struct Header header = { 1, 2, 3 };\n"
+          "static long sum(const unsigned* check, const long* base)\n"
+          "{\n"
+          "    return (long)*check * 10 + *base;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Late late = { 4, 5 };\n"
+          "    struct Member member = { 6, 7 };\n"
+          "    unsigned* check_sum = &header.check_sum;\n"
+          "    long* base = &header.base;\n"
+          "    int* b = &late.b;\n"
+          "    long* v = &member.v;\n"
+          "    *check_sum += (unsigned)x;\n"
+          "    *b *= (int)x;\n"
+          "    *v -= x;\n"
+          "    return sum(check_sum, base) + *b * 100 + *v * 1000 + late.b + member.v;\n"
+          "}\n",
+    },

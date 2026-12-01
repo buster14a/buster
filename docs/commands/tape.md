@@ -622,7 +622,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   an integer or to a pointer to bytes or void, or a conversion to `void*`, which clang takes as said on purpose,
   doesn't. A record packed after its body gives its members' slots their views; one with an anonymous member leaves, as
   does a packed bit-field member. Narrower than clang: a record, an array or a pointer member, and the address
-  compared, in sizeof's operand or cast to another aligned pointer.
+  compared, in sizeof's operand or cast to another aligned pointer. Under `-w` there are no views: the warning is off,
+  and the incompatible pointer they make would be an error `-w` keeps (the RAD Debugger's PE headers take such
+  addresses).
 - **Packed bit-fields at a record's end**: a packed bit-field whose unit (4 or 8 bytes, placed from the record's
   start) would pass its record's end keeps the unit's bytes that are in the record (TapeType.count: 3, or 5 to 7) and
   is read and written in an 8-byte unit's code as two overlapping loads and stores of 2 or 4 bytes
