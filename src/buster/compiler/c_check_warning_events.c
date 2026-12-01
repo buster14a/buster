@@ -320,6 +320,7 @@ enum
     // A file-scope definition with external linkage and no preceding non-defining declaration (#2222).
     CHECK_WARNING_ID_MISSING_VARIABLE_DECLARATIONS,
     CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES,
+    CHECK_WARNING_ID_ENUM_FORWARD_REFERENCE,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -713,6 +714,7 @@ typedef enum CheckWarningEventKind
     // before decay, data its graph node, token the initializer's first token, detail the selected member (or 0).
     CHECK_WARNING_EVENT_INITIALIZER_POINTER,
     CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES,
+    CHECK_WARNING_EVENT_ENUM_FORWARD_REFERENCE,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 

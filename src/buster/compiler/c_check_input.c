@@ -5860,6 +5860,92 @@ static const CheckInputAttribute* check_input_enum_mode(const CheckInputAttribut
     return result;
 }
 
+static TypeId check_input_tag_allocate(CheckInputReader* reader, uint8_t kind, uint32_t name, uint32_t declaration, bool body)
+{
+    const TypeId type = check_input_type_result(reader, type_tag(reader->types, kind, name));
+    if (type != 0)
+    {
+        const uint32_t tag = reader->types->types.index[type_index(type)];
+        reader->tag_completions[tag] = BUSTER_CHECK_NONE;
+        // A deferred body's tag can take an index that an earlier body on its lane had.
+        reader->enum_fixed[tag] = BUSTER_CHECK_ENUM_NONE;
+        reader->tag_declared[tag] = declaration;
+        if (reader->transparent_unions != NULL)
+        {
+            reader->transparent_unions[tag] = 0;
+        }
+        // A new named tag or enum declared in a prototype's scope is invisible outside it. A C23
+        // definition can be redefined compatibly outside the prototype.
+        if (reader->prototype_depth != 0 && (name != 0 || kind == BUSTER_TYPE_KIND_ENUM) &&
+            !(reader->parser->language.standard >= 2023 && body))
+        {
+            const CheckWarningEvent event =
+            {
+                .id = CHECK_WARNING_ID_VISIBILITY,
+                .kind = CHECK_WARNING_EVENT_PROTOTYPE_TAG,
+                .token = declaration,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                .completion = declaration,
+                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .first_type = type },
+            };
+            check_input_warning_event(reader, &event, NULL, 0);
+        }
+    }
+    return type;
+}
+
+static bool check_input_tag_publish(CheckInputReader* reader, TypeId type, uint32_t name, uint32_t declaration, uint32_t point, uint32_t depth, bool valid)
+{
+    reader->declared_types[declaration] = type;
+    reader->declaration_kinds[declaration] = C_BINDING_TAG_KIND;
+    reader->output->declarations[declaration] = declaration;
+    if (valid && name != 0 && c_bindings_declare(&reader->bindings, C_BINDING_TAG, name, C_BINDING_TAG_KIND, declaration, point, depth) == 0)
+    {
+        reader->output->resource = true;
+        valid = false;
+    }
+    return valid;
+}
+
+// The attribute's shape reader has proven a plain elaborated tag name. Its reference shares allocation
+// and publication with declarations; there are no attributes, fixed enum bases or definitions to read.
+static TypeId check_input_tag_reference(CheckInputReader* reader, uint32_t token, uint8_t kind, uint32_t binding)
+{
+    TypeId type = check_input_memo_get(reader, reader->tag_types, token);
+    if (type == 0)
+    {
+        const uint32_t declaration = token + 1;
+        const uint32_t name = reader->parser->tokens.names[declaration];
+        bool valid = true;
+        if (binding != 0)
+        {
+            const uint32_t previous = reader->bindings.declaration[binding - 1];
+            type = reader->declared_types[previous];
+            valid = type != 0 && type_kind(reader->types, type) == kind;
+            reader->output->declarations[declaration] = previous;
+            reader->declared_types[declaration] = type;
+        }
+        else
+        {
+            type = check_input_tag_allocate(reader, kind, name, declaration, false);
+            valid = check_input_tag_publish(reader, type, name, declaration, token + 2, check_input_declaration_depth(reader), type != 0);
+        }
+        if (valid)
+        {
+            reader->ignored[token] = true;
+            reader->ignored[declaration] = true;
+            check_input_memo_set(reader, reader->tag_types, token, type);
+            check_input_memo_set(reader, reader->tag_ends, token, token + 2);
+        }
+        else
+        {
+            type = 0;
+        }
+    }
+    return type;
+}
+
 static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token, uint32_t end, bool definition)
 {
     const Parser* parser = reader->parser;
@@ -6054,37 +6140,12 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
         }
         else if (valid)
         {
-            type = check_input_type_result(reader, type_tag(reader->types, kind, anonymous ? 0 : name));
+            const uint32_t published_name = anonymous ? 0 : name;
+            type = check_input_tag_allocate(reader, kind, published_name, declaration, body);
             valid = type != 0;
             if (valid)
             {
                 const uint32_t tag = reader->types->types.index[type_index(type)];
-                reader->tag_completions[tag] = BUSTER_CHECK_NONE;
-                // A deferred body's tag takes an index that an earlier body on its lane may have had (c_check_deferred.c).
-                reader->enum_fixed[tag] = BUSTER_CHECK_ENUM_NONE;
-                reader->tag_declared[tag] = declaration;
-                if (reader->transparent_unions != 0)
-                {
-                    reader->transparent_unions[tag] = 0;
-                }
-                // A tag that a prototype's list (or an old-style definition's declarations) declares first, named or an
-                // enum, which no declaration outside the function names: clang's ActOnTag warns of it (-Wvisibility, at its
-                // name, an unnamed enum's keyword), but for a C23 definition, which a compatible one outside may redefine.
-                // An enum's redefinition there is an unnamed enum's, warned of too, at the name.
-                if (reader->prototype_depth != 0 && ((name != 0 && !anonymous) || kind == BUSTER_TYPE_KIND_ENUM) && !(c23 && body))
-                {
-                    const CheckWarningEvent event =
-                    {
-                        .id = CHECK_WARNING_ID_VISIBILITY,
-                        .kind = CHECK_WARNING_EVENT_PROTOTYPE_TAG,
-                        .token = declaration,
-                        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
-                        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
-                        .completion = declaration,
-                        .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .first_type = type },
-                    };
-                    check_input_warning_event(reader, &event, NULL, 0);
-                }
                 if (fixed)
                 {
                     // Complete here: at the `{` or the `;` after the base.
@@ -6123,14 +6184,7 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
                     }
                 }
             }
-            reader->declared_types[declaration] = type;
-            reader->declaration_kinds[declaration] = C_BINDING_TAG_KIND;
-            reader->output->declarations[declaration] = declaration;
-            if (valid && name != 0 && !anonymous && c_bindings_declare(&reader->bindings, C_BINDING_TAG, name, C_BINDING_TAG_KIND, declaration, i, depth) == 0)
-            {
-                reader->output->resource = true;
-                valid = false;
-            }
+            valid = check_input_tag_publish(reader, type, published_name, declaration, i, depth, valid);
         }
         // The tag's attributes as clang's ActOnTag takes them (#147): a definition's with its earlier declarations', a
         // declaration's or a reference's kept for its definition or warned of after it; those after a reference's name are
@@ -6152,8 +6206,8 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
     return type;
 }
 
-// Attribute operands may contain tag references themselves. Identity creation has no evaluator dependency;
-// declaration-time expressions schedule their attribute work explicitly and use that acyclic entry point.
+// Tag declarations collect attributes before choosing their identity. A plain attribute-operand reference
+// uses the allocation and publication helpers through check_input_tag_reference.
 static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t end, bool definition)
 {
     TypeId type = check_input_memo_get(reader, reader->tag_types, token);

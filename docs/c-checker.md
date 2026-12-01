@@ -12207,8 +12207,8 @@ arguments against the function. The checker now gives these as clang does.
     keeping main's error, at what it doesn't follow, one example each:
     - in a GNU prefix or C23 list, an identifier slot with a trailing operator:
       `mode(y + 1)` (clang's "expected ')'");
-    - a tag, a brace, `_Generic` or `_Atomic`:
-      `mode(sizeof(struct S *) + y)`;
+    - an inline tag definition, a brace, `_Generic` or `_Atomic`, as in
+      `mode(sizeof(struct S { int field; } *) + y)`;
     - a call's or a function declarator's parentheses, or nested
       grouping in an abstract declarator;
     - a declarator's name or a label's address: `mode(&&lab + y)`;
@@ -12239,6 +12239,13 @@ arguments against the function. The checker now gives these as clang does.
     balanced arguments. Its warning completes with the type query or after
     the cast's simple operand resolves. A rejected cast operand suppresses
     that warning.
+
+    A named tag in a bounded type operand uses its ordinary tag identity, so
+    `mode(sizeof(struct S *) + y)` introduces `S` if needed and finds `y`
+    in the surrounding expression's scope. A bare incomplete tag query or a
+    different tag kind gives its error before lookup of later names. Array
+    declarators in these operands prove the lookup shape. Their full semantic
+    diagnostics still need declarator evaluation.
 
     Pasted operands retain the expansion notes and virtual scratch line.
     The name's diagnostic uses its lexed start. An adjacent line splice
