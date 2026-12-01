@@ -1646,8 +1646,8 @@ static void check_driver_unparsed_strings(const Parser* parser, Preprocessor* pp
 // The literals a rejected unit's reader left unread (#1447): from where its error stopped the walk
 // (CheckInput.walk_end), and past its last report's token and the string literals adjacent to it, read as the unchecked
 // rest of a failed parse is (check_driver_unparsed_literals, check_driver_unparsed_strings): each literal's errors and
-// warnings, which clang's literal parsers give whatever came before.
-static void check_driver_unread_literals(const Parser* parser, Preprocessor* pp, const CheckInput* input, Arena* scratch)
+// warnings, which clang's literal parsers give whatever came before. Returns the first token of that suffix.
+static uint32_t check_driver_unread_literals(const Parser* parser, Preprocessor* pp, const CheckInput* input, Arena* scratch)
 {
     uint32_t begin = input->walk_end;
     for (uint32_t r = 0; r < input->report_count; r += 1)
@@ -1663,6 +1663,7 @@ static void check_driver_unread_literals(const Parser* parser, Preprocessor* pp,
         check_driver_unparsed_literals(parser, pp, begin, scratch);
         check_driver_unparsed_strings(parser, pp, begin, scratch);
     }
+    return begin;
 }
 
 // Whether the tokens from `first` to `end`, any parentheses around them peeled, are string literals whose escape sequences
@@ -9669,7 +9670,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
                                                    const uint32_t* errors, uint32_t error_count,
                                                    const CBodyRange* ranges, uint32_t body_count, const uint8_t* bodies, uint8_t* mask, const uint8_t* edits,
                                                    const uint8_t* casts, const uint8_t* incomplete, const uint8_t* skipped, const uint32_t* owners,
-                                                   bool whole, bool scalar, bool return_warning,
+                                                   bool whole, uint32_t unread_literals, bool scalar, bool return_warning,
                                                    CheckWarningSeverity return_baseline,
                                                    uint64_t parse_error, CheckCommonShiftWarnings* shifts,
                                                    const CheckWarningEvents* first, const CheckWarningEvents* first_graph, uint32_t stop,
@@ -9854,8 +9855,13 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             const uint32_t index = phase == 0 ? i : phase == 1 ? i - input.report_count : i - input.report_count - stream.report_count;
             const uint32_t token = phase == 0 ? input.reports[index].token : phase == 1 ? stream.reports[index].token : control.constraints[index].token;
             const uint32_t at = token < view_count && edited ? view.to_original[token] : token;
-            const bool literal = phase == 0 && at < count && at >= unit_stop &&
-                                 (input.reports[index].message == CHECK_INPUT_LITERAL || input.reports[index].message == CHECK_INPUT_WIDE_LITERAL);
+            const CheckInputMessage message = phase == 0 ? input.reports[index].message : CHECK_INPUT_UNSUPPORTED;
+            const bool literal = at < count && at >= unit_stop &&
+                                 (message == CHECK_INPUT_LITERAL || message == CHECK_INPUT_WIDE_LITERAL);
+            // The original reading prints its unread string diagnostics. The operand view still needs
+            // these tokens in its next round to advance past the rejected attributes and assertions.
+            const bool unread_escape = at >= unread_literals &&
+                                       (message == CHECK_INPUT_UNEVALUATED_ESCAPE || message == CHECK_INPUT_UNEVALUATED_KEPT);
             // (Not a repaired view's error at its synthetic or incomplete statements', which may be the view's: CheckCommonView.)
             const bool fresh = at < count && !literal && check_common_view_keeps(parser, token) && !check_driver_rejected_known(errors, error_count, at) &&
                                !check_driver_rejected_known(found, *found_count, at) &&
@@ -9868,7 +9874,10 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
                 found[(*found_count)++] = at;
                 if (phase == 0)
                 {
-                    reports[published.report_count++] = input.reports[index];
+                    if (!unread_escape)
+                    {
+                        reports[published.report_count++] = input.reports[index];
+                    }
                 }
                 else if (phase == 1)
                 {
@@ -10126,8 +10135,8 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     arena_pop_to(scratch, events_mark);
     // Where a reader's error stopped the first reading's walk (`stop`), the second's reports and warnings from there on,
     // which are its warnings alone: it has no error. (Not a repaired view's, whose reports' whitelist is the view's own
-    // tokens': check_repair_input_report.)
-    if (valid && stop < view_count && unit_view.complete == NULL)
+    // tokens': check_repair_input_report.) The new bodyless operand pass skips a suffix already published by the original reading.
+    if (valid && unread_literals >= count && stop < view_count && unit_view.complete == NULL)
     {
         check_driver_reports_from(parser, original, pp, publication_end, &input, &stream, &types, NULL, NULL, NULL, 0, NULL, 0, false, NULL, false, stop, scratch);
     }
@@ -10171,8 +10180,8 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
                                          const uint32_t* errors, uint32_t error_count, const CheckDriverConversionSite* sites, uint32_t site_count,
                                          const uint8_t* nonconstant, bool scalar, bool return_warning,
                                          CheckWarningSeverity return_baseline, uint64_t parse_error,
-                                         CheckCommonShiftWarnings* shifts, const CheckWarningEvents* first, const CheckWarningEvents* first_graph, uint32_t stop,
-                                         uint32_t publication_end, Arena* arena, Arena* scratch)
+                                         CheckCommonShiftWarnings* shifts, const CheckWarningEvents* first, const CheckWarningEvents* first_graph,
+                                         uint32_t stop, uint32_t unread_literals, uint32_t publication_end, Arena* arena, Arena* scratch)
 {
     const Parser* parser = unit;
     const uint32_t count = parser->tokens.count;
@@ -10507,13 +10516,16 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         memset(incomplete, 0, (uint64_t)count + 1);
         const bool operands = ready && edited &&
                               check_driver_rejected_operands(parser, first_input, first_types, owners, edits, error_marks, known, known_count, casts, incomplete, scratch);
+        // The extra bodyless reading publishes recovered operands. With no operands it could
+        // only rediscover diagnostics already handled by the original reading.
+        ready = ready && (whole_declaration_fallback || operands);
         round = ready && edited ? check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete,
-                                                             skipped, owners, false,
+                                                             skipped, owners, false, whole_declaration_fallback ? count : unread_literals,
                                                              scalar,
                                                              return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh,
                                                              fresh_capacity, &added, &quiet, arena, scratch) :
                                   CHECK_DRIVER_ROUND_FAILED;
-        if (operands && round == CHECK_DRIVER_ROUND_FAILED)
+        if (whole_declaration_fallback && operands && round == CHECK_DRIVER_ROUND_FAILED)
         {
             for (uint32_t token = 0; token <= count; token += 1)
             {
@@ -10522,7 +10534,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             }
             added = 0;
             round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete, skipped, owners,
-                                               false, scalar,
+                                               false, count, scalar,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity, &added,
                                                &quiet, arena, scratch);
         }
@@ -10554,7 +10566,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         if (ready && round == CHECK_DRIVER_ROUND_FAILED && fallback != NULL && check_lazy_mask_valid(unit, fallback))
         {
             round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, fallback, fallback_view, NULL, NULL, NULL, NULL,
-                                               whole,
+                                               whole, count,
                                                scalar,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity,
                                                &added, &quiet, arena, scratch);
@@ -15647,12 +15659,13 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         check_common_rejected_initializer_commas(checking, pp, &input, &stream, &types, rejected_initializer_roots, scratch);
                     }
                     original_pragmas_printed = true;
+                    uint32_t unread_literals = tokens;
                     if (ready && !quiet && !parse_failed && !repairing && !prefix_only && checking == recovered && input.report_count != 0 &&
                         input.walk_end != 0 && input.walk_end < tokens && !pp->fatal)
                     {
                         // The literals past where the reader's error stopped it (#1447): clang's literal parsers diagnose them as
                         // they do the unchecked rest of a failed parse.
-                        check_driver_unread_literals(checking, pp, &input, scratch);
+                        unread_literals = check_driver_unread_literals(checking, pp, &input, scratch);
                     }
                     if (input_valid && dump && !prefix_only)
                     {
@@ -15786,7 +15799,8 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                                                          return_warning, baseline, parse_error,
                                                          &shift_warnings,
                                                          &input.warning_events, &stream.warning_events,
-                                                         input.walk_end != 0 && input.diagnostic_limits == NULL ? input.walk_end : tokens, publication_end, arena,
+                                                         input.walk_end != 0 && input.diagnostic_limits == NULL ? input.walk_end : tokens,
+                                                         unread_literals, publication_end, arena,
                                                          scratch);
                             check_common_view = (CheckCommonView){ 0 };
                         }

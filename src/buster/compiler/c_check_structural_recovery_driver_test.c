@@ -319,6 +319,13 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "extern int alias_error __attribute__((alias(\"s\"))) = (printf(\"%d\", 4.5), s.b);\n"
         "extern int unresolved[] = { missing };\n"
         "extern int valid = (1, 2);\n",
+        // The extra operand reading coexists with the original reading's recovery of later string literals.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "static int scalar = (printf(\"%d\", 1.5), s.b);\n"
+        "const char *str = \"\\x123\";\n"
+        "__attribute__((deprecated(\"\\e\"))) int y;\n"
+        "_Static_assert(1, \"\\q\");\n",
         // At block scope the independent construction warnings survive. The incomplete comparison and the
         // valid formats stay quiet, and the replacement is never planned as a static initializer.
         // The file-scope control warns before its constant-initialization error.
