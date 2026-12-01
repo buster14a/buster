@@ -403,6 +403,28 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "void g8(void *const PS);\nvoid g8(void *const PS);\n" },
         // A function with a pass_object_size parameter has no address: every use but a call's callee through parentheses, and
         // sizeof's and typeof's operands, is clang's error, at its first such parameter, after an enable_if's (#1844).
+        // clang's parser refuses a standard attribute's argument list once read (ParseCXX11AttributeArgs, #1844): fallthrough's
+        // and noreturn's, any spelling, and maybe_unused's as written can have none, even an empty one; deprecated's and
+        // nodiscard's (as written) can't be empty. Each is its error at the `(`, and drops the attribute; a scoped one's count
+        // is Sema's, after its subject, and _Noreturn's is named.
+        { "standard attributes' argument lists",
+          "int f(int x) {\nswitch (x) {\ncase 0: x++; [[fallthrough(1)]];\ncase 1: x++; [[__fallthrough__()]];\ncase 2: x++; [[gnu::fallthrough(1)]];\n"
+          "case 3: x++; __attribute__((fallthrough(1)));\ncase 4: x++; [[gnu::fallthrough(1)]] x++;\ncase 5: return 1;\n}\nreturn 0;\n}\n"
+          "[[noreturn(1)]] void g(void);\n[[__noreturn__()]] void g2(void);\n[[maybe_unused()]] int h;\n[[__maybe_unused__(1)]] int h2;\n"
+          "[[deprecated()]] int a;\n[[nodiscard()]] int b(void);\n[[_Noreturn(1)]] void e(void);\n[[gnu::noreturn(1)]] void e2(void);\n"
+          "int p(int x) { [[fallthrough()]]; return x; }\n" },
+        // A standard attribute's arguments that fail to parse drop it, and clang's parser checks the attribute parsed before it
+        // instead, by that one's count, after the arguments' error (#1844); one parsed after a failed one has none before it.
+        { "a failed standard attribute's list checks the one before it", "[[deprecated(\"a\"), maybe_unused(missing)]] int y;\n" },
+        { "a failed string literal checks the attribute before it", "[[maybe_unused, deprecated(missing)]] int q;\n" },
+        { "a failed attribute before a failed list", "[[deprecated(1), maybe_unused(missing)]] int r;\n" },
+        // fallthrough off a statement is clang's error at each declarator, a parameter's and a label's too, before its count's,
+        // and the unit is read on past it (#1844).
+        { "fallthrough on declarations",
+          "[[fallthrough]] int a, b;\n__attribute__((fallthrough)) int c, d;\nint e [[fallthrough]], f;\nint g __attribute__((fallthrough)), h;\n"
+          "struct S { [[fallthrough]] int m; };\nvoid k(int p [[fallthrough]]);\n[[gnu::fallthrough(1)]] int n;\n__attribute__((fallthrough(2))) int o;\n"
+          "int q(int x) { lbl: __attribute__((fallthrough)) return x; }\n"
+          "int r(int x) { switch (x) { case 0: x++; [[gnu::fallthrough]] x++; case 1: return 0; } return 1; }\nint s(void) { return undeclared; }\n" },
         { "addresses of functions with pass_object_size",
           "void f(int *const __attribute__((pass_object_size(0))) p);\n"
           "void h(int *, int *const __attribute__((pass_object_size(1))) p) __attribute__((enable_if(p != 0, \"p\")));\n"

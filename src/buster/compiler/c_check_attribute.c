@@ -425,6 +425,12 @@ struct CheckInputAvailabilityParse
 #define BUSTER_CHECK_COUNT_EXACT 1
 #define BUSTER_CHECK_COUNT_LEAST 2
 #define BUSTER_CHECK_COUNT_MOST 3
+// clang's parser's errors of a C23 standard attribute's argument list (#1844, ParseCXX11AttributeArgs'
+// IsBuiltInOrStandardCXX11Attribute), at its `(`, the attribute named as written (the report's `attribute`): one that takes
+// none has "attribute 'X' cannot have an argument list", even an empty one; one that takes some, an empty one,
+// "parentheses must be omitted if 'X' attribute's argument list is empty".
+#define BUSTER_CHECK_COUNT_FORBIDDEN 4
+#define BUSTER_CHECK_COUNT_EMPTY 5
 
 typedef struct CheckInputUnknownAttribute CheckInputUnknownAttribute;
 struct CheckInputUnknownAttribute
@@ -3412,6 +3418,31 @@ static bool check_input_attribute_musttail(CheckInputReader* reader, CheckInputA
     return valid;
 }
 
+// clang's fallthrough off a statement (#1844): a declaration's (a label's among them) is "'X' attribute cannot be applied
+// to a declaration", before its argument count is checked, for each declarator, as musttail's (above). A statement's
+// subject and count are checked after reading the statement (check_input_statement_attribute_kinds).
+static bool check_input_attribute_fallthrough(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute)
+{
+    const bool valid = reader->statement_attributes;
+    if (!valid)
+    {
+        const uint32_t before = reader->output->report_count;
+        check_input_report_argument(reader, attribute->first, CHECK_INPUT_ATTRIBUTE_ARGUMENT, CHECK_ARGUMENT_INVALID_ON_DECLARATION);
+        if (reader->output->report_count > before)
+        {
+            reader->output->reports[before].attribute = attribute->first;
+            reader->output->reports[before].declaration_attribute_argument = true;
+        }
+        if (attributes->error == CHECK_ATTRIBUTE_ERROR_NONE)
+        {
+            attributes->error = CHECK_ATTRIBUTE_ERROR_SUBJECT;
+            attributes->error_first = attribute->first;
+            attributes->error_end = attribute->end;
+        }
+    }
+    return valid;
+}
+
 // The counted_by family's argument as clang's parser reads it (#148, ParseBoundsAttribute): one expression in
 // parentheses. Without them, its count's error ("takes at least 1 argument"), at the name; with nothing in them, "argument
 // required after attribute" at the `)`. With a second argument, the first is the argument, as clang's parser keeps it, and
@@ -4721,6 +4752,14 @@ static bool check_input_attribute_in_type_name(const Parser* parser, uint32_t fi
     return check_input_attribute_type_name_end(parser, first) != BUSTER_CHECK_NONE;
 }
 
+// Whether `report` is clang's parser's failure of an attribute's arguments, which drops the attribute (#1844): an escape
+// sequence's error, an undeclared name, or a string literal's absence where one is read.
+static bool check_input_attribute_parse_failure(const CheckInputReport* report)
+{
+    return report->message == CHECK_INPUT_UNEVALUATED_ESCAPE || report->message == CHECK_INPUT_UNDECLARED ||
+           (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_STRING_LITERAL);
+}
+
 // clang's parser after a C23 standard attribute's arguments failed (#147, ParseCXX11AttributeArgs, deprecated's or
 // nodiscard's escape sequence): it checks the last attribute its specifier sequence parsed before, by that one's
 // argument count, as if it had been given the failed one's empty list, "parentheses must be omitted if 'X' attribute's
@@ -4762,16 +4801,18 @@ static uint32_t check_input_attribute_standard_previous(CheckInputReader* reader
         const uint32_t name = scoped ? t + 3 : t;
         const bool argued = !separator && name + 1 < item && kinds[name + 1] == PARSE_KIND_L_PAREN;
         const uint32_t close = argued ? parser->tree.parents[name + 1] : name;
+        // Dropped by a failed parse of its arguments (#1844): an escape's error, an undeclared name or a string literal's
+        // absence in them.
         bool dropped = false;
         for (uint32_t r = 0; argued && r < reader->output->report_count; r += 1)
         {
             const CheckInputReport* report = reader->output->reports + r;
-            dropped |= report->message == CHECK_INPUT_UNEVALUATED_ESCAPE && report->token > name + 1 && report->token < close;
+            dropped |= check_input_attribute_parse_failure(report) && report->token > name + 1 && report->token < close;
         }
         for (uint32_t r = 0; argued && !dropped && r < reader->output->recovered_count; r += 1)
         {
             const CheckInputReport* report = reader->output->recovered_reports + r;
-            dropped = report->message == CHECK_INPUT_UNEVALUATED_ESCAPE && report->token > name + 1 && report->token < close;
+            dropped = check_input_attribute_parse_failure(report) && report->token > name + 1 && report->token < close;
         }
         if (!separator && !dropped)
         {
@@ -4785,6 +4826,30 @@ static uint32_t check_input_attribute_standard_previous(CheckInputReader* reader
         t = separator ? t + 1 : close > name && close < item ? close + 1 : name + 1;
     }
     return result;
+}
+
+// The attribute check_input_attribute_standard_previous found (its first token `previous_first`), which clang's parser made
+// invalid, is no more: the last record kept, or the last unknown one, where it is that one. None for BUSTER_CHECK_NONE.
+static void check_input_attribute_drop_previous(CheckInputAttributes* attributes, uint32_t previous_first)
+{
+    if (previous_first != BUSTER_CHECK_NONE && attributes->count != 0 && attributes->records[attributes->count - 1].first == previous_first)
+    {
+        attributes->count -= 1;
+    }
+    else if (previous_first != BUSTER_CHECK_NONE && attributes->unknown_end != NULL && attributes->unknown_end->first == previous_first)
+    {
+        CheckInputUnknownAttribute* before = NULL;
+        for (CheckInputUnknownAttribute* unknown = attributes->unknown_begin; unknown != attributes->unknown_end; unknown = unknown->next)
+        {
+            before = unknown;
+        }
+        attributes->unknown_end = before;
+        attributes->unknown_begin = before != NULL ? attributes->unknown_begin : NULL;
+        if (before != NULL)
+        {
+            before->next = NULL;
+        }
+    }
 }
 
 // One attribute's handler's errors, which phase 1 of #1447's semantic recovery can carry past (check_input_attribute_recover):
@@ -5107,7 +5172,8 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
     bool scoped = false;
     bool clang_scope = false;
     bool unknown = false;
-    // Whether an argument's escape sequence dropped it (check_input_unevaluated_strings).
+    // Whether an argument's escape sequence dropped it (check_input_unevaluated_strings), or clang's parser did otherwise
+    // (a standard attribute's argument list, BUSTER_CHECK_COUNT_FORBIDDEN).
     bool escaped = false;
     String8 scope = { 0 };
     uint32_t scope_name = 0;
@@ -5303,25 +5369,73 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
                 report->attribute = found ? attribute.name_token : report->attribute;
                 report->value = found ? attribute.argument_first | (previous == 1 ? UINT64_C(1) << 32 : 0) : report->value;
             }
-            // The invalid one is no more: the last record kept, or the last unknown one, where it is that one.
-            if (previous != 0 && attributes->count != 0 && attributes->records[attributes->count - 1].first == previous_first)
+            check_input_attribute_drop_previous(attributes, previous != 0 ? previous_first : BUSTER_CHECK_NONE);
+        }
+        // A standard attribute's list as clang's parser checks it once read (BUSTER_CHECK_COUNT_FORBIDDEN and _EMPTY, #1844):
+        // fallthrough's and noreturn's, any spelling, and maybe_unused's as written take none; deprecated's, any spelling,
+        // and nodiscard's as written take one, which an empty list hasn't. The error makes it invalid: nothing more of it
+        // is checked or kept. (Scoped ones, gnu:: ones too, are Sema's to count.) A list of arguments is parsed first
+        // (check_input_attribute_parsed): where that fails, the parser drops this one and checks the attribute it parsed
+        // before it instead, as after an escape's error (check_input_attribute_standard_previous), that error after the
+        // arguments' own.
+        const String8 as_written = { (char*)reader->pp->table->records + reader->pp->table->spans[attribute.name].offset,
+                                     reader->pp->table->spans[attribute.name].length };
+        const bool listed = valid && standard && !scoped && !escaped && attribute.argument_first == attribute.name_token + 2;
+        const bool empty_list = listed && attribute.argument_first == attribute.argument_end;
+        const bool forbids = listed && (check_input_attribute_equal(name, "fallthrough") || check_input_attribute_equal(name, "noreturn") ||
+                                        check_input_attribute_equal(as_written, "maybe_unused"));
+        const bool required_list = empty_list && (check_input_attribute_equal(name, "deprecated") || check_input_attribute_equal(as_written, "nodiscard"));
+        CheckInputAttribute probe = attribute;
+        probe.kind = rule != 0 ? rule->kind : CHECK_ATTRIBUTE_UNKNOWN;
+        probe.schema = rule != 0 ? rule->schema : CHECK_ATTRIBUTE_NO_ARGUMENTS;
+        const uint8_t list_parse = forbids && !empty_list ? check_input_attribute_parsed(reader, attributes, &probe) : BUSTER_CHECK_PARSED_CLEAN;
+        // Arguments this can't tell parse (a type's, or what no simple expression's shape is) are the existing reader's
+        // to parse later, as before (#1844 leaves them its count's error or its parse's).
+        bool shaped = list_parse == BUSTER_CHECK_PARSED_CLEAN;
+        for (uint32_t argument = attribute.argument_first; forbids && !empty_list && shaped && argument < attribute.argument_end;)
+        {
+            uint32_t stop = argument;
+            while (stop < attribute.argument_end && parser->tokens.kinds[stop] != PARSE_KIND_COMMA)
             {
-                attributes->count -= 1;
+                stop = check_input_attribute_after_group(parser, stop, attribute.argument_end);
             }
-            else if (previous != 0 && attributes->unknown_end != NULL && attributes->unknown_end->first == previous_first)
+            shaped = check_input_attribute_expression_shape(reader, argument, stop);
+            argument = stop + 1;
+        }
+        // A string argument deprecated's or nodiscard's parser refused is a failed parse too (CHECK_ARGUMENT_STRING_LITERAL).
+        const bool string_failed = literal != BUSTER_CHECK_NONE && standard && !scoped && !escaped && attribute.argument_first == attribute.name_token + 2 &&
+                                   (check_input_attribute_equal(name, "deprecated") || check_input_attribute_equal(as_written, "nodiscard"));
+        uint32_t previous_first = BUSTER_CHECK_NONE;
+        uint32_t previous = 0;
+        if (list_parse == BUSTER_CHECK_PARSED_ERROR || string_failed)
+        {
+            uint32_t list_first = attribute.first;
+            while (list_first > 0 && parser->tree.depths[list_first - 1] >= parser->tree.depths[attribute.first])
             {
-                CheckInputUnknownAttribute* before = NULL;
-                for (CheckInputUnknownAttribute* unknown = attributes->unknown_begin; unknown != attributes->unknown_end; unknown = unknown->next)
-                {
-                    before = unknown;
-                }
-                attributes->unknown_end = before;
-                attributes->unknown_begin = before != NULL ? attributes->unknown_begin : NULL;
-                if (before != NULL)
-                {
-                    before->next = NULL;
-                }
+                list_first -= 1;
             }
+            previous = check_input_attribute_standard_previous(reader, list_first, attribute.first, &previous_first);
+        }
+        const bool parsed_list = forbids && (empty_list || shaped);
+        if (parsed_list || required_list || previous != 0)
+        {
+            const uint32_t before = reader->output->report_count;
+            const uint32_t code = previous != 0 ? (previous == 1 ? BUSTER_CHECK_COUNT_FORBIDDEN : BUSTER_CHECK_COUNT_EMPTY) :
+                                  forbids ? BUSTER_CHECK_COUNT_FORBIDDEN : BUSTER_CHECK_COUNT_EMPTY;
+            check_input_report_argument(reader, attribute.name_token + 1, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, code);
+            if (reader->output->report_count > before)
+            {
+                reader->output->reports[before].attribute = attribute.name_token;
+                // After the arguments' own errors, however their declaration completes them.
+                reader->output->reports[before].sort = previous != 0 ? attribute.argument_end : reader->output->reports[before].sort;
+            }
+            check_input_attribute_drop_previous(attributes, previous != 0 ? previous_first : BUSTER_CHECK_NONE);
+        }
+        // Dropped by the parser, as an escape's error drops one: its list and declaration go on without it.
+        if (parsed_list || required_list || list_parse == BUSTER_CHECK_PARSED_ERROR)
+        {
+            valid = false;
+            escaped = true;
         }
         // availability's and external_source_symbol's arguments in parentheses, which clang's parser reads its own way
         // (#1447, check_input_availability_parse and check_input_external_source_parse), with its errors and warnings, before
@@ -5608,6 +5722,15 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             if (parsed == BUSTER_CHECK_PARSED_ERROR)
             {
                 valid = false;
+            }
+            else if (rule->kind == CHECK_ATTRIBUTE_FALLTHROUGH && (count_check != BUSTER_CHECK_COUNT_NONE || !reader->statement_attributes))
+            {
+                // fallthrough keeps its kind, its count's error after its subject's (#1844): a declaration's here
+                // (check_input_attribute_fallthrough), a statement's once the statement is read, which must be empty
+                // (check_input_statement_attribute_kinds).
+                attribute.count_check = count_check;
+                attribute.count_bound = bound;
+                valid = check_input_attribute_fallthrough(reader, attributes, &attribute);
             }
             else if (parsed == BUSTER_CHECK_PARSED_CLEAN || (count_check != BUSTER_CHECK_COUNT_NONE && !type_attribute))
             {
@@ -6613,6 +6736,8 @@ static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAtt
         {
             // Fallthrough belongs to an attributed null statement, never a declaration or type. Its statement
             // consumer checks switch context separately; retaining it here must not silently accept a bad subject.
+            // Here it is clang's "'X' attribute cannot be applied to a declaration", before any count's error (#1844).
+            check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, CHECK_ARGUMENT_INVALID_ON_DECLARATION, 0);
             valid = false;
         }
         if (!valid)

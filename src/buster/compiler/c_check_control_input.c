@@ -867,11 +867,19 @@ static bool check_input_statement_attribute_kinds(CheckInputReader* reader, Chec
         }
         else if (kind == CHECK_ATTRIBUTE_FALLTHROUGH)
         {
-            valid = empty;
-            if (!valid)
+            // A statement that isn't empty first, then arguments' count (#1844, clang's subject and count checks in that
+            // order); either drops it, so that it is no fallthrough of the statement's.
+            valid = empty && attribute->count_check == BUSTER_CHECK_COUNT_NONE;
+            if (!empty)
             {
                 check_input_report(reader, attribute->first, CHECK_INPUT_FALLTHROUGH_STATEMENT);
             }
+            else if (!valid)
+            {
+                check_input_report_argument(reader, attribute->first, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, attribute->count_check | attribute->count_bound << 8);
+            }
+            attribute->kind = valid ? kind : CHECK_ATTRIBUTE_UNKNOWN;
+            attribute->ignored |= !valid;
         }
         else if ((kind == CHECK_ATTRIBUTE_NOINLINE || kind == CHECK_ATTRIBUTE_ALWAYS_INLINE) && !attribute->keyword && !check_input_statement_inline(reader, attribute))
         {

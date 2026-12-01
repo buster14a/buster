@@ -12079,6 +12079,28 @@ arguments against the function. The checker now gives these as clang does.
   `cpu_dispatch` require at least one identifier, `no_sanitize` at least one
   string, and `target_clones` requires a default target. Their zero-argument
   forms reach those checks after the subject instead of a generic refusal.
+- **Standard attributes' argument lists.** clang's parser checks a C23 standard
+  attribute's argument list once it is read (#1844, `ParseCXX11AttributeArgs`'
+  `IsBuiltInOrStandardCXX11Attribute`): `fallthrough` and `noreturn`, any
+  spelling, and `maybe_unused` as written can have none, even an empty one
+  ("attribute 'X' cannot have an argument list"); `deprecated`, any spelling,
+  and `nodiscard` as written can't have an empty one ("parentheses must be
+  omitted if 'X' attribute's argument list is empty"). The error is at the
+  `(`, the attribute named as written, and it drops the attribute, as an
+  argument's escape error does (`BUSTER_CHECK_COUNT_FORBIDDEN` and `_EMPTY`).
+  Arguments are parsed first: where that fails (an undeclared name, a
+  string literal deprecated's or nodiscard's lacks), clang's parser drops
+  the attribute and checks the one it parsed before it in the sequence
+  instead, by that one's count, as after an escape's error
+  (`check_input_attribute_standard_previous`, after the arguments' own
+  error). A list the reader can't parse itself (a syntax error, `(1+)`, or a
+  type name, `(sizeof(int))`) keeps the count's error or the later parse's.
+  A scoped one's count is Sema's, after its subject: `fallthrough` off a
+  statement, a label's and each declarator's, a parameter's too, is "'X'
+  attribute cannot be applied to a declaration"
+  (`check_input_attribute_fallthrough`, as musttail's), and on a statement
+  that isn't empty "only applies to empty statements", before "takes no
+  arguments"; `[[_Noreturn(1)]]`'s count error names it.
 - **Arguments' errors** (`CHECK_INPUT_ATTRIBUTE_ARGUMENT`, with
   c_check_attribute.c's `CheckAttributeArgumentError` in its detail). An
   argument a handler refuses is clang's error, in clang's words and at its

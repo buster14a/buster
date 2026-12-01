@@ -36,6 +36,8 @@ struct CheckAttributeFixture
     // check_input_attribute_recover): the attributes stay valid with no declaration error, the report is the unit's one
     // recovered report, and the attribute is dropped (left out of the list, or ignored).
     bool recovered;
+    // Read as a statement's attributes (CheckInputReader.statement_attributes), whose subjects its statement checks.
+    bool statement;
 };
 
 static void check_test_attribute_storage(CheckTest* test)
@@ -368,6 +370,7 @@ static void check_test_attribute_fixture(CheckTest* test, const CheckAttributeFi
             .types = &types.table,
             .arena = &storage,
             .scratch = &scratch,
+            .statement_attributes = fixture->statement,
         };
         reader.ignored = ready ? arena_push_array(&storage, parser.tokens.count + 1, 1, 1) : 0;
         ready &= reader.ignored != 0;
@@ -720,6 +723,8 @@ static __attribute__((noinline)) void check_test_attributes(CheckTest* test, con
     {
         {
             .name = "fallthrough object declaration subject",
+            // Recovered (#1844): clang's subject error, read on without the attribute (check_input_attribute_fallthrough).
+            .recovered = true,
             .source = "int x __attribute__((fallthrough));\n",
             .error = CHECK_ATTRIBUTE_ERROR_SUBJECT,
             .error_word = "fallthrough",
@@ -728,6 +733,8 @@ static __attribute__((noinline)) void check_test_attributes(CheckTest* test, con
         },
         {
             .name = "fallthrough function declaration subject",
+            // Recovered (#1844): clang's subject error, read on without the attribute (check_input_attribute_fallthrough).
+            .recovered = true,
             .source = "int f(void) __attribute__((fallthrough));\n",
             .error = CHECK_ATTRIBUTE_ERROR_SUBJECT,
             .error_word = "fallthrough",
@@ -740,6 +747,7 @@ static __attribute__((noinline)) void check_test_attributes(CheckTest* test, con
             .source = "int f(int x){switch(x){case 0:__attribute__((fallthrough));case 1:return x;default:return 0;}}\n",
             .count = 1,
             .last_kind = CHECK_ATTRIBUTE_FALLTHROUGH,
+            .statement = true,
         },
         {
             .name = "empty GNU attributes",

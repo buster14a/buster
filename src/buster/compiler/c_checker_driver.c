@@ -6353,6 +6353,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             publication = publication < completed ? completed : publication;
                         }
                         const bool named = phase == 0 && located < count && parser->tokens.kinds[located] == PARSE_KIND_IDENTIFIER;
+                        // An argument count's attribute spelled by a keyword is named too (#1844: `[[_Noreturn(1)]]`).
+                        const bool keyword_named = phase == 0 && kind == CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT && located < count && parser->tokens.names[located] != 0;
                         // Its highlighted ranges (#2376), for the kinds whose branch below publishes it alone.
                         if (phase == 0)
                         {
@@ -6366,7 +6368,25 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         {
                             check_semantic_range(parser, pp, located, false);
                         }
-                        if (kind >= CHECK_INPUT_MUSTTAIL_ARGUMENTS && kind <= CHECK_INPUT_MUSTTAIL_STATEMENT && named)
+                        if (kind == CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT && (input->reports[index].detail & 0xffu) >= BUSTER_CHECK_COUNT_FORBIDDEN &&
+                            input->reports[index].attribute < count)
+                        {
+                            // A C23 standard attribute's argument list clang's parser refuses (#1844), at its `(`, the attribute
+                            // named as written.
+                            const uint32_t name = parser->tokens.names[input->reports[index].attribute];
+                            const int length = (int)intern_length(pp->table, name);
+                            const char* written = (const char*)intern_bytes(pp->table, name);
+                            if ((input->reports[index].detail & 0xffu) == BUSTER_CHECK_COUNT_FORBIDDEN)
+                            {
+                                pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "attribute '%.*s' cannot have an argument list", length, written);
+                            }
+                            else
+                            {
+                                pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "parentheses must be omitted if '%.*s' attribute's argument list is empty",
+                                                      length, written);
+                            }
+                        }
+                        else if (kind >= CHECK_INPUT_MUSTTAIL_ARGUMENTS && kind <= CHECK_INPUT_MUSTTAIL_STATEMENT && named)
                         {
                             // clang's musttail attribute where it doesn't go (#147), spelled as clang spells it there.
                             char spelling[96];
@@ -6378,7 +6398,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         else if ((kind == CHECK_INPUT_LABEL_ATTRIBUTE || kind == CHECK_INPUT_STATEMENT_ATTRIBUTE || kind == CHECK_INPUT_FALLTHROUGH_STATEMENT ||
                                   kind == CHECK_INPUT_ATTRIBUTE_SUBJECT || kind == CHECK_INPUT_ATTRIBUTE_OUT_OF_BOUNDS || kind == CHECK_INPUT_ATTRIBUTE_TYPES ||
                                   kind == CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT || kind == CHECK_INPUT_ATTRIBUTE_EXCLUSION || kind == CHECK_INPUT_ATTRIBUTE_INT_OR_BOOL ||
-                                  kind == CHECK_INPUT_ATTRIBUTE_INDEX_BOUNDS) && named)
+                                  kind == CHECK_INPUT_ATTRIBUTE_INDEX_BOUNDS) && (named || keyword_named))
                         {
                             // An attribute on a label or a statement that clang refuses there (#147), from its first token
                             // (a C23 one's scope), worded as clang's: a GNU one spelled as written, a C23 one as clang
