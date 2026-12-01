@@ -17,6 +17,15 @@ the maintainer's confirmation does not purport to grant anyone else's rights.
 
 ## Path and portion inventory
 
+The diagnostic-recovery corrections in `c_checker_driver.c` for #1447,
+their private driver checks, and the original runtime fixtures under
+`tests/checker/for-increment-recovery/`, `tests/checker/fatal-recovery/` and
+`tests/driver/hex_escape_recovery/unread-*.c` use the project default terms.
+Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` runs externally as the diagnostic
+and accepted-object oracle. No upstream implementation, fixture or generated
+data is imported.
+
 The invalid-identifier UCN recovery continuation of #1447 and the
 transparent-union printer and `regparm` continuations of #1844 use original
 project code and fixtures, with changes to the lexer retaining its component

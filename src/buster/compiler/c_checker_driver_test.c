@@ -10633,6 +10633,8 @@ static int run_checker_driver_tests(int argc, char** argv)
     }
     if (temporary && semantic_recovery_only)
     {
+        check_test_driver_fatal_recovery(&test, clang, executable != NULL ? executable : "./build/compiler", directory);
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/for-increment-recovery");
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/initializer-comma");
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/designator-recovery");
         check_test_driver_semantic_recovery(&test, clang, executable != NULL ? executable : "./build/compiler", directory);
@@ -10894,6 +10896,7 @@ static int run_checker_driver_tests(int argc, char** argv)
             check_test_driver_invalid_records(&test, clang, executable, directory);
             check_test_driver_format_matches(&test, clang, executable, directory);
             check_test_driver_hex_escape_recovery(&test, clang, executable, directory);
+            check_test_driver_warning_suite(&test, clang, executable, directory, "checker/for-increment-recovery", true);
             check_test_driver_semantic_recovery(&test, clang, executable, directory);
             check_test_driver_statement_recovery(&test, clang, executable, directory);
         }
