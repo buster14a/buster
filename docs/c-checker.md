@@ -716,7 +716,10 @@ does, each rule checked against clang's answers on probes of it:
   for the next measurement of `main.c`.
 - **`no_builtin`**, on a function's definition only: on another declaration of
   a function it is an error, and on anything else it is ignored, as clang has
-  it.
+  it. The definitions-only error leaves the function's type and other
+  attributes available, and the reader continues checking subsequent source.
+  Multiple lists on one declaration report this error at its last `no_builtin`
+  attribute. A shared list reports it for each function declarator.
 - **`unsigned _BitInt(1)`:** the declaration's specifiers read a `_BitInt`'s
   width alone, so that their own `unsigned` decides its signedness. A typedef
   of an unsigned `_BitInt` stays unsigned where it is used, which main didn't

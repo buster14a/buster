@@ -1966,6 +1966,9 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "[[clang::no_builtin(\"memcpy\")]] int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
         { "int x(int n) { return n; }\nstatic int f(int) __attribute__((weakref(\"x\")));\nint main(void) { return f(0); }\n", NULL },
         { "__attribute__((no_builtin(\"memcpy\"))) int f(void) { return 1; }\n", NULL },
+        // Recovery keeps the other attributes and the type through redeclarations.
+        { "int f(const char *, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2)));\n"
+          "int f(const char *, ...);\nint main(void) { return f(\"%d\", \"bad\"); }\n", NULL },
     };
     static const CheckAttributeOrderUnit ranges[] = {
         { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
@@ -1995,6 +1998,22 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "int g(void) {\n    missing;\n    int f(int x, ...) __attribute__((format(printf, 1, 2)));\n    return 0;\n}\n", NULL },
         { "int f(const char *, ...) __attribute__((format(printf, 1, 2)));\n", NULL },
         { "int f(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        // A definitions-only error leaves the declaration and the following source available for checking.
+        { "int f(int, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2), format(bar, 1, 2)));\n"
+          "int g = missing;\n", NULL },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\")));\ndouble f(void);\nint g = missing;\n", NULL },
+        { "int h(void) {\n    int f(int) __attribute__((no_builtin(\"memcpy\")));\n    f(0);\n    return missing;\n}\n", NULL },
+        { "[[clang::no_builtin(\"memcpy\")]] int f(int);\nint f(int);\nint g = missing;\n", "-Wfatal-errors" },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\"), no_builtin(\"memset\")));\nint g = missing;\n", NULL },
+        { "__attribute__((no_builtin(\"memcpy\"))) int a(void), b(void);\nint g = missing;\n", NULL },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\"), deprecated(\"use g\")));\n"
+          "int f(void);\nint h(void) { return f(); }\n", NULL },
+        { "__attribute__((no_builtin(\"printf\"), always_inline, target(\"default\"))) int f(void);\nint g = missing;\n", NULL },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\"), weakref(\"x\")));\n", NULL },
+        { "int f(void) __attribute__((weakref(\"x\"), no_builtin(\"memcpy\")));\n", NULL },
+        { "int f(void) __attribute__((no_builtin(1)));\nint g = missing;\n", NULL },
+        { "__attribute__((no_builtin(\"strlen\"))) int f(const char *s) { return __builtin_strlen(s) == 3; }\n"
+          "int main(void) { return !f(\"abc\"); }\n", NULL },
     };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);
