@@ -2980,7 +2980,8 @@ static uint32_t check_lower_operation_index(CheckLowerWriter* writer, const Tier
 {
     Tier0Operation baseline;
     const uint64_t evex = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512VL);
-    if ((writer->target.features & evex) != evex)
+    // A row of AVX-512F's own forms runs as it is at a target without AVX512VL (#3880, check_vector_wide_row).
+    if ((writer->target.features & evex) != evex && !check_vector_wide_row(&writer->target, row))
     {
         if (check_vector_baseline_row(&writer->target, row, &baseline))
         {
@@ -13644,10 +13645,12 @@ static void check_lower_x86_row_builtin(CheckLowerWriter* writer, uint32_t node)
     // 32-byte one on its halves (#2426), where it has a split and its halves' rows.
     const uint64_t evex = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512VL);
     const bool evex_target = (writer->target.features & evex) == evex;
-    // The reviewed baseline row of a target without them, computed once: the X86 entry below takes it as it is.
+    // The reviewed baseline row of a target without them, computed once: the X86 entry below takes it as it is. A row of
+    // AVX-512F's own forms at a target without AVX512VL (#3880, check_vector_wide_row) runs as it is.
     Tier0Operation baseline;
-    const bool based = reason == NULL && !reduce && !evex_target && check_vector_baseline_row(&writer->target, &row, &baseline);
-    const bool runs = reason == NULL && (reduce || evex_target || based);
+    const bool wide = reason == NULL && !reduce && !evex_target && check_vector_wide_row(&writer->target, &row);
+    const bool based = reason == NULL && !reduce && !evex_target && !wide && check_vector_baseline_row(&writer->target, &row, &baseline);
+    const bool runs = reason == NULL && (reduce || evex_target || wide || based);
     const bool lanes = !runs && constants && rule != NULL && !evex_target && rule->immediate_extra == 0 &&
                        check_lower_x86_lanes(writer, node, rule, immediate, rounded, rounded != BUSTER_CHECK_X86_NO_IMMEDIATE ? (uint64_t)immediates[1].integer : 4, strict);
     const bool split = !lanes && reason != NULL && constants && rule != NULL && rule->bytes == 32 && rule->immediate_extra == 0 &&
@@ -22758,6 +22761,14 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         function->local_count = writer->local_count;
         function->call_count = writer->call_count;
         function->argument_count = writer->argument_count;
+        // A target with AVX-512F but not AVX512VL (#3880): a function with a vector of 64 bytes and none of 16 or 32, which
+        // its rows of AVX-512F's own forms (check_vector_wide_row) make, takes the EVEX transport of such a target, whose
+        // moves are AVX-512F's alone (BUSTER_TIER0_VECTOR_WIDE); any other keeps AVX's or SSE2's.
+        if (status->status == CHECK_PROGRAM_OK && function->vectors && function->vector_bytes != 0 && (writer->target.features & BUSTER_X86_FEATURE(AVX512F)) != 0)
+        {
+            const uint32_t widths = tier0_vector_widths(function);
+            function->vector_bytes = (widths & 64) != 0 && (widths & (16 | 32)) == 0 ? BUSTER_TIER0_VECTOR_WIDE : function->vector_bytes;
+        }
         part->entries += writer->count;
         for (uint32_t slot = shared->local_start[locals + 1]; slot < shared->local_start[locals + 2]; slot += 1)
         {
