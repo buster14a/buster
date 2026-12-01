@@ -1833,8 +1833,9 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
 // of its own lists comes after it, that attribute's reading's or its handler's, one dropped from the list, another list's
 // or a shared specifier list's. Each unit's whole output must be clang's by both readers and by -c (the direct path's or
 // the full pipeline's), in GNU C23, with -Werror too: warnings before a later attribute's error, a warning and its own
-// attribute's error, a later declaration's, an undeclared name's error that ends the declaration, and a parameter's or a
-// type name's attributes, which no declaration's error holds, stay as they were.
+// attribute's error, a later declaration's, and an undeclared name's error that ends the declaration keep their order.
+// A parameter's declaration handlers share its delimiter and precede the enclosing declarator's handlers. The type
+// name controls exercise the same syntax without an enclosing declaration's handlers.
 typedef struct CheckAttributeOrderUnit CheckAttributeOrderUnit;
 struct CheckAttributeOrderUnit
 {
@@ -1890,12 +1891,38 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "int f(int, ...) __attribute__((format(printf, 1, 2), visibility(\"bogus\")));\n", NULL },
         { "int f(int, ...) __attribute__((format(printf, 1, 2))); int g(int, ...) __attribute__((alloc_size(1)));\n", NULL },
         { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))); int g(int, ...) __attribute__((alloc_size(1)));\n", NULL },
-        // Unchanged: a parameter's warning after the declaration's error, a parameter's or a type name's own lists.
+        // Parameter warnings precede errors from their enclosing declaration.
         { "__attribute__((sentinel(-1))) int f(int (*p)(int, ...) __attribute__((alloc_size(1))), ...);\n", NULL },
         { "__attribute__((format(printf, 1, 2))) int f(int (*p)(int, ...) __attribute__((format(bar, 1, 2))), ...);\n", NULL },
+        // Parameter handlers retain list order, across lists and independent of where a value was checked.
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", "-Werror" },
+        { "void h(int (*p)(int, ...) __attribute__((alloc_size(1), format(printf, 1, 2))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2))) __attribute__((alloc_size(1))),\n"
+          "       int (*q)(int, ...) __attribute__((format(bar, 1, 2))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), aligned(3), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), align_value(3), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), tls_model(\"global-dynamic\"), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), unknown_attr_xyz, alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((unknown_attr_xyz, alloc_size(1))));\n", NULL },
+        // A completed parameter precedes either list of its enclosing declaration, including a nested prototype.
+        { "int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n) __attribute__((alloc_size(2)));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n);\n", NULL },
+        { "__attribute__((alloc_size(1), format(printf, 1, 2))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "__attribute__((alloc_size(1), aligned(3))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*p)(int, ...) __attribute__((alloc_size(1))), int n);\n", NULL },
+        { "void h(__attribute__((alloc_size(1))) int (*p)(int (*q)(int, ...) __attribute__((format(printf, 1, 2))), ...));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n) { return p(n); }\n"
+          "int g(int n) { return n && 1 || 2; }\n", NULL },
+        // Valid attributes and a warning on an otherwise valid declaration.
+        { "void h(int *(*p)(int) __attribute__((alloc_size(1))));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*p)(const char *, ...) __attribute__((format(printf, 1, 2))), int n);\n", NULL },
+        // Parser warnings and type handlers retain their precedence.
         { "void h(int (*p)(int, ...) __attribute__((unknown_attr_xyz, format(printf, 1, 2))));\n", NULL },
         { "void h(int (*p)(int, ...) __attribute__((section(\"x\"), format(printf, 1, 2))));\n", NULL },
         { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), regparm(9))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((alloc_size(1), regparm(9))));\n", NULL },
         { "void h([[gnu::used, gnu::sentinel(-1)]] int (*p)(int, ...));\n", NULL },
         { "void h(void *(*p)([[gnu::alloc_align(5), gnu::noescape]] void *(*q)(int, ...), ...));\n", NULL },
         { "int x = sizeof(void (*)(int (*p)(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1)))));\n", NULL },
