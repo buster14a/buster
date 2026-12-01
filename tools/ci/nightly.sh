@@ -24,8 +24,14 @@ shift 2
 mkdir -p "$work"
 gh=${NIGHTLY_GH:-gh}
 tool="$work/nightly"
-# The tool beside this script: the evidence and record jobs run in the checkout, tests elsewhere.
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$(dirname "${BASH_SOURCE[0]}")/nightly.c" -o "$tool"
+# The tool beside this script: the evidence and record jobs run in the checkout, tests elsewhere. Of
+# tests/ci/nightly.sh's 126 calls, the first builds it here and the others copy that build (NIGHTLY_TEST_TOOL), as
+# tests/ci/nightly-observe.sh's do: each build took about 2.8 s (#3873).
+if [ -n "${NIGHTLY_TEST_TOOL:-}" ]; then
+    cp "$NIGHTLY_TEST_TOOL" "$tool"
+else
+    cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$(dirname "${BASH_SOURCE[0]}")/nightly.c" -o "$tool"
+fi
 
 now() { printf '%s\n' "${NIGHTLY_NOW:-$(date +%s)}"; }
 # A failed `gh api` still prints the response's body on standard output: read an answer only from a call that succeeded.
