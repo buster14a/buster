@@ -27,8 +27,8 @@ requirements. [Command index](README.md).
   edge or eviction in the loop stores it again. Without the dispatch the rule lost, where the definition runs more
   often than the loop's stores (speedtest1's `yy_reduce`). In speedtest1's `sqlite3VdbeExec` (`db`, `encoding` and
   `p`) it leaves out 3.37 M stores a run and 3.06 M instructions; on the 9700X speedtest1 ran 0.13% fewer instructions
-  at every padding and cycles within the spread, and sqlite3.c's `--tier1` compile 0.11% more instructions
-  ([record](https://github.com/buster14a/buster-performance/tree/e193c79cf/docs/measurements/tier1-definition-stores-3824-2026-11-30)).
+  at every padding and cycles within the spread, and sqlite3.c's `--tier1` compile 0.02% more instructions
+  ([record](https://github.com/buster14a/buster-performance/tree/6bee15c4a/docs/measurements/tier1-definition-stores-3824-2026-11-30)).
   `tier1_cfg_verify` is its independent checker, which simulates each block and edge, and checks
   each piece of a range cut at a split where its split's moves leave it. Its
   classes, and `tier1_allocate.c`'s, are general, vector and AVX-512's opmask
