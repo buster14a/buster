@@ -991,6 +991,109 @@ static void lane_test_arena_regions(LaneTestTally* tally)
     lane_test_expect(tally, waited && WIFEXITED(status) && WEXITSTATUS(status) == 0, "the checks of reservations taken together failed in their process");
 }
 
+// A compile's reservations taken together where huge pages are taken unadvised (arena_pages_unadvised, #1213), in a
+// process of its own with a region of its own, mapped unadvised: an arena with huge pages past its base pages, and one
+// with 8 MB of base pages, are carved from the upper half, neither advised huge pages nor against them past their base
+// pages; an arena of tables with huge pages is carved from the upper half too, its tables' base pages advised against
+// huge pages and their huge pages neither, where the lower half, mapped MAP_STACK and so VM_NOHUGEPAGE whole, would keep
+// them base pages (as it did until this check); an arena of tables of base pages alone comes from the lower half. A
+// units lane's (a thread with a pool) arenas the same, but its arena of tables stays base pages, in the lower half,
+// advised huge pages nowhere.
+static void lane_test_arena_regions_unadvised_child(LaneTestTally* tally)
+{
+    ArenaPool lane_pool = { 0 };
+    arena_pool = 0;
+    arena_compact = false;
+    arena_pages_unadvised = true;
+    arena_pages_busy = false;
+    arena_pages_medium = false;
+    arena_regions.middle = 0;
+    arena_regions.carved[0] = 0;
+    arena_regions.carved[1] = 0;
+    arena_limits = (ArenaLimits){
+        .fixed = true,
+        .address_share = BUSTER_ARENA_MAX_CAPACITY,
+        .commit_unbounded = true,
+    };
+    bool found = false;
+    for (uint32_t pooled = 0; pooled < 2; pooled += 1)
+    {
+        arena_pool = pooled != 0 ? &lane_pool : 0;
+        Arena plain = arena_reserve(BUSTER_LANE_TEST_LARGE_ARENA);
+        const uint64_t wide_small = 4 * BUSTER_ARENA_HUGE_PAGE_BYTES;
+        Arena wide = arena_reserve_small(BUSTER_LANE_TEST_LARGE_ARENA, wide_small);
+        const bool pushed = plain.base != 0 && wide.base != 0 && arena_push(&plain, BUSTER_ARENA_SMALL_BYTES + BUSTER_ARENA_HUGE_PAGE_BYTES, 1) != 0 &&
+                            arena_push(&wide, wide_small + 1, 1) != 0;
+        const bool regions = BUSTER_ARENA_REGIONS && __atomic_load_n(&arena_regions.middle, __ATOMIC_ACQUIRE) > BUSTER_ARENA_REGION_REFUSED;
+        bool arenas = false;
+        if (pushed)
+        {
+            const uintptr_t plain_huge = (uintptr_t)plain.base + BUSTER_ARENA_SMALL_BYTES;
+            const uintptr_t wide_huge = (uintptr_t)wide.base + wide_small;
+            const bool upper = lane_test_in_region(0, (uintptr_t)plain.base - plain.mapping_offset, plain.mapping_bytes) &&
+                               lane_test_in_region(0, (uintptr_t)wide.base - wide.mapping_offset, wide.mapping_bytes);
+            const bool plain_ok = lane_test_huge_capable(plain_huge, &found) && found && !lane_test_vm_flag(plain_huge, "hg", &found) && found;
+            const bool wide_ok = lane_test_vm_flag((uintptr_t)wide.base, "nh", &found) && found && lane_test_huge_capable(wide_huge, &found) && found &&
+                                 !lane_test_vm_flag(wide_huge, "hg", &found) && found;
+            arenas = (!regions || upper) && plain_ok && wide_ok;
+        }
+        lane_test_expect(tally, pushed && arenas, "an unadvised compile's arena wasn't carved from the upper half, or its huge pages aren't as an advised one's");
+        ArenaTable tables[] = {
+            { .bytes = 3 * BUSTER_ARENA_HUGE_PAGE_BYTES, .small = BUSTER_ARENA_HUGE_PAGE_BYTES / 2 },
+            { .bytes = 64, .small = BUSTER_ARENA_SMALL_BYTES },
+            { .bytes = 3 * BUSTER_ARENA_HUGE_PAGE_BYTES, .small = 2 * BUSTER_ARENA_HUGE_PAGE_BYTES },
+        };
+        Arena held = arena_reserve_tables(tables, BUSTER_ARRAY_LENGTH(tables));
+        ArenaTable based_tables[] = {
+            { .bytes = 2 * BUSTER_ARENA_HUGE_PAGE_BYTES, .small = 2 * BUSTER_ARENA_HUGE_PAGE_BYTES },
+            { .bytes = 2 * BUSTER_ARENA_HUGE_PAGE_BYTES, .small = 2 * BUSTER_ARENA_HUGE_PAGE_BYTES },
+        };
+        Arena based = arena_reserve_tables(based_tables, BUSTER_ARRAY_LENGTH(based_tables));
+        bool placed = false;
+        if (held.base != 0 && based.base != 0)
+        {
+            const uintptr_t first = (uintptr_t)tables[0].base;
+            const uintptr_t last = (uintptr_t)tables[2].base;
+            const bool upper = lane_test_in_region(0, (uintptr_t)held.base - held.mapping_offset, held.mapping_bytes);
+            const bool lower = lane_test_in_region(1, (uintptr_t)based.base - based.mapping_offset, based.mapping_bytes);
+            const bool lane_lower = lane_test_in_region(1, (uintptr_t)held.base - held.mapping_offset, held.mapping_bytes);
+            const bool capable = lane_test_huge_capable(first + BUSTER_ARENA_HUGE_PAGE_BYTES / 2, &found) && found &&
+                                 lane_test_huge_capable(last + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES, &found) && found;
+            const bool advised = (lane_test_vm_flag(first + tables[0].bytes - 1, "hg", &found) || !found) ||
+                                 (lane_test_vm_flag(last + tables[2].bytes - 1, "hg", &found) || !found);
+            const bool base = lane_test_vm_flag(first, "nh", &found) && found && lane_test_vm_flag(last, "nh", &found) && found &&
+                              !(lane_test_huge_capable((uintptr_t)based_tables[0].base + BUSTER_ARENA_HUGE_PAGE_BYTES, &found) || !found);
+            placed = pooled != 0 ? (!regions || (lane_lower && lower)) && !capable && !advised && base
+                                 : (!regions || (upper && lower)) && capable && !advised && base;
+        }
+        lane_test_expect(tally, placed, pooled != 0 ? "an unadvised compile's lane's arena of tables may take huge pages, or is advised them"
+                                                    : "an unadvised compile's arena of tables was carved from the lower half, whose VM_NOHUGEPAGE keeps its huge pages base pages");
+        arena_release(&held);
+        arena_release(&based);
+        arena_release(&plain);
+        arena_release(&wide);
+    }
+    arena_pool = 0;
+    arena_pool_release(&lane_pool);
+}
+
+// lane_test_arena_regions_unadvised_child in a process of its own: one check here, that every check of its passed.
+static void lane_test_arena_regions_unadvised(LaneTestTally* tally)
+{
+    fflush(stdout);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        LaneTestTally own = { 0 };
+        lane_test_arena_regions_unadvised_child(&own);
+        fflush(stdout);
+        _exit(own.failures == 0 && own.checks != 0 ? 0 : 1);
+    }
+    int status = 0;
+    const bool waited = child > 0 && waitpid(child, &status, 0) == child;
+    lane_test_expect(tally, waited && WIFEXITED(status) && WEXITSTATUS(status) == 0, "the checks of an unadvised compile's reservations failed in their process");
+}
+
 // Whether `count` bytes at `bytes` are all zero.
 static bool lane_test_zero(const uint8_t* bytes, uint64_t count)
 {
@@ -1647,6 +1750,7 @@ static bool lane_test_arenas(void)
     lane_test_stack_base_pages(&tally);
     lane_test_medium_pages(&tally);
     lane_test_arena_regions(&tally);
+    lane_test_arena_regions_unadvised(&tally);
     lane_test_arena_pool_writable(&tally);
     lane_test_arena_clear(&tally);
     lane_test_arena_warm(&tally);
