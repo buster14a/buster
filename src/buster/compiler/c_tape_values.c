@@ -3095,8 +3095,10 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
 // ---------------------------------------------------------------------------------------------------------------------
 // Places.
 
-// *p: the object a pointer value points to.
-static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
+// *p: the object a pointer value points to. `unary`: the operator `*` itself (not ->, an index or a builtin's), where
+// a null pointer constant's object is clang's -Wnull-dereference, a run-time diagnostic (#3820; wider for a volatile
+// one, and for &*).
+static inline void tape_cc_deref_at(TapeCC* cc, TapeValue* v, bool unary)
 {
     const uint32_t cls = tape_cc_decay(cc, v);
     if (__builtin_expect(cls != TAPE_CLASS_PTR, 0))
@@ -3133,6 +3135,12 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
                 v->kind = TAPE_VALUE_IND;
                 v->index = 0;
                 break;
+            case TAPE_VALUE_IMM:
+                if (unary && v->imm == 0 && tape_cc_diagnosed(cc))
+                {
+                    tape_cc_bail(cc, "* of a null pointer constant (-Wnull-dereference)");
+                }
+                __attribute__((fallthrough));
             default:
                 tape_cc_to_reg(cc, v, TAPE_CLASS_PTR);
                 v->kind = TAPE_VALUE_IND;
@@ -3144,6 +3152,11 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
         v->flags = 0;
         v->type = pointee;
     }
+}
+
+static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
+{
+    tape_cc_deref_at(cc, v, false);
 }
 
 // &x: an object's address.

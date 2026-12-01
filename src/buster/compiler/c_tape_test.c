@@ -645,6 +645,26 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "_Alignas",
     },
     {
+        .name = "* of a null pointer constant (-Wnull-dereference)",
+        .source = "long run(long x)\n{\n    if (x > 100)\n    {\n        *(long*)0 = x;\n    }\n    return x;\n}\n",
+        .reason = "-Wnull-dereference",
+    },
+    {
+        .name = "an atomic exchange of a const object",
+        .source = "long run(long x)\n{\n    const long* p = &x;\n    return __atomic_exchange_n(p, 1, 5);\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "a builtin function's name that isn't called",
+        .source = "long run(long x)\n{\n    (void)__builtin_trap;\n    return x;\n}\n",
+        .reason = "isn't called",
+    },
+    {
+        .name = "a comparison inside & in an enumerator's value (-Wparentheses)",
+        .source = "enum E\n{\n    A = 1 < 2 & 3\n};\nlong run(long x)\n{\n    return x + A;\n}\n",
+        .reason = "precedence",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

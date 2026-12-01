@@ -558,6 +558,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   look for. A deprecated or unavailable function's call (`BUSTER_TAPE_CALL_DEPRECATED`, beside the format mark's
   test), a deprecated enumerator where it is declared (wider: clang speaks where it is used), and `_Alignas` on a
   typedef or a function (the declarations' existing attribute tests).
+- **Objects and builtins**: `*` of a null pointer constant where clang's run-time diagnostics speak
+  (`-Wnull-dereference`: the dereference's own case for a constant, from the unary operator alone, not `->`), an
+  atomic builtin that changes a const object, and a builtin function's name cast to void instead of called.
+- **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
+  made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
+  `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.
 - **Sizes clang questions**, at sizeof's reduce: of a parameter declared as an array (`-Wsizeof-array-argument`; the
   declarator marks such a definition's parameters, and their bindings get `BUSTER_TAPE_LOCAL_ARRAY_PARAM` only where
   one has it), and of a pointer object as a memory function's length beside the same object as its pointer

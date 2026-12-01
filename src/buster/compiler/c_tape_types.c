@@ -1593,6 +1593,7 @@ struct TapeConst
     // An operation of the value's evaluated operands the full pipeline questions (tape_const_questioned, #3820): the
     // unit leaves where the expression's value has one. A short-circuited operand's and an unselected arm's don't count.
     uint8_t questioned;
+    uint8_t made;              // the operator that made it, 0 for a primary or parentheses (tape_const_precedence)
 };
 
 typedef struct TapeConstOp TapeConstOp;
@@ -1637,6 +1638,22 @@ static TapeConst tape_const_normalize(TapeConst c)
         c.value = c.is_unsigned ? (int64_t)(uint32_t)c.value : (int64_t)(int32_t)c.value;
     }
     return c;
+}
+
+// Whether a binary operator `token` over operands that operators `left` and `right` made (0: none, or parentheses) has a
+// precedence clang asks about (#3820), as tape_cc_precedence_check does in run-time expressions: one comparison inside
+// & ^ | (-Wparentheses; two are quiet), && inside || (-Wlogical-op-parentheses), & inside ^ or |, ^ inside | (-Wbitwise-op-parentheses),
+// + or - inside a shift (-Wshift-op-parentheses), and ! on a comparison's left operand (-Wlogical-not-parentheses).
+static bool tape_const_precedence(uint32_t token, uint32_t left, uint32_t right)
+{
+    const bool compare_left = left >= TAPE_LT && left <= TAPE_NE;
+    const bool compare_right = right >= TAPE_LT && right <= TAPE_NE;
+    const bool bitwise = token == TAPE_AMP || token == TAPE_CARET || token == TAPE_PIPE;
+    const bool additive = left == TAPE_PLUS || left == TAPE_MINUS || right == TAPE_PLUS || right == TAPE_MINUS;
+    return (bitwise && compare_left != compare_right) || (token == TAPE_PIPEPIPE && (left == TAPE_AMPAMP || right == TAPE_AMPAMP)) ||
+           (token == TAPE_PIPE && (left == TAPE_AMP || left == TAPE_CARET || right == TAPE_AMP || right == TAPE_CARET)) ||
+           (token == TAPE_CARET && (left == TAPE_AMP || right == TAPE_AMP)) || ((token == TAPE_SHL || token == TAPE_SHR) && additive) ||
+           (token >= TAPE_LT && token <= TAPE_NE && left == TAPE_BANG);
 }
 
 // The value of two constants under a binary operator, with C's conversions between int, unsigned, long and unsigned long.
@@ -2254,6 +2271,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         {
                             v = (TapeConst){ .value = v.value == 0, .questioned = v.questioned };
                         }
+                        v.made = (uint8_t)(top.token == TAPE_BANG ? TAPE_BANG : 0u);
                         values[vcount - 1u] = tape_const_normalize(v);
                     }
                     else if (top.token == TAPE_COLON)
@@ -2261,6 +2279,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         // values: the condition, the arm it chooses when true, the other.
                         TapeConst chosen = values[vcount - 3u].value != 0 ? values[vcount - 2u] : values[vcount - 1u];
                         chosen.questioned |= values[vcount - 3u].questioned;
+                        chosen.made = 0;
                         vcount -= 2;
                         values[vcount - 1u] = chosen;
                     }
@@ -2278,8 +2297,13 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         {
                             tape_cc_bail(cc, "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)");
                         }
+                        if (__builtin_expect(tape_const_precedence(top.token, values[vcount - 2u].made, values[vcount - 1u].made), 0))
+                        {
+                            tape_cc_bail(cc, "a constant's operator precedence clang questions (-Wparentheses and its kin)");
+                        }
                         values[vcount - 2u] = tape_const_binary(top.token, values[vcount - 2u], values[vcount - 1u]);
                         values[vcount - 2u].questioned |= (uint8_t)(questioned != BUSTER_TAPE_QUESTION_NONE);
+                        values[vcount - 2u].made = (uint8_t)top.token;
                         vcount -= 1;
                     }
                 }
@@ -2288,6 +2312,10 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
             {
                 ocount -= 1;
                 cc->pos += 1;
+                if (vcount != 0)
+                {
+                    values[vcount - 1u].made = 0;
+                }
             }
             else if (kind == TAPE_QUESTION)
             {

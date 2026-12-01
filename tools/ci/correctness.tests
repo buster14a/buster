@@ -208,7 +208,7 @@ tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
-"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 74 --tape-floor 485 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 70 --tape-floor 485 tests -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 == Test the lanes [8 CPUs]
 "$BUSTER_COMPILER" test-lanes

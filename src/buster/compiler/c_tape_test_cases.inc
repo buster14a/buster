@@ -176,6 +176,34 @@
           "}\n",
     },
     {
+        .name = "constants' parentheses, a null object in dead code, an atomic exchange, a member's offset from null",
+        .argument = 5,
+        .expected = INT64_C(25),
+        .source =
+          "struct S\n"
+          "{\n"
+          "    long a;\n"
+          "    long b;\n"
+          "};\n"
+          "enum E\n"
+          "{\n"
+          "    PARENTHESIZED = (1 < 2) & 3,\n"
+          "    BOTH = 1 < 2 & 3 < 4,\n"
+          "    SHIFTED = (1 + 1) << 2\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long y = x;\n"
+          "    if (0)\n"
+          "    {\n"
+          "        *(long*)0 = 1;\n"
+          "    }\n"
+          "    long old = __atomic_exchange_n(&y, 2, 5);\n"
+          "    (void)old;\n"
+          "    return x + PARENTHESIZED + BOTH + SHIFTED + y + (long)&((struct S*)0)->b;\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

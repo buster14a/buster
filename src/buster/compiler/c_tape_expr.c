@@ -1842,7 +1842,12 @@ static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
         tape_cc_deref(cc, p);
         tape_cc_ready(cc, p);
         const uint32_t object = tape_cc_class(cc, p->type);
-        if (tape_class_in(object, BUSTER_TAPE_CLASSES_GP) && object != TAPE_CLASS_BOOL && ((BUSTER_TAPE_KINDS_MEMORY >> p->kind) & 1u) != 0)
+        // (The builtins that come here change the object: a const one is clang's error, #3820.)
+        if ((p->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST)
+        {
+            tape_cc_bail(cc, "an atomic builtin that changes a const object");
+        }
+        else if (tape_class_in(object, BUSTER_TAPE_CLASSES_GP) && object != TAPE_CLASS_BOOL && ((BUSTER_TAPE_KINDS_MEMORY >> p->kind) & 1u) != 0)
         {
             cls = object;
         }
@@ -2741,7 +2746,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         case TAPE_OP_UNARY:
             switch (op.token)
             {
-                case TAPE_STAR: tape_cc_deref(cc, cc->vtop); break;
+                case TAPE_STAR: tape_cc_deref_at(cc, cc->vtop, true); break;
                 case TAPE_AMP:
                 {
                     // `&x` is an address clang knows isn't null, but an element's or a weak symbol's (#3820).
@@ -2782,6 +2787,11 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             const uint32_t to = tape_cc_class(cc, op.a);
             if (to == TAPE_CLASS_VOID)
             {
+                // (A builtin function's name not called is clang's error, #3820.)
+                if (__builtin_expect(v->kind == TAPE_VALUE_BUILTIN, 0))
+                {
+                    tape_cc_bail(cc, "a builtin function that isn't called");
+                }
                 tape_cc_discard(cc, v);
                 v->kind = TAPE_VALUE_VOID;
                 v->type = op.a;
