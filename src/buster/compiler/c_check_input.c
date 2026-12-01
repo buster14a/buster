@@ -14304,7 +14304,7 @@ static void check_input_alias_tentative(CheckInputReader* reader, uint32_t token
 }
 
 static void check_input_attribute_merge_checks(CheckInputReader* reader, uint32_t token, uint32_t previous, bool visible, uint32_t point);
-static void check_input_modular_format(CheckInputReader* reader, uint32_t token);
+static void check_input_modular_format(CheckInputReader* reader, uint32_t token, uint32_t completion);
 
 // Whether a function's name could be a builtin's (#1843): every builtin a declaration keeps (check_input_builtin_function)
 // is spelled with a leading underscore, which few of a unit's functions are; their names are looked up. A reader without
@@ -15055,7 +15055,7 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
     }
     if (reader->merged_attributes && kind == C_BINDING_FUNCTION)
     {
-        check_input_modular_format(reader, token);
+        check_input_modular_format(reader, token, point);
     }
     check_input_overload_declare(reader, token, point, old, overload);
     // Lazy library declarations have file scope. Their lexical cache can be restored and rebuilt, but a local

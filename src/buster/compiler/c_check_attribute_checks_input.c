@@ -1136,7 +1136,7 @@ static bool check_input_attribute_diagnose_builtin(CheckInputReader* reader, Che
 // declaration at `token` with a modular_format attribute and no format attribute, its own or one it inherited
 // (check_input_contract_inherit), nor a printf-like or scanf-like library builtin's implicit one, is clang's error at its
 // name.
-static void check_input_modular_format(CheckInputReader* reader, uint32_t token)
+static void check_input_modular_format(CheckInputReader* reader, uint32_t token, uint32_t completion)
 {
     const CheckInputAttributes* attributes = check_sparse_wide_present(reader->output->attributes) ? check_input_attributes_at(reader->output, token) : NULL;
     const CheckInputAttribute* modular = NULL;
@@ -1154,7 +1154,11 @@ static void check_input_modular_format(CheckInputReader* reader, uint32_t token)
         check_input_report_argument(reader, token, CHECK_INPUT_ATTRIBUTE_ARGUMENT, CHECK_ARGUMENT_REQUIRES_FORMAT);
         if (reader->output->report_count > before)
         {
-            reader->output->reports[before].attribute = modular->first;
+            CheckInputReport* report = reader->output->reports + before;
+            report->attribute = modular->first;
+            report->completion = completion;
+            // Clang checks the merged format contract after weakref and before no_builtin.
+            report->suborder = 3 * BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER;
         }
     }
 }
