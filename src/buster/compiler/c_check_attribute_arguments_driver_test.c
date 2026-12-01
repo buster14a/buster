@@ -39,6 +39,14 @@
 // as before), and an incomplete type's alignment named by its keyword as clang spells it (#1447); the shapes that reading
 // gives up on where clang's error isn't the handler's either are frozen as main gives them.
 
+#define BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n) "int p" #n " __attribute__((mode(sizeof fzqxxxxxxxxxxxxxxxx" #n ")));\n"
+#define BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(n) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##0) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##1) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##2) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##3) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##4) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##5) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##6) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##7) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##8) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##9)
+
 static void check_test_driver_attribute_arguments(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char* const units[] = {
@@ -1667,9 +1675,25 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "void c(int *); void g(void) { int v __attribute__((cleanup((int)y))); }\n",
         "void c(int *); void g(void) { int v __attribute__((__cleanup__(sizeof y))); }\n",
         "void c(int *); void g(void) { int v __attribute__((cleanup((c + y)), unused)); int w = \"s\"; }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup((int)y), aligned(3))); int w = missing; }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup((int)y), unused)); int w = missing; }\n",
         "void c(int *); int v __attribute__((cleanup(sizeof y)));\n",
+        "int f(const char *, ...) __attribute__((sentinel((int)y, 0, 1))); int w = missing;\n",
+        "int f(const char *, ...) __attribute__((sentinel(0, sizeof y, 1))); int w = missing;\n",
+        "[[gnu::sentinel((int)y, 0, 1)]] int f(const char *, ...); int w = missing;\n",
+        "int f(const char *, ...) __attribute__((sentinel(0, 0, 1))); int w = missing;\n",
+        "int f(const char *, ...) __attribute__((sentinel(0, 0)));\n",
         "void f(void) __attribute__((cpu_specific(sizeof y)));\n",
         "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)y)));\n",
+        "int counter; void f(void) __attribute__((cpu_dispatch(ivybridge, (int)countr, (int)y)));\n",
+        "int counter; void f(void) __attribute__((cpu_dispatch((int)countr), cpu_specific((int)y)));\n",
+        "int counter; int v __attribute__((mode(sizeof counter)));\n",
+        "void g(void) { int counter = 0; (void)counter; } int v __attribute__((mode(sizeof countr)));\n",
+        "/* attribute typo limit */\n"
+        "int counter;\n"
+        BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(0) BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(1) BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(2)
+        BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(3) BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(4)
+        "int after __attribute__((mode(sizeof countr)));\n",
         "void f(void) __attribute__((cpu_dispatch(ivybridge, 5, (int)y)));\n",
         "void f(void) __attribute__((cpu_specific(1, sizeof y)));\n",
         "void *f(int) __attribute__((malloc(sizeof y)));\n",
@@ -1760,7 +1784,9 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
             continue;
         }
         const bool made = parse_test_write(source, units[unit], strlen(units[unit]));
-        char* arguments[] = { (char*)clang, "-std=gnu23", "-fsyntax-only", "-fno-caret-diagnostics", source, NULL, NULL };
+        const bool bounded = strncmp(units[unit], "/* attribute typo limit */", sizeof("/* attribute typo limit */") - 1) == 0;
+        char* arguments[] = { (char*)clang, "-std=gnu23", "-fsyntax-only", "-fno-caret-diagnostics", source, NULL, NULL, NULL };
+        arguments[5] = bounded ? "-ferror-limit=0" : NULL;
         char* expected = NULL;
         const int oracle = made ? check_test_driver_spawn(arguments, &expected) : -1;
         const bool lines = expected != NULL && check_test_diagnostic_lines(expected, expected_lines, LINES);
@@ -1770,7 +1796,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[bounded ? 6 : 5] = scalar != 0 ? "--scalar" : NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -1791,14 +1817,10 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         { "int v [[gnu::mode(-1 y)]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "int v [[gnu::mode((1 y))]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof (int)y)]]; }\n", "1:44: error: invalid or unsupported declaration\n" },
-        { "int counter; void f(void) __attribute__((cpu_dispatch(ivybridge, (int)countr, (int)y)));\n",
-          "1:42: error: 'cpu_dispatch' attribute requires an identifier\n" },
         { "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)__builtin_expect, (int)y)));\n",
           "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
         { "void f(void) __attribute__((cpu_dispatch(ivybridge, sizeof(int (*const)[x]), (int)y)));\n",
           "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
-        { "int counter; void f(void) __attribute__((cpu_dispatch((int)countr), cpu_specific((int)y)));\n",
-          "1:42: error: 'cpu_dispatch' attribute requires an identifier\n1:69: error: 'cpu_specific' attribute requires an identifier\n" },
         { "void f(void) __attribute__((cpu_dispatch(a.b, (int)y)));\n", "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
         { "int v __attribute__((mode(a + 1), mode((int)y)));\n",
           "1:22: error: 'mode' attribute requires an identifier\n1:35: error: 'mode' attribute requires an identifier\n" },

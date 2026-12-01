@@ -31,6 +31,22 @@ foreach(suffix "" _DEBUG _RELEASE _RELWITHDEBINFO _MINSIZEREL)
     set(CMAKE_EXE_LINKER_FLAGS${suffix} "" CACHE STRING "Unused: the build description supplies the linker flags" FORCE)
 endforeach()
 
+# The measurement product's optional root applies to CMake's compiler probes too. Host-side codegen helpers use
+# explicit Clang commands without these target flags; they must run on the preparation CPU.
+include(cmake/BusterSettings.cmake)
+set(BUSTER_SYSROOT "" CACHE PATH "An immutable Linux/x86-64 build root; empty uses the build host")
+set(BUSTER_GCC_TOOLCHAIN "" CACHE PATH "The GCC prefix within BUSTER_SYSROOT; empty selects its usr directory")
+buster_settings_sysroot()
+set(CMAKE_SYSROOT "${buster_sysroot}")
+set(CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN "${buster_gcc_toolchain}")
+set(CMAKE_C_COMPILER_TARGET "${buster_sysroot_target}")
+if(NOT buster_sysroot STREQUAL "")
+    # This root carries the compiler's static runtime. A default dynamic CMake probe would require a second runtime
+    # closure before Buster's link policy is selected. Compile/archive probes suffice; settings_tools below verifies
+    # every required static link input resolves inside this root, and the product's actual link must still succeed.
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+endif()
+
 project(buster LANGUAGES C)
 
 if(NOT CMAKE_GENERATOR STREQUAL "Ninja Multi-Config")
@@ -149,7 +165,12 @@ endfunction()
 
 set(flags ${buster_flags})
 list(TRANSFORM flags REPLACE "^-Isrc$" "-I${CMAKE_SOURCE_DIR}/src")
-buster_shell_group(flags_group ${flags})
+set(cmake_flags ${flags})
+# Ordinary CMake targets receive these once through CMAKE_* above; custom compiler commands use flags in full.
+if(buster_sysroot_flags)
+    list(REMOVE_ITEM cmake_flags ${buster_sysroot_flags})
+endif()
+buster_shell_group(flags_group ${cmake_flags})
 
 # A lexer-variant build replaces BUSTER_BUILD_DEFINES with the list of the variants it compiles in.
 set(lexer_variants "")
@@ -421,7 +442,7 @@ foreach(variant IN LISTS lexer_variants)
     if(path MATCHES "\\.s$")
         set(object "${CMAKE_BINARY_DIR}/lexer-variants/${name}.o")
         add_custom_command(OUTPUT "${object}"
-            COMMAND "${CMAKE_C_COMPILER}" -c "${path}" -o "${object}"
+            COMMAND "${CMAKE_C_COMPILER}" ${buster_sysroot_flags} -c "${path}" -o "${object}"
             DEPENDS "${path}"
             COMMENT "Assembling the lexer variant ${name}"
             VERBATIM)
@@ -443,7 +464,7 @@ endforeach()
 # doesn't load libm.so.6 at its start, 24 microseconds and 12 page faults on the 9700X; a build whose code still calls
 # libm (a fuzzing runtime) takes it.
 function(buster_link_arguments before after)
-    set(options ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags})
+    set(options ${buster_sysroot_flags} ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags})
     if(buster_start_order)
         list(APPEND options "-Wl,-T,${start_order_script}" "-Wl,--symbol-ordering-file=${start_order_symbols}" -Wl,--no-warn-symbol-ordering)
     endif()
@@ -457,6 +478,9 @@ function(buster_link target)
     endif()
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C)
     buster_link_arguments(before after)
+    if(buster_sysroot_flags)
+        list(REMOVE_ITEM before ${buster_sysroot_flags})
+    endif()
     target_link_options(${target} PRIVATE ${before})
     target_link_libraries(${target} PRIVATE ${after})
     if(buster_start_order)
@@ -718,7 +742,8 @@ if(NOT BUSTER_SHIFTS STREQUAL "")
             endif()
             add_custom_command(OUTPUT "${padding}"
                 COMMAND "${CMAKE_COMMAND}" "-DOBJECT=${shift_object}" "-DSOURCE=${BUSTER_SHIFT_SOURCE}" "-DSHIFT=${bytes}"
-                    "-DOUTPUT=${padding}" "-DCLANG=${CMAKE_C_COMPILER}" "-DREADELF=${BUSTER_READELF}" "-DTEXT=${text_padding}"
+                    "-DOUTPUT=${padding}" "-DCLANG=${CMAKE_C_COMPILER}" "-DCLANG_FLAGS=${buster_sysroot_flags}"
+                    "-DREADELF=${BUSTER_READELF}" "-DTEXT=${text_padding}"
                     -P "${CMAKE_SOURCE_DIR}/cmake/BusterShiftPadding.cmake"
                 DEPENDS "${shift_object}" "${CMAKE_SOURCE_DIR}/cmake/BusterShiftPadding.cmake"
                 VERBATIM)
@@ -781,6 +806,8 @@ add_dependencies(check-call-graph compiler)
 enable_testing()
 set(settings_environment
     "BUSTER_HOST_ARCH=${BUSTER_HOST_ARCH}"
+    "BUSTER_SYSROOT=${BUSTER_SYSROOT}"
+    "BUSTER_GCC_TOOLCHAIN=${BUSTER_GCC_TOOLCHAIN}"
     "BUSTER_DEBUG_INFO=${BUSTER_DEBUG_INFO}"
     "BUSTER_LINKER=${BUSTER_LINKER}"
     "BUSTER_BUILD_DEFINES=${BUSTER_BUILD_DEFINES}"

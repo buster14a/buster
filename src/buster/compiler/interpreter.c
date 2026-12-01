@@ -1590,7 +1590,16 @@ struct InterpreterTypedEntry
     uint64_t value;
     uint8_t kind;
     uint8_t class;
+    // A local's entry's facts (BUSTER_INTERPRETER_TYPED_LOCAL_*), which its function's columns fix: read only at a
+    // local's step.
+    uint8_t local;
 };
+
+// A LOCAL, LOCAL_ADDRESS, STORE_LOCAL or SET_LOCAL entry whose local the function has and whose class, but for an
+// address, is the local's or an object's view of it (the step refuses any other), and whose local's bytes are storage
+// of their own, whose address its cell holds (interpreter_typed_local_indirect).
+#define BUSTER_INTERPRETER_TYPED_LOCAL_VALID 1u
+#define BUSTER_INTERPRETER_TYPED_LOCAL_INDIRECT 2u
 
 static void interpreter_typed_decode(const Tier0Function* function, InterpreterTypedEntry* entries)
 {
@@ -1599,13 +1608,24 @@ static void interpreter_typed_decode(const Tier0Function* function, InterpreterT
         const uint32_t kind = function->kinds[i];
         const uint32_t class = function->classes[i];
         const bool marked = kind == BUSTER_TYPED_LOAD || kind == BUSTER_TYPED_STORE || kind == BUSTER_TYPED_SET || kind == BUSTER_TYPED_COPY;
-        entries[i].value = marked ? function->values[i] & ~BUSTER_TYPED_ACCESS_VOLATILE : function->values[i];
+        const uint64_t value = function->values[i];
+        const uint32_t decoded_class = class < BUSTER_TYPED_CLASS_LIMIT ? class : BUSTER_TYPED_CLASS_VECTOR;
+        const bool local = kind == BUSTER_TYPED_LOCAL || kind == BUSTER_TYPED_LOCAL_ADDRESS || kind == BUSTER_TYPED_STORE_LOCAL || kind == BUSTER_TYPED_SET_LOCAL;
+        // Only a local the function has is looked up, and an object's view of it only where the function has the
+        // locals' flags, which tier0_value_object reads (a function may have sizes without flags).
+        const bool in_range = local && value < function->local_count;
+        const bool object = in_range && function->local_flags != 0 && tier0_value_object(function, value, decoded_class);
+        const bool valid = in_range && (kind == BUSTER_TYPED_LOCAL_ADDRESS || function->local_classes[value] == decoded_class || object);
+        const bool indirect = valid && interpreter_typed_local_indirect(function, (uint32_t)value);
+        entries[i].value = marked ? value & ~BUSTER_TYPED_ACCESS_VOLATILE : value;
         entries[i].kind = (uint8_t)(kind < BUSTER_TYPED_KINDS ? kind : BUSTER_TYPED_NONE);
-        entries[i].class = (uint8_t)(class < BUSTER_TYPED_CLASS_LIMIT ? class : BUSTER_TYPED_CLASS_VECTOR);
+        entries[i].class = (uint8_t)decoded_class;
+        entries[i].local = (uint8_t)((valid ? BUSTER_INTERPRETER_TYPED_LOCAL_VALID : 0) | (indirect ? BUSTER_INTERPRETER_TYPED_LOCAL_INDIRECT : 0));
     }
     entries[function->count].value = 0;
     entries[function->count].kind = BUSTER_TYPED_RETURN;
     entries[function->count].class = BUSTER_TYPED_CLASS_VOID;
+    entries[function->count].local = 0;
 }
 
 static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId entry, const InterpreterValue* arguments, uint32_t argument_count, Arena* scratch, const InterpreterOptions* options, InterpreterResult* result)
@@ -1720,6 +1740,7 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
     uint32_t next = 0;
     uint32_t stack_base = 0;
     uint32_t entry_count = 0;
+    uint32_t local_base = 0;
     const InterpreterTypedEntry* entries = 0;
     while (depth != 0 && status == INTERPRETER_OK)
     {
@@ -1731,6 +1752,7 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
             current_function = frame->function;
             next = frame->entry;
             stack_base = frame->stack_base;
+            local_base = frame->local_base;
             entry_count = function->count;
             entries = decoded + firsts[frame->function];
         }
@@ -1932,13 +1954,15 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
         bool cell = false;
         if (kind == BUSTER_TYPED_LOCAL || kind == BUSTER_TYPED_LOCAL_ADDRESS || kind == BUSTER_TYPED_STORE_LOCAL || kind == BUSTER_TYPED_SET_LOCAL)
         {
-            if (value >= function->local_count || (kind != BUSTER_TYPED_LOCAL_ADDRESS && function->local_classes[value] != class && !tier0_value_object(function, value, class)))
+            // The local's facts as the entry's decoding found them in the function's columns (interpreter_typed_decode).
+            const uint32_t local = stepped->local;
+            if ((local & BUSTER_INTERPRETER_TYPED_LOCAL_VALID) == 0)
             {
                 status = INTERPRETER_INVALID;
                 break;
             }
-            const bool indirect = interpreter_typed_local_indirect(function, (uint32_t)value);
-            address = indirect ? locals[frame->local_base + value].low : (uint64_t)(uintptr_t)&locals[frame->local_base + value];
+            const bool indirect = (local & BUSTER_INTERPRETER_TYPED_LOCAL_INDIRECT) != 0;
+            address = indirect ? locals[local_base + value].low : (uint64_t)(uintptr_t)&locals[local_base + value];
             cell = !indirect && !runtime.check_undefined;
             read = kind == BUSTER_TYPED_LOCAL;
             write = kind == BUSTER_TYPED_STORE_LOCAL || kind == BUSTER_TYPED_SET_LOCAL;

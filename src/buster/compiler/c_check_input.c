@@ -794,11 +794,10 @@ struct CheckInputReport
     // A token to order this report by instead of `token`, or 0: an alias definition's error is clang's after the
     // multiversioning error at the function's name, though its attribute is earlier.
     uint32_t sort;
-    // A statement attribute's Sema error on a return or an expression statement whose whole expression is one name, in
-    // parentheses or not (check_input_statement_attributes): that name's token plus one, else 0. clang's parser drops the
-    // statement where the name names nothing, and Sema never gives its attributes' errors (#1844,
-    // check_input_statement_dropped).
-    uint32_t dropped_name;
+    // A statement attribute's Sema report: its subject's syntax-tree root plus one, else 0. Parser/argument reports
+    // have no subject. A rejected statement loses its Sema diagnostics, while surviving statements complete before
+    // theirs are published (#1844, check_input_statement_dropped and check_driver_statement_attributes).
+    uint32_t statement;
     // Keep this report even when another at its token comes first: clang's multiversioning check repeats the earlier
     // declaration's error when a later declaration makes it a version.
     bool repeated;
@@ -1061,6 +1060,9 @@ struct CheckInput
     uint64_t* discard_roots;
     // The first executable root of each statement plus one, published by the expression reader.
     uint32_t* statement_heads;
+    // Resolved void cast closers, one bit per parser token. Retained only for rejected units with bare builtins and
+    // statement attributes: binding recovery may remove those casts before their types reach the graph (#1844).
+    const uint64_t* statement_void_casts;
     CheckEnvironment environment;
     CheckInputDiagnosticPragmas* diagnostic_pragmas;
     CheckInputNonnullPragmas* nonnull_pragmas;
@@ -2237,13 +2239,14 @@ struct CheckInputReader
     CheckInputEnumDefinition* fallthrough_enums;
     uint32_t fallthrough_enum_count;
     uint32_t fallthrough_capacity;
-    // The statement attributes' checks of a statement with a _Generic or __builtin_choose_expr in it (#147: nomerge's, and
-    // clang's statement noinline's and always_inline's), whose calls are its selections' selected arms' alone: recorded
-    // as the statement is read (check_input_statement_defer), and made once the selections are read
-    // (check_input_statement_deferred).
+    // The statement attributes' call checks (#147, #1844): recorded as the statement is read, and made once binding
+    // and selections distinguish actual calls from recovery expressions (check_input_statement_deferred).
     struct CheckInputDeferredStatement* deferred_statements;
     uint32_t deferred_statement_count;
     uint32_t deferred_statement_capacity;
+    // Rejected units alone: recovery calls and discarded argument/statement subtrees, by token. The reader's arena
+    // owns this map through the deferred call checks; accepted units leave it null.
+    uint8_t* statement_ignored_calls;
     // While an assumption's argument is evaluated (#147, check_input_assume_effects): the arm each selection's evaluation
     // takes, two words (its first token, and the one past its last) per token from selection_arm_base to selection_arm_end
     // (past the last), by the selection's `)`; 0, 0 for none.
@@ -19987,7 +19990,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                 check_input_invalid_calls(&reader);
             }
             // With the missing names known, the attributes' errors of the statements clang's parser drops for them (#1844).
-            if (input->recovered_count != 0 && !input->resource)
+            if ((input->recovered_count != 0 || reader.warning_events.count != 0 || reader.deferred_statement_count != 0) && !input->resource)
             {
                 check_input_statement_dropped(&reader);
             }

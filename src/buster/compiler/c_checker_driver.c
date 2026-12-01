@@ -764,13 +764,14 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
 }
 
 // clang's musttail attribute (#147) as clang's messages spell it, from its first token (`token`: GNU's name, or the
-// scope's of clang::musttail): 'musttail' or 'clang::musttail', or as it is `written`, its name's own spelling
-// (__musttail__ too), which clang's reading of an attribute's arguments says. Into `text`, `capacity` bytes.
+// scope's of clang::musttail): 'musttail' or 'clang::musttail'. The early subject and count checks (`written`) keep a
+// GNU name's own spelling (__musttail__ too); scoped names and later tail-call errors are normalized. Into `text`,
+// `capacity` bytes.
 static void check_driver_musttail_spelling(const Parser* parser, const Preprocessor* pp, uint32_t token, bool written, char* text, uint32_t capacity)
 {
     const bool scoped = token + 3 < parser->tokens.count && parser->tokens.kinds[token + 1] == PARSE_KIND_COLON;
     const uint32_t name = token < parser->tokens.count ? parser->tokens.names[scoped ? token + 3 : token] : 0;
-    const bool spelled = written && name != 0;
+    const bool spelled = written && !scoped && name != 0;
     snprintf(text, capacity, "%s%.*s", scoped ? "clang::" : "", spelled ? (int)intern_length(pp->table, name) : 8,
              spelled ? (const char*)intern_bytes(pp->table, name) : "musttail");
 }
@@ -5459,6 +5460,107 @@ static uint32_t check_driver_weak_alias_candidates(const Parser* parser, const C
     return listed_count;
 }
 
+// Parser-invalid operands and non-recovering typed casts/subscripts can discard an attributed statement. Its subject
+// is already recorded by the reader, independently of the diagnostic location and publication boundary. This pass
+// runs only when a rejected reading has such diagnostics, and replaces private views rather than changing published
+// report/event buffers. Ordinary operator type errors and return conversions retain Clang's recovery statements.
+static bool check_driver_statement_attributes(const Parser* parser, CheckInput* input, const CheckStream* stream, Arena* arena, Arena* scratch)
+{
+    const uint32_t count = parser->tokens.count;
+    const bool rejected = input->report_count != 0 || stream->report_count != 0;
+    bool candidates = false;
+    for (uint32_t r = 0; rejected && !candidates && r < input->report_count; r += 1)
+    {
+        candidates = input->reports[r].statement != 0;
+    }
+    for (uint32_t w = 0; rejected && !candidates && w < input->warning_events.count; w += 1)
+    {
+        candidates = (input->warning_events.events[w].flags & BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE) != 0;
+    }
+    const uint64_t mark = scratch->length;
+    uint8_t* failures = candidates ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
+    uint8_t* dropped = candidates ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
+    bool valid = !candidates || (failures != NULL && dropped != NULL);
+    if (valid && candidates)
+    {
+        memset(failures, 0, count);
+        for (uint32_t token = 0; input->statement_void_casts != NULL && token < count; token += 1)
+        {
+            failures[token] = (input->statement_void_casts[token >> 6] >> (token & 63) & 1u) != 0 ? 4u : 0u;
+        }
+        bool failed = false;
+        for (uint32_t r = 0; r < input->report_count; r += 1)
+        {
+            const CheckInputReport* report = input->reports + r;
+            if (report->pragma == 0 && report->token < count)
+            {
+                const uint8_t failure = report->message == CHECK_INPUT_UNDECLARED ? 1u :
+                                        report->message == CHECK_INPUT_BUILTIN_NOT_CALLED ? 2u : 0u;
+                failures[report->token] |= failure;
+                failed |= failure != 0;
+            }
+        }
+        const CheckGraph* graph = &input->graph;
+        for (uint32_t r = 0; r < stream->report_count; r += 1)
+        {
+            const CheckReport* report = stream->reports + r;
+            const uint32_t node = report->node;
+            const uint32_t token = node < graph->count ? graph->tokens[node] : count;
+            if (token < count && (graph->ops[node] == CHECK_OP_CAST || graph->ops[node] == CHECK_OP_SUBSCRIPT))
+            {
+                failures[token] |= 1u;
+                failed = true;
+            }
+        }
+        valid = !failed || check_input_statement_discarded(parser, failures, dropped, scratch);
+        uint32_t report_drops = 0;
+        uint32_t warning_drops = 0;
+        for (uint32_t r = 0; valid && failed && r < input->report_count; r += 1)
+        {
+            const uint32_t subject = input->reports[r].statement;
+            report_drops += subject != 0 && subject <= count && dropped[subject - 1] != 0;
+        }
+        for (uint32_t w = 0; valid && failed && w < input->warning_events.count; w += 1)
+        {
+            const CheckWarningEvent* event = input->warning_events.events + w;
+            warning_drops += (event->flags & (BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE | BUSTER_CHECK_WARNING_SUPPRESSED)) ==
+                             BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE && event->detail != 0 && event->detail <= count && dropped[event->detail - 1] != 0;
+        }
+        CheckInputReport* reports = report_drops != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, CheckInputReport, input->report_count) : NULL;
+        CheckWarningEvent* events = warning_drops != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, CheckWarningEvent, input->warning_events.count) : NULL;
+        valid = valid && (report_drops == 0 || reports != NULL) && (warning_drops == 0 || events != NULL);
+        uint32_t kept = 0;
+        for (uint32_t r = 0; valid && reports != NULL && r < input->report_count; r += 1)
+        {
+            const CheckInputReport report = input->reports[r];
+            const bool discard = report.statement != 0 && report.statement <= count && dropped[report.statement - 1] != 0;
+            reports[kept] = report;
+            kept += !discard;
+            input->recovered_published -= discard && report.recovered ? 1u : 0u;
+        }
+        if (valid && reports != NULL)
+        {
+            input->reports = reports;
+            input->report_count = kept;
+        }
+        for (uint32_t w = 0; valid && events != NULL && w < input->warning_events.count; w += 1)
+        {
+            events[w] = input->warning_events.events[w];
+            CheckWarningEvent* event = events + w;
+            if ((event->flags & BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE) != 0 && event->detail != 0 && event->detail <= count && dropped[event->detail - 1] != 0)
+            {
+                event->flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
+            }
+        }
+        if (valid && events != NULL)
+        {
+            input->warning_events.events = events;
+        }
+    }
+    arena_pop_to(scratch, mark);
+    return valid;
+}
+
 static uint32_t check_driver_fallthrough_analysed(const Parser* parser, const CheckInput* input, uint32_t later, uint32_t from, uint64_t* firsts, uint32_t count);
 
 // `from`: the first token whose reports, warnings, pragmas' diagnostics and packed members' warnings it publishes, 0 for
@@ -6228,7 +6330,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         {
                             // clang's musttail attribute where it doesn't go (#147), spelled as clang spells it there.
                             char spelling[96];
-                            check_driver_musttail_spelling(parser, pp, located, kind == CHECK_INPUT_MUSTTAIL_ARGUMENTS, spelling, sizeof(spelling));
+                            check_driver_musttail_spelling(parser, pp, located, true, spelling, sizeof(spelling));
                             pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "'%s' attribute %s", spelling,
                                                  kind == CHECK_INPUT_MUSTTAIL_ARGUMENTS ? "takes no arguments" :
                                                  kind == CHECK_INPUT_MUSTTAIL_DECLARATION ? "cannot be applied to a declaration" : "only applies to return statements");
@@ -10092,7 +10194,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     {
         stream = (CheckStream){ 0 };
     }
-    valid = valid && (graphed || reader_errors);
+    valid = valid && (graphed || reader_errors) && check_driver_statement_attributes(parser, &input, &stream, arena, scratch);
     bool errored_reading = valid && (reader_errors || stream.report_count != 0);
     valid = valid && (errored_reading || (check_input_packed_finalize(&input, parser, &types, &stream, scratch) &&
                                           check_input_warning_graph(&input, parser, &types, &stream, arena, scratch)));
@@ -15314,6 +15416,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                 ready = ready && check_input_packed_finalize(&input, checking, &types, &stream, scratch);
                 input.default_path_counts = command->default_path_counts;
                 ready = ready && check_input_warning_graph(&input, checking, &types, &stream, output_arena, scratch);
+                ready = ready && check_driver_statement_attributes(checking, &input, &stream, output_arena, scratch);
                 check_clock_mark(stage_clock, CHECK_STAGE_CHECK_EXPRESSIONS);
                 if (ready && input.recovered_published != 0)
                 {
