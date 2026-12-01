@@ -9,6 +9,23 @@
           "}\n",
     },
     {
+        .name = "loop hints before loops",
+        .argument = 10,
+        .expected = INT64_C(60),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma clang loop unroll(disable)\n"
+          "#pragma clang loop vectorize(enable) vectorize_width(4)\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "    long n = x;\n"
+          "#pragma clang loop interleave_count(2)\n"
+          "    while (n-- > 0) s += 1;\n"
+          "    return s + x / 2;\n"
+          "}\n",
+    },
+    {
         .name = "precedence",
         .argument = 17,
         .expected = INT64_C(195),

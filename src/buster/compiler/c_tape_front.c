@@ -5582,23 +5582,51 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     }
     else if (strcmp(first, "clang") == 0 && strcmp(second, "loop") == 0 && n > 2 && (n - 2u) % 4u == 0)
     {
-        // Loop hints change no meaning: NAME(ARGUMENT) each, of the names clang has.
+        // Loop hints change no meaning, but clang checks them (#3820): NAME(ARGUMENT) each, a state word its category
+        // takes or a positive integer literal for a count (a name there is a constant the full pipeline doesn't read),
+        // no category's state or count twice, no incompatible pair; and a loop follows, which the generator checks of
+        // the TAPE_PRAGMA_LOOP token carrying the hints (one pragma's joined with the next's).
         static const char* const hints[] = { "vectorize", "interleave", "unroll", "unroll_count", "vectorize_width", "interleave_count", "distribute", "vectorize_predicate",
                                              "unroll_and_jam", "unroll_and_jam_count", "pipeline", "pipeline_initiation_interval" };
+        static const uint8_t categories[] = { 0, 1, 2, 2, 0, 1, 4, 5, 3, 3, 6, 6 };
+        static const uint8_t counted[] = { 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1 };
+        // The state words each state hint takes: enable 1, disable 2, assume_safety 4, full 8.
+        static const uint8_t words[] = { 7, 7, 11, 0, 0, 0, 3, 3, 11, 0, 2, 0 };
         bool ok = true;
+        bool refused = false;
+        uint32_t mask = 0;
         for (uint32_t i = 2; ok && i < n; i += 4)
         {
             const char* const hint = front_kind_is_name(sink->kinds[i]) ? tape_ident_text(idents, sink->data[i]) : "";
-            bool known = false;
+            uint32_t found = UINT32_MAX;
             for (uint32_t h = 0; h < sizeof(hints) / sizeof(hints[0]); h += 1)
             {
-                known = known || strcmp(hint, hints[h]) == 0;
+                found = strcmp(hint, hints[h]) == 0 ? h : found;
             }
-            ok = known && sink->kinds[i + 1u] == TAPE_LPAREN && (front_kind_is_name(sink->kinds[i + 2u]) || sink->kinds[i + 2u] == TAPE_INT) && sink->kinds[i + 3u] == TAPE_RPAREN;
+            ok = found != UINT32_MAX && sink->kinds[i + 1u] == TAPE_LPAREN && (front_kind_is_name(sink->kinds[i + 2u]) || sink->kinds[i + 2u] == TAPE_INT) && sink->kinds[i + 3u] == TAPE_RPAREN;
+            if (ok)
+            {
+                uint32_t word = 0;
+                if (front_kind_is_name(sink->kinds[i + 2u]))
+                {
+                    const char* const argument = tape_ident_text(idents, sink->data[i + 2u]);
+                    word = strcmp(argument, "enable") == 0 ? 1u : (strcmp(argument, "disable") == 0 ? 2u : (strcmp(argument, "assume_safety") == 0 ? 4u : (strcmp(argument, "full") == 0 ? 8u : 0u)));
+                }
+                const uint32_t c = categories[found];
+                const bool count = counted[found] != 0;
+                ok = count ? sink->kinds[i + 2u] == TAPE_INT && sink->data[i + 2u] != 0 : (word & words[found]) != 0;
+                const uint32_t bits = count ? 2u << (3u * c) : ((1u | (word == 2u ? 4u : 0u)) << (3u * c));
+                mask = tape_loop_hints_combine(mask, bits, &refused);
+            }
         }
-        if (!ok)
+        if (!ok || refused)
         {
-            front_bail(F, "a #pragma the front doesn't take");
+            front_bail(F, "a #pragma clang loop the full pipeline refuses (an argument, a hint twice, two that don't combine)");
+        }
+        else
+        {
+            const FrontTok tok = { .kind = TAPE_PRAGMA_LOOP, .data = mask };
+            front_emit(F, &tok);
         }
     }
     else if (strcmp(first, "clang") == 0 && strcmp(second, "optimize") == 0 && n == 3 && front_kind_is_name(sink->kinds[2]) &&

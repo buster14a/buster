@@ -2649,6 +2649,24 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
     return control;
 }
 
+// #pragma clang loop's tokens before a statement (#3820): their hints joined (tape_loop_hints_combine), and the statement
+// a for, a while or a do, as clang requires. The hints change nothing the path makes.
+static __attribute__((noinline, cold)) void tape_cc_pragma_loop(TapeCC* cc)
+{
+    bool refused = false;
+    uint32_t mask = 0;
+    while (tape_cc_peek(cc, 0) == TAPE_PRAGMA_LOOP)
+    {
+        mask = tape_loop_hints_combine(mask, cc->data[cc->pos], &refused);
+        cc->pos += 1;
+    }
+    const uint32_t next = tape_cc_peek(cc, 0);
+    if (refused || !(next == TAPE_KW_FOR || next == TAPE_KW_WHILE || next == TAPE_KW_DO))
+    {
+        tape_cc_bail(cc, "a #pragma clang loop without a loop after it, or with hints that don't combine");
+    }
+}
+
 static void tape_cc_expression_statement(TapeCC* cc)
 {
     cc->last = 0;
@@ -3874,6 +3892,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 // #pragma pack inside a function, for the records it defines: no statement.
                 cc->pack = cc->data[cc->pos];
                 cc->pos += 1;
+                break;
+            case TAPE_PRAGMA_LOOP:
+                tape_cc_pragma_loop(cc);
                 break;
             case TAPE_EOF:
                 tape_cc_bail(cc, "the unit ends inside a function");

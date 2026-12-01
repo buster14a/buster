@@ -429,7 +429,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 183 --tape-floor 485 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 159 --tape-floor 485 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -440,7 +440,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 183 and 485 (163 differ after step 1's checks so far, the strictness below: the ceiling
+  files") holds `tests/` at 159 and 485 (139 differ after step 1's checks so far, the strictness below: the ceiling
   has 20 of room for fixtures other changes add) and c-testsuite's programs at 3 and 198. A change of the path may lower
   the ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
   full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
@@ -505,6 +505,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `-Wformat-security`'s without data arguments. Positional arguments and scanf's sets leave the unit: wider.
   The same call bit carries a `nonnull` attribute's parameters (every declaration's, merged; without indices, the
   pointers): a null pointer constant passed there is `-Wnonnull`'s. The functions are kept open-addressed by symbol.
+- **Loop hints** (`#pragma clang loop`): the front reads each hint's argument (a state word its category takes, or a
+  positive integer literal for a count: a name there is a constant the full pipeline doesn't read) and gives the
+  hints to the generator as a `TAPE_PRAGMA_LOOP` token, which joins one pragma's with the next's
+  (`tape_loop_hints_combine`: a category's state or count twice, or a count with unroll's state or with disable, is
+  clang's error) and wants a for, a while or a do after them.
 - **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
   controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
   isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).

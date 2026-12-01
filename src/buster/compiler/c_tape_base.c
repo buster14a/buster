@@ -160,6 +160,7 @@ typedef enum TapeKind
     TAPE_KW_LAST = TAPE_KW_CHOOSE_EXPR,
     TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
                            // on, 1, or 0 for their own (the front's pragma stack, front_pragma_pack)
+    TAPE_PRAGMA_LOOP,      // #pragma clang loop: data its hints (tape_loop_hints_combine); a loop must follow (#3820)
 
     TAPE_KIND_COUNT,
     // Kinds from here to 255 are the front's own (a macro's name, `#`, `##`, a placemarker); the generator never sees one.
@@ -167,6 +168,24 @@ typedef enum TapeKind
 } TapeKind;
 
 _Static_assert(TAPE_KIND_COUNT <= TAPE_FRONT_FIRST, "the public kinds fit below the front's own");
+
+// #pragma clang loop's hints, three bits for each of its seven categories (vectorize, interleave, unroll,
+// unroll_and_jam, distribute, vectorize_predicate, pipeline): bit 3c a state given (enable, disable, ...), 3c + 1 a
+// count, 3c + 2 the state disable. Two sets of one loop's hints joined: clang's error where a category's state or count
+// comes twice (duplicate directives), or a state and a count together where the category is unroll's or
+// unroll_and_jam's or the state is disable (incompatible directives). `refused` says so (#3820).
+#define BUSTER_TAPE_LOOP_STATES 0x49249u
+static inline uint32_t tape_loop_hints_combine(uint32_t a, uint32_t b, bool* refused)
+{
+    const uint32_t joined = a | b;
+    const uint32_t states = joined & BUSTER_TAPE_LOOP_STATES;
+    const uint32_t counts = (joined >> 1) & BUSTER_TAPE_LOOP_STATES;
+    const uint32_t disabled = (joined >> 2) & BUSTER_TAPE_LOOP_STATES;
+    const uint32_t unrolls = (1u << 6) | (1u << 9);
+    const bool twice = (a & b & (BUSTER_TAPE_LOOP_STATES | (BUSTER_TAPE_LOOP_STATES << 1))) != 0;
+    *refused = *refused || twice || (states & counts & (unrolls | disabled)) != 0;
+    return joined;
+}
 _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "the compound assignments follow the binary operators' order");
 
 // A kind's spelling, for dumps and tests (a keyword's first spelling; a class's name in angle brackets).
@@ -279,6 +298,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_TYPES_COMPATIBLE] = "__builtin_types_compatible_p",
     [TAPE_KW_CHOOSE_EXPR] = "__builtin_choose_expr",
     [TAPE_PRAGMA_PACK] = "#pragma pack",
+    [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
 };
 
 // Every spelling of every keyword, in GNU C17: the identifier table starts with them, each slot's kind the keyword's.

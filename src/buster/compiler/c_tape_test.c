@@ -417,6 +417,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    char c = (char)x;\n    unsigned char* u = &c;\n    return *u;\n}\n",
     },
     {
+        .name = "a #pragma clang loop without a loop after it",
+        .source = "long run(long x)\n{\n#pragma clang loop vectorize(disable)\n    x += 1;\n    return x;\n}\n",
+    },
+    {
+        .name = "#pragma clang loop hints that don't combine (unroll(enable) and unroll_count(4))",
+        .source = "long run(long x)\n{\n    long s = 0;\n#pragma clang loop unroll(enable) unroll_count(4)\n    for (long i = 0; i < x; i++) s += i;\n    return s;\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
