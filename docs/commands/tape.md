@@ -697,6 +697,20 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `BUSTER_TAPE_ENUM_HANDLE` up is an enum's with one compare. Every operation goes by the class, as on the integer
   type, and the objects are the same. An enum is compatible with its integer type (pointers, `_Generic`'s
   associations, redeclarations), no two enums are, and a typedef named again must name the same enum.
+- **Enums' warnings** (`-Wenum-compare`, `-Wimplicit-enum-enum-cast`, `-Wswitch`), on the enums' handles:
+  - An enum's entry and its enumerators' keep its tag, or the first typedef's of an enum without one (clang's name
+    for linkage), and the enumerators' entry is the enum's identity. Only named enums take part in the first two.
+  - A comparison's operands are both enums' where the `and` of their handles has `BUSTER_TAPE_ENUM_BITS`: one test in
+    `tape_cc_operands_check`. A bit-field's, read later, is looked at in `tape_cc_binary`'s rare path.
+  - An assignment, an initializer, an argument and a return whose target's handle is an enum's look at the value's
+    enum (`tape_cc_enum_conversion`, cold). A store to an enum's bit-field does too.
+  - A conditional's integer result keeps an enum arm's handle where its class is the result's, as clang looks at
+    each arm's conversion (`c ? B1 : 0`). Arms of two named enums leave, wider than clang.
+  - A bit-field of an enum's type reads as a view of the enum with the promoted type's class, made once a field.
+  - Each enum's enumerators' values are kept together (TapeCC.enum_values). A switch on an enum's object (not on an
+    enumerator, which is an int) checks its cases at its end: a case no enumerator has, and without a default an
+    enumerator no case has.
+  - Each leaves but under `-w`.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.

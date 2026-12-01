@@ -411,6 +411,10 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         {
             tape_cc_qualifier_check(cc, value, place->type);
         }
+        if (__builtin_expect(place->type >= BUSTER_TAPE_ENUM_HANDLE, 0))
+        {
+            tape_cc_enum_conversion(cc, value->type, place->type);
+        }
         tape_cc_store_classes(cc, place, value, to, from);
         if (constant)
         {
@@ -1001,6 +1005,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             {
                 tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
             }
+            if (__builtin_expect(i < param_count && params[i] >= BUSTER_TAPE_ENUM_HANDLE, 0))
+            {
+                tape_cc_enum_conversion(cc, v->type, params[i]);
+            }
             if (BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from) && i < param_count)
             {
                 tape_cc_qualifier_check(cc, v, params[i]);
@@ -1119,6 +1127,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
         {
             tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
+        }
+        if (__builtin_expect(i < param_count && params[i] >= BUSTER_TAPE_ENUM_HANDLE, 0))
+        {
+            tape_cc_enum_conversion(cc, v->type, params[i]);
         }
         // (Against the parameter's own type: a transparent union's takes any of its members' types.)
         if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
@@ -2474,6 +2486,11 @@ static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, T
             }
             tape_cc_convert(cc, v, cls, tape_class_types[result]);
         }
+        // (An enum's arm, kept or not, as where the condition isn't constant.)
+        if (__builtin_expect((v->type | other_type) >= BUSTER_TAPE_ENUM_HANDLE, 0) && tape_class_in(result, BUSTER_TAPE_CLASSES_INTEGER))
+        {
+            v->type = tape_cc_enum_arms(cc, v->type, other_type, v->type);
+        }
     }
     else if (cls == TAPE_CLASS_PTR && other_class == TAPE_CLASS_PTR)
     {
@@ -2658,6 +2675,11 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
     {
         // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
         tape_cc_bail_warning(cc, "a comparison of an object with itself (-Wtautological-compare)");
+    }
+    // Two enums' values compared: one test of both handles' top bits (#3820).
+    if (__builtin_expect(((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS, 0) && token != TAPE_SHL)
+    {
+        tape_cc_enum_compare(cc, a->type, b->type);
     }
     return shape | (token == TAPE_EQ ? tape_cc_eq_object(cc, left) : 0u);
 }
@@ -2964,6 +2986,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     const uint32_t py = tape_class_promote(cy);
                     const uint32_t cls = cx == TAPE_CLASS_PTR || py == TAPE_CLASS_PTR ? (uint32_t)TAPE_CLASS_PTR : (cx > py ? cx : py);
                     uint32_t type = cx == TAPE_CLASS_PTR ? x_type : (py == TAPE_CLASS_PTR ? y->type : tape_class_types[cls]);
+                    if (__builtin_expect((x_type | y->type) >= BUSTER_TAPE_ENUM_HANDLE, 0) && cls != TAPE_CLASS_PTR)
+                    {
+                        type = tape_cc_enum_arms(cc, x_type, y->type, type);
+                    }
                     if (cx == TAPE_CLASS_PTR && py == TAPE_CLASS_PTR)
                     {
                         // A null pointer constant takes the other arm's type; a pointer to void makes the result one,

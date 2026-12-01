@@ -1323,6 +1323,11 @@ static __attribute__((noinline)) void tape_cc_bitfield_load64(TapeCC* cc, TapeVa
     v->index = 0;
     v->flags = 0;
     v->type = width < 32u || (width == 32u && is_signed) ? BUSTER_TAPE_T_INT : (width == 32u ? BUSTER_TAPE_T_UINT : type->inner);
+    // (An enum's field: its value is the enum's to clang's warnings, #3820.)
+    if (__builtin_expect(type->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+    {
+        v->type = tape_cc_enum_view(cc, (uint32_t)(type - cc->types), v->type);
+    }
 }
 
 static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
@@ -1376,6 +1381,11 @@ static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
         v->index = 0;
         v->flags = 0;
         v->type = width < 32u || is_signed ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_UINT;
+        // (An enum's field: its value is the enum's to clang's warnings, #3820.)
+        if (__builtin_expect(type->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+        {
+            v->type = tape_cc_enum_view(cc, (uint32_t)(type - cc->types), v->type);
+        }
     }
 }
 
@@ -1464,6 +1474,11 @@ static void tape_cc_bitfield_store(TapeCC* cc, TapeValue* target, TapeValue* val
     const uint32_t offset = type->bit_offset;
     const uint32_t width = type->bit_width;
     const uint32_t mask = width >= 32u ? 0xffffffffu : (1u << width) - 1u;
+    // A store to an enum's field is a conversion to the enum (#3820).
+    if (__builtin_expect(type->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+    {
+        tape_cc_enum_conversion(cc, value->type, type->inner);
+    }
     if (unit == 8u)
     {
         tape_cc_bitfield_store64(cc, target, value, value_class);
@@ -3001,8 +3016,15 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
     if (__builtin_expect((ca >= TAPE_CLASS_F80) | (cb >= TAPE_CLASS_F80), 0))
     {
         tape_cc_binary_designators(cc, token, a, b, ca, cb);
+        const bool fields = ca == TAPE_CLASS_BITFIELD || cb == TAPE_CLASS_BITFIELD;
         ca = ca >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, a, ca) : ca;
         cb = cb >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, b, cb) : cb;
+        // (An enum's bit-field is the enum's once read, after tape_cc_operands_check looked at the operands: a
+        // comparison's enums are looked at here, #3820.)
+        if (fields && token >= TAPE_LT && token <= TAPE_NE && ((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS)
+        {
+            tape_cc_enum_compare(cc, a->type, b->type);
+        }
     }
     if (__builtin_expect(!tape_class_in(ca, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER), 0))
     {
