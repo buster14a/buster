@@ -51,7 +51,7 @@ struct ForeignLinkLanes
     // Each object's fixups and relocation entries, then their bases (object_count + 1 each).
     uint64_t* fixups;
     uint64_t* entries;
-    // For each symbol, the least id of the objects whose references give it a type while it is undefined.
+    // For each undefined symbol, the ordinal of its first typed reference.
     uint32_t* first_typed;
     // The debug sections' plan, when the output keeps them (foreign_debug.c).
     ForeignDebugPlan debug_plan;
@@ -181,15 +181,13 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
     }
 }
 
-// The least object with a typed reference owns the symbol's flags. Count its wins before scanning its records so
-// each winning object stops at its last required type, and an object that won nothing reads no records again.
+// Map each lane's objects, then apply the first typed references to each lane's output symbols.
 static void foreign_link_maps_lanes(ForeignLinkLanes* state)
 {
     ForeignLinkBuild* build = state->build;
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
     uint32_t* first_typed = state->first_typed;
-    uint64_t* wins = state->fixups; // The relocation pass fills this object column after the maps are finished.
     const Range64 symbols = lane_range(output->link.symbols.count);
     for (uint64_t symbol = symbols.begin; symbol < symbols.end; symbol += 1)
     {
@@ -199,49 +197,16 @@ static void foreign_link_maps_lanes(ForeignLinkLanes* state)
     const Range64 range = lane_range(foreign->object_count > 1 ? foreign->object_count - 1 : 0);
     for (uint64_t at = range.begin; at < range.end; at += 1)
     {
-        const uint32_t id = (uint32_t)at + 1;
-        wins[id] = 0;
-        foreign_link_map_object(output, foreign, id, first_typed);
+        foreign_link_map_object(output, foreign, (uint32_t)at + 1, first_typed);
     }
     lane_sync();
-    // Consecutive wins for the same object share one atomic addition per run on this lane.
-    for (uint64_t begin = symbols.begin; begin < symbols.end;)
+    for (uint64_t symbol = symbols.begin; symbol < symbols.end; symbol += 1)
     {
-        const uint32_t id = first_typed[begin];
-        uint64_t end = begin + 1;
-        while (end < symbols.end && first_typed[end] == id)
+        const uint32_t reference = first_typed[symbol];
+        if (reference != UINT32_MAX)
         {
-            end += 1;
-        }
-        if (id != UINT32_MAX)
-        {
-            __atomic_fetch_add(&wins[id], end - begin, __ATOMIC_RELAXED);
-        }
-        begin = end;
-    }
-    lane_sync();
-    uint8_t* flags = output->link.symbols.flags;
-    for (uint64_t at = range.begin; at < range.end; at += 1)
-    {
-        const uint32_t id = (uint32_t)at + 1;
-        uint64_t left = wins[id];
-        if (left != 0)
-        {
-            const ForeignObject* input = &foreign->objects[id];
-            const ForeignRound* round = foreign_symbol_round(foreign, input->global_begin);
-            const uint8_t* info = round->symbols.info + (input->global_begin - round->first_symbol);
-            const SymbolId* targets = output->objects[id].symbols + input->first_global;
-            for (uint32_t i = 0; left != 0 && i < input->global_count; i += 1)
-            {
-                const SymbolId symbol = targets[i];
-                const uint8_t type = ELF64_ST_TYPE(info[i]);
-                // Only this object's lane can read or write these flags. Later records for the name see its type.
-                if (type != STT_NOTYPE && first_typed[symbol] == id && (flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_NOTYPE)
-                {
-                    flags[symbol] |= type;
-                    left -= 1;
-                }
-            }
+            const ForeignRound* round = foreign_symbol_round(foreign, reference);
+            output->link.symbols.flags[symbol] |= ELF64_ST_TYPE(round->symbols.info[reference - round->first_symbol]);
         }
     }
     lane_sync();

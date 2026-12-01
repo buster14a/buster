@@ -93,6 +93,7 @@ static const ForeignLinkTestSource foreign_link_test_sources[] = {
         .name = "fl_archive",
         .text =
             ".text\n.globl archived\n.type archived,@function\narchived:\nmov $7,%eax\nret\n.size archived,.-archived\n"
+            ".data\n.weak archive_weak_hook\n.type archive_weak_hook,@function\n.quad archive_weak_hook\n"
             ".section .note.GNU-stack,\"\",@progbits\n",
     },
     {
@@ -170,6 +171,7 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
     const SymbolId winner = foreign_link_test_symbol(foreign, converted, "winner");
     const SymbolId absent = foreign_link_test_symbol(foreign, converted, "absent_weak");
     const SymbolId absent_tls = foreign_link_test_symbol(foreign, converted, "absent_tls");
+    const SymbolId archive_hook = foreign_link_test_symbol(foreign, converted, "archive_weak_hook");
     const SymbolId absolute = foreign_link_test_symbol(foreign, converted, "magic_value");
     const SymbolId replaced = foreign_link_test_symbol(foreign, converted, "replaced_common");
     const SymbolId relro_dot = foreign_link_test_symbol(foreign, converted, "section_relro_dot");
@@ -190,6 +192,9 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
     foreign_test_expect(tally, absent_tls != 0 && link->symbols.source[absent_tls] == BUSTER_LINK_SOURCE_NONE &&
                                   (link->symbols.flags[absent_tls] & (BUSTER_LINK_SYMBOL_TYPE | BUSTER_LINK_SYMBOL_BINDING)) == (BUSTER_LINK_SYMBOL_TLS | BUSTER_LINK_SYMBOL_WEAK),
                         "unresolved weak retains TLS type", 0);
+    foreign_test_expect(tally, archive_hook != 0 && link->symbols.source[archive_hook] == BUSTER_LINK_SOURCE_NONE &&
+                                  (link->symbols.flags[archive_hook] & (BUSTER_LINK_SYMBOL_TYPE | BUSTER_LINK_SYMBOL_BINDING)) == (BUSTER_LINK_SYMBOL_FUNCTION | BUSTER_LINK_SYMBOL_WEAK),
+                        "typed weak reference in a later archive round", 0);
     foreign_test_expect(tally, absolute != 0 && link->symbols.source[absolute] == BUSTER_LINK_SOURCE_ABSOLUTE && link->symbols.value[absolute] == 5,
                         "absolute definition retained", 0);
     foreign_test_expect(tally, replaced != 0 && link->symbols.size[replaced] == 4 && link->symbols.atom[replaced] != 0 &&
