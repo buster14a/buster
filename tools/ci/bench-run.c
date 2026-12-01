@@ -371,12 +371,56 @@ static bool bench_environment(Text line, const BenchSelection* selection, Text* 
     return valid;
 }
 
+static bool bench_campaign_condition(Text condition, Text* recipe)
+{
+    // The nightly campaign supplies scheduling and receipts around these same recipes. Requested benchmarks
+    // supply their own supervision: remove only the complete known envelope, leaving its original gate intact.
+    static const char prefix[] = "${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == '";
+    static const char middle[] = "' && (";
+    static const char suffix[] = ") }}";
+    static const char* const blocks[] = {
+        "machine", "object", "frontend", "checker-compare", "compiler", "paired", "backend", "programs", "vectors", "helpers",
+    };
+    bool valid = text_starts_with(condition, prefix) && condition.length >= sizeof(prefix) + sizeof(middle) + sizeof(suffix) - 3;
+    if (valid)
+    {
+        condition.data += sizeof(prefix) - 1;
+        condition.length -= sizeof(prefix) - 1;
+        const char* quote = memchr(condition.data, '\'', condition.length);
+        valid = quote != NULL;
+        if (valid)
+        {
+            Text block = { .data = condition.data, .length = (size_t)(quote - condition.data) };
+            bool known = false;
+            for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i += 1)
+            {
+                known = known || text_equal_c(block, blocks[i]);
+            }
+            condition.data += block.length;
+            condition.length -= block.length;
+            valid = known && text_starts_with(condition, middle) && condition.length >= sizeof(middle) + sizeof(suffix) - 2 &&
+                memcmp(condition.data + condition.length - (sizeof(suffix) - 1), suffix, sizeof(suffix) - 1) == 0;
+            if (valid)
+            {
+                condition.data += sizeof(middle) - 1;
+                condition.length -= sizeof(middle) + sizeof(suffix) - 2;
+                valid = bench_trim(condition).length != 0;
+                *recipe = text_equal_c(condition, "true") ? text_c("") : condition;
+            }
+        }
+    }
+    return valid;
+}
+
 static bool bench_step_parse(const ChangesStep* source, const BenchSelection* selection, BenchStep* step)
 {
     *step = (BenchStep){ .name = source->name, .minutes = 6 };
     bool valid = true;
     bool saw_run = false;
     bool saw_if = false;
+    bool campaign_shell = false;
+    Text campaign_id = { 0 };
+    Text campaign_case = { 0 };
     bool block = false;
     bool environment = false;
     size_t offset = 0;
@@ -392,7 +436,17 @@ static bool bench_step_parse(const ChangesStep* source, const BenchSelection* se
         }
         else if (environment && !blank && indent == 10)
         {
-            valid = bench_environment(line, selection, &step->environment);
+            Text key = bench_trim(line);
+            static const char prefix[] = "BUSTER_CAMPAIGN_CASE: ";
+            if (text_starts_with(key, prefix))
+            {
+                valid = campaign_case.length == 0;
+                campaign_case = (Text){ .data = key.data + sizeof(prefix) - 1, .length = key.length - (sizeof(prefix) - 1) };
+            }
+            else
+            {
+                valid = bench_environment(line, selection, &step->environment);
+            }
         }
         else
         {
@@ -416,6 +470,21 @@ static bool bench_step_parse(const ChangesStep* source, const BenchSelection* se
             else if (text_equal_c(key, "env:"))
             {
                 environment = true;
+            }
+            else if (text_starts_with(key, "id:"))
+            {
+                valid = campaign_id.length == 0;
+                campaign_id = bench_trim((Text){ .data = key.data + 3, .length = key.length - 3 });
+                valid = valid && campaign_id.length == 4 && campaign_id.data[0] == 'c' && !text_equal_c(campaign_id, "c000");
+                for (size_t i = 1; valid && i < campaign_id.length; i += 1)
+                {
+                    valid = campaign_id.data[i] >= '0' && campaign_id.data[i] <= '9';
+                }
+            }
+            else if (text_equal_c(key, "shell: bash tools/ci/campaign-step.sh {0}"))
+            {
+                valid = !campaign_shell;
+                campaign_shell = true;
             }
             else if (text_starts_with(key, "timeout-minutes:"))
             {
@@ -446,6 +515,11 @@ static bool bench_step_parse(const ChangesStep* source, const BenchSelection* se
     for (size_t i = 0; valid && i + 2 < step->script.length; i += 1)
     {
         valid = memcmp(step->script.data + i, "${{", 3) != 0;
+    }
+    if (valid && (campaign_shell || campaign_id.length != 0 || campaign_case.length != 0))
+    {
+        valid = campaign_shell && campaign_id.length != 0 && text_equal(campaign_id, campaign_case) &&
+            bench_campaign_condition(step->condition, &step->condition);
     }
     valid = valid && bench_evaluate(step->condition, selection, &step->selected);
     return valid;
@@ -497,7 +571,8 @@ static bool bench_plan(Text workflow, const BenchSelection* selection, BenchPlan
     {
         const ChangesStep* source = &steps.items[i];
         inside = inside || text_equal_c(source->name, "Benchmark-the-C-lexer-on-the-repository-sources");
-        if (text_equal_c(source->name, "Remove-the-comparison-build-worktree"))
+        if (text_equal_c(source->name, "Remove-the-comparison-build-worktree") ||
+            text_equal_c(source->name, "Seal-the-block-or-retain-its-incomplete-outcome"))
         {
             ended = inside;
             inside = false;
@@ -903,14 +978,27 @@ static int bench_self_test(const char* root)
         { "run: taskset -c 2 ./build/compiler benchmark-x86-zen5", "run: >\n          taskset -c 2 ./build/compiler benchmark-x86-zen5" },
         { "run: taskset -c 2 ./build/compiler benchmark-x86-zen5", "uses: untrusted/action@main" },
         { "run: taskset -c 2 ./build/compiler benchmark-x86-zen5", "run: ${{ github.event.comment.body }}" },
-        { "if: needs.changes.outputs.zen5 != 'false'", "if: needs.changes.outputs.unknown != 'false'" },
+        { "needs.changes.outputs.zen5 != 'false'", "needs.changes.outputs.unknown != 'false'" },
         { "env.MEASURE == 'all' || contains(env.MEASURE, ',lexer,')", "always()" },
-        { "      - name: Remove the comparison build worktree", "      - name: Unrecognized section end" },
+        { "      - name: Seal the block or retain its incomplete outcome", "      - name: Unrecognized section end" },
+        { "        id: c001\n", "        id: unexpected\n" },
+        { "        id: c001\n", "" },
+        { "        id: c001\n", "        id: c001\n        id: c001\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c001\n", "" },
+        { "          BUSTER_CAMPAIGN_CASE: c001\n", "          BUSTER_CAMPAIGN_CASE: c002\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c001\n", "          BUSTER_CAMPAIGN_CASE: c001\n          BUSTER_CAMPAIGN_CASE: c001\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c001\n", "          BUSTER_CAMPAIGN_CASE: c001\n          UNTRUSTED: value\n" },
+        { "        shell: bash tools/ci/campaign-step.sh {0}\n", "        shell: bash\n" },
+        { "        shell: bash tools/ci/campaign-step.sh {0}\n", "" },
+        { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "steps.campaign_begin.outputs.run != 'true' && matrix.block == 'machine'" },
+        { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "steps.campaign_begin.outputs.run == 'true' || matrix.block == 'machine'" },
+        { "matrix.block == 'machine'", "matrix.block == 'unknown'" },
+        { "env.MEASURE == 'all' || contains(env.MEASURE, ',lexer,')", "" },
     };
     for (size_t i = 0; i < sizeof(workflow_mutants) / sizeof(workflow_mutants[0]); i += 1)
     {
         bool found = false;
-        Text mutant = changes_mutant(workflow, NULL, workflow_mutants[i].before, workflow_mutants[i].after, &found);
+        Text mutant = changes_mutant(workflow, "      - name: Benchmark the C lexer on the repository sources", workflow_mutants[i].before, workflow_mutants[i].after, &found);
         BenchPlan rejected;
         checks += 1;
         failed += !found || bench_plan(mutant, &selection, &rejected);
