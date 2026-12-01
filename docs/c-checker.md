@@ -12059,18 +12059,15 @@ arguments against the function. The checker now gives these as clang does.
     - a builtin's or a library function's name that no declaration hides,
       which clang refuses uncalled or declares with its own diagnostic:
       `mode(sizeof __sync_fetch_and_add)`, `mode(sizeof printf)`;
-    - an undeclared name that clang's typo correction may correct (another
-      of the unit's names or a keyword within a third of its length):
-      `int counter; ... mode(sizeof countr)`, `mode(sizeof sizeog)`; and,
-      after the unit's first 50 searches for one (clang's limit on its
-      corrections), every undeclared name of 3 bytes or more, which bounds
-      the searches' cost (with `--deferred-bodies`, a body whose argument
-      needs a search is read in source order, so that the count is source
-      order's);
+    - an undeclared name that clang's typo correction may correct, such
+      as `mode(sizeof countr)` with a visible `counter`, or
+      `mode(sizeof sizeog)`. Ordinary values are not typo candidates
+      after a cast. The reader reports plain undeclared names after the
+      50-search limit. With `--deferred-bodies`, a body whose argument
+      needs a search is read in source order to preserve that limit.
     - a later argument of the declaration's attributes after one it gave up
       on, whose error clang gives first, or after one that starts with an
       identifier but is more, whose "expected ')'" skips clang's list:
-      `cpu_dispatch(ivybridge, (int)countr, (int)y)`,
       `mode(a + 1), mode((int)y)`;
     - a C23 attribute whose balanced tokens don't prove the operand and
       operator shape checked here, for example `[[gnu::mode(-1 y)]]` or
