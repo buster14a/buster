@@ -18,8 +18,8 @@
 // Target legality chooses their width; every strided stream keeps the scalar remainder. A count of comparisons,
 // `c += (x == y)`, is a reduction whose accumulator is a scalar, the population count of the comparison's mask added each
 // iteration (#2808); a 32-bit index of a 32-bit induction is affine where G finds that it doesn't wrap. Anything else
-// (calls, divisions, fences, volatile accesses, floating reductions, a data use of the induction, or a data-dependent
-// address) refuses the loop, counted by reason (IrVectorizeRefusal).
+// (calls, unsupported divisors, fences, volatile accesses, floating reductions, a data use of the induction, or a
+// data-dependent address) refuses the loop, counted by reason (IrVectorizeRefusal).
 //
 // The rewrite leaves the original rows in place. The entry tests whether a whole vector fits before cloning body
 // uniforms or checking memory ranges. A short trip takes the original scalar loop. For a full vector, G checks the
@@ -73,6 +73,8 @@
 #define BUSTER_IR_VECTORIZE_KIND_INTRINSIC 7u
 // A pure row whose speculation can't fault (LICM's set): it may be computed in G.
 #define BUSTER_IR_VECTORIZE_KIND_SAFE 8u
+// A division stays a root until classification proves its divisor safe, even if its result is dead.
+#define BUSTER_IR_VECTORIZE_KIND_DIVIDE (16u | BUSTER_IR_VECTORIZE_KIND_PURE)
 
 typedef enum IrVectorizeRefusal
 {
@@ -104,6 +106,8 @@ struct IrVectorizeTarget
     uint8_t moves;
     // An element-wise operation (IR_ADD to IR_ASHR, IR_FADD to IR_FDIV) at its lanes, by opcode.
     uint8_t binary[BUSTER_IR_OP_TABLE][IR_SIMD_LANE_COUNT];
+    // Packed shifts with one immediate count, by direction (shl, lshr, ashr) and log2 element size.
+    uint8_t immediate_shift[3][4];
     // vcmp of the lanes (both signednesses), at the operands' width.
     uint8_t compare[IR_SIMD_LANE_COUNT];
     // vselect at the lanes.
@@ -318,6 +322,8 @@ struct IrVectorizeWork
     uint8_t* sizes;
     uint8_t* floating;
     uint8_t* placed_g;
+    // Affine coefficients for indices and pointers. For vectorized integer divisions, the power's exponent,
+    // negated for a negative divisor. For vector shifts, one plus a proven immediate count, or zero.
     int64_t* coefficients;
     uint32_t* values;
     uint32_t* starts;
@@ -341,8 +347,8 @@ struct IrVectorizeWork
 
 // The admission kinds by opcode. Integer and pointer arithmetic, comparisons, selects and conversions are PURE, SAFE
 // where LICM would speculate them; floating arithmetic is FLOAT (vectorized, never speculated); a phi, a branch, a
-// load and a store have their own kinds; everything else (calls, divisions, fences, atomics, undef, stack operations,
-// masked and gathered memory, and existing vector rows) refuses. fma and the same-width integer/float
+// load, a store and an integer division have their own kinds; everything else (calls, fences, atomics, undef, stack
+// operations, masked and gathered memory, and existing vector rows) refuses. fma and the same-width integer/float
 // conversions are FLOAT (#2806): vectorized, and never speculated or given a masked tail.
 static const uint8_t ir_vectorize_kind_table[BUSTER_IR_OP_TABLE] = {
     [IR_CONST] = BUSTER_IR_VECTORIZE_KIND_PURE | BUSTER_IR_VECTORIZE_KIND_SAFE,
@@ -351,6 +357,10 @@ static const uint8_t ir_vectorize_kind_table[BUSTER_IR_OP_TABLE] = {
     [IR_ADD] = BUSTER_IR_VECTORIZE_KIND_PURE | BUSTER_IR_VECTORIZE_KIND_SAFE,
     [IR_SUB] = BUSTER_IR_VECTORIZE_KIND_PURE | BUSTER_IR_VECTORIZE_KIND_SAFE,
     [IR_MUL] = BUSTER_IR_VECTORIZE_KIND_PURE | BUSTER_IR_VECTORIZE_KIND_SAFE,
+    [IR_SDIV] = BUSTER_IR_VECTORIZE_KIND_DIVIDE,
+    [IR_UDIV] = BUSTER_IR_VECTORIZE_KIND_DIVIDE,
+    [IR_SREM] = BUSTER_IR_VECTORIZE_KIND_DIVIDE,
+    [IR_UREM] = BUSTER_IR_VECTORIZE_KIND_DIVIDE,
     [IR_NEG] = BUSTER_IR_VECTORIZE_KIND_PURE | BUSTER_IR_VECTORIZE_KIND_SAFE,
     [IR_AND] = BUSTER_IR_VECTORIZE_KIND_PURE | BUSTER_IR_VECTORIZE_KIND_SAFE,
     [IR_OR] = BUSTER_IR_VECTORIZE_KIND_PURE | BUSTER_IR_VECTORIZE_KIND_SAFE,
@@ -476,25 +486,25 @@ static bool ir_vectorize_constant(const IrFunction* f, uint32_t value, uint64_t*
         depth += 1;
         at = f->a[at];
     }
-    const bool known = at < f->instruction_count && f->op[at] == IR_CONST && f->type[at] <= IR_I64 && f->type[at] >= IR_I1;
+    bool known = at < f->instruction_count && f->op[at] == IR_CONST && f->type[at] <= IR_I64 && f->type[at] >= IR_I1;
     uint64_t result = known ? f->constants[f->a[at]].low & ir_vectorize_type_mask(f->type[at]) : 0;
     uint32_t type = known ? f->type[at] : IR_VOID;
     for (uint32_t k = depth; known && k > 0; k -= 1)
     {
         const uint32_t row = chain[k - 1];
         const uint32_t to = f->type[row];
-        const bool valid = to >= IR_I1 && to <= IR_I64;
-        if (valid && f->op[row] == IR_SEXT)
+        known = to >= IR_I1 && to <= IR_I64;
+        if (known && f->op[row] == IR_SEXT)
         {
             const uint32_t bits = ir_type_bits[type];
             const uint64_t sign = bits >= 64 ? 0 : (result >> (bits - 1)) & 1;
             result = sign != 0 ? result | ~ir_vectorize_type_mask(type) : result;
         }
-        result = valid ? result & ir_vectorize_type_mask(to) : result;
+        result = known ? result & ir_vectorize_type_mask(to) : 0;
         type = to;
     }
     *bits = result;
-    return known && type >= IR_I1 && type <= IR_I64;
+    return known;
 }
 
 // `value` past the conversions between a pointer and its integer and the copies, which move no bits.
@@ -1116,7 +1126,8 @@ static void ir_vectorize_needed(IrVectorizeWork* work, uint32_t loop, const IrVe
     {
         const uint32_t i = work->rows[k - 1];
         const uint32_t kind = work->kinds[i] & 7;
-        const bool root = kind == BUSTER_IR_VECTORIZE_KIND_LOAD || kind == BUSTER_IR_VECTORIZE_KIND_STORE || kind == BUSTER_IR_VECTORIZE_KIND_FLOAT || kind == BUSTER_IR_VECTORIZE_KIND_FORBID;
+        const bool root = kind == BUSTER_IR_VECTORIZE_KIND_LOAD || kind == BUSTER_IR_VECTORIZE_KIND_STORE || kind == BUSTER_IR_VECTORIZE_KIND_FLOAT ||
+                          kind == BUSTER_IR_VECTORIZE_KIND_FORBID || work->kinds[i] == BUSTER_IR_VECTORIZE_KIND_DIVIDE;
         if (root && work->needed[i] == 0)
         {
             work->needed[i] = 1;
@@ -1178,6 +1189,23 @@ static uint32_t ir_vectorize_classify(IrVectorizeWork* work, uint32_t loop, IrVe
     if ((kind & 7) == BUSTER_IR_VECTORIZE_KIND_FORBID || (op == IR_INTRINSIC && f->c[i] != BUSTER_IR_INTRINSIC_POPCNT))
     {
         refusal = IR_VECTORIZE_REFUSE_OPERATION;
+    }
+    else if (kind == BUSTER_IR_VECTORIZE_KIND_DIVIDE)
+    {
+        uint64_t divisor = 0;
+        const bool known = (type == IR_I32 || type == IR_I64) && ir_vectorize_constant(f, b, &divisor);
+        const uint64_t mask = ir_vectorize_type_mask(type);
+        const bool negative = (op == IR_SDIV || op == IR_SREM) && (divisor & (mask ^ (mask >> 1))) != 0;
+        const uint64_t magnitude = negative ? (-divisor & mask) : divisor;
+        if (known && ca == IR_VECTORIZE_CLASS_VECTOR && magnitude > 1 && (magnitude & (magnitude - 1)) == 0)
+        {
+            const int32_t shift = __builtin_ctzll(magnitude);
+            ir_vectorize_set(work, i, IR_VECTORIZE_CLASS_VECTOR, negative ? -shift : shift, size, false);
+        }
+        else
+        {
+            refusal = IR_VECTORIZE_REFUSE_OPERATION;
+        }
     }
     else if (i == plan->compare || i == plan->increment || i == plan->offset_row)
     {
@@ -1416,13 +1444,15 @@ static uint32_t ir_vectorize_classify(IrVectorizeWork* work, uint32_t loop, IrVe
             ir_vectorize_set(work, i, IR_VECTORIZE_CLASS_VECTOR, 0, size, to_float);
         }
     }
-    else if ((op >= IR_ADD && op <= IR_ASHR && op != IR_SDIV && op != IR_UDIV && op != IR_SREM && op != IR_UREM && integer) || ((kind & 7) == BUSTER_IR_VECTORIZE_KIND_FLOAT && (type == IR_F32 || type == IR_F64)))
+    else if ((op >= IR_ADD && op <= IR_ASHR && integer) || ((kind & 7) == BUSTER_IR_VECTORIZE_KIND_FLOAT && (type == IR_F32 || type == IR_F64)))
     {
         const bool admitted = ir_vectorize_lane_operand(work, loop, a, type) && ir_vectorize_lane_operand(work, loop, b, type);
         refusal = admitted ? refusal : IR_VECTORIZE_REFUSE_USE;
         if (admitted)
         {
-            ir_vectorize_set(work, i, IR_VECTORIZE_CLASS_VECTOR, 0, size, type == IR_F32 || type == IR_F64);
+            uint64_t count = 0;
+            const bool immediate = op >= IR_SHL && op <= IR_ASHR && size >= 1 && ir_vectorize_constant(f, b, &count) && count < ir_type_bits[type];
+            ir_vectorize_set(work, i, IR_VECTORIZE_CLASS_VECTOR, immediate ? (int64_t)count + 1 : 0, size, type == IR_F32 || type == IR_F64);
         }
     }
     else
@@ -1687,6 +1717,14 @@ static uint32_t ir_vectorize_memory_kind(const IrVectorizeWork* work, const IrVe
     return result;
 }
 
+// Prefer one immediate over a vector of counts when that form exists at the chosen width.
+static bool ir_vectorize_immediate_shift(const IrVectorizeWork* work, uint32_t i, uint32_t lanes)
+{
+    const uint32_t op = work->function->op[i];
+    const uint32_t size = work->sizes[i];
+    return op >= IR_SHL && op <= IR_ASHR && work->coefficients[i] != 0 && ir_vectorize_has(work->target->immediate_shift[op - IR_SHL][size], lanes << size);
+}
+
 // Whether every vector row's operation is the target's at `lanes` lanes per iteration.
 static bool ir_vectorize_legal(const IrVectorizeWork* work, const IrVectorizeLoop* plan, uint32_t lanes)
 {
@@ -1714,6 +1752,7 @@ static bool ir_vectorize_legal(const IrVectorizeWork* work, const IrVectorizeLoo
         }
         else if (class == IR_VECTORIZE_CLASS_VECTOR)
         {
+            const bool immediate = ir_vectorize_immediate_shift(work, i, lanes);
             legal = bytes >= 16 && bytes <= 64 && ir_vectorize_has(t->moves, bytes);
             if ((op == IR_LOAD || op == IR_STORE) && ir_vectorize_strided(work, i))
             {
@@ -1749,12 +1788,12 @@ static bool ir_vectorize_legal(const IrVectorizeWork* work, const IrVectorizeLoo
                 const uint32_t float_lane = ir_vectorize_lane(size, true);
                 legal = legal && ir_vectorize_has(t->binary[op][float_lane], bytes);
             }
-            else
+            else if (!immediate)
             {
                 legal = legal && ir_vectorize_has(t->binary[op][lane], bytes);
             }
             // Each uniform operand is splatted at the row's lanes.
-            const uint32_t mask = ir_value_mask(f, i);
+            const uint32_t mask = work->kinds[i] == BUSTER_IR_VECTORIZE_KIND_DIVIDE || immediate ? 1u : ir_value_mask(f, i);
             const uint32_t operands[3] = { f->a[i], f->b[i], f->c[i] };
             for (uint32_t k2 = 0; legal && k2 < 3; k2 += 1)
             {
@@ -2417,9 +2456,26 @@ static void ir_vectorize_g_splats(IrVectorizeWork* work, IrVectorizeBuild* build
                 ir_vectorize_splat(work, build, loop, lane, lanes);
             }
         }
+        else if (class == IR_VECTORIZE_CLASS_VECTOR && work->kinds[i] == BUSTER_IR_VECTORIZE_KIND_DIVIDE)
+        {
+            const int64_t exponent = work->coefficients[i];
+            const uint32_t shift = (uint32_t)(exponent < 0 ? -exponent : exponent);
+            const uint32_t type = f->type[i];
+            const uint32_t vtype = ir_vectorize_vector_type(lanes << work->sizes[i]);
+            if (op != IR_UDIV)
+            {
+                const uint32_t mask = ir_vectorize_const(build, type, (UINT64_C(1) << shift) - 1);
+                work->ones[i] = ir_vectorize_row(build, IR_INTRINSIC, vtype, 0, 0, mask, BUSTER_IR_NONE, BUSTER_IR_INTRINSIC_SPLAT, BUSTER_IR_NONE);
+            }
+            if (op == IR_SDIV && exponent < 0)
+            {
+                const uint32_t zero = ir_vectorize_const(build, type, 0);
+                work->zeros[i] = ir_vectorize_row(build, IR_INTRINSIC, vtype, 0, 0, zero, BUSTER_IR_NONE, BUSTER_IR_INTRINSIC_SPLAT, BUSTER_IR_NONE);
+            }
+        }
         else if (class == IR_VECTORIZE_CLASS_VECTOR || class == IR_VECTORIZE_CLASS_MASK)
         {
-            const uint32_t mask = ir_value_mask(f, i);
+            const uint32_t mask = ir_vectorize_immediate_shift(work, i, lanes) ? 1u : ir_value_mask(f, i);
             uint32_t operands[3] = { f->a[i], f->b[i], f->c[i] };
             uint32_t predicate = 0;
             if (op == IR_ICMP)
@@ -2612,6 +2668,47 @@ static uint32_t ir_vectorize_memory_row(IrVectorizeWork* work, IrVectorizeBuild*
     return value;
 }
 
+// For |d| = 2^k, bias a negative dividend by |d| - 1 before the arithmetic shift so division rounds toward zero.
+// The signed remainder is the biased low bits minus that same bias, for either sign of d.
+static uint32_t ir_vectorize_divide_row(const IrVectorizeWork* work, IrVectorizeBuild* build, uint32_t i, uint32_t vtype, uint32_t lane, uint32_t origin)
+{
+    const IrFunction* f = work->function;
+    const uint32_t op = f->op[i];
+    const uint32_t x = work->values[f->a[i]];
+    const uint32_t size = work->sizes[i];
+    const bool is_signed = op == IR_SDIV || op == IR_SREM;
+    const uint32_t flags = size | (is_signed ? 2u : 1u) << 2;
+    uint32_t dividend = x;
+    uint32_t bias = BUSTER_IR_NONE;
+    if (is_signed)
+    {
+        const uint32_t top = ir_vectorize_const(build, IR_I32, ir_type_bits[f->type[i]] - 1);
+        const uint32_t sign = ir_vectorize_row(build, IR_INTRINSIC, vtype, flags, 0, x, top, BUSTER_IR_INTRINSIC_SHIFT, origin);
+        bias = ir_vectorize_row(build, IR_AND, vtype, 0, 0, sign, work->ones[i], BUSTER_IR_NONE, origin);
+        dividend = ir_vectorize_row(build, IR_ADD, vtype, lane, 0, x, bias, BUSTER_IR_NONE, origin);
+    }
+    uint32_t result;
+    if (op == IR_UREM || op == IR_SREM)
+    {
+        result = ir_vectorize_row(build, IR_AND, vtype, 0, 0, dividend, work->ones[i], BUSTER_IR_NONE, origin);
+        if (is_signed)
+        {
+            result = ir_vectorize_row(build, IR_SUB, vtype, lane, 0, result, bias, BUSTER_IR_NONE, origin);
+        }
+    }
+    else
+    {
+        const int64_t exponent = work->coefficients[i];
+        const uint32_t count = ir_vectorize_const(build, IR_I32, (uint64_t)(exponent < 0 ? -exponent : exponent));
+        result = ir_vectorize_row(build, IR_INTRINSIC, vtype, flags, 0, dividend, count, BUSTER_IR_INTRINSIC_SHIFT, origin);
+        if (exponent < 0)
+        {
+            result = ir_vectorize_row(build, IR_SUB, vtype, lane, 0, work->zeros[i], result, BUSTER_IR_NONE, origin);
+        }
+    }
+    return result;
+}
+
 // One vector row in VB.
 static void ir_vectorize_vector_row(IrVectorizeWork* work, IrVectorizeBuild* build, uint32_t loop, const IrVectorizeLoop* plan, uint32_t i)
 {
@@ -2649,6 +2746,17 @@ static void ir_vectorize_vector_row(IrVectorizeWork* work, IrVectorizeBuild* bui
     {
         const uint32_t stored = ir_vectorize_lanes_of(work, build, loop, f->b[i], lanes);
         value = ir_vectorize_row(build, IR_STORE, IR_VOID, 0, f->alignment_log2[i], ir_vectorize_operand(work, loop, f->a[i], NULL), stored, BUSTER_IR_NONE, origin);
+    }
+    else if (work->kinds[i] == BUSTER_IR_VECTORIZE_KIND_DIVIDE)
+    {
+        value = ir_vectorize_divide_row(work, build, i, vtype, lane, origin);
+    }
+    else if (ir_vectorize_immediate_shift(work, i, lanes))
+    {
+        const uint32_t x = ir_vectorize_lanes_of(work, build, loop, f->a[i], lanes);
+        const uint32_t count = ir_vectorize_const(build, IR_I32, (uint64_t)(work->coefficients[i] - 1));
+        const uint32_t flags = size | (op - IR_SHL) << 2;
+        value = ir_vectorize_row(build, IR_INTRINSIC, vtype, flags, 0, x, count, BUSTER_IR_INTRINSIC_SHIFT, origin);
     }
     else if (op == IR_ICMP)
     {
@@ -3343,6 +3451,13 @@ static __attribute__((unused)) void ir_vectorize_target_ir(IrVectorizeTarget* ta
         target->compare[lane] = 7;
         target->select[lane] = 7;
         target->splat[lane] = 7;
+        if (lane == IR_SIMD_LANE_I32 || lane == IR_SIMD_LANE_I64)
+        {
+            target->binary[IR_UDIV][lane] = 7;
+            target->binary[IR_UREM][lane] = 7;
+            target->binary[IR_SDIV][lane] = 7;
+            target->binary[IR_SREM][lane] = 7;
+        }
     }
     for (uint32_t from = 0; from < 4; from += 1)
     {
@@ -3353,6 +3468,10 @@ static __attribute__((unused)) void ir_vectorize_target_ir(IrVectorizeTarget* ta
             target->truncate[from][to] = from > to ? 7 : 0;
         }
         target->popcount[from] = 7;
+        for (uint32_t kind = 0; from != 0 && kind < 3; kind += 1)
+        {
+            target->immediate_shift[kind][from] = 7;
+        }
         target->masked[from] = 7;
         target->permute2[from] = 7;
     }

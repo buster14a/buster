@@ -5,6 +5,8 @@
 // their first source; explicit copies preserve that constraint. Unsupported widths/operations fail before emission.
 // The AVX-512 row builder stays independent so its existing records and floating-point behavior are unchanged.
 
+#include "buster/compiler/ir_simd_convert_forms.c"
+
 typedef struct CheckVectorBaseline CheckVectorBaseline;
 struct CheckVectorBaseline
 {
@@ -76,27 +78,9 @@ static void check_vector_baseline_shuffle(CheckVectorBaseline* context, uint8_t 
 // 0, 1 or 2), at the context's width. SSE2 has no arithmetic shift of qwords.
 static void check_vector_baseline_shift_kind(CheckVectorBaseline* context, uint32_t kind, uint8_t value, uint32_t element, uint8_t bits)
 {
-    // By kind, element (words, dwords, qwords) and form (legacy, VEX of 16 bytes, VEX of 32).
-    static const uint16_t forms[3][3][3] = {
-        {
-            { X86_FORM_PSLLW_X_IMM8, X86_FORM_VPSLLW_X_X_IMM8, X86_FORM_VPSLLW_Y_Y_IMM8 },
-            { X86_FORM_PSLLD_X_IMM8, X86_FORM_VPSLLD_X_X_IMM8, X86_FORM_VPSLLD_Y_Y_IMM8 },
-            { X86_FORM_PSLLQ_X_IMM8, X86_FORM_VPSLLQ_X_X_IMM8, X86_FORM_VPSLLQ_Y_Y_IMM8 },
-        },
-        {
-            { X86_FORM_PSRLW_X_IMM8, X86_FORM_VPSRLW_X_X_IMM8, X86_FORM_VPSRLW_Y_Y_IMM8 },
-            { X86_FORM_PSRLD_X_IMM8, X86_FORM_VPSRLD_X_X_IMM8, X86_FORM_VPSRLD_Y_Y_IMM8 },
-            { X86_FORM_PSRLQ_X_IMM8, X86_FORM_VPSRLQ_X_X_IMM8, X86_FORM_VPSRLQ_Y_Y_IMM8 },
-        },
-        {
-            { X86_FORM_PSRAW_X_IMM8, X86_FORM_VPSRAW_X_X_IMM8, X86_FORM_VPSRAW_Y_Y_IMM8 },
-            { X86_FORM_PSRAD_X_IMM8, X86_FORM_VPSRAD_X_X_IMM8, X86_FORM_VPSRAD_Y_Y_IMM8 },
-            { 0, 0, 0 },
-        },
-    };
     const uint32_t size = element == 2 ? 0 : element == 4 ? 1 : 2;
     const uint32_t width = context->bytes > 16 ? 2 : context->avx ? 1 : 0;
-    X86Instruction record = check_vector_lower_record(forms[kind][size][width], 0, context->avx ? value : 0, value);
+    X86Instruction record = check_vector_lower_record(ir_simd_legacy_shift_immediate_forms[kind][size][width], 0, context->avx ? value : 0, value);
     record.immediate = bits;
     check_vector_baseline_put(context, record);
 }

@@ -87,6 +87,26 @@ static __attribute__((unused)) void ir_vectorize_target_tier1(const uint8_t* all
             }
             target->splat[lane] |= splat ? bit : 0;
         }
+        for (uint32_t size = 1; moves && size < 4; size += 1)
+        {
+            for (uint32_t kind = 0; kind < 3; kind += 1)
+            {
+                const uint16_t form = tier1_select_shift_immediate_form(kind, size, width, encoding);
+                target->immediate_shift[kind][size] |= ir_vectorize_target_allows(allowed, form) ? bit : 0;
+            }
+            if (size >= 2)
+            {
+                // Power-of-two division uses the selector's shift by an immediate. Remainder and the signed
+                // rounding correction also need a splatted low-bit mask and their packed arithmetic.
+                const uint32_t lane = ir_vectorize_lane(size, false);
+                const uint8_t mask = target->splat[lane] & target->binary[IR_AND][lane];
+                const uint8_t signed_widths = target->immediate_shift[2][size] & mask & target->binary[IR_ADD][lane] & target->binary[IR_SUB][lane];
+                target->binary[IR_UDIV][lane] = target->immediate_shift[1][size];
+                target->binary[IR_UREM][lane] = mask;
+                target->binary[IR_SDIV][lane] = signed_widths;
+                target->binary[IR_SREM][lane] = signed_widths;
+            }
+        }
         if (moves)
         {
             // Packed fma and same-width integer/float conversions (#2806). The bits are the float lane's; the

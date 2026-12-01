@@ -88,7 +88,7 @@ Each needed row of the body is then, in order:
   bytes per iteration.
 - **a vector:** a load or store whose pointer advances by a nonzero constant
   multiple of its access's bytes, in either direction (strided, #2808);
-  element-wise integer `add` to `ashr` (not divisions) and floating `fadd` to
+  element-wise integer arithmetic and shifts, and floating `fadd` to
   `fdiv` and `fma`, of vectors and uniforms (splatted); `sitofp`, `uitofp`,
   `fptosi` and `fptoui` between i32 and f32 or i64 and f64; `icmp` into a mask
   (of two extensions alike from one narrower type, at that type, #2808);
@@ -96,9 +96,17 @@ Each needed row of the body is then, in order:
   `zext`, `sext` and `trunc` between integer lanes (`extend`, `truncate`);
   `popcnt` of each lane (`lane_unary`).
 
+For `i32` and `i64` elements, a division or remainder can vectorize when the
+divisor has a known power-of-two magnitude of at least two. Unsigned division
+uses a packed right shift and unsigned remainder masks off the high bits.
+Signed operations bias negative dividends before masking or shifting so that
+the quotient rounds toward zero and the remainder keeps the dividend's sign.
+The target must support each packed operation at the chosen width. Shifts
+with a known count use an immediate where the target provides that form.
+
 Anything else refuses the loop, counted by reason: `shape` (unmatched control
 flow in the body, no dedicated preheader, an outer loop), `induction`, `phi` (a recurrence
-that isn't a reduction, a float sum), `operation` (a call, a division, a fence,
+that isn't a reduction, a float sum), `operation` (a call, an unsupported divisor, a fence,
 a volatile or atomic access), `address` (a data-dependent index, overlapping
 elements or a stride that isn't an element multiple), `use` (the induction as data, a reduction's partial value),
 `dependence` and `width`.
