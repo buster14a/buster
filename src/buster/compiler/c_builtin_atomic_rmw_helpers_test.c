@@ -5,8 +5,9 @@
 // Tier 0/branch-sizing/encoder test dependencies. Independently spelled Clang __atomic/__sync calls provide
 // object, expected-value and result oracles. BOOL_BITS checks the leaf's canonical 0/1 representation contract
 // against byte operations; source-language eligibility of individual legacy bool spellings belongs to checking.
-// Every helper executes through both encoders, and through scalar/vector Tier 0 CALLs with and without a live
-// U64 stack prefix. All native work runs in an alarm-bounded child. Guard pages expose oversized narrow accesses;
+// Every helper executes through both encoders, and through Tier 0 CALLs (by the emitter and by the calls' memo) with
+// and without a live U64 stack prefix. All native work runs in an alarm-bounded child. Guard pages expose oversized
+// narrow accesses;
 // CAS success uses read-only expected storage and expected==object. A finite contention/handoff run is a real
 // consumer fixture, not a proof of the memory model. No source capability or Tier 1 support is inferred here.
 
@@ -545,15 +546,20 @@ static bool cbuiltin_atomic_rmw_test_caller(CBuiltinAtomicRmwTest* test, Arena* 
     };
     const Tier0Check checked = tier0_validate(&function);
     bool result = cbuiltin_atomic_rmw_test_expect(test, checked.error == TIER0_OK, checked.rule != NULL ? checked.rule : "Tier 0 caller validation", ordinal);
+    // Path 0 compiles with an empty table of calls, whose call's records its emitter writes (tier0_emit_call); path 1
+    // with that table, which then holds them (the calls' memo, #2874): the two must make the same bytes.
+    const Tier0CallMemo thread_memo = tier0_call_memo_swap((Tier0CallMemo){ 0 });
     for (uint32_t path = 0; result && path < 2; path += 1)
     {
-        const Tier0Code code = path == 0 ? tier0_compile_scalar(&function, arena) : tier0_compile(&function, arena);
+        const Tier0Code code = tier0_compile(&function, arena);
         result = cbuiltin_atomic_rmw_test_expect(test, code.error == TIER0_OK && code.branch_count == 0 && code.reference_count == 1, "Tier 0 CALL compiles with retained live prefix", ordinal);
         if (result)
         {
             result = cbuiltin_atomic_rmw_test_map(test, &helper->code, &code, &item->programs[path][variant], ordinal);
         }
     }
+    Tier0CallMemo used = tier0_call_memo_swap(thread_memo);
+    arena_release(&used.arena);
     arena_pop_to(arena, mark);
     return result;
 }
@@ -656,7 +662,10 @@ static bool cbuiltin_atomic_rmw_test_prepare(CBuiltinAtomicRmwTest* test, Arena*
     const CBuiltinAtomicRmwHelper helper = cbuiltin_atomic_rmw_helper_emit(item->spec.id, item->bytes, item->format, arena);
     const bool release = (item->spec.flags & BUSTER_CBUILTIN_RMW_TEST_RELEASE) != 0;
     const bool cas = (item->spec.flags & BUSTER_CBUILTIN_RMW_TEST_CAS) != 0;
-    const uint32_t branches = release || (cas && item->spec.id != CBUILTIN_ATOMIC_COMPARE_EXCHANGE_N) ? 0 : 1;
+    const CBuiltinId id = item->spec.id;
+    const bool exchange = id == CBUILTIN_ATOMIC_EXCHANGE_N || id == CBUILTIN_SYNC_LOCK_TEST_AND_SET ||
+                          id == CBUILTIN_SYNC_SWAP || id == CBUILTIN_ATOMIC_TEST_AND_SET;
+    const uint32_t branches = release || exchange || (cas && id != CBUILTIN_ATOMIC_COMPARE_EXCHANGE_N) ? 0 : 1;
     bool result = cbuiltin_atomic_rmw_test_expect(test, helper.code.error == TIER0_OK && helper.code.count > 0 &&
         helper.code.count <= BUSTER_CBUILTIN_ATOMIC_RMW_RECORDS && helper.code.branch_count == branches && helper.code.reference_count == 0 &&
         helper.parameter_count == item->spec.parameters && helper.result_class == (release ? BUSTER_TYPED_CLASS_VOID : BUSTER_TYPED_CLASS_U64) &&
@@ -673,6 +682,25 @@ static bool cbuiltin_atomic_rmw_test_prepare(CBuiltinAtomicRmwTest* test, Arena*
     {
         result = cbuiltin_atomic_rmw_test_expect(test, helper.code.branches[b] < helper.code.count && helper.code.targets[b] < helper.code.count &&
             helper.code.records[helper.code.branches[b]].displacement == 0, "unsized branch has a bounded target and zero displacement", ordinal);
+    }
+    if (result && exchange)
+    {
+        const uint16_t form = item->bytes == 1 ? X86_FORM_XCHG_RM8_R8 : item->bytes == 2 ? X86_FORM_XCHG_RM16_R16 :
+                              item->bytes == 4 ? X86_FORM_XCHG_RM32_R32 : X86_FORM_XCHG_RM64_R64;
+        uint32_t accesses = 0;
+        bool shape = helper.code.branches == NULL && helper.code.targets == NULL;
+        for (uint32_t i = 0; i < helper.code.count; i += 1)
+        {
+            const X86Instruction record = helper.code.records[i];
+            if ((record.mode & BUSTER_X86_MODE_MEMORY) != 0)
+            {
+                accesses += 1;
+                shape &= record.form == form && record.mode == BUSTER_X86_MEMORY_BASE && record.rm == X86_REGISTER_RDI && record.displacement == 0;
+            }
+            const uint32_t control = x86_effects_control(x86_effects(record.form));
+            shape &= control == (i + 1 == helper.code.count ? BUSTER_X86_CONTROL_RETURN : BUSTER_X86_CONTROL_NONE);
+        }
+        result = cbuiltin_atomic_rmw_test_expect(test, shape && accesses == 1, "one exact-width memory XCHG on the object, straight through to RET", ordinal);
     }
     if (result && release)
     {
@@ -701,7 +729,7 @@ static bool cbuiltin_atomic_rmw_test_prepare(CBuiltinAtomicRmwTest* test, Arena*
         const CBuiltinAtomicRmwTestProgram* a = &item->programs[0][variant];
         const CBuiltinAtomicRmwTestProgram* b = &item->programs[1][variant];
         result = cbuiltin_atomic_rmw_test_expect(test, a->byte_count == b->byte_count && memcmp(a->entry, b->entry, a->byte_count) == 0,
-            "scalar/vector branch sizing, encoding and ordinary CALL bytes agree", ordinal);
+            "the emitter's and the memo's branch sizing, encoding and ordinary CALL bytes agree", ordinal);
     }
     arena_pop_to(arena, mark);
     return result;

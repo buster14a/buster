@@ -19,7 +19,8 @@ static bool check_input_builtin_constant_prepare(CheckInputReader* reader, uint3
     const bool shaped = (name == C_NAME_BUILTIN_TYPES_COMPATIBLE_P || name == C_NAME_BUILTIN_OFFSETOF || check_input_source_builtin(name)) &&
                         open < close && close < parser->tokens.count && parser->tree.roles[open] == PARSE_ROLE_OPEN_KEYWORD;
     const bool valid = shaped && (!named || check_input_source_string(reader, keyword) != 0) && check_input_evaluate(reader, keyword, close + 1, &value) &&
-                       (named ? value.constant_kind == CHECK_CONSTANT_ADDRESS : check_input_integer_constant(reader, &value));
+                       (named ? value.constant_kind == CHECK_CONSTANT_ADDRESS : check_input_integer_constant(reader, &value) ||
+                        (name == C_NAME_BUILTIN_OFFSETOF && (value.flags & BUSTER_CHECK_INVALID_RECORD_LAYOUT) != 0));
     if (valid)
     {
         const uint32_t index = reader->cached_constant_count++;
@@ -107,6 +108,7 @@ static TypeId check_input_selection_type_name(CheckInputReader* reader, uint32_t
     uint32_t name = BUSTER_CHECK_NONE;
     uint32_t parameters = BUSTER_CHECK_NONE;
     reader->declarator_common = reader->specifier_attributes;
+    reader->declarator_placeholder = reader->specifier_placeholder;
     type = type != 0 ? check_input_declarator(reader, type, &cursor, end, &name, &parameters) : 0;
     return cursor == end && name == BUSTER_CHECK_NONE && !is_typedef && storage == 0 && !is_inline ? type : 0;
 }
@@ -131,16 +133,41 @@ static bool check_input_selection_type(CheckInputReader* reader, uint32_t first)
     return valid;
 }
 
-static bool check_input_selection_generic(CheckInputReader* reader, uint32_t separator, uint32_t close, const CheckValue* control)
+// A selection that no association's type matches and that has no default (#2914, CHECK_INPUT_GENERIC_NO_MATCH), its
+// control in [first, separator): at the control's first token, its type after the lvalue conversion, with the
+// typedef its operand is written with where that conversion kept the type (`P q`'s 'P', not `const CI c`'s 'int').
+static void check_input_generic_no_match(CheckInputReader* reader, uint32_t first, uint32_t separator, uint32_t close, const CheckValue* control, TypeId control_type)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t root = check_input_range_root(reader, first, separator);
+    const uint32_t before = reader->output->report_count;
+    check_input_report_typed(reader, first, CHECK_INPUT_GENERIC_NO_MATCH, control_type, BUSTER_CHECK_NONE, 0);
+    if (reader->output->report_count > before && root < parser->tokens.count && control_type == control->type)
+    {
+        reader->output->reports[before].type_spelling = check_input_token_type_spelling(reader->output, parser, root, parser->tree.roles[root] == PARSE_ROLE_CLOSE_CAST);
+    }
+    if (reader->output->report_count > before)
+    {
+        // (At the selection's `)`, after its associations' warnings, as clang's CreateGenericSelectionExpr gives it, #2914.)
+        reader->output->reports[before].completion = close + 1;
+        reader->output->reports[before].suborder = BUSTER_CHECK_GENERIC_SUBORDER_LAST;
+    }
+}
+
+static bool check_input_selection_generic(CheckInputReader* reader, uint32_t first, uint32_t separator, uint32_t close, const CheckValue* control)
 {
     const Parser* parser = reader->parser;
     const uint64_t mark = reader->scratch->length;
     const TypeId control_type = check_constant_control_type(reader, control);
     CheckGenericSet seen;
-    bool valid = control_type != 0 && check_generic_initialize(reader, &seen, close - separator, control_type, close + 1);
+    bool valid = control_type != 0 && check_generic_initialize(reader, &seen, check_generic_associations(parser, separator + 1, close), control_type, close + 1);
     uint32_t chosen = BUSTER_CHECK_NONE;
     uint32_t fallback = BUSTER_CHECK_NONE;
     uint32_t association = separator + 1;
+    // A second default or a type compatible with an earlier association's stopped the walk (#2914).
+    bool duplicate = false;
+    // The associations of a type read so far (check_generic_suborder's ordinals).
+    uint32_t ordinal = 0;
     while (valid && association < close)
     {
         const uint32_t colon = check_constant_punctuation(parser, association, close, PARSE_KIND_COLON);
@@ -150,6 +177,7 @@ static bool check_input_selection_generic(CheckInputReader* reader, uint32_t sep
         valid &= root != BUSTER_CHECK_NONE;
         if (valid && parser->tokens.kinds[association] == PARSE_KIND_DEFAULT)
         {
+            duplicate = association + 1 == colon && fallback != BUSTER_CHECK_NONE;
             valid = association + 1 == colon && fallback == BUSTER_CHECK_NONE;
             fallback = root;
         }
@@ -159,10 +187,13 @@ static bool check_input_selection_generic(CheckInputReader* reader, uint32_t sep
             valid = type != 0;
             if (valid)
             {
-                check_generic_unreachable(reader, association, colon, type);
+                check_generic_unreachable(reader, association, colon, type, close, ordinal);
             }
+            ordinal += 1;
             bool matches = false;
-            valid = valid && check_generic_association(reader, &seen, type, &matches);
+            const bool listed = valid && check_generic_association(reader, &seen, type, &matches);
+            duplicate = valid && !listed && !reader->output->resource;
+            valid = listed;
             if (valid)
             {
                 if (matches)
@@ -175,10 +206,18 @@ static bool check_input_selection_generic(CheckInputReader* reader, uint32_t sep
         association = after + 1;
     }
     chosen = chosen != BUSTER_CHECK_NONE ? chosen : fallback;
+    if (duplicate)
+    {
+        check_input_generic_duplicates(reader, NULL, separator, close);
+    }
+    if (valid && chosen == BUSTER_CHECK_NONE)
+    {
+        check_input_generic_no_match(reader, first, separator, close, control, control_type);
+    }
     valid &= chosen != BUSTER_CHECK_NONE;
     if (valid)
     {
-        reader->selected_tokens[close] = chosen;
+        check_input_selection_set(reader, close, chosen);
         check_input_sparse_mark(reader, close, chosen < reader->parser->tokens.count);
         association = separator + 1;
         while (association < close)
@@ -210,11 +249,12 @@ static bool check_input_selection(CheckInputReader* reader, uint32_t close)
     {
         const uint32_t first = keyword + 2;
         const uint32_t separator = check_constant_punctuation(parser, first, close, PARSE_KIND_COMMA);
+        const uint32_t reports = reader->output->report_count;
         CheckValue control = { 0 };
         bool selected = first < separator && separator < close && check_input_evaluate_cached(reader, first, separator, &control);
         if (selected && name == C_NAME_GENERIC)
         {
-            selected = check_input_selection_generic(reader, separator, close, &control);
+            selected = check_input_selection_generic(reader, first, separator, close, &control);
             check_input_warning_suppress(reader, first, separator, check_constant_unevaluated_warnings());
         }
         else if (selected)
@@ -226,13 +266,13 @@ static bool check_input_selection(CheckInputReader* reader, uint32_t close)
             selected &= root != BUSTER_CHECK_NONE;
             if (selected)
             {
-                reader->selected_tokens[close] = root;
+                check_input_selection_set(reader, close, root);
                 check_input_sparse_mark(reader, close, root < reader->parser->tokens.count);
                 check_input_constant_fold_warning(reader, first, separator, &control, true, first, false);
                 check_input_warning_suppress(reader, condition ? next + 1 : separator + 1, condition ? close : next, CHECK_WARNING_INTEGER_OVERFLOW);
             }
         }
-        if (!selected)
+        if (!selected && reader->output->report_count == reports)
         {
             check_input_report(reader, keyword, CHECK_INPUT_DECLARATION);
         }
@@ -244,46 +284,27 @@ static bool check_input_selection(CheckInputReader* reader, uint32_t close)
 // The postorder positions of the closes whose first child is a _Generic or __builtin_choose_expr token, as bits of
 // `positions` ((count + 63) / 64 words, zeroed), and how many there are (#877). AVX-512 compares 16 tokens' names at a
 // time with the two names and maps each such token to its parent, of which it must be the first child: a unit has few
-// of them, where the walk visited every token. The scalar path tests every close of the postorder as the walk does: the
-// kernel's twin in test-checker, since check_input_selections' own scalar path walks instead.
-static uint32_t check_input_selection_positions(const uint32_t* names, const uint32_t* parents, const uint32_t* first_child, const uint32_t* postorder,
-                                                const uint32_t* postorder_positions, uint32_t count, uint64_t* positions, bool scalar)
+// of them, where the walk visited every token.
+static uint32_t check_input_selection_positions(const uint32_t* names, const uint32_t* parents, const uint32_t* first_child,
+                                                const uint32_t* postorder_positions, uint32_t count, uint64_t* positions)
 {
-    (void)scalar;
-
     uint32_t found = 0;
-    if (BUSTER_SCALAR_PATH(scalar))
+    const __m512i generic = _mm512_set1_epi32((int32_t)C_NAME_GENERIC);
+    const __m512i choose = _mm512_set1_epi32((int32_t)C_NAME_BUILTIN_CHOOSE_EXPR);
+    for (uint32_t first = 0; first < count; first += 16)
     {
-        for (uint32_t position = 0; position < count; position += 1)
+        const __mmask16 lanes = (__mmask16)check_input_scan_all(first, count);
+        const __m512i spelled = _mm512_maskz_loadu_epi32(lanes, names + first);
+        for (uint32_t keywords = (uint32_t)(_mm512_mask_cmpeq_epi32_mask(lanes, spelled, generic) | _mm512_mask_cmpeq_epi32_mask(lanes, spelled, choose));
+             keywords != 0; keywords &= keywords - 1)
         {
-            const uint32_t keyword = first_child[postorder[position]];
-            const uint32_t name = keyword < count ? names[keyword] : 0;
-            if (name == C_NAME_GENERIC || name == C_NAME_BUILTIN_CHOOSE_EXPR)
+            const uint32_t keyword = first + (uint32_t)__builtin_ctz(keywords);
+            const uint32_t close = parents[keyword];
+            if (close < count && first_child[close] == keyword)
             {
+                const uint32_t position = postorder_positions[close];
                 positions[position / 64] |= UINT64_C(1) << (position % 64);
                 found += 1;
-            }
-        }
-    }
-    else
-    {
-        const __m512i generic = _mm512_set1_epi32((int32_t)C_NAME_GENERIC);
-        const __m512i choose = _mm512_set1_epi32((int32_t)C_NAME_BUILTIN_CHOOSE_EXPR);
-        for (uint32_t first = 0; first < count; first += 16)
-        {
-            const __mmask16 lanes = (__mmask16)check_input_scan_all(first, count);
-            const __m512i spelled = _mm512_maskz_loadu_epi32(lanes, names + first);
-            for (uint32_t keywords = (uint32_t)(_mm512_mask_cmpeq_epi32_mask(lanes, spelled, generic) | _mm512_mask_cmpeq_epi32_mask(lanes, spelled, choose));
-                 keywords != 0; keywords &= keywords - 1)
-            {
-                const uint32_t keyword = first + (uint32_t)__builtin_ctz(keywords);
-                const uint32_t close = parents[keyword];
-                if (close < count && first_child[close] == keyword)
-                {
-                    const uint32_t position = postorder_positions[close];
-                    positions[position / 64] |= UINT64_C(1) << (position % 64);
-                    found += 1;
-                }
             }
         }
     }
@@ -291,23 +312,20 @@ static uint32_t check_input_selection_positions(const uint32_t* names, const uin
 }
 
 // Each _Generic's and __builtin_choose_expr's selection, in postorder, so that a selection's operands are selected
-// before it. The vector path visits only the closes check_input_selection_positions finds, in the order of their bits,
-// the order the walk would visit them in; the scalar path, its twin, walks every token. Where the vector path has no
-// room for its bits, it walks too: the same visits.
+// before it. It visits only the closes check_input_selection_positions finds, in the order of their bits, the order a
+// walk of every token would visit them in; where it has no room for its bits, it walks: the same visits.
 static bool check_input_selections(CheckInputReader* reader)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
-    const bool scalar = BUSTER_SCALAR_PATH(parser->options.scalar);
     const uint64_t mark = reader->scratch->length;
     const uint64_t words = ((uint64_t)count + 63) / 64;
-    uint64_t* positions = scalar || words == 0 ? NULL : BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint64_t, words);
+    uint64_t* positions = words == 0 ? NULL : BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint64_t, words);
     bool valid = true;
     if (positions != NULL)
     {
         memset(positions, 0, words * sizeof(uint64_t));
-        check_input_selection_positions(parser->tokens.names, parser->tree.parents, reader->first_child, reader->postorder, reader->postorder_positions, count,
-                                        positions, false);
+        check_input_selection_positions(parser->tokens.names, parser->tree.parents, reader->first_child, reader->postorder_positions, count, positions);
         for (uint64_t word = 0; word < words; word += 1)
         {
             for (uint64_t bits = positions[word]; bits != 0; bits &= bits - 1)

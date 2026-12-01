@@ -1,6 +1,9 @@
 # Tier 1 loop unrolling (#2755)
 
 Status: implemented as an option, `--tier1-passes=+unroll`, off by default.
+The pass accepts the loop vectorizer's main loops as well as scalar loops.
+The measurements below cover both the original scalar unroller and its
+post-vectorization extension.
 `src/buster/compiler/ir_optimize_unroll.c` is the pass; `test-ir-unroll`
 ([the IR optimization guide](commands/ir-optimization.md)) is its test. The
 measurements are the 9700X's, recorded in buster-performance (MEASUREMENTS
@@ -27,6 +30,11 @@ component, and its six controls 1.05 times, at each of four placements, with no
 kernel slower anywhere. The pass is off by default (`--tier1-passes=+unroll`)
 until the owner decides on this record.
 
+For an unsigned induction starting at zero, the entry can compare the bound
+directly with the whole-chunk threshold. The subtraction of the start cannot
+wrap, and a zero bound fails the same comparison. Small inputs enter the
+original loop directly. A full chunk computes its back-edge bound once.
+
 ## What it unrolls
 
 The pass looks at the natural loops of [the dominator analysis](dominators.md)
@@ -38,7 +46,7 @@ is and counted under its first failing rule, which `--tier1-report` prints
 | --- | --- |
 | It contains no other loop. | `outer` |
 | It is reducible. | `irreducible` |
-| Its header has one reachable predecessor outside it, which ends in `br` to the header (its preheader). | `preheader` |
+| Its header has one reachable predecessor outside it, which ends in `br` to the header or has exactly one `cbr` edge to it. A conditional edge is split without changing its condition or bypass edge. | `preheader` |
 | Its header has one predecessor inside it (its latch). | `latch` |
 | It has no call (of any kind: a row call or an asm body is one too). | `call` |
 | It has no switch, indirect branch or labeled block. | `control` |
@@ -46,18 +54,25 @@ is and counted under its first failing rule, which `--tier1-report` prints
 | It leaves by exactly one edge, from its header or its latch, and has no return or `unreachable`. | `exit` |
 | That edge's block ends in a conditional branch on an integer `icmp`. | `test` |
 | One of the compared values is defined outside the loop, or is a constant (wherever the lowering put it). | `bound` |
-| The loop continues while the other is `ult`, `ule`, `slt` or `sle` than it, in either operand order and on either edge. | `predicate` |
-| The other is a header phi of an integer type (8 to 64 bits), or it plus a constant c from 0 to 65,536 (its increment, or another sum, as `i + 1 < n`), and the phi's latch value adds it a positive constant step of at most 65,536 (each read through copies, extensions and truncations, as the lowering's `sext (const 1)`). | `induction` |
+| A count-up continues on `ult`, `ule`, `slt` or `sle`. A countdown's header, distinct from its latch, continues while its i32 phi differs from constant zero. Either operand order and either edge are accepted. | `predicate` |
+| A count-up compares an integer header phi (8 to 64 bits) or the phi plus a constant from 0 to 65,536, and its latch adds a positive constant step of at most 65,536. A countdown's latch subtracts one from the phi or adds the i32 bit pattern for minus one. Constants may come through copies, extensions and truncations. | `induction` |
 | Two copies' estimated cost fits the budget (below), and the loop has at most 1,024 instructions. | `size` |
 | The function's growth stays within its budget. | `growth` |
 
 These are the forms C's counted `for` loops take after promotion, threading and
 if-conversion: the test at the top on the induction phi (`for`), at the top on
 the increment, or at the bottom on either (a one-block loop, `do`/`while`). A
-body may branch and join inside itself; its phis are copied with it. A loop that
-counts down, steps by a variable, tests `!=` or exits early (#2743's `find_u8`)
-is refused today; each is a later rule with its own proof, not a weakening of
-these.
+body may branch and join inside itself, and its phis are copied with it.
+
+For `for (uint32_t i = n; i != 0; --i)`, the unsigned value of `i` is the
+number of iterations left. The entry and back edge both test `i >u f - 1`
+for a chunk of `f` iterations. Its copies therefore see positive values
+`i, i - 1, ..., i - (f - 1)`, and the next induction `i - f` is representable.
+This also proves that the zero-extended index of `a[i - 1]` in copy `k`
+equals the first copy's index minus `k`. The loads keep their order and
+the offsets fit the same addressing mode. A short or empty input goes
+straight to the original header. After the last chunk that header receives
+the exact remainder.
 
 ## The rewrite
 
@@ -127,6 +142,15 @@ Within the main loop:
   is associative and commutative and each update is either `op x` or the
   identity, so the result is exact. Floating values, and integers the loop reads
   elsewhere, are carried through the copies as they are.
+- **Vector integer reductions.** Direct `add`, `sub`, `mul`, `and`, `or` and
+  `xor` updates split under the same single-use rule, as do the integer lane
+  minimum/maximum intrinsics. The update supplies the lane width: a vector
+  phi's type only describes its byte width. MP makes a scalar identity and
+  splats it at that width; MX's combining operation keeps the update's lane
+  flags. Subtraction combines with addition. Only the four integer min/max
+  intrinsic forms split; saturating arithmetic, floating reductions and
+  recurrences through a vector select remain ordered. In particular, masking
+  byte sublanes of an addition of wider lanes does not establish associativity.
 
 The pass returns the input itself when it admits nothing. Original blocks keep
 their identities and the new blocks follow them, so labels and debug regions
@@ -150,6 +174,11 @@ none.
   of them, and a copy's own temporaries take two. Before this rule, `count_eq_u8`'s four
   accumulators spilled the bound and two of them and ran 0.72 times as fast
   locally as without unrolling.
+  Vector reductions have a separate budget of 14 live vector values, counting
+  vector/float phis, their extra accumulators and outside vector/float values.
+  This reserves two temporaries from the smallest target's 16-register vector
+  bank; it is a conservative policy, not a measured optimum. Vector constants
+  are free for the cost estimate and need no invariant register charge.
 - **Growth.** At most 4,096 instructions added to a function; a loop that
   would pass it is refused (`growth`). Each admitted loop adds about `f` times
   its instructions, its main and exit phis, the preheader's one or two and
@@ -173,24 +202,32 @@ summary's size, which the expansion decisions read, is the loop's own. A
 candidate whose own code comes from its summary takes the unroller there
 instead, on the summary's optimized function (which it doesn't change), and
 then the sink and the optimizer again where a loop unrolled
-(`check_tier1_unroll_own`). The first version compiled such candidates by their
+(`check_tier1_finish_own`, which also applies late local-copy pairing). The first version compiled such candidates by their
 whole pipeline again, which made `-c` of `sqlite3.c` about 23% slower locally;
 this way the unroller's share is the cost below.
 
-The loop vectorizer (#2743, [its design](tier1-loop-vectorization.md),
-`--tier1-passes=+vectorize`) runs before this pass: it writes `steps[10]` and
-this pass `steps[11]`. With both on, #2743's kernels at znver5 show how they
-meet: the vectorizer takes 12 of the 27 loops, and this pass refuses all 24
-loops it made (the 12 vector loops and their 12 scalar remainders) by its
-preheader rule, which wants one block entering the loop by an unconditional
-branch; the vectorizer's loops have none. The pass unrolls 12 of the loops the
-vectorizer refused, as it does alone, and every kernel's digest is the default
-build's. So the remainders, which run fewer than `w` iterations and would only
-grow, are never unrolled. Unrolling a vector main loop (more vector
-accumulators) is the next step: it needs the preheader rule to take the
-vectorizer's entry and a vector reduction split (the reduction rules take
-integer scalars), each with its own tests, and the remainders refused by a mark
-rather than by their shape.
+The loop vectorizer (#2743, [its design](tier1-loop-vectorization.md)) runs
+before this pass: it writes `steps[10]` and this pass `steps[11]`. Its main
+loop has one conditional entry, from the alias/trip guard or the masked-tail
+picker. The unroller redirects only that entry edge through a new guard block.
+The producer's condition and bypass edge remain intact, and the main header's
+incoming phi predecessor follows the new edge. Two loops sharing a conditional
+predecessor get separate guard blocks.
+
+The vector induction already advances by the lane count. Its latch tests
+`i + lanes < end`, so an unrolled chunk of `f` vector iterations requires
+`end - i > f * lanes`. This deliberately leaves at least one original vector
+iteration after the final chunk: the original body still supplies all values
+to the existing vector exit and masked tail. Exactly `f` vectors use the
+original vector loop; `f + 1` can run a chunk and one original iteration.
+No scalar iteration or partial vector is speculated by the unroller.
+
+At this immediate producer/consumer handoff, the scalar fallback/remainder
+still has two outside predecessors, the vectorizer's guard and its vector
+exit, and is refused by the existing preheader rule. Its bodies and the masked
+tail stay intact. There is no persistent remainder marker: optimized inline
+summaries can fold known guards and expose a single-entry residual loop,
+which is then considered under the ordinary legality and growth rules.
 
 ## Data-parallel parts
 
@@ -248,6 +285,13 @@ vectorized parts are the ones that run over every instruction of a function
 - **`test-checker-driver`'s passes fixture** builds with `+unroll`,
   `--verify`, and prints clang's output; `+all` unrolls too and the default
   doesn't.
+- **After vectorization.** `test-ir-unroll` composes the real vectorizer,
+  unroller and optimizer at 16-, 32- and 64-byte widths, with masked and scalar
+  tails and factors 2, 4 and 8. The independent interpreter compares results
+  and every store against the scalar input around vector and unrolled-chunk
+  boundaries, including zero with null pointers and overlapping arrays that
+  must take the original alias fallback. Conditional-entry fixtures retain
+  both branch senses and their bypass phi values.
 - **Programs.** `test-c-testsuite --tier1` with `+unroll` (through
   `--compiler`, a wrapper that adds it) passes all 220 programs, Tier 1
   compiling their 430 functions; `measure-tier1-programs --variant
@@ -258,6 +302,15 @@ vectorized parts are the ones that run over every instruction of a function
   also compiles the kernels and `sqlite3.c` with `+unroll` without a report.
 
 ## Measurements
+
+For the guarded vector extension in #3633, all 25 kernels matched their
+expected outputs at four placements on each target. The geometric mean time
+per element across the 19 vectorizable loops fell 23.2% on Zen 5 and 10.3%
+on baseline x86-64. The Zen 5 integer-to-float kernel used 6.2% more cycles.
+The record also includes compiler and SQLite compile throughput and code size.
+[Guarded-unroll measurements](https://github.com/buster14a/buster-performance/tree/9799f023d1467831095141b0fb5ab3ed4f8d199d/docs/measurements/guarded-unrolling-pr3633-2026-11-26)
+
+The following measurements cover the original scalar unroller.
 
 The record is buster-performance's
 [`tier1-unroll-2755-2026-11-15`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-unroll-2755-2026-11-15):
@@ -402,13 +455,14 @@ invalidation tracked across if-conversion and LICM.
 ## What is left
 
 - **Default.** The pass stays off until the owner decides on the record above.
-- **Forms.** Count-down loops, `!=` tests, pointer inductions and early exits,
-  each with its own proof.
+- **Forms.** Other countdown widths, steps and bounds, other `!=` tests,
+  pointer inductions and early exits each need their own proof.
 - **Registers.** The pressure rule exists because Tier 1's leaf code takes no
   callee-saved register; giving a busy leaf loop those registers is the
   allocator's change ([#2819](https://github.com/buster14a/buster/issues/2819)),
   and would let more accumulators pay.
-- **The vectorizer's main loops**, as above.
+- **Post-vectorization qualification**, as above; the implementation and
+  correctness tests do not establish a runtime or compiler-throughput gain.
 - **The back end's floating-point code**: folded loads
   ([#2829](https://github.com/buster14a/buster/issues/2829)), which would let
   `i32_to_f32` and `saxpy_f32` gain as clang's unrolled loops do, and VEX forms

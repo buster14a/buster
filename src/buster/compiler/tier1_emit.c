@@ -26,9 +26,12 @@
 // unused capacity. The arenas are disjoint. Failure restores both lengths and preserves the result. All retained
 // columns have their exact logical length, without required padding. The existing encoder owns its output padding.
 
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+// The dirty-state scan and the VEX twins (#2830), which Tier 0 shares (#3335).
+#include "x86_upper_state.c"
 
 _Static_assert(BUSTER_TIER1_SELECT_MAX_OBJECT_ALIGNMENT == BUSTER_TIER1_FRAME_MAX_ALIGNMENT, "selector and frame alignment bounds agree");
 
@@ -39,14 +42,15 @@ _Static_assert(BUSTER_TIER1_SELECT_MAX_OBJECT_ALIGNMENT == BUSTER_TIER1_FRAME_MA
 #define BUSTER_TIER1_EMIT_MASK_LOCATION (32u * BUSTER_TIER1_ALLOCATE_MASK)
 // The opmask registers the CFG consumer's masks take, k1 to k7, k0 its scratch: and every one a call clobbers.
 #define BUSTER_TIER1_EMIT_MASK_REGISTERS 0xfeu
-// A floating value's xmm register's location (#141), 32 + n, and the registers the CFG consumer's floating values take,
-// xmm0 to xmm14, xmm15 its scratch (BUSTER_TIER1_SELECT_FLOAT_SCRATCH): every one a call clobbers.
+// A vector-class value's location, 32 + n. xmm15 remains the class's move scratch; upper registers are candidates only
+// after the selected operands and their transport forms qualify them and the function reserves its row/call scratch.
 #define BUSTER_TIER1_EMIT_VECTOR_LOCATION (32u * BUSTER_TIER1_ALLOCATE_VECTOR)
-#define BUSTER_TIER1_EMIT_VECTOR_REGISTERS 0x7fffu
+#define BUSTER_TIER1_EMIT_VECTOR_REGISTERS 0xffff7fffu
+#define BUSTER_TIER1_EMIT_LOW_VECTOR_REGISTERS 0x7fffu
 // A call's records past its node's share, a kmov store and load of each of k1 to k7 that a mask holds across it among
-// them (#179), and a movsd store and load of each of xmm0 to xmm14 that a floating value holds across it, its floating
-// arguments' moves and its floating result's (#141).
-#define BUSTER_TIER1_EMIT_CALL_RECORDS (2 * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + 3 * BUSTER_ABI_INTEGER_ARGUMENTS + 6 + 2 * 7 + 2 * (BUSTER_TIER1_SELECT_MAX_ARGUMENTS - BUSTER_TIER1_SELECT_CALL_ARGUMENTS) + 2 * 15 + 2 * BUSTER_ABI_VECTOR_ARGUMENTS + 2)
+// them (#179), and a full-width store and load of each of the 31 allocatable vector registers a value holds across it,
+// its floating arguments' moves and its floating result's (#141, #3625).
+#define BUSTER_TIER1_EMIT_CALL_RECORDS (2 * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + 3 * BUSTER_ABI_INTEGER_ARGUMENTS + 6 + 2 * 7 + 2 * (BUSTER_TIER1_SELECT_MAX_ARGUMENTS - BUSTER_TIER1_SELECT_CALL_ARGUMENTS) + 2 * 31 + 2 * BUSTER_ABI_VECTOR_ARGUMENTS + 2)
 // The records a node of a fixed-register rule writes past its share, BUSTER_TIER1_SELECT_RECORDS_PER_NODE: its sequence's,
 // and the saves and restores of the two fixed registers a division takes (tier1_emit_fixed).
 #define BUSTER_TIER1_EMIT_FIXED_RECORDS (BUSTER_TIER1_SELECT_FIXED_RECORDS + 4 - BUSTER_TIER1_SELECT_RECORDS_PER_NODE)
@@ -102,15 +106,18 @@ typedef struct Tier1EmitOptions Tier1EmitOptions;
 struct Tier1EmitOptions
 {
     uint32_t register_mask;
-    // The xmm registers the CFG consumer's floating values may take (#141), of xmm0 to xmm14; 0 for all of them.
+    // Vector-register candidates, intersected with each value's selected forms and the function's reservations; 0
+    // uses all qualified registers. xmm15 is always scratch. Scalar floating values still require low registers.
     uint32_t vector_register_mask;
     uint32_t frame_flags;
     // With BUSTER_TIER1_FRAME_KEEP_POINTER in `frame_flags`: a function without calls keeps no frame pointer
     // (-momit-leaf-frame-pointer's leaf rule, #177; tier1_emit_frame_flags).
     bool omit_leaf_frame_pointer;
-    // The frame colorer's path (#2699): its vector path, or with false its scalar twin.
-    bool vector;
     bool rematerialize;
+    // The CFG consumer's call-save rows and owed loads carried along edges (#2610, tier1_emit_cfg_carry), off by default
+    // (--tier1-passes=+carry): on the 9700X it takes speedtest1's and Lua's call saves and loads but none of their cycles
+    // beyond code placement's, for 0.44% more of sqlite3.c's --tier1 compile's instructions (docs/tier1-allocation.md).
+    bool carry;
     // Retain each record's IR origin for source/debug publication, without changing allocation or code generation.
     // The CFG certificate also asks for origins, independently of this opt-in.
     bool sources;
@@ -119,6 +126,11 @@ struct Tier1EmitOptions
     // reaches every symbol directly.
     const uint8_t* symbol_access;
     uint32_t symbol_count;
+    // Optional (#2611): the plan's function's dominator tree, current for its revision, as the driver's Tier 1 step holds
+    // the IR's analysis of it (idom, preorder and subtree_end). The CFG consumer's machine CFG is the IR's with at most an
+    // entry added before it, and its anchors (tier1_cfg_anchors) read this tree rather than analyzing that CFG again; null
+    // analyzes it.
+    const Dominators* dominators;
     // #939: check each allocation before code is emitted from it, by the certificate checker of its kind: a CFG
     // allocation's published program (tier1_certificate_cfg_check), a straight-line allocation's fragments
     // (tier1_allocation_certificate_check). A refusal is TIER1_EMIT_CERTIFICATE and the checker's capacity
@@ -183,17 +195,37 @@ struct Tier1EmitPrepared
     uint32_t mask_columns;
     uint32_t vector_save_mask;
     uint32_t vector_columns;
+    // Upper vector registers owned by machine-row placements and 64-byte ABI argument staging throughout the function.
+    // Reserving them before allocation keeps those existing temporary placements disjoint from every allocated value.
+    uint32_t vector_reserved;
     // The CFG consumer's asm bodies (#1839, TIER1_RULE_ASM), which its frame takes as calls (rsp aligned at each, no leaf
     // frame), and the callee-saved registers they touch, which its prologue saves.
     uint32_t asm_count;
     uint32_t asm_callee;
+    // An opaque assembled byte span whose record positions post-allocation scheduling must retain (#2351).
+    bool asm_opaque;
+    // Secondary result snapshots by producer node (#2144). The lists contain IR_ASM_RESULT nodes only; each body's
+    // primary result is its own node. Null without asm bodies.
+    uint32_t* asm_result_heads;
+    uint32_t* asm_result_next;
     // The widest vector a value of the function is (#141), 16, 32 or 64 bytes, or 0 without one: the vector class's
-    // call-save rows and temporary slot take that width, and its moves of them that width's forms.
+    // call-save rows and temporary slot take that width.
     uint32_t vector_bytes;
+    // The CFG consumer's wide scratch (#3826, tier1_select_wide_scratch): where the function's vectors are 32 or 64
+    // bytes and may take xmm16 to xmm31, the highest of those it may (xmm31 unless the options leave fewer), which no
+    // value then takes; or 0. Its kernels and its moves of such a vector through the class's scratch name it in xmm15's
+    // place, so that only a vector allocated below xmm16 leaves the upper state dirty (#2830).
+    uint8_t wide_scratch;
+    // The CFG consumer's function passes a part of 32 or 64 bytes in a vector register (#3826): a parameter's
+    // (tier1_select_parameters_wide), a call's argument's (tier1_select_call_wide) or its result's
+    // (tier1_select_result_wide), which its moves and stores name there whatever register the allocation gives the value;
+    // or has an asm body, whose records may name one.
+    bool upper_named;
     // The CFG consumer's target has no AVX512VL (#1281): its 16- and 32-byte vectors move, spill and compute by VEX forms
     // (tier1_select_class_forms, Tier1SelectHoles.vex), and machine rows place their roles below xmm16
     // (tier1_emit_cfg_row).
     bool vex;
+    uint8_t unsigned_dword_memory_forms;
     // The target has AVX512F (#1281's review): zmm16 and on and EVEX's 512-bit moves, which a 64-byte row's roles keep
     // even without AVX512VL (Knights Landing's).
     bool zmm;
@@ -211,6 +243,8 @@ struct Tier1EmitPrepared
     uint32_t x87_count;
     // The function the CFG consumer prepared, whose long double phis its edges copy (tier1_emit_cfg_x87_phis).
     const IrFunction* function;
+    // Allowed register forms for converting an unsigned qword to float or double.
+    uint8_t unsigned_i64_float_forms;
 };
 
 // The CFG consumer's vector encoding level (BUSTER_TIER1_ENCODING_*): legacy SSE's, VEX's or EVEX's.
@@ -288,7 +322,7 @@ struct Tier1EmitResult
     // The references' room: a call's each, and in the CFG consumer a symbol's address's each too, with its options'
     // symbols' access (Tier1EmitOptions.symbol_access).
     uint32_t reference_capacity;
-    // The literals its code loads (#2744, tier1_emit_cfg_literal): each one of the function's vector constants
+    // The literals its code loads (#2744, #1387): an F80 constant at its selected format or one of the function's vector constants
     // (IrFunction.vector_constants) at one width, `literal_count` of them, its bytes past the width zero; a reference whose
     // target is BUSTER_TIER1_EMIT_LITERAL + k is to literal k (the emitted code's EmittedLiteral, which the C driver's
     // merge places in the unit's pool). And by constant, each width's literal (16, 32 and 64 bytes, three entries a
@@ -298,12 +332,17 @@ struct Tier1EmitResult
     uint32_t literal_count;
     uint32_t literal_capacity;
     uint32_t* literal_of;
+    // Private F80 constants' pool indices plus one, indexed by the scalar constant table.
+    uint32_t* x87_literal_of;
     // The nodes of fixed-register rules (tier1_select_fixed_registers), whose sequences take records past a node's share.
     uint32_t fixed_count;
     // In the CFG consumer, the callee-saved registers its values may take (live across a call), and those they took,
     // which the frame saves; and how many values live across a call it gave them.
     uint32_t callee_registers;
     uint32_t callee_used;
+    // In a function with no call and no asm body, the callee-saved registers its values may take where the caller-saved
+    // ones alone spill (#2819, tier1_emit_cfg_leaf), which callee_registers then holds.
+    uint32_t leaf_registers;
     uint32_t crossing_values;
     const uint8_t* symbol_access;
     uint32_t symbol_access_count;
@@ -315,6 +354,14 @@ struct Tier1EmitResult
     uint32_t row_moves;
     uint64_t retained_bytes;
     uint64_t transition_scratch_bytes;
+    // #2830: the code names ymm0 to ymm15 or zmm0 to zmm15 (x86_upper_dirty), so a vzeroupper precedes each call
+    // and each return's epilogue, but a call's whose arguments or a return's whose result are live in such a register
+    // (tier1_select_call_wide, tier1_select_result_wide). tier1_emit_function predicts it and emits the function again
+    // where its code says otherwise; the certificate regenerates the same records from it.
+    bool zero_upper;
+    // #3826: the prediction is the CFG consumer's to make from its allocation (tier1_emit_cfg_upper_allocated), before
+    // its records, in place of `zero_upper`'s, which the straight-line consumer keeps: the values' types'.
+    bool predict_upper;
     // A function the straight-line consumer doesn't take goes through tier1_emit_cfg.c, which leaves `liveness` and
     // `prepared.allocation` empty: its CFG's allocation problem (values numbered densely, value_nodes[v] their nodes,
     // node_values the inverse, BUSTER_TIER1_CFG_NONE for a node without one), tier1_cfg's result, whose allocation
@@ -338,6 +385,16 @@ struct Tier1EmitResult
     // entries, preserving the function's label indices, and none in a function without labels.
     uint32_t* label_records;
     uint32_t label_count;
+    // The asm bodies' named labels (#2351), in emitted order: each name's front-end index and its record, including
+    // the body's end. They become EmittedCode.asm_label_records/names, and are scheduling boundaries.
+    uint32_t* asm_label_records;
+    uint32_t* asm_label_names;
+    uint32_t asm_label_count;
+    uint32_t asm_label_capacity;
+    // The bodies' [first, end) record pairs, in emitted order. Post scheduling preserves every record in them,
+    // including the exact instruction following a named label (#2351).
+    uint32_t* asm_ranges;
+    uint32_t asm_range_count;
     // Each return's ret, in record order: its record's index in `code`, right after its epilogue (tier1_frame_emit's),
     // `exit_count` of them.
     uint32_t* exits;
@@ -364,10 +421,21 @@ struct Tier1EmitResult
     // for an unknown row. Null without call-save rows or certification. These are untrusted entry assertions, not
     // proof: the code certificate checks each row's bytes on every incoming edge, alongside the allocated locations.
     uint32_t* entry_rows;
-    // Under certify, each block's values whose slots hold them at its start besides the registers their intervals put
-    // them in (#2870): block b's are entry_slots[entry_slot_offsets[b] .. entry_slot_offsets[b + 1]), the values (the CFG
-    // problem's) whose slot stamps a run of blocks carries into b (tier1_emit_phase), where a store into the slot is then
-    // left out. Untrusted entry assertions too, each proved on b's incoming edge from the predecessor's records.
+    // Beside entry_rows, block_count masks of the general registers whose loads are owed at each block's start (#2610,
+    // tier1_emit_cfg_carry): their rows hold their owners, and the registers may not. The code certificate then takes
+    // the row alone as such a value's entry place. Null without certification and where the function carries nothing.
+    uint32_t* entry_owed;
+    // The CFG consumer's calls' definition phases, in order, then each general register's fixed registers' sequences'
+    // (tier1_emit_save_positions, by tier1_emit_cfg_saves, on the output arena): the first save_call_count, then register
+    // r's from save_offsets[r] to save_offsets[r + 1]. Null where the function has neither.
+    uint32_t* save_positions;
+    uint32_t save_call_count;
+    uint32_t save_offsets[17];
+    // Under certify, each block's values whose slots hold them at its start besides the places their intervals put them
+    // in (#2870): block b's are entry_slots[entry_slot_offsets[b] .. entry_slot_offsets[b + 1]), the values (the CFG
+    // problem's) whose slot stamps a run of blocks carries into b (tier1_emit_phase), or that the allocation's current
+    // slots give b (tier1_cfg_current_slots, #2553), where a store into the slot is then left out. Untrusted entry
+    // assertions too, each proved on every edge into b from the predecessor's records.
     uint32_t* entry_slots;
     uint32_t* entry_slot_offsets;
     // Each node whose definition the consumer left out (tier1_emit_cfg_dead_definition), 1, else 0.
@@ -435,6 +503,7 @@ static Tier1EmitError tier1_emit_prepare(const Tier1SelectPlan* plan, const Tier
     uint8_t* required = 0;
     uint8_t* interval_remat = 0;
     uint32_t* hints = 0;
+    uint8_t* register_hints = 0;
     uint8_t* returned = 0;
     uint8_t* operations = 0;
     uint8_t* widths = 0;
@@ -457,6 +526,7 @@ static Tier1EmitError tier1_emit_prepare(const Tier1SelectPlan* plan, const Tier
         required = ir_allocate(output, uses, 1, &ok);
         interval_remat = ir_allocate(output, source->count, 1, &ok);
         hints = ir_allocate(output, (uint64_t)source->count + 1, 4, &ok);
+        register_hints = ir_allocate(output, (uint64_t)source->count + 1, 1, &ok);
         returned = ir_allocate(output, (uint64_t)count + 1, 1, &ok);
         operations = ir_allocate(output, count, 1, &ok);
         widths = ir_allocate(output, count, 1, &ok);
@@ -547,6 +617,34 @@ static Tier1EmitError tier1_emit_prepare(const Tier1SelectPlan* plan, const Tier
                 hints[interval] = hints[interval] == BUSTER_IR_NONE && ends ? ties[k] : hints[interval];
             }
             tied |= hints[interval] != BUSTER_IR_NONE;
+            register_hints[interval] = UINT8_MAX;
+        }
+        // A value whose interval ends at a call that reads it in a register takes that register where no tie names
+        // another (#2646, Tier1AllocationInput.register_hints), as the CFG consumer's do: the call's moves then move nothing
+        // for it. A value passed twice takes its first argument's.
+        bool named = false;
+        for (uint32_t node = 0; node < count; node += 1)
+        {
+            const bool call = tier1_select_function_call(plan->function, node);
+            const IrCall* called = call ? &plan->function->calls[plan->function->b[node]] : 0;
+            const uint32_t arguments = call ? called->argument_count + (plan->function->op[node] == IR_CALL_INDIRECT) : 0;
+            Tier1SelectPlaces places = { 0 };
+            for (uint32_t argument = 0; argument < arguments; argument += 1)
+            {
+                const Tier1SelectPlace place = argument < called->argument_count ? tier1_select_argument_place(plan->function, called, argument, &places) : (Tier1SelectPlace){ .kind = BUSTER_TIER1_PLACE_STACK };
+                const uint8_t reg = argument == called->argument_count ? tier1_select_callee_register(plan->function, called) :
+                                    place.kind == BUSTER_TIER1_PLACE_GENERAL ? tier1_select_parameter_registers[place.index] :
+                                    place.kind == BUSTER_TIER1_PLACE_VECTOR ? place.index : UINT8_MAX;
+                const uint32_t use = plan->effective_use_offsets[node] + argument;
+                const uint32_t value = use < plan->effective_use_offsets[node + 1] ? plan->effective_use_values[use] : BUSTER_IR_NONE;
+                const uint32_t interval = value < count ? prepared.value_intervals[value] : BUSTER_IR_NONE;
+                const bool ends = interval < source->count && source->values[interval] == value && source->ends[interval] == 2 * node + 1;
+                if (reg != UINT8_MAX && ends && register_hints[interval] == UINT8_MAX)
+                {
+                    register_hints[interval] = reg;
+                    named = true;
+                }
+            }
         }
         // The prospective spill set contains every selected definition. Its alignment determines frame-base
         // reservations before allocation; reducing it to actual spills later cannot add a reservation.
@@ -583,8 +681,9 @@ static Tier1EmitError tier1_emit_prepare(const Tier1SelectPlan* plan, const Tier
             prepared.allocation.use_required = required;
             prepared.allocation.use_count = use;
             prepared.allocation.rematerializable = interval_remat;
-            // Without a tie, no hints: the allocator's copy without them is the cheaper.
-            prepared.allocation.hint_values = tied ? hints : 0;
+            // Without a tie or a call's register, no hints: the allocator's copy without them is the cheaper.
+            prepared.allocation.hint_values = tied || named ? hints : 0;
+            prepared.allocation.register_hints = named ? register_hints : 0;
         }
     }
     if (error == TIER1_EMIT_OK)
@@ -796,7 +895,7 @@ static X86Instruction tier1_emit_spill(const Tier1EmitPrepared* prepared, const 
     const uint16_t general = load ? (width == 8 ? X86_FORM_MOV_R64_RM64 : X86_FORM_MOV_R32_RM32) : (width == 8 ? X86_FORM_MOV_RM64_R64 : X86_FORM_MOV_RM32_R32);
     const X86Instruction record = {
         .displacement = frame->offset[allocation->spill_ids[value]],
-        .reg = mask ? (uint8_t)(reg & 7) : vector ? (uint8_t)(reg & 15) : reg,
+        .reg = mask ? (uint8_t)(reg & 7) : vector ? (uint8_t)(reg & 31) : reg,
         .rm = (uint8_t)frame->base_register,
         .mode = BUSTER_X86_MEMORY_BASE,
         .form = mask ? (load ? forms->load : forms->store) : vector ? (load ? floats->load : floats->store) : general,
@@ -809,7 +908,8 @@ static X86Instruction tier1_emit_spill(const Tier1EmitPrepared* prepared, const 
 // With the CFG consumer's slot stamps, a store into a slot that already holds the value is left out (#2784): one a
 // transition stored the value into or reloaded it from earlier in the same run of blocks, each of whose blocks after the
 // first has the one before it as its only predecessor, so that control reaches each position of the run through all
-// those before it. An SSA value never changes, and no other value writes its slot while it lives: slots are shared only
+// those before it; or one the allocation finds current at the block's start on every path (tier1_cfg_current_slots,
+// #2553), whose stamps the consumer sets as the block starts. An SSA value never changes, and no other value writes its slot while it lives: slots are shared only
 // by values never live at once (tier1_cfg_share_slots). A range that waits in its slot (#2768) and is evicted again after
 // its reload otherwise stored the value straight back where it had just read it, as Lua's str_gsub did at its loop's
 // head, twice each iteration.
@@ -1315,11 +1415,13 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     // (tier1_emit_cfg_stack_argument): `argument_registers` holds a location for the others alone (a general register's
     // number, or an xmm register's BUSTER_TIER1_EMIT_VECTOR_LOCATION + n), and the callee's at the arguments' count.
     // A static chain (#148) is a general argument in r10, and its indirect call's callee goes to rax instead
-    // (tier1_select_callee_register).
+    // (tier1_select_callee_register). A destination that is a pointer value (#2820) is the last effective use, after the
+    // callee's, which the moves put in rdi, the hidden pointer's register, which no argument takes then.
     const bool indirect = function->op[node] == IR_CALL_INDIRECT;
     const uint8_t callee = tier1_select_callee_register(function, call);
-    uint32_t sources[BUSTER_ABI_INTEGER_ARGUMENTS + 2];
-    uint32_t destinations[BUSTER_ABI_INTEGER_ARGUMENTS + 2];
+    const bool pointer = tier1_select_call_destination(function, node) != BUSTER_IR_NONE;
+    uint32_t sources[BUSTER_ABI_INTEGER_ARGUMENTS + 3];
+    uint32_t destinations[BUSTER_ABI_INTEGER_ARGUMENTS + 3];
     uint32_t vector_sources[BUSTER_ABI_VECTOR_ARGUMENTS];
     uint32_t vector_destinations[BUSTER_ABI_VECTOR_ARGUMENTS];
     uint32_t general = 0;
@@ -1387,6 +1489,13 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     {
         sources[general] = argument_registers[call->argument_count];
         destinations[general] = callee;
+        general += 1;
+    }
+    if (pointer)
+    {
+        sources[general] = argument_registers[call->argument_count + indirect];
+        destinations[general] = X86_REGISTER_RDI;
+        error = sources[general] < BUSTER_TIER1_EMIT_GENERAL_REGISTERS ? error : TIER1_EMIT_ALLOCATION;
         general += 1;
     }
     const Tier1ParallelMoves moves = {
@@ -1461,11 +1570,12 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
         };
         error = !staged.valid ? TIER1_EMIT_ALLOCATION : tier1_emit_append(buffer, load) ? error : TIER1_EMIT_MEMORY;
     }
-    // An aggregate result through the hidden pointer (#789): rdi, which no argument takes then, the result object's address.
+    // An aggregate result through the hidden pointer (#789): rdi, which no argument takes then, the result object's
+    // address, or the pointer the moves put there (#2820).
     const bool hidden = abi != 0 && abi->result_size != 0 && abi->call.result.kind == BUSTER_ABI_RESULT_MEMORY;
     const bool parts_returned = abi != 0 && abi->result_size != 0 && abi->call.result.kind == BUSTER_ABI_RESULT_REGISTERS;
-    error = error != TIER1_EMIT_OK || (!hidden && !parts_returned) || (into != 0 && into->valid) ? error : TIER1_EMIT_ALLOCATION;
-    if (error == TIER1_EMIT_OK && hidden)
+    error = error != TIER1_EMIT_OK || (!hidden && !parts_returned) || (hidden && pointer) || (into != 0 && into->valid) ? error : TIER1_EMIT_ALLOCATION;
+    if (error == TIER1_EMIT_OK && hidden && !pointer)
     {
         const X86Instruction address = { .displacement = into->displacement, .reg = X86_REGISTER_RDI, .rm = into->base, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_LEA_R64_M };
         error = tier1_emit_append(buffer, address) ? error : TIER1_EMIT_MEMORY;
@@ -1479,6 +1589,12 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
         const X86Instruction count = vector_count == 0 ? (X86Instruction){ .form = X86_FORM_XOR_R32_RM32, .reg = X86_REGISTER_RAX, .rm = X86_REGISTER_RAX }
                                                        : (X86Instruction){ .form = X86_FORM_MOV_R32_IMM32, .rm = X86_REGISTER_RAX, .immediate = (int32_t)vector_count };
         error = tier1_emit_append(buffer, count) ? error : TIER1_EMIT_MEMORY;
+    }
+    // A dirty function's upper state cleared before the callee, which may run legacy SSE code (#2830), but where an argument
+    // is live in a ymm or zmm register.
+    if (error == TIER1_EMIT_OK && result->zero_upper && !tier1_select_call_wide(function, call))
+    {
+        error = tier1_emit_append(buffer, (X86Instruction){ .form = X86_FORM_VZEROUPPER }) ? error : TIER1_EMIT_MEMORY;
     }
     if (error == TIER1_EMIT_OK && indirect)
     {
@@ -1506,7 +1622,8 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_NODE, node), BUSTER_IR_NONE);
     // An aggregate result in registers (#789): each part's bytes into the result object at its offset, exactly (the object
     // may be no larger than the aggregate), a general register's by tier1_emit_store_part and an xmm one's by movss or movsd,
-    // or through the scratch register for any other size.
+    // or through the scratch register for any other size; a whole vector register's by its width's store, and a record's
+    // payload no register is as wide as (#2798) in pieces.
     Tier1SelectPart returned[BUSTER_TIER1_SELECT_RESULT_PARTS];
     const uint32_t returned_count = parts_returned ? tier1_select_result_parts(abi->call.result, abi->result_size, returned) : 0;
     // In the x87's registers (#141): st0's 10 bytes into the first part's 16, then st1's into the second's.
@@ -1524,7 +1641,18 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
         const uint8_t xmm_part = (uint8_t)(part.reg & 0x1f);
         const int32_t displacement = into->displacement + part.offset;
         bool appended = true;
-        if (vector_part && (part.bytes == 4 || part.bytes == 8 || part.bytes >= 16))
+        if (vector_part && tier1_select_part_payload(part.bytes))
+        {
+            // A record's payload (#2798) in pieces that don't write past it (tier0_payload_store), which lose its result
+            // register's value: nothing reads the register after its stores.
+            X86Instruction pieces[4];
+            const uint32_t piece_count = tier0_payload_store(xmm_part, part.bytes, into->base, BUSTER_X86_MEMORY_BASE, displacement, pieces);
+            for (uint32_t j = 0; appended && j < piece_count; j += 1)
+            {
+                appended = tier1_emit_append(buffer, pieces[j]);
+            }
+        }
+        else if (vector_part && (part.bytes == 4 || part.bytes == 8 || part.bytes >= 16))
         {
             // A whole vector register's (#141) by its width's store.
             const uint16_t form = part.bytes >= 16 ? tier1_select_part_form(part.bytes, false) : part.bytes == 8 ? X86_FORM_MOVSD_XM64_X : X86_FORM_MOVSS_XM32_X;
@@ -1578,8 +1706,16 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     return error;
 }
 
+static uint8_t tier1_emit_unsigned_dword_memory_forms(const uint8_t* allowed_forms)
+{
+    return (uint8_t)(x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SS_X_X_RM32) |
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SD_X_X_RM32) << 1));
+}
+
 static Tier1EmitError tier1_emit_records(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool sources, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node)
 {
+    const uint8_t unsigned_dword_memory_forms = tier1_emit_unsigned_dword_memory_forms(allowed_forms);
+    const uint8_t unsigned_i64_float_forms = tier1_select_unsigned_qword_forms(allowed_forms);
     const uint32_t count = plan->function->instruction_count;
     // The nodes of fixed-register rules, whose sequences and saves take records past their share (tier1_emit_prepare's).
     result->fixed_count = result->prepared.fixed_count;
@@ -1693,6 +1829,8 @@ static Tier1EmitError tier1_emit_records(const Tier1SelectPlan* plan, const uint
             else if (!calls)
             {
                 holes = tier1_select_holes(plan, transitions.registers, node);
+                holes.unsigned_dword_memory_forms = unsigned_dword_memory_forms;
+                holes.unsigned_i64_float_forms = unsigned_i64_float_forms;
             }
         }
         if (error == TIER1_EMIT_OK)
@@ -1740,7 +1878,14 @@ static Tier1EmitError tier1_emit_records(const Tier1SelectPlan* plan, const uint
             const uint32_t first = buffer.count;
             for (uint32_t r = 0; error == TIER1_EMIT_OK && r < selected.count; r += 1)
             {
-                if (returns && r + 1 == selected.count && tier1_frame_emit(&result->frame, true, &buffer) != TIER1_FRAME_EMIT_OK)
+                // A dirty function's upper state cleared before its epilogue (#2830), but where its result is live in a ymm
+                // or zmm register.
+                if (returns && r + 1 == selected.count && result->zero_upper && !tier1_select_result_wide(plan->function) &&
+                    !tier1_emit_append(&buffer, (X86Instruction){ .form = X86_FORM_VZEROUPPER }))
+                {
+                    error = TIER1_EMIT_MEMORY;
+                }
+                else if (returns && r + 1 == selected.count && tier1_frame_emit(&result->frame, true, &buffer) != TIER1_FRAME_EMIT_OK)
                 {
                     error = TIER1_EMIT_FRAME;
                 }
@@ -1882,16 +2027,58 @@ static __attribute__((unused)) bool tier1_emit_place_literals(const Tier1EmitRes
 }
 
 #include "tier1_emit_cfg.c"
+// Rewrites a function's legacy SSE records as their VEX twins (x86_vex_forms, #2830), for a target that allows
+// them, but in a function with an asm body, whose records are the program's own; each rewritten record's Zen 5 case
+// again. One record for one, so that every index into the records (branches, references, origins, the frame's events
+// and the debug definitions) stays. Thirty-two records a step: their forms read four records a load, each one's entry
+// from the table's window in registers (x86_vex_find: its row, its number less its segment override's rows, FS's and
+// GS's, which every row has), the records with an entry rewritten one by one. Before the code's certificate and the
+// debug definitions, which read each twin as its legacy record (x86_vex_canonical): each twin computes its legacy form's
+// low 128 bits (test-tier1-emit runs each pair natively).
+static void tier1_emit_vex(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, Tier1SelectCode* code)
+{
+    const bool avx = x86_target_form_allowed(allowed_forms, X86_FORM_VADDSS_X_X_XM32) && x86_target_form_allowed(allowed_forms, X86_FORM_VMOVQ_X_RM64);
+    bool body = false;
+    for (uint32_t node = 0; avx && node < plan->function->instruction_count; node += 1)
+    {
+        body = body || tier1_select_body_call(plan->function, node);
+    }
+    const X86VexWindow window = x86_vex_window(x86_vex_forms);
+    for (uint32_t first = 0; avx && !body && first < code->count; first += 32)
+    {
+        uint32_t found = x86_vex_find(code->records + first, code->count - first, &window);
+        while (found != 0)
+        {
+            const uint32_t lane = (uint32_t)__builtin_ctz(found);
+            found &= found - 1;
+            const uint32_t r = first + lane;
+            const X86Instruction record = code->records[r];
+            const uint32_t legacy = record.form & BUSTER_X86_FORM_NUMBER;
+            const uint32_t segment = legacy - (legacy % X86_FORM_COUNT);
+            const uint32_t entry = x86_vex_forms[legacy - segment];
+            const X86Instruction twin = x86_vex_record(record, entry, segment);
+            if (x86_target_form_allowed(allowed_forms, twin.form))
+            {
+                code->records[r] = twin;
+                const uint8_t id = x86_zen5_id(&twin);
+                code->unknown_costs += (id == 0) - (code->cost_ids[r] == 0);
+                code->cost_ids[r] = id;
+            }
+        }
+    }
+}
+
 #include "tier1_certificate_emitted.c"
 #include "tier1_debug_straight.c"
 
-static __attribute__((unused)) Tier1EmitError tier1_emit_function(const Tier1SelectPlan* plan, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node)
+static Tier1EmitError tier1_emit_function_pass(const Tier1SelectPlan* plan, const IrCfg* verified_cfg, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node,
+                                               bool zero_upper, bool predict_upper)
 {
     const bool arguments = plan && plan->function && options && allowed_forms && output && scratch && output != scratch && output->base != scratch->base && result;
     Tier1EmitError error = arguments ? TIER1_EMIT_OK : TIER1_EMIT_INVALID;
     const uint64_t output_mark = arguments ? output->length : 0;
     const uint64_t scratch_mark = arguments ? scratch->length : 0;
-    Tier1EmitResult emitted = {0};
+    Tier1EmitResult emitted = { .zero_upper = zero_upper, .predict_upper = predict_upper };
     if (options != NULL && options->diagnostic != NULL)
     {
         *options->diagnostic = (Tier1EmitDiagnostic){ 0 };
@@ -1916,11 +2103,11 @@ static __attribute__((unused)) Tier1EmitError tier1_emit_function(const Tier1Sel
     bool chain = error == TIER1_EMIT_OK && tier1_emit_cfg_chain(plan);
     if (error == TIER1_EMIT_OK && !chain)
     {
-        error = tier1_emit_cfg_function(plan, options, allowed_forms, output, scratch, &emitted, error_node);
+        error = tier1_emit_cfg_function(plan, verified_cfg, options, allowed_forms, output, scratch, &emitted, error_node);
     }
     if (error == TIER1_EMIT_OK && chain)
     {
-        const Tier1LivenessError live = tier1_liveness_build(plan, output, scratch, &emitted.liveness);
+        const Tier1LivenessError live = tier1_liveness_build_cfg(plan, verified_cfg, output, scratch, &emitted.liveness);
         tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_LIVENESS, live);
         error = live == TIER1_LIVENESS_OK ? TIER1_EMIT_OK : live == TIER1_LIVENESS_MEMORY ? TIER1_EMIT_MEMORY : live == TIER1_LIVENESS_LIMIT ? TIER1_EMIT_LIMIT : live == TIER1_LIVENESS_UNSUPPORTED ? TIER1_EMIT_UNSUPPORTED : TIER1_EMIT_INVALID;
     }
@@ -1943,13 +2130,13 @@ static __attribute__((unused)) Tier1EmitError tier1_emit_function(const Tier1Sel
     {
         arena_pop_to(output, output_mark);
         arena_pop_to(scratch, scratch_mark);
-        emitted = (Tier1EmitResult){ 0 };
+        emitted = (Tier1EmitResult){ .zero_upper = zero_upper, .predict_upper = predict_upper };
         if (options->diagnostic != NULL)
         {
             *options->diagnostic = (Tier1EmitDiagnostic){ 0 };
         }
         chain = false;
-        error = tier1_emit_cfg_function(plan, options, allowed_forms, output, scratch, &emitted, error_node);
+        error = tier1_emit_cfg_function(plan, verified_cfg, options, allowed_forms, output, scratch, &emitted, error_node);
     }
     if (error == TIER1_EMIT_OK && chain && (options->certify || options->sources))
     {
@@ -2016,7 +2203,7 @@ static __attribute__((unused)) Tier1EmitError tier1_emit_function(const Tier1Sel
         };
         if (error == TIER1_EMIT_OK)
         {
-            const Tier1FrameError framed = BUSTER_VECTOR_PATH(options->vector) ? tier1_frame_plan(&request, output, scratch, &emitted.frame) : tier1_frame_plan_scalar(&request, output, scratch, &emitted.frame);
+            const Tier1FrameError framed = tier1_frame_plan(&request, output, scratch, &emitted.frame);
             tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_FRAME, framed);
             error = framed == TIER1_FRAME_OK ? TIER1_EMIT_OK : framed == TIER1_FRAME_CAPACITY ? TIER1_EMIT_MEMORY : framed == TIER1_FRAME_OVERFLOW ? TIER1_EMIT_LIMIT : TIER1_EMIT_FRAME;
         }
@@ -2024,6 +2211,10 @@ static __attribute__((unused)) Tier1EmitError tier1_emit_function(const Tier1Sel
     if (error == TIER1_EMIT_OK && chain)
     {
         error = tier1_emit_records(plan, allowed_forms, options->sources, output, scratch, &emitted, error_node);
+    }
+    if (error == TIER1_EMIT_OK)
+    {
+        tier1_emit_vex(plan, allowed_forms, &emitted.code);
     }
     if (error == TIER1_EMIT_OK && chain && options->sources)
     {
@@ -2066,4 +2257,53 @@ static __attribute__((unused)) Tier1EmitError tier1_emit_function(const Tier1Sel
         }
     }
     return error;
+}
+
+// Whether a function likely leaves the upper state dirty (#2830): one of its values is a 32- or 64-byte vector, which
+// Tier 1 keeps in a ymm or zmm register. Sixty-four types a step, by masked loads that stay inside the type column. A
+// machine row or an asm body may name such a register without one, and a function with one may not, which
+// tier1_emit_function then finds in its code and emits it again for.
+static bool tier1_emit_upper_likely(const IrFunction* function)
+{
+    const __m512i wide = _mm512_set1_epi8((char)IR_V8I32);
+    const __m512i widest = _mm512_set1_epi8((char)IR_V16I32);
+    uint64_t found = 0;
+    for (uint32_t first = 0; found == 0 && first < function->instruction_count; first += 64)
+    {
+        const uint32_t left = function->instruction_count - first;
+        const __mmask64 live = left >= 64 ? ~(__mmask64)0 : (((__mmask64)1 << left) - 1);
+        const __m512i types = _mm512_maskz_loadu_epi8(live, function->type + first);
+        found = (_mm512_cmpeq_epi8_mask(types, wide) | _mm512_cmpeq_epi8_mask(types, widest)) & live;
+    }
+    return found != 0;
+}
+
+// Emits a function (#140) with a vzeroupper before each call and each return's epilogue where its code names a ymm or
+// zmm register below 16 (Tier1EmitResult.zero_upper, #2830), as clang's code has. Whether it will is predicted and
+// checked on its code (x86_upper_dirty): a wrong prediction emits the function again, as the code says, so that only a
+// mispredicted function pays a second emission (one emission of every function that names such a register cost main.c's
+// compile 5.7% at -march=znver5 on the 9700X). A function none of whose values is a 32- or 64-byte vector
+// (tier1_emit_upper_likely) is predicted clean; the CFG consumer predicts any other from its allocation, which keeps such
+// vectors above xmm15 where it can (#3826, tier1_emit_cfg_upper_allocated), and the straight-line consumer predicts it
+// dirty. Each pass, at a target with AVX, makes its legacy SSE records their VEX twins (tier1_emit_vex) before certifying
+// them.
+static __attribute__((unused)) Tier1EmitError tier1_emit_function_cfg(const Tier1SelectPlan* plan, const IrCfg* verified_cfg, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node)
+{
+    const uint64_t output_mark = output != 0 ? output->length : 0;
+    const bool clears = allowed_forms != 0 && x86_target_form_allowed(allowed_forms, X86_FORM_VZEROUPPER);
+    const bool likely = clears && plan != 0 && plan->function != 0 && tier1_emit_upper_likely(plan->function);
+    Tier1EmitError error = tier1_emit_function_pass(plan, verified_cfg, options, allowed_forms, output, scratch, result, error_node, likely, likely);
+    const bool predicted = error == TIER1_EMIT_OK && result->zero_upper;
+    const bool dirty = error == TIER1_EMIT_OK && clears && x86_upper_dirty(result->code.records, result->code.count);
+    if (error == TIER1_EMIT_OK && dirty != predicted)
+    {
+        arena_pop_to(output, output_mark);
+        error = tier1_emit_function_pass(plan, verified_cfg, options, allowed_forms, output, scratch, result, error_node, dirty, false);
+    }
+    return error;
+}
+
+static __attribute__((unused)) Tier1EmitError tier1_emit_function(const Tier1SelectPlan* plan, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node)
+{
+    return tier1_emit_function_cfg(plan, NULL, options, allowed_forms, output, scratch, result, error_node);
 }

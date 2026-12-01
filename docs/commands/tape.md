@@ -1,0 +1,547 @@
+# tape
+
+Run commands and resolve source paths from the repository root. Follow the
+[shared agent rules](../../AGENTS.md), including the 9700X lock and `cores`
+requirements. [Command index](README.md).
+
+## Module overview
+
+The tape path ([#3743](https://github.com/buster14a/buster/issues/3743)) is a
+second one-pass compiler for a plain `-c` of one C file, built for one core's
+throughput. [Its design, its measurements and what it does not do
+yet](../tape-path.md) are in its own document; this guide has the commands.
+[Compiling by columns](../tape-columns.md) is the design measured after it
+(statements batched by shape) and not built.
+
+- `src/buster/compiler/c_tape.c` is the unit and its entry,
+  `c_tape_try_compile` (`c_tape.h`), which takes the direct path's request
+  (`CDirectRequest`) and answers as `c_direct_try_compile` does: 0 with the
+  object written, 1 with nothing written for a unit it leaves, -1 for an
+  output error.
+- `c_tape_base.c` is the contract between the two halves: the token kinds, the
+  identifier table, the window of final tokens and `tape_refill`, and the
+  arena.
+- `c_tape_front.c` is the front: bytes to windows of final tokens (the block
+  lexer, names, directives, macros, includes).
+- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
+  `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
+- `c_tape_g.c` is the same unit compiled a second time with
+  `BUSTER_TAPE_DWARF` set: the path with `-g`, entered by
+  `c_tape_try_compile_g`. `c_tape_dwarf.c` is its debug information's
+  writer, and every hook that calls it is under that macro, so the unit a
+  compile without `-g` runs has none of it
+  ([Debug information](../tape-path.md#debug-information-3743)).
+- `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
+  `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half.
+
+## Compiling with it
+
+The path is opt-in: `--tape`, or `BUSTER_TAPE` set to anything but `0`, sends
+a plain `-c` there first. A unit it reads and leaves goes to the full
+pipeline, so the option never changes whether a unit compiles. It does not go
+through the direct path on the way: of the 164 of musl's units this path left
+when that was measured, the direct path took 4, and its attempt cost each of
+them a third of a millisecond.
+
+```sh
+./build/compiler -c --tape file.c -o file.o
+BUSTER_TAPE=1 ./build/compiler -c file.c -o file.o
+readelf -p .comment file.o          # "buster tape" when the path wrote it
+BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c --tape file.c -o file.o
+```
+
+`BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
+each unit the path leaves. **The path prints no warnings yet**, and it accepts
+some programs the full pipeline rejects; it is not a default for that reason.
+With `-MD` and its kin, a dependency rule's records being something this path
+doesn't write, it does not read the unit and the direct path tries it first;
+any `-W` option but `-w` sends a unit to the full pipeline before this path
+is tried.
+
+With `-g` (any option that asks for source lines) the path writes DWARF 5:
+
+```sh
+./build/compiler -c -g --tape file.c -o file.o
+llvm-dwarfdump --verify file.o
+```
+
+The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
+`.debug_line` and `.debug_addr` added (`llvm-objcopy --strip-debug` of it is
+that file). A unit the path leaves with `-g` goes to the full pipeline (the
+direct path writes no debug information).
+[What is in it, how it is made and what it costs](../tape-path.md#debug-information-3743).
+
+The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
+options (with `-g` or without). The design records which Buster revisions compiled them and how the resulting
+programs were checked. [RAD Debugger results](../tape-path.md#the-rad-debugger-3743)
+
+```sh
+F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"
+./build/compiler -c --tape -w $F -DLNX_WM_ICON=1 $(pkg-config --cflags freetype2) ../src/raddbg/raddbg_main.c -o raddbg.o
+./build/compiler -c --tape -w $F ../src/radbin/radbin_main.c -o radbin.o
+```
+
+### Frozen RAD Debugger inputs
+
+The frozen archive is `raddebugger-tape-5b0d5f6.tar.gz` in the companion measurement record. Its SHA-256 is
+`7ac4a66cce29160e6c4ce45a3ede1615bfab33452cb1c322c884011e5d687604`. [Frozen source bundle](https://github.com/buster14a/buster-performance/blob/5dd464c0abf2d4a15020b8626ac09a7b5a0067fc/docs/measurements/tape-rad-9700x-2026-12-01/raddebugger-tape-5b0d5f6.tar.gz) · [Measurement directory and checksum](https://github.com/buster14a/buster-performance/tree/5dd464c0abf2d4a15020b8626ac09a7b5a0067fc/docs/measurements/tape-rad-9700x-2026-12-01)
+
+The bundle includes
+the upstream sources and generated headers at `5b0d5f67a46af5fffa52322e95a116dabf393103`, the target
+predefines and the external headers for all five builds. The source-only upstream tarball has SHA-256
+`2e5aedf977d1547fddc4a75c3136eddc65e9df24c811c49451d8a48d2e12d01b`. [Pinned upstream source](https://codeload.github.com/EpicGamesExt/raddebugger/tar.gz/5b0d5f67a46af5fffa52322e95a116dabf393103)
+
+From the measurement directory, extract and check the bundle. Set `compiler` to the absolute path of a Buster
+Release executable. On the 9700X, export `EXCLUSIVE_OWNER`, `EXCLUSIVE_TITLE` and `EXCLUSIVE_LINK` for the
+[per-run lock](benchpress.md#working-there). The helper checks the ELF producer. Pass `-g` after the output
+path to exercise the debug writer.
+
+```sh
+sha256sum --check raddebugger-tape-5b0d5f6.tar.gz.sha256
+tar -xzf raddebugger-tape-5b0d5f6.tar.gz
+cd raddebugger-tape-5b0d5f6
+sha256sum --quiet --check SHA256SUMS
+for unit in metagen raddbg_server radbin radlink raddbg assets; do
+    ~/buster-fast-bench/exclusive.sh taskset -c 2 ./compile.sh "$compiler" "$unit" "$unit.o" || exit 1
+done
+```
+
+`assets` compiles a standalone C file containing the four original byte-array initializers from
+`raddbg.meta.h`. Use the five unity units for full-build coverage. For timings, the bundle's `options.sh`
+gives the exact arguments to pass directly to each compiler from `raddebugger/build`. `units.tsv` supplies
+each unit's distinct input byte count for calculating GB/s. [Measured revisions and coverage](../tape-path.md#frozen-rad-workload-and-short-hexadecimal-integers)
+
+## `test-tape`
+
+```sh
+./build/compiler test-tape
+./build/compiler test-tape --cross-check
+```
+
+- **Programs.** 77 small programs, each a `long run(long)`, are compiled by
+  the path with no predefined macros and no search directories, loaded in the
+  test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
+  `PC32` and `PLT32` relocations applied, the code's pages made executable)
+  and called. The expected results are frozen in `c_tape_test_cases.inc`: they
+  are clang 23.1's for the same sources at `-O0` and at `-O2` with `-fwrapv`,
+  each also run under clang's undefined-behaviour sanitizer when the table was
+  made. A new case needs its result from clang the same way. A byte-array case crosses window boundaries,
+  checks signed and unsigned elements and resumes at a designator after two groups of literals. Two of them are
+  the front's macro plans and kept expansions (nested invocations that paste,
+  arguments that are macros, a name defined after an expansion was kept): each
+  check a plan's use makes was taken out in turn, and the program failed.
+  One is 32-bit conditionals whose register keeps an upper half (a second
+  arm's narrowed `long` already in the result's register, a negative constant
+  first arm), widened by a store, a cast or a compare: each of the join's two
+  marks taken out in turn, the program failed.
+  One is nine skipped groups whose long stretches open, hold and end comments
+  before the lines that are their directives or are not (the scan passes such
+  a stretch without following it and reads its state off the bytes before the
+  line): it fails with a `/*` nearest the line taken for no comment, and with
+  a stretch started inside a comment.
+  Eight are what the RAD Debugger needed (#3743): vectors of 16, 32 and 64
+  bytes through `nodebug` functions set aside (operators, casts, elements,
+  `__builtin_shufflevector`, SSE to AVX-512 builtins), compound literals,
+  statement expressions (`typeof`, `if`, `do`, a compare-exchange), `va_arg`
+  of records in registers, atomics of 1, 8 and 16 bytes with rotates and
+  popcounts, `#pragma pack(1)` with packed bit-fields, `_Alignas` and locals
+  aligned past the frame, and `offsetof` with a variable index with
+  `__func__` and empty asm barriers.
+  One is GNU C's labels as values: a static table of labels' addresses and one
+  that isn't constant, a forward and a backward label's address in code, and
+  computed gotos whose operand is a conditional, a sum, a comma and an
+  assignment (the whole expression after the `*`). One is Lua's headers'
+  ways: a function of `internal` visibility, and `__extension__` after a
+  parenthesis and after `sizeof(`, where a type name could start.
+  One is inline assembly as musl's headers have it: system calls of no,
+  three and six arguments (the last through locals declared in `r10`, `r8`
+  and `r9`), every atomic at 4 and at 8 bytes, `bsf` and `bsr`, the thread
+  pointer and the empty barrier. Eight faults planted in its rows (an
+  operand's width, two registers swapped, an instruction's half left out, a
+  register variable not followed, an output not kept) each fail it. One is
+  `typeof` of names (a variable's, an array's, which does not decay, a
+  typedef's, with a declarator after it), aliases of a function, of an
+  object and of a static function, and a protected function.
+  Six are `long double` (`c_tape_f80.c`): arithmetic with constants in
+  every form (a zero, a one and a negative zero, which load differently, a
+  subnormal, the largest, hexadecimal, folded ones and folded NaNs);
+  the six comparisons and the conditions over zeros, NaNs and infinities;
+  conversions with every arithmetic type from objects, from registers and
+  from constants (truncation toward zero, 2^63 and above for an unsigned
+  one, one rounding where two would differ); arguments on the stack between
+  ones that fill the registers, results, variable arguments past the
+  registers, a parameter of another type; static objects, members, `++`
+  and `--`, compound assignments through pointers, conditionals; and the
+  records that hold a `long double`, whose functions are called a second
+  time through pointers of the types their ABI classes imply (two words in
+  two registers, eight words whose last two are the stack's, a result's
+  address first), so that a class decided wrongly fails where a caller and
+  a callee that agree with each other would not show it. (Such a case's
+  result is clang's for the two halves compiled as two units, the callers
+  with honest declarations of the other types: in one unit the casts are
+  undefined behaviour, and clang at `-O2` gives its static functions other
+  conventions.) 87 faults were
+  planted in that code one at a time (each x87 opcode and operand order,
+  each condition and unordered jump, each conversion's path, the constants'
+  loads and folds, the arguments' and parameters' places, `va_arg`, the
+  literal's range checks, the records' classes): the cases fail on 86, and the
+  other one changes nothing that can be seen (the constants' pool keeps a
+  spare first entry). What a hook costs the units that have no `long
+  double` is counted too: the generator alone on `sqlite3.c`'s tokens
+  under callgrind, by function and by line, and with one hook taken out at
+  a time (the record's `var.py`); the first version cost a million
+  instructions there, in four places that are behind the rare paths now.
+  Count again after a merge with `main`: with the RAD Debugger's frames in
+  the expression loop too, the `++` helper's call cost that loop 0.4 M
+  until the helper was marked cold, though neither side's count had moved.
+  One is packed records probed the same way: two whose
+  members are at their types' alignments (a register, two vector registers),
+  one with a member off its alignment (memory) and a packed union.
+  One is a transparent union of pointers (glibc's `__SOCKADDR_ARG`): a
+  function whose parameter is the typedef's is called with a pointer of each
+  member's type, through a pointer to a function that takes the pointer
+  itself, and passes its parameter on. One is vectors of 32 and 64 bytes,
+  declared as aligned as they are large (`immintrin.h`'s way), passed to and
+  returned from functions: the earlier vector program passes only 16 bytes
+  to a function, and a rule about records aligned past 16 bytes, to which a
+  vector is a record, once took every RAD Debugger unit from the path
+  without a test failing.
+  Three are what musl's last small units needed: a record or an enum
+  defined where a type name is read (the bit casts of its `libm.h`,
+  `((union { float _f; u32 _i; }){ f })._i`, `sizeof` of a struct with a
+  tag used afterwards, an enum in a cast, a struct in a compound literal);
+  compound literals of scalar types (their values, their addresses, one
+  assigned to, a pointer's, a `long double`'s, an enum's defined in the
+  literal's own type name, a statement expression's `int v = { x }`); and
+  a function's name in parentheses (`int (getc_unlocked)(FILE* f)`, written
+  so where a macro of that name takes arguments), with a parenthesized
+  array and pointers to functions beside it, which must stay what they are.
+  One is a statement expression's `if` or `do` under a value the expression
+  around holds in a register (glibc's `assert` in a store's right side, a
+  retry loop's value added to a product, a call's earlier argument, its
+  callee, a `double`, an arm that runs out of registers): the value must
+  leave its register before the branch, on every path. Each `if`'s shape runs
+  twice, with the arm's call made and then without it, so that a spill made
+  in the arm alone leaves the first run's value in the slot and the result
+  is wrong without a crash.
+  One is fixed registers evicted in a row (a 128-bit multiplication's `rax`
+  and `rdx`, a record copy's `rdi`, `rsi` and `rcx`, a clear's `rdi`, `rcx`
+  and `rax`): twelve shapes, each an initializer of its own so that what
+  waits in registers is its own operands alone (a remainder in `rdx`, four
+  to seven sums before a compound literal of 256 bytes or a record's
+  assignment, an operand's own address in a register the routine evicts). A
+  value moved out of one of the registers must not land in one evicted a
+  moment before.
+  One is `__builtin_isnan`, which glibc's `isnan` is and SQLite's configured
+  build calls: of a `float`, a `double` and a `long double`, of a NaN made
+  at run time, an infinity and plain values, as a condition, as a value,
+  negated, in `&&`, `||` and `?:`, and under a value waiting in a register.
+- **Symbols.** A unit whose functions' symbols must be what their
+  attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
+  `STV_PROTECTED`, the plain one the default, all global; a weak alias is
+  weak and has its target's place, size and section; an alias written before
+  the declaration's type, of a function whose symbol an asm label renames,
+  finds it by that name.
+- **Trigraphs.** Where they are replaced (`-std=c99`'s way) a unit that has
+  one is left: each of the nine, after 0 to 139 bytes of a comment (every
+  place in a block of the check's 64 bytes) and as the text's last bytes; a
+  `??` that starts none, and every such unit where they are not replaced, is
+  compiled. The check with pairs across a block's end missed fails it.
+- **Windows.** Every such object is compiled again with the front's windows at
+  {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
+  segment) and must be the same bytes: the generator may not depend on where
+  a window ends. The first two of those compiles also take their huge pages
+  a set way each, whatever the system's mode (a span that asks for them, a
+  span mapped afresh that asks for nothing), as the generated unit's two
+  compiles do: an object may not depend on how its tables got their pages.
+- **Orders.** Three units whose functions `first` and `second` have the same
+  statements in another order: the object's symbol table must give both the
+  same size. A statement's code may not depend on the statement before it; a
+  temporary's register left taken by one shows as another register, whose
+  encoding has another length, in the next. (A conditional's second arm that
+  divided did that until its first arm's register was freed for the second
+  arm's code: two of the three fail on the generator before.)
+- **A generated unit** of 1,500 functions in four shapes, some sixty thousand
+  tokens, crosses the windows of the path's own size; the test computes the
+  result `run` must give.
+- **The driver's order.** Where the test runs in the compiler itself, three
+  command lines by the driver, each in a child of the test's, on a unit both
+  fast paths leave (an asm statement that is no template of this path's
+  table): with `--tape` this path's log of reasons gets a line and the direct
+  path's none, and the object is the full pipeline's; without `--tape` the
+  direct path's log gets the line; with `--tape -MD` both get one, this
+  path's naming the dependency rule, and the rule's file is written. Four
+  faults in that order: three fail it, and the fourth does not build.
+- **Refusals.** 87 units the path must leave (a syntax error, an
+  undeclared name, an `#error`, an unterminated comment or conditional, a
+  missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
+  type and others): it answers 1, names a reason, and no object exists
+  afterwards. Five are labels' addresses it doesn't take: outside a function,
+  of a label the function doesn't define, a difference of two in a static
+  initializer, a computed goto of an integer, and one in a function that
+  takes no label's address (clang's error). Three are inline assembly: a
+  template without a row, operands that aren't its row's, a register output
+  that isn't a local. Three are aliases clang has an error for: of a name the
+  unit only declares, a definition that is also one, and one by the C name
+  of a function whose symbol has another. Two are `typeof` of an expression
+  and of a type name that isn't a typedef's; one is `__auto_type`. Three are
+  `__builtin_isnan`'s: of an integer and of two arguments (clang's errors),
+  and `__builtin_isnanf`, a name clang doesn't have. Thirteen
+  are `long double`'s: a constant past the type's largest value and one that
+  rounds to zero (clang's warnings); a record that is a `long double` and
+  nothing else as a function's result, defined or called (the ABI returns it
+  on the x87 stack); records whose classes the path doesn't decide (a union
+  with a `float`, one whose integers and doubles share bytes, so that the
+  ABI's merge depends on the members' order, one with integers in its second
+  eightbyte alone, one with a member that is memory's, a record around such
+  a union) as an argument, a parameter and `va_arg`'s type; and a
+  conditional whose second arm alone is a `long double`. Five are
+  transparent unions whose convention the path doesn't have: the attribute
+  on a union's definition, before its body and after it (said there, every
+  use of the union by value passes as its first member: a struct of two
+  floats in a vector register, where the union's own classes take a general
+  one); a typedef whose first member, or whose second, isn't a pointer (the
+  typedef's name is the first member's type to the path, which is the
+  union's convention only where every member is a pointer); and a typedef
+  of a union with a tag. Three are a record aligned past 16 bytes as an
+  argument, a parameter and `va_arg`'s type: its place among the stack's
+  arguments is at a multiple of its alignment, from a stack pointer the
+  caller aligned for it. (Twelve faults planted in those checks each fail a
+  case; [the cross-check](#against-the-checkers-programs) found the
+  shapes.) Five are the edges of type names that define and of scalars'
+  compound literals: a designator in a scalar's (clang's error), a second
+  element (clang's warning), a storage class after a record defined in a
+  type name, a record defined in a parameter's type, and one defined after a
+  qualifier (the defining reader is taken where the type name starts with
+  the record's or the enum's keyword). (Fifteen faults planted in that code:
+  fourteen fail a case, and the other only goes around the one-specifier
+  shortcut.) Two are what a skipped group's scan once missed where a block
+  of its 64 bytes ends: a `/` before a line splice and a `*` (a comment's
+  opening, with an `#else` inside the comment that would be read), and an `R`
+  before a quote (a raw string's start; the tests compile with raw strings
+  on, as GNU C does). Five are where the RAD Debugger's features stop: a
+  `vector_size` on a member, an asm statement it doesn't recognize, a packed
+  bit-field across more than four bytes, a compound literal in a static
+  object's initializer, and a `for` inside a statement expression.
+
+- **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
+  `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
+  the plain one with debug sections added (every section of the plain object
+  under its name with the same bytes, each relocation by what it names, the
+  symbols in their order, and nothing new but `.debug_*` sections and their
+  symbols), the same bytes at the three small window sizes, and run to the
+  frozen result. Its debug sections are read by the test's own reader, which
+  takes nothing on trust: every abbreviation, form and attribute is one the
+  path writes, every type reference is the offset of a type's entry, the
+  entries nest and end with the unit, each function's range, name and linkage
+  are its symbol's, a block or a label is inside what is around it, a member
+  inside its record, a record's other children are the types without a tag
+  that the members before them name, a declared name is written on the line
+  its entry gives, and the line program lists a file once, its rows rise,
+  have a token on their line, give each function a row at its start and one
+  where its body starts, and end where `.text` does (or where the bodies
+  without debug information begin).
+- **Probes.** Six programs (`c_tape_debug_test_cases.inc`) take the address
+  of the test's probe as `run`'s argument and call it from lines they mark.
+  The test is then a debugger stopped there: from the return address and the
+  frame pointer alone it finds the line (which must be the marked one), the
+  function, the blocks around the address and the objects they declare,
+  reads each from the frame or from its address as its type's entry says
+  (numbers, enumerators by name, bit-fields, records, arrays, strings,
+  pointers followed once), and walks out through the callers' frames. What
+  it reads, with each function's rows' lines, is compared with a frozen
+  text: scopes and shadowing; types; parameters in registers, on the stack,
+  by value in memory, a variable list and a function's static object; lines
+  (a call over two lines, a macro's lines, a loop's parts, a switch, a
+  label, `#line` with a file's name); `long double` (a parameter on the
+  stack, a local, a record's member, the unit's own); and nested types (the
+  records and enums a member's declaration defines without a tag, each inside
+  its record's entry after that member's, through a pointer, an array, a
+  qualifier and a function's result; one asked for before its record; an enum
+  no member has; a type only a cast names, and not one a cast in `sizeof`'s
+  operand names; `__uint128_t`; a declaration's later declarators after an
+  initializer's or a bit-field's width's type name; a `typeof` of an
+  expression). That last program's text has the unit's typedefs, records and
+  enums too, a line each and a child under its parent. Each text was checked
+  against gdb's reading of the same object linked into a program (break in
+  the probe, `up`, `info args`, `info locals`, `bt`, `ptype`). To freeze one
+  again after a change to what a line's code is,
+  `BUSTER_TEST_TAPE_DEBUG_PRINT=1 ./build/compiler test-tape` prints every
+  program's reading.
+- **`--cross-check`** has `llvm-dwarfdump --verify` read each of those
+  objects too: no error, and nothing it warns of.
+
+Twenty-two faults planted in the debug information's writer, one at a time,
+each fail the test, and twenty-seven more in what the RAD Debugger's
+converter's check added to it ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-debug-3743-2026-11-30)
+lists them with what caught each).
+
+Under MemorySanitizer the called program's result is unpoisoned: the generated
+code is not instrumented; and what the probes read of its frames is copied by
+code no sanitizer instruments.
+
+### Against the checker's programs
+
+`test-tape`'s programs are the path's own. The checker's are a second set it
+was not written against: each unit of `tests/checker/programs` that defines
+`tested()` is run by `test-checker` against clang's build of the same source,
+both linked with a harness of clang's that holds the functions the programs
+call and that calls theirs (`check_test_program_harness`, in
+`c_check_program_test.c`). The record's `xcheck.sh` does the same with the
+path's object in the checked one's place: the harness's text is taken from
+that file, the oracle is the unit with each global the object defines
+renamed `oracle_NAME`, and the harness's status says whether `tested()` and
+`oracle_tested()` agree on its inputs. It is a script of the record, not a
+row of CI: run it after a change to a convention (how an argument, a
+parameter, a result or `va_arg` travels) or to what the path takes, with
+the product (`PRODUCT=1`) and with the record's harness in both of its
+modes, and compile the RAD Debugger's units again (the record's
+`radunits.sh`): a rule that leaves a shape can take a unit that has it. Two
+of its lines are known: a unit whose expected result is not
+clang's by the test's own account (a result's temporary aligned as buster's
+contract says, `hidden-result-direct-temporary-alignment.c`), and, with the
+record's harness alone, a unit that asks `__has_attribute(overloadable)`,
+which the product answers as the full pipeline does.
+
+### Lua's test suite
+
+Lua 5.4.8's own tests (`lua-5.4.8-tests`, not in this repository) run an
+interpreter the path built through far more of it than the comparison's
+scripts do. The record's `luafull.sh NAME COMPILER...` builds Lua with the
+suite's `ltests.c`, `LUA_USER_H="ltests.h"` and readline, and the suite's five
+C libraries, each unit by `COMPILER... -c`, and runs `all.lua` in its complete
+mode in a copy of the suite; it says which path wrote each object. Run it
+with `build/compiler --tape` and with clang after a change to the generator's
+values, branches or calls: the complete mode turns every `lua_assert` on,
+which is glibc's `assert` inside expressions, and found the statement
+expression's branch that `test-tape`'s case is for. Give it a pipe for
+standard input (the script does): `files.lua` expects a seek on it to fail.
+The record's `sqdebug.sh` is the same kind of run on SQLite: `sqlite3.c` and
+its shell by `-c --tape` with `EXTRA=-DSQLITE_DEBUG` (SQLite's assertions,
+`ALWAYS` and `NEVER` among them, which put an `assert` in a conditional's
+arm), and the repository's `tests/sqlite` scripts by that shell against
+clang's build of the same.
+
+### Random functions against clang
+
+The record's `exrun.sh SEED COUNT COMPILER` writes `COUNT` functions with
+`exgen.py` (or `GEN=exgen2.py`, which adds bit-fields, a union, 128-bit
+integers, `long double`, records copied, function pointers, builtins and
+gotos; `exgen3.py`, records of every class of the ABI by value; `exgen4.py`,
+expressions under register pressure), builds them by clang with `-fwrapv` at `-O0`, at `-O2`
+and under its sanitizers, and by `COMPILER -c --tape -fwrapv`, and runs each
+function in a process of its own over eight inputs. A function on which
+clang's three builds disagree is set aside (the generator's own fault); the
+object must be the tape path's, or the script prints what the path left the
+unit for, which is how the generator is kept inside what the path takes.
+Nothing in a function depends on the order its operands are evaluated in.
+Run a few seeds after a change to the generator's values, registers or
+calls: its second form found the evictions `test-tape`'s case is for on its
+first seed, after every other check had passed.
+
+## Measuring
+
+Timings come from the 9700X under the lock, from a Release build, as
+[the shared rules](../../AGENTS.md#sharing-the-9700x) say.
+`./build/compiler -c --tape --time-stages ...` prints the stages: the front's
+work happens inside the generator's pulls, so preprocessing and code
+generation are one stage there. The record's harness
+(`tape_main.c`, in [the measurement
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29))
+calls the entry in a loop with hardware counters and splits a profile between
+the front (`front_*`) and the generator (`tape_cc_*`, `tape_x_*`).
+
+## The gates (#3818)
+
+[#3817](https://github.com/buster14a/buster/issues/3817) makes the tape path the only C path, a step at a time. Its
+step 0 holds the path where it stands while it gets there:
+
+```sh
+C=build/corpus    # tools/ci/fetch-corpus.sh's
+H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
+   -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
+./build/compiler test-tape --differential --tape-ceiling 183 --tape-floor 485 --list verdicts.txt tests -- "${H[@]}"
+```
+
+- **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
+  under the directories with `--tape -c` and with `--no-direct -c`, in pooled worker processes, with the options after
+  `--` on both: the frozen corpus's pinned predefines and headers, so that its counts are every host's. A file
+  differs where the two exit otherwise or print other bytes. The tape path writes a unit where its run exits 0 and its
+  bail log (`BUSTER_TEST_TAPE_BAILS`) names nothing. `--tape-ceiling` is the most files that may differ and
+  `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
+  (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
+  The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
+  files") holds `tests/` at 183 and 485 (163 differ after step 1's checks so far, the strictness below: the ceiling
+  has 20 of room for fixtures other changes add) and c-testsuite's programs at 3 and 198. A change of the path may lower
+  the ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
+  full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
+  silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
+- **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
+  instrumented count of `--tape -c sqlite3.c`, judged against the change's base; a change that moves it states its
+  move in a file of its own in `tools/ci/compile-count/tape/`. #3817 holds a step's stated moves to zero or less.
+- **The 9700X's count after the merge**: "Hold sqlite3.c's compile to its instructions' baseline" holds the `--tape`
+  compile's user instructions to `tools/ci/compile-instructions-tape.txt`, as it holds the default compile's.
+
+## Strictness (#3820)
+
+#3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
+is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
+reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check
+is one test where the code is hot, without a branch inside, and a cold function where it isn't:
+
+- **Constants**: a shift's count and a left shift's overflow, a division by zero and a signed overflow, where the
+  operation is evaluated (`tape_cc_evaluated`: not in sizeof, a `_Generic`'s unselected association, an operand a
+  constant skips, or a statement no path reaches), as clang's run-time diagnostics are quiet there.
+- **Unused values and results**: an expression statement or a comma's left operand without an effect, and a
+  `warn_unused_result` call's discarded value (`TapeCC.last`'s effects); control reaching the end of a function with
+  a result (`-Wreturn-type`, from the statements' reachability).
+- **Constants' implicit conversions** (`tape_cc_conversion_check`): clang's IntRange rule, an integer a floating type
+  doesn't hold, a floating literal made an integer it isn't, and a constant a bit-field doesn't hold, at assignments,
+  initializers, prototyped arguments and returns; a conditional's constant arms ride on its value as a summary.
+- **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
+  member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
+  parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
+  on anything but a pointer to an object, `main`'s parameters, `#pragma STDC FP_CONTRACT`, an attribute on a
+  declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
+  (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
+  without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const
+  automatic object without an initializer (`-Wdefault-const-init-var-unsafe`), a specifier
+  repeated or
+  that doesn't combine, specifiers without a type, a declaration that declares nothing (or a tag's with a storage
+  class or a qualifier), a register object's address, a weak declaration with internal linkage, an unnamed parameter
+  in a definition before C23, and a noreturn function's return or reachable end.
+- **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
+  string literal's, not a weak symbol's), and a string literal compared or added to.
+- **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
+  condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
+  body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.
+- **Comparisons and truths clang knows**: a comparison with a constant outside its operand's promoted range
+  (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
+  compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
+  constants, a shift of 0 or a shift of a constant by a constant as a truth (a constant condition's own branch, a
+  conditional's and a logical operator's, asks too).
+- **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
+  elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
+  its pointee's const (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested where the two
+  types' const bits differ. The same test, a pointer's target of another type, finds a pointer converted to an
+  incompatible one (`-Wincompatible-pointer-types`, `-Wpointer-sign` between signednesses; `void *` takes and gives
+  any), and the conversion table finds an integer made a pointer, but for a constant 0, or a pointer made an integer
+  (`-Wint-conversion`). The handle's const bit is the base's, so a pointer's own const (`int *const p`) and
+  `volatile` aren't kept: those cases are misses yet. A transparent union's parameter takes any member's type.
+- **Formats** (`tape_cc_format_check`, cold): a call of a printf or a scanf, the library's (the driver's builtin
+  metadata marks them, with the format's index) or a `format` attribute's, rides its callee's marks
+  (`BUSTER_TAPE_CALL_FORMAT`). A literal format's conversions are read against the data arguments by clang's rules
+  (`long` and `long long` apart, `%hd` taking an int, `%c` of a `_Bool`, an int width), with too few or too many
+  arguments, a conversion clang doesn't take and a `'\0'` in the format; a format that isn't a literal is
+  `-Wformat-security`'s without data arguments. Positional arguments and scanf's sets leave the unit: wider.
+  The same call bit carries a `nonnull` attribute's parameters (every declaration's, merged; without indices, the
+  pointers): a null pointer constant passed there is `-Wnonnull`'s. The functions are kept open-addressed by symbol.
+- **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
+  controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
+  isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).
+
+Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
+that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,
+forward enum declarations, multiversioned functions, a warning a `#pragma clang diagnostic` turned off, a shift's
+count that a comma or an assignment makes a constant (`x << (f(), 32)`, which clang doesn't fold), and the expressions
+whose macro origin or volatile reads the path doesn't keep.

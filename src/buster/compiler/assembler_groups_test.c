@@ -247,8 +247,159 @@ static void asm_test_group_section_attributes(AsmTest* test)
     }
 }
 
+static void asm_test_linked_section_names(AsmTest* test)
+{
+    static const char* const ambiguous[] =
+    {
+        "tests/assembly-output/linked-section-ambiguous.s",
+        "tests/assembly-output/linked-section-forward.s",
+        "tests/assembly-output/linked-section-ordinary-first.s",
+    };
+    Arena files = arena_reserve(65536);
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(ambiguous); i += 1)
+    {
+        files.length = 0;
+        const String8 source = object_test_read_file(&files, ambiguous[i]);
+        asm_test_check(test, source.pointer != 0, "read linked section ambiguity fixture", ambiguous[i]);
+        if (source.pointer != 0)
+        {
+            const AsmResult assembled = asm_test_pair(test, source, 0, X86_ARCH_BASELINE);
+            asm_test_check(test, assembled.error != 0 && strcmp(assembled.error, "ambiguous section name in expression") == 0,
+                           "mixed linked and ordinary section names stay ambiguous", ambiguous[i]);
+        }
+    }
+    files.length = 0;
+    const char* path = "tests/assembly-output/linked-section-references.s";
+    const String8 source = object_test_read_file(&files, path);
+    asm_test_check(test, source.pointer != 0, "read linked section reference fixture", path);
+    if (source.pointer != 0)
+    {
+        AsmResult assembled = asm_test_pair(test, source, 1, X86_ARCH_BASELINE);
+        if (assembled.error == 0)
+        {
+            const Object object = asm_object(&assembled, BUSTER_S8("linked-section-references.s"), &test->vector);
+            ObjectView view;
+            char error[256] = {0};
+            const bool opened = object.error == OBJECT_ERROR_NONE && object_view_open(&view, object.bytes, object.size, false, error, sizeof(error));
+            bool relocations = false;
+            bool signature = false;
+            for (uint32_t i = 1; opened && i < view.section_count; i += 1)
+            {
+                const Elf64_Shdr* section = &view.sections[i];
+                if (section->sh_type == SHT_GROUP)
+                {
+                    const Elf64_Sym* symbol = &view.symbols[section->sh_info];
+                    const uint64_t target = object_view_symbol_section(&view, section->sh_info);
+                    signature = symbol->st_info == ELF64_ST_INFO(STB_LOCAL, STT_NOTYPE) && target < view.section_count &&
+                                strcmp(object_view_section_name(&view, target), ".text.pick") == 0 &&
+                                strcmp(object_view_symbol_name(&view, section->sh_info), "pick") == 0;
+                }
+                if (section->sh_type == SHT_RELA && strcmp(object_view_section_name(&view, section->sh_info), ".data") == 0)
+                {
+                    static const char* const targets[] =
+                    {
+                        "123patch",
+                        ".",
+                        ".data",
+                    };
+                    const Elf64_Rela* rows = (const Elf64_Rela*)(view.file + section->sh_offset);
+                    relocations = section->sh_size == sizeof(*rows) * BUSTER_ARRAY_LENGTH(targets);
+                    for (uint32_t r = 0; relocations && r < BUSTER_ARRAY_LENGTH(targets); r += 1)
+                    {
+                        const uint64_t info = rows[r].r_info;
+                        const uint64_t symbol = ELF64_R_SYM(info);
+                        const uint64_t target = object_view_symbol_section(&view, symbol);
+                        const uint64_t offset = sizeof(uint64_t) * r;
+                        const int64_t addend = r == 2 ? (int64_t)offset : 0;
+                        relocations = rows[r].r_offset == offset && rows[r].r_addend == addend && ELF64_R_TYPE(info) == R_X86_64_64 &&
+                                      ELF64_ST_TYPE(view.symbols[symbol].st_info) == STT_SECTION && target < view.section_count &&
+                                      strcmp(object_view_section_name(&view, target), targets[r]) == 0;
+                    }
+                }
+            }
+            asm_test_check(test, opened && relocations, "quoted table references and the location counter retain their ELF targets", error);
+            asm_test_check(test, opened && signature, "COMDAT signature retains its ordinary definition", error);
+        }
+    }
+    arena_release(&files);
+}
+
+static bool asm_test_partition_matches(const AsmParser* parser, const uint32_t* expected, uint32_t count)
+{
+    bool match = parser->result.error == 0 && parser->fragment_count == count && memcmp(parser->fragment_order, expected, count * sizeof(uint32_t)) == 0;
+    uint32_t position = 0;
+    for (uint32_t s = 0; match && s < parser->section_count; s += 1)
+    {
+        match = parser->fragment_begin[s] == position;
+        while (position < count && parser->fragments[expected[position]].section == s)
+        {
+            position += 1;
+        }
+    }
+    return match && position == count && parser->fragment_begin[parser->section_count] == count;
+}
+
+static void asm_test_partition_fragments(AsmTest* test)
+{
+    enum { section_count = 257 };
+    AsmFragment fragments[] = {
+        { .section = section_count - 1 },
+        { .section = BUSTER_LINK_CLASS_EH_FRAME },
+        { .section = 1 },
+        { .section = section_count - 1 },
+        { .section = 1 },
+        { .section = BUSTER_LINK_CLASS_EH_FRAME },
+        {0},
+    };
+    static const uint32_t ordered[] = {2, 4, 1, 5, 0, 3};
+    static const uint32_t appended[] = {2, 4, 1, 5, 6, 0, 3};
+    uint32_t storage[BUSTER_ARRAY_LENGTH(fragments) + section_count + 1];
+    Arena arena = { .base = (uint8_t*)storage, .capacity = sizeof(storage) };
+    AsmParser parser = {
+        .arena = &arena,
+        .fragments = fragments,
+        .capacity = BUSTER_ARRAY_LENGTH(fragments),
+        .section = BUSTER_LINK_CLASS_EH_FRAME,
+        .section_count = section_count,
+    };
+
+    memset(storage, 0xa5, sizeof(storage));
+    asm_partition_fragments(&parser);
+    asm_test_check(test, asm_test_partition_matches(&parser, ordered, 0), "empty fragment ranges and sentinel", parser.result.error);
+
+    arena.length = 0;
+    parser.fragment_count = BUSTER_ARRAY_LENGTH(ordered);
+    // Only the two permanent arrays fit, including the spare order entry. The scratch arena has no free bytes.
+    Scratch scratch = scratch_begin(&arena);
+    const uint64_t capacity = scratch.arena->capacity;
+    scratch.arena->capacity = scratch.length;
+    asm_partition_fragments(&parser);
+    scratch.arena->capacity = capacity;
+    scratch_end(scratch);
+    asm_test_check(test, asm_test_partition_matches(&parser, ordered, BUSTER_ARRAY_LENGTH(ordered)), "interleaved source IDs and sparse section boundaries", parser.result.error);
+    if (parser.result.error == 0)
+    {
+        const uint32_t id = asm_fragment(&parser, ASM_BYTES, 0);
+        asm_partition_append(&parser, id);
+        asm_test_check(test, asm_test_partition_matches(&parser, appended, BUSTER_ARRAY_LENGTH(appended)), "post-layout CFI insertion shifts later IDs and boundaries", parser.result.error);
+    }
+
+    const uint64_t short_capacity[] = {sizeof(ordered), sizeof(storage) - 1};
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(short_capacity); i += 1)
+    {
+        arena.length = 0;
+        arena.capacity = short_capacity[i];
+        parser.fragment_count = BUSTER_ARRAY_LENGTH(ordered);
+        parser.result = (AsmResult){0};
+        asm_partition_fragments(&parser);
+        asm_test_check(test, parser.result.error != 0 && strcmp(parser.result.error, "arena exhausted partitioning section fragments") == 0 &&
+                       parser.result.location == 0, "fragment partition order or boundary allocation fails", parser.result.error);
+    }
+}
+
 static void asm_test_groups(AsmTest* test, const char* directory, bool cross_check)
 {
+    asm_test_partition_fragments(test);
     asm_test_group_section_attributes(test);
     asm_test_group_section_names(test, directory, cross_check);
     // One grouped section with a unique name is unambiguous, including a reference before its declaration.
@@ -261,12 +412,10 @@ static void asm_test_groups(AsmTest* test, const char* directory, bool cross_che
     // Explicit flags must retain the conventional array entry sizes, and the arrays are their classes' atoms (#1848),
     // which the direct path runs.
     static const char arrays[] = ".section .init_array,\"aw\"\n.quad 0\n.section .fini_array,\"aw\"\n.quad 0\n";
-    test->scalar.length = 0;
     test->vector.length = 0;
     const String8 array_source = {.pointer = (char*)arrays, .length = sizeof(arrays) - 1};
-    const AsmResult scalar_arrays = asm_assemble(array_source, test->index, (AsmOptions){0}, &test->scalar);
-    const AsmResult vector_arrays = asm_assemble(array_source, test->index, (AsmOptions){.vectorized = true}, &test->vector);
-    asm_test_check(test, scalar_arrays.error == 0 && vector_arrays.error == 0, "ordinary array section flags retain their entry size", vector_arrays.error);
+    const AsmResult vector_arrays = asm_assemble(array_source, test->index, (AsmOptions){0}, &test->vector);
+    asm_test_check(test, vector_arrays.error == 0, "ordinary array section flags retain their entry size", vector_arrays.error);
     uint32_t array_atoms = 0;
     for (uint32_t a = 1; vector_arrays.error == 0 && a < vector_arrays.link.atoms.count; a += 1)
     {
@@ -363,6 +512,10 @@ static void asm_test_groups(AsmTest* test, const char* directory, bool cross_che
         ".section .x,\"G\",@progbits,\"\",comdat\n",
         ".section .x,\"G\",@progbits,g,unknown\n",
         ".section .x,\"G\",@progbits,g,comdat,extra\n",
+        ".section .x,\"a\",@progbits,unique,4294967296\n",
+        ".section .x,\"a\",@progbits,unique,-1\n",
+        ".section .x,\"a\",@progbits,unique,\n",
+        ".section .x,\"aG\",@progbits,g,unique,1\n",
         ".section .x,\"G\",@progbits,g,comdat\n.section .y,\"G\",@progbits,g\n",
         ".section .x,\"aG\",@progbits,g,comdat\n.section .x,\"awG\",@progbits,g,comdat\n",
         ".section .x,\"aMG\",@progbits,0,g,comdat\n",

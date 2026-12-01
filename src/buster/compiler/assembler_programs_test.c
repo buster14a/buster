@@ -207,6 +207,22 @@ static const char asm_test_vmovq_fixture[] =
     ".text\nvmovq_forms:\nvmovq %xmm1, (%r14,%rcx)\nvmovq (%r13,%rax), %xmm1\nvmovq %xmm9, (%rax)\nvmovq (%rax), %xmm9\nvmovq %xmm1, (%rax)\nvmovq %rax, %xmm9\n"
     "vmovq %xmm9, %r10\nvmovq %xmm9, %xmm2\nvmovq %xmm17, (%r14)\nvmovq (%r14), %xmm17\n.intel_syntax noprefix\nvmovq qword ptr [r14+rcx], xmm1\n";
 
+// Encoding choices written by -S, including a rel32 that would otherwise relax,
+// a normal short branch beside it, and the explicit ELF type of its unwind data.
+static const char asm_test_encoding_prefixes[] =
+    ".text\n.globl entry\nentry: {load} addl %ecx, %eax\n{store} addl %ecx, %eax\n"
+    "{load} movq %xmm0, %xmm1\n{store} movq %xmm0, %xmm1\n"
+    "{evex} {load} vmovaps %xmm1, %xmm2\n{store} {evex} vmovaps %xmm1, %xmm2\n"
+    "{vex} {evex} vaddps %ymm1, %ymm2, %ymm3{%k1}\n"
+    "{vex} vpdpbusd %xmm1, %xmm2, %xmm3\n{evex} vpdpbusd %xmm1, %xmm2, %xmm3\n"
+    "{disp32} jne 1f\njmp 1f\n1: {disp32} jmp 1b\n{disp32} jne outside\n"
+    "{disp32} movl (%rax), %ecx\n{disp32} movl -128(%rsp), %edx\n{disp32} jmp *4(%r13)\n"
+    "{disp32} movl $17, outside+3(%r12,%rcx,4)\n{disp32} cmpb $9, outside(%rip)\n{disp32} movl outside(,%eax,4), %ecx\n"
+    "{disp32} {evex} vaddps 64(%rax), %zmm2, %zmm1\n{disp32} vpgatherdd (%r12,%zmm7,4), %zmm1{%k2}\n"
+    ".intel_syntax noprefix\n{disp32} mov eax, DWORD PTR [ebp]\n{disp32} mov DWORD PTR [r8+r9*8-1], 1234\n"
+    "{load} mov eax, ebx\n{store} {vex} vmovaps xmm13, xmm2\n"
+    ".section .eh_frame,\"a\",@unwind\n.p2align 3\n.long entry-.\n";
+
 // AVX2's and AVX-512's gathers and scatters, of vector-indexed (VSIB) memory (#1115: clang's `vpgatherqd
 // 32(%rdx,%ymm7), %xmm8 {%k1}`): each index class, with and without a base, a displacement and a scale, high
 // registers, in both syntaxes (Intel's vector index wherever it is written).
@@ -274,6 +290,24 @@ static const char asm_test_both_frames_fixture[] =
 static const char asm_test_no_frames_fixture[] = ".cfi_sections\n.text\nf:\n.cfi_startproc\npushq %rbx\n.cfi_def_cfa_offset 16\npopq %rbx\nret\n.cfi_endproc\n";
 static const char asm_test_unused_frames_fixture[] = ".cfi_sections .debug_frame\n.text\nf: ret\n";
 
+// The first procedure spells out the ordinary CIE. Revisit it and other defaults after switching flags and columns,
+// with both frame formats and an FDE in another section, so GNU as checks the CIE pointers and function relocations.
+// The empty simple CIE comes last: GNU as can use it as a prefix and move later ordinary initial rules into FDEs.
+static const char asm_test_cie_identity_fixture[] =
+    ".cfi_sections .eh_frame, .debug_frame\n.text\n"
+    ".cfi_startproc simple\n.cfi_def_cfa 7,8\n.cfi_offset 16,-8\nret\n.cfi_endproc\n"
+    ".cfi_startproc\nret\n.cfi_endproc\n"
+    ".cfi_startproc\n.cfi_signal_frame\nret\n.cfi_endproc\n"
+    ".cfi_startproc\n.cfi_return_column 31\nret\n.cfi_endproc\n"
+    ".cfi_startproc simple\n.cfi_signal_frame\n.cfi_return_column 31\nret\n.cfi_endproc\n"
+    ".section .text.other,\"ax\",@progbits\n"
+    ".cfi_startproc\n.cfi_return_column 0\n.cfi_def_cfa_offset 32\nret\n.cfi_endproc\n"
+    ".cfi_startproc\npushq %rbp\n.cfi_def_cfa_offset 16\npopq %rbp\n.cfi_def_cfa_offset 8\nret\n.cfi_endproc\n"
+    ".cfi_startproc simple\n.cfi_signal_frame\n.cfi_return_column 31\nret\n.cfi_endproc\n"
+    ".cfi_startproc simple\n.cfi_def_cfa 7,8\n.cfi_offset 16,-8\nret\n.cfi_endproc\n"
+    ".cfi_startproc simple\nret\n.cfi_endproc\n"
+    ".cfi_startproc simple\nret\n.cfi_endproc\n";
+
 #include "assembler_groups_test.c"
 
 static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool cross_check)
@@ -301,9 +335,11 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
         { asm_test_line_label_fixture, X86_ARCH_BASELINE },
         { asm_test_string_fixture, X86_ARCH_BASELINE },
         { asm_test_vmovq_fixture, X86_ARCH_V4 },
+        { asm_test_encoding_prefixes, X86_ARCH_ZNVER5 },
         { asm_test_gather_fixture, X86_ARCH_V4 },
         { asm_test_debug_frame_fixture, X86_ARCH_BASELINE },
         { asm_test_both_frames_fixture, X86_ARCH_BASELINE },
+        { asm_test_cie_identity_fixture, X86_ARCH_BASELINE },
         { asm_test_no_frames_fixture, X86_ARCH_BASELINE },
         { asm_test_unused_frames_fixture, X86_ARCH_BASELINE },
     };
@@ -327,6 +363,16 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
     // compared with GNU as here; the program corpus compares GCC 15's with a GNU as that does.
     static const uint8_t base64[] = { 'h', 'e', 'l', 'l', 'o', 0, 1, 2, 0xff, 'h', 'i' };
     asm_test_bytes(test, ".data\n.base64 \"aGVsbG8=\", \"AAEC/w==\"\n.base64 \"\"\n.base64 \"aGk=\"\n", 2, base64, sizeof(base64), ".base64 decodes each string");
+    static const uint8_t forced[] = { 0x03, 0xc1, 0x01, 0xc8, 0x0f, 0x85, 0, 0, 0, 0, 0xe9, 0xfb, 0xff, 0xff, 0xff, 0xeb, 0xf9 };
+    asm_test_bytes(test, "{load} addl %ecx,%eax\n{store} addl %ecx,%eax\n{disp32} jne 1f\n1: {disp32} jmp 1b\njmp 1b\n", 1, forced, sizeof(forced),
+                   "explicit direction and near branches keep their encoding");
+    // Zero, the disp8 boundary, and an ordinary short displacement, all crossed by the same jump.
+    static const uint8_t memory[] = {
+        0xeb, 0x10, 0x8b, 0x80, 0, 0, 0, 0, 0x89, 0x84, 0x24, 0x80, 0xff, 0xff, 0xff, 0x8b, 0x40, 0x04,
+    };
+    asm_test_bytes(test, "jmp 1f\n{disp32} movl (%rax), %eax\n{disp32} movl %eax, -128(%rsp)\nmovl 4(%rax), %eax\n1:\n", 1, memory, sizeof(memory),
+                   "forced memory displacements size the jump across them");
+    asm_test_pair(test, BUSTER_S8("{evex} vaddps %ymm1, %ymm2, %ymm3\n"), 0, X86_ARCH_V3);
     // What GNU as refuses too, or what the Link can't hold: @TPOFF in an unsigned field (`movl $x@tpoff, %eax`),
     // @GOTTPOFF without RIP, a 2-byte TLS offset as data, a TLS modifier on a symbol outside a TLS section; .comm's
     // alignment that isn't a power of two, .lcomm's alignment operand (GNU as's ELF .lcomm takes none), a defined or
@@ -346,6 +392,12 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
     // deliberately, .sframe, a choice after the first procedure (which GNU as applies to the procedures after it), and
     // a .debug_frame of the source's own bytes beside CFI's (which GNU as appends to).
     static const char* const rejected[] = {
+        "{evex} mov %eax, %ebx\n",
+        "{load}\nmov %eax, %ebx\n",
+        "{load} .byte 1\n",
+        "{unknown} mov %eax, %ebx\n",
+        "{disp32} mov 0x100000000(%rax), %eax\n",
+        ".section .eh_frame,\"a\",@unwind\n.section .eh_frame,\"a\",@progbits\n",
         ".text\nmovl $tl@tpoff, %eax\n.section .tbss,\"awT\",@nobits\ntl: .zero 4\n",
         ".text\nmovq ext@gottpoff, %rax\n",
         ".text\nleaq ext@tlsgd(%rax), %rdi\n",
@@ -802,7 +854,7 @@ static void asm_test_program_corpus(AsmTest* test, const char* directory, bool k
                     char source_path[PATH_MAX];
                     snprintf(source_path, sizeof(source_path), "examples/assembler/program-%s.c", programs[program]);
                     const size_t length = strlen(stem);
-                    static const char* const suffixes[] = { ".s", "-reference.o", "-vector.o", "-scalar.o", "-reference", "-program", "-reference-output", "-output", "-errors" };
+                    static const char* const suffixes[] = { ".s", "-reference.o", "-vector.o", "-reference", "-program", "-reference-output", "-output", "-errors" };
                     char paths[BUSTER_ARRAY_LENGTH(suffixes)][PATH_MAX];
                     bool okay = length + 24 < PATH_MAX;
                     for (uint32_t path = 0; okay && path < BUSTER_ARRAY_LENGTH(suffixes); path += 1)
@@ -813,12 +865,11 @@ static void asm_test_program_corpus(AsmTest* test, const char* directory, bool k
                     char* const assembly = paths[0];
                     char* const reference_path = paths[1];
                     char* const vector_path = paths[2];
-                    char* const scalar_path = paths[3];
-                    char* const reference_program = paths[4];
-                    char* const program_path = paths[5];
-                    char* const reference_output = paths[6];
-                    char* const program_output = paths[7];
-                    char* const error_path = paths[8];
+                    char* const reference_program = paths[3];
+                    char* const program_path = paths[4];
+                    char* const reference_output = paths[5];
+                    char* const program_output = paths[6];
+                    char* const error_path = paths[7];
                     // The compiler's arguments: the variant's flags it gives, then the corpus's.
                     char* generate[16] = { (char*)compilers[compiler] };
                     uint32_t argument = 1;
@@ -846,23 +897,21 @@ static void asm_test_program_corpus(AsmTest* test, const char* directory, bool k
                         // does, Ubuntu's doesn't); the assembler's are uncompressed, as the comparison needs (#1115).
                         char* gas[] = { "as", "--64", "--nocompress-debug-sections", "-o", reference_path, assembly, 0 };
                         char* vector[] = { "/proc/self/exe", "assemble", (char*)target, "-o", vector_path, assembly, 0 };
-                        char* scalar[] = { "/proc/self/exe", "assemble", "--scalar", (char*)target, "-o", scalar_path, assembly, 0 };
                         const bool runs = chosen->architecture != X86_ARCH_V4 || runs_v4;
                         bool reference = oracle_epoch_file(assembly) && asm_test_tool(gas, reference_path, program_output, error_path) == 0;
                         reference = reference && asm_test_program_link(compilers[compiler], reference_path, reference_program, program_output, error_path);
                         reference = reference && (!runs || object_test_run((char*[]){ reference_program, 0 }, reference_output, error_path) == 0);
                         asm_test_check(test, reference, name, "GNU as's object links and runs");
                         const AsmResult result = asm_test_pair(test, source, 1, chosen->architecture);
-                        bool assembled = result.error == 0 && object_test_run(vector, program_output, error_path) == 0 && object_test_run(scalar, program_output, error_path) == 0;
-                        asm_test_check(test, assembled, name, result.error != 0 ? result.error : "both production assembly commands");
+                        bool assembled = result.error == 0 && object_test_run(vector, program_output, error_path) == 0;
+                        asm_test_check(test, assembled, name, result.error != 0 ? result.error : "the production assembly command");
                         bool same = false;
-                        char difference[256] = "the vector and scalar objects differ";
+                        char difference[256] = "the object is empty";
                         if (assembled)
                         {
                             const String8 gnu = object_test_read_file(&files, reference_path);
                             const String8 vector_object = object_test_read_file(&files, vector_path);
-                            const String8 scalar_object = object_test_read_file(&files, scalar_path);
-                            same = vector_object.length != 0 && vector_object.length == scalar_object.length && memcmp(vector_object.pointer, scalar_object.pointer, vector_object.length) == 0;
+                            same = vector_object.length != 0;
                             ObjectView ours;
                             ObjectView theirs;
                             same = same && object_view_open(&ours, (const uint8_t*)vector_object.pointer, vector_object.length, false, difference, sizeof(difference));
@@ -895,7 +944,7 @@ static void asm_test_program_corpus(AsmTest* test, const char* directory, bool k
                             asm_test_check(test, ran, name, "the program assembled here links, runs and prints GNU as's program's output");
                         }
                         okay = reference && assembled && same && ran;
-                        snprintf(why, sizeof(why), "%s", !reference ? "GNU as's object links and runs" : !assembled ? (result.error != 0 ? result.error : "both production assembly commands") :
+                        snprintf(why, sizeof(why), "%s", !reference ? "GNU as's object links and runs" : !assembled ? (result.error != 0 ? result.error : "the production assembly command") :
                                                          !same ? difference : "the program assembled here links, runs and prints GNU as's program's output");
                         if (!assembled && result.error != 0)
                         {

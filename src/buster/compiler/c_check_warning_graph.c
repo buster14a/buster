@@ -2,8 +2,10 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Source conversion facts after checking, before initializer/liveness pruning. Select candidate opcodes in
-// sixteen-node blocks; scalar is the independent traversal twin. Only established warning facts allocate storage.
+// sixteen-node blocks. Only established warning facts allocate storage.
 // Stage a new immutable suffix so failure cannot publish an event pointer into a rolled-back arena.
+
+#include "c_check_logical_constant.c"
 
 static uint32_t check_warning_graph_first(const CheckGraph* graph, const Parser* parser, uint32_t node)
 {
@@ -13,7 +15,10 @@ static uint32_t check_warning_graph_first(const CheckGraph* graph, const Parser*
     {
         uint32_t token = graph->tokens[node];
         const uint8_t role = parser->tree.roles[token];
-        if (role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_CLOSE_KEYWORD)
+        // A builtin's graph carries its arguments without an ordinary call's callee operand (#2914). Recover its
+        // written callee here so reader and graph null-conversion events use the same source span and token.
+        const bool builtin = role == PARSE_ROLE_CLOSE_CALL && graph->ops[node] != CHECK_OP_CALL;
+        if (role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_CLOSE_KEYWORD || builtin)
         {
             uint32_t open = token;
             while (open != 0 && !(parser->tokens.kinds[open] == PARSE_KIND_L_PAREN && parser->tree.parents[open] == token))
@@ -22,7 +27,11 @@ static uint32_t check_warning_graph_first(const CheckGraph* graph, const Parser*
             }
             if (parser->tokens.kinds[open] == PARSE_KIND_L_PAREN && parser->tree.parents[open] == token)
             {
-                token = role == PARSE_ROLE_CLOSE_KEYWORD && open != 0 ? open - 1 : open;
+                token = (role == PARSE_ROLE_CLOSE_KEYWORD || builtin) && open != 0 ? open - 1 : open;
+                while (builtin && token != 0 && parser->tokens.kinds[token] == PARSE_KIND_R_PAREN)
+                {
+                    token -= 1;
+                }
             }
         }
         first = token < first ? token : first;
@@ -517,9 +526,8 @@ static uint32_t check_interrupt_opening(const Parser* parser, uint32_t close)
 // of interrupt service routines and their -Wexcessive-regsave warnings (check_interrupt_call_report). A call's callee is
 // the postfix expression before its `(`, and the name it names one written alone, in parentheses or after one `&`, which
 // must be a declared name's use or a builtin's; a callee through a member or a postfix expression (`s.f()`) names nothing,
-// and is warned of without a note (#1447). The graph's tokens are marked in a bitset; the
-// vector path then compares 64 tokens' roles at a time with PARSE_ROLE_CLOSE_CALL, the scalar path, its twin, each
-// token's.
+// and is warned of without a note (#1447). The graph's tokens are marked in a bitset; then 64 tokens' roles at a time
+// are compared with PARSE_ROLE_CLOSE_CALL.
 static void check_interrupt_evaluated_calls(CheckInputReader* reader, const CheckInterruptCalls* calls)
 {
     CheckInput* input = reader->output;
@@ -541,20 +549,9 @@ static void check_interrupt_evaluated_calls(CheckInputReader* reader, const Chec
     for (uint32_t first = 0; graphed != NULL && !input->resource && first < count; first += 64)
     {
         const uint32_t live = count - first < 64 ? count - first : 64;
-        uint64_t selected = 0;
-        if (!BUSTER_SCALAR_PATH(parser->options.scalar))
-        {
-            const __mmask64 lanes = live == 64 ? ~(__mmask64)0 : ((__mmask64)1 << live) - 1;
-            const __m512i roles = _mm512_maskz_loadu_epi8(lanes, parser->tree.roles + first);
-            selected = _mm512_mask_cmpeq_epi8_mask(lanes, roles, _mm512_set1_epi8((char)PARSE_ROLE_CLOSE_CALL));
-        }
-        else
-        {
-            for (uint32_t k = 0; k < live; k += 1)
-            {
-                selected |= (uint64_t)(parser->tree.roles[first + k] == PARSE_ROLE_CLOSE_CALL) << k;
-            }
-        }
+        const __mmask64 lanes = live == 64 ? ~(__mmask64)0 : ((__mmask64)1 << live) - 1;
+        const __m512i roles = _mm512_maskz_loadu_epi8(lanes, parser->tree.roles + first);
+        uint64_t selected = _mm512_mask_cmpeq_epi8_mask(lanes, roles, _mm512_set1_epi8((char)PARSE_ROLE_CLOSE_CALL));
         selected &= ~graphed[first / 64];
         for (; !input->resource && selected != 0; selected &= selected - 1)
         {
@@ -626,15 +623,14 @@ static void check_interrupt_evaluated_calls(CheckInputReader* reader, const Chec
 // isn't). The calls are the graph's, in its order, which is clang's: a call's callee's and arguments' calls first; then
 // those the reader's evaluator alone reads (a typeof's, a constant array bound's: check_interrupt_evaluated_calls),
 // each at its place. A unit without the
-// attributes takes none of this; one with them, two columns of its objects and a pass over its nodes, the vector path 16
-// nodes' operations at a time, the scalar path, its twin, each node's.
+// attributes takes none of this; one with them, two columns of its objects and a pass over its nodes, 16 nodes' operations
+// at a time.
 static void check_input_interrupt_calls(CheckInputReader* reader)
 {
     CheckInput* input = reader->output;
     const CheckGraph* graph = &input->graph;
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
-    const bool scalar = parser->options.scalar;
     Arena* scratch = reader->scratch;
     const uint64_t mark = scratch->length;
     const uint32_t report_begin = input->report_count;
@@ -647,10 +643,10 @@ static void check_input_interrupt_calls(CheckInputReader* reader)
         memset(interrupts, 0xff, ((uint64_t)count + 1) * sizeof(uint32_t));
         memset(saving, 0xff, ((uint64_t)count + 1) * sizeof(uint32_t));
         const CheckSparseWide all = input->attributes;
-        for (uint32_t first = check_sparse_wide_present(all) ? check_input_attributed_next(all, 0, count, scalar) : count; first < count;
-             first = check_input_attributed_next(all, first + 16, count, scalar))
+        for (uint32_t first = check_sparse_wide_present(all) ? check_input_attributed_next(all, 0, count) : count; first < count;
+             first = check_input_attributed_next(all, first + 16, count))
         {
-            const uint32_t lanes = check_input_attributed_group(all, first, count, scalar);
+            const uint32_t lanes = check_input_attributed_group(all, first, count);
             for (uint32_t selected = lanes; selected != 0; selected &= selected - 1)
             {
                 const uint32_t d = first + (uint32_t)__builtin_ctz(selected);
@@ -670,8 +666,7 @@ static void check_input_interrupt_calls(CheckInputReader* reader)
     }
     // In a unit whose lookups found other declarations than their entities' latest (#1447, CheckInput.redeclaration_links),
     // each declaration's marks: its own and those of the declaration it found (the link's, or its object's latest before
-    // it), in source order. A scan of the declaring tokens, the vector path comparing 64 tokens' kinds at a time with
-    // C_BINDING_FUNCTION, the scalar path, its twin, each token's.
+    // it), in source order. A scan of the declaring tokens, comparing 64 tokens' kinds at a time with C_BINDING_FUNCTION.
     uint8_t* marks = valid && input->redeclaration_link_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1) : NULL;
     uint32_t* latest = marks != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
     valid = valid && (input->redeclaration_link_count == 0 || latest != NULL);
@@ -684,20 +679,9 @@ static void check_input_interrupt_calls(CheckInputReader* reader)
         for (uint32_t first = 0; first < limit; first += 64)
         {
             const uint32_t live = limit - first < 64 ? limit - first : 64;
-            uint64_t selected = 0;
-            if (!BUSTER_SCALAR_PATH(parser->options.scalar))
-            {
-                const __mmask64 lanes = live == 64 ? ~(__mmask64)0 : ((__mmask64)1 << live) - 1;
-                const __m512i kinds = _mm512_maskz_loadu_epi8(lanes, input->declaration_kinds + first);
-                selected = _mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)C_BINDING_FUNCTION));
-            }
-            else
-            {
-                for (uint32_t k = 0; k < live; k += 1)
-                {
-                    selected |= (uint64_t)(input->declaration_kinds[first + k] == C_BINDING_FUNCTION) << k;
-                }
-            }
+            const __mmask64 lanes = live == 64 ? ~(__mmask64)0 : ((__mmask64)1 << live) - 1;
+            const __m512i kinds = _mm512_maskz_loadu_epi8(lanes, input->declaration_kinds + first);
+            uint64_t selected = _mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)C_BINDING_FUNCTION));
             for (; selected != 0; selected &= selected - 1)
             {
                 const uint32_t d = first + (uint32_t)__builtin_ctzll(selected);
@@ -728,8 +712,8 @@ static void check_input_interrupt_calls(CheckInputReader* reader)
     // The bodies of the functions they mark, in token order.
     const bool bodied = valid && check_sparse_present(input->body_declarations);
     uint32_t body_count = 0;
-    for (uint32_t opening = bodied ? check_sparse_next(input->body_declarations, 0, count, !BUSTER_SCALAR_PATH(scalar)) : count; opening < count;
-         opening = check_sparse_next(input->body_declarations, opening + 1, count, !BUSTER_SCALAR_PATH(scalar)))
+    for (uint32_t opening = bodied ? check_sparse_next(input->body_declarations, 0, count) : count; opening < count;
+         opening = check_sparse_next(input->body_declarations, opening + 1, count))
     {
         const uint32_t declaration = check_sparse_get(input->body_declarations, opening);
         const uint32_t object = declaration < count ? input->objects[declaration] : 0;
@@ -739,8 +723,8 @@ static void check_input_interrupt_calls(CheckInputReader* reader)
     CheckInterruptBody* bodies = valid && body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckInterruptBody, body_count) : NULL;
     valid = valid && (body_count == 0 || bodies != NULL);
     uint32_t filled = 0;
-    for (uint32_t opening = bodied && bodies != NULL ? check_sparse_next(input->body_declarations, 0, count, !BUSTER_SCALAR_PATH(scalar)) : count; opening < count;
-         opening = check_sparse_next(input->body_declarations, opening + 1, count, !BUSTER_SCALAR_PATH(scalar)))
+    for (uint32_t opening = bodied && bodies != NULL ? check_sparse_next(input->body_declarations, 0, count) : count; opening < count;
+         opening = check_sparse_next(input->body_declarations, opening + 1, count))
     {
         const uint32_t declaration = check_sparse_get(input->body_declarations, opening);
         const uint32_t object = declaration < count ? input->objects[declaration] : 0;
@@ -757,20 +741,16 @@ static void check_input_interrupt_calls(CheckInputReader* reader)
     for (uint32_t first = 0; valid && first < graph->count; first += 16)
     {
         const uint32_t live = graph->count - first < 16 ? graph->count - first : 16;
-        uint32_t selected = (1u << live) - 1;
-        if (!BUSTER_SCALAR_PATH(scalar))
-        {
-            const __mmask16 lanes = (__mmask16)selected;
-            const __m512i ops = _mm512_maskz_loadu_epi32(lanes, graph->ops + first);
-            selected = _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CALL)) |
-                       _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_UNARY)) |
-                       _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_OVERFLOW)) |
-                       _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_VARARGS)) |
-                       (_mm512_mask_cmpge_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_MISC)) &
-                        _mm512_mask_cmple_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_ATOMIC))) |
-                       _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_VECTOR)) |
-                       _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_X86));
-        }
+        const __mmask16 lanes = (__mmask16)((1u << live) - 1);
+        const __m512i ops = _mm512_maskz_loadu_epi32(lanes, graph->ops + first);
+        uint32_t selected = _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CALL)) |
+                            _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_UNARY)) |
+                            _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_OVERFLOW)) |
+                            _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_VARARGS)) |
+                            (_mm512_mask_cmpge_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_MISC)) &
+                             _mm512_mask_cmple_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_ATOMIC))) |
+                            _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_VECTOR)) |
+                            _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_X86));
         for (; valid && selected != 0; selected &= selected - 1)
         {
             const uint32_t node = first + (uint32_t)__builtin_ctz(selected);
@@ -874,6 +854,7 @@ static bool check_warning_graph_void_specifiers(uint8_t role)
 static bool check_warning_graph_void_declarator(const Parser* parser, uint32_t close)
 {
     const uint32_t count = parser->tokens.count;
+    uint32_t child = close;
     uint32_t up = parser->tree.parents[close];
     bool chain = true;
     for (uint32_t steps = 0; chain && up < count && steps < count; steps += 1)
@@ -881,7 +862,9 @@ static bool check_warning_graph_void_declarator(const Parser* parser, uint32_t c
         const uint8_t role = parser->tree.roles[up];
         chain = role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_QUALIFIER_LEFT || role == PARSE_ROLE_COMMA ||
                 role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_FUNCTION || role == PARSE_ROLE_CLOSE_ATTRIBUTE ||
+                (role == PARSE_ROLE_ASSIGN && parser->tokens.kinds[up] == PARSE_KIND_EQUAL && child < up) ||
                 (role == PARSE_ROLE_PREFIX && parser->tokens.kinds[up] == PARSE_KIND_STAR);
+        child = up;
         up = chain ? parser->tree.parents[up] : up;
     }
     return !chain && up < count && check_warning_graph_void_specifiers(parser->tree.roles[up]);
@@ -1069,6 +1052,179 @@ static void check_warning_graph_void_dereferences(CheckInputReader* reader, cons
     }
 }
 
+// An absolute value function's kind of value for `type` (clang's getAbsoluteValueKind): 0 an integer's (an enumeration's
+// and a _BitInt's too), 1 a real floating type's, 2 a complex type's, 3 any other type's.
+static uint32_t check_warning_absolute_kind(const TypeTable* types, TypeId type)
+{
+    const uint8_t kind = type != 0 ? type_kind(types, type_unqualified(type_strip_aligned(types, type))) : BUSTER_TYPE_KIND_NONE;
+    return kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM || kind == BUSTER_TYPE_KIND_BIT_INT ? 0u :
+           kind == BUSTER_TYPE_KIND_FLOATING ? 1u : kind == BUSTER_TYPE_KIND_COMPLEX ? 2u : 3u;
+}
+
+// The absolute value function of `family` (0 integer, 1 floating, 2 complex) best for an argument of `type`, from rank
+// `first` up (clang's getBestAbsFunction): the first whose parameter is at least as large, or a larger one whose parameter
+// is the argument's own type; BUSTER_ARRAY_LENGTH(check_absolute_functions) for none.
+static uint32_t check_warning_absolute_best(const TypeTable* types, TypeId type, uint32_t family, uint32_t first)
+{
+    const uint64_t size = type_size(types, type);
+    const TypeId plain = type_strip_aligned(types, type);
+    uint32_t best = BUSTER_ARRAY_LENGTH(check_absolute_functions);
+    bool same = false;
+    for (uint32_t rank = first; !same && rank < 3; rank += 1)
+    {
+        const uint32_t index = family * 3 + rank;
+        const TypeId parameter = check_absolute_functions[index].parameter;
+        const bool fits = type_size(types, parameter) >= size;
+        same = fits && best != BUSTER_ARRAY_LENGTH(check_absolute_functions) && plain == parameter;
+        best = fits && (best == BUSTER_ARRAY_LENGTH(check_absolute_functions) || same) ? index : best;
+    }
+    return best;
+}
+
+// The absolute value function a call `node` makes, as check_absolute_functions numbers it with BUSTER_CHECK_ABSOLUTE_BUILTIN
+// for its __builtin_ spelling (#2914, clang's getAbsoluteValueFunctionKind): a library builtin's node (CHECK_OP_BUILTIN_X86,
+// by its name), a floating builtin's (CHECK_OP_BUILTIN_FLOAT, fabsf to fabsl), or a call of a function's own name whose
+// declaration is the library's function (CheckInput.absolute_names, external linkage, its prototype). UINT32_MAX for any
+// other call.
+static uint32_t check_warning_absolute_function(const CheckInput* input, const Parser* parser, const TypeTable* types, const CheckStream* stream, uint32_t node)
+{
+    const CheckGraph* graph = &input->graph;
+    const CheckOp op = graph->ops[node];
+    uint32_t result = UINT32_MAX;
+    if (op == CHECK_OP_BUILTIN_FLOAT)
+    {
+        const uint32_t member = graph->members != NULL ? graph->members[node] : 0;
+        result = member == CBUILTIN_FABSF ? 3u | BUSTER_CHECK_ABSOLUTE_BUILTIN : member == CBUILTIN_FABS ? 4u | BUSTER_CHECK_ABSOLUTE_BUILTIN :
+                 member == CBUILTIN_FABSL ? 5u | BUSTER_CHECK_ABSOLUTE_BUILTIN : UINT32_MAX;
+    }
+    for (uint32_t i = 0; op == CHECK_OP_BUILTIN_X86 && i < graph->x86_count; i += 1)
+    {
+        const CheckX86Call* call = graph->x86_calls + i;
+        for (uint32_t f = 0; call->node == node && call->info != NULL && f < BUSTER_ARRAY_LENGTH(check_absolute_functions); f += 1)
+        {
+            const char* name = check_absolute_functions[f].builtin;
+            result = call->info->name_length == strlen(name) && memcmp(call->info->name, name, call->info->name_length) == 0 ? f | BUSTER_CHECK_ABSOLUTE_BUILTIN : result;
+        }
+    }
+    const uint32_t callee = op == CHECK_OP_CALL ? graph->operand0[node] : BUSTER_CHECK_NONE;
+    const uint32_t token = callee < graph->count && graph->ops[callee] == CHECK_OP_VALUE ? graph->tokens[callee] : BUSTER_CHECK_NONE;
+    const uint32_t declaration = token < input->token_count && input->declarations != NULL ? input->declarations[token] : BUSTER_CHECK_NONE;
+    const IdentId name = declaration < input->token_count ? parser->tokens.names[declaration] : 0;
+    for (uint32_t f = 0; name != 0 && f < BUSTER_ARRAY_LENGTH(check_absolute_functions); f += 1)
+    {
+        const bool library = input->absolute_names[f] == name && input->declaration_kinds[declaration] == C_BINDING_FUNCTION &&
+                             check_input_linkage(input->declaration_bits, declaration) == 2 &&
+                             check_absolute_prototype(types, check_stream_type(stream, callee), f);
+        result = library ? f : result;
+    }
+    return result;
+}
+
+// -Wabsolute-value (#2914, clang's CheckAbsoluteValueFunction) of call `node` of an absolute value function
+// (check_warning_absolute_function) with one argument, at the call's first token, as clang checks it once the call is made
+// (a default error's argument too: `abs(p)`'s -Wint-conversion): an unsigned argument's ("remove the call"); a pointer's,
+// a function's or an array's; an argument of the parameter's kind larger than it, with the best larger function to use
+// (check_warning_absolute_best); or one of another kind, with that kind's best function, where there is one. The argument's
+// type is its expression's, before its conversion (IgnoreParenImpCasts), its typedef's spelling kept.
+static void check_warning_graph_absolute(CheckInputReader* reader, const CheckStream* stream, uint32_t node)
+{
+    const CheckGraph* graph = &reader->output->graph;
+    const Parser* parser = reader->parser;
+    const TypeTable* types = reader->types;
+    const uint32_t function = graph->argument_counts != NULL && graph->argument_counts[node] == 1 ? check_warning_absolute_function(reader->output, parser, types, stream, node) : UINT32_MAX;
+    const uint32_t index = function & BUSTER_CHECK_ABSOLUTE_FUNCTION;
+    const bool builtin = (function & BUSTER_CHECK_ABSOLUTE_BUILTIN) != 0;
+    const uint32_t argument = function != UINT32_MAX ? graph->argument_nodes[graph->argument_offsets[node]] : BUSTER_CHECK_NONE;
+    const TypeId written = argument < graph->count && stream->diagnostics[argument] == CHECK_DIAG_NONE ? check_stream_type(stream, argument) : 0;
+    const TypeId plain = written != 0 ? type_unqualified(type_strip_aligned(types, written)) : 0;
+    const uint8_t kind = plain != 0 ? type_kind(types, plain) : BUSTER_TYPE_KIND_NONE;
+    const uint32_t parameter_kind = index < BUSTER_ARRAY_LENGTH(check_absolute_functions) ? index / 3 : 3;
+    // (A pointer's, a function's or an array's argument is a default error's, -Wint-conversion's, whose warning the driver
+    // gives after it, check_driver_absolute_pointer: the graph's pass reads calls without a diagnostic.)
+    // (A rejected unit's view casts a default error's source, `(long)(p)`, whose tokens all take that source's place
+    // (check_driver_rejected_view): no argument clang reads, whose error's warning the driver gives,
+    // check_driver_absolute_pointer.)
+    const uint32_t cast_close = written != 0 && graph->ops[argument] == CHECK_OP_CAST ? graph->tokens[argument] : BUSTER_CHECK_NONE;
+    const uint32_t cast_open = cast_close < parser->tokens.count ? check_warning_graph_void_opener(parser, cast_close) : BUSTER_CHECK_NONE;
+    const bool synthetic = cast_open < parser->tokens.count && parse_source_index(&parser->tokens, cast_open) == parse_source_index(&parser->tokens, cast_close);
+    const bool made = written != 0 && stream->diagnostics[node] == CHECK_DIAG_NONE && !synthetic;
+    const bool pointer = kind == BUSTER_TYPE_KIND_POINTER || kind == BUSTER_TYPE_KIND_FUNCTION || type_kind_is_array(kind);
+    uint32_t width = 0;
+    bool is_signed = true;
+    const bool unsigned_argument = made && check_action_integer_type(types, plain, &width, &is_signed) && !is_signed;
+    const uint32_t argument_kind = made ? check_warning_absolute_kind(types, written) : 3;
+    uint32_t form = UINT32_MAX;
+    uint32_t replacement = BUSTER_ARRAY_LENGTH(check_absolute_functions);
+    if (unsigned_argument)
+    {
+        form = BUSTER_CHECK_ABSOLUTE_UNSIGNED;
+    }
+    else if (made && pointer)
+    {
+        form = kind == BUSTER_TYPE_KIND_FUNCTION ? BUSTER_CHECK_ABSOLUTE_FUNCTION_TYPE : type_kind_is_array(kind) ? BUSTER_CHECK_ABSOLUTE_ARRAY : BUSTER_CHECK_ABSOLUTE_POINTER;
+    }
+    else if (made && argument_kind < 3 && argument_kind == parameter_kind)
+    {
+        const bool larger = type_size(types, written) > type_size(types, check_absolute_functions[index].parameter);
+        form = larger ? BUSTER_CHECK_ABSOLUTE_TOO_SMALL : UINT32_MAX;
+        replacement = larger ? check_warning_absolute_best(types, written, parameter_kind, index % 3) : replacement;
+    }
+    else if (made && argument_kind < 3)
+    {
+        // (No function of the argument's kind is large enough: clang gives nothing.)
+        replacement = check_warning_absolute_best(types, written, argument_kind, 0);
+        form = replacement < BUSTER_ARRAY_LENGTH(check_absolute_functions) ? BUSTER_CHECK_ABSOLUTE_WRONG_KIND : UINT32_MAX;
+    }
+    if (form != UINT32_MAX)
+    {
+        // (A builtin's node is at its `)`: the call begins at its name, before the `(` it closes.)
+        const uint32_t close = graph->tokens[node];
+        uint32_t open = close;
+        while (graph->ops[node] != CHECK_OP_CALL && open != 0 && !(parser->tokens.kinds[open] == PARSE_KIND_L_PAREN && parser->tree.parents[open] == close))
+        {
+            open -= 1;
+        }
+        const uint32_t first = graph->ops[node] == CHECK_OP_CALL ? check_warning_graph_first(graph, parser, node) : open != 0 ? open - 1 : close;
+        const uint32_t completion = graph->source_positions[node];
+        const uint32_t spelled = builtin ? BUSTER_CHECK_ABSOLUTE_BUILTIN : 0;
+        const CheckWarningEvent event =
+        {
+            .id = CHECK_WARNING_ID_ABSOLUTE_VALUE,
+            .kind = CHECK_WARNING_EVENT_ABSOLUTE_VALUE,
+            .token = first,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = completion > first ? completion : graph->tokens[node] + 1,
+            .payload = { .first_type = written, .second_type = check_absolute_functions[index].parameter, .token = BUSTER_CHECK_WARNING_NO_SOURCE,
+                         .name = check_input_operand_spelling(reader, argument),
+                         .data = index | spelled | form << BUSTER_CHECK_ABSOLUTE_FORM_SHIFT | parameter_kind << BUSTER_CHECK_ABSOLUTE_PARAMETER_SHIFT |
+                                 argument_kind << BUSTER_CHECK_ABSOLUTE_ARGUMENT_SHIFT },
+        };
+        const bool replaced = replacement < BUSTER_ARRAY_LENGTH(check_absolute_functions);
+        const CheckWarningNote notes[2] =
+        {
+            {
+                .kind = form == BUSTER_CHECK_ABSOLUTE_UNSIGNED ? CHECK_WARNING_NOTE_ABSOLUTE_REMOVE : CHECK_WARNING_NOTE_ABSOLUTE_REPLACE,
+                .token = first,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = (form == BUSTER_CHECK_ABSOLUTE_UNSIGNED ? index : replacement) | spelled },
+            },
+            {
+                .kind = CHECK_WARNING_NOTE_ABSOLUTE_HEADER,
+                .token = first,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = replacement },
+            },
+        };
+        const uint32_t note_count = form == BUSTER_CHECK_ABSOLUTE_UNSIGNED ? 1u : !replaced ? 0u : builtin ? 1u : 2u;
+        const uint64_t key = (uint64_t)event.kind << 32 | ((uint64_t)first + 1);
+        if (!check_warning_set_contains(&reader->source_warning_keys, key) && check_warning_set_add(&reader->source_warning_keys, key))
+        {
+            check_input_warning_event(reader, &event, notes, note_count);
+        }
+    }
+}
+
 // A C-style cast from a pointer (an array or a function decayed to one too) to an integer type narrower than it, not
 // _Bool (#1943, clang's CheckCStyleCast: C 6.3.2.3p6 makes the result undefined where it can't be represented): at the
 // cast's `(` as soon as it is read, in an unevaluated operand too: -Wpointer-to-int-cast, or -Wpointer-to-enum-cast to an
@@ -1091,8 +1247,7 @@ static void check_warning_graph_pointer_cast(CheckInputReader* reader, const Che
     const bool from_pointer = from == BUSTER_TYPE_KIND_POINTER || array || from == BUSTER_TYPE_KIND_FUNCTION;
     const bool narrower = from_pointer && integer != BUSTER_TYPE_BOOL &&
                           (kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM || kind == BUSTER_TYPE_KIND_BIT_INT) && type_size(types, integer) < 8;
-    const uint32_t open = narrower && close < parser->tokens.count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_CAST ?
-                          check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    const uint32_t open = narrower ? check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
     // (The operand as the cast reads it, which clang prints: an array's or a function's after its decay, without sugar.)
     const TypeId source = open >= parser->tokens.count ? 0 : array ? type_pointer(types, type_element(types, plain)) :
                           from == BUSTER_TYPE_KIND_FUNCTION ? type_pointer(types, written) : written;
@@ -1121,6 +1276,92 @@ static void check_warning_graph_pointer_cast(CheckInputReader* reader, const Che
     }
 }
 
+// A C-style cast to a pointer (an _Atomic one's value type too) from an integer type narrower than it, no bool's or
+// enumeration's, whose operand is no integer constant expression (#2914, clang's checkIntToPointerCast): at the cast's
+// `(` as soon as it is read, in an unevaluated operand too: -Wint-to-pointer-cast, or -Wint-to-void-pointer-cast to a
+// pointer to void. The target prints without its own qualifiers, as CheckCStyleCast's type has none; the operand after its
+// lvalue conversion, a typedef's sugar kept.
+static void check_warning_graph_int_pointer_cast(CheckInputReader* reader, const CheckStream* stream, uint32_t node)
+{
+    const CheckGraph* graph = &reader->output->graph;
+    const Parser* parser = reader->parser;
+    const TypeTable* types = reader->types;
+    const uint32_t operand = graph->operand0[node];
+    const uint32_t close = graph->tokens[node];
+    const TypeId written = operand < graph->count ? type_unqualified(check_stream_type(stream, operand)) : 0;
+    const TypeId integer = written != 0 ? type_unqualified(type_strip_aligned(types, written)) : 0;
+    const uint8_t kind = integer != 0 ? type_kind(types, integer) : BUSTER_TYPE_KIND_NONE;
+    const bool narrow = (kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_BIT_INT) && integer != BUSTER_TYPE_BOOL && type_size(types, integer) < 8;
+    const bool ice = narrow && check_stream_constant_kind(stream, operand) == CHECK_CONSTANT_INTEGER && (check_stream_flags(stream, operand) & BUSTER_CHECK_ICE) != 0;
+    const TypeId target = check_stream_type(stream, node);
+    const TypeId stripped = target != 0 ? type_unqualified(type_strip_aligned(types, target)) : 0;
+    const bool atomic = stripped != 0 && type_kind(types, stripped) == BUSTER_TYPE_KIND_ATOMIC;
+    const TypeId pointer = atomic ? type_unqualified(type_conversion_operand(types, stripped)) : stripped;
+    const bool to_pointer = pointer != 0 && type_kind(types, type_strip_aligned(types, pointer)) == BUSTER_TYPE_KIND_POINTER;
+    const uint32_t open = narrow && !ice && to_pointer ? check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    if (open < parser->tokens.count)
+    {
+        const TypeId pointee = type_unqualified(type_strip_aligned(types, type_element(types, type_strip_aligned(types, pointer))));
+        const bool to_void = type_kind(types, pointee) == BUSTER_TYPE_KIND_VOID;
+        const uint32_t completion = graph->source_positions[node];
+        const CheckWarningEvent event =
+        {
+            .id = to_void ? CHECK_WARNING_ID_INT_TO_VOID_POINTER_CAST : CHECK_WARNING_ID_INT_TO_POINTER_CAST,
+            .kind = CHECK_WARNING_EVENT_INT_TO_POINTER_CAST,
+            .token = open,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = completion > open ? completion : close + 1,
+            .payload = { .first_type = written, .second_type = pointer, .token = BUSTER_CHECK_WARNING_NO_SOURCE,
+                         .name = check_input_operand_spelling(reader, operand),
+                         .data = atomic ? 0 : check_input_operand_spelling(reader, node) },
+        };
+        check_input_warning_once(reader, &event);
+    }
+}
+
+// Both a[c] and c[a] use the written index type before its integer promotion. Plain char is distinct from explicitly
+// signed or unsigned char. A nonnegative constant index is unambiguous; a negative char constant still warns.
+static void check_warning_graph_char_subscript(CheckInputReader* reader, const CheckStream* stream, uint32_t node)
+{
+    const CheckGraph* graph = &reader->output->graph;
+    const TypeTable* types = reader->types;
+    const Parser* parser = reader->parser;
+    const uint32_t left = graph->operand0[node];
+    const uint32_t right = graph->operand1[node];
+    const TypeId left_type = left < stream->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, left))) : 0;
+    const uint32_t index = left_type != 0 && type_kind(types, left_type) == BUSTER_TYPE_KIND_INTEGER ? left : right;
+    const TypeId type = index < stream->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, index))) : 0;
+    bool warn = type == BUSTER_TYPE_CHAR;
+    if (warn && check_stream_constant_kind(stream, index) == CHECK_CONSTANT_INTEGER && (check_stream_flags(stream, index) & BUSTER_CHECK_ICE) != 0)
+    {
+        const CheckValue value = check_stream_value(stream, index);
+        uint32_t width = 0;
+        bool signed_type = false;
+        warn = value.fault == CHECK_FAULT_NONE && check_action_integer_type(types, type, &width, &signed_type) && signed_type &&
+               width != 0 && width <= 128 && (value.integer & ((unsigned __int128)1 << (width - 1))) != 0;
+    }
+    const uint32_t close = graph->tokens[node];
+    const uint32_t open = warn && close < parser->tokens.count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_SUBSCRIPT ?
+                          check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    if (open < parser->tokens.count)
+    {
+        const CheckWarningEvent event =
+        {
+            .id = CHECK_WARNING_ID_CHAR_SUBSCRIPTS,
+            .kind = CHECK_WARNING_EVENT_CHAR_SUBSCRIPT,
+            .token = open,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = graph->source_positions[node],
+            // The char-typed operand is the left one in c[a]; retained for its diagnostic range (#2376).
+            .payload = { .token = graph->tokens[index] },
+        };
+        check_input_warning_once(reader, &event);
+    }
+}
+
 // GCC's cast to a union from a member's type (#2301, clang's CheckCStyleCast, BUSTER_CHECK_CONVERT_TO_UNION): the extension's
 // -Wgnu-union-cast at the cast's `(`, as soon as it is read, in an unevaluated operand too. Off by default.
 static void check_warning_graph_union_cast(CheckInputReader* reader, const CheckStream* stream, uint32_t node)
@@ -1130,8 +1371,7 @@ static void check_warning_graph_union_cast(CheckInputReader* reader, const Check
     const uint32_t close = graph->tokens[node];
     const bool to_union = node < stream->count && (stream->conversions[node].operands[0].flags & BUSTER_CHECK_CONVERT_TO_UNION) != 0 &&
                           stream->diagnostics[node] == CHECK_DIAG_NONE;
-    const uint32_t open = to_union && close < parser->tokens.count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_CAST ?
-                          check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    const uint32_t open = to_union ? check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
     if (open < parser->tokens.count)
     {
         const uint32_t completion = graph->source_positions[node];
@@ -1163,8 +1403,7 @@ static void check_warning_graph_nonscalar_cast(CheckInputReader* reader, const C
     const uint8_t kind = target != 0 ? type_kind(types, type_unqualified(type_strip_aligned(types, target))) : BUSTER_TYPE_KIND_NONE;
     const bool same = (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && node < stream->count &&
                       (stream->conversions[node].operands[0].flags & BUSTER_CHECK_CONVERT_TO_UNION) == 0 && stream->diagnostics[node] == CHECK_DIAG_NONE;
-    const uint32_t open = same && close < parser->tokens.count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_CAST ?
-                          check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    const uint32_t open = same ? check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
     if (open < parser->tokens.count)
     {
         const uint32_t completion = graph->source_positions[node];
@@ -1339,38 +1578,22 @@ static bool check_warning_graph_effect_reached(const CheckInput* input, const Pa
 
 // Whether the tokens [first, end), an unevaluated operand's whose parent is `stop`, hold a side effect HasSideEffects finds
 // (check_warning_graph_effect_reached). The candidates are the operators of assignments, increments and decrements and
-// the closers of calls and keywords' operations: 64 tokens' roles and kinds at a time, the scalar path's twin a token at
-// a time; each candidate's node says whether it is one.
+// the closers of calls and keywords' operations: 64 tokens' roles and kinds at a time; each candidate's node says whether
+// it is one.
 static bool check_warning_graph_side_effects(const CheckInput* input, const Parser* parser, uint32_t first, uint32_t end, uint32_t stop)
 {
-    const bool vector = !BUSTER_SCALAR_PATH(parser->options.scalar);
     bool result = false;
     for (uint32_t block = first; !result && block < end; block += 64)
     {
         const uint32_t live = end - block < 64 ? end - block : 64;
         const uint64_t lanes = live == 64 ? UINT64_MAX : (UINT64_C(1) << live) - 1;
-        uint64_t candidates = 0;
-        if (vector)
-        {
-            const __m512i roles = _mm512_maskz_loadu_epi8((__mmask64)lanes, parser->tree.roles + block);
-            const __m512i kinds = _mm512_maskz_loadu_epi8((__mmask64)lanes, parser->tokens.kinds + block);
-            candidates = _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, roles, _mm512_set1_epi8((char)PARSE_ROLE_ASSIGN)) |
-                         _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, roles, _mm512_set1_epi8((char)PARSE_ROLE_CLOSE_CALL)) |
-                         _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, roles, _mm512_set1_epi8((char)PARSE_ROLE_CLOSE_KEYWORD)) |
-                         _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, kinds, _mm512_set1_epi8((char)PARSE_KIND_PLUSPLUS)) |
-                         _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, kinds, _mm512_set1_epi8((char)PARSE_KIND_MINUSMINUS));
-        }
-        else
-        {
-            for (uint32_t lane = 0; lane < live; lane += 1)
-            {
-                const uint8_t role = parser->tree.roles[block + lane];
-                const uint8_t kind = parser->tokens.kinds[block + lane];
-                const bool candidate = role == PARSE_ROLE_ASSIGN || role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_KEYWORD ||
-                                       kind == PARSE_KIND_PLUSPLUS || kind == PARSE_KIND_MINUSMINUS;
-                candidates |= candidate ? UINT64_C(1) << lane : 0;
-            }
-        }
+        const __m512i roles = _mm512_maskz_loadu_epi8((__mmask64)lanes, parser->tree.roles + block);
+        const __m512i kinds = _mm512_maskz_loadu_epi8((__mmask64)lanes, parser->tokens.kinds + block);
+        uint64_t candidates = _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, roles, _mm512_set1_epi8((char)PARSE_ROLE_ASSIGN)) |
+                              _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, roles, _mm512_set1_epi8((char)PARSE_ROLE_CLOSE_CALL)) |
+                              _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, roles, _mm512_set1_epi8((char)PARSE_ROLE_CLOSE_KEYWORD)) |
+                              _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, kinds, _mm512_set1_epi8((char)PARSE_KIND_PLUSPLUS)) |
+                              _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, kinds, _mm512_set1_epi8((char)PARSE_KIND_MINUSMINUS));
         for (; !result && candidates != 0; candidates &= candidates - 1)
         {
             const uint32_t token = block + (uint32_t)__builtin_ctzll(candidates);
@@ -1443,18 +1666,17 @@ static bool check_warning_graph_type_name(const CheckInputReader* reader, uint32
 }
 
 // The sizeof and alignof operations the constant reader reads (#1447): an array bound's, an enumerator's value's, which
-// have no node (check_warning_graph_operand warns of the graph's). Their keywords found 64 tokens at a time (the scalar
-// path's twin visits every token); an expression operand with a side effect warns as clang's
+// have no node (check_warning_graph_operand warns of the graph's). Their keywords found 64 tokens at a time; an expression
+// operand with a side effect warns as clang's
 // CheckUnaryExprOrTypeTraitOperand does, a type name's not.
 static void check_warning_graph_constant_queries(CheckInputReader* reader)
 {
     const Parser* parser = reader->parser;
     const CheckInput* input = reader->output;
     const uint32_t count = parser->tokens.count;
-    const bool scalar = BUSTER_SCALAR_PATH(parser->options.scalar);
     for (uint32_t first = 0; input->token_nodes != NULL && first < count && !reader->output->resource; first += 64)
     {
-        uint64_t active = scalar ? check_input_scan_all(first, count) : check_input_scan_equal(parser->tokens.kinds, first, count, PARSE_KIND_SIZEOF);
+        uint64_t active = check_input_scan_equal(parser->tokens.kinds, first, count, PARSE_KIND_SIZEOF);
         for (; active != 0 && !reader->output->resource; active &= active - 1)
         {
             const uint32_t keyword = first + (uint32_t)__builtin_ctzll(active);
@@ -1491,16 +1713,15 @@ static void check_warning_graph_constant_queries(CheckInputReader* reader)
 }
 
 // The controlling expression of each _Generic (check_warning_graph_unevaluated): its keyword's kind found 64 tokens at a
-// time (the scalar path's twin visits every token), its `)` the keyword's parent, its operand the tokens after its `(` up
+// time, its `)` the keyword's parent, its operand the tokens after its `(` up
 // to its first separator, whose bracket depth is its first token's.
 static void check_warning_graph_generics(CheckInputReader* reader)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
-    const bool scalar = BUSTER_SCALAR_PATH(parser->options.scalar);
     for (uint32_t first = 0; first < count && !reader->output->resource; first += 64)
     {
-        uint64_t active = scalar ? check_input_scan_all(first, count) : check_input_scan_equal(parser->tokens.kinds, first, count, PARSE_KIND_GENERIC);
+        uint64_t active = check_input_scan_equal(parser->tokens.kinds, first, count, PARSE_KIND_GENERIC);
         for (; active != 0 && !reader->output->resource; active &= active - 1)
         {
             const uint32_t keyword = first + (uint32_t)__builtin_ctzll(active);
@@ -1529,6 +1750,21 @@ static void check_warning_graph_generics(CheckInputReader* reader)
             }
         }
     }
+}
+
+// Whether an operator can only give 0 or 1: a comparison, a `!`, a logical operator, a condition's truth. What
+// -Wconstant-logical-operand warns of is a right operand that is an integer constant other than those two.
+static inline bool check_warning_logical_boolean(CheckOp op)
+{
+    return (op >= CHECK_OP_LESS && op <= CHECK_OP_NOT_EQUAL) || op == CHECK_OP_NOT || op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR ||
+           op == CHECK_OP_CONDITION;
+}
+
+static bool check_warning_logical_operand_built(const CheckInput* input, const CheckStream* stream, uint32_t token)
+{
+    const uint32_t node = input->token_nodes[token];
+    // The reader also validates type-query expressions whose nodes do not survive in the graph.
+    return node == BUSTER_CHECK_NONE || (node < stream->count && stream->diagnostics[node] == CHECK_DIAG_NONE);
 }
 
 static bool check_input_warning_graph(CheckInput* input, const Parser* parser, TypeTable* types, const CheckStream* stream, Arena* output, Arena* scratch)
@@ -1563,29 +1799,47 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
         const uint64_t key = (uint64_t)event->kind << 32 | ((uint64_t)event->token + 1);
         valid = check_warning_set_add(&reader.source_warning_keys, key);
     }
+    for (uint32_t i = 0; valid && i < input->logical_parentheses.count; i += 1)
+    {
+        const CheckWarningEvent* event = input->logical_parentheses.events + i;
+        const uint32_t parent = parser->tree.parents[event->token];
+        if (check_warning_logical_operand_built(input, stream, event->token) &&
+            (parent == event->payload.token || check_warning_logical_operand_built(input, stream, parent)))
+        {
+            const CheckWarningNote note =
+            {
+                .kind = CHECK_WARNING_NOTE_LOGICAL_OP_PARENTHESES,
+                .token = event->token,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            };
+            valid = check_input_warning_event(&reader, event, &note, 1);
+        }
+    }
     const CheckGraph* graph = &input->graph;
     uint32_t* void_candidates = NULL;
     uint32_t void_count = 0;
     uint32_t void_capacity = 0;
+    CheckLogicalConstants logical_constants = { 0 };
     for (uint32_t first = 0; valid && first < graph->count; first += 16)
     {
         const uint32_t live = graph->count - first < 16 ? graph->count - first : 16;
-        uint32_t selected = (1u << live) - 1;
-        if (!BUSTER_SCALAR_PATH(parser->options.scalar))
-        {
-            const __mmask16 lanes = (__mmask16)selected;
-            const __m512i ops = _mm512_maskz_loadu_epi32(lanes, graph->ops + first);
-            selected = _mm512_mask_cmpge_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_LESS)) &
-                       _mm512_mask_cmple_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_GREATER_EQUAL));
-            selected |= _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_ASSIGN)) |
-                        _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_INITIALIZE)) |
-                        _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CONVERT)) |
-                        _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CALL)) |
-                        _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_DEREFERENCE)) |
-                        _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_SIZEOF)) |
-                        _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_ALIGNOF)) |
-                        _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CAST));
-        }
+        const __mmask16 lanes = (__mmask16)((1u << live) - 1);
+        const __m512i ops = _mm512_maskz_loadu_epi32(lanes, graph->ops + first);
+        uint32_t selected = _mm512_mask_cmpge_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_LESS)) &
+                            _mm512_mask_cmple_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_GREATER_EQUAL));
+        selected |= _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_ASSIGN)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_INITIALIZE)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CONVERT)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CALL)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_DEREFERENCE)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_SUBSCRIPT)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_SIZEOF)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_ALIGNOF)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_LOGICAL_AND)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_LOGICAL_OR)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CAST)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_X86)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_FLOAT));
         for (; valid && selected != 0; selected &= selected - 1)
         {
             const uint32_t node = first + (uint32_t)__builtin_ctz(selected);
@@ -1608,6 +1862,47 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
                         event.payload.name = check_input_operand_spelling(&reader, graph->operand0[node]);
                         event.payload.data = check_input_operand_spelling(&reader, graph->operand1[node]);
                         check_input_warning_once(&reader, &event);
+                    }
+                }
+                else if (op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR)
+                {
+                    const TypeId left = check_stream_type(stream, graph->operand0[node]);
+                    const TypeId right = check_stream_type(stream, graph->operand1[node]);
+                    // A right operand whose own operator can only give 0 or 1 (#2850): the warning is of an integer
+                    // constant that is neither (check_warning_constant_logical_event), so the operand is not replayed and
+                    // the event is not asked. (The node machine's test of this warning has the same rule,
+                    // node_census_constant_logical.)
+                    const bool boolean = check_warning_logical_boolean(graph->ops[graph->operand1[node]]);
+                    if ((!boolean || input->default_path_counts != NULL) && check_action_is_integer(types, left) && check_action_is_integer(types, right) &&
+                        type_unqualified(type_strip_aligned(types, left)) != BUSTER_TYPE_BOOL &&
+                        !check_warning_graph_macro(parser, token) &&
+                        !check_input_logical_enumerator(&staged, parser, token != 0 ? token - 1 : BUSTER_CHECK_NONE, token) &&
+                        !check_input_logical_enumerator(&staged, parser, token + 1, token))
+                    {
+                        if (!boolean)
+                        {
+                            CheckAction action;
+                            check_graph_action(graph, stream, node, NULL, &action);
+                            action.node = token;
+                            action.operands[1] = check_warning_logical_constant(&reader, stream, graph->operand1[node], completion, &logical_constants);
+                            const CheckActionResult checked = { 0 };
+                            check_input_constant_logical_warning(&reader, &action, &checked, completion);
+                        }
+                        else if (__builtin_expect(input->default_path_counts != NULL, 0))
+                        {
+                            // A test's switch: the operand is replayed all the same, and gives no event and makes no type.
+                            const uint32_t types_before = types->types.count;
+                            CheckAction action;
+                            check_graph_action(graph, stream, node, NULL, &action);
+                            action.node = token;
+                            action.operands[1] = check_warning_logical_constant(&reader, stream, graph->operand1[node], completion, &logical_constants);
+                            const CheckActionResult checked = { 0 };
+                            CheckWarningEvent event;
+                            check_default_path_count(input->default_path_counts, CHECK_DEFAULT_PATH_LOGICAL_SKIPPED, 1);
+                            check_default_path_count(input->default_path_counts, CHECK_DEFAULT_PATH_LOGICAL_EVENTS,
+                                                     check_warning_constant_logical_event(types, &action, &checked, token, completion, &event));
+                            check_default_path_count(input->default_path_counts, CHECK_DEFAULT_PATH_LOGICAL_TYPES, types->types.count != types_before);
+                        }
                     }
                 }
                 else if (op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE || op == CHECK_OP_CONVERT)
@@ -1651,14 +1946,25 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
                 {
                     check_warning_graph_operand(&reader, stream, node);
                 }
-                else if (op == CHECK_OP_CAST)
+                else if (op == CHECK_OP_SUBSCRIPT)
                 {
+                    check_warning_graph_char_subscript(&reader, stream, node);
+                }
+                else if (op == CHECK_OP_CAST && token < parser->tokens.count && parser->tree.roles[token] == PARSE_ROLE_CLOSE_CAST)
+                {
+                    // All four diagnostics describe a written cast. Discard wrappers use the same graph op.
                     check_warning_graph_pointer_cast(&reader, stream, node);
+                    check_warning_graph_int_pointer_cast(&reader, stream, node);
                     check_warning_graph_union_cast(&reader, stream, node);
                     check_warning_graph_nonscalar_cast(&reader, stream, node);
                 }
+                else if (op == CHECK_OP_BUILTIN_X86 || op == CHECK_OP_BUILTIN_FLOAT)
+                {
+                    check_warning_graph_absolute(&reader, stream, node);
+                }
                 else if (op == CHECK_OP_CALL)
                 {
+                    check_warning_graph_absolute(&reader, stream, node);
                     // diagnose_if's and enable_if's conditions at the call (#1447, c_check_condition_graph.c).
                     if (input->condition_declaration_count != 0)
                     {

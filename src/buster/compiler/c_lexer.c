@@ -43,6 +43,8 @@
 // starts, chunks read in place from the source, the previous chunk's bitstrings carried as their last lanes, and a
 // one-permute byte shift; then (2026-10-22) raw string literals in C (C_TOKENIZER_RAW_STRINGS), found at prefixed
 // literals' starts by bitstrings; then (2026-10-25) the entry points' linkage from BUSTER_LEXER_ENTRY (#270).
+// Local changes (2026-11-28): classify dollar punctuation in vector lanes and at C++ literal suffix boundaries.
+// Local changes (2026-11-28): classify prefixed and unknown literal kinds from the source vectors before compression.
 // Measurements: docs/c-lexer.md.
 // Local changes (2026-10-25): guarded native/intrinsic bitstring operations preserve Clang's instruction selection
 // while supporting MSVC, with matching alignment, inlining, bit counts and compiler barriers.
@@ -289,19 +291,15 @@
 // literals and stray characters, and in C++ raw string literals, user-defined literal suffixes (which are part of
 // the literal's token), `<=>`, `->*`, `.*` and the `<::` rule. With `C_TOKENIZER_RAW_STRINGS`, C has raw string
 // literals too (`clang -cc1 -std=gnu23 -dump-raw-tokens`, or `-std=gnu99` without `C_TOKENIZER_UTF_RAW_STRINGS`).
-// Common code takes the vectorized path; the rare lines it can't handle exactly (e.g. a line splice in the middle of
-// a token, a non-ASCII identifier or a raw string literal) are tokenized by a scalar lexer. With
-// `C_TOKENIZER_NO_DOLLARS` the scalar lexer takes the whole source and lexes `$` as punctuation, as
-// `-fno-dollars-in-identifiers` and `-x assembler-with-cpp` have it.
-// the literal's token), `<=>`, `->*`, `.*` and the `<::` rule. With `C_TOKENIZER_NO_DIGRAPHS` and
-// `C_TOKENIZER_NO_LINE_COMMENTS`, C is lexed without digraphs or without `//` comments, as clang's `-E` lexes
-// `-std=c89` (neither) and `-std=iso9899:199409` (no `//` comments). Common code takes the vectorized path; the rare
-// lines it can't handle exactly (e.g. a line splice in the middle of a token, a non-ASCII identifier or a raw string
-// literal) are tokenized by a scalar lexer. With `C_TOKENIZER_NO_DOLLARS` the scalar lexer takes the whole source and
-// lexes `$` as punctuation, as `-fno-dollars-in-identifiers` and `-x assembler-with-cpp` have it.
+// With C_TOKENIZER_NO_DIGRAPHS or C_TOKENIZER_NO_LINE_COMMENTS, C also supports the punctuator and comment
+// rules of older language modes. With C_TOKENIZER_NO_DOLLARS, '$' is punctuation in both identifiers and
+// pp-numbers, as in -fno-dollars-in-identifiers and assembler-with-cpp. Rare lines, including raw strings,
+// spliced tokens and non-ASCII identifiers, use the scalar lexer with the same flags.
+//
 //
 // Differences from the raw lexer's output, by design:
-//   - Whitespace and comments aren't tokens. An unterminated block comment is a `C_TOKEN_UNKNOWN` token, as in clang.
+//   - Whitespace and comments aren't tokens (but with C_TOKENIZER_KEEP_COMMENTS). An unterminated block comment is a
+//     `C_TOKEN_UNKNOWN` token, as in clang.
 //   - A token's start is its first character after any line splices (clang starts it at the first splice).
 //   - Digraphs have the kind of the punctuator they stand for (`<:` is `C_TOKEN_L_SQUARE`), like clang.
 //   - Header names aren't recognized: after `#include`, re-lex the `<...>` form from the source starting at the `<`.
@@ -411,9 +409,7 @@ typedef enum CTokenizerFlags
     // End pp-numbers before an apostrophe, as C17 and C++11 and earlier do.
     C_TOKENIZER_NO_DIGIT_SEPARATORS = 4,
     // '$' is punctuation (a C_TOKEN_UNKNOWN token of its own) rather than an identifier and pp-number character, as
-    // clang has it with -fno-dollars-in-identifiers and for assembler-with-cpp (its DollarIdents off). The scalar
-    // lexer's alone: c_tokenize gives such a source to it, and c_tokenize_vectorized refuses it. 128 keeps it apart from
-    // the flags other branches add (#278's 4, #285's 8 and 16, #292's 32 and 64).
+    // clang has it with -fno-dollars-in-identifiers and assembler-with-cpp.
     C_TOKENIZER_NO_DOLLARS = 128,
     // Lex raw string literals in C (C++ always has them): R"d(...)d" and LR"d(...)d", as clang's GNU modes from C99 on
     // and -fraw-string-literals have them, without C++'s user-defined suffix. Off by default, like clang's ISO modes.
@@ -426,12 +422,21 @@ typedef enum CTokenizerFlags
     // Lex without `//` comments, as clang's `-E` does in `-std=c89` and `-std=iso9899:199409`: `//` is two `/`, and what
     // follows them on the line is lexed (`a //* c */ b` is `a`, `/` and `b`).
     C_TOKENIZER_NO_LINE_COMMENTS = 64,
+    // Comments are tokens, as clang's lexer returns them for -C and -CC (#1380): a `C_TOKEN_UNKNOWN` token of each, from its
+    // '/' to past its "*/", or to the newline that ends a `//` one. One that starts its logical line takes the start of
+    // line bit, so a `#` after it on the line starts no directive. Only the scalar lexer keeps comments:
+    // c_tokenize gives such a source to it.
+    C_TOKENIZER_KEEP_COMMENTS = 256,
+    // A semantic file reader keeps a disallowed, non-whitespace UCN inside an identifier or pp-number for recovery.
+    // Raw lexing, preprocessing output and directive lines keep their ordinary token boundaries. Diagnostics are
+    // collected separately by the preprocessor, after it knows whether the token's group is active.
+    C_TOKENIZER_RECOVER_IDENTIFIER_UCNS = 512,
 } CTokenizerFlags;
 
 typedef enum CTokenizerError
 {
     C_TOKENIZER_ERROR_FILE_TOO_BIG = -1, // Token positions are 32-bit.
-    C_TOKENIZER_ERROR_NEEDS_SCALAR = -2, // Only from c_tokenize_vectorized (and always with C_TOKENIZER_NO_DOLLARS).
+    C_TOKENIZER_ERROR_NEEDS_SCALAR = -2, // Only from c_tokenize_vectorized.
 } CTokenizerError;
 
 // The spare entries past the last token that the vectorized path's whole-vector stores of kinds, starts and ends may
@@ -922,6 +927,8 @@ struct ScalarLexer
     bool no_digraphs; // C_TOKENIZER_NO_DIGRAPHS
     bool no_line_comments; // C_TOKENIZER_NO_LINE_COMMENTS
     bool no_digit_separators; // C_TOKENIZER_NO_DIGIT_SEPARATORS
+    bool keep_comments; // C_TOKENIZER_KEEP_COMMENTS
+    bool recover_identifier_ucns;
 };
 
 typedef struct TokenOutput TokenOutput;
@@ -1165,14 +1172,10 @@ static uint64_t decode_utf8(const ScalarLexer* lexer, uint64_t position, uint32_
 // its bytes after translation phases 1 and 2 up to its '}' (or a line break, the file's end or a NUL, which end none)
 // into `name` (its first `capacity`), their count in `*length`. Returns false if there is none: no '{', no '}' or no
 // byte. Otherwise `*start` is the position after its '{' (where clang words a bad name) and `*end` the one past its '}'.
-static bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* name, uint64_t capacity, uint64_t* length, uint64_t* start, uint64_t* end)
+static bool read_ucn_name_body(const ScalarLexer* lexer, uint64_t p, bool named, uint8_t* name, uint64_t capacity, uint64_t* length, uint64_t* start, uint64_t* end)
 {
     uint64_t size;
-    peek_char(lexer, position, &size);
-    uint64_t p = position + size;
-    const int32_t kind = peek_char(lexer, p, &size);
-    p += size;
-    const bool braced = kind == 'N' && peek_char(lexer, p, &size) == '{';
+    const bool braced = named && peek_char(lexer, p, &size) == '{';
     p += braced ? size : 0;
     *start = p;
     uint64_t count = 0;
@@ -1180,6 +1183,37 @@ static bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* 
     bool reading = braced;
     while (reading)
     {
+        // Bytes through an ordinary run translate to themselves. The next
+        // delimiter or translated character is consumed with the same source
+        // positions as an isolated occurrence, including splices before it.
+        if (p < lexer->length)
+        {
+            const uint32_t width = lexer->length - p < 64 ? (uint32_t)(lexer->length - p) : 64;
+            const uint64_t live = _bzhi_u64(~0ull, width);
+            const __m512i bytes = _mm512_maskz_loadu_epi8(live, lexer->source + p);
+            uint64_t special = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('}')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\\')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\n')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\r')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_setzero_si512());
+            if (lexer->trigraphs)
+            {
+                special |= _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('?'));
+            }
+            special &= live;
+            const uint32_t plain = special == 0 ? width : (uint32_t)__builtin_ctzll(special);
+            if (count < capacity)
+            {
+                const uint32_t stored = capacity - count < plain ? (uint32_t)(capacity - count) : plain;
+                _mm512_mask_storeu_epi8(name + count, _bzhi_u64(~0ull, stored), bytes);
+            }
+            p += plain;
+            count += plain;
+            if (special == 0)
+            {
+                continue;
+            }
+        }
         const int32_t c = peek_char(lexer, p, &size);
         reading = c != BUSTER_LEX_END_OF_FILE && c != '\n' && c != '\r';
         p += c != BUSTER_LEX_END_OF_FILE ? size : 0;
@@ -1197,16 +1231,19 @@ static bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* 
     return found_end && count != 0;
 }
 
-// clang's tryReadUCN: reads the universal character name whose backslash `get_char` returns at `position`. Returns
-// false if there is none. Otherwise `end` is past it and `code_point` is its code point, or 0 if C doesn't allow it
-// outside of literals (clang still treats the whole UCN as one character then). A named one's name is Unicode's exactly
-// (unicode_name_strict) or, with `loose` (a token's first character, which clang reads diagnosing it), loosely; any
-// other is 0.
-static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* end, uint32_t* code_point, bool loose)
+static inline bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* name, uint64_t capacity, uint64_t* length, uint64_t* start, uint64_t* end)
 {
     uint64_t size;
     peek_char(lexer, position, &size);
     uint64_t p = position + size;
+    const int32_t kind = peek_char(lexer, p, &size);
+    return read_ucn_name_body(lexer, p + size, kind == 'N', name, capacity, length, start, end);
+}
+
+// Read a universal character name after its translated opening backslash.
+static bool read_ucn_after_backslash(const ScalarLexer* lexer, uint64_t p, uint64_t* end, uint32_t* code_point, bool loose)
+{
+    uint64_t size;
     int32_t kind = peek_char(lexer, p, &size);
     p += size;
 
@@ -1260,7 +1297,7 @@ static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* e
         uint64_t name_length = 0;
         uint64_t name_start = 0;
         uint64_t name_end = 0;
-        if (read_ucn_name(lexer, position, name, sizeof(name), &name_length, &name_start, &name_end))
+        if (read_ucn_name_body(lexer, p, true, name, sizeof(name), &name_length, &name_start, &name_end))
         {
             *end = name_end;
             // (A name longer than any of Unicode's is none.)
@@ -1274,9 +1311,30 @@ static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* e
     return result;
 }
 
+// clang's tryReadUCN: reads the universal character name whose backslash `get_char` returns at `position`. Returns
+// false if there is none. Otherwise `end` is past it and `code_point` is its code point, or 0 if C doesn't allow it
+// outside of literals (clang still treats the whole UCN as one character then). A named one's name is Unicode's exactly
+// (unicode_name_strict) or, with `loose` (a token's first character, which clang reads diagnosing it), loosely; any
+// other is 0.
+static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* end, uint32_t* code_point, bool loose)
+{
+    uint64_t size;
+    peek_char(lexer, position, &size);
+    return read_ucn_after_backslash(lexer, position + size, end, code_point, loose);
+}
+
 static bool read_ucn(const ScalarLexer* lexer, uint64_t position, uint64_t* end, uint32_t* code_point)
 {
     return read_ucn_by(lexer, position, end, code_point, false);
+}
+
+// The decoded non-ASCII, non-whitespace values a semantic lexer can retain inside a rejected identifier. Clang's
+// Unicode whitespace includes U+180E; whitespace, basic characters and surrogates keep their boundaries.
+static bool identifier_ucn_recovery_value(uint32_t value)
+{
+    const bool whitespace = value == 0xA0 || value == 0x1680 || value == 0x180E || (value >= 0x2000 && value <= 0x200A) ||
+                            value == 0x2028 || value == 0x2029 || value == 0x202F || value == 0x205F || value == 0x3000;
+    return value >= 0xA0 && !(value >= 0xD800 && value <= 0xDFFF) && !whitespace;
 }
 
 // clang's tryConsumeIdentifierUCN: `get_char` returns a backslash at `position`.
@@ -1284,7 +1342,8 @@ static bool try_consume_identifier_ucn(const ScalarLexer* lexer, uint64_t positi
 {
     uint64_t ucn_end;
     uint32_t code_point;
-    bool result = read_ucn(lexer, position, &ucn_end, &code_point) && code_point != 0 && is_identifier_continue_code_point(code_point);
+    bool result = read_ucn(lexer, position, &ucn_end, &code_point) && code_point != 0 &&
+                  (is_identifier_continue_code_point(code_point) || (lexer->recover_identifier_ucns && identifier_ucn_recovery_value(code_point)));
     if (result)
     {
         *end = ucn_end;
@@ -1696,6 +1755,8 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
         .no_digraphs = (flags & C_TOKENIZER_NO_DIGRAPHS) != 0,
         .no_line_comments = (flags & C_TOKENIZER_NO_LINE_COMMENTS) != 0,
         .no_digit_separators = (flags & C_TOKENIZER_NO_DIGIT_SEPARATORS) != 0,
+        .keep_comments = (flags & C_TOKENIZER_KEEP_COMMENTS) != 0,
+        .recover_identifier_ucns = (flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0,
     };
     const ScalarLexer* lexer = &lexer_value;
     TokenOutput output = { .kinds = kinds, .starts = starts, .ends = ends, .count = count, .start_of_line = start_of_line };
@@ -1722,6 +1783,7 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
                 continue;
             case '\n': case '\r':
                 output.start_of_line = true;
+                lexer_value.recover_identifier_ucns = (flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0;
                 if (start >= stop_at)
                 {
                     *resume = p;
@@ -1733,12 +1795,20 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
                 if (c2 == '/' && !lexer->no_line_comments)
                 {
                     p = skip_line_comment(lexer, p + size2);
+                    if (lexer->keep_comments)
+                    {
+                        emit(&output, C_TOKEN_UNKNOWN, start, p);
+                    }
                     continue;
                 }
                 if (c2 == '*')
                 {
                     if (skip_block_comment(lexer, p + size2, &p))
                     {
+                        if (lexer->keep_comments)
+                        {
+                            emit(&output, C_TOKEN_UNKNOWN, start, p);
+                        }
                         continue;
                     }
                     p = length;
@@ -2006,6 +2076,10 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
                 }
                 break;
         }
+        if (output.start_of_line && kind == C_TOKEN_HASH)
+        {
+            lexer_value.recover_identifier_ucns = false;
+        }
         emit(&output, kind, start, p);
     }
 
@@ -2067,9 +2141,8 @@ BUSTER_LEXER_ENTRY int64_t c_tokenize_scalar(const uint8_t* source, uint64_t len
 #define BUSTER_LEX_CHUNK_BYTES (BUSTER_LEX_VECTOR_COUNT * BUSTER_LEX_VECTOR_BYTES)
 // Phase I classifies a chunk's vectors and the next chunk's first one, which Phase II looks ahead into.
 #define BUSTER_LEX_LOOKAHEAD_VECTORS (BUSTER_LEX_VECTOR_COUNT + 1)
-// The stride of a mask's lanes in the Phase I buffers: the lookahead lanes, padded so that each mask's first
-// BUSTER_LEX_VECTOR_COUNT lanes load as an aligned U64x8.
-#define BUSTER_LEX_MASK_LANES (2 * BUSTER_LEX_VECTOR_COUNT)
+// Each chunk owns the eight aligned lanes of each mask, including the first lane the previous chunk looks into.
+#define BUSTER_LEX_MASK_LANES BUSTER_LEX_VECTOR_COUNT
 // All eight bits of c_char_properties are transposed together; the remaining masks are stored separately.
 #define BUSTER_LEX_PROPERTY_MASK_COUNT 8
 
@@ -2355,7 +2428,7 @@ BUSTER_INLINE uint8_t source_byte(const uint8_t* source, uint64_t begin, uint64_
 
 // In C++, is the identifier at `position` (after a literal's closing quote) a user-defined suffix of the literal? It
 // is if it starts with '_', or (after a string literal) it's one of the standard library's suffixes.
-static bool is_literal_suffix(const uint8_t* source, uint64_t begin, uint64_t length, int64_t position, bool after_string)
+static bool is_literal_suffix(const uint8_t* source, uint64_t begin, uint64_t length, int64_t position, bool after_string, bool no_dollars)
 {
     static const char* const suffixes[] = { "d", "h", "i", "if", "il", "min", "ms", "ns", "s", "sv", "us", "y" };
     bool result = source_byte(source, begin, length, position) == '_';
@@ -2363,10 +2436,14 @@ static bool is_literal_suffix(const uint8_t* source, uint64_t begin, uint64_t le
     {
         char suffix[4];
         uint32_t suffix_length = 0;
-        while (suffix_length < 4 && (c_char_properties[source_byte(source, begin, length, position + suffix_length) & 0x7F] & BUSTER_LEX_CHAR_IDENTIFIER) &&
-               source_byte(source, begin, length, position + suffix_length) < 0x80)
+        while (suffix_length < sizeof(suffix))
         {
-            suffix[suffix_length] = (char)source_byte(source, begin, length, position + suffix_length);
+            const uint8_t c = source_byte(source, begin, length, position + suffix_length);
+            if (c >= 0x80 || !(c_char_properties[c] & BUSTER_LEX_CHAR_IDENTIFIER) || (c == '$' && no_dollars))
+            {
+                break;
+            }
+            suffix[suffix_length] = (char)c;
             suffix_length += 1;
         }
         for (uint32_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i += 1)
@@ -2516,7 +2593,7 @@ BUSTER_INLINE __m512i property_masks(__m512i properties)
 
 // Transpose the 8x8 qword matrix into the bitstrings consumed by Phase II: interleave qwords, pairs, then quartets.
 // Keep this at the consumer, so Clang can retain the resulting bitstrings in registers.
-BUSTER_INLINE void transpose_property_masks(const __m512i rows[BUSTER_LEX_LOOKAHEAD_VECTORS], uint64_t o[][BUSTER_LEX_MASK_LANES])
+BUSTER_INLINE void transpose_property_masks(const __m512i rows[BUSTER_LEX_VECTOR_COUNT], uint64_t o[][BUSTER_LEX_MASK_LANES])
 {
     const U64x8 t0_0 = BUSTER_LEX_SHUFFLE(BUSTER_LEX_BITS(rows[0]), BUSTER_LEX_BITS(rows[1]), 0, 8, 2, 10, 4, 12, 6, 14);
     const U64x8 t0_1 = BUSTER_LEX_SHUFFLE(BUSTER_LEX_BITS(rows[0]), BUSTER_LEX_BITS(rows[1]), 1, 9, 3, 11, 5, 13, 7, 15);
@@ -2555,10 +2632,14 @@ BUSTER_INLINE void transpose_property_masks(const __m512i rows[BUSTER_LEX_LOOKAH
 // Phase I for one 64-byte vector: eight packed property masks and the remaining masks in `o[...][lane]`. Without
 // `digraphs`, no digraph pairs (c_first_char_channels_no_digraphs).
 BUSTER_INLINE void classify(__m512i raw, uint64_t o[][BUSTER_LEX_MASK_LANES], unsigned lane, __m512i* properties_out, __m512i* previous_classes, __m512i* previous_pairs, const bool cplusplus,
-                            const bool digraphs, const bool separators)
+                            const bool digraphs, const bool separators, const bool no_dollars)
 {
     const uint64_t nonascii = _mm512_movepi8_mask(raw);
     __m512i properties = perm2b(separators ? c_char_properties : c_char_properties_no_separators, raw);
+    if (no_dollars)
+    {
+        properties = _mm512_mask_mov_epi8(properties, _mm512_cmpeq_epi8_mask(raw, splat8('$')), _mm512_setzero_si512());
+    }
     __m512i classes = perm2b(c_operator_classes, raw);
     if (BUSTER_UNLIKELY(nonascii != 0))
     {
@@ -2588,21 +2669,6 @@ BUSTER_INLINE void classify(__m512i raw, uint64_t o[][BUSTER_LEX_MASK_LANES], un
 
     *previous_classes = classes;
     *previous_pairs = pairs;
-}
-
-// The kind of the prefixed literal whose prefix starts at `position`: L, u8, u or U and then a quote.
-static uint8_t prefixed_literal_kind(const uint8_t* source, uint64_t begin, uint64_t length, int64_t position)
-{
-    const uint8_t letter = source_byte(source, begin, length, position);
-    int64_t opener = position + 1;
-    uint8_t prefix = letter == 'L' ? 1 : letter == 'U' ? 4 : 3;
-    if (letter == 'u' && source_byte(source, begin, length, position + 1) == '8')
-    {
-        prefix = 2;
-        opener = position + 2;
-    }
-    const uint8_t base = source_byte(source, begin, length, opener) == '"' ? C_TOKEN_STRING_LITERAL : C_TOKEN_CHAR_CONSTANT;
-    return (uint8_t)(base + prefix);
 }
 
 // The literals and comments of a chunk, found line by line in parallel: each cursor seeks the next delimiter on its
@@ -2779,6 +2845,7 @@ struct ChunkTokens
     BUSTER_LEX_ALIGN(BUSTER_LEX_VECTOR_BYTES) uint64_t end_counts[BUSTER_LEX_VECTOR_COUNT];
     const __m512i* raw; // The chunk's vectors, and the next chunk's first one.
     int64_t chunk_position; // The source position of bit 0.
+    uint32_t token_lanes; // Lanes owning a token start or end, including tokens spanning chunks.
     uint32_t special_lanes; // Bit j: lane j has a dot-number, or a prefixed or unknown literal.
 };
 
@@ -2793,7 +2860,7 @@ struct OutputCursors
 
 // III. Write-out: compresses the kinds, starts and ends of a chunk's tokens into the output, a 64-byte vector at a
 // time.
-BUSTER_INLINE OutputCursors write_chunk(const ChunkTokens* t, const uint8_t* source, uint64_t begin, uint64_t length, OutputCursors cursors)
+BUSTER_INLINE OutputCursors write_chunk(const ChunkTokens* t, OutputCursors cursors, bool no_dollars)
 {
     uint8_t* cur_kind = cursors.kind;
     uint32_t* cur_start = cursors.start;
@@ -2802,8 +2869,10 @@ BUSTER_INLINE OutputCursors write_chunk(const ChunkTokens* t, const uint8_t* sou
     // A token's position is its byte index plus its vector's source position (and 1 more for the exclusive end). The
     // vector's position advances by an add: a broadcast from a general register is 2 uops with an 8-cycle latency on
     // Zen 5.
-    __m512i start_offset = _mm512_set1_epi32((int)(uint32_t)t->chunk_position);
-    for (unsigned j = 0; j < BUSTER_LEX_VECTOR_COUNT; j += 1)
+    const unsigned first = (unsigned)BUSTER_LEX_CTZ64(t->token_lanes | (1u << BUSTER_LEX_VECTOR_COUNT));
+    const unsigned end = 64u - (unsigned)BUSTER_LEX_CLZ64(t->token_lanes | 1u);
+    __m512i start_offset = _mm512_set1_epi32((int)(uint32_t)(t->chunk_position + first * BUSTER_LEX_VECTOR_BYTES));
+    for (unsigned j = first; j < end; j += 1)
     {
         // From memory straight to mask registers: 1 uop each, where a general register would take 2.
         const __mmask64 starts_mask = _load_mask64((__mmask64*)&t->starts[j]);
@@ -2811,6 +2880,10 @@ BUSTER_INLINE OutputCursors write_chunk(const ChunkTokens* t, const uint8_t* sou
 
         // The kind of each character's token if it starts one, then the exceptions.
         __m512i kinds = perm2b(c_char_kinds, raw[j]);
+        if (no_dollars)
+        {
+            kinds = _mm512_mask_set1_epi8(kinds, _mm512_cmpeq_epi8_mask(raw[j], splat8('$')), C_TOKEN_UNKNOWN);
+        }
         // Multi-character punctuators (in 14% of the vectors of C sources, too many to branch on): a 2-character one
         // by its characters' entry of c_pair_kinds. The vectors are consecutive in memory, so an unaligned load gives
         // each character's next one without a shuffle. `raw` is 64-byte aligned, so the load crosses a cache line every
@@ -2829,19 +2902,27 @@ BUSTER_INLINE OutputCursors write_chunk(const ChunkTokens* t, const uint8_t* sou
         if (BUSTER_UNLIKELY(special))
         {
             kinds = _mm512_mask_mov_epi8(kinds, t->dot_numbers[j], splat8(C_TOKEN_NUMERIC_CONSTANT));
+            // The chunk has a full lookahead vector, including at the source boundary. All prefix
+            // lanes can read their second and third characters before the token kinds are compressed.
+            if (t->prefixes[j] != 0)
+            {
+                const __mmask64 utf8 = _mm512_cmpeq_epi8_mask(next_characters, splat8('8'));
+                const __m512i third = _mm512_loadu_si512((const uint8_t*)&raw[j] + 2);
+                // The low six ASCII bits distinguish L, u and U.
+                BUSTER_LEX_ALIGN(64) static const uint8_t character[64] = {
+                    ['L' & 63] = C_TOKEN_WIDE_CHAR_CONSTANT, ['u' & 63] = C_TOKEN_UTF16_CHAR_CONSTANT, ['U' & 63] = C_TOKEN_UTF32_CHAR_CONSTANT,
+                };
+                __m512i literal = _mm512_permutexvar_epi8(raw[j], _mm512_load_si512(character));
+                literal = _mm512_mask_set1_epi8(literal, utf8, C_TOKEN_UTF8_CHAR_CONSTANT);
+                const __m512i quote = _mm512_mask_blend_epi8(utf8, next_characters, third);
+                const __mmask64 strings = _mm512_cmpeq_epi8_mask(quote, splat8('"'));
+                literal = _mm512_mask_add_epi8(literal, strings, literal, splat8(C_TOKEN_STRING_LITERAL - C_TOKEN_CHAR_CONSTANT));
+                kinds = _mm512_mask_mov_epi8(kinds, t->prefixes[j], literal);
+            }
+            kinds = _mm512_mask_set1_epi8(kinds, t->unknowns[j], C_TOKEN_UNKNOWN);
         }
         kinds = _mm512_mask_mov_epi8(kinds, _load_mask64((__mmask64*)&t->start_of_line[j]), _mm512_or_si512(kinds, splat8(BUSTER_C_TOKEN_START_OF_LINE)));
         _mm512_storeu_si512(cur_kind, _mm512_maskz_compress_epi8(starts_mask, kinds));
-
-        // Prefixed and unknown literals (rare).
-        for (uint64_t bits = special ? t->prefixes[j] | t->unknowns[j] : 0; BUSTER_UNLIKELY(bits != 0); bits &= bits - 1)
-        {
-            const int64_t lane_position = t->chunk_position + BUSTER_LEX_VECTOR_BYTES * j;
-            const uint32_t bit = (uint32_t)BUSTER_LEX_CTZ64(bits);
-            const uint64_t index = (uint64_t)BUSTER_LEX_POPCOUNT64(t->starts[j] & _bzhi_u64(~0ull, bit));
-            const uint8_t kind = (t->unknowns[j] >> bit) & 1 ? C_TOKEN_UNKNOWN : prefixed_literal_kind(source, begin, length, lane_position + bit);
-            cur_kind[index] = kind | (cur_kind[index] & BUSTER_C_TOKEN_START_OF_LINE);
-        }
 
         // The starts and ends: always the first 24 of each, and the rest when there are more. A 64-byte vector has 9
         // tokens on average, more than 16 in 9% of vectors and more than 24 in 0.6%, and a branch at 16 mispredicts
@@ -2876,16 +2957,16 @@ BUSTER_INLINE OutputCursors write_chunk(const ChunkTokens* t, const uint8_t* sou
 }
 
 // The write-out of a source's last chunk, out of line (the chunk loop has its own copy).
-BUSTER_LEX_NOINLINE static OutputCursors write_chunk_outlined(const ChunkTokens* t, const uint8_t* source, uint64_t begin, uint64_t length, OutputCursors cursors)
+BUSTER_LEX_NOINLINE static OutputCursors write_chunk_outlined(const ChunkTokens* t, OutputCursors cursors, bool no_dollars)
 {
-    return write_chunk(t, source, begin, length, cursors);
+    return write_chunk(t, cursors, no_dollars);
 }
 
 // Tokenizes the source from `begin` (the start of the source, or of a line) to its end, or until a chunk that needs
 // the scalar lexer (see BUSTER_LEX_NEEDS_SCALAR). Without `digraphs`, Phase I classifies with
 // c_first_char_channels_no_digraphs, and every other step is as with them, so the two loops are the same code; without
 // `line_comments`, "//" marks no comment.
-BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs, const bool line_comments, const bool separators, const bool raw_strings, const uint8_t* source, uint64_t length, uint64_t begin,
+BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs, const bool line_comments, const bool separators, const bool raw_strings, const bool no_dollars, const uint8_t* source, uint64_t length, uint64_t begin,
                                uint8_t* BUSTER_LEX_RESTRICT kinds_out, uint32_t* BUSTER_LEX_RESTRICT starts_out, uint32_t* BUSTER_LEX_RESTRICT ends_out, uint64_t* written, uint64_t* restart,
                                uint64_t* scalar_until)
 {
@@ -2929,21 +3010,23 @@ BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs,
 
     // Phase I runs a chunk ahead: its scalar mask stores cannot forward to the 64-byte Phase II loads. The eight
     // property masks instead share a vector store per source lane, then transpose at the consumer. Their rows in
-    // masks are the transpose destination; the other rows retain the scalar masks. Lane 8 supplies lookahead.
+    // masks are the transpose destination; the other rows retain the scalar masks. The next chunk owns its lane zero,
+    // which supplies this chunk's lookahead before the next iteration consumes the complete rows.
     BUSTER_LEX_ALIGN(BUSTER_LEX_VECTOR_BYTES) uint64_t masks[2][NUM_MASKS][BUSTER_LEX_MASK_LANES];
     // Three buffers of vectors: for the chunk being analyzed, the next one (classified), and the previous one (written
     // out).
     __m512i raws[3][BUSTER_LEX_LOOKAHEAD_VECTORS];
     ChunkTokens deferred;
     bool pending = false; // `deferred` has the previous chunk's tokens.
-    __m512i properties[2][BUSTER_LEX_LOOKAHEAD_VECTORS];
+    __m512i properties[2][BUSTER_LEX_VECTOR_COUNT];
     __m512i previous_classes = _mm512_setzero_si512();
     __m512i previous_pairs = _mm512_setzero_si512();
-    for (unsigned j = 0; j < BUSTER_LEX_LOOKAHEAD_VECTORS; j += 1)
+    for (unsigned j = 0; j < BUSTER_LEX_VECTOR_COUNT; j += 1)
     {
         raws[0][j] = load_lane(base, base_offset, begin, length, first_chunk + BUSTER_LEX_VECTOR_BYTES * j);
-        classify(raws[0][j], masks[0], j, &properties[0][j], &previous_classes, &previous_pairs, cplusplus, digraphs, separators);
+        classify(raws[0][j], masks[0], j, &properties[0][j], &previous_classes, &previous_pairs, cplusplus, digraphs, separators, no_dollars);
     }
+    raws[0][BUSTER_LEX_VECTOR_COUNT] = load_lane(base, base_offset, begin, length, first_chunk + BUSTER_LEX_CHUNK_BYTES);
     // The vectors of the chunk being analyzed: in the source itself if they (and the next chunk's first one) are all
     // inside it, else in `raws`, with what is outside of it read as newlines.
     const __m512i* chunk_vectors = raws[0];
@@ -2959,18 +3042,13 @@ BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs,
         if (BUSTER_LIKELY(!last_chunk))
         {
             uint64_t (*next_o)[BUSTER_LEX_MASK_LANES] = masks[current ^ 1];
-            properties[current ^ 1][0] = properties[current][BUSTER_LEX_VECTOR_COUNT];
-            for (unsigned m = BUSTER_LEX_PROPERTY_MASK_COUNT; m < NUM_MASKS; m += 1)
-            {
-                next_o[m][0] = o[m][BUSTER_LEX_VECTOR_COUNT];
-            }
             const int64_t next_position = base_offset + chunk + BUSTER_LEX_CHUNK_BYTES; // The source position of the next chunk.
             if (BUSTER_LIKELY((next_position >= (int64_t)begin) & (next_position + BUSTER_LEX_CHUNK_BYTES + BUSTER_LEX_VECTOR_BYTES <= (int64_t)length)))
             {
                 const __m512i* next_raw = (const __m512i*)(base + chunk + BUSTER_LEX_CHUNK_BYTES);
-                for (unsigned j = 1; j < BUSTER_LEX_LOOKAHEAD_VECTORS; j += 1)
+                for (unsigned j = 0; j < BUSTER_LEX_VECTOR_COUNT; j += 1)
                 {
-                    classify(next_raw[j], next_o, j, &properties[current ^ 1][j], &previous_classes, &previous_pairs, cplusplus, digraphs, separators);
+                    classify(next_raw[j], next_o, j, &properties[current ^ 1][j], &previous_classes, &previous_pairs, cplusplus, digraphs, separators, no_dollars);
                 }
                 chunk_vectors = next_raw;
             }
@@ -2978,18 +3056,25 @@ BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs,
             {
                 __m512i* next_raw = raws[raw_current == 2 ? 0 : raw_current + 1];
                 next_raw[0] = raw[BUSTER_LEX_VECTOR_COUNT];
-                for (unsigned j = 1; j < BUSTER_LEX_LOOKAHEAD_VECTORS; j += 1)
+                classify(next_raw[0], next_o, 0, &properties[current ^ 1][0], &previous_classes, &previous_pairs, cplusplus, digraphs, separators, no_dollars);
+                for (unsigned j = 1; j < BUSTER_LEX_VECTOR_COUNT; j += 1)
                 {
                     next_raw[j] = load_lane(base, base_offset, begin, length, chunk + BUSTER_LEX_CHUNK_BYTES + BUSTER_LEX_VECTOR_BYTES * j);
-                    classify(next_raw[j], next_o, j, &properties[current ^ 1][j], &previous_classes, &previous_pairs, cplusplus, digraphs, separators);
+                    classify(next_raw[j], next_o, j, &properties[current ^ 1][j], &previous_classes, &previous_pairs, cplusplus, digraphs, separators, no_dollars);
                 }
+                next_raw[BUSTER_LEX_VECTOR_COUNT] = load_lane(base, base_offset, begin, length, chunk + 2 * BUSTER_LEX_CHUNK_BYTES);
                 chunk_vectors = next_raw;
             }
+        }
+        else
+        {
+            // The last chunk also examines a lookahead lane, padded by load_lane.
+            classify(raw[BUSTER_LEX_VECTOR_COUNT], masks[current ^ 1], 0, &properties[current ^ 1][0], &previous_classes, &previous_pairs, cplusplus, digraphs, separators, no_dollars);
         }
         // III. Write-out of the previous chunk.
         if (pending)
         {
-            const OutputCursors cursors = write_chunk(&deferred, source, begin, length, (OutputCursors){ cur_kind, cur_start, cur_end });
+            const OutputCursors cursors = write_chunk(&deferred, (OutputCursors){ cur_kind, cur_start, cur_end }, no_dollars);
             cur_kind = cursors.kind;
             cur_start = cursors.start;
             cur_end = cursors.end;
@@ -3008,7 +3093,7 @@ BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs,
         }
 
 #define BUSTER_LEX_MASK(m) (*(const U64x8*)o[m])
-#define BUSTER_LEX_NEXT(m) ((m) < BUSTER_LEX_PROPERTY_MASK_COUNT ? BUSTER_LEX_LANE(BUSTER_LEX_BITS(properties[current][BUSTER_LEX_VECTOR_COUNT]), (m) & (BUSTER_LEX_VECTOR_COUNT - 1)) : o[m][BUSTER_LEX_VECTOR_COUNT])
+#define BUSTER_LEX_NEXT(m) ((m) < BUSTER_LEX_PROPERTY_MASK_COUNT ? BUSTER_LEX_LANE(BUSTER_LEX_BITS(properties[current ^ 1][0]), (m) & (BUSTER_LEX_VECTOR_COUNT - 1)) : masks[current ^ 1][m][0])
         U64x8 newline = BUSTER_LEX_MASK(M_NEWLINE);
         U64x8 whitespace = BUSTER_LEX_MASK(M_WHITESPACE);
         U64x8 identifier = BUSTER_LEX_MASK(M_IDENTIFIER);
@@ -3502,7 +3587,7 @@ BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs,
                     for (uint64_t bits = BUSTER_LEX_LANE(suffixed, lane); bits != 0; bits &= bits - 1)
                     {
                         const int64_t position = chunk_position + BUSTER_LEX_VECTOR_BYTES * lane + BUSTER_LEX_CTZ64(bits);
-                        if (is_literal_suffix(source, begin, length, position + 1, source_byte(source, begin, length, position) == '"'))
+                        if (is_literal_suffix(source, begin, length, position + 1, source_byte(source, begin, length, position) == '"', no_dollars))
                         {
                             // The literal ends with the suffix, whose start (maybe in the next chunk) isn't a token's.
                             const uint32_t suffix = lane * BUSTER_LEX_VECTOR_BYTES + (uint32_t)BUSTER_LEX_CTZ64(bits) + 1;
@@ -3550,6 +3635,8 @@ BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs,
         memcpy(deferred.unknowns, &unknown_starts, sizeof(deferred.unknowns));
         memcpy(deferred.start_counts, &start_counts, sizeof(deferred.start_counts));
         memcpy(deferred.end_counts, &end_counts, sizeof(deferred.end_counts));
+        const U64x8 tokens = BUSTER_LEX_OR(all_starts, all_ends);
+        deferred.token_lanes = _mm512_test_epi64_mask(BUSTER_LEX_NATIVE(tokens), BUSTER_LEX_NATIVE(tokens));
         deferred.raw = raw;
         deferred.chunk_position = chunk_position;
         const U64x8 special = BUSTER_LEX_OR(BUSTER_LEX_OR(dot_numbers, prefix_starts), unknown_starts);
@@ -3574,7 +3661,7 @@ BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs,
 
         if (last_chunk)
         {
-            cur_kind = write_chunk_outlined(&deferred, source, begin, length, (OutputCursors){ cur_kind, cur_start, cur_end }).kind;
+            cur_kind = write_chunk_outlined(&deferred, (OutputCursors){ cur_kind, cur_start, cur_end }, no_dollars).kind;
             break;
         }
     }
@@ -3586,56 +3673,64 @@ BUSTER_INLINE int64_t tokenize_chunks(const bool cplusplus, const bool digraphs,
 BUSTER_LEX_NOINLINE static int64_t tokenize_c(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
                                                     uint32_t* ends, uint64_t* written, uint64_t* restart, uint64_t* scalar_until)
 {
-    return tokenize_chunks(false, true, true, true, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+    return tokenize_chunks(false, true, true, true, false, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
 }
 
 BUSTER_LEX_NOINLINE static int64_t tokenize_c_no_digraphs(const bool separators, const bool raw_strings, const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
                                                                 uint32_t* ends, uint64_t* written, uint64_t* restart, uint64_t* scalar_until)
 {
-    return tokenize_chunks(false, false, true, separators, raw_strings, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+    return tokenize_chunks(false, false, true, separators, raw_strings, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
 }
 
 BUSTER_LEX_NOINLINE static int64_t tokenize_c_no_line_comments(const bool separators, const bool raw_strings, const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
                                                                      uint32_t* ends, uint64_t* written, uint64_t* restart, uint64_t* scalar_until)
 {
-    return tokenize_chunks(false, true, false, separators, raw_strings, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+    return tokenize_chunks(false, true, false, separators, raw_strings, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
 }
 
 BUSTER_LEX_NOINLINE static int64_t tokenize_c_no_digraphs_no_line_comments(const bool separators, const bool raw_strings, const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds,
                                                                                  uint32_t* starts, uint32_t* ends, uint64_t* written, uint64_t* restart,
                                                                                  uint64_t* scalar_until)
 {
-    return tokenize_chunks(false, false, false, separators, raw_strings, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+    return tokenize_chunks(false, false, false, separators, raw_strings, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
 }
 
 BUSTER_LEX_NOINLINE static int64_t tokenize_cpp(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
                                                       uint32_t* ends, uint64_t* written, uint64_t* restart, uint64_t* scalar_until)
 {
-    return tokenize_chunks(true, true, true, true, true, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+    return tokenize_chunks(true, true, true, true, true, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
 }
 
 BUSTER_LEX_NOINLINE static int64_t tokenize_c_no_separators(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
                                                                   uint32_t* ends, uint64_t* written, uint64_t* restart, uint64_t* scalar_until)
 {
-    return tokenize_chunks(false, true, true, false, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+    return tokenize_chunks(false, true, true, false, false, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
 }
 
 BUSTER_LEX_NOINLINE static int64_t tokenize_cpp_no_separators(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
                                                                     uint32_t* ends, uint64_t* written, uint64_t* restart, uint64_t* scalar_until)
 {
-    return tokenize_chunks(true, true, true, false, true, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+    return tokenize_chunks(true, true, true, false, true, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
 }
 
 BUSTER_LEX_NOINLINE static int64_t tokenize_c_raw(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
                                                         uint32_t* ends, uint64_t* written, uint64_t* restart, uint64_t* scalar_until)
 {
-    return tokenize_chunks(false, true, true, true, true, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+    return tokenize_chunks(false, true, true, true, true, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
 }
 
 BUSTER_LEX_NOINLINE static int64_t tokenize_c_raw_no_separators(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
                                                                       uint32_t* ends, uint64_t* written, uint64_t* restart, uint64_t* scalar_until)
 {
-    return tokenize_chunks(false, true, true, false, true, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+    return tokenize_chunks(false, true, true, false, true, false, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
+}
+
+// Dollar-punctuation modes share the same vector loop. The ordinary C and C++ loops specialize the flag away.
+BUSTER_LEX_NOINLINE static int64_t tokenize_dollar_punctuation(bool cplusplus, bool digraphs, bool line_comments, bool separators, bool raw_strings,
+                                                               const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
+                                                               uint32_t* ends, uint64_t* written, uint64_t* restart, uint64_t* scalar_until)
+{
+    return tokenize_chunks(cplusplus, digraphs, line_comments, separators, raw_strings, true, source, length, begin, kinds, starts, ends, written, restart, scalar_until);
 }
 
 // The chunk loop that `flags` ask for (C_TOKENIZER_CPLUSPLUS, C_TOKENIZER_NO_DIGRAPHS and C_TOKENIZER_NO_LINE_COMMENTS;
@@ -3648,7 +3743,13 @@ static int64_t tokenize_with_flags(uint32_t flags, const uint8_t* source, uint64
     const bool separators = (flags & C_TOKENIZER_NO_DIGIT_SEPARATORS) == 0;
     const bool raw_strings = (flags & C_TOKENIZER_RAW_STRINGS) != 0;
     int64_t result;
-    if (flags & C_TOKENIZER_CPLUSPLUS)
+    if (flags & C_TOKENIZER_NO_DOLLARS)
+    {
+        const bool cplusplus = (flags & C_TOKENIZER_CPLUSPLUS) != 0;
+        result = tokenize_dollar_punctuation(cplusplus, digraphs, line_comments, separators, cplusplus || raw_strings, source, length, begin,
+                                             kinds, starts, ends, written, restart, scalar_until);
+    }
+    else if (flags & C_TOKENIZER_CPLUSPLUS)
     {
         result = separators ? tokenize_cpp(source, length, begin, kinds, starts, ends, written, restart, scalar_until)
                             : tokenize_cpp_no_separators(source, length, begin, kinds, starts, ends, written, restart, scalar_until);
@@ -3672,13 +3773,12 @@ static int64_t tokenize_with_flags(uint32_t flags, const uint8_t* source, uint64
     return result;
 }
 
-// Does a source take the scalar lexer whole with `flags`? With trigraphs, if it has one; with C_TOKENIZER_NO_DOLLARS,
-// which only the scalar lexer has; and in C++ without digraphs or "//" comments, which no chunk loop lexes (C++ has
-// both, and buster takes no option that removes them).
+// The scalar lexer handles retained comments, enabled trigraphs present in the source, and C++ modes
+// without digraphs or line comments.
 static bool c_tokenize_scalar_only(const uint8_t* source, uint64_t length, uint32_t flags)
 {
     const bool cplusplus_mode = (flags & C_TOKENIZER_CPLUSPLUS) != 0 && (flags & (C_TOKENIZER_NO_DIGRAPHS | C_TOKENIZER_NO_LINE_COMMENTS)) != 0;
-    return cplusplus_mode || (flags & C_TOKENIZER_NO_DOLLARS) != 0 || ((flags & C_TOKENIZER_TRIGRAPHS) && contains_trigraph(source, length));
+    return cplusplus_mode || (flags & C_TOKENIZER_KEEP_COMMENTS) != 0 || ((flags & C_TOKENIZER_TRIGRAPHS) && contains_trigraph(source, length));
 }
 
 BUSTER_LEXER_ENTRY int64_t c_tokenize_vectorized(const uint8_t* source, uint64_t length, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t flags)

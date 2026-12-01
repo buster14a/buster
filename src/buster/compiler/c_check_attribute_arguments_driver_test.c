@@ -28,10 +28,16 @@
 // targets' vector types, builtins' aliases, the loops' and compound statements' hints, Blocks' byref, and GNU's assume.
 // Then type arguments (parse_scalar_type_argument_attribute, CheckInputAttribute.argument_type): preferred_type's
 // incomplete types with their tags' notes, vec_type_hint's types and its second one of another type, and the others'.
-// Then nomerge on a statement that evaluates no call (check_input_statement_calls), an asm statement's attributes
-// (check_input_asm_statement_attributes, and the parser's error of GNU ones) and an alias after a tentative definition
-// (check_input_alias_tentative); a statement's noinline and always_inline (GNU's and clang's, msvc::noinline, and their
-// callees' conflicting attributes: check_input_statement_inline_calls) and MSVC's forceinline and forceinline_calls.
+// Then nomerge on a statement that evaluates no call (check_input_statement_calls), statement attributes' errors that
+// drop the attribute alone, and none on a return or an expression statement that is a name that names nothing, which
+// clang's parser drops (check_input_statement_dropped), an asm statement's attributes (check_input_asm_statement_attributes,
+// and the parser's error of GNU ones) and an alias after a tentative definition (check_input_alias_tentative); a
+// statement's noinline and always_inline (GNU's and clang's, msvc::noinline, and their callees' conflicting attributes:
+// check_input_statement_inline_calls) and MSVC's forceinline and forceinline_calls.
+// Last, the names that name nothing in an identifier argument that starts with no identifier and in cleanup's function,
+// expressions to clang's parser (check_input_attribute_undeclared), with their controls (handlers' errors in their order
+// as before), and an incomplete type's alignment named by its keyword as clang spells it (#1447); the shapes that reading
+// gives up on where clang's error isn't the handler's either are frozen as main gives them.
 
 static void check_test_driver_attribute_arguments(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
@@ -1341,6 +1347,52 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "void f(int x) { [[clang::nomerge]] { typeof(f(1)) *p = 0; (void)p; } }\n",
         "void f(int x) { [[clang::nomerge]] { int g(int); } }\n",
         "void f(int x) { [[clang::nomerge]] x = __builtin_expect(x, 1); }\n",
+        // A statement attribute's error drops it, not the statement nor the statement's other attributes (#1844): each one's
+        // error, after the statement's own, an inner statement's first, a later statement's too, and clang's analysis,
+        // which reports a misplaced fallthrough, run for no function that ends after one.
+        "void h(void); void f(void) { [[clang::nomerge(1)]] h(); [[clang::nomerge(2)]] h(); }\n",
+        "void h(void); void f(void) { __attribute__((nomerge(1, 2))) h(); __attribute__((nomerge(1))) h(); [[gnu::nomerge(\"a\")]] h(); }\n",
+        "void h(void); void f(void) { [[clang::nomerge(1)]] if (1) h(); { [[clang::nomerge(2)]] h(); } [[clang::likely(3)]] h(); }\n",
+        "int q; void h(void); void f(void) { [[clang::nomerge(1)]] q = 1; [[clang::musttail]] h(); q = undeclared; } int g(void) { return missing; }\n",
+        "void h(void); void f(void) { [[clang::nomerge(1)]] ; [[clang::nomerge(2)]] h(); [[clang::nomerge(3)]] {} }\n",
+        "void h(void); void f(int x) { switch (x) { case 0: [[clang::nomerge(1)]] h(); [[fallthrough]]; case 1: [[clang::nomerge(2)]] h(); } }\n",
+        "int x; void g(void) { [[clang::nomerge(1), clang::likely(2)]] x = 1; [[clang::nomerge(1)]] [[clang::likely(2)]] ; }\n",
+        "int x; void g(void) { __attribute__((nomerge(1), nomerge(2))) x = 1; }\n",
+        "int x; void g(void) { [[clang::likely(1), clang::unlikely]] x = 1; [[clang::unlikely, clang::likely]] x = 2; }\n",
+        "void h(void); void f(int c) { [[clang::code_align(3), clang::code_align(8)]] for (;;) h(); }\n",
+        "int g(int); int f(int c) { [[clang::nomerge(1), clang::musttail]] return g(c); }\n",
+        "void h(void); void f(int c) { [[fallthrough, clang::nomerge(1)]]; }\n",
+        "void h(int); int x; void g(void) { [[clang::nomerge(1)]] h(missing); [[clang::nomerge(2)]] { x = other; } }\n",
+        "int x; void g(void) { [[clang::nomerge(1)]] if (missing) x = 1; else [[clang::nomerge(2)]] x = other; }\n",
+        "int x; void g(void) { [[clang::nomerge(1)]] while (missing) [[clang::likely(2)]] x = 1; }\n",
+        "int x; void g(void) { [[clang::nomerge(1)]] for (;;) [[clang::nomerge(2)]] { [[clang::nomerge(3)]] x = m; } }\n",
+        "int x; void g(void) { [[clang::nomerge(1)]] do x = missing; while (0); L: [[clang::nomerge(2)]] x = 2; }\n",
+        // A return or an expression statement whose whole expression is a name that names nothing, in parentheses or not,
+        // which clang's parser drops with its attributes: none of their Sema errors, wherever the statement is (#1844,
+        // check_input_statement_dropped). Not a corrected typo's name, a builtin's, an assignment of one, a cast or a
+        // compound statement, which clang keeps with its attributes' errors.
+        "int f(int x) { [[clang::nomerge(1)]] return undeclared; [[clang::nomerge(2)]] return (undeclared); [[clang::nomerge(3)]] return ((undeclared)); }\n",
+        "void f(int x) { [[clang::nomerge(1)]] undeclared; [[clang::nomerge(2)]] (undeclared); __attribute__((nomerge(3))) undeclared; }\n",
+        "int f(int x) { [[clang::likely(1)]] return missing; [[fallthrough]] return missing; [[gnu::aligned]] missing; [[clang::musttail]] missing;"
+        " [[clang::nomerge(1)]] [[clang::likely(2)]] missing; [[clang::likely, clang::unlikely]] return siezof; }\n",
+        "int f(int x) { if (x) [[clang::nomerge(1)]] return missing; else [[clang::nomerge(2)]] missing; while (x) [[clang::nomerge(3)]] missing;"
+        " L: [[clang::nomerge(4)]] missing; switch (x) { case 1: [[clang::nomerge(5)]] return missing; } do [[clang::nomerge(6)]] missing; while (x); return 0; }\n",
+        "int counter; int f(int x) { [[clang::nomerge(1)]] return countr; [[clang::nomerge(2)]] return (countr); [[clang::nomerge(3)]] x = missing;"
+        " [[clang::nomerge(4)]] return __builtin_expect; [[clang::nomerge(5)]] { return missing; } [[clang::nomerge(6)]] return x; }\n",
+        "typedef void VT; void f(int x) { [[clang::nomerge(1)]] return (VT)__builtin_expect; } int g(int x) { [[deprecated(1)]] [[maybe_unused(missing)]] return x; }\n",
+        "void h(void); void g(void) { [[clang::nomerge(1)]] h(); } void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: ; } }\n",
+        "void h(void); void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: [[clang::nomerge(1)]] h(); } }\n",
+        "int x __attribute__((aligned(3))); void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: ; } }\n",
+        "void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: ; } } int x __attribute__((aligned(3)));\n",
+        // A statement's attributes don't hide its keyword (#1844): an attributed loop's and switch's breaks, continues and
+        // labels are theirs.
+        "int g(int x) { [[clang::likely]] switch (x) { case 1: x++; [[fallthrough]]; case 2: break; default: break; } return x; }\n",
+        "int g(int x) { [[clang::likely]] while (x) { if (x > 3) continue; break; } __attribute__((nomerge)) while (x) { x = g(x); break; } return x; }\n",
+        "int g(int x) { L: [[clang::likely]] while (x) { break; } if (x) [[clang::likely]] while (x) { break; } goto L; }\n",
+        "int g(int x) { __attribute__((weak)) switch (x) { default: break; } return x; }\n",
+        "int g(int x) { [[clang::likely]] for (;;) { [[clang::unlikely]] switch (x) { case 0: [[fallthrough]]; case 1: continue; } break; } return x; }\n",
+        "int g(int x) { [[clang::likely]] switch (x) { case 0: x++; [[fallthrough]]; x--; case 1: ; } return x; }\n",
+        "int g(int x) { for (;;) { [[clang::likely]] break; __attribute__((nomerge)) continue; } return x; }\n",
         "void f(int x) { [[clang::nomerge]] do x++; while (x < 3); }\n",
         "void f(int x) { [[clang::nomerge]] asm(\"\"); }\n",
         "void f(int x) { [[x, y::z(1, 2), , __gnu__::__unused__]] [[w]] asm(\"\"); }\n",
@@ -1568,17 +1620,142 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "_Static_assert(__builtin_types_compatible_p(__typeof__(g), N), \"the typedef's hidden\");\n",
         "__attribute__((intel_ocl_bicc, no_caller_saved_registers)) long f(long a) { return a; } __attribute__((no_caller_saved_registers)) long h(long a) "
         "__attribute__((preserve_all)) { return f(a); }\n",
+        // Runs of GNU groups after a declarator: each group of a run before a body gives -Wgcc-compat, which the first
+        // group's scan of the run decides for the rest of it (#2995), and a keyword or a C23 list within a run.
+        "int f(void) __attribute__((noinline)) __attribute__((cold)) __attribute__((used)) { return 0; }\n"
+        "int g(void) __attribute__((cold)) __attribute__((unused)) __attribute__((noinline));\n",
+        "int f(void) __attribute__((noinline)) __attribute__((cold)) __attribute__((used)), g(void) __attribute__((cold)) __attribute__((unused));\n"
+        "int h(void) __attribute__((noinline)) __attribute__((unused)) { return 0; }\n",
+        "int f(void) __attribute__((noinline)) _Alignas(8) __attribute__((cold)) { return 1; }\n",
+        "int f(void) __attribute__((noinline)) [[gnu::cold]] __attribute__((used)) { return 2; }\n",
+        // A declarator that a later group's arguments keep from completing: each group's warning is the run's reading's.
+        "int f(void) __attribute__((noinline)) __attribute__((cold)) __attribute__((used)) __attribute__((regparm(9))) { return 0; }\n",
         // target diagnostics name the decoded unsupported fragment, including permitted escapes.
         "int f(void) __attribute__((target(\"bo\\\\gus\")));\n",
         "int f(void) __attribute__((target(\"bo\\tgus\")));\n",
+        // An identifier argument that starts with no identifier, and cleanup's function, are expressions to clang's parser
+        // (#1447, check_input_attribute_undeclared): a name in one that names nothing, after a sizeof, a cast's type or an
+        // operator, is its error before any handler's; mode's, format's and the cpu attributes' are dropped while their
+        // lists and declarations go on.
+        "int v __attribute__((mode(sizeof y)));\n",
+        "int v __attribute__((__mode__((int)y)));\n",
+        "int v __attribute__((mode(sizeof y), aligned(3)));\n",
+        "int v __attribute__((mode(sizeof y))); int w = \"s\";\n",
+        "int v __attribute__((aligned(3), mode((int)y), aligned(5)));\n",
+        "typedef int T; int v __attribute__((mode((T)y)));\n",
+        "int v __attribute__((mode(sizeof(int[y]))));\n",
+        "int v __attribute__((mode(1 ? 2 : y)));\n",
+        "int v __attribute__((mode((y)->a)));\n",
+        "int v __attribute__((mode(**y)));\n",
+        "int v __attribute__((mode(0 && y)));\n",
+        "int v __attribute__((mode(sizeof(typeof(y)))));\n",
+        "int v __attribute__((mode((const int *)y)));\n",
+        "int v __attribute__((mode((int)(y))));\n",
+        "int v __attribute__((mode((QI))));\n",
+        "void f(int p __attribute__((mode((int)y))));\n",
+        "void g(void) { int v __attribute__((mode(sizeof y))); }\n",
+        "int v __attribute__((mode(sizeof y))), w __attribute__((mode(sizeof z)));\n",
+        "__attribute__((mode(sizeof y))) int v, w;\n",
+        "int f(const char *, ...) __attribute__((format(sizeof y, 1, 2)));\n",
+        "int f(const char *, ...) __attribute__((__format__((int)y, 1, 2)));\n",
+        "int v __attribute__((format(sizeof y, 1, 2)));\n",
+        "int f(const char *, ...) __attribute__((format(sizeof y, z, 2), aligned(3)));\n",
+        "int f(const char *, ...) __attribute__((format_matches(sizeof y, 1, \"%d\")));\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup((int)y))); }\n",
+        "void c(int *); void g(void) { int v __attribute__((__cleanup__(sizeof y))); }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup((c + y)), unused)); int w = \"s\"; }\n",
+        "void c(int *); int v __attribute__((cleanup(sizeof y)));\n",
+        "void f(void) __attribute__((cpu_specific(sizeof y)));\n",
+        "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)y)));\n",
+        "void f(void) __attribute__((cpu_dispatch(ivybridge, 5, (int)y)));\n",
+        "void f(void) __attribute__((cpu_specific(1, sizeof y)));\n",
+        "void *f(int) __attribute__((malloc(sizeof y)));\n",
+        "enum __attribute__((enum_extensibility((int)y))) E { A };\n",
+        // Standard spellings read expression operands before placement and handler checks, even on a function chunk.
+        "int v [[gnu::mode(sizeof(y))]];\n",
+        "int v [[__gnu__::__mode__(-y)]];\n",
+        "typedef int T; int v [[gnu::mode((const T *)y)]];\n",
+        "[[gnu::mode(sizeof y)]] int v, w; int next = missing;\n",
+        "int v [[gnu::mode((int)y), gnu::mode(-z)]];\n",
+        "int f [[gnu::format((int)y, 1, 2)]] (const char *, ...);\n",
+        "int f(const char *, ...) [[gnu::format((int)y, 1, 2)]];\n",
+        "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof(int) + y)]]; }\n",
+        "void c(int *); void g(void) { int v [[__gnu__::__cleanup__(c + y)]]; }\n",
+        "void c(int *); void g(void) { int v [[gnu::cleanup((int)y), gnu::aligned(3)]]; int w = missing; }\n",
+        "int v [[gnu::mode(QI)]];\n",
+        "int y; int v [[gnu::mode(sizeof y)]];\n",
+        "int f(const char *, ...) [[gnu::format(printf, 1, 2)]];\n",
+        "int f(int x, ...) [[gnu::format((int)x, 1, 2)]];\n",
+        "int f(int x, ...) [[gnu::format((int)y, 1, 2)]];\n",
+        "int f(int x, ...) [[gnu::format((int)x, 1, 2)]]; int v [[gnu::mode(sizeof x)]];\n",
+        "int f(int x, ...) [[gnu::format(sizeof x, 1, 2), gnu::format(sizeof y, 1, 2)]];\n",
+        "int f(int x, ...) [[gnu::format(sizeof x, 1, 2)]] [[gnu::format(sizeof y, 1, 2)]];\n",
+        "void c(int *); void g(void) { int v [[gnu::cleanup(c)]] = 1; }\n",
+        // A typedef's name after a type name's qualifiers is its specifier, and an abstract declarator's grouping
+        // parentheses hold no parameters; names too short or too far from any other for clang's typo correction.
+        "typedef int T; int v __attribute__((mode((const T)y)));\n",
+        "typedef int T; int v __attribute__((mode((volatile const T *)y)));\n",
+        "typedef int T; int f(const char *, ...) __attribute__((format((const T)y, 1, 2)));\n",
+        "int v __attribute__((mode(sizeof(int (*)[y]))));\n",
+        "int v __attribute__((mode(sizeof(const int (**)[y]))));\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup(sizeof(int (*)[y])))); }\n",
+        "int v __attribute__((mode(sizeof undeclared)));\n",
+        "int v __attribute__((mode(sizeof yy)));\n",
+        // After cleanup's error the reader goes on past the declaration as before; after mode's, format's and the cpu
+        // attributes' the declaration goes on.
+        "void c(int *); void g(void) { int v __attribute__((cleanup((int)y))); int w = \"s\"; }\n",
+        "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)y), aligned(3))); int w = \"s\";\n",
+        // Controls whose handlers' errors keep their order: cleanup's before a later attribute's, mode's before weak's,
+        // alias's and weakref's, and alias's after an earlier attribute's warning.
+        "void c(int *); void g(void) { int v __attribute__((cleanup(1), aligned(3))); }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup(1), mode(1))); }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup(1))) __attribute__((aligned(3))); }\n",
+        "void g(void) { int v __attribute__((mode(1))) __attribute__((weak)); }\n",
+        "int v __attribute__((mode(1))) __attribute__((alias(\"x\")));\n",
+        "void g(void) { int v __attribute__((mode(1))) __attribute__((weakref(\"x\"))); }\n",
+        "int x; extern int v __attribute__((alias(\"x\"), alias(\"x\")));\n",
+        "int x; int v __attribute__((unknown_attr, alias(\"x\"))), w;\n",
+        "int x; int v __attribute__((weak_import, alias(\"x\"))), w;\n",
+        // A record's member, which clang's lookup finds in the record's scope and the bindings don't hold: the handler's
+        // error, or cpu_specific's warning, as clang gives them (check_input_attribute_record_scope).
+        "struct S { int N; int v __attribute__((mode(-N))); };\n",
+        "struct S { int N; int (*f)(const char *, ...) __attribute__((format((int)N, 1, 2))); };\n",
+        "struct S { int N; void (*f)(void) __attribute__((cpu_specific(-N))); };\n",
+        "union U { int N; int v : 3 __attribute__((mode(~N))); };\n",
+        "struct S { struct { int N; }; int v __attribute__((mode((N)))); };\n",
+        "void f(void) { struct S { int N; struct { int v __attribute__((mode(1 ? N : 2))); } i; }; }\n",
+        // Every name declared, a member's, a parameter's in a function type, a label's, a predeclared type's and a
+        // builtin's argument: the handler's error.
+        "int n; int v __attribute__((mode((int)n)));\n",
+        "int v __attribute__((mode(sizeof(void (*)(int a)))));\n",
+        "typedef int T; int v __attribute__((mode(sizeof(void (*)(T a, T *b)))));\n",
+        "struct S { int a; } s; int v __attribute__((mode(sizeof s.a)));\n",
+        "enum { E }; int v __attribute__((mode(-E)));\n",
+        "void g(void) { lab:; int v __attribute__((mode(&&lab))); }\n",
+        "int v __attribute__((mode(sizeof(__int128_t))));\n",
+        "int v __attribute__((mode(__builtin_offsetof(struct { int a; }, a))));\n",
+        "int n; int f(const char *, ...) __attribute__((format((int)n, 1, 2)));\n",
+        // An incomplete type's alignment is named by its keyword as clang spells it: alignof, or __alignof for GNU's.
+        "struct S; int v __attribute__((aligned(_Alignof(struct S))));\n",
+        "struct S; int v __attribute__((__aligned__(__alignof__(struct S))));\n",
+        "struct S; int v [[gnu::aligned(alignof(struct S))]];\n",
+        "struct S; int v [[__gnu__::__aligned__(__alignof(struct S))]];\n",
+        "struct S; int v[_Alignof(struct S)];\n",
+        "struct S; int v[__alignof__(struct S)];\n",
     };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);
     char* actual_lines = malloc(LINES);
     char source[PATH_MAX];
     snprintf(source, sizeof(source), "%s/attribute-arguments.c", directory);
-    for (uint32_t unit = 0; expected_lines != NULL && actual_lines != NULL && unit < BUSTER_ARRAY_LENGTH(units); unit += 1)
+    for (uint32_t unit = 0; unit < BUSTER_ARRAY_LENGTH(units); unit += 1)
     {
+        // Each unit is a unit of test-checker-driver's deal (check_test_driver_takes), dealt whatever the buffers'
+        // allocation: whole, the sweep took 36 s on a 4-CPU Xeon VM (#3399).
+        if (!check_test_driver_takes() || expected_lines == NULL || actual_lines == NULL)
+        {
+            continue;
+        }
         const bool made = parse_test_write(source, units[unit], strlen(units[unit]));
         char* arguments[] = { (char*)clang, "-std=gnu23", "-fsyntax-only", "-fno-caret-diagnostics", source, NULL, NULL };
         char* expected = NULL;
@@ -1597,6 +1774,330 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
             snprintf(description, sizeof(description), "attribute arguments %u (%s), %s: status %d (clang %d), lines\n%s(clang\n%s)", unit, units[unit],
                      scalar != 0 ? "scalar" : "vector", status, oracle, actual_lines, expected_lines);
             check_test_expect(test, same && (status != 0) == (oracle != 0), description);
+            free(actual);
+        }
+        free(expected);
+    }
+    // The shapes check_input_attribute_undeclared gives up on where clang's error isn't the handler's either (#1447),
+    // frozen as main gives them: a name in a record's braces or in the GNU lists right after its `}` (a member's, to
+    // clang, or none), a C23 attribute's `[[` or `__auto_type` in a type name, a paste's name and a name after a line splice;
+    // an invalid C23-spelled expression argument (`-1 y`); and the declaration's later arguments after one the reading gave up on (a name clang's typo
+    // correction may correct, a builtin's, an abstract declarator's parentheses that hold more than `*`s), whose error
+    // clang gives first, or after one that starts with an identifier but is more (clang's "expected ')'").
+    static const char* const frozen[][2] = {
+        { "int v [[gnu::mode(-1 y)]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
+        { "int v [[gnu::mode((1 y))]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
+        { "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof (int)y)]]; }\n", "1:44: error: invalid or unsupported declaration\n" },
+        { "int counter; void f(void) __attribute__((cpu_dispatch(ivybridge, (int)countr, (int)y)));\n",
+          "1:42: error: 'cpu_dispatch' attribute requires an identifier\n" },
+        { "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)__builtin_expect, (int)y)));\n",
+          "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
+        { "void f(void) __attribute__((cpu_dispatch(ivybridge, sizeof(int (*const)[x]), (int)y)));\n",
+          "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
+        { "int counter; void f(void) __attribute__((cpu_dispatch((int)countr), cpu_specific((int)y)));\n",
+          "1:42: error: 'cpu_dispatch' attribute requires an identifier\n1:69: error: 'cpu_specific' attribute requires an identifier\n" },
+        { "void f(void) __attribute__((cpu_dispatch(a.b, (int)y)));\n", "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
+        { "int v __attribute__((mode(a + 1), mode((int)y)));\n",
+          "1:22: error: 'mode' attribute requires an identifier\n1:35: error: 'mode' attribute requires an identifier\n" },
+        { "void c(int *); void g(void) { int v __attribute__((mode(a.b), cleanup((int)y))); }\n",
+          "1:52: error: 'mode' attribute requires an identifier\n1:63: error: invalid or unsupported declaration\n" },
+        { "struct T { int a __attribute__((mode(sizeof y))); };\n", "1:33: error: 'mode' attribute requires an identifier\n" },
+        { "struct S { int N; void (*f)(void) __attribute__((cleanup(-N))); };\n", "1:50: error: invalid or unsupported declaration\n" },
+        { "struct S { int N; } __attribute__((packed)) __attribute__((mode(-N))) s;\n", "1:60: error: 'mode' attribute requires an identifier\n" },
+        { "typedef struct { int N; } __attribute__((packed, mode(-N))) T;\n", "1:50: error: 'mode' attribute requires an identifier\n" },
+        { "int v __attribute__((mode((int [[gnu::aligned(4)]])y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
+        { "int v __attribute__((mode((__auto_type)y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
+        { "#define CAT(a, b) a##b\nint v __attribute__((mode(sizeof CAT(y, z))));\n", "2:22: error: 'mode' attribute requires an identifier\n" },
+        { "int v __attribute__((mode(sizeof \\\ny)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
+    };
+    for (uint32_t unit = 0; unit < BUSTER_ARRAY_LENGTH(frozen); unit += 1)
+    {
+        if (!check_test_driver_takes() || expected_lines == NULL || actual_lines == NULL)
+        {
+            continue;
+        }
+        const bool made = parse_test_write(source, frozen[unit][0], strlen(frozen[unit][0]));
+        // Each frozen line after the unit's path.
+        size_t length = 0;
+        expected_lines[0] = 0;
+        for (const char* line = frozen[unit][1]; *line != 0 && length < LINES;)
+        {
+            const char* end = strchr(line, '\n');
+            const size_t size = end != NULL ? (size_t)(end - line) : strlen(line);
+            length += (size_t)snprintf(expected_lines + length, LINES - length, "%s:%.*s\n", source, (int)size, line);
+            line = end != NULL ? end + 1 : line + size;
+        }
+        char* arguments[] = { (char*)executable, "-std=gnu23", "-fsyntax-only", "-fno-caret-diagnostics", source, NULL };
+        char* actual = NULL;
+        const int status = made ? check_test_driver_spawn(arguments, &actual) : -1;
+        const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
+        char description[4096];
+        snprintf(description, sizeof(description), "attribute arguments, frozen %u (%s): status %d, lines\n%s(expected\n%s)", unit, frozen[unit][0], status,
+                 actual_lines, expected_lines);
+        check_test_expect(test, made && same && status != 0, description);
+        free(actual);
+    }
+    free(expected_lines);
+    free(actual_lines);
+    unlink(source);
+}
+
+// The handlers' warnings among their declaration's attributes' errors (#1447, BUSTER_CHECK_WARNING_HELD): clang runs the
+// handlers in the list's order, so a declaration's warning (format's unknown kind, alloc_size's, alloc_align's and
+// assume_aligned's function that returns no pointer, nonnull's, format's -Wgcc-compat) after an earlier attribute's error
+// of its own lists comes after it, that attribute's reading's or its handler's, one dropped from the list, another list's
+// or a shared specifier list's. Each unit's whole output must be clang's by both readers and by -c (the direct path's or
+// the full pipeline's), in GNU C23, with -Werror too: warnings before a later attribute's error, a warning and its own
+// attribute's error, a later declaration's, and an undeclared name's error that ends the declaration keep their order.
+// A parameter's declaration handlers share its delimiter and precede the enclosing declarator's handlers. The type
+// name controls exercise the same syntax without an enclosing declaration's handlers. Abstract declarators exercise
+// validation without a binding for the parameter. The format range fixtures also compare the full caret output.
+typedef struct CheckAttributeOrderUnit CheckAttributeOrderUnit;
+struct CheckAttributeOrderUnit
+{
+    const char* source;
+    const char* option;
+};
+
+static void check_test_driver_attribute_order(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const CheckAttributeOrderUnit units[] = {
+        // An earlier attribute's handler's error, then the warning.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2))) __attribute__((format(bar, 1, 2)));\n", NULL },
+        { "int *f(double, ...) __attribute__((alloc_size(1), format(bar, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_align(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1), alloc_size(1)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((format(printf, 3, 4), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), assume_aligned(4)));\n", NULL },
+        { "int f(int, ...) __attribute__((format_arg(1), format(bar, 1, 2), alloc_align(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(foo, 1, 2), format(printf, 5, 6)));\n", NULL },
+        { "int f(int, int, ...) __attribute__((format(printf, 1, 3), nonnull(1, 2)));\n", NULL },
+        { "int *f(double, int) __attribute__((alloc_size(1), nonnull));\n", NULL },
+        // -Wgcc-compat's at the name, in its attribute's turn, before that attribute's own error.
+        { "int *f(double, const char *, int) __attribute__((alloc_size(1), format(printf, 2, 2)));\n", NULL },
+        { "__attribute__((alloc_size(1), format(printf, 2, 2))) int *f(double, const char *, int);\n", NULL },
+        // An earlier attribute's reading's error, the attribute dropped from the list.
+        { "int f(int, ...) __attribute__((sentinel(-1), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((sentinel(-1), format(bar, 1, 2)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((aligned(3), alloc_size(1)));\n", NULL },
+        // The specifiers' list, a shared one, a definition, a block's declaration, a function pointer, a typedef, C23 lists.
+        { "__attribute__((format(printf, 1, 2))) int f(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        { "__attribute__((format(printf, 1, 2))) int f(int, ...), g(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))) { return 0; }\n", NULL },
+        { "void g(void) { int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))); }\n", NULL },
+        { "int (*f)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)));\n", NULL },
+        { "typedef int T(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)));\n", NULL },
+        { "int f [[gnu::format(printf, 1, 2)]] [[gnu::alloc_size(1)]] (int, ...);\n", NULL },
+        // An undeclared name's error, which ends the declaration, after them and before them.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1), aligned(zzz)));\n", NULL },
+        { "int f(int, ...) __attribute__((aligned(zzz), format(printf, 1, 2), alloc_size(1)));\n", "-Werror" },
+        // Unchanged: a warning alone, before a later attribute's error, its own attribute's, a later declaration's.
+        { "void f(const char *, ...) __attribute__((format(foo, 1, 2)));\n", NULL },
+        { "void f(const char *, ...) __attribute__((format(foo, 1, 2), format(printf, 5, 6)));\n", NULL },
+        { "int f(int, ...) __attribute__((alloc_size(1), format(printf, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((alloc_size(1), sentinel(-1)));\n", "-Werror" },
+        { "int f(int) __attribute__((assume_aligned(3), alloc_size(1)));\n", NULL },
+        { "int f(void) __attribute__((assume_aligned(3)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), target(\"bogus\")));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), visibility(\"bogus\")));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2))); int g(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))); int g(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        // Parameter warnings precede errors from their enclosing declaration.
+        { "__attribute__((sentinel(-1))) int f(int (*p)(int, ...) __attribute__((alloc_size(1))), ...);\n", NULL },
+        { "__attribute__((format(printf, 1, 2))) int f(int (*p)(int, ...) __attribute__((format(bar, 1, 2))), ...);\n", NULL },
+        // Parameter handlers retain list order, across lists and independent of where a value was checked.
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", "-Werror" },
+        { "void h(int (*p)(int, ...) __attribute__((alloc_size(1), format(printf, 1, 2))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2))) __attribute__((alloc_size(1))),\n"
+          "       int (*q)(int, ...) __attribute__((format(bar, 1, 2))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), aligned(3), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), align_value(3), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), tls_model(\"global-dynamic\"), alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), unknown_attr_xyz, alloc_size(1))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((unknown_attr_xyz, alloc_size(1))));\n", NULL },
+        // A completed parameter precedes either list of its enclosing declaration, including a nested prototype.
+        { "int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n) __attribute__((alloc_size(2)));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n);\n", NULL },
+        { "__attribute__((alloc_size(1), format(printf, 1, 2))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "__attribute__((alloc_size(1), aligned(3))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "__attribute__((regparm(9), alloc_size(1))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*p)(int, ...) __attribute__((alloc_size(1))), int n);\n", NULL },
+        { "void h(__attribute__((alloc_size(1))) int (*p)(int (*q)(int, ...) __attribute__((format(printf, 1, 2))), ...));\n", NULL },
+        { "void f(__attribute__((regparm(9), alloc_size(1))) int (*p)(int (*q)(int, ...) __attribute__((format(printf, 1, 2)))));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n) { return p(n); }\n"
+          "int g(int n) { return n && 1 || 2; }\n", NULL },
+        // Valid attributes and a warning on an otherwise valid declaration.
+        { "void h(int *(*p)(int) __attribute__((alloc_size(1))));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*p)(const char *, ...) __attribute__((format(printf, 1, 2))), int n);\n", NULL },
+        // Parser warnings and type handlers retain their precedence.
+        { "void h(int (*p)(int, ...) __attribute__((unknown_attr_xyz, format(printf, 1, 2))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((section(\"x\"), format(printf, 1, 2))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), regparm(9))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((alloc_size(1), regparm(9))));\n", NULL },
+        { "void h([[gnu::used, gnu::sentinel(-1)]] int (*p)(int, ...));\n", NULL },
+        { "void h(void *(*p)([[gnu::alloc_align(5), gnu::noescape]] void *(*q)(int, ...), ...));\n", NULL },
+        { "void h([[gnu::format(printf, 1, 2)]] [[gnu::unknown_attr_xyz]] int (*p)(int, ...));\n", NULL },
+        { "void h([[gnu::format(printf, 1, 2), other::unknown_attr_xyz]] int (*p)(int, ...));\n", NULL },
+        { "void h([[gnu::regparm(9), gnu::unknown_attr_xyz]] int (*p)(int, ...) __attribute__((alloc_size(1))));\n", NULL },
+        { "void f([[gnu::unknown_attr_xyz]] Unknown *p __attribute__((cold))) __attribute__((stdcall));\n", NULL },
+        { "void h([[gnu::unknown_attr_xyz]] int (*p)(int (*q)(int, ...) __attribute__((format(printf, 1, 2)))));\n", NULL },
+        { "int x = sizeof(void (*)(int (*p)(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1)))));\n", NULL },
+        { "void g(void) { (void)sizeof(void (*)([[gnu::format(printf, 1, 2)]] int (*p)(int, ...) __attribute__((sentinel(-1))))); }\n", NULL },
+        // An unnamed parameter uses the same subject and argument checks as a named one.
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", "-Werror" },
+        { "void h(__attribute__((alloc_size(1))) int (*)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), aligned(3), alloc_size(1))));\n", NULL },
+        { "void h([[gnu::format(printf, 1, 2), gnu::unknown_attr_xyz]] int (*)(int, ...) __attribute__((alloc_size(1))));\n", NULL },
+        { "void h(void *(*)(int) __attribute__((alloc_align(2))));\n", NULL },
+        { "void h(int (*)(const char *, int) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "void h(int (\n      const char *, int) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "typedef int F(const char *, int);\nvoid h(__attribute__((format(printf, 1, 2))) F *);\n", "-Werror" },
+        { "void h(int (*[])(const char *, int) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "void h(int (**)(const char *, int) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "void h(int *(*)(int) __attribute__((alloc_size(1))));\n", NULL },
+        // The same declaration checks run in a type name, a definition and after a duplicate name is dropped.
+        { "int x = sizeof(void (*)(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)))));\n", NULL },
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)))) {}\n", NULL },
+        { "void h(int p, int (*p)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*)(int, ...) __attribute__((format(printf, 1, 2))), int);\n", NULL },
+        // The post-handler checks run after the entire declaration's attribute list.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), weakref(\"x\")));\n", NULL },
+        { "int f(int, ...) __attribute__((weakref(\"x\"), format(printf, 1, 2), format(bar, 1, 2)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), weakref(\"x\"), format(bar, 1, 2)));\n", NULL },
+        { "__attribute__((weakref(\"x\"))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n);\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), no_builtin(\"memcpy\")));\n", NULL },
+        { "int f(int, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2), format(bar, 1, 2)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((no_builtin(\"memcpy\"), format(bar, 1, 2)));\n", NULL },
+        { "void g(void) { int f(int, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2), format(bar, 1, 2))); }\n", NULL },
+        { "[[gnu::weakref(\"x\")]] int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "[[clang::no_builtin(\"memcpy\")]] int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "int x(int n) { return n; }\nstatic int f(int) __attribute__((weakref(\"x\")));\nint main(void) { return f(0); }\n", NULL },
+        { "__attribute__((no_builtin(\"memcpy\"))) int f(void) { return 1; }\n", NULL },
+        // Recovery keeps the other attributes and the type through redeclarations.
+        { "int f(const char *, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2)));\n"
+          "int f(const char *, ...);\nint main(void) { return f(\"%d\", \"bad\"); }\n", NULL },
+        // The type check and each application of a shared alignment precede the ordinary handlers.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), regparm(9)));\n", NULL },
+        { "int f(int, ...) __attribute__((regparm(9), format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "__attribute__((aligned(3))) int f(int, ...), g(int, ...) __attribute__((alloc_size(1)));\n", "-Werror" },
+        { "__attribute__((aligned(3))) int f(int, ...), g(int, ...) __attribute__((tls_model(\"global-dynamic\"), alloc_size(1)));\n", NULL },
+    };
+    static const CheckAttributeOrderUnit ranges[] = {
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", "-Werror" },
+        { "int f(unsigned long x, ...) __attribute__((format(printf, (1 + 0), 2)));\n", NULL },
+        { "int f(__attribute__((unused)) unsigned long x __attribute__((aligned(8))), ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(int x[static 3], ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(int (*x)(int, int), ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(\n    int x,\n    ...) __attribute__((format(printf,\n                              (1 + 0), 2)));\n", NULL },
+        { "#define FORMAT(N) __attribute__((format(printf, N, 2)))\nint f(int p, ...) FORMAT(1);\n", NULL },
+        { "#define INDEX(N) (N + 0)\nint f(int p, ...) __attribute__((format(printf, INDEX(1), 2)));\n", NULL },
+        { "const char *f(int) __attribute__((format_arg(1)));\n", NULL },
+        { "int f(const char *s) __attribute__((format_arg(1)));\n", NULL },
+        { "int f(int) __attribute__((format_matches(printf, 1, \"%d\")));\n", NULL },
+        { "int f(const char *, ...) __attribute__((format(printf, 2, 3)));\n", NULL },
+        { "const char *f(const char *) __attribute__((format_arg((-1))));\n", NULL },
+        { "int f(const char *, ...) __attribute__((format(printf, 1.0, 2)));\n", NULL },
+        { "int n;\nint f(const char *, ...) __attribute__((format(printf, n, 2)));\n", NULL },
+        { "int f(const char *p, ...) __attribute__((format(printf, 1, (1 + 0))));\n", NULL },
+        { "int f(const char *p, ...) __attribute__((format(strftime, 1, 2)));\n", NULL },
+        { "int f(const char *p, int q) __attribute__((format(printf, 1, 1)));\n", NULL },
+        { "__attribute__((format(printf, 1, 2))) int f(int p, ...);\n", NULL },
+        { "int (f)(int p, ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "typedef int F(int p, ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int (*f)(int p, ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(int a, int b, ...) __attribute__((format(printf, 1, 3), format(printf, 2, 3)));\n", NULL },
+        { "int g(void) {\n    missing;\n    int f(int x, ...) __attribute__((format(printf, 1, 2)));\n    return 0;\n}\n", NULL },
+        { "int f(const char *, ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        // A definitions-only error leaves the declaration and the following source available for checking.
+        { "int f(int, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2), format(bar, 1, 2)));\n"
+          "int g = missing;\n", NULL },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\")));\ndouble f(void);\nint g = missing;\n", NULL },
+        { "int h(void) {\n    int f(int) __attribute__((no_builtin(\"memcpy\")));\n    f(0);\n    return missing;\n}\n", NULL },
+        { "[[clang::no_builtin(\"memcpy\")]] int f(int);\nint f(int);\nint g = missing;\n", "-Wfatal-errors" },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\"), no_builtin(\"memset\")));\nint g = missing;\n", NULL },
+        { "__attribute__((no_builtin(\"memcpy\"))) int a(void), b(void);\nint g = missing;\n", NULL },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\"), deprecated(\"use g\")));\n"
+          "int f(void);\nint h(void) { return f(); }\n", NULL },
+        { "__attribute__((no_builtin(\"printf\"), always_inline, target(\"default\"))) int f(void);\nint g = missing;\n", NULL },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\"), weakref(\"x\")));\n", NULL },
+        { "int f(void) __attribute__((weakref(\"x\"), no_builtin(\"memcpy\")));\n", NULL },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\"), weakref(\"x\"), target(\"default\")));\n", NULL },
+        { "int f(void) __attribute__((no_builtin(1)));\nint g = missing;\n", NULL },
+        { "__attribute__((no_builtin(\"strlen\"))) int f(const char *s) { return __builtin_strlen(s) == 3; }\n"
+          "int main(void) { return !f(\"abc\"); }\n", NULL },
+        // The sentinel count belongs to the ordinary handler list, including a shared specifier list.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), sentinel(1, 2, 3)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(bar, 1, 2), sentinel(1, 2, 3), format(bar, 1, 2)));\n", "-Werror" },
+        { "void g(int (*f)(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), sentinel(1, 2, 3))));\n", NULL },
+        { "__attribute__((sentinel(1, 2, 3))) int f(int, ...) __attribute__((format(printf, 1, 2))),\n"
+          "    g(int, ...) __attribute__((format(bar, 1, 2)));\nint datum = missing;\n", NULL },
+        { "int v __attribute__((sentinel(1, 2, 3)));\n", NULL },
+        // Trailing diagnose_if is late, while a specifier's instance follows its position in the handler list.
+        { "int f(int, ...) __attribute__((diagnose_if(1, \"bad\", \"notice\"), format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "__attribute__((format(printf, 1, 2), diagnose_if(1, \"bad\", \"notice\"), format(bar, 1, 2))) int f(int, ...);\n", NULL },
+        { "__attribute__((diagnose_if(1, \"bad\", \"notice\"))) int f(int, ...) __attribute__((format(bar, 1, 2))),\n"
+          "    g(int, ...) __attribute__((format(printf, 1, 2)));\nint datum = missing;\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), diagnose_if(1, \"bad\", (\"notice\"))));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), diagnose_if(missing, \"bad\", \"notice\")));\nint g = other;\n", NULL },
+        { "void g(int (*f)(int, ...) __attribute__((format(printf, 1, 2), diagnose_if(1, \"bad\", \"notice\"))));\n", NULL },
+        { "int f(const char *, ...) __attribute__((format(printf, 1, 2), sentinel(0, 0), diagnose_if(1, \"bad\", \"warning\")));\n", NULL },
+        // Declaration subjects, unknown attributes and function handlers share the completed declarator.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), tls_model(\"global-dynamic\"), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((tls_model(\"global-dynamic\"), format(printf, 1, 2), alloc_size(1)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((unknown_attr_xyz, format(printf, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), unknown_attr_xyz, format(bar, 1, 2)));\nint datum = missing;\n", NULL },
+        { "[[gnu::unknown_attr_xyz]] int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "int main(void) {\n    int (*f)(int, ...) __attribute__((format(printf, 1, 2), tls_model(\"global-dynamic\"), alloc_size(1)));\n"
+          "    return missing;\n}\n", NULL },
+        { "int *f(const char *, int, ...) __attribute__((format(printf, 1, 3), alloc_size(2), regparm(2)));\n", NULL },
+    };
+    enum { LINES = 16384 };
+    char* expected_lines = malloc(LINES);
+    char* actual_lines = malloc(LINES);
+    char source[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/attribute-order.c", directory);
+    const uint32_t ordinary = BUSTER_ARRAY_LENGTH(units);
+    for (uint32_t unit = 0; expected_lines != NULL && actual_lines != NULL && unit < ordinary + BUSTER_ARRAY_LENGTH(ranges); unit += 1)
+    {
+        const bool caret = unit >= ordinary;
+        const CheckAttributeOrderUnit* fixture = caret ? ranges + (unit - ordinary) : units + unit;
+        const bool made = parse_test_write(source, fixture->source, strlen(fixture->source));
+        // The option's place, then the path's: -fsyntax-only's by each reader, and -c's.
+        char* arguments[] = { (char*)clang, "-std=gnu23", caret ? "-fcaret-diagnostics" : "-fno-caret-diagnostics", source,
+                              (char*)fixture->option, NULL, NULL, NULL, NULL };
+        const uint32_t path = fixture->option != NULL ? 4 : 3;
+        arguments[path + 1] = "-fsyntax-only";
+        char* expected = NULL;
+        const int oracle = made ? check_test_driver_spawn(arguments, &expected) : -1;
+        const bool lines = expected != NULL && (caret || check_test_diagnostic_lines(expected, expected_lines, LINES));
+        const char* expected_text = caret ? expected : expected_lines;
+        char description[4096];
+        snprintf(description, sizeof(description), "attribute order %u: clang's lines read", unit);
+        check_test_expect(test, made && lines, description);
+        for (uint32_t way = 0; lines && way < 3; way += 1)
+        {
+            static const char* const ways[] = { "vector", "scalar", "-c" };
+            arguments[0] = (char*)executable;
+            arguments[path + 1] = way == 2 ? "-c" : "-fsyntax-only";
+            arguments[path + 2] = way == 1 ? "--scalar" : way == 2 ? "-o" : NULL;
+            arguments[path + 3] = way == 2 ? "/dev/null" : NULL;
+            char* actual = NULL;
+            const int status = check_test_driver_spawn(arguments, &actual);
+            const char* actual_text = caret ? actual : actual_lines;
+            const bool same = actual != NULL && (caret || check_test_diagnostic_lines(actual, actual_lines, LINES)) && strcmp(expected_text, actual_text) == 0;
+            snprintf(description, sizeof(description), "attribute order %u (%s %s), %s: status %d (clang %d)\n%s(clang\n%s)", unit, fixture->source,
+                     fixture->option != NULL ? fixture->option : "", ways[way], status, oracle, actual_text != NULL ? actual_text : "", expected_text);
+            check_test_expect(test, same && (caret ? status == oracle : (status != 0) == (oracle != 0)), description);
             free(actual);
         }
         free(expected);

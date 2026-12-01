@@ -66,9 +66,9 @@ static uint64_t check_test_builtin_typo_stress(char* text, uint64_t capacity)
 // duplicates and notes, and the later independent error under both language modes, readers and deferred-body lanes.
 static void check_test_driver_attribute_recovery(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
-    const char* source = "tests/driver/attribute_recovery.c";
-    const bool available = access(source, R_OK) == 0;
-    check_test_expect(test, available, "attribute recovery fixture is available (run from the repository root)");
+    char source[PATH_MAX];
+    const bool available = check_test_fixture_path(source, sizeof(source), "driver/attribute_recovery.c") && access(source, R_OK) == 0;
+    check_test_expect(test, available, "attribute recovery fixture is available");
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const options[] = { "-ferror-limit=0", "-ferror-limit=2", "-w", "-Werror=ignored-attributes" };
     static const char sentinel[] = "preserve the existing object\n";
@@ -150,15 +150,16 @@ static void check_test_driver_attribute_recovery(CheckTest* test, const char* cl
 }
 
 #include "c_check_label_order_driver_test.c"
+#include "c_check_suppress_recovery_driver_test.c"
 // #2449: a repeated function definition with an alias retains both declaration and body conflicts around the
 // alias handler's error. Original runtime cases include the neighbouring valid and one-error forms, late attributes,
 // C23 spelling and macros. Every rejected compile preserves an existing output, through either reader and deferred
 // bodies, while the valid alias still compiles.
 static void check_test_driver_alias_redefinition(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
-    const char* source = "tests/driver/alias_redefinition.c";
-    const bool available = access(source, R_OK) == 0;
-    check_test_expect(test, available, "alias redefinition fixture is available (run from the repository root)");
+    char source[PATH_MAX];
+    const bool available = check_test_fixture_path(source, sizeof(source), "driver/alias_redefinition.c") && access(source, R_OK) == 0;
+    check_test_expect(test, available, "alias redefinition fixture is available");
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const options[] = { "-ferror-limit=0", "-ferror-limit=2", "-w", "-Werror=gcc-compat", "-Werror=ignored-attributes" };
     static const char sentinel[] = "preserve the existing alias object\n";
@@ -1492,8 +1493,15 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
     char source[PATH_MAX];
     char object[PATH_MAX];
     snprintf(object, sizeof(object), "%s/semantic-recovery.o", directory);
-    for (uint32_t f = 0; expected_lines != NULL && actual_lines != NULL && f < BUSTER_ARRAY_LENGTH(fixtures); f += 1)
+    for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(fixtures); f += 1)
     {
+        // A long sweep, the driver's longest (188 s on a 4-CPU Xeon VM, #3399): each fixture is a unit of
+        // test-checker-driver's deal (check_test_driver_takes), dealt whatever the buffers' allocation, so that every
+        // part deals the same units.
+        if (!check_test_driver_takes() || expected_lines == NULL || actual_lines == NULL)
+        {
+            continue;
+        }
         bool mismatch_reported = false;
         snprintf(source, sizeof(source), "%s/semantic-recovery-%u.c", directory, f);
         const bool stress = strncmp(fixtures[f], "/* typo stress */", 17) == 0;
@@ -1604,7 +1612,18 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
     unlink(object);
     free(expected_lines);
     free(actual_lines);
-    check_test_driver_attribute_recovery(test, clang, executable, directory);
-    check_test_driver_label_order(test, clang, executable, directory);
-    check_test_driver_alias_redefinition(test, clang, executable, directory);
+    if (check_test_driver_takes_weighing(1200))
+    {
+        check_test_driver_attribute_recovery(test, clang, executable, directory);
+    }
+    // A long sweep that deals its own cases.
+    check_test_driver_suppress_recovery(test, clang, executable, directory);
+    if (check_test_driver_takes_weighing(890))
+    {
+        check_test_driver_label_order(test, clang, executable, directory);
+    }
+    if (check_test_driver_takes_weighing(810))
+    {
+        check_test_driver_alias_redefinition(test, clang, executable, directory);
+    }
 }

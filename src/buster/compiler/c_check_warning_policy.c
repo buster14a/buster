@@ -20,7 +20,9 @@ static bool check_warning_extension(uint32_t id)
                            id == CHECK_WARNING_ID_VARIABLE_SIZED_MEMBER || id == CHECK_WARNING_ID_MANY_SCALAR_BRACES ||
                            id == CHECK_WARNING_ID_UNDEFINED_INTERNAL || id == CHECK_WARNING_ID_C23_PARAMETER ||
                            id == CHECK_WARNING_ID_UNKNOWN_ESCAPE_SEQUENCE || id == CHECK_WARNING_ID_GNU_DESIGNATOR || check_warning_pedantic(id);
-    return extension;
+    // An STDC pragma's unknown state or name (#1970): clang's ExtWarns ext_on_off_switch_syntax and ext_stdc_pragma_ignored.
+    const bool stdc = id == CHECK_WARNING_ID_UNKNOWN_PRAGMA;
+    return extension || stdc;
 }
 
 static bool check_warning_option(uint32_t id, String8 option)
@@ -51,6 +53,8 @@ static bool check_warning_option(uint32_t id, String8 option)
     else if (id == CHECK_WARNING_ID_IMPLICIT_FUNCTION_DECLARATION || id == CHECK_WARNING_ID_UNRECOGNIZED_PRAGMA || id == CHECK_WARNING_ID_UNKNOWN_PRAGMA)
     {
         matches |= check_diagnostic_option(option, "-Wall");
+        // -Wunknown-pragmas is -Wmost's, which -Wall holds (#1970).
+        matches |= id != CHECK_WARNING_ID_IMPLICIT_FUNCTION_DECLARATION && check_diagnostic_option(option, "-Wmost");
     }
     // -Wdefault-const-init holds -Wdefault-const-init-unsafe's two and -Wdefault-const-init-var, and -Wc++-compat holds it
     // (#2168).
@@ -61,7 +65,8 @@ static bool check_warning_option(uint32_t id, String8 option)
                       id == CHECK_WARNING_ID_UNUSED_FUNCTION ||
                       id == CHECK_WARNING_ID_UNINITIALIZED || id == CHECK_WARNING_ID_SWITCH || id == CHECK_WARNING_ID_DANGLING_ELSE ||
                       id == CHECK_WARNING_ID_SELF_ASSIGN || id == CHECK_WARNING_ID_EMPTY_BODY || id == CHECK_WARNING_ID_FORMAT_SECURITY ||
-                      id == CHECK_WARNING_ID_SHIFT_OP_PARENTHESES;
+                      id == CHECK_WARNING_ID_SHIFT_OP_PARENTHESES || id == CHECK_WARNING_ID_PARENTHESES_EQUALITY ||
+                      id == CHECK_WARNING_ID_LOGICAL_NOT_PARENTHESES || id == CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES || id == CHECK_WARNING_ID_SWITCH_BOOL;
     const bool wextra = id == CHECK_WARNING_ID_UNUSED_PARAMETER || id == CHECK_WARNING_ID_SIGN_COMPARE ||
                         id == CHECK_WARNING_ID_UNUSED_BUT_SET_PARAMETER;
     matches |= wall && check_diagnostic_option(option, "-Wall");
@@ -78,10 +83,30 @@ static bool check_warning_option(uint32_t id, String8 option)
     // -Wuser-defined-warnings (#1447) and -Wmultichar (#1970) are -Wmost's.
     // -Wtautological-constant-compare holds -Wtautological-constant-out-of-range-compare (#2218).
     matches |= id == CHECK_WARNING_ID_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE && check_diagnostic_option(option, "-Wtautological-compare");
+    // -Wtautological-compare holds the CFG builder's three (#2990), each its own group's.
+    const bool cfg = id == CHECK_WARNING_ID_TAUTOLOGICAL_BITWISE_COMPARE || id == CHECK_WARNING_ID_TAUTOLOGICAL_OVERLAP_COMPARE ||
+                     id == CHECK_WARNING_ID_TAUTOLOGICAL_NEGATION_COMPARE;
     const bool most = id == CHECK_WARNING_ID_INT_IN_BOOL_CONTEXT || id == CHECK_WARNING_ID_TAUTOLOGICAL_CONSTANT_COMPARE ||
-                      id == CHECK_WARNING_ID_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE ||
+                      id == CHECK_WARNING_ID_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE || cfg ||
+                      id == CHECK_WARNING_ID_TAUTOLOGICAL_SELF_COMPARE || id == CHECK_WARNING_ID_TAUTOLOGICAL_POINTER_COMPARE ||
+                      id == CHECK_WARNING_ID_CHAR_SUBSCRIPTS || id == CHECK_WARNING_ID_SIZEOF_ARRAY_ARGUMENT || id == CHECK_WARNING_ID_NONNULL ||
                       id == CHECK_WARNING_ID_FOR_LOOP_ANALYSIS || id == CHECK_WARNING_ID_USER_DEFINED_WARNINGS || id == CHECK_WARNING_ID_MULTICHAR;
     matches |= most && (check_diagnostic_option(option, "-Wmost") || check_diagnostic_option(option, "-Wall"));
+    const bool address = id == CHECK_WARNING_ID_POINTER_BOOL_CONVERSION || id == CHECK_WARNING_ID_STRING_COMPARE ||
+                         id == CHECK_WARNING_ID_TAUTOLOGICAL_POINTER_COMPARE;
+    matches |= address && check_diagnostic_option(option, "-Waddress");
+    matches |= id == CHECK_WARNING_ID_POINTER_BOOL_CONVERSION &&
+               (check_diagnostic_option(option, "-Wconversion") || check_diagnostic_option(option, "-Wnon-gcc"));
+    matches |= id == CHECK_WARNING_ID_NONNULL && check_diagnostic_option(option, "-Wformat");
+    // The base format group is in -Wmost/-Wall. The nonliteral group and its attribute suggestion stay
+    // independent of -Wformat; -Wformat=2 selects those optional checks, and signedness has its own switch.
+    const bool format = id == CHECK_WARNING_ID_FORMAT || id == CHECK_WARNING_ID_FORMAT_EXTRA_ARGS ||
+                        id == CHECK_WARNING_ID_FORMAT_INSUFFICIENT_ARGS || id == CHECK_WARNING_ID_FORMAT_INVALID_SPECIFIER ||
+                        id == CHECK_WARNING_ID_FORMAT_ZERO_LENGTH;
+    matches |= format && (check_diagnostic_option(option, "-Wmost") || check_diagnostic_option(option, "-Wall"));
+    matches |= (id == CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE || id == CHECK_WARNING_ID_FORMAT_SECURITY) &&
+               check_diagnostic_option(option, "-Wformat=2");
+    matches |= id == CHECK_WARNING_ID_SIZEOF_POINTER_MEMACCESS && check_diagnostic_option(option, "-Wsuspicious-memaccess");
     // -Wint-conversion is -Wconversion's, so -Wnon-gcc's; -Wreturn-mismatch -Wreturn-type's, so -Wmost's and -Wall's (#1963).
     matches |= id == CHECK_WARNING_ID_INT_CONVERSION && check_diagnostic_option(option, "-Wnon-gcc");
     matches |= id == CHECK_WARNING_ID_RETURN_MISMATCH && (check_diagnostic_option(option, "-Wmost") || check_diagnostic_option(option, "-Wall"));
@@ -100,6 +125,12 @@ static bool check_warning_option(uint32_t id, String8 option)
     matches |= id == CHECK_WARNING_ID_VOID_POINTER_TO_ENUM_CAST &&
                (check_diagnostic_option(option, "-Wpointer-to-int-cast") || check_diagnostic_option(option, "-Wvoid-pointer-to-int-cast"));
     matches |= id == CHECK_WARNING_ID_POINTER_TO_ENUM_CAST && check_diagnostic_option(option, "-Wpointer-to-int-cast");
+    // -Wimplicit-float-conversion holds -Wimplicit-int-float-conversion, which holds -Wimplicit-const-int-float-conversion;
+    // -Wconversion holds all three, and -Wnon-gcc -Wconversion (#3339).
+    const bool int_float = id == CHECK_WARNING_ID_IMPLICIT_INT_FLOAT_CONVERSION || id == CHECK_WARNING_ID_IMPLICIT_CONST_INT_FLOAT_CONVERSION;
+    matches |= id == CHECK_WARNING_ID_IMPLICIT_CONST_INT_FLOAT_CONVERSION && check_diagnostic_option(option, "-Wimplicit-float-conversion");
+    matches |= int_float && check_diagnostic_option(option, "-Wconversion");
+    matches |= (int_float || id == CHECK_WARNING_ID_IMPLICIT_FLOAT_CONVERSION) && check_diagnostic_option(option, "-Wnon-gcc");
     return matches;
 }
 
@@ -118,6 +149,8 @@ struct CheckWarningCommandLine
 // later `-Werror`; `-Werror=NAME` after it wins; `-WNAME` re-enables a disabled diagnostic as a warning (#1080).
 static CheckWarningCommandLine check_warning_command_line(const PPOptions* options, uint32_t id, bool default_ignored, bool default_error)
 {
+    default_ignored |= id == CHECK_WARNING_ID_FORMAT_SIGNEDNESS || id == CHECK_WARNING_ID_FORMAT_NONLITERAL ||
+                       id == CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE;
     CheckWarningSeverity mapped = default_ignored ? CHECK_WARNING_IGNORE :
                                   default_error ? CHECK_WARNING_ERROR : CHECK_WARNING_WARNING;
     bool explicit_mapping = false;

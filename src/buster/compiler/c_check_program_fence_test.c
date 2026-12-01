@@ -124,7 +124,7 @@ static void check_test_program_fences(CheckTest* test, const char* clang)
         Arena bytes = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
         const ParseOptions parsing = { .scalar = path == 0 };
-        const CheckOptions checking = { .scalar = path == 0 };
+        const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
         CheckInitializers plans = { 0 };
@@ -172,12 +172,10 @@ static void check_test_program_fences(CheckTest* test, const char* clang)
         for (uint32_t f = 0; ready && f < count; f += 1)
         {
             const Tier0Function* function = &code.lowered.functions[f];
-            const Tier0Code scalar = tier0_compile_scalar(function, &scratch);
             const Tier0Code vector = tier0_compile(function, &scratch);
-            const bool compiled = scalar.error == TIER0_OK && vector.error == TIER0_OK && scalar.count == vector.count &&
-                                  memcmp(scalar.records, vector.records, (uint64_t)scalar.count * sizeof(X86Instruction)) == 0 &&
+            const bool compiled = vector.error == TIER0_OK && x86_validate(vector.records, vector.count) == vector.count &&
                                   tier0_validate(function).error == TIER0_OK;
-            const CheckTestFences fences = compiled ? check_test_fences_summary(function, &scalar, &scratch) : (CheckTestFences){ 0 };
+            const CheckTestFences fences = compiled ? check_test_fences_summary(function, &vector, &scratch) : (CheckTestFences){ 0 };
             const CheckTestFenceCase* expected = &cases[f];
             const bool same = fences.fences == expected->fences && fences.values == expected->values && fences.calls == expected->calls &&
                               (expected->trace == NULL || strcmp(fences.trace, expected->trace) == 0);
@@ -197,12 +195,5 @@ static void check_test_program_fences(CheckTest* test, const char* clang)
     // Natively against clang: every order and scope, a fence in an expression, in a statement expression and in a loop,
     // and the helpers' fences (a dynamic order, an order past seq_cst and an argument whose increment runs once) beside
     // the direct ones.
-    check_test_program_source(test,
-                              "int g;static int k;int order(int o){__atomic_thread_fence(o);return o;}"
-                              "int tested(int n){int a=0;g=n;__atomic_thread_fence(__ATOMIC_SEQ_CST);a+=g;__atomic_thread_fence(__ATOMIC_ACQUIRE);"
-                              "__atomic_signal_fence(__ATOMIC_RELEASE);a+=(__atomic_thread_fence(__ATOMIC_ACQ_REL),g*2);__sync_synchronize();"
-                              "__c11_atomic_thread_fence(__ATOMIC_SEQ_CST);__c11_atomic_signal_fence(__ATOMIC_RELAXED);"
-                              "__c11_atomic_thread_fence((k++,__ATOMIC_SEQ_CST));__atomic_thread_fence(7);__atomic_thread_fence(__ATOMIC_CONSUME);"
-                              "a+=order(n&3)+k;a+=n*({__atomic_thread_fence(__ATOMIC_SEQ_CST);__atomic_signal_fence(__ATOMIC_ACQUIRE);g+1;});for(int i=0;i<n%5;i++){__atomic_thread_fence(__ATOMIC_SEQ_CST);a+=i;__atomic_signal_fence(__ATOMIC_SEQ_CST);}return a;}",
-                              "fences-direct-and-helper-orders-and-scopes", clang);
+    check_test_program_suite(test, "checker/programs/program-fences", clang);
 }

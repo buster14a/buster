@@ -106,7 +106,7 @@ static void check_test_program_atomic_accesses(CheckTest* test, const char* clan
         Arena bytes = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
         const ParseOptions parsing = { .scalar = path == 0 };
-        const CheckOptions checking = { .scalar = path == 0 };
+        const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
         CheckInitializers plans = { 0 };
@@ -146,19 +146,17 @@ static void check_test_program_atomic_accesses(CheckTest* test, const char* clan
         for (uint32_t f = 0; ready && f < count; f += 1)
         {
             const Tier0Function* function = &code.lowered.functions[f];
-            const Tier0Code scalar = tier0_compile_scalar(function, &scratch);
             const Tier0Code vector = tier0_compile(function, &scratch);
-            const bool compiled = scalar.error == TIER0_OK && vector.error == TIER0_OK && scalar.count == vector.count &&
-                                  memcmp(scalar.records, vector.records, (uint64_t)scalar.count * sizeof(X86Instruction)) == 0 &&
+            const bool compiled = vector.error == TIER0_OK && x86_validate(vector.records, vector.count) == vector.count &&
                                   tier0_validate(function).error == TIER0_OK;
-            const CheckTestFences fences = compiled ? check_test_fences_summary(function, &scalar, &scratch) : (CheckTestFences){ 0 };
+            const CheckTestFences fences = compiled ? check_test_fences_summary(function, &vector, &scratch) : (CheckTestFences){ 0 };
             const CheckTestAccesses accesses = check_test_accesses_summary(function);
             const CheckTestAccessCase* expected = &cases[f];
             uint32_t exchanges = 0;
             bool width = true;
-            for (uint32_t r = 0; compiled && r < scalar.count; r += 1)
+            for (uint32_t r = 0; compiled && r < vector.count; r += 1)
             {
-                const X86Instruction record = scalar.records[r];
+                const X86Instruction record = vector.records[r];
                 const uint32_t form = record.form & BUSTER_X86_FORM_NUMBER;
                 if (form >= X86_FORM_XCHG_RM8_R8 && form <= X86_FORM_XCHG_RM64_R64 && (record.mode & BUSTER_X86_MODE_MEMORY) != 0)
                 {
@@ -185,18 +183,5 @@ static void check_test_program_atomic_accesses(CheckTest* test, const char* clan
     // Natively against clang: loads and stores of every width and order, the C11 forms, a pointer's, an implicit
     // object's loads, stores and updates (its compare-exchange loop's first load direct), a volatile object's, and the
     // helpers' among them (a dynamic order, a scoped family's, a floating object's).
-    check_test_program_source(test,
-                              "_Atomic int ai;_Atomic long al;_Atomic char ac;_Atomic float af;static volatile short vs;int* gp;"
-                              "int tested(int n){char c;short s;int i;long l;int*p;int o=n&3?__ATOMIC_ACQUIRE:__ATOMIC_SEQ_CST;"
-                              "__atomic_store_n(&c,(char)n,__ATOMIC_RELAXED);__atomic_store_n(&s,(short)(n*3),__ATOMIC_RELEASE);"
-                              "__atomic_store_n(&i,n*5,__ATOMIC_SEQ_CST);__atomic_store_n(&l,(long)n<<40,__ATOMIC_SEQ_CST);"
-                              "__atomic_store_n(&gp,&i,__ATOMIC_RELEASE);p=__atomic_load_n(&gp,__ATOMIC_CONSUME);"
-                              "long r=__atomic_load_n(&c,__ATOMIC_RELAXED)+__atomic_load_n(&s,__ATOMIC_ACQUIRE)+__atomic_load_n(p,__ATOMIC_SEQ_CST)+"
-                              "(__atomic_load_n(&l,__ATOMIC_ACQUIRE)>>40)+__atomic_load_n(&i,o);"
-                              "__c11_atomic_store(&ai,n,__ATOMIC_SEQ_CST);r+=__c11_atomic_load(&ai,__ATOMIC_ACQUIRE);"
-                              "ai=(int)r;al=r*7;ac=(char)n;ai+=3;al-=n;ac++;r+=ai+al+ac;"
-                              "__atomic_store_n(&vs,(short)n,__ATOMIC_RELEASE);r+=__atomic_load_n(&vs,__ATOMIC_ACQUIRE);"
-                              "af=(float)n;r+=(long)(__c11_atomic_load(&af,__ATOMIC_ACQUIRE)*2);"
-                              "r+=__scoped_atomic_load_n(&i,__ATOMIC_ACQUIRE,0);return (int)r;}",
-                              "atomic-accesses-direct-and-helper-widths-orders-and-implicit", clang);
+    check_test_program_suite(test, "checker/programs/program-atomic-accesses", clang);
 }

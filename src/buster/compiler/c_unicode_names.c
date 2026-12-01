@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-// Clang-following component: see THIRD_PARTY_NOTICES.md ("Unicode character names") and LICENSES/LLVM.txt. Part of
-// the LLVM Project, under the Apache License v2.0 with LLVM Exceptions: its name matching and diagnostic text are a C
-// translation of llvm/lib/Support/UnicodeNameToCodepoint.cpp and clang/lib/Basic/Diagnostic.cpp at llvm-project
-// 2875c6073a7e. Local modifications Copyright (c) 2026 David Gonzalez Martin, under the same terms.
+// Clang-following component: see THIRD_PARTY_NOTICES.md ("Unicode character names", "Unicode column widths") and
+// LICENSES/LLVM.txt. Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions: its name matching
+// and diagnostic text are a C translation of llvm/lib/Support/UnicodeNameToCodepoint.cpp and
+// clang/lib/Basic/Diagnostic.cpp at llvm-project 2875c6073a7e, and its column width one of llvm/lib/Support/Unicode.cpp
+// at llvmorg-23.1.4. Local modifications Copyright (c) 2026 David Gonzalez Martin, under the same terms.
 //
 // Unicode character names (#1447): what a named universal character name, \N{NAME}, stands for, as clang 23 reads one
 // (LLVM's llvm/lib/Support/UnicodeNameToCodepoint.cpp, whose rules these follow), and the text clang's diagnostics of a
@@ -17,6 +18,8 @@
 //   nearestMatchesForCodepointName gives clang's "did you mean" notes.
 // - unicode_escape_*: clang's EscapeStringForDiagnostic and EscapeSingleCodepointForDiagnostic, the way its diagnostics
 //   print a name's bytes and a character.
+// - unicode_column_width: LLVM's charWidth (llvm/lib/Support/Unicode.cpp at llvmorg-23.1.4, the same at 23.1.6), the
+//   columns clang's caret diagnostics give a character of a source line (#2376), from c_unicode_widths.inc's ranges.
 //
 // All of it is a cold path: only a literal or a token with a \N reads the table. The stored names are sorted by their
 // loose keys and front-coded in buckets, which an exact or a loose lookup finds by a binary search over their first
@@ -38,6 +41,7 @@ struct UnicodeNameRange
 };
 
 #include "buster/compiler/c_unicode_names.inc"
+#include "buster/compiler/c_unicode_widths.inc"
 
 // The entry points' linkage, so that the executable has one copy of the table (about 300 KB): main.c's units call the
 // lexer's home's (BUSTER_LEXER_ENTRY), and so does a unit of its own that includes the lexer and is linked into the
@@ -59,9 +63,12 @@ struct UnicodeNameRange
 
 BUSTER_UNICODE_ENTRY __attribute__((unused)) bool unicode_name_strict(const uint8_t* name, uint32_t length, uint32_t* code_point);
 BUSTER_UNICODE_ENTRY __attribute__((unused)) bool unicode_name_loose(const uint8_t* name, uint32_t length, uint32_t* code_point);
+BUSTER_UNICODE_ENTRY __attribute__((unused)) int32_t unicode_column_width(uint32_t code_point);
 
 // The longest name a lookup reads (a longer one is no name: the longest stored one has 88 bytes).
 #define BUSTER_UNICODE_NAME_BYTES 128
+// A loose spelling can omit every separator of a generated name's prefix; keep room to restore that prefix.
+#define BUSTER_UNICODE_NAME_REPLACEMENT_BYTES (2 * BUSTER_UNICODE_NAME_BYTES)
 // The suggestions of unicode_name_nearest, clang's MaxMatchesCount.
 #define BUSTER_UNICODE_NAME_MATCHES 5
 // The bytes clang's EscapeSingleCodepointForDiagnostic writes at most ("'X' U+10FFFF" with X four bytes, and a NUL).
@@ -258,7 +265,7 @@ static __attribute__((unused)) int32_t unicode_hangul_find(const uint8_t* name, 
 }
 
 // clang's nameToHangulCodePoint: "HANGUL SYLLABLE " and its initial, medial and final jamo.
-static __attribute__((unused)) bool unicode_name_hangul(const uint8_t* name, uint32_t length, bool strict, uint32_t* code_point)
+static __attribute__((unused)) bool unicode_name_hangul(const uint8_t* name, uint32_t length, bool strict, uint32_t* code_point, char* replacement)
 {
     uint32_t consumed = 0;
     uint8_t previous = 0;
@@ -272,13 +279,18 @@ static __attribute__((unused)) bool unicode_name_hangul(const uint8_t* name, uin
     }
     result = result && jamo[0] >= 0 && jamo[1] >= 0 && jamo[2] >= 0 && at == length;
     *code_point = result ? 0xAC00u + ((uint32_t)jamo[0] * 21 + (uint32_t)jamo[1]) * 28 + (uint32_t)jamo[2] : *code_point;
+    if (result && replacement != NULL)
+    {
+        snprintf(replacement, BUSTER_UNICODE_NAME_REPLACEMENT_BYTES, "HANGUL SYLLABLE %s%s%s", unicode_hangul_jamo[jamo[0]][0],
+                 unicode_hangul_jamo[jamo[1]][1], unicode_hangul_jamo[jamo[2]][2]);
+    }
     return result;
 }
 
 // clang's nameToGeneratedCodePoint: a prefix of the ranges' names made by rule, then a hexadecimal number in one of its
 // ranges (LLVM's getAsUnsignedInteger: one digit at least, no sign or "0x", within 64 bits). Strictly, a lowercase
 // digit is none.
-static __attribute__((unused)) bool unicode_name_generated(const uint8_t* name, uint32_t length, bool strict, uint32_t* code_point)
+static __attribute__((unused)) bool unicode_name_generated(const uint8_t* name, uint32_t length, bool strict, uint32_t* code_point, char* replacement)
 {
     bool found = false;
     bool refused = false;
@@ -301,6 +313,11 @@ static __attribute__((unused)) bool unicode_name_generated(const uint8_t* name, 
             }
             found = !refused && valid && value >= range->first && value <= range->last;
             *code_point = found ? (uint32_t)value : *code_point;
+            if (found && replacement != NULL)
+            {
+                // Clang repairs the prefix but retains the hexadecimal suffix's original spelling.
+                snprintf(replacement, BUSTER_UNICODE_NAME_REPLACEMENT_BYTES, "%s%.*s", range->prefix, (int)(length - consumed), name + consumed);
+            }
         }
     }
     return found;
@@ -311,12 +328,32 @@ static __attribute__((unused)) bool unicode_name_generated(const uint8_t* name, 
 static __attribute__((unused)) uint32_t unicode_name_loose_key(const uint8_t* name, uint32_t length, uint8_t* key)
 {
     uint32_t count = 0;
-    uint8_t previous = 0;
-    for (uint32_t at = unicode_name_skip(name, 0, length, &previous, false); at < length; at = unicode_name_skip(name, at, length, &previous, false))
+    bool previous_alphanumeric = false;
+    for (uint32_t first = 0; first < length;)
     {
-        key[count] = unicode_upper(name[at]);
-        count += 1;
-        at += 1;
+        const uint32_t left = length - first;
+        const uint32_t width = left < 64 ? left : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i bytes = _mm512_maskz_loadu_epi8(live, name + first);
+        const __m512i case_bit = _mm512_set1_epi8(32);
+        const __m512i folded = _mm512_or_si512(bytes, case_bit);
+        const __mmask64 letters = _mm512_cmple_epu8_mask(_mm512_sub_epi8(folded, _mm512_set1_epi8('a')), _mm512_set1_epi8(25));
+        const __mmask64 digits = _mm512_cmple_epu8_mask(_mm512_sub_epi8(bytes, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
+        const __mmask64 alphanumeric = (letters | digits) & live;
+        const __mmask64 hyphens = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('-'));
+        // A medial hyphen has a physical ASCII letter or digit on both sides,
+        // including adjacent bytes in the preceding and following packets.
+        const __mmask64 before = (alphanumeric << 1) | previous_alphanumeric;
+        const __mmask64 after = (alphanumeric >> 1) | ((uint64_t)(left > 64 && unicode_is_alphanumeric(name[first + 64])) << 63);
+        const __mmask64 separators = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8(' ')) |
+                                     _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('_')) | (hyphens & before & after);
+        const __mmask64 keep = live & ~separators;
+        const __m512i result = _mm512_mask_mov_epi8(bytes, letters, _mm512_andnot_si512(case_bit, bytes));
+        const uint32_t written = (uint32_t)__builtin_popcountll(keep);
+        _mm512_mask_compressstoreu_epi8(key + count, keep, result);
+        previous_alphanumeric = (alphanumeric >> 63) != 0;
+        count += written;
+        first += width;
     }
     return count;
 }
@@ -334,7 +371,7 @@ static __attribute__((unused)) int32_t unicode_name_compare_keys(const uint8_t* 
 // over the buckets' first names finds the last bucket whose first key is below the name's, and a scan from there reads
 // the names of its key. clang's one exception loosely: HANGUL JUNGSEONG O-E and OE share a key, and a name with "O-E"
 // is the former.
-static __attribute__((unused)) bool unicode_name_stored(const uint8_t* name, uint32_t length, bool exact, uint32_t* code_point)
+static __attribute__((unused)) bool unicode_name_stored(const uint8_t* name, uint32_t length, bool exact, uint32_t* code_point, char* replacement)
 {
     uint8_t key[BUSTER_UNICODE_NAME_BYTES];
     uint8_t candidate[BUSTER_UNICODE_NAME_BYTES];
@@ -379,6 +416,11 @@ static __attribute__((unused)) bool unicode_name_stored(const uint8_t* name, uin
         }
         const bool jungseong = !exact && (cursor.code_point == 0x116C || cursor.code_point == 0x1180);
         *code_point = jungseong ? (hyphenated ? 0x1180 : 0x116C) : cursor.code_point;
+        if (replacement != NULL)
+        {
+            const char* spelled = jungseong ? (hyphenated ? "HANGUL JUNGSEONG O-E" : "HANGUL JUNGSEONG OE") : cursor.name;
+            memcpy(replacement, spelled, strlen(spelled) + 1);
+        }
     }
     return found;
 }
@@ -387,17 +429,23 @@ static __attribute__((unused)) bool unicode_name_stored(const uint8_t* name, uin
 BUSTER_UNICODE_ENTRY bool unicode_name_strict(const uint8_t* name, uint32_t length, uint32_t* code_point)
 {
     const bool valid = length != 0 && length < BUSTER_UNICODE_NAME_BYTES;
-    return valid && (unicode_name_hangul(name, length, true, code_point) || unicode_name_generated(name, length, true, code_point) ||
-                     unicode_name_stored(name, length, true, code_point));
+    return valid && (unicode_name_hangul(name, length, true, code_point, NULL) || unicode_name_generated(name, length, true, code_point, NULL) ||
+                     unicode_name_stored(name, length, true, code_point, NULL));
+}
+
+// The loose match and, only for a diagnostic, its exact stored alias or generated spelling.
+static bool unicode_name_loose_spelling(const uint8_t* name, uint32_t length, uint32_t* code_point, char* replacement)
+{
+    const bool valid = length != 0 && length < BUSTER_UNICODE_NAME_BYTES;
+    return valid && (unicode_name_hangul(name, length, false, code_point, replacement) || unicode_name_generated(name, length, false, code_point, replacement) ||
+                     unicode_name_stored(name, length, false, code_point, replacement));
 }
 
 // The code point a name stands for, ignoring case, spaces, underscores and medial hyphens (clang's
 // nameToCodepointLooseMatching).
 BUSTER_UNICODE_ENTRY bool unicode_name_loose(const uint8_t* name, uint32_t length, uint32_t* code_point)
 {
-    const bool valid = length != 0 && length < BUSTER_UNICODE_NAME_BYTES;
-    return valid && (unicode_name_hangul(name, length, false, code_point) || unicode_name_generated(name, length, false, code_point) ||
-                     unicode_name_stored(name, length, false, code_point));
+    return unicode_name_loose_spelling(name, length, code_point, NULL);
 }
 
 // The edit distances' rows of the name being measured (LLVM's matrix: a row per letter or digit of the name, a column
@@ -527,6 +575,18 @@ static __attribute__((unused)) bool unicode_is_printable(uint32_t code_point)
 static __attribute__((unused)) bool unicode_is_formatting(uint32_t code_point)
 {
     return unicode_in_ranges(unicode_formatting_ranges, BUSTER_ARRAY_LENGTH(unicode_formatting_ranges), code_point);
+}
+
+// LLVM's charWidth (llvm/lib/Support/Unicode.cpp), by which clang's caret diagnostics place a source line's characters
+// (#2376): -1 for a character LLVM's isPrintable doesn't take (its table has c_unicode_widths.inc's draft code points
+// too), 0 for a combining mark, 2 for a wide character, else 1. A cold path: only a diagnostic's source line with a
+// character past ASCII asks.
+BUSTER_UNICODE_ENTRY int32_t unicode_column_width(uint32_t code_point)
+{
+    const bool printable = unicode_is_printable(code_point) || unicode_in_ranges(unicode_draft_printable_ranges, BUSTER_ARRAY_LENGTH(unicode_draft_printable_ranges), code_point);
+    const bool combining = unicode_in_ranges(unicode_combining_ranges, BUSTER_ARRAY_LENGTH(unicode_combining_ranges), code_point);
+    const bool wide = unicode_in_ranges(unicode_double_width_ranges, BUSTER_ARRAY_LENGTH(unicode_double_width_ranges), code_point);
+    return !printable ? -1 : combining ? 0 : wide ? 2 : 1;
 }
 
 // The length of the well-formed UTF-8 sequence at `bytes` (of `length`), with its code point, or 0 (LLVM's
@@ -661,6 +721,7 @@ struct UnicodeNameNote
 {
     uint32_t offset;
     char message[BUSTER_UNICODE_NAME_TEXT];
+    char replacement[BUSTER_UNICODE_NAME_REPLACEMENT_BYTES];
 };
 
 typedef struct UnicodeNameDiagnosis UnicodeNameDiagnosis;
@@ -682,7 +743,8 @@ BUSTER_UNICODE_ENTRY void unicode_name_diagnose(const uint8_t* name, uint32_t le
     snprintf(diagnosis->error, sizeof(diagnosis->error), "'%s' is not a valid Unicode character name", escaped);
     diagnosis->note_count = 0;
     diagnosis->loose_code_point = 0;
-    diagnosis->loose = unicode_name_loose(name, length, &diagnosis->loose_code_point);
+    char replacement[BUSTER_UNICODE_NAME_REPLACEMENT_BYTES] = { 0 };
+    diagnosis->loose = unicode_name_loose_spelling(name, length, &diagnosis->loose_code_point, replacement);
     uint32_t illegal = length;
     for (uint32_t i = 0; literal && i < length && illegal == length; i += 1)
     {
@@ -694,14 +756,15 @@ BUSTER_UNICODE_ENTRY void unicode_name_diagnose(const uint8_t* name, uint32_t le
         char character[BUSTER_UNICODE_ESCAPE_BYTES + 8];
         unicode_escape(name + illegal, length - illegal, true, character, sizeof(character));
         UnicodeNameNote* note = &diagnosis->notes[diagnosis->note_count++];
-        note->offset = illegal;
+        *note = (UnicodeNameNote){ .offset = illegal };
         snprintf(note->message, sizeof(note->message), "character %s cannot appear in a Unicode character name", character);
     }
     if (diagnosis->loose)
     {
         UnicodeNameNote* note = &diagnosis->notes[diagnosis->note_count++];
-        note->offset = 0;
+        *note = (UnicodeNameNote){ 0 };
         snprintf(note->message, sizeof(note->message), "character names in Unicode escape sequences are sensitive to case and whitespaces");
+        memcpy(note->replacement, replacement, sizeof(note->replacement));
     }
     else if (literal && illegal == length)
     {
@@ -720,8 +783,9 @@ BUSTER_UNICODE_ENTRY void unicode_name_diagnose(const uint8_t* name, uint32_t le
                 char character[BUSTER_UNICODE_ESCAPE_BYTES + 8];
                 unicode_escape_code_point(matches[m].code_point, character, sizeof(character));
                 UnicodeNameNote* note = &diagnosis->notes[diagnosis->note_count++];
-                note->offset = 0;
+                *note = (UnicodeNameNote){ 0 };
                 snprintf(note->message, sizeof(note->message), "did you mean %s (%s)?", matches[m].name, character);
+                memcpy(note->replacement, matches[m].name, strlen(matches[m].name) + 1);
             }
         }
     }

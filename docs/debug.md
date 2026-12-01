@@ -50,8 +50,7 @@ padding is assumed, including for vector tails.
 
 The C producer (`check_debug_build`) uses `debug_prepare` followed by
 `debug_emit`. Preparation validates and measures once into a stack-held
-`DebugPlan`: a copy of the unit descriptor, the five bases and sizes, and the
-scalar/vector encoder choice. It allocates no storage and retains no per-row
+`DebugPlan`: a copy of the unit descriptor and the five bases and sizes. It allocates no storage and retains no per-row
 encoding. After allocating the five sections from those sizes, emission checks
 their capacities and writes once. The plan and every borrowed name, file,
 function and row must stay unchanged until emission finishes; changes require
@@ -88,9 +87,13 @@ global variable is described where the unit defines it. The DIEs are base and
 pointer types, fixed and incomplete arrays, records and unions (with byte or
 bit offsets), enums and enumerators, function signatures, qualifiers, and
 declaration-scoped typedef names. A bounded worklist handles recursive
-records without recursion. Two passes measure and then write CU-relative
-`DW_FORM_ref4` references, including forward references; these references need
-no relocation when units are concatenated.
+records without recursion. The types' DIEs come first and are measured alone,
+which fixes their CU-relative `DW_FORM_ref4` offsets, forward references among
+them included; then every DIE and list is written once, into sections that grow,
+and the few references to an abstract instance written later (an inline
+instance's callee defined after its caller) are patched once every DIE is
+written (#2542). These references need no relocation when units are
+concatenated.
 
 Named parameters and locals retain their source declarations through lowering.
 Only parameters owned by a function definition contribute named values and
@@ -109,7 +112,17 @@ Tier 0's `.debug_loclists` restrict a home to encoded source-entry ranges after 
 prologue and within the declaration's lexical scope. Shared epilogues and
 whole tail-call entries are omitted: those can restore registers or destroy a
 frame base. Lexical blocks use corresponding `.debug_rnglists` entries, so
-nested shadowed names stop being visible on leaving their scope. The ranges
+nested shadowed names stop being visible on leaving their scope. Only a scope
+that declares an object or a typedef of its own has a block, as clang's do:
+LLVM drops a scope without children and gives the children of one that holds
+only scopes to its parent, and so does `check_debug_value_own_blocks` (#2543),
+which marks those blocks over each function before the writer's walk. A
+block that declared nothing cost a DIE, a range list and an object's relocation
+and told a debugger nothing: `-c -g sqlite3.c` wrote 24,839 blocks and now
+writes 2,139 (clang -O0's 2,120), its object 20% smaller, with 17,397
+relocations of `.debug_info` for 40,097, and on the 9700X its `debug` stage
+takes 10.5% less and the compile 2.3% fewer cycles ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/lexical-blocks-2543-2026-11-19)). The ranges
 use the existing function address table. They are derived after branch sizing,
 not from estimated instruction lengths.
 
@@ -395,7 +408,8 @@ and 8 lanes into `object_build`'s bytes.
 `./build/compiler -g -o program file.c` links an executable with a unit of
 the program's source functions (`c_check_debug.c`), which
 `ExecutableOptions.debug` attaches. Its rows come from three passes, each a
-vector path with an exact twin that `--scalar` takes, into the same bytes:
+vector path; the first two leave what they can't take to an exact path (an
+origin column's raw rows, a line past the function's span):
 
 - **Raw rows**, in `check_program_emit` after branch sizing: each typed
   entry's first record (`Tier0Code.entry_records`) at its byte offset, with
@@ -419,11 +433,50 @@ vector path with an exact twin that `--scalar` takes, into the same bytes:
   the function marks `prologue_end`. A row in another file than the
   function's (an expanded callee's from a header, or a body's statement an
   `#include` put there, #2541) keeps its file (`DebugUnit.row_files`), which
-  the line program sets by `DW_LNS_set_file` where it changes, by both paths.
+  the line program sets by `DW_LNS_set_file` where it changes.
   A file is one key per name (a hash table of the files' paths and the
   `#line`s' names), so that two `#line`s naming one file keep their rows
   together, and the unit's file table is built by key without comparing
   names.
+
+### Per-function debug work on lanes (#2540)
+
+`check_program_debug_build` reuses the code emission's worker selection rule
+for the remaining per-function debug work. A single-source command runs debug
+rounds in its existing `LaneFlow`, with the extra workers held under one
+worker-budget lease. In a command with several source files, a unit publishes
+debug parts on `CheckEmitBoard`; workers that finished their units take those
+parts through the same epoch and completion handshake as code emission.
+No nested team or extra jobserver slot is created for a unit on that board.
+Small units and a one-worker grant use the existing serial invocation.
+
+The row producer resolves and compacts independent function slices. Before
+dispatch, the calling thread prepares each loaded source-data record's line
+index, since its lazy initialization writes the preprocessor's shared arena.
+Cached failed include probes have no source data and are skipped. A failed
+preparation keeps that pass serial. Each raw slice has sixteen rows of private
+slack for the vector compactor's full stores; keys and lines compact in place. Once
+every worker finishes, the caller packs the slices and assigns file numbers
+in body order, visiting each declaration, its inline call sites, and then its
+kept rows. Scheduling therefore cannot change the file table or line program.
+
+The value writer keeps the unit's type closure, type offsets and file-scope
+entries on the caller, then writes contiguous body partitions into private
+section streams. Parts share prepared immutable tables; their traversal
+stacks, span indexes, stream growth and failure state belong to the part.
+Bodies that share source tokens, such as `target_clones` copies, stay in one
+partition. Joining in body order establishes the final section bases and
+rebases range/location references, relocation descriptors and abstract DIE
+offsets before forward references are resolved. Neither a worker's completion
+order nor its identity changes the published sections.
+
+All borrowed inputs remain live and unchanged through the completion
+handshake. Optional parallel storage is released after the join; an allocation
+failure rolls back the build and retries the same producer on the calling
+thread. A worker startup or pinning failure drains only unclaimed tasks.
+The regression suite compares all six debug sections, relocation tables and
+complete ELF objects across lane counts, including the units-board path.
+Target-host performance for this parallel split is not yet measured.
 
 The lowering and its loop over tasks are each compiled twice from one
 always-inlined body (`check_program_lower_body`, `check_lower_drain_body`):
@@ -480,7 +533,8 @@ file of its declaration (a header's for a function a header defines, a
 `#line`'s name after one); the unit's first file is the translation unit's.
 `-c -g` writes the same unit into the object, relocated against the
 functions' sections ("Relocatable objects" above). `test-check-debug
-[--cross-check]` checks each pass's twins (at `PROT_NONE` pages), the lines
+[--cross-check]` checks the raw rows and the lines against their exact
+paths and the kept rows against what keeping means (at `PROT_NONE` pages), the lines
 against `pp_presumed` on fixtures and generated programs, the fixtures'
 functions' rows, and with `--cross-check` the executable through
 `llvm-dwarfdump --verify` and gdb: a line's breakpoint, a function's on its
@@ -525,18 +579,22 @@ pass; focused ASan/UBSan, guarded-capacity and deliberate-fault checks pass too.
 
 ## Row emission and measurement
 
-The vector path forms four address and line deltas together. Leading-zero
-counts determine their LEB128 byte counts. `vpmultishiftqb` spreads the
-seven-bit groups, a byte permutation inserts the three standard line opcodes,
-and `vpcompressb` packs the valid bytes directly into the final line program.
-The store is masked to exactly the byte count. The scalar twin writes each
-opcode and LEB128 value independently and handles partial groups.
+The header's line base is −5, its line range is 14 and its opcode base is 13.
+A row with line delta −5 through +8 uses one special opcode when
+`13 + 14 * address_delta + (line_delta + 5)` fits in a byte. The vector
+writer can emit four such rows in one four-byte store. In a mixed group,
+leading-zero counts determine the remaining rows' LEB128 lengths,
+`vpmultishiftqb` spreads their seven-bit groups and `vpcompressb` packs
+the selected bytes of all four rows. The store writes exactly that count.
+The rows the groups stop before (partial groups, file changes and rows marked
+with `DW_LNS_set_prologue_end`) are written one at a time in the same encoding.
+The writer had an exact twin that wrote every row alone; #2924 deleted it after
+`benchmark-debug` on the 9700X found the groups at least as fast at every row
+count ([record](https://github.com/buster14a/buster-performance/tree/b40a8b2a2/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-linker-debug-inflate)).
 
-`benchmark-debug [--functions N] [--rows N] [--only scalar|vector]
-[--after-scalar MS]` measures validation, size calculation, all five section
-writes, and final address patching together. It compares the complete outputs
-before timing. Its default is 4,096 functions with 64 rows each, 21 alternating
-passes, and reused caller-owned output buffers. It reports elapsed nanoseconds
+`benchmark-debug [--functions N] [--rows N]` measures validation, size calculation, all five section
+writes, and final address patching together. Its default is 4,096 functions
+with 64 rows each, 21 passes, and reused caller-owned output buffers. It reports elapsed nanoseconds
 per row, the range across passes, milliseconds per unit, output bytes, byte
 throughput and hardware user cycles per row. Denied or multiplexed cycle counts
 are reported as unavailable. The emitter needs no scratch buffer; caller-owned row columns cost
@@ -548,7 +606,9 @@ numbers cannot establish whole `-g` compilation performance or a benefit from
 streaming during compilation. Run each build, test and measurement under the
 9700X's shared lock, with measurements pinned to CPU 2.
 
-On October 23, 2026, three separate processes on the approved 9700X, each
+The measurement below is dated: it predates #2924's deletion of the exact
+twin, which its scalar column timed, and the flags it ran with. On October
+23, 2026, three separate processes on the approved 9700X, each
 locked and pinned to CPU 2, measured frozen head
 `7966b9f3fa87b4d3a71e0cc96262ef009c1a23ee`. The ranges below are the three
 process medians, each based on 21 passes:
@@ -571,8 +631,8 @@ compiler's SHA-256 was
 
 ## Checks
 
-`test-debug` compares the scalar and vector bytes, independently decodes every
-line row, tests unsigned and signed seven-bit boundaries and integer extrema,
+`test-debug` holds the units' bytes to a digest frozen while the vector writer
+and its deleted exact twin agreed, independently decodes every line row, tests unsigned and signed seven-bit boundaries and integer extrema,
 checks every row count through 129, and puts both input columns and the output
 at protected page boundaries for counts through 65. It checks all section
 capacity failures, invalid row/file/string inputs, empty units and sequences,

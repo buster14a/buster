@@ -33,7 +33,7 @@ static void check_test_program_copy_shape(CheckTest* test, uint32_t size, bool v
         Arena bytes = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
         const ParseOptions parsing = { .scalar = path == 0 };
-        const CheckOptions checking = { .scalar = path == 0 };
+        const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
         CheckInitializers plans = { 0 };
@@ -88,19 +88,15 @@ static void check_test_program_copies(CheckTest* test, const char* clang)
         TypeId* members = (TypeId*)(mapping + page) - count;
         memset(members, 0, count * sizeof(*members));
         TypeTable types = { .members = { .type = members, .count = count } };
-        for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+        Arena unavailable = { 0 };
+        uint8_t fact = 0;
+        check_test_expect(test, check_lower_copy_type_facts(&types, 1, &fact, &unavailable), "a guarded no-volatile member tail needs no graph scratch");
+        if (count > 1)
         {
-            Arena unavailable = { 0 };
-            uint8_t fact = 0;
-            check_test_expect(test, check_lower_copy_type_facts(&types, 1, &fact, &unavailable, scalar != 0),
-                              "a guarded no-volatile member tail needs no graph scratch");
-            if (count > 1)
-            {
-                members[count - 1] = BUSTER_TYPE_VOLATILE;
-                check_test_expect(test, !check_lower_copy_type_facts(&types, 1, &fact, &unavailable, scalar != 0) && unavailable.length == 0,
-                                  "the final volatile member is detected and graph allocation failure is transactional");
-                members[count - 1] = 0;
-            }
+            members[count - 1] = BUSTER_TYPE_VOLATILE;
+            check_test_expect(test, !check_lower_copy_type_facts(&types, 1, &fact, &unavailable) && unavailable.length == 0,
+                              "the final volatile member is detected and graph allocation failure is transactional");
+            members[count - 1] = 0;
         }
     }
     if (mapping != MAP_FAILED)
@@ -171,32 +167,5 @@ static void check_test_program_copies(CheckTest* test, const char* clang)
                  "return (int)(value+floating*4)+ds*100+ss*1000;}", execution_sizes[i]);
         check_test_program_source(test, source, name, clang);
     }
-    check_test_program_source(test,
-        "struct S{unsigned char c[513];};static volatile struct S a,b;"
-        "int tested(int n){for(int i=0;i<513;i++)a.c[i]=(unsigned char)(n+i);b=a;b=b;"
-        "struct S r=a;b=r;return (b=a).c[512]+r.c[0];}", "aggregate-copy-volatile-accesses", clang);
-    check_test_program_source(test,
-        "struct S{volatile unsigned char c[3][171];};static struct S a,b;"
-        "struct S returned(void){return a;}"
-        "int tested(int n){for(int i=0;i<3;i++)for(int j=0;j<171;j++)a.c[i][j]=(unsigned char)(n+i+j);"
-        "b=a;b=b;struct S r=returned();return b.c[2][170]+r.c[0][0];}",
-        "aggregate-copy-volatile-array-subobjects", clang);
-    check_test_program_source(test,
-        "struct S{unsigned char c[513];};static struct S a;"
-        "int tested(int n){for(int i=0;i<513;i++)a.c[i]=(unsigned char)(n+i);"
-        "volatile struct S r=a;return r.c[0]+r.c[512];}",
-        "aggregate-copy-volatile-initializer-destination", clang);
-    check_test_program_source(test,
-        "extern void* memmove(void*,const void*,unsigned long);struct S{char c[513];};static struct S a,b;"
-        "int tested(int n){for(int i=0;i<513;i++)a.c[i]=(char)(n+i);b=a;return (b=a).c[512]+b.c[0];}",
-        "aggregate-copy-declared-runtime", clang);
-    check_test_program_source(test,
-        "struct S{char c[513];};static struct S a,b;int tested(int n){a.c[512]=(char)n;b=a;"
-        "return __builtin_isnan(__builtin_sqrt((double)n))+b.c[512];}",
-        "aggregate-copy-shares-runtime-publication", clang);
-    check_test_program_source(test,
-        "struct S{char c[1025];};struct S pass(struct S s){struct S r=s;return r;}"
-        "int tested(int n){struct S a;for(int i=0;i<1025;i++)a.c[i]=(char)(n+i);struct S b=pass(a);"
-        "for(int i=0;i<1025;i++)if(a.c[i]!=b.c[i])return -1003;return b.c[1024];}",
-        "aggregate-copy-argument-initializer-return", clang);
+    check_test_program_suite(test, "checker/programs/program-copies", clang);
 }

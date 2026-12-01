@@ -142,12 +142,10 @@ static void check_warning_undefined_use(CheckInputReader* reader, CheckWarningUn
 }
 
 // The tokens from `first` (of the next 64 below `count`) that may declare a function of internal linkage: those whose
-// declaration kind and linkage bytes say so (check_input_scan_*), or every token on the scalar path, its twin. The
-// callers test each one in full.
-static uint64_t check_warning_undefined_declaring(const CheckInput* input, uint32_t first, uint32_t count, bool scalar)
+// declaration kind and linkage bytes say so (check_input_scan_*). The callers test each one in full.
+static uint64_t check_warning_undefined_declaring(const CheckInput* input, uint32_t first, uint32_t count)
 {
-    return scalar ? check_input_scan_all(first, count) :
-                    check_input_scan_equal(input->declaration_kinds, first, count, C_BINDING_FUNCTION) & check_input_scan_internal(input->declaration_bits, first, count);
+    return check_input_scan_equal(input->declaration_kinds, first, count, C_BINDING_FUNCTION) & check_input_scan_internal(input->declaration_bits, first, count);
 }
 
 static bool check_warning_undefined_internal(CheckWarningBuffer* output, const CheckInput* input, const Parser* parser,
@@ -174,11 +172,10 @@ static bool check_warning_undefined_internal(CheckWarningBuffer* output, const C
         const uint8_t* declaration_kinds = input->declaration_kinds;
         const uint8_t* declaration_bits = input->declaration_bits;
         const uint32_t* objects = input->objects;
-        const bool scalar = BUSTER_SCALAR_PATH(parser->options.scalar);
         uint32_t room = 0;
         for (uint32_t first = 0; valid && first < count; first += 64)
         {
-            for (uint64_t bits = check_warning_undefined_declaring(input, first, count, scalar); bits != 0; bits &= bits - 1)
+            for (uint64_t bits = check_warning_undefined_declaring(input, first, count); bits != 0; bits &= bits - 1)
             {
                 const uint32_t token = first + (uint32_t)__builtin_ctzll(bits);
                 room += declarations[token] == token && declaration_kinds[token] == C_BINDING_FUNCTION && check_input_linkage(declaration_bits, token) == 1 &&
@@ -192,7 +189,7 @@ static bool check_warning_undefined_internal(CheckWarningBuffer* output, const C
         uint32_t written = 0;
         for (uint32_t first = 0; valid && room != 0 && first < count; first += 64)
         {
-            for (uint64_t bits = check_warning_undefined_declaring(input, first, count, scalar); valid && bits != 0; bits &= bits - 1)
+            for (uint64_t bits = check_warning_undefined_declaring(input, first, count); valid && bits != 0; bits &= bits - 1)
             {
                 const uint32_t token = first + (uint32_t)__builtin_ctzll(bits);
                 if (declarations[token] == token && declaration_kinds[token] == C_BINDING_FUNCTION && check_input_linkage(declaration_bits, token) == 1)
@@ -289,7 +286,7 @@ static bool check_warning_undefined_internal(CheckWarningBuffer* output, const C
             }
         }
         const uint64_t* ordered_references = valid && reference_count != 0 ?
-            c_bindings_sort(reference_keys, reference_sorting, reference_count, !parser->options.scalar, UINT32_MAX) : NULL;
+            c_bindings_sort(reference_keys, reference_sorting, reference_count, UINT32_MAX) : NULL;
         for (uint32_t i = 0; valid && i < reference_count; i += 1)
         {
             const uint32_t token = (uint32_t)(ordered_references[i] >> 32);
@@ -312,14 +309,15 @@ static bool check_warning_undefined_internal(CheckWarningBuffer* output, const C
         };
         const uint8_t* kinds = parser->tokens.kinds;
         const uint8_t* roles = parser->tree.roles;
+        // A lazily deferred body's tokens (-flazy-system-headers) were never resolved: they name nothing here.
+        const uint8_t* deferred = input->deferred_tokens;
         for (uint32_t first = 0; valid && pending != 0 && first < count; first += 64)
         {
-            const uint64_t lanes = scalar ? check_input_scan_all(first, count) :
-                                   check_input_scan_equal(kinds, first, count, PARSE_KIND_IDENTIFIER) & check_input_scan_equal(roles, first, count, PARSE_ROLE_OPERAND);
+            const uint64_t lanes = check_input_scan_equal(kinds, first, count, PARSE_KIND_IDENTIFIER) & check_input_scan_equal(roles, first, count, PARSE_ROLE_OPERAND);
             for (uint64_t bits = lanes; valid && bits != 0; bits &= bits - 1)
             {
                 const uint32_t token = first + (uint32_t)__builtin_ctzll(bits);
-                const uint32_t declaration = declarations[token];
+                const uint32_t declaration = deferred == NULL || deferred[token] == 0 ? declarations[token] : BUSTER_CHECK_NONE;
                 if (kinds[token] == PARSE_KIND_IDENTIFIER && roles[token] == PARSE_ROLE_OPERAND && declaration < count && declaration != token &&
                     declaration_kinds[declaration] == C_BINDING_FUNCTION)
                 {
@@ -375,14 +373,14 @@ static bool check_warning_undefined_internal(CheckWarningBuffer* output, const C
         appended.capacity = appended.count;
         appended.note_capacity = appended.note_count;
         // Stable low-half then high-half sorts preserve the selected-reference sequence at equal completion.
-        uint64_t* sequences = valid && used != 0 ? c_bindings_sort(keys, sorting, used, !parser->options.scalar, UINT32_MAX) : NULL;
+        uint64_t* sequences = valid && used != 0 ? c_bindings_sort(keys, sorting, used, UINT32_MAX) : NULL;
         for (uint32_t i = 0; valid && i < used; i += 1)
         {
             const uint32_t index = (uint32_t)sequences[i];
             sequences[i] = (functions[index].order & UINT64_C(0xffffffff00000000)) | index;
         }
         const uint64_t* ordered = valid && used != 0 ?
-            c_bindings_sort(sequences, sequences == keys ? sorting : keys, used, !parser->options.scalar, UINT32_MAX) : NULL;
+            c_bindings_sort(sequences, sequences == keys ? sorting : keys, used, UINT32_MAX) : NULL;
         for (uint32_t i = 0; valid && i < used; i += 1)
         {
             const CheckWarningUndefinedFunction* function = functions + (uint32_t)ordered[i];

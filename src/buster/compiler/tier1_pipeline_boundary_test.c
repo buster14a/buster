@@ -266,14 +266,12 @@ static bool tier1_pipeline_boundary_tier1(Tier1PipelineTest* test, const Tier0Fu
     bool ok = tier1_pipeline_expect(test, check.error == IR_OK, "boundary typed stream lowers");
     if (ok)
     {
-        check = test->vector ? ssa_ir_promote(&lowered, &test->arenas[TIER1_PIPELINE_PROMOTED], scratch, &promoted) :
-                               ssa_ir_promote_scalar(&lowered, &test->arenas[TIER1_PIPELINE_PROMOTED], scratch, &promoted);
+        check = ssa_ir_promote(&lowered, &test->arenas[TIER1_PIPELINE_PROMOTED], scratch, &promoted);
         ok = tier1_pipeline_expect(test, check.error == IR_OK, "boundary locals promote without discarding address-taken objects");
     }
     if (ok)
     {
         IrOptimizeOptions options = ir_optimize_options();
-        options.path = test->vector ? BUSTER_IR_OPTIMIZE_VECTOR : BUSTER_IR_OPTIMIZE_SCALAR;
         check = ir_optimize(&promoted, &test->arenas[TIER1_PIPELINE_OPTIMIZED], scratch, options, &optimized);
         ok = tier1_pipeline_expect(test, check.error == IR_OK, "boundary SSA optimizes");
     }
@@ -313,7 +311,7 @@ static bool tier1_pipeline_boundary_tier1(Tier1PipelineTest* test, const Tier0Fu
     uint32_t node = BUSTER_IR_NONE;
     if (ok)
     {
-        const Tier1SelectError error = tier1_select_plan_verified(&optimized.function, &dominance, 0, 0, &test->arenas[TIER1_PIPELINE_SELECTED], scratch, &plan, &node);
+        const Tier1SelectError error = tier1_select_plan_verified(&optimized.function, &dominance, 0, 0, 0, &test->arenas[TIER1_PIPELINE_SELECTED], scratch, &plan, &node);
         ok = tier1_pipeline_expect(test, error == TIER1_SELECT_OK, "boundary selection succeeds without fallback");
     }
     if (ok)
@@ -322,7 +320,6 @@ static bool tier1_pipeline_boundary_tier1(Tier1PipelineTest* test, const Tier0Fu
             .certify = true,
             .register_mask = tier1_liveness_register_mask(),
             .frame_flags = test->rematerialize ? BUSTER_TIER1_FRAME_KEEP_POINTER | BUSTER_TIER1_FRAME_NO_RED_ZONE : 0,
-            .vector = test->vector,
             .rematerialize = test->rematerialize,
             .symbol_count = source->symbol_count,
         };
@@ -540,10 +537,9 @@ static void tier1_pipeline_boundaries(Tier1PipelineTest* test)
         tier1_pipeline_boundary_fixture(&fixture, shape);
         memcpy(&original, &fixture, sizeof(original));
         test->fixture = BUSTER_TIER1_PIPELINE_CASES + shape;
-        for (uint32_t variant = 0; variant < 4; variant += 1)
+        for (uint32_t variant = 0; variant < 2; variant += 1)
         {
-            test->vector = (variant & 1) != 0;
-            test->rematerialize = (variant & 2) != 0;
+            test->rematerialize = variant != 0;
             uint8_t* machine[2] = { MAP_FAILED, MAP_FAILED };
             uint64_t mapped[2] = {0};
             uint64_t entry[2] = {0};
@@ -563,7 +559,7 @@ static void tier1_pipeline_boundaries(Tier1PipelineTest* test)
                     }
                     if (ok && tier == 0)
                     {
-                        bodies[f] = test->vector ? tier0_compile(source, &test->arenas[TIER1_PIPELINE_EMITTED]) : tier0_compile_scalar(source, &test->arenas[TIER1_PIPELINE_EMITTED]);
+                        bodies[f] = tier0_compile(source, &test->arenas[TIER1_PIPELINE_EMITTED]);
                         ok = tier1_pipeline_expect(test, bodies[f].error == TIER0_OK, "boundary Tier 0 oracle compiles the original stream");
                     }
                     else if (ok)
@@ -611,6 +607,6 @@ static void tier1_pipeline_boundaries(Tier1PipelineTest* test)
             }
         }
     }
-    tier1_pipeline_expect(test, pairs == BUSTER_TIER1_BOUNDARY_CASES * 4 * BUSTER_TIER1_PIPELINE_INPUTS, "every boundary fixture executes both backends on every input and option combination");
+    tier1_pipeline_expect(test, pairs == BUSTER_TIER1_BOUNDARY_CASES * 2 * BUSTER_TIER1_PIPELINE_INPUTS, "every boundary fixture executes both backends on every input and option combination");
     printf("tier1 pipeline boundaries: %u native differential pairs (%u native results)\n", pairs, pairs * 2);
 }

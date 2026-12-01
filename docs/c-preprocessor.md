@@ -20,7 +20,7 @@ unchanged. The [build guide](commands/build.md#production-parsing-and-implementa
 describes the dependency boundary.
 
 The [2026-10-23 acceptance refresh](https://github.com/buster14a/buster-performance/blob/a00d16e47b6f1090b8a0424ab0dd8cb4e6016713/docs/measurements/preprocessor-117-2026-10-23/README.md)
-records frozen source and corpus identities, the independent scalar reference,
+records frozen source and corpus identities, the independent scalar reference (deleted with #2924),
 lookup and final-output accounting, and the evidence for #118 through #124.
 The earlier results below retain their original revisions and input scope.
 
@@ -35,7 +35,7 @@ under the configuration `test-preprocessor --clang` defines (see "The oracle"):
 | musl 1.2.5, every source of `src/*/*.c` and `src/*/x86_64/*.c`, as its Makefile builds them | 1,357 | 5,124,927 |
 | This repository's translation units (at fbddd2e, with `main` at e71d7fd), with `-march=native` (AVX-512 intrinsic headers) | 19 | 12,070,090 |
 | Lua 5.4.8 (`-DLUA_USE_LINUX -DLUA_COMPAT_5_3`) | 34 | 588,066 |
-| The built-in cases (`pp_test_cases`) | 320 | |
+| The built-in cases (`pp_test_cases`, `tests/preprocessor/cases`) | 419 | |
 | #109's generated cases in C17 and C23, against `clang -E -P`: the last campaign's and those after it, but for 4 that #247 fixes ([the fuzzing](preprocessor-fuzz.md), "Qualification") | 42,800,000 | |
 
 The line markers agree too: where clang's `-E` markers put each token (its
@@ -350,14 +350,16 @@ the same input list and preprocessing flags.
 ### What is data-parallel, and what is ordered
 
 Each piece is designed vectorized and branch-free first, with an exact scalar
-path for its rare cases and a scalar twin (`--scalar`, `PPOptions.scalar`) that
-`test-preprocessor` runs on every case and file. The ordered part is C's macro
+path for its rare cases. Each had a scalar twin (`--scalar`, `PPOptions.scalar`)
+that `test-preprocessor` compared on every case and file, until #2924 deleted
+them; `pp_define`'s body scan keeps its twin for now ("Vectorized kernels",
+below). The ordered part is C's macro
 state: definitions, the disabled macros, and the invocations in progress.
 That part steps from one event to the next (a macro name, a directive, the end
 of a buffer), never from one token to the next. On `sqlite3.c` it handles
 176,000 events for 707,153 output tokens. "Data-parallel design, piece by
-piece" below gives each piece's design, its scalar twin and its 9700X
-comparison.
+piece" below gives each piece's design, its rare cases and its 9700X
+comparison against the scalar twin it had.
 
 ### Files
 
@@ -427,11 +429,11 @@ makes its own; with one, the units and lanes that share it read each file once
   - `pp_remove_splices` copies a spelling only when the printer's rule
     (`pp_print_unspliced`, below) says it may hold a splice: a backslash
     before a byte up to `' '` or at its end, or with trigraphs any `?`
-    (`pp_splice_possible_vector`, 64 bytes at a time, or its scalar twin with
-    `--scalar`). The scalar lexer's characters give any other backslash back
-    as written, so a literal with escapes keeps its bytes rather than a copy
-    (#1388). `test-preprocessor` checks both against each other, and the
-    cleaning against the bytes wherever the rule finds no splice, on 40,000
+    (`pp_splice_possible_vector`, 64 bytes at a time). The scalar lexer's
+    characters give any other backslash back as written, so a literal with
+    escapes keeps its bytes rather than a copy (#1388). `test-preprocessor`
+    checks the rule against a count of its splices, and the cleaning against
+    the bytes wherever the rule finds no splice, on 40,000
     random spellings ending at a `PROT_NONE` page.
 
 - **Directive tables** (#118). A vectorized scan (`pp_scan_directives_vector`)
@@ -449,8 +451,7 @@ makes its own; with one, the units and lanes that share it read each file once
   `pp_report_skipped`). The vectorized pairing tells whether a file has any
   (a group whose `#else` isn't last or whose answer is missing), and only then
   are they built: none of the C library corpus's 8,983 files has any, and a
-  skip over a file without notes checks one count. The scalar kernels build
-  them for every file.
+  skip over a file without notes checks one count.
 - **Include guards and `#pragma once`** (#120). A file's guard is the one
   clang's multiple-include optimization finds (`pp_find_guard`). The file is
   null directives (`#` alone), then `#ifndef X`, with extra tokens or not, or a
@@ -584,10 +585,9 @@ makes its own; with one, the units and lanes that share it read each file once
 ### Macros
 
 The macro table is indexed by `IdentId` (`macro_of`). The vectorized main loop
-tests a bitset of the names that have macro records (`is_macro`); the scalar
-reference tests `macro_of` directly. Both include the sentinel records for
-poisoned names and `defined`, which must stop a run even though `#ifdef` does
-not consider them definitions. A definition records
+tests a bitset of the names that have macro records (`is_macro`). It includes
+the sentinel records for poisoned names and `defined`, which must stop a run
+even though `#ifdef` does not consider them definitions. A definition records
 where its replacement list is in the defining file's tokens, and nothing is
 copied (#121). A redefinition that differs (C 6.10.4p2: the same form,
 parameters, replacement list, and whitespace in the same places) is diagnosed,
@@ -613,7 +613,7 @@ expanded.
 
 That first expansion stores the parameter ids as before. Small lists look
 them up in place through a cached id view and count: 0--4 names use a bounded
-scalar lookup, and 5--16 a masked AVX-512 comparison with its scalar twin.
+scalar lookup, and 5--16 a masked AVX-512 comparison.
 Larger lists rebuild the temporary
 index to resolve replacement identifiers and stringizing operands. The
 implicit `__VA_ARGS__` keeps an earlier explicit parameter's ordinal;
@@ -701,11 +701,11 @@ macro's expansion, an argument being expanded, or a directive's line):
   no macro is defined or undefined (`Preprocessor.macro_epoch`) and the names'
   macros stay enabled (`pp_template_names`). A plan with a painted name isn't
   kept, since it depends on the expansions under way. An expansion's size comes
-  from the template and its arguments' lengths (`pp_template_size`). The scalar
-  twins and a run that records the history go item by item as before, and make
-  no templates: that path is the templates' twin. `test-preprocessor` compares
+  from the template and its arguments' lengths (`pp_template_size`). A run
+  that records the history goes item by item as before, and makes no
+  templates: that path is the templates' twin. `test-preprocessor` compares
   each case's deferred run with its recorded one, and each fuzz case's deferred
-  run with its scalar twins' runs.
+  run with its recorded runs.
 - **Templates with `##` and `#`** (#117). A function-like macro of at most 16
   items of tokens, parameters, `##` and `#`, without `__VA_OPT__`, each `##`
   between a token or a parameter and not before the variadic parameter (GNU's
@@ -749,9 +749,7 @@ macro's expansion, an argument being expanded, or a directive's line):
   starts and after each name or invocation it expands, while tokens are left.
   An argument without room to expand in (its tokens, or its origins as the
   history records them) is a fatal error that ends the run before anything is
-  substituted, as the main loop stops before it substitutes. Only vectorized
-  runs take this path, with the history deferred or recorded, so the scalar
-  twins' general path is its twin.
+  substituted, as the main loop stops before it substitutes.
 
   An invocation in such an argument (`pp_nested_invocation`) is taken in a run
   with templates (its history deferred) when its macro has one, simple or with
@@ -808,7 +806,7 @@ macro's expansion, an argument being expanded, or a directive's line):
 
   At 128 remaining tokens, `pp_index_arguments` lazily reserves one 32-bit
   delimiter-link column. It classifies 64 kinds with bounded masked loads
-  (one-at-a-time classification in the scalar twin). Openers and commas form
+  Openers and commas form
   an explicit stack within that column; closing a level reverses its comma
   links once, recording its closer and separators. Each newly appended token
   is indexed once. Writes after a stack rewind invalidate the overwritten
@@ -1279,10 +1277,10 @@ sequences need a separate compact conversion representation.
     per 8 bytes;
   - the slots' nonzero bytes packed by `vpcompressb`, and stored whole.
 
-  `pp_embed_text_scalar`, its twin, formats a byte at a time.
-  `test-preprocessor` checks both against `snprintf` on every count to 300,
-  random and every value in turn, at the end of a readable page before a
-  `PROT_NONE` one. `benchmark-preprocessor --embed N` times them (see below).
+  `pp_embed_text_scalar`, its twin until #2924, formatted a byte at a time.
+  `test-preprocessor` checks the kernel against `snprintf` on every count to
+  300, random and every value in turn, at the end of a readable page before a
+  `PROT_NONE` one. `benchmark-preprocessor --embed N` times it (see below).
   The text is the only part of `#embed` that grows with the file. The rest is
   scalar: reading the parameters, looking up the file and the join's scan of the
   bytes after the line. It costs a line's worth of work once per directive.
@@ -1337,7 +1335,9 @@ as clang's is.
 
 `SOURCE_DATE_EPOCH` must contain only decimal digits and fit a nonnegative
 signed 64-bit value; signs, whitespace, empty values and suffixes are fatal
-errors. Its time is UTC. All three macros require a successful libc calendar
+errors, a unit's only error at `-c` and `-fsyntax-only` too, where the checker
+reports no memory failure after a preprocessor that refused to start (#2996).
+Its time is UTC. All three macros require a successful libc calendar
 conversion and a year from 0000 through 9999, so their fixed spellings fit
 without truncation. Unrepresentable `time_t` values, a failed current-time read,
 failed calendar conversions and out-of-range calendar fields produce fatal
@@ -1357,14 +1357,26 @@ decisions in #154 and on #117's configuration):
   `aligned`, `cleanup`, `constructor`, `destructor`, `ext_vector_type`,
   `fallthrough`, `gnu_inline`, `mode`, `naked`, `overloadable`, `packed`,
   `section`, `target`, `transparent_union`, `used`, `vector_size`, `visibility`
-  and `weak`. Paired underscores are normalized. C attribute queries accept
+  and `weak`. Since #3306 so do the attributes whose consumers came later:
+  `always_inline` and `noinline` (Tier 0's inlining), `noreturn` (the return
+  flow), `format` (`-Wformat`), `deprecated` and `unavailable` (the use
+  warnings and errors, with the attribute's message), `unused`,
+  `warn_unused_result`, and `const` and `pure` (the ignored-result warning).
+  An attribute the checker accepts with no consumer (`cold`, `nonnull`,
+  `sentinel`, `returns_nonnull`, `alloc_align`, `format_arg`, `error`,
+  `flatten`, ...) still answers 0, so glibc's `sys/cdefs.h` leaves macros such
+  as `__COLD` and `__returns_nonnull` empty where clang's `-E` gives them.
+  Paired underscores are normalized. C attribute queries accept
   the corresponding `gnu::` names (`ext_vector_type` and `overloadable` use
   `clang::`) and return **201910** for standard `fallthrough`. Standard
   `deprecated`, `maybe_unused` and `nodiscard` return **201904**, **202106**
   and **202003** now that the checker implements their diagnostics (#1475), including their paired
-  underscore spellings and their extension use in earlier C modes.
+  underscore spellings and their extension use in earlier C modes; `noreturn`
+  and `_Noreturn` return **202202** (#3306).
   `c_alignas`, `c_alignof`, `c_atomic`, `c_generic_selections`, `c_static_assert`
   and `c_thread_local` are features from C11; `c_fixed_enum` from C23.
+  `attribute_deprecated_with_message` and `attribute_unavailable_with_message`
+  are features in every mode (#3306), as clang's are.
   `__has_extension` also exposes these implemented constructs in older modes.
   Builtins use the shared catalog's explicit source and constant-expression
   capabilities, plus the preprocessor's four `__is_target_*` builtins. Native
@@ -1559,6 +1571,160 @@ preprocessor's diagnostics to publish them with its own, so there the header
 lines come before every diagnostic of the unit, where clang interleaves them.
 `c_driver_compatibility_test.c` (`test-checker-driver`) compares the lines with
 clang's byte for byte.
+
+### `-E`'s output modes: `-C`, `-CC`, `-dD`, `-dI` and `-dN` (#1380)
+
+`-C` keeps the files' comments in `-E`'s output, `-CC` keeps those of macros'
+replacement lists and arguments too, `-dD` prints each `#define` and `#undef`
+where it runs, and `-dI` each `#include`, `#include_next` and `#import` before
+what it includes, as clang 23 does. `-C` and `-CC` need `-E`, as clang's driver
+has it (`invalid argument '-C' only allowed with '-E'`, even with `-M`);
+`-dD` and `-dI` are taken with any action and change only `-E`'s output; `-dM`
+turns all four off, as clang's `-dM` does. `-dN` is taken and reported as
+clang's driver reports it, `argument unused during compilation: '-dN'`, once
+for each, under `-Wunused-command-line-argument`'s policy: `-w` and
+`-Wno-unused-command-line-argument` silence it, `-Werror` makes it an error
+and `-Wno-error=unused-command-line-argument` a warning again
+(`pp_unused_arguments_diagnose`, beside the unknown warning options' check,
+whose policy it shares).
+
+**Comments are tokens.** Clang's lexer returns a comment as a token under `-C`
+everywhere but in a directive's line, and that changes preprocessing, as GCC's
+documentation says of its `-C`: `/* c */ #define X 1` is text, as the comment
+takes the line's start (in a group a skip passes over too, so `/* c */ #endif`
+ends no group), `F /* c */ (1)` doesn't invoke `F`, whose name the comment
+follows rather than a `(`, and `_Pragma(/* c */ "x")` is an error. So under
+`-C` the files' comments are tokens here too:
+
+- The scalar lexer makes them, with `C_TOKENIZER_KEEP_COMMENTS`: a
+  `C_TOKEN_UNKNOWN` token from the comment's `/` to past its `*/`, or to the
+  newline that ends a `//` one, which takes the start-of-line bit where it
+  starts its logical line. No other unknown token starts with `/` (a `/` alone is
+  a slash), so that is what marks one (`pp_comment_token`). Only the scalar
+  lexer has the flag, as only it has `C_TOKENIZER_NO_DOLLARS`, and such a file is
+  prepared whole, not by windows; `PPPrepare.comments` is part of the file
+  cache's key. `test-lexer` checks the tokens against the lexer's own without the
+  flag on 20,000 random inputs and fixtures, in both number modes, with and
+  without trigraphs (`check_kept_comments`): the same tokens but the comments,
+  the start of each line where one of its comments or its first token has it,
+  and nothing but blanks and splices between the kept tokens.
+- Before refinement, `pp_drop_directive_comments` drops the comments a
+  directive's line holds, as clang's lexer keeps none there, but with `-CC` those
+  of a `#define`'s replacement list: from the token after the macro's name, or
+  after the `)` of its parameters when a `(` follows the name with only line
+  splices between them, as clang turns comments on again there. The token after
+  a dropped comment keeps its gap, which refinement reads as whitespace.
+- A file's include guard counts its comments as nothing (`pp_guard_tokens`), as
+  clang's multiple-include optimization doesn't count them: a header with a
+  comment before its `#ifndef` is still skipped, its comments not printed again.
+- In the main loop a comment is an unknown token: it goes to the output as any
+  token does, stops a function-like macro's name from taking a `(` after it, and
+  is a token that `_Pragma` refuses. `-C` drops it from a macro's arguments, as
+  clang's `ReadMacroCallArgumentList` does: those are collected a token at a time
+  (`pp_collect_step`, `Preprocessor.drop_argument_comments`), with
+  `pp_invoke_file` and the arguments' bulk collectors standing aside, and a
+  builtin's operands keep it. `-CC` keeps it there and in replacement lists, from
+  which it reaches stringizing (`"5 /* c */ 6"`) and pasting: a comment pasted on
+  the left is skipped, as clang's raw lexer skips it in the joined text
+  (`/* c */ ## b` is `b`). A directive's line expanded into a capture (`#if`,
+  `#elif`, a computed `#include`, `#line`, `#embed`) drops the comments the
+  replacement lists put in it (`pp_capture_drop_comments`), as clang's readers of
+  those lines skip them (`LexNonComment`).
+- A comment's spelling is clang's: as written, line splices and trigraphs and
+  all, as clang's lexer skips its body without marking it for cleaning, but where
+  a splice splits its opener or, in a `//` comment, escapes a newline, which
+  makes clang clean it (`pp_without_splices`).
+- The printer counts a comment's line breaks into the line, as clang's
+  `HandleNewlinesInToken` does, and after a `//` comment the next token starts a
+  line, as after clang's `setEmittedDirectiveOnThisLine`. Under `-CC` a `//`
+  comment of a replacement list prints as clang's lexer made it there,
+  `/* x*/` (`pp_comment_in_directive`), and a `//` comment among a macro's
+  arguments ends the expansion's line.
+
+**Directives among the tokens.** With `-dD` or `-dI`, `pp_define`, `#undef`
+and `pp_include_file` record a `PPOutputEvent` as they run: the output token it
+goes before, the include exits recorded before it, and its place (the macro's
+name, or the directive's `#`). A definition refers to its macro's record, which
+no later definition changes (`pp_new_macro`). `pp_print_events` prints each at
+its line as a token that starts a line is placed (`pp_print_place`), after the
+include exits that go first, and the next token starts a line after it: a
+`#define` as `-dM` prints its macro (`pp_print_macro_definition`, which both
+share), an `#undef` whether the name was defined or not, and an include as
+`#include "name" /* clang -E -dI */` with its directive's name and the name it
+gives, after any expansion, whether the file is entered or skipped. The
+predefines' and the command line's definitions print under `<built-in>` and
+`<command line>`; such a root's includer is the main file at its first line
+(`pp_print_includer`), as clang includes its `<built-in>` buffer there. A
+history replay records none: the run's records are the printer's.
+
+**The printer.** `-E`'s one printer (`pp_print_vector_mode`, #2924) prints
+these modes too. A comment is an unknown token, which it takes as any other;
+under `-C` and `-CC` step 2 makes the token after a `//` comment start a line
+(`line_comments`, carried to the next chunk by `force_line`). `-CC`'s chunks
+that hold an unknown token go through the general loop, which spells a
+replacement list's `//` comment as a block comment: the rarest of these modes.
+`-dD`'s and `-dI`'s directives stop the batches at a chunk that holds one, as
+an include exit does, and `pp_print_events` prints it through stdio before the
+token it precedes.
+
+**The default path does none of this** (#2925). `pp_print` gives these modes
+an instance of the loop of their own (`pp_print_modes`, its `modes`
+argument), so that `-E`'s default instances test none of them. In those
+instances the `-CC` mask, the line starts after `//` comments and the
+directives' tests had cost `-E -P`'s printing of `main.c` 3.8% on the 9700X.
+The helpers that the default instances inline are `BUSTER_INLINE`, since the
+second caller made the compiler call some of them out of line instead, which
+cost the printing with line markers 1.6%. Elsewhere the modes' work is out of
+line, behind a test of the option: `pp_collect_step` (`pp_argument_comment`),
+`pp_paste` (`pp_paste_comments`), `pp_without_splices`
+(`pp_comment_as_written`), the include guard (`pp_guard_comments`) and
+preparation (`pp_drop_directive_comments`, `pp_comment_closed`). The options'
+and the preprocessor's new fields sit in what were holes, or at the end,
+so that the other fields keep their offsets.
+
+**Cost** (the 9700X, CPU 2, the frozen `sqlite3.c` with its pinned headers; [the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/e-output-modes-1380-2026-11-17),
+buster-performance `59c2b612`). Without these options a run is main's: `-E -P`,
+`-E` and `-c` of `sqlite3.c` within main's own repeat (11.435 against 11.450 ms,
+13.878 against 13.878, 120.220 against 120.586), with 0.05% fewer, 0.08% and
+0.02% more instructions. With them, `-E -P -C` takes 28.8 ms against `-E -P`'s
+11.5, and `-E -C` 34.7 against 13.9: the scalar lexer takes 15.7 ms where the
+vectorized one takes 2.4 without comments, refinement 4.6 against 1.5 (the
+comments' bytes are tokens'), and the main loop 6.9 against 5.4 (`-C`'s arguments
+a token at a time). `-E -P -CC` took 39.4 ms, its printing by the scalar printer
+13.5 against 2.1, before #2924 removed that printer and `-CC` moved to the
+vector printer's general loop (not measured on the 9700X since). `-E -dD -dI`
+takes 15.4 ms against `-E`'s 13.9 (26.5 before the vector printer printed them).
+These modes are `-E`'s opt-in output for tools and small inputs (a linker
+script's `$(CPP) -P -C`), which no compile reads: the comments' lexer stays the
+scalar one, and a vectorized lexer's comment tokens would be the next step if a
+corpus needed them fast.
+
+**Where clang's output differs.** Line markers differ in form, as `-E`'s do.
+The predefines under `<built-in>` are buster's, in its order. After each `-dI`
+line clang writes a marker back to that line (`# 3 "a.c"`), which a reader
+takes as the same place; we don't. Clang's `-dD -CC` doesn't count the line
+breaks of a comment it prints in a definition, so what follows a definition
+whose comment spans lines is a line late on clang's side until its next marker;
+ours is on its line. `-P`'s blank lines and indentation differ as `-E -P`'s do.
+
+**Tests.** `test-preprocessor`'s cases run each mode as the other cases run,
+with their digests (`tests/preprocessor-kernels/digests.tsv`) and the exact
+text with markers: comments where clang keeps them, a comment before a
+skipped group's `#endif`, `-CC`'s replacement lists, arguments, stringizing and
+pasting, `-dD`'s definitions (a redefinition, an undefined name's `#undef`),
+`-dI`'s guarded, computed and `#include_next` includes, the modes together, and
+`-dN`. With `--clang` they are compared with clang's output: comments as tokens
+(`pp_test_lex_flags` keeps them), and `-dD`'s and `-dI`'s lines one by one with
+their presumed places, but those under `<built-in>`, `<command line>` and
+`--predefines`' file, then blanked for the tokens' comparison
+(`pp_test_dumped_directives`); files given with these options too.
+`test-preprocessor --clang -E -C` and `-E -CC` of this compiler's `main.c`, with
+both sides given the same system directories, match clang's tokens, comments
+and places (2.48 million tokens), with and without `-trigraphs`, and so do
+`-dD`'s and `-dI`'s lines (about 15,000), but for `-dD -CC`'s line after a
+definition whose comment spans lines, above.
+
 
 ### The predefined macros
 
@@ -1780,16 +1946,16 @@ decides after every argument:
     punctuation in C, as it is in assembly, and `-fdollars-in-identifiers` gives
     assembly's identifiers it back (`pp_dollar_punctuation`, which the file
     cache and pasting follow). The scalar lexer lexes `$` as punctuation itself
-    (`C_TOKENIZER_NO_DOLLARS`), which the scalar kernels and pastes use. The
-    vectorized lexer takes it into identifiers and pp-numbers, so
-    `pp_split_dollars` lexes again, with the scalar lexer, each run of tokens
-    that holds one (tokens with nothing but line splices between them): what
-    follows a `$` then joins the tokens after it as in clang (`$L"x"` is `$` and
-    a wide string literal, and `x$1.5` is `x`, `$` and `1.5`). A run that ends in
-    an unknown token other than `$` (an unterminated literal: C23's digit
-    separators can free a quote, as in `$1'2'`) has the whole file lexed so
-    instead, since the literal takes the rest of the line. The literal prefixes
-    the mode doesn't have are split after that.
+    (`C_TOKENIZER_NO_DOLLARS`), which pastes use. The vectorized lexer takes it
+    into identifiers and pp-numbers, so `pp_split_dollars` lexes again, with the
+    scalar lexer, each run of tokens that holds one (tokens with nothing but
+    line splices between them): what follows a `$` then joins the tokens after
+    it as in clang (`$L"x"` is `$` and a wide string literal, and `x$1.5` is
+    `x`, `$` and `1.5`). A run that ends in an unknown token other than `$` (an
+    unterminated literal: C23's digit separators can free a quote, as in
+    `$1'2'`) has the whole file lexed so instead, since the literal takes the
+    rest of the line. The literal prefixes the mode doesn't have are split after
+    that.
   - Digraphs follow the last of `-fdigraphs` and `-fno-digraphs`, or else the
     mode, which has them but in `c89` (#288). So `-std=c89 -fdigraphs` is C94,
     whose `__STDC_VERSION__` is `199409L` (clang's `LangOptions::getCLangStd`
@@ -1847,13 +2013,13 @@ stringizing and the builtins make (`PPRange`), so any token's spelling is the
 bytes from its location to its end. A pp-number stays a pp-number:
 `int x = 1e+;` inside `#if 0` is fine.
 
-At the end, `pp_resolve_keywords_vector` gives identifiers their keyword kinds
+At the end, `pp_resolve_keywords_range` gives identifiers their keyword kinds
 for the language mode, 64 tokens at a time. A keyword stayed an identifier
 until then, because it can be a macro name.
 
 `pp_print` writes `-E`'s text. A token gets a space where whitespace was before
 it, or where it would otherwise lex together with the token before
-(`pp_needs_separation`). Each source line goes on a line of its own, and
+(`pp_separation_table`). Each source line goes on a line of its own, and
 pragmas on lines of their own.
 
 Unless `-P`, line markers give every line its presumed position, as clang's
@@ -1919,10 +2085,9 @@ keeps sorted, maximal eight-byte `(token index, origin)` runs. Ordinary file
 copies write no history; the preceding expansion records its closing boundary.
 Buffer copies build the runs outside their token-copy loop, comparing adjacent
 origins in groups of eight and compressing packed run records directly into the
-table (register compression, then a masked store). There is an exact
-scalar builder. `pp_history_at` finds one token's origin; `pp_history_lookup`
-runs 16 binary searches together, with scalar record loads to avoid Zen 5's
-expensive gathers, and has a scalar twin.
+table (register compression, then a masked store). `pp_history_at` finds one
+token's origin; `pp_history_lookup` runs 16 binary searches together, with
+scalar record loads to avoid Zen 5's expensive gathers.
 
 The append-only tables belong to the translation unit:
 
@@ -1958,10 +2123,21 @@ and expansion notes from outermost to innermost. Plain argument forwarding
 points through to the argument; a macro name expanded after substitution also
 shows the parameter it passed through, matching Clang. Generated spellings get
 an additional scratch-space note. Per-file physical line tables are built only
-when a diagnostic needs them, with scalar/vector builders; `#line` remains
+when a diagnostic needs them, 64 bytes at a time; `#line` remains
 scoped to each inclusion. Source bytes, definition locations and scratch
-spellings remain alive for the whole unit. Source excerpts and carets are not
-implemented.
+spellings remain alive for the whole unit. Under each located line, the
+primary's and each note's, the renderer writes clang's caret display
+(`pp_diagnostic_snippet`, #2376): the source line with its gutter of presumed
+line numbers and a caret under the column ([the preprocessor
+guide](commands/preprocessor.md#caret-display-2376)), with the highlighted
+ranges a diagnostic's producer gives it, mapped through the expansion history
+as clang maps them. Primary and attached-note fix-its own their replacement
+text through collection and publication, and contribute removal ranges and
+insertion lines. Generated spellings have scratch-space excerpts; a paste
+retains its replacement-list endpoints for the macro note's range. A computed
+angled header records its generated spelling only on a diagnostic path.
+Named Unicode escape corrections keep their suggestion text through the same
+ownership path, including character-offset notes in unevaluated strings.
 
 The renderer assembles one diagnostic, its include stack and all expansion or
 definition notes in a 2 KiB stack buffer, growing into temporary scratch only
@@ -2005,8 +2181,8 @@ a path, and the depth limit's error, at a name a macro made too. Each
 fixture's directory is an `-I` directory as well. Only scratch-buffer line
 numbers are normalized, since they depend on each compiler's allocation order.
 Real and presumed locations, columns, note order and text are compared
-exactly. Every existing case and corpus comparison also compares the complete
-scalar/vector history tables.
+exactly. Every built-in case's comparison also checks the complete history
+tables against their recorded digest.
 Separate checks cover guarded input tails, maximal runs across split copies,
 batched lookups, generated-input lifetimes, growth of all eight initial slices,
 and recording-on/off token equality.
@@ -2177,12 +2353,13 @@ declaration's history.
 
 `test-preprocessor` runs every case and file once more as the drivers run it,
 with the vectorized kernels, no expansion starts and the history deferred
-(`pp_test_deferred_history`). The stream, the counts of errors and warnings and
+(`pp_test_compile_kernels`). The stream, the counts of errors and warnings and
 the printed diagnostics must be the recording run's, byte for byte; once
 `pp_history_ensure` records the history, it must be the recording run's too,
 with nothing more printed. In the fuzz batch, the vectorized run as a compile
 runs it defers its history, which `pp_fuzz_kernels` records through
-`pp_run_source`'s replay and compares with the scalar twins' history.
+`pp_run_source`'s replay and compares with the history of the batch's
+recording run.
 `test-parser`'s driver checks fail every reservation of `parse` and of `-E`
 in turn on two files with a warning, whose replays print it: one with code,
 and one of directives alone, whose output is empty, where the replay's history
@@ -2259,15 +2436,17 @@ accepts without a diagnostic:
   #412's 5.817-5.865 ms, with 118.16 instructions per input token where
   #412 has 118.21.
 
-### Vectorized kernels and their scalar twins
+### Vectorized kernels
 
-`PPOptions.scalar` selects the scalar twin of each vectorized kernel:
+Every kernel below had a scalar twin that `PPOptions.scalar` selected, and
+`test-preprocessor` required the two to give the same stream, token for token
+(kind, flags, value and location), the same history and directive tables, and
+the same printed bytes:
 
 - refinement;
 - the directive scan, and the conditionals' pairing;
 - the file and buffer runs;
-- macro-name lookup, directly through `macro_of` instead of the cached name
-  bitset;
+- macro-name lookup, through `macro_of` instead of the cached name bitset;
 - the bulk copies (arguments, body runs, object-like bodies), and the
   argument scan;
 - temporary expansion-origin copies and output-history compression;
@@ -2275,21 +2454,25 @@ accepts without a diagnostic:
 - the keyword pass;
 - the printer.
 
-`test-preprocessor` requires the two to produce the same stream, token for
-token (kind, flags, value and location), and the same directive tables.
-Both printers must give the same bytes, with line markers and without.
+#2924 deleted the twins, but refinement's (`refine_tokens_scalar`, which
+`test-refinement` and its benchmark still run) and the keyword pass's (the
+parser's handoff test runs it). Each vectorized kernel is its piece's one
+implementation, and preparation always runs them. `test-preprocessor` checks
+their outputs against digests recorded where the twins gave the same outputs
+(`tests/preprocessor-kernels/digests.tsv`, `pp_kernel_digest`): every
+comparison of a built-in case, the fuzz batch's sum, and the text `-E -P`
+prints. Clang checks the printed text and the expected spellings, and the
+printed text must lex back into the stream.
 
-Scalar preprocessing copies token columns and temporary origins one element
-at a time. Its macro eligibility checks, including those inside shared
-expansion and directive helpers, use `macro_of[id] != 0`. The vector run
-loops still call their bitset lookup directly. Macro updates keep both tables
-current, allowing the definition benchmark to change kernels on one state;
-`-dM` also enumerates the bitset. Neither is part of scalar expansion lookup.
-The scalar-reference regression deliberately makes every known identifier's
-cached bit disagree with its macro record before use, including after an
-undefine/redefine phase. It compares explicit expected tokens and diagnostics
-with the vector run's full stream, history and directive tables. Separate
-history-copy cases cover both overlap directions and empty copies.
+`PPOptions.scalar` (`--scalar`) now selects one scalar twin: `pp_define`'s
+scan of a body for `##`, `#` and `__VA_OPT__` (`pp_scan_body_scalar`). Its
+vector arm loses to it on musl's headers, mostly short constant definitions,
+and wins on `sqlite3.c` (#2924's preprocessor gate). The tests' runs that set
+`PPOptions.scalar` compare the two arms.
+
+Macro updates keep `macro_of` and the cached name bitset current; `-dM`
+enumerates the bitset. Separate history-copy cases cover both overlap
+directions and empty copies.
 
 ## Data-parallel design, piece by piece
 
@@ -2297,7 +2480,7 @@ Measured on the 9700X as in "Results". An A/B ran each pair of builds by
 turns, four rounds of 21 passes each, because two builds of the same code
 differ by up to 1% from code placement alone.
 
-| Piece | Vectorized design | Scalar twin and rare cases | 9700X comparison |
+| Piece | Vectorized design | Scalar twin (deleted by #2924 but where named) and rare cases | 9700X comparison |
 | --- | --- | --- | --- |
 | Refinement (#116) | Pass A per 64 tokens; pass B batches of 64 identifiers (`docs/c-refinement.md`) | `refine_tokens_scalar`; spliced, UCN and long identifiers | 6.2 times the scalar twin on `sqlite3.c` (4.2 before #116's budget work) |
 | Directive scan (#118) | A compare of 64 kinds with `#` and the start-of-line bit | Token at a time | Part of the directive tables' 1.9%; 0.62 cycles per token on the C library corpus, against 3.99 |
@@ -2531,8 +2714,9 @@ retrospective interference audit excludes the extra reversed main phase pair.
 
 Line markers count lines from the last marked token in the same file
 (`pp_print_line`), not through `pp_line_of`'s per-file cursor and column scan.
-The scalar printer, `pp_print_scalar`, writes a token at a time through stdio.
-The two give the same bytes on every test. Before #649's spellings, step 1 was
+The scalar printer, `pp_print_scalar`, wrote a token at a time through stdio
+until #2924 deleted it, where the two gave the same bytes on every test.
+Before #649's spellings, step 1 was
 a loop over the tokens with a branch on each one's kind and a directory lookup
 for each token that isn't an identifier. A variant without the branch (it
 looked up both spellings and picked one) was 1–2% slower in an A/B on the
@@ -2693,8 +2877,8 @@ was left out.
 gap and output tails, arbitrary inactive gap bits, gaps of a byte and of counts
 0 to 8 with the bits, and zero/64/65/large lengths. Full
 printer fixtures move a pragma end through all 64 alignments, continue into
-ordinary batches, cross the 1 MiB output buffer, and compare marker and `-P`
-bytes with the independent scalar printer. Long literals, line splices,
+ordinary batches, cross the 1 MiB output buffer, and check the marker text
+and the `-P` text's recorded digest. Long literals, line splices,
 trigraphs, UCNs, generated numbers and embeds cover the exceptional handoffs.
 
 `pp_print_spellings` is checked against a reference of its own (a linear
@@ -2753,7 +2937,8 @@ full-corpus reproduction and frozen CI subset.
 
 `./build/compiler test-preprocessor [--clang] [--keep] [options] [file...]`:
 
-- **Cases.** Without files, it runs the 320 built-in cases. These are cases of
+- **Cases.** Without files, it runs the 419 built-in cases, runtime data in
+  `tests/preprocessor/` (#2053; [the command guide](commands/preprocessor.md)). These are cases of
   our own on the topics of C 6.10.4.5's examples (rescanning and
   redefinitions, `#` and `##` with indirection, placemarkers, variadic macros),
   inputs past the vectorized kernels' limits, and the behaviors probed against
@@ -3385,8 +3570,7 @@ The boundary is `pp_dollar_punctuation`'s, so C with
 
 The vector printer clears `$`'s entry in both byte-class tables once per
 call, and applies the same classification to the token carried between
-64-token chunks. Its scalar twin's word-character test takes the same
-boundary. `test-preprocessor` checks exact output bytes, including assembly macro
+64-token chunks. `test-preprocessor` checks exact output bytes, including assembly macro
 arguments, explicit whitespace, and the chunk boundary; comparing token
 spellings alone would miss this change (#272).
 
@@ -3420,7 +3604,9 @@ spellings alone would miss this change (#272).
   #109's comparison prints our stream with clang's spacing
   ([the fuzzing](preprocessor-fuzz.md), "Clang's `-P` printer, emulated").
 - Diagnostics include presumed locations, include stacks and macro backtraces
-  (#108, above). Source excerpts and carets remain unimplemented.
+  (#108, above), and clang's source lines, carets, producer-selected highlighted
+  ranges, independent note ranges and fix-it lines, and scratch-space excerpts
+  (#2376).
 - C++ (`-x c++`), dependency output (`-M`) aren't supported.
 - `-E`'s line markers for the pragma lines that a `_Pragma` without its `(`
   reads past (a directive's among a macro's arguments, another `_Pragma`'s):
@@ -3464,8 +3650,10 @@ spellings alone would miss this change (#272).
   an error at the backslash, both diagnosed where clang's lexer would read the
   UCN, as an invalid raw string literal's delimiter is: in active text, a
   directive's line, a macro's definition (once) and an unused argument, not in
-  a skipped group, a literal or a comment (`pp_named_ucn_at`,
-  `pp_diagnose_named_ucn`). In `#if`, a character constant's `\N{name}` is its
+  a literal or a comment (`pp_named_ucn_at`, `pp_diagnose_named_ucn`). A skipped
+  group still diagnoses an exact name's basic or control character, while its
+  malformed-name errors and extension warnings stay suppressed. In `#if`, a
+  character constant's `\N{name}` is its
   character (`pp_parse_named_ucn`), with clang's errors and notes at their
   bytes otherwise (a missing brace, an empty or unterminated name, a name not
   Unicode's with its "did you mean" notes, a basic or control character's
@@ -3473,8 +3661,7 @@ spellings alone would miss this change (#272).
   followed by `N`, or by a line splice) in the 64-byte chunks that
   refinement's scan marks as holding a backslash (`refine_tokens_chunks`,
   `pp_scan_named_ucn_chunks`), while they are in the caches, so that a chunk
-  without one costs nothing more; the scalar kernels' twin reads every byte
-  (`pp_scan_named_ucns`). Only a file with a candidate reads its bytes again
+  without one costs nothing more. Only a file with a candidate reads its bytes again
   and records the errors with its raw string literals' (`pp_record_named_ucns`).
   A first version, a scan of every byte of its own, added about 1 ms (3%) to
   `main.c`'s preprocessing on the 9700X (the refine phase 5.5 to 6.5 ms).
@@ -3534,9 +3721,24 @@ spellings alone would miss this change (#272).
   unit's first `#define` or `#undef` learns that no location can give it and
   clears the bit, which each `#pragma clang diagnostic` push, pop or mapping
   sets again, so the name, the table and the options are read only where it may
-  be given (`c_preprocessor_warning_possible_test.c`). Not given yet (#2222): `-Wgnu-line-marker`, whose place clang
-  reads under the numbering before the marker, and `-Wunused-macros`. Not clang's yet, for `\N` as for `\u`: the error of a basic
-  or control character's UCN in a skipped group, which clang gives; a UCN of a
+  be given (`c_preprocessor_warning_possible_test.c`). A `#define` in the main file itself, which nothing expands and
+  no `#ifdef`, `#ifndef` or live `defined` names, is clang's "macro is not used" (`-Wunused-macros`, off by default,
+  #2222, `pp_unused_macro_track`, clang's WarnIfUnused): at the macro's name, where its `#undef` or its redefinition
+  outside a system header replaces it while it is unused, else at the main file's end, in the order of clang's set of
+  the definitions' places (`pp_unused_insert`, clang's WarnUnusedMacroLocs, a `SmallDenseSet` whose buckets that order
+  follows: the key is the place's raw source location, its hash the key times 37, the probe linear and a deletion's
+  shift backward, as clang 23's LLVM has them). A `#pragma pop_macro` that replaces a definition takes its place out
+  without a warning. Only the main file's own definitions are tracked, not a header's nor those after a line marker
+  that enters a file, and the warning keeps the severity its place gave it, which clang reads at the end too. Off by
+  default, it costs a compile nothing more than #2547's bit at a `#define` and a test of one flag an expansion
+  (`Preprocessor.unused_tracking`, clear until the unit's first tracked definition). A GNU line marker is clang's
+  "this style of line directive is a GNU extension" (`-Wgnu-line-marker`, an extension off by default, in `-Wgnu` and
+  `-Wpedantic`, #2222, `pp_gnu_line_marker`): at its file name, or at its line's end without one, under the numbering
+  *before* its own note, which clang has because it prints the warning as it reads the marker. A diagnostic given
+  while `Preprocessor.diagnostic_line_notes` is set keeps that count (`PPDiagnosticRecord.line_notes`), and its
+  rendering presumes its place under those notes alone (`Preprocessor.presumed_note_limit`, `pp_presumed`,
+  `pp_line_note_at`), so a collected diagnostic reads the numbering its own run had.
+  Not clang's yet, for `\N` as for `\u`: a UCN of a
   character no identifier may have within one ("character <U+2603> not allowed
   in an identifier"), which clang reads into the identifier after that error.
   The candidates' search takes a backslash before `u` and `U` too, so a `\u`
@@ -3548,9 +3750,16 @@ spellings alone would miss this change (#272).
   reads whole, of a character below U+00A0 or a surrogate, is clang's error at
   its backslash (`BUSTER_PP_UCN_ERROR`, `pp_diagnose_ucn`): "character 'A'
   cannot be specified by a universal character name", "universal character
-  name refers to a control character" or "invalid universal character". Not
-  clang's yet: that error in a skipped group, which clang gives (`\u` and `\N`
-  alike).
+  name refers to a control character" or "invalid universal character". These
+  hard character errors remain in skipped groups (`pp_read_skipped_ucns`),
+  including inactive directive operands, as clang's raw lexer gives them.
+  The sparse raw-error records are read between conditional-structure reports
+  to retain source order, including after a header query re-lexes a condition.
+  Malformed-name and incomplete-UCN diagnostics, extension warnings, and the
+  contents of literals and comments stay suppressed there. Runtime fixtures
+  under `tests/preprocessor/raw-errors/` compare the complete diagnostic output
+  with Clang, including nested and unterminated groups, splices, trigraphs,
+  included files and presumed line numbers.
 - `-E -P` keeps no line numbers, so it doesn't move the token after a
   `_Pragma` that prints nothing to its own line, as clang's printer does when
   that token is on another line; `-E` with line markers does.
@@ -3595,7 +3804,7 @@ spellings alone would miss this change (#272).
 taskset -c 2 ./build/compiler benchmark-preprocessor --clang path/to/sqlite3.c
 taskset -c 2 ./build/compiler benchmark-preprocessor --clang -march=native -Isrc -fwrapv -funsigned-char \
     -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-./build/compiler -E [-P] [-dM] [-H] [-o file] [options] file.c
+./build/compiler -E [-P] [-dM] [-dD] [-dI] [-C|-CC] [-H] [-o file] [options] file.c
 ./build/compiler test-preprocessor --generate-targets   # c_predefines.c's generated tables, from clang
 ./build/compiler test-preprocessor --tables src path/to/libc
 taskset -c 2 ./build/compiler benchmark-preprocessor --tables path/to/libc

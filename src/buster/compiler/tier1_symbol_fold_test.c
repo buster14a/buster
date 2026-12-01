@@ -8,7 +8,7 @@
 // a conditional jump, whose PC32 addend covers the immediate's two bytes). One arm loads symbol 1 + 8 and the other
 // three symbols, adds them, stores x into symbol 1 + 8 and the thread-local 3, and the sum into symbol 2; the other
 // compares symbol 1's first byte with 3 (cmp byte ptr [rip + symbol], 3) and stores the truth value into symbol 4.
-// Both selection paths plan it with the access column: symbol 1's accesses and comparisons fold it, no node computes
+// With the access column, symbol 1's accesses and comparisons fold it, no node computes
 // its address, and the others' go through their sequences' registers. Without the column, every symbol folds, and the
 // consumer, given the column, refuses the plan. The code is certified and runs natively with its references resolved
 // here: the PC32s and the GOT loads against a data page after the code, the thread-locals' against this thread's own.
@@ -298,7 +298,6 @@ static void tier1_symbol_fold_straight(Tier1EmitTest* test)
     tier1_emit_test_expect(test, ready, "a straight-line load selects for the straight-line consumer");
     const Tier1EmitOptions options = {
         .register_mask = tier1_liveness_register_mask(),
-        .vector = true,
     };
     Tier1EmitResult emitted;
     const Tier1EmitError plain = ready ? tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
@@ -316,11 +315,13 @@ static void tier1_symbol_fold_straight(Tier1EmitTest* test)
 }
 
 // #2601: three indexed accesses of one global in one block, each made by the lowering with its own symbol's address and
-// its own sign extension of the index i: t[i] += v, then t[i + 8] read, the sum of both returned. Every pattern reads
-// the block's first address and extension, so neither repeats in the code: no node computes the later ones. `pad`
-// unused zero constants after the parameters move the accesses later: 62 puts the first address at node 64, the first
-// of the leaves' scan's second 64.
-static bool tier1_symbol_fold_repeated_function(Tier1EmitTest* test, IrFunction* function, uint32_t pad)
+// its own extension of the index i, `extension` (IR_ZEXT or IR_SEXT): t[i] += v, then t[i + 8] read, the sum of both
+// returned. Every pattern reads the block's first address and zero extension, so neither repeats in the code: no node
+// computes the later ones. The sign extensions request the parameter's signed storage (tier1_select_sign_parameter), so
+// its register holds their value, and every pattern reads the parameter itself (#2843): no node computes any of them.
+// `pad` unused zero constants after the parameters move the accesses later: 62 puts the first address at node 64, the
+// first of the leaves' scan's second 64.
+static bool tier1_symbol_fold_repeated_function(Tier1EmitTest* test, IrFunction* function, uint8_t extension, uint32_t pad)
 {
     const IrSizes sizes = {
         .instruction_count = 17 + pad,
@@ -351,7 +352,7 @@ static bool tier1_symbol_fold_repeated_function(Tier1EmitTest* test, IrFunction*
         for (uint32_t access = 0; access < 3; access += 1)
         {
             const uint32_t table = tier1_select_test_append(function, &next, IR_SYMBOL_ADDR, IR_PTR, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
-            const uint32_t extended = tier1_select_test_append(function, &next, IR_SEXT, IR_I64, index, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            const uint32_t extended = tier1_select_test_append(function, &next, extension, IR_I64, index, BUSTER_IR_NONE, BUSTER_IR_NONE);
             const uint32_t element = tier1_select_test_append(function, &next, IR_ADDRESS, IR_PTR, table, extended, access == 2 ? 1 : 0);
             if (access == 0)
             {
@@ -386,31 +387,32 @@ static void tier1_symbol_fold_repeated_tests(Tier1EmitTest* test)
 {
     for (uint32_t variant = 0; variant < 4; variant += 1)
     {
-        const uint32_t vector = variant & 1;
         // The nodes past the parameters' move by the padding.
-        const uint32_t at = (variant & 2) != 0 ? 62 : 0;
+        const uint32_t at = (variant & 1) != 0 ? 62 : 0;
+        const uint8_t extension = (variant & 2) != 0 ? IR_SEXT : IR_ZEXT;
         IrFunction function;
-        const bool created = tier1_symbol_fold_repeated_function(test, &function, at);
+        const bool created = tier1_symbol_fold_repeated_function(test, &function, extension, at);
         const bool valid = created && ir_verify(&function, &test->scratch, 0).error == IR_OK;
         tier1_emit_test_expect(test, valid, "the repeated indexed accesses' fixture is valid IR");
         Tier1SelectPlan plan;
         uint32_t node = BUSTER_IR_NONE;
         const bool planned = valid && tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
         // Unpadded, nodes 2 and 3 are the first address and extension, 7 and 8 the second's, 11 and 12 the third's; 10
-        // the store, and 6 and 15 the additions that take the loads 5 and 14 as their memory operands (#2602).
-        bool shared = planned && !plan.covered[at + 2] && !plan.covered[at + 3] && plan.covered[at + 7] && plan.covered[at + 8] && plan.covered[at + 11] && plan.covered[at + 12] &&
+        // the store, and 6 and 15 the additions that take the loads 5 and 14 as their memory operands (#2602). The index
+        // each access reads is the first zero extension, or the parameter 0 for the sign extensions (#2843).
+        const uint32_t index = extension == IR_SEXT ? 0 : at + 3;
+        bool shared = planned && !plan.covered[at + 2] && plan.covered[at + 3] == (extension == IR_SEXT) && plan.covered[at + 7] && plan.covered[at + 8] && plan.covered[at + 11] && plan.covered[at + 12] &&
                       plan.covered[at + 5] && plan.covered[at + 14] && plan.patterns[at + 6].rule == TIER1_RULE_LOAD_OPERAND && plan.patterns[at + 15].rule == TIER1_RULE_LOAD_OPERAND;
         const uint32_t accesses[3] = { at + 6, at + 10, at + 15 };
         for (uint32_t k = 0; shared && k < 3; k += 1)
         {
             const Tier1SelectPattern* pattern = &plan.patterns[accesses[k]];
             const uint32_t first = k == 1 ? 0 : 1;
-            shared = pattern->values[first] == at + 2 && pattern->values[first + 1] == at + 3 && pattern->displacement == (k == 2 ? 64 : 0) && !pattern->rip;
+            shared = pattern->values[first] == at + 2 && pattern->values[first + 1] == index && pattern->displacement == (k == 2 ? 64 : 0) && !pattern->rip;
         }
-        tier1_emit_test_expect(test, shared, "every indexed access reads its block's first symbol address and index extension");
+        tier1_emit_test_expect(test, shared, "every indexed access reads its block's first symbol address and index extension, or the index whose register holds it");
         const Tier1EmitOptions options = {
             .register_mask = tier1_liveness_register_mask(),
-            .vector = vector != 0,
             .rematerialize = true,
             .certify = true,
         };
@@ -457,16 +459,15 @@ static void tier1_symbol_fold_repeated_tests(Tier1EmitTest* test)
     }
 }
 
-// #2602: x + g and g + x, g symbol 1's I32 or I64 at 8, by both paths. The addition takes g as its memory operand,
+// #2602: x + g and g + x, g symbol 1's I32 or I64 at 8. The addition takes g as its memory operand,
 // rip-relative: no node loads it or computes its address, and the code's one memory access is the addition's, with the
 // symbol's one PC32. It runs natively against the sum C gives.
 static void tier1_symbol_fold_addition_tests(Tier1EmitTest* test)
 {
-    for (uint32_t variant = 0; variant < 8; variant += 1)
+    for (uint32_t variant = 0; variant < 4; variant += 1)
     {
-        const bool vector = (variant & 1) != 0;
-        const uint32_t order = (variant >> 1) & 1;
-        const uint8_t type = (variant & 4) != 0 ? IR_I64 : IR_I32;
+        const uint32_t order = variant & 1;
+        const uint8_t type = (variant & 2) != 0 ? IR_I64 : IR_I32;
         const IrSizes sizes = {
             .instruction_count = 6,
             .block_count = 1,
@@ -502,7 +503,6 @@ static void tier1_symbol_fold_addition_tests(Tier1EmitTest* test)
         tier1_emit_test_expect(test, folded, "an addition takes a symbol's load as its rip-relative memory operand");
         const Tier1EmitOptions options = {
             .register_mask = tier1_liveness_register_mask(),
-            .vector = vector,
             .rematerialize = true,
             .certify = true,
         };
@@ -553,10 +553,9 @@ static void tier1_symbol_fold_addition_tests(Tier1EmitTest* test)
 
 static void tier1_symbol_fold_tests(Tier1EmitTest* test)
 {
-    for (uint32_t variant = 0; variant < 4; variant += 1)
+    for (uint32_t variant = 0; variant < 2; variant += 1)
     {
-        const bool vector = (variant & 1) != 0;
-        const bool pointer = (variant & 2) != 0;
+        const bool pointer = (variant & 1) != 0;
         IrFunction function;
         const bool created = tier1_symbol_fold_function(test, &function);
         const bool valid = created && ir_verify(&function, &test->scratch, 0).error == IR_OK;
@@ -565,7 +564,6 @@ static void tier1_symbol_fold_tests(Tier1EmitTest* test)
         const bool dominated = valid && tier1_terminal_dominance(test, &function, &dominance);
         const Tier1EmitOptions options = {
             .register_mask = tier1_liveness_register_mask(),
-            .vector = vector,
             .rematerialize = true,
             .certify = true,
             .frame_flags = pointer ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0,
@@ -583,7 +581,7 @@ static void tier1_symbol_fold_tests(Tier1EmitTest* test)
         const Tier1EmitError mismatch = every ? tier1_emit_function(&all, &options, test->allowed, &test->output, &test->scratch, &refused, &node) : TIER1_EMIT_OK;
         tier1_emit_test_expect(test, mismatch == TIER1_EMIT_INVALID, "the consumer refuses a folded symbol its column reaches indirectly");
         Tier1SelectPlan plan;
-        const bool planned = dominated && tier1_select_plan_access(&function, &dominance, tier1_symbol_fold_access, BUSTER_ARRAY_LENGTH(tier1_symbol_fold_access), &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
+        const bool planned = dominated && tier1_select_plan_access(&function, &dominance, tier1_symbol_fold_access, BUSTER_ARRAY_LENGTH(tier1_symbol_fold_access), 0, &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
         const bool shaped = planned && tier1_symbol_fold_shape(&plan) && plan.symbol_access == tier1_symbol_fold_access;
         tier1_emit_test_expect(test, shaped, "a direct symbol folds into its accesses and comparison from another block; GOT and thread-local ones don't");
         if (planned && !shaped && test->failures < 20)

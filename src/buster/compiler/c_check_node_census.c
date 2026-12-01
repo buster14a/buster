@@ -10,7 +10,10 @@
 //   build/compiler measure-node-machine [--list N] [--shadow [--scalar] [--verify] [--fused] [--interleave N] [--facts | --facts-lean | --facts-loads]
 //                                       [--facts-operators] [--facts-reads] [--facts-packed] [--facts-window N] [--front | --front-first] [--front-lean]
 //                                       [--front-warm] [--front-types] [--front-sweeps] [--front-tests] [--front-tests-last] [--passes N]
-//                                       [--front-facts] [--front-window] [--window-tests] [--window-contexts] [--repeat N]] [preprocessor options]
+//                                       [--front-facts] [--front-window] [--window-tests] [--window-contexts] [--window-rows [--window-counter FAMILY EVENT]] [--repeat N]
+//                                       [--front-alone | --front-alone-split | --front-alone-first] [--bodies] [--statement-controls]
+//                                       [--produce | --produce-lean]]
+//                                       [preprocessor options]
 //                                       file...
 //
 // A full expression is a tree of the tasks' pops under one root: a pop that a statement's control pushed (an expression
@@ -38,7 +41,7 @@
 // in sizeof's operand, or alignof of an expression; a narrowing conversion that changes a constant, a division by zero, a
 // shift by a constant out of range or of a negative constant, a null pointer dereferenced, a constant subscript outside
 // its array (its end allowed under `&`), a comparison with a constant outside its other operand's range in their common
-// type or at a bound by an ordering, a non-literal null; parentheses (an assignment as a condition, a comparison in a
+// type or at a bound by an ordering, an equality of a floating constant and a floating operand, a non-literal null; parentheses (an assignment as a condition, a comparison in a
 // bitwise operator, a `!` before a comparison, a shift of a sum, a chained comparison, a shift in a truth context); a
 // discarded value without an effect, or a discarded call whose callee asks for its result (warn_unused_result, const,
 // pure, or a const or pure builtin's name); a self-assignment; a return of a local's address or array; a for
@@ -53,7 +56,9 @@
 // The report counts, per test, the expressions and evaluated nodes it refuses (any), those it alone refuses (only) and
 // those it refuses first in the list's order (first); the step's gate (the set's share of the nodes, and the share the
 // silence tests refuse of all the nodes); the expressions and nodes taken by root kind; the bodies taken whole; and the
-// events' warnings found in expressions. --list N prints the first N expressions each test refuses, by file and line.
+// events' warnings found in expressions. The separate event inventory counts every retained event record, including
+// those outside all counted spans. --list N prints the first N expressions each test refuses and the first N outside
+// events per warning, by file and line.
 //
 // --shadow is step 1 (below, node_shadow_expression): the node machine (c_check_node_machine.c) run on every expression
 // the census takes, compared with the pipeline's records and entries, and timed.
@@ -105,6 +110,8 @@ typedef enum NodeCensusTest
     NODE_CENSUS_UNSEQUENCED,
     NODE_CENSUS_REGION,
     NODE_CENSUS_UNMODELED,
+    NODE_CENSUS_ORDER,
+    NODE_CENSUS_TAUTOLOGY,
     NODE_CENSUS_TESTS,
 } NodeCensusTest;
 
@@ -142,6 +149,8 @@ static const char* const node_census_test_names[NODE_CENSUS_TESTS] = {
     [NODE_CENSUS_UNSEQUENCED] = "unsequenced",
     [NODE_CENSUS_REGION] = "region",
     [NODE_CENSUS_UNMODELED] = "unmodeled-warning",
+    [NODE_CENSUS_ORDER] = "pointer-integer-order",
+    [NODE_CENSUS_TAUTOLOGY] = "cfg-tautology",
 };
 
 // The roots by the control that pushed them.
@@ -232,6 +241,7 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_UNUSED_COMPARISON] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_UNUSED_VALUE] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_LOGICAL_NOT_PARENTHESES] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_PARENTHESES] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_EMPTY_BODY] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_SELF_ASSIGN] = NODE_CENSUS_WARNING_TESTED,
@@ -249,6 +259,10 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_FORMAT_EXTRA_ARGS] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_FORMAT_INSUFFICIENT_ARGS] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_FORMAT_INVALID_SPECIFIER] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_FORMAT_SIGNEDNESS] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_FORMAT_NONLITERAL] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_FORMAT_ZERO_LENGTH] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_EMPTY_CASE_RANGE] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_GCC_COMPAT] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_GNU_ALIGNOF_EXPRESSION] = NODE_CENSUS_WARNING_TESTED,
@@ -354,6 +368,38 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_ATOMIC_ACCESS] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_CXX_ZERO_SIZE_RECORD] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_ZERO_LENGTH_ARRAY] = NODE_CENSUS_WARNING_OUTSIDE,
+    // The CFG builder's observer's (#2990): the operators its rules may decide (node_census_tautology).
+    [CHECK_WARNING_ID_TAUTOLOGICAL_BITWISE_COMPARE] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_TAUTOLOGICAL_OVERLAP_COMPARE] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_TAUTOLOGICAL_NEGATION_COMPARE] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_CONSTANT_LOGICAL_OPERAND] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_STRING_PLUS_CHAR] = NODE_CENSUS_WARNING_TESTED,
+    // Any floating conversion to a lower rank, constant or not (#1875), off by default: a unit that enables it is refused whole.
+    [CHECK_WARNING_ID_IMPLICIT_FLOAT_CONVERSION] = NODE_CENSUS_WARNING_WHOLE,
+    // A declaration's cleanup attribute's, the reader's (c_check_cleanup_input.c).
+    [CHECK_WARNING_ID_ALIGN_MISMATCH] = NODE_CENSUS_WARNING_OUTSIDE,
+    // Any integer conversion to a floating type (#3339), off by default: a unit that enables it is refused whole. Its
+    // constant's change, on by default, is the constant tests' (node_census_constant_changes).
+    [CHECK_WARNING_ID_IMPLICIT_INT_FLOAT_CONVERSION] = NODE_CENSUS_WARNING_WHOLE,
+    [CHECK_WARNING_ID_IMPLICIT_CONST_INT_FLOAT_CONVERSION] = NODE_CENSUS_WARNING_TESTED,
+    // Any floating conversion to a higher rank (#3339), off by default: refused whole.
+    [CHECK_WARNING_ID_DOUBLE_PROMOTION] = NODE_CENSUS_WARNING_WHOLE,
+    // (Only at a library call, which NODE_CENSUS_CALLEE refuses, or a builtin's node, which NODE_CENSUS_OPERATOR does, #2914.)
+    [CHECK_WARNING_ID_ABSOLUTE_VALUE] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_INT_TO_POINTER_CAST] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_INT_TO_VOID_POINTER_CAST] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_TAUTOLOGICAL_SELF_COMPARE] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_POINTER_BOOL_CONVERSION] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_TAUTOLOGICAL_POINTER_COMPARE] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_STRING_COMPARE] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_NONNULL] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_FORTIFY_SOURCE] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_SIZEOF_POINTER_MEMACCESS] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_PARENTHESES_EQUALITY] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_SWITCH_BOOL] = NODE_CENSUS_WARNING_OUTSIDE,
+    [CHECK_WARNING_ID_CHAR_SUBSCRIPTS] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_SIZEOF_ARRAY_ARGUMENT] = NODE_CENSUS_WARNING_EVENTS,
+    [CHECK_WARNING_ID_MISSING_VARIABLE_DECLARATIONS] = NODE_CENSUS_WARNING_OUTSIDE,
 };
 
 // Which of the warnings the silence tests stand for the unit enables anywhere (check_common_enabled): the actions' warning
@@ -365,19 +411,37 @@ struct NodeCensusPolicy
     uint32_t action_ignored_bits;
     bool enums;
     bool sign_compare;
+    bool self_compare;
+    bool string_compare;
+    bool pointer_compare;
+    bool pointer_bool;
+    bool parentheses_equality;
+    bool char_subscript;
+    bool fortify;
+    bool sizeof_memaccess;
     bool pointer_casts;
+    // -Wint-to-pointer-cast or -Wint-to-void-pointer-cast (#2914, node_census_int_pointer_cast).
+    bool int_pointer_casts;
+    // An ordered comparison of a pointer with an integer (CHECK_WARNING_ID_ORDERED_POINTER_INTEGER, #3201).
+    bool ordered;
     bool void_dereference;
     bool string_plus_int;
+    // Any of the CFG builder's observer's three (#2990).
+    bool tautology;
+    bool string_plus_char;
     bool packed_member;
     bool unevaluated;
     bool alignof_expression;
     bool sizeof_decay;
     bool constant_conversion;
+    bool constant_logical;
     bool division;
     bool shifts;
     bool null_dereference;
     bool array_bounds;
     bool tautological;
+    // -Wliteral-range's floating comparison with a literal (#1875), on by default.
+    bool literal_range;
     bool non_literal_null;
     bool parentheses;
     bool logical_not;
@@ -405,6 +469,18 @@ struct NodeCensusRecord
     uint32_t line;
     NodeCensusRoot root;
     uint64_t tests;
+    // Where an event refuses it (NODE_CENSUS_EVENT), the event's warning: CHECK_WARNING_ID_COUNT for one that is none of
+    // its tokens' span's.
+    uint32_t event;
+};
+
+typedef struct NodeCensusEvents NodeCensusEvents;
+struct NodeCensusEvents
+{
+    uint64_t kept;
+    uint64_t outside;
+    uint64_t unlocated;
+    uint64_t listed;
 };
 
 // The totals over the files.
@@ -438,6 +514,9 @@ struct NodeCensus
     uint64_t listed[NODE_CENSUS_TESTS];
     // The warning events found in expressions, by ID (NODE_CENSUS_EVENT's), all the IDs past the array's in its last.
     uint64_t event_ids[CHECK_WARNING_ID_COUNT + 1];
+    // Every kept record in the four event views, whether any counted expression's span contains its token. This is
+    // independent of event_ids, which names only the first event that refuses each expression.
+    NodeCensusEvents events[CHECK_WARNING_ID_COUNT];
     uint64_t largest;
     // The expressions with a system header's macro's tokens in a user's expression, and their nodes, and of those the ones
     // taken otherwise: what the design's system-macro test would refuse, counted apart (see node_census_report).
@@ -481,20 +560,22 @@ struct NodeCensusScratch
     uint32_t* type_ranges;
     const uint8_t* own_types;
     const uint8_t* own_properties;
-    uint8_t own_classes[128];
+    _Alignas(64) uint8_t own_classes[128];
     uint8_t own_operand_bits[128];
-    uint8_t own_copies[128];
-    uint8_t own_always[128];
     uint8_t own_sends[128];
     uint8_t own_quiets[128];
     uint8_t own_quiet_pairs[64];
     uint8_t own_tree_marks[128];
     uint8_t own_tree_firsts[128];
+    uint8_t common_operators[64];
     uint8_t own_tree_sends[128];
     uint8_t own_roots[128];
     // Whether a call may be left out of the loop's list: not in a unit whose calls' test has something for each
     // (-Wtype-safety's type tags).
     bool own_calls_quiet;
+    // Whether a cast to a pointer of an operand that is no pointer once converted goes to its test (#2914,
+    // node_census_int_pointer_cast): with -Wint-to-pointer-cast or -Wint-to-void-pointer-cast.
+    bool own_int_pointer_casts;
     // With the reader's verify, the operators the loop left out of the expression at hand's list for their constants, as
     // its lists' words are; else null. And whether each record the tree's tests read that no listed operator has as
     // an operand has its test run all the same.
@@ -503,10 +584,16 @@ struct NodeCensusScratch
     // The declared type of the object whose initializer the current expression is, where the caller gives it (0
     // otherwise): at reader time, and after the pipeline for a root the lowering never popped, which no control names.
     TypeId given_declared;
+    // And that object's declaration's token, where the caller gives it for the pipeline's tests of a root the lowering
+    // never popped (BUSTER_CHECK_NONE otherwise, and at reader time, whose events' span is its caller's to widen).
+    uint32_t given_declaration;
     // Per token: whether a kept warning event is at it, as a running count (events before it), token_count + 1 entries.
     uint32_t* event_prefix;
     // Per token, the first event's ID there (UINT32_MAX for none), for the report's histogram.
     uint32_t* event_ids;
+    // Union of the counted expressions' inclusive token spans, one bit per token. No warning ID is collapsed here:
+    // the inventory visits every event record after every body has contributed its spans.
+    uint64_t* covered_tokens;
     // Per token, whether it is a `&` of a packed record's member that the reader found (CheckInput.packed_members) and
     // didn't suppress: the member lookup's answer, which the machine reads with the member's offset.
     uint8_t* packed;
@@ -557,6 +644,11 @@ struct NodeCensusScratch
     // The current expression's temporaries' locals, by their number on the tape, and how many it has met.
     uint32_t* temporary_locals;
     uint32_t temporary_count;
+    // --bodies: the body's entries as its controls and its roots' tapes make them (node_bodies_begin), or none; and the
+    // same from the tapes kept before the walk (node_bodies_kept).
+    struct NodeBodies* bodies;
+    struct NodeBodies* bodies_kept;
+    struct NodeTwin* twin;
     // The current expression's records' consumers, for the fused sweep's census (node_shadow_fusion).
     uint32_t* consumers;
     // --fused: the three sweeps' tape, labels' entries and calls' records, kept for the comparison with the one sweep's
@@ -596,19 +688,36 @@ static NodeCensusPolicy node_census_policy(const Preprocessor* pp, const CheckIn
                    check_common_enabled(pp, input, CHECK_WARNING_ID_ENUM_FLOAT_CONVERSION, false) ||
                    check_common_enabled(pp, input, CHECK_WARNING_ID_ANON_ENUM_ENUM_CONVERSION, false) ||
                    check_common_enabled(pp, input, CHECK_WARNING_ID_IMPLICIT_ENUM_ENUM_CAST, false);
+    policy.self_compare = check_common_enabled(pp, input, CHECK_WARNING_ID_TAUTOLOGICAL_SELF_COMPARE, false);
+    policy.string_compare = check_common_enabled(pp, input, CHECK_WARNING_ID_STRING_COMPARE, false);
+    policy.pointer_compare = check_common_enabled(pp, input, CHECK_WARNING_ID_TAUTOLOGICAL_POINTER_COMPARE, false);
+    policy.pointer_bool = check_common_enabled(pp, input, CHECK_WARNING_ID_POINTER_BOOL_CONVERSION, false);
+    policy.parentheses_equality = check_common_enabled(pp, input, CHECK_WARNING_ID_PARENTHESES_EQUALITY, false);
+    policy.fortify = check_common_enabled(pp, input, CHECK_WARNING_ID_FORTIFY_SOURCE, false);
+    policy.sizeof_memaccess = check_common_enabled(pp, input, CHECK_WARNING_ID_SIZEOF_POINTER_MEMACCESS, false);
+    policy.char_subscript = check_common_enabled(pp, input, CHECK_WARNING_ID_CHAR_SUBSCRIPTS, true);
     policy.sign_compare = check_common_enabled(pp, input, CHECK_WARNING_ID_SIGN_COMPARE, true);
+    policy.int_pointer_casts = check_common_enabled(pp, input, CHECK_WARNING_ID_INT_TO_POINTER_CAST, false) ||
+                               check_common_enabled(pp, input, CHECK_WARNING_ID_INT_TO_VOID_POINTER_CAST, false);
     policy.pointer_casts = check_common_enabled(pp, input, CHECK_WARNING_ID_POINTER_TO_INT_CAST, false) ||
                            check_common_enabled(pp, input, CHECK_WARNING_ID_VOID_POINTER_TO_INT_CAST, false) ||
                            check_common_enabled(pp, input, CHECK_WARNING_ID_POINTER_TO_ENUM_CAST, false) ||
                            check_common_enabled(pp, input, CHECK_WARNING_ID_VOID_POINTER_TO_ENUM_CAST, false);
+    policy.ordered = check_common_enabled(pp, input, CHECK_WARNING_ID_ORDERED_POINTER_INTEGER, false);
     policy.void_dereference = check_common_enabled(pp, input, CHECK_WARNING_ID_VOID_PTR_DEREFERENCE, false);
     policy.string_plus_int = check_common_enabled(pp, input, CHECK_WARNING_ID_STRING_PLUS_INT, false);
+    policy.tautology = check_common_enabled(pp, input, CHECK_WARNING_ID_TAUTOLOGICAL_BITWISE_COMPARE, true) ||
+                       check_common_enabled(pp, input, CHECK_WARNING_ID_TAUTOLOGICAL_OVERLAP_COMPARE, true) ||
+                       check_common_enabled(pp, input, CHECK_WARNING_ID_TAUTOLOGICAL_NEGATION_COMPARE, true);
+    policy.string_plus_char = check_common_enabled(pp, input, CHECK_WARNING_ID_STRING_PLUS_CHAR, false);
     policy.packed_member = check_common_enabled(pp, input, CHECK_WARNING_ID_ADDRESS_OF_PACKED_MEMBER, false);
     policy.unevaluated = check_common_enabled(pp, input, CHECK_WARNING_ID_UNEVALUATED_EXPRESSION, false);
     policy.alignof_expression = check_common_enabled(pp, input, CHECK_WARNING_ID_GNU_ALIGNOF_EXPRESSION, false);
     policy.sizeof_decay = check_common_enabled(pp, input, CHECK_WARNING_ID_SIZEOF_ARRAY_DECAY, false);
     policy.constant_conversion = check_common_enabled(pp, input, CHECK_WARNING_ID_CONSTANT_CONVERSION, false) ||
-                                 check_common_enabled(pp, input, CHECK_WARNING_ID_LITERAL_CONVERSION, false);
+                                 check_common_enabled(pp, input, CHECK_WARNING_ID_LITERAL_CONVERSION, false) ||
+                                 check_common_enabled(pp, input, CHECK_WARNING_ID_IMPLICIT_CONST_INT_FLOAT_CONVERSION, false);
+    policy.constant_logical = check_common_enabled(pp, input, CHECK_WARNING_ID_CONSTANT_LOGICAL_OPERAND, false);
     policy.division = check_common_enabled(pp, input, CHECK_WARNING_ID_DIVISION_BY_ZERO, false);
     policy.shifts = check_common_enabled(pp, input, CHECK_WARNING_ID_SHIFT_COUNT_NEGATIVE, false) ||
                     check_common_enabled(pp, input, CHECK_WARNING_ID_SHIFT_COUNT_OVERFLOW, false) ||
@@ -618,6 +727,7 @@ static NodeCensusPolicy node_census_policy(const Preprocessor* pp, const CheckIn
     policy.tautological = check_common_enabled(pp, input, CHECK_WARNING_ID_TAUTOLOGICAL_CONSTANT_COMPARE, false) ||
                           check_common_enabled(pp, input, CHECK_WARNING_ID_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE, false);
     policy.non_literal_null = check_common_enabled(pp, input, CHECK_WARNING_ID_NON_LITERAL_NULL, false);
+    policy.literal_range = check_common_enabled(pp, input, CHECK_WARNING_ID_LITERAL_RANGE, false);
     policy.parentheses = check_common_enabled(pp, input, CHECK_WARNING_ID_PARENTHESES, false);
     policy.logical_not = check_common_enabled(pp, input, CHECK_WARNING_ID_LOGICAL_NOT_PARENTHESES, false);
     policy.shift_parentheses = check_common_enabled(pp, input, CHECK_WARNING_ID_SHIFT_OP_PARENTHESES, false);
@@ -636,6 +746,13 @@ static NodeCensusPolicy node_census_policy(const Preprocessor* pp, const CheckIn
                          input->type_tags->declaration_count != 0;
     // A demoted or ignored default-error conversion is made only at a relaxed token, and warned of there (#1963).
     policy.unmodeled |= input->relaxed_tokens;
+    // And two attributes whose warnings no test stands for (#3201), each a fact of the unit the reader has before its
+    // coded walk. x86's interrupt and no_caller_saved_registers, read on any declaration (CheckInput.interrupt_calls):
+    // every other call in such a function's body warns (-Wexcessive-regsave, check_input_interrupt_calls), and a call of
+    // an interrupt routine is an error. And noderef, where the unit spells it at all (the reader reserves the column
+    // then, c_check_input.c): a dereference warns by its operand's declaration's type's annotation, which a typedef, a
+    // member or a cast may give it (check_input_noderef_graph), and no node's type says.
+    policy.unmodeled |= input->interrupt_calls || check_sparse_wide_present(input->noderef_types);
     for (uint32_t id = 0; id < CHECK_WARNING_ID_COUNT; id += 1)
     {
         const uint8_t class = node_census_warning_classes[id];
@@ -661,10 +778,13 @@ static bool node_census_events(NodeCensusScratch* s, const CheckCorpusPath* path
     const uint32_t count = program->parser->tokens.count;
     s->event_prefix = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 1);
     s->event_ids = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 1);
+    const uint64_t words = ((uint64_t)count + 63) / 64;
+    s->covered_tokens = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words + 1);
     s->packed = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1);
-    const bool room = s->event_prefix != NULL && s->event_ids != NULL && s->packed != NULL;
+    const bool room = s->event_prefix != NULL && s->event_ids != NULL && s->covered_tokens != NULL && s->packed != NULL;
     if (room)
     {
+        memset(s->covered_tokens, 0, (words + 1) * sizeof(uint64_t));
         memset(s->packed, 0, (uint64_t)count + 1);
         const CheckInput* input = program->input;
         for (uint32_t i = 0; i < input->packed_member_count; i += 1)
@@ -813,7 +933,11 @@ static uint8_t node_census_kind(const TypeTable* types, TypeId type)
     return type != 0 ? type_kind(types, node_census_base(types, type)) : BUSTER_TYPE_KIND_NONE;
 }
 
-// A complex, _BitInt, atomic, vector, half-precision or __float128 type: the values the machine has no kind for.
+// A complex, _BitInt, atomic, vector, half-precision or __float128 type: the values the machine has no kind for. And an
+// object's type in a segment's address space (#3205; 256, 257 and 258, x86's %gs, %fs and %ss, as check_lower_segment
+// has them, an array's element's too): the lowering gives each load and store at such an object its segment's
+// override (check_lower_access), which the machine's rows have no entry for. A unit without an extended qualifier
+// (TypeTable.extended, nearly every one) asks nothing of a type.
 static bool node_census_special_type(const TypeTable* types, TypeId type)
 {
     const bool atomic = type != 0 && type_kind(types, type_strip_aligned(types, type)) == BUSTER_TYPE_KIND_ATOMIC;
@@ -823,7 +947,9 @@ static bool node_census_special_type(const TypeTable* types, TypeId type)
                               kind == BUSTER_TYPE_KIND_EXT_VECTOR;
     const bool special_code = base == BUSTER_TYPE_BUILTIN(BUSTER_TYPE_CODE_FLOAT16) || base == BUSTER_TYPE_BUILTIN(BUSTER_TYPE_CODE_HALF) ||
                               base == BUSTER_TYPE_BUILTIN(BUSTER_TYPE_CODE_BF16) || base == BUSTER_TYPE_BUILTIN(BUSTER_TYPE_CODE_FLOAT128);
-    return atomic || special_kind || special_code;
+    const uint32_t space = type != 0 && types->extended && type_is_valid(types, type) ? type_address_space(type_object_qualifiers(types, type)) : 0;
+    const bool segment = space >= BUSTER_TYPE_SPACE_TARGET + 256 && space <= BUSTER_TYPE_SPACE_TARGET + 258;
+    return atomic || special_kind || special_code || segment;
 }
 
 static bool node_census_aggregate(const TypeTable* types, TypeId type)
@@ -890,18 +1016,24 @@ static TypeId node_census_function_type(const TypeTable* types, TypeId type)
 // reads as one, for the census's code to decide), and an array.
 #define BUSTER_NODE_CENSUS_TYPE_VOID_POINTEE 0x40u
 #define BUSTER_NODE_CENSUS_TYPE_ARRAY 0x80u
+// A value that is a pointer once an operator converts it as an operand (check_action_operand_value's): a pointer's, an
+// array's, and a function's (#3201). A function's type has a pointer's bit and the void pointee's with it, as
+// nullptr_t's has: no plain pointer's byte (the quiet rule's kind is the pointer's bit alone), and what asks for a
+// pointer to void reads the type itself.
+#define BUSTER_NODE_CENSUS_TYPE_CONVERTS (BUSTER_NODE_CENSUS_TYPE_POINTER | BUSTER_NODE_CENSUS_TYPE_ARRAY)
 
 static __attribute__((noinline)) uint8_t node_census_type_bits_make(const TypeTable* types, TypeId type)
 {
     const uint8_t kind = node_census_kind(types, type);
     const TypeId pointee = kind == BUSTER_TYPE_KIND_POINTER ? type_unqualified(type_strip_aligned(types, type_element(types, node_census_base(types, type)))) : 0;
     const bool void_pointee = kind == BUSTER_TYPE_KIND_NULLPTR || (kind == BUSTER_TYPE_KIND_POINTER && type_kind(types, pointee) == BUSTER_TYPE_KIND_VOID);
+    const bool function = kind == BUSTER_TYPE_KIND_FUNCTION;
     const uint8_t bits = (uint8_t)(BUSTER_NODE_CENSUS_TYPE_KNOWN | (node_census_special_type(types, type) ? BUSTER_NODE_CENSUS_TYPE_SPECIAL : 0) |
                                    (node_census_aggregate(types, type) ? BUSTER_NODE_CENSUS_TYPE_AGGREGATE : 0) |
                                    (node_census_enum(types, type) ? BUSTER_NODE_CENSUS_TYPE_ENUM : 0) |
                                    (node_census_floating(types, type) ? BUSTER_NODE_CENSUS_TYPE_FLOATING : 0) |
-                                   (node_census_pointer(types, type) ? BUSTER_NODE_CENSUS_TYPE_POINTER : 0) |
-                                   (void_pointee ? BUSTER_NODE_CENSUS_TYPE_VOID_POINTEE : 0) | (type_kind_is_array(kind) ? BUSTER_NODE_CENSUS_TYPE_ARRAY : 0));
+                                   (node_census_pointer(types, type) || function ? BUSTER_NODE_CENSUS_TYPE_POINTER : 0) |
+                                   (void_pointee || function ? BUSTER_NODE_CENSUS_TYPE_VOID_POINTEE : 0) | (type_kind_is_array(kind) ? BUSTER_NODE_CENSUS_TYPE_ARRAY : 0));
     return bits;
 }
 
@@ -999,6 +1131,16 @@ static bool node_census_attributed(const CheckInput* input, uint32_t declaration
     return found;
 }
 
+// Whether a declaration token has a list of diagnose_if's or enable_if's conditions (CheckInput.condition_declarations,
+// #3201): its own or an earlier redeclaration's, which it inherits (c_check_condition.c), though no attribute of its own
+// or of its entity's first declaration says so. A call of the name reads that list after the graph's run
+// (check_input_condition_call). A use that is no call is diagnosed before the walk (check_input_condition_uses), and
+// its event refuses its expression. A unit without the attributes has no list.
+static bool node_census_conditioned(const CheckInput* input, uint32_t declaration)
+{
+    return input->condition_declaration_count != 0 && check_condition_declaration(input, declaration) != NULL;
+}
+
 // The visible declaration of the name at `token`, or BUSTER_CHECK_NONE.
 static uint32_t node_census_declaration(const CheckProgram* program, uint32_t token)
 {
@@ -1014,10 +1156,10 @@ static const CheckInputAttributeKind node_census_flagged_kinds[] = {
 };
 
 static const CheckInputAttributeKind node_census_callee_kinds[] = {
-    CHECK_ATTRIBUTE_FORMAT, CHECK_ATTRIBUTE_FORMAT_ARG, CHECK_ATTRIBUTE_SENTINEL, CHECK_ATTRIBUTE_RETURNS_TWICE, CHECK_ATTRIBUTE_DIAGNOSE_IF,
+    CHECK_ATTRIBUTE_FORMAT, CHECK_ATTRIBUTE_FORMAT_ARG, CHECK_ATTRIBUTE_FORMAT_MATCHES, CHECK_ATTRIBUTE_SENTINEL, CHECK_ATTRIBUTE_RETURNS_TWICE, CHECK_ATTRIBUTE_DIAGNOSE_IF,
     CHECK_ATTRIBUTE_ENABLE_IF, CHECK_ATTRIBUTE_ERROR, CHECK_ATTRIBUTE_WARNING, CHECK_ATTRIBUTE_DEPRECATED, CHECK_ATTRIBUTE_UNAVAILABLE,
     CHECK_ATTRIBUTE_OVERLOADABLE, CHECK_ATTRIBUTE_PASS_OBJECT_SIZE, CHECK_ATTRIBUTE_PASS_DYNAMIC_OBJECT_SIZE, CHECK_ATTRIBUTE_THREAD_SAFETY,
-    CHECK_ATTRIBUTE_NODEREF, CHECK_ATTRIBUTE_INTERRUPT,
+    CHECK_ATTRIBUTE_NODEREF, CHECK_ATTRIBUTE_INTERRUPT, CHECK_ATTRIBUTE_NONNULL, CHECK_ATTRIBUTE_RETURNS_NONNULL,
 };
 
 static const CheckInputAttributeKind node_census_result_kinds[] = {
@@ -1052,7 +1194,8 @@ static __attribute__((noinline)) uint8_t node_census_declaration_facts_make(cons
     {
         const String8 spelled = { .pointer = (char*)intern_bytes(s->pp->table, name), .length = intern_length(s->pp->table, name) };
         const bool callee = check_common_format_index(spelled, &s->pp->options) != UINT32_MAX ||
-                            node_census_attributed(input, declaration, node_census_callee_kinds, BUSTER_ARRAY_LENGTH(node_census_callee_kinds));
+                            node_census_attributed(input, declaration, node_census_callee_kinds, BUSTER_ARRAY_LENGTH(node_census_callee_kinds)) ||
+                            node_census_conditioned(input, declaration);
         facts |= callee ? BUSTER_NODE_CENSUS_DECLARATION_CALLEE : 0;
     }
     else
@@ -1162,6 +1305,18 @@ static bool node_census_string(const CheckProgram* program, uint32_t node)
            program->parser->tokens.kinds[token] == PARSE_KIND_STRING;
 }
 
+// A character literal plus a character pointer can warn independently of a string literal's integer addition (#2406).
+// The graph drops parentheses, so this conservatively refuses a parenthesized character literal too.
+static bool node_census_character_addition(const CheckProgram* program, uint32_t first, uint32_t second, TypeId first_type, TypeId second_type)
+{
+    const CheckGraph* graph = &program->input->graph;
+    const Parser* parser = program->parser;
+    const uint32_t first_token = first < graph->count && graph->ops[first] == CHECK_OP_VALUE ? graph->tokens[first] : BUSTER_CHECK_NONE;
+    const uint32_t second_token = second < graph->count && graph->ops[second] == CHECK_OP_VALUE ? graph->tokens[second] : BUSTER_CHECK_NONE;
+    return (first_token < parser->tokens.count && parser->tokens.kinds[first_token] == PARSE_KIND_CHARACTER && check_common_character_pointer(program->types, second_type)) ||
+           (second_token < parser->tokens.count && parser->tokens.kinds[second_token] == PARSE_KIND_CHARACTER && check_common_character_pointer(program->types, first_type));
+}
+
 // The object a node names for the unsequenced and self-assignment tests: a VALUE's object, or a member's of such a value
 // (not through a pointer) by its offset, as clang's sequence checker follows them; 0 for none.
 static uint64_t node_census_named_object(const NodeCensusScratch* s, uint32_t node)
@@ -1209,22 +1364,21 @@ static uint32_t node_census_local_object(const NodeCensusScratch* s, uint32_t no
 
 // Whether the value a return gives is a local's address, followed through conversions, casts, a comma's value, a
 // conditional's arms and pointer arithmetic: an address of a local, or a local array's value, which decays to it. The
-// operands followed wait in a list of BUSTER_NODE_CENSUS_FOLLOWED (a deeper tree's further nodes are refused).
-#define BUSTER_NODE_CENSUS_FOLLOWED 64u
+// operands followed wait in the walk's stack (NodeCensusScratch.stack, free once the expression is walked), which has
+// room for each of the expression's nodes once: every operand is followed, however deep the tree (a list of 64 refused a
+// sum of more operands, which the tests on the window, asked only where an address is taken, never did: #3201).
 static bool node_census_returns_address(const NodeCensusScratch* s, uint32_t root)
 {
     const CheckProgram* program = s->program;
     const CheckGraph* graph = &program->input->graph;
     const TypeTable* types = program->types;
-    uint32_t pending[BUSTER_NODE_CENSUS_FOLLOWED];
+    uint32_t* const pending = s->stack;
     uint32_t count = 0;
-    uint32_t visited = 0;
     bool result = false;
     pending[count++] = root;
     while (count != 0 && !result)
     {
         const uint32_t node = pending[--count];
-        visited += 1;
         if (node < graph->count)
         {
             const CheckOp op = graph->ops[node];
@@ -1243,11 +1397,8 @@ static bool node_census_returns_address(const NodeCensusScratch* s, uint32_t roo
             }
             else
             {
-                // A tree past the list's room, or past as many visits, is refused rather than followed.
-                result = count + 2 > BUSTER_NODE_CENSUS_FOLLOWED || visited > BUSTER_NODE_CENSUS_FOLLOWED;
-                pending[count] = first;
-                count += !result;
-                if (second != BUSTER_CHECK_NONE && !result)
+                pending[count++] = first;
+                if (second != BUSTER_CHECK_NONE)
                 {
                     pending[count++] = second;
                 }
@@ -1267,6 +1418,155 @@ static bool node_census_comparison(CheckOp op)
     return op >= CHECK_OP_LESS && op <= CHECK_OP_NOT_EQUAL;
 }
 
+// Whether operand `node` may be a constant clang's checkIncorrectBitwiseOrOperator reads: a literal (a number or a
+// character, one that `-` takes, or a cast's of either) or an enumerator's name.
+static bool node_census_literal(const CheckProgram* program, uint32_t node)
+{
+    const CheckGraph* graph = &program->input->graph;
+    const CheckInput* input = program->input;
+    uint32_t at = node < graph->count && graph->ops[node] == CHECK_OP_CAST ? graph->operand0[node] : node;
+    at = at < graph->count && graph->ops[at] == CHECK_OP_NEGATIVE ? graph->operand0[at] : at;
+    const uint32_t token = at < graph->count && graph->ops[at] == CHECK_OP_VALUE ? graph->tokens[at] : BUSTER_CHECK_NONE;
+    const uint8_t kind = token < program->parser->tokens.count ? program->parser->tokens.kinds[token] : 0;
+    const uint32_t declaration = node_census_declaration(program, token);
+    return kind == PARSE_KIND_NUMBER || kind == PARSE_KIND_CHARACTER ||
+           (declaration < input->token_count && input->declaration_kinds[declaration] == C_BINDING_ENUMERATOR);
+}
+
+// Whether two operands may be the same to clang's isSameComparisonOperand, by their operators and names alone: two names
+// of one declaration, or two members or two elements (whose bases and indices it compares too).
+static bool node_census_same_operand(const CheckProgram* program, uint32_t one, uint32_t two)
+{
+    const CheckGraph* graph = &program->input->graph;
+    const CheckOp first = one < graph->count ? graph->ops[one] : CHECK_OP_COUNT;
+    const CheckOp second = two < graph->count ? graph->ops[two] : CHECK_OP_COUNT;
+    const uint32_t name_one = first == CHECK_OP_VALUE ? node_census_declaration(program, graph->tokens[one]) : BUSTER_CHECK_NONE;
+    const uint32_t name_two = second == CHECK_OP_VALUE ? node_census_declaration(program, graph->tokens[two]) : BUSTER_CHECK_NONE;
+    const bool member_one = first == CHECK_OP_MEMBER || first == CHECK_OP_ARROW;
+    const bool member_two = second == CHECK_OP_MEMBER || second == CHECK_OP_ARROW;
+    return (name_one != BUSTER_CHECK_NONE && name_one == name_two) || (member_one && member_two) || (first == CHECK_OP_SUBSCRIPT && second == CHECK_OP_SUBSCRIPT);
+}
+
+// A comparison of an operand with a literal or an enumerator (node_census_literal), one of its operands alone, as clang's
+// tryNormalizeBinaryOperator finds one: that operand, or BUSTER_CHECK_NONE for another node.
+static uint32_t node_census_compared(const CheckProgram* program, uint32_t node)
+{
+    const CheckGraph* graph = &program->input->graph;
+    const bool comparison = node < graph->count && node_census_comparison(graph->ops[node]);
+    const bool left = comparison && node_census_literal(program, graph->operand0[node]);
+    const bool right = comparison && node_census_literal(program, graph->operand1[node]);
+    return left != right ? (left ? graph->operand1[node] : graph->operand0[node]) : BUSTER_CHECK_NONE;
+}
+
+// One comparison node_census_compared takes, as checkIncorrectLogicOperator reads it (check_cfg_normalize's): its
+// operator as `variable OP constant`, and its constant converted to the comparison's type (an enumerator's in its own),
+// by the census's view of the node's types and values. False where the census can't tell (a floating comparison, a
+// constant it doesn't know), which its caller takes as one that may decide.
+static bool node_census_constant_pair(const NodeCensusScratch* s, uint32_t node, CheckCfgComparison* comparison, bool* enumerator)
+{
+    const CheckProgram* program = s->program;
+    const CheckGraph* graph = &program->input->graph;
+    const TypeTable* types = program->types;
+    const uint32_t a = graph->operand0[node];
+    const uint32_t b = graph->operand1[node];
+    const bool left = node_census_literal(program, a);
+    const uint32_t constant = left ? a : b;
+    const CheckOp op = graph->ops[node];
+    const TypeId one = type_unqualified(type_strip_aligned(types, node_view_type(s, a)));
+    const TypeId two = type_unqualified(type_strip_aligned(types, node_view_type(s, b)));
+    const bool integers = (type_kind(types, one) == BUSTER_TYPE_KIND_INTEGER || type_kind(types, one) == BUSTER_TYPE_KIND_ENUM) &&
+                          (type_kind(types, two) == BUSTER_TYPE_KIND_INTEGER || type_kind(types, two) == BUSTER_TYPE_KIND_ENUM);
+    // (The usual arithmetic conversions of two integer types make no type: the table is only read.)
+    const TypeId common = integers ? type_unqualified(type_usual_arithmetic((TypeTable*)types, one, two)) : 0;
+    const uint32_t token = graph->ops[constant] == CHECK_OP_VALUE ? graph->tokens[constant] : BUSTER_CHECK_NONE;
+    const uint32_t declaration = node_census_declaration(program, token);
+    *enumerator = declaration < program->input->token_count && program->input->declaration_kinds[declaration] == C_BINDING_ENUMERATOR;
+    const TypeId valued = *enumerator ? type_unqualified(type_strip_aligned(types, node_view_type(s, constant))) : common;
+    __int128 value = 0;
+    uint32_t width = 0;
+    bool sign = false;
+    const bool known = common != 0 && node_census_integer_constant(s, constant, &value) && node_census_integer(types, valued, &width, &sign) && width != 0;
+    *comparison = (CheckCfgComparison){
+        .op = !left ? op : op == CHECK_OP_GREATER ? CHECK_OP_LESS : op == CHECK_OP_GREATER_EQUAL ? CHECK_OP_LESS_EQUAL : op == CHECK_OP_LESS ? CHECK_OP_GREATER :
+                           op == CHECK_OP_LESS_EQUAL ? CHECK_OP_GREATER_EQUAL : op,
+        .width = width,
+        .is_signed = sign,
+        .bits = known ? (unsigned __int128)value & check_action_mask(width) : 0,
+    };
+    return known;
+}
+
+// Whether checkIncorrectLogicOperator may decide a logical operator of two comparisons of one operand with constants
+// (`either` an `||`): both constants of one kind, width and signedness, whose five values decide it (check_cfg_analyze),
+// or ones the census can't tell.
+static bool node_census_overlap(const NodeCensusScratch* s, uint32_t first, uint32_t second, bool either)
+{
+    CheckCfgComparison one = { 0 };
+    CheckCfgComparison two = { 0 };
+    bool enumerator_one = false;
+    bool enumerator_two = false;
+    const bool known = node_census_constant_pair(s, first, &one, &enumerator_one) && node_census_constant_pair(s, second, &two, &enumerator_two);
+    bool result = !known;
+    if (known && enumerator_one == enumerator_two && one.width == two.width && one.is_signed == two.is_signed)
+    {
+        const uint32_t width = one.width;
+        const unsigned __int128 mask = check_action_mask(width);
+        const unsigned __int128 smallest = one.is_signed ? ((unsigned __int128)1 << (width - 1)) & mask : 0;
+        const unsigned __int128 largest = one.is_signed ? mask >> 1 : mask;
+        const unsigned __int128 lower = check_cfg_compare(CHECK_OP_LESS, one.bits, two.bits, width, one.is_signed) ? one.bits : two.bits;
+        const unsigned __int128 values[5] = { smallest, one.bits, (lower + 1) & mask, two.bits, largest };
+        bool reported = false;
+        result = check_cfg_analyze(either, &one, &two, values, NULL, &reported) != BUSTER_CHECK_CFG_UNKNOWN;
+    }
+    return result;
+}
+
+// Whether node `node` is an operator clang's CFG builder's observer may hear of (#2990, c_check_common_cfg.c), by its
+// operators, names and constants: an equality of a bitwise `&` or `|`, a `|` of one literal or enumerator
+// (node_census_literal), and a logical operator of a value and its negation or of two comparisons of one operand with
+// constants that decide it (node_census_overlap), where the operands may be the same (node_census_same_operand).
+static bool node_census_tautology(const NodeCensusScratch* s, uint32_t node)
+{
+    const CheckProgram* program = s->program;
+    const CheckGraph* graph = &program->input->graph;
+    const CheckOp op = node < graph->count ? graph->ops[node] : CHECK_OP_COUNT;
+    const uint32_t a = op != CHECK_OP_COUNT ? graph->operand0[node] : BUSTER_CHECK_NONE;
+    const uint32_t b = op != CHECK_OP_COUNT ? graph->operand1[node] : BUSTER_CHECK_NONE;
+    const CheckOp first = a < graph->count ? graph->ops[a] : CHECK_OP_COUNT;
+    const CheckOp second = b < graph->count ? graph->ops[b] : CHECK_OP_COUNT;
+    const bool bitwise = first == CHECK_OP_BIT_AND || first == CHECK_OP_BIT_OR || second == CHECK_OP_BIT_AND || second == CHECK_OP_BIT_OR;
+    const bool equality = (op == CHECK_OP_EQUAL || op == CHECK_OP_NOT_EQUAL) && bitwise;
+    const bool bitwise_or = op == CHECK_OP_BIT_OR && node_census_literal(program, a) != node_census_literal(program, b);
+    const bool logical_op = op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR;
+    const uint32_t negated = logical_op && first == CHECK_OP_NOT ? graph->operand0[a] : logical_op && second == CHECK_OP_NOT ? graph->operand0[b] : BUSTER_CHECK_NONE;
+    const uint32_t compared_one = logical_op ? node_census_compared(program, a) : BUSTER_CHECK_NONE;
+    const uint32_t compared_two = logical_op ? node_census_compared(program, b) : BUSTER_CHECK_NONE;
+    const bool logical = (negated != BUSTER_CHECK_NONE && node_census_same_operand(program, negated, first == CHECK_OP_NOT ? b : a)) ||
+                         (compared_one != BUSTER_CHECK_NONE && compared_two != BUSTER_CHECK_NONE && node_census_same_operand(program, compared_one, compared_two) &&
+                          node_census_overlap(s, a, b, op == CHECK_OP_LOGICAL_OR));
+    return equality || bitwise_or || logical;
+}
+
+// Whether an ordered comparison of the nodes `a` and `b` is one of a pointer with an integer, which the compiler warns of
+// after the graph's run (check_warning_ordered_event, #3201): its test, of the operands as the action converts them
+// (check_action_operand_value: an array's and a function's value is a pointer). Exactly one is a pointer, and the other
+// an integer that is no null pointer constant (check_action_null, of its value before the conversion, which changes
+// neither an integer's type nor its constant).
+static bool node_census_ordered(const NodeCensusScratch* s, uint32_t a, uint32_t b)
+{
+    const TypeTable* types = s->program->types;
+    const CheckValue left = node_view_value(s, a);
+    const CheckValue right = node_view_value(s, b);
+    const uint8_t left_kind = type_is_valid(types, left.type) ? check_action_kind(types, left.type) : BUSTER_TYPE_KIND_NONE;
+    const uint8_t right_kind = type_is_valid(types, right.type) ? check_action_kind(types, right.type) : BUSTER_TYPE_KIND_NONE;
+    const bool left_pointer = left_kind == BUSTER_TYPE_KIND_POINTER || left_kind == BUSTER_TYPE_KIND_FUNCTION || type_kind_is_array(left_kind);
+    const bool right_pointer = right_kind == BUSTER_TYPE_KIND_POINTER || right_kind == BUSTER_TYPE_KIND_FUNCTION || type_kind_is_array(right_kind);
+    const CheckValue* integer = left_pointer ? &right : &left;
+    const bool result = left_pointer != right_pointer && type_is_valid(types, integer->type) && check_action_is_integer(types, integer->type) &&
+                        !check_action_null(types, integer, 0);
+    return result;
+}
+
 // Whether `token` was written in a system header, as the common warnings find it (check_common_severity): the graph's
 // mark, or the preprocessor's level at the token's place.
 static bool node_census_system(const NodeCensusScratch* s, uint32_t token)
@@ -1275,14 +1575,32 @@ static bool node_census_system(const NodeCensusScratch* s, uint32_t token)
     const Parser* parser = program->parser;
     const Preprocessor* pp = s->pp;
     bool system = check_graph_system_token(&program->input->graph, token);
-    if (!system && pp->output.locations != NULL && token < parser->tokens.count && parser->tokens.sources[token] < pp->output.count)
+    if (!system && pp->output.locations != NULL && token < parser->tokens.count && parse_source_index(&parser->tokens, token) < pp->output.count)
     {
-        system = pp_system_level_at(pp, pp->output.locations[parser->tokens.sources[token]]) != BUSTER_PP_USER_FILE;
+        system = pp_system_level_at(pp, pp->output.locations[parse_source_index(&parser->tokens, token)]) != BUSTER_PP_USER_FILE;
     }
     return system;
 }
 
 // Whether `op` has a code of the machine's (docs/node-machine.md, "T: bind and type").
+// -Wint-to-pointer-cast's and -Wint-to-void-pointer-cast's test (#2914, check_warning_graph_int_pointer_cast's): a cast
+// `node` to a pointer (an _Atomic one's value type too) of an operand of an integer type narrower than a pointer, no
+// bool's or enumeration's, that is no integer constant expression.
+static bool node_census_int_pointer_cast(const NodeCensusScratch* s, uint32_t node)
+{
+    const CheckGraph* graph = &s->program->input->graph;
+    const TypeTable* types = s->program->types;
+    const uint32_t operand = graph->operand0[node];
+    const TypeId target = node_view_type(s, node);
+    const TypeId pointer = target != 0 ? type_conversion_operand(types, type_unqualified(type_strip_aligned(types, target))) : 0;
+    const TypeId source = operand < graph->count ? node_view_type(s, operand) : 0;
+    const TypeId integer = source != 0 ? type_unqualified(type_strip_aligned(types, source)) : 0;
+    const uint8_t kind = integer != 0 ? type_kind(types, integer) : BUSTER_TYPE_KIND_NONE;
+    const bool narrow = (kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_BIT_INT) && integer != BUSTER_TYPE_BOOL && type_size(types, integer) < 8;
+    const bool ice = narrow && node_view_constant_kind(s, operand) == CHECK_CONSTANT_INTEGER && (node_view_flags(s, operand) & BUSTER_CHECK_ICE) != 0;
+    return pointer != 0 && type_kind(types, type_strip_aligned(types, pointer)) == BUSTER_TYPE_KIND_POINTER && narrow && !ice;
+}
+
 static bool node_census_coded(CheckOp op)
 {
     const bool result = op <= CHECK_OP_CONDITION || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN);
@@ -1363,6 +1681,7 @@ static bool node_census_unsequenced(const NodeCensusScratch* s, uint32_t count, 
 // Whether a discarded node gives -Wunused-value or its kin, following the discard down a comma's and a conditional's
 // operands: a value without an effect, or a call whose callee asks for its result. A cast to void is explicit. The
 // operands followed wait in a list of BUSTER_NODE_CENSUS_FOLLOWED (a deeper tree is refused).
+#define BUSTER_NODE_CENSUS_FOLLOWED 64u
 static bool node_census_discarded(const NodeCensusScratch* s, uint32_t root)
 {
     const CheckProgram* program = s->program;
@@ -1390,13 +1709,22 @@ static bool node_census_discarded(const NodeCensusScratch* s, uint32_t root)
                 pending[count] = op == CHECK_OP_COMMA ? graph->operand1[node] : graph->operand2[node];
                 count += !result;
             }
+            else if (op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR)
+            {
+                // Its right operand's value is what is discarded (clang's Expr::isUnusedResultAWarning): `a && f() + 1;`.
+                result = count + 1 > BUSTER_NODE_CENSUS_FOLLOWED || visited > BUSTER_NODE_CENSUS_FOLLOWED;
+                pending[count] = graph->operand1[node];
+                count += !result;
+            }
             else if (op == CHECK_OP_CALL)
             {
                 result = s->policy.unused_result && node_census_wants_result(s, node);
             }
             else if (!(op == CHECK_OP_CAST && to_void) && !node_census_modifies(op) && !to_void)
             {
-                result = (s->policy.unused_value || s->policy.unused_comparison) && (node_view_flags(s, node) & BUSTER_CHECK_SIDE_EFFECT) == 0;
+                // An operator whose own value is discarded, whatever its operands do: `p[f()];` is warned of as `p[i];`
+                // is.
+                result = s->policy.unused_value || s->policy.unused_comparison;
             }
         }
     }
@@ -1443,20 +1771,45 @@ static bool node_census_constant_changes(const NodeCensusScratch* s, uint32_t op
     }
     else if (!result && target != 0 && kind == CHECK_CONSTANT_INTEGER && node_census_floating(types, target))
     {
-        // Exact where its significant bits fit the type's significand: float's 24, double's 53, long double's 64.
+        // Exact where its significant bits fit the type's significand: __bf16's 8, _Float16's and __fp16's 11, float's 24,
+        // double's 53, long double's 64, __float128's 113 (-Wimplicit-const-int-float-conversion, #3339).
         const TypeId base = node_census_base(types, target);
-        const uint32_t precision = base == BUSTER_TYPE_BUILTIN(BUSTER_TYPE_CODE_FLOAT) ? 24 : base == BUSTER_TYPE_BUILTIN(BUSTER_TYPE_CODE_DOUBLE) ? 53 : 64;
+        const uint32_t precision = base == BUSTER_TYPE_BF16 ? 8 : base == BUSTER_TYPE_FLOAT16 || base == BUSTER_TYPE_HALF ? 11 :
+                                   base == BUSTER_TYPE_BUILTIN(BUSTER_TYPE_CODE_FLOAT) ? 24 : base == BUSTER_TYPE_BUILTIN(BUSTER_TYPE_CODE_DOUBLE) ? 53 :
+                                   base == BUSTER_TYPE_FLOAT128 ? 113 : 64;
         const bool known = node_census_integer_constant(s, operand, &value);
-        const uint64_t magnitude = value < 0 ? (uint64_t)(-value) : (uint64_t)value;
-        const uint32_t span = magnitude != 0 ? 64 - (uint32_t)__builtin_clzll(magnitude) - (uint32_t)__builtin_ctzll(magnitude) : 0;
+        const unsigned __int128 magnitude = value < 0 ? -(unsigned __int128)value : (unsigned __int128)value;
+        const uint64_t high = (uint64_t)(magnitude >> 64);
+        const uint64_t low = (uint64_t)magnitude;
+        const uint32_t top = high != 0 ? 128 - (uint32_t)__builtin_clzll(high) : low != 0 ? 64 - (uint32_t)__builtin_clzll(low) : 0;
+        const uint32_t bottom = low != 0 ? (uint32_t)__builtin_ctzll(low) : high != 0 ? 64 + (uint32_t)__builtin_ctzll(high) : 0;
+        const uint32_t span = magnitude != 0 ? top - bottom : 0;
         result = !known || span > precision;
+    }
+    return result;
+}
+
+// Whether the compiler warns of node `source`'s value converted to `destination` as a null pointer constant that is no
+// literal (-Wnon-literal-null-conversion, #3012): check_warning_null_event's own test of the value, called and not
+// restated (a pointer's destination; an integer constant expression of an integer type that is no bool, of value zero,
+// with no fault; and no literal's flag). Its test of the tokens, by which a lone number in parentheses is a literal, is
+// not asked: a number's leaf has the literal's flag (check_input_literal_value) and parentheses make no node. An
+// unevaluated operand's warning, which the compiler drops, is refused all the same.
+static bool node_census_null_warned(const NodeCensusScratch* s, uint32_t source, TypeId destination)
+{
+    bool result = false;
+    if (node_view_has(s, source))
+    {
+        const CheckValue value = node_view_value(s, source);
+        result = check_warning_null_integer(s->program->types, destination, &value) && (value.flags & BUSTER_CHECK_LITERAL_ZERO) == 0;
     }
     return result;
 }
 
 // The silence test of constants at node `node`: its operands' conversions, a division by zero, a shift's constant count or
 // negative operand, a null dereference, a constant subscript outside its array, a comparison with a constant outside or at
-// the bound of its other operand's type, a non-literal null converted to a pointer.
+// the bound of its other operand's type, a non-literal null converted to a pointer (an assignment's, an initialization's
+// or a conversion's source, and a call's argument, each to the type its node converts it to).
 static bool node_census_constant_tests(const NodeCensusScratch* s, uint32_t node)
 {
     const CheckProgram* program = s->program;
@@ -1490,7 +1843,10 @@ static bool node_census_constant_tests(const NodeCensusScratch* s, uint32_t node
     {
         bool sign = false;
         const uint32_t width = a < graph->count ? node_census_width(types, node_view_type(s, a), &sign) : 0;
-        const uint32_t promoted = width < 32 ? 32 : width;
+        // (A compound shift's count is tested against its first operand's own type, check_common_shift_warning's: no
+        // promotion widens it.)
+        const bool compound = op == CHECK_OP_SHIFT_LEFT_ASSIGN || op == CHECK_OP_SHIFT_RIGHT_ASSIGN;
+        const uint32_t promoted = width < 32 && !compound ? 32 : width;
         result = node_census_integer_constant(s, b, &value) && (value < 0 || width == 0 || value >= promoted);
         const bool left_constant = node_census_integer_constant(s, a, &value);
         result |= (op == CHECK_OP_SHIFT_LEFT || op == CHECK_OP_SHIFT_LEFT_ASSIGN) && left_constant && value < 0;
@@ -1522,6 +1878,15 @@ static bool node_census_constant_tests(const NodeCensusScratch* s, uint32_t node
         // `&a[N]` is the array's end, which C allows: an address of a subscript may be one past its last element.
         const bool addressed = s->parents[node] != BUSTER_CHECK_NONE && graph->ops[s->parents[node]] == CHECK_OP_ADDRESS;
         result = sized && node_census_integer_constant(s, index, &value) && (value < 0 || value > (__int128)length || (value == (__int128)length && !addressed));
+    }
+    // -Wliteral-range's floating comparison (#1875, check_common_float_comparisons): an equality of a floating constant and a
+    // floating operand, whatever its value (the literal's form and its exactness are the warning's own tests).
+    for (uint32_t side = 0; policy->literal_range && (op == CHECK_OP_EQUAL || op == CHECK_OP_NOT_EQUAL) && side < 2 && !result; side += 1)
+    {
+        const uint32_t constant = side == 0 ? a : b;
+        const uint32_t other = side == 0 ? b : a;
+        result = constant < graph->count && other < graph->count && node_view_constant_kind(s, constant) == CHECK_CONSTANT_FLOATING &&
+                 node_census_kind(types, node_view_type(s, other)) == BUSTER_TYPE_KIND_FLOATING;
     }
     if (policy->tautological && node_census_comparison(op) && !result)
     {
@@ -1567,10 +1932,13 @@ static bool node_census_constant_tests(const NodeCensusScratch* s, uint32_t node
     }
     if (policy->non_literal_null && (op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE || op == CHECK_OP_CONVERT) && !result)
     {
-        const uint32_t source = op == CHECK_OP_ASSIGN ? b : a;
-        const bool to_pointer = node_census_pointer(types, node_view_type(s, node));
-        result = to_pointer && source < graph->count && graph->ops[source] != CHECK_OP_VALUE && graph->ops[source] != CHECK_OP_CAST &&
-                 node_census_integer_constant(s, source, &value) && value == 0;
+        // The source's slot and its conversion's type, as the compiler's pass is given them (check_input_warning_graph).
+        const uint32_t slot = op == CHECK_OP_ASSIGN ? 1 : 0;
+        result = node_census_null_warned(s, slot == 1 ? b : a, node_view_converted(s, node, slot));
+    }
+    for (uint32_t i = 0; policy->non_literal_null && op == CHECK_OP_CALL && !result && i < graph->argument_counts[node]; i += 1)
+    {
+        result = node_census_null_warned(s, graph->argument_nodes[graph->argument_offsets[node] + i], node_view_argument_converted(s, node, i));
     }
     return result;
 }
@@ -1593,6 +1961,124 @@ static bool node_census_constants(const NodeCensusScratch* s, uint32_t node)
         constant = argument < graph->count && node_view_has(s, argument) && node_view_constant_kind(s, argument) != CHECK_CONSTANT_NONE;
     }
     return constant && node_census_constant_tests(s, node);
+}
+
+// A scalar's existing value with a completed const-object receipt read at the logical expression's source cut.
+// This is the lvalue conversion's proof alone: no folding, allocation or type interning. In particular a mutable
+// named object is not a constant merely because its designator has a known address.
+static CheckValue node_census_logical_value(const NodeCensusScratch* s, uint32_t node, uint32_t completion)
+{
+    const TypeTable* types = s->program->types;
+    CheckValue value = node_view_value(s, node);
+    if (value.category == CHECK_LVALUE)
+    {
+        CheckValue loaded = { 0 };
+        const bool volatile_read = (type_qualifiers(value.type) & BUSTER_TYPE_VOLATILE) != 0 || (value.flags & BUSTER_CHECK_VOLATILE_PART) != 0;
+        const bool known = !volatile_read && value.fault == CHECK_FAULT_NONE &&
+                           (value.flags & (BUSTER_CHECK_INACTIVE_UNION_READ | BUSTER_CHECK_CONST_READ_RESTRICTED)) == 0 &&
+                           (value.constant_kind == CHECK_CONSTANT_ADDRESS || (value.flags & BUSTER_CHECK_BIT_FIELD) != 0) &&
+                           check_const_load(types, &s->program->input->const_values, value.object, value.offset, value.object_bit_offset,
+                                            value.bit_width, value.type, completion, &loaded);
+        if (known)
+        {
+            check_action_inherit(&loaded, &value);
+            value = loaded;
+        }
+        else if (volatile_read || value.constant_kind == CHECK_CONSTANT_ADDRESS || (value.flags & BUSTER_CHECK_ICE) == 0)
+        {
+            value.constant_kind = CHECK_CONSTANT_NONE;
+        }
+    }
+    return value;
+}
+
+// A required runtime operand proves that this integer expression cannot be an independently evaluated constant.
+// Only ordinary calls, writes and scalar leaves prove that fact; arithmetic and casts require their operands, a
+// conditional requires its condition, and a comma requires its discarded value too. Never descend through an
+// address, sizeof or a short-circuit operator. Unknown shapes and a proof past this bounded frontier refuse below.
+static bool node_census_logical_runtime(const NodeCensusScratch* s, uint32_t root, uint32_t completion)
+{
+    const CheckGraph* graph = &s->program->input->graph;
+    uint32_t pending[BUSTER_NODE_CENSUS_FOLLOWED];
+    uint32_t count = 0;
+    uint32_t visited = 0;
+    bool result = false;
+    pending[count++] = root;
+    while (count != 0 && visited < BUSTER_NODE_CENSUS_FOLLOWED && !result)
+    {
+        const uint32_t node = pending[--count];
+        visited += 1;
+        const CheckOp op = graph->ops[node];
+        if (op == CHECK_OP_VALUE && check_action_is_scalar(s->program->types, node_view_type(s, node)))
+        {
+            const CheckValue value = node_census_logical_value(s, node, completion);
+            result = !check_value_evaluated_constant(&value) || (value.flags & BUSTER_CHECK_INVALID_CONSTANT) != 0;
+        }
+        else if (node_census_modifies(op) || (op == CHECK_OP_CALL &&
+                 (graph->members == NULL || (graph->members[node] & BUSTER_CHECK_LIBRARY_CALL) == 0)))
+        {
+            result = true;
+        }
+        else
+        {
+            const bool unary = op == CHECK_OP_POSITIVE || op == CHECK_OP_NEGATIVE || op == CHECK_OP_NOT || op == CHECK_OP_BIT_NOT ||
+                               op == CHECK_OP_CAST || op == CHECK_OP_CONVERT || op == CHECK_OP_CONDITION || op == CHECK_OP_CONDITIONAL ||
+                               op == CHECK_OP_DEREFERENCE || op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW;
+            const bool binary = (op >= CHECK_OP_ADD && op <= CHECK_OP_BIT_XOR) || op == CHECK_OP_COMMA || op == CHECK_OP_SUBSCRIPT;
+            const uint32_t operands[] = { graph->operand0[node], graph->operand1[node] };
+            for (uint32_t i = 0; i < (binary ? 2u : unary ? 1u : 0u) && count < BUSTER_NODE_CENSUS_FOLLOWED; i += 1)
+            {
+                if (operands[i] < node && node_view_has(s, operands[i]))
+                {
+                    pending[count++] = operands[i];
+                }
+            }
+        }
+    }
+    return result;
+}
+
+// -Wconstant-logical-operand is produced after the reader-time census. Source exclusions and Boolean right operands
+// prove silence immediately; so does a required runtime operand. Other integer expressions may become constants
+// only when the warning pass replays const-object reads, and are conservatively refused by the constant test.
+// Both census forms call this one predicate, including when neither runtime operand has a constant payload.
+static bool node_census_constant_logical(const NodeCensusScratch* s, uint32_t node)
+{
+    const CheckInput* input = s->program->input;
+    const CheckGraph* graph = &input->graph;
+    const Parser* parser = s->program->parser;
+    const TypeTable* types = s->program->types;
+    const CheckOp op = graph->ops[node];
+    const uint32_t a = graph->operand0[node];
+    const uint32_t b = graph->operand1[node];
+    const uint32_t token = graph->tokens[node];
+    bool result = false;
+    if (s->policy.constant_logical && (op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR) &&
+        a < graph->count && b < graph->count && node_view_has(s, a) && node_view_has(s, b) && token < parser->tokens.count)
+    {
+        const TypeId left = node_view_type(s, a);
+        const TypeId right = node_view_type(s, b);
+        const bool integers = check_action_is_integer(types, left) && check_action_is_integer(types, right);
+        const bool boolean_type = type_unqualified(type_strip_aligned(types, left)) == BUSTER_TYPE_BOOL ||
+                                  type_unqualified(type_strip_aligned(types, right)) == BUSTER_TYPE_BOOL;
+        const bool macro = parser->tokens.flags != NULL && (parser->tokens.flags[token] & BUSTER_PP_FROM_MACRO) != 0;
+        const bool enumerator = check_input_logical_enumerator(input, parser, token != 0 ? token - 1 : BUSTER_CHECK_NONE, token) ||
+                                check_input_logical_enumerator(input, parser, token + 1, token);
+        const CheckOp inner = graph->ops[b];
+        const bool boolean_op = node_census_comparison(inner) || inner == CHECK_OP_NOT || inner == CHECK_OP_LOGICAL_AND ||
+                                inner == CHECK_OP_LOGICAL_OR || inner == CHECK_OP_CONDITION;
+        if (integers && !boolean_type && !macro && !enumerator && !boolean_op)
+        {
+            const uint32_t completion = graph->source_positions != NULL && graph->source_positions[node] != 0 ? graph->source_positions[node] : token + 1;
+            const CheckValue value = node_census_logical_value(s, b, completion);
+            uint32_t width = 0;
+            bool sign = false;
+            const bool boolean_value = value.constant_kind == CHECK_CONSTANT_INTEGER && node_census_integer(types, right, &width, &sign) &&
+                                       (value.integer == 0 || value.integer == 1);
+            result = !boolean_value && !node_census_logical_runtime(s, b, completion);
+        }
+    }
+    return result;
 }
 
 // check_common_atomic_member's test of member access `node`, with its operand's type read through the view: whether
@@ -1635,8 +2121,271 @@ static inline uint64_t node_census_leaf(const NodeCensusScratch* s, uint32_t nod
     return (compound ? UINT64_C(1) << NODE_CENSUS_COMPOUND_LITERAL : 0) | (flagged ? UINT64_C(1) << NODE_CENSUS_DECLARATION : 0);
 }
 
-// The tests of node `node` of the current expression (`root` its root, `context` its root's kind), as bits of
-// NodeCensusTest.
+// The common warnings inspect the written operands before conversion. Keep their candidates on the
+// graph path, where declaration history, source grouping and call contracts are available.
+static bool node_census_common_candidate(const NodeCensusPolicy* policy, CheckOp op)
+{
+    const bool truth = op == CHECK_OP_NOT || op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR ||
+                       op == CHECK_OP_CONDITION || op == CHECK_OP_CONDITIONAL;
+    return ((policy->self_compare || policy->string_compare || policy->pointer_compare || policy->parentheses_equality) && node_census_comparison(op)) ||
+           (policy->pointer_bool && (truth || op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE || op == CHECK_OP_CONVERT || op == CHECK_OP_CALL)) ||
+           ((policy->fortify || policy->sizeof_memaccess) && op == CHECK_OP_CALL) || (policy->char_subscript && op == CHECK_OP_SUBSCRIPT);
+}
+
+// The packed window holds an expression's operands consecutively and its control root separately.
+// Read the same type, object and null-constant facts there as in the stream or T's reader-time records.
+typedef struct NodeCommonWindow NodeCommonWindow;
+struct NodeCommonWindow
+{
+    const NodeFactsRecord* operands;
+    const NodeFactsRecord* root_record;
+    uint32_t first;
+    uint32_t count;
+    uint32_t root;
+};
+
+static inline const NodeFactsRecord* node_common_record(const NodeCommonWindow* window, uint32_t node)
+{
+    return node == window->root ? window->root_record :
+           node - window->first < window->count ? &window->operands[node - window->first] : NULL;
+}
+
+static inline TypeId node_common_type(const NodeCensusScratch* s, const NodeCommonWindow* window, uint32_t node)
+{
+    if (window == NULL)
+    {
+        return node_view_type(s, node);
+    }
+    const NodeFactsRecord* record = node_common_record(window, node);
+    return record != NULL ? record->type : 0;
+}
+
+static inline uint32_t node_common_object(const NodeCensusScratch* s, const NodeCommonWindow* window, uint32_t node)
+{
+    if (window == NULL)
+    {
+        return node_view_object(s, node);
+    }
+    const NodeFactsRecord* record = node_common_record(window, node);
+    return record != NULL ? record->object : 0;
+}
+
+static inline CheckValue node_common_value(const NodeCensusScratch* s, const NodeCommonWindow* window, uint32_t node)
+{
+    if (window == NULL)
+    {
+        return node_view_value(s, node);
+    }
+    const NodeFactsRecord* record = node_common_record(window, node);
+    return record == NULL ? (CheckValue){ 0 } : (CheckValue){
+        .type = record->type, .flags = record->flags, .constant_kind = (record->standing >> 2) & 7u, .integer = record->payload,
+    };
+}
+
+// The pointer's source form, before its truth conversion or comparison. Ordinary pointer
+// variables can be null. Only pointer parameters and call results can acquire a nonnull contract.
+static bool node_census_known_pointer(const NodeCensusScratch* s, const NodeCommonWindow* window, uint32_t node)
+{
+    const CheckProgram* program = s->program;
+    const CheckInput* input = program->input;
+    const CheckGraph* graph = &input->graph;
+    node = check_common_bool_expression(graph, node);
+    const CheckOp op = node < graph->count ? graph->ops[node] : CHECK_OP_COUNT;
+    const uint8_t kind = node < graph->count ? node_census_kind(program->types, node_common_type(s, window, node)) : BUSTER_TYPE_KIND_NONE;
+    bool candidate = op == CHECK_OP_ADDRESS || kind == BUSTER_TYPE_KIND_FUNCTION || type_kind_is_array(kind);
+    if (kind == BUSTER_TYPE_KIND_POINTER && (op == CHECK_OP_CALL || op == CHECK_OP_VALUE))
+    {
+        const uint32_t named = op == CHECK_OP_CALL ? check_common_callee_source(graph, graph->operand0[node], NULL) : node;
+        const uint32_t decl = named < graph->count ? node_census_declaration(program, graph->tokens[named]) : BUSTER_CHECK_NONE;
+        if (op == CHECK_OP_CALL)
+        {
+            candidate = check_expression_attribute(input, decl, CHECK_ATTRIBUTE_RETURNS_NONNULL, BUSTER_CHECK_NONE) != NULL;
+        }
+        else if (decl < input->token_count)
+        {
+            const uint32_t parameter = check_common_sparse_get(input->parameters, decl);
+            if (parameter != BUSTER_CHECK_NONE)
+            {
+                const uint32_t opening = check_common_sparse_get(input->declaration_bodies, decl);
+                const uint32_t function = opening < input->token_count ? check_common_sparse_get(input->body_declarations, opening) : BUSTER_CHECK_NONE;
+                candidate = check_expression_attribute(input, decl, CHECK_ATTRIBUTE_NONNULL, BUSTER_CHECK_NONE) != NULL ||
+                            check_expression_attribute(input, function, CHECK_ATTRIBUTE_NONNULL, parameter) != NULL;
+            }
+        }
+    }
+    return candidate;
+}
+
+// The fortify pass needs a known destination and a known length. A pointer read has no extent.
+// A whole named array or addressed object has its type's size; retain offset paths for the graph's object-size walk.
+static bool node_common_fortify(const NodeCensusScratch* s, const NodeCommonWindow* window, uint32_t call, const CheckMemoryCall* memory)
+{
+    const CheckGraph* graph = &s->program->input->graph;
+    const TypeTable* types = s->program->types;
+    const uint32_t length = memory->fortify == CHECK_FORTIFY_STRING || memory->fortify == CHECK_FORTIFY_BZERO ? 1u : 2u;
+    if (graph->argument_counts[call] <= length)
+    {
+        return false;
+    }
+    const uint32_t* arguments = graph->argument_nodes + graph->argument_offsets[call];
+    uint32_t dest = check_expression_uncast(graph, arguments[memory->fortify == CHECK_FORTIFY_BCOPY ? 1u : 0u]);
+    if (dest >= graph->count)
+    {
+        return false;
+    }
+    const bool address = graph->ops[dest] == CHECK_OP_ADDRESS;
+    dest = address ? graph->operand0[dest] : dest;
+    const CheckOp op = dest < graph->count ? graph->ops[dest] : CHECK_OP_COUNT;
+    const TypeId type = dest < graph->count ? node_common_type(s, window, dest) : 0;
+    if (!address && !type_kind_is_array(node_census_kind(types, type)) && op != CHECK_OP_ADD && op != CHECK_OP_SUBTRACT)
+    {
+        return false;
+    }
+    const uint32_t amount = arguments[length];
+    if (memory->fortify == CHECK_FORTIFY_STRING)
+    {
+        return true;
+    }
+    if (amount >= graph->count)
+    {
+        return false;
+    }
+    const CheckValue size = node_common_value(s, window, amount);
+    const bool whole = op == CHECK_OP_VALUE && type != 0 && type_is_complete(types, type);
+    uint32_t width = 0;
+    bool signed_type = false;
+    return size.constant_kind == CHECK_CONSTANT_INTEGER && check_action_integer_type(types, size.type, &width, &signed_type) && width <= 128 &&
+           (!whole || (uint64_t)check_common_integer_value(&size, width, signed_type) > type_size(types, type));
+}
+
+static bool node_census_common_warning(const NodeCensusScratch* s, const NodeCommonWindow* window, uint32_t node)
+{
+    const CheckProgram* program = s->program;
+    const CheckGraph* graph = &program->input->graph;
+    const CheckOp op = graph->ops[node];
+    const NodeCensusPolicy* policy = &s->policy;
+    bool candidate = false;
+    if (node_census_common_candidate(policy, op))
+    {
+        const bool comparison = node_census_comparison(op);
+        const uint32_t a = comparison ? check_common_bool_expression(graph, graph->operand0[node]) : graph->operand0[node];
+        const uint32_t b = comparison ? check_common_bool_expression(graph, graph->operand1[node]) : graph->operand1[node];
+        const TypeId left = a < graph->count ? node_common_type(s, window, a) : 0;
+        const TypeId right = b < graph->count ? node_common_type(s, window, b) : 0;
+        if (comparison && a < graph->count && b < graph->count)
+        {
+            const CheckOp first = graph->ops[a];
+            const CheckOp second = graph->ops[b];
+            const uint32_t decl = first == CHECK_OP_VALUE && second == CHECK_OP_VALUE ? node_census_declaration(program, graph->tokens[a]) : BUSTER_CHECK_NONE;
+            const bool same = first == second && (first == CHECK_OP_MEMBER || first == CHECK_OP_ARROW || first == CHECK_OP_SUBSCRIPT ||
+                              (decl != BUSTER_CHECK_NONE && (decl == node_census_declaration(program, graph->tokens[b]) ||
+                               (node_common_object(s, window, a) != 0 && node_common_object(s, window, a) == node_common_object(s, window, b)))));
+            const uint8_t left_kind = node_census_kind(program->types, left);
+            const uint8_t right_kind = node_census_kind(program->types, right);
+            candidate = policy->self_compare && (same || (type_kind_is_array(left_kind) && type_kind_is_array(right_kind)) ||
+                        (left_kind == BUSTER_TYPE_KIND_POINTER && right_kind == BUSTER_TYPE_KIND_POINTER &&
+                         (first == CHECK_OP_ADD || second == CHECK_OP_ADD)));
+            candidate |= policy->string_compare && (node_census_string(program, check_expression_uncast(graph, a)) ||
+                                                    node_census_string(program, check_expression_uncast(graph, b)));
+            if (policy->pointer_compare && (op == CHECK_OP_EQUAL || op == CHECK_OP_NOT_EQUAL))
+            {
+                const CheckValue x = node_common_value(s, window, a);
+                const CheckValue y = node_common_value(s, window, b);
+                candidate |= (check_action_null(program->types, &x, 0) && node_census_known_pointer(s, window, b)) ||
+                             (check_action_null(program->types, &y, 0) && node_census_known_pointer(s, window, a));
+            }
+            if (policy->parentheses_equality && op == CHECK_OP_EQUAL)
+            {
+                const Parser* parser = program->parser;
+                uint32_t token = graph->tokens[node];
+                uint32_t parent = check_common_parent(parser, token);
+                if (parent < parser->tokens.count && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_GROUP)
+                {
+                    do
+                    {
+                        token = parent;
+                        parent = check_common_parent(parser, token);
+                    }
+                    while (parent < parser->tokens.count && parent != token && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_GROUP);
+                    candidate |= parent < parser->tokens.count && (parser->tree.roles[parent] == PARSE_ROLE_CLOSE_CONDITION ||
+                                                                   check_common_for_condition(parser, token, parent));
+                }
+            }
+        }
+        else if (op == CHECK_OP_SUBSCRIPT)
+        {
+            candidate = node_census_base(program->types, left) == BUSTER_TYPE_CHAR || node_census_base(program->types, right) == BUSTER_TYPE_CHAR;
+        }
+        else if (op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE || op == CHECK_OP_CONVERT)
+        {
+            const uint32_t source = op == CHECK_OP_ASSIGN ? b : a;
+            candidate = node_census_base(program->types, node_common_type(s, window, node)) == BUSTER_TYPE_BOOL &&
+                        node_census_known_pointer(s, window, source);
+        }
+        else if (op == CHECK_OP_CALL)
+        {
+            const uint32_t callee = check_common_callee_source(graph, a, NULL);
+            const uint32_t decl = callee < graph->count ? node_census_declaration(program, graph->tokens[callee]) : BUSTER_CHECK_NONE;
+            if (decl < program->input->token_count && program->input->declaration_kinds[decl] == C_BINDING_FUNCTION)
+            {
+                const uint32_t name = program->parser->tokens.names[decl];
+                const String8 spelling = { .pointer = (char*)intern_bytes(s->pp->table, name), .length = intern_length(s->pp->table, name) };
+                const CheckMemoryCall* memory = check_common_memory_call(spelling);
+                if (memory != NULL)
+                {
+                    candidate = policy->fortify && memory->fortify != CHECK_FORTIFY_NONE && check_input_linkage(program->input->declaration_bits, decl) == 2 &&
+                                pp_library_builtin(&s->pp->options, (const uint8_t*)spelling.pointer, (uint32_t)spelling.length) && node_common_fortify(s, window, node, memory);
+                    if (policy->sizeof_memaccess && memory->pointers != 0 && memory->size_index < graph->argument_counts[node])
+                    {
+                        const uint32_t size = check_common_call_unconverted(graph, graph->argument_nodes[graph->argument_offsets[node] + memory->size_index]);
+                        const uint32_t operand = size < graph->count && graph->ops[size] == CHECK_OP_SIZEOF ? graph->operand0[size] : BUSTER_CHECK_NONE;
+                        candidate |= operand < graph->count && node_census_kind(program->types, node_common_type(s, window, operand)) == BUSTER_TYPE_KIND_POINTER;
+                    }
+                }
+            }
+            const TypeId function = node_census_function_type(program->types, left);
+            uint32_t count = 0;
+            const TypeId* parameters = function != 0 ? type_parameters(program->types, function, &count) : NULL;
+            for (uint32_t i = 0; policy->pointer_bool && !candidate && i < count && i < graph->argument_counts[node]; i += 1)
+            {
+                const uint32_t argument = graph->argument_nodes[graph->argument_offsets[node] + i];
+                candidate = argument < graph->count && node_census_base(program->types, parameters[i]) == BUSTER_TYPE_BOOL &&
+                            node_census_known_pointer(s, window, argument);
+            }
+        }
+        else
+        {
+            const bool both = op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR;
+            candidate = node_census_known_pointer(s, window, a) || (both && node_census_known_pointer(s, window, b));
+        }
+    }
+    return candidate;
+}
+
+// Most records have no common expression warning. Select their opcodes 64 at a time before inspecting operands.
+static uint64_t node_common_range(const NodeCensusScratch* s, const NodeCommonWindow* window, const uint8_t* codes, uint32_t first, uint32_t count)
+{
+    const __m512i candidates = _mm512_loadu_si512(s->common_operators);
+    for (uint32_t at = 0; at < count; at += 64)
+    {
+        const uint32_t live = count - at;
+        const uint64_t lanes = live >= 64 ? UINT64_MAX : (UINT64_C(1) << live) - 1;
+        const __m512i ops = _mm512_and_si512(_mm512_maskz_loadu_epi8(lanes, codes + at), _mm512_set1_epi8(0x7f));
+        uint64_t mask = lanes & _mm512_movepi8_mask(_mm512_permutexvar_epi8(ops, candidates)) &
+                        _mm512_cmplt_epu8_mask(ops, _mm512_set1_epi8(64));
+        while (mask != 0)
+        {
+            if (node_census_common_warning(s, window, first + at + (uint32_t)__builtin_ctzll(mask)))
+            {
+                return UINT64_C(1) << NODE_CENSUS_UNMODELED;
+            }
+            mask &= mask - 1;
+        }
+    }
+    return 0;
+}
+
+// The tests of the current expression's node, as bits of NodeCensusTest.
 static uint64_t node_census_node(NodeCensusScratch* s, uint32_t node, uint32_t root, NodeCensusRoot context)
 {
     const CheckProgram* program = s->program;
@@ -1658,6 +2407,7 @@ static uint64_t node_census_node(NodeCensusScratch* s, uint32_t node, uint32_t r
     const uint32_t token = graph->tokens[node];
     uint64_t tests = 0;
     // The set.
+    tests |= node_census_common_warning(s, NULL, node) ? UINT64_C(1) << NODE_CENSUS_UNMODELED : 0;
     tests |= !node_census_coded(op) ? UINT64_C(1) << NODE_CENSUS_OPERATOR : 0;
     tests |= (type_bits & BUSTER_NODE_CENSUS_TYPE_SPECIAL) != 0 ? UINT64_C(1) << NODE_CENSUS_TYPE : 0;
     tests |= types->atomic_records && (op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW) && node_view_atomic_member(s, node) ?
@@ -1711,24 +2461,42 @@ static uint64_t node_census_node(NodeCensusScratch* s, uint32_t node, uint32_t r
         const bool a_safe = node_census_integer_constant(s, a, &value) && value >= 0;
         const bool b_safe = node_census_integer_constant(s, b, &value) && value >= 0;
         const bool mixed = (a_wide && bs && !b_safe) || (b_wide && as && !a_safe);
-        tests |= integers && mixed ? UINT64_C(1) << NODE_CENSUS_SIGN_COMPARE : 0;
+        bool warn = integers && mixed;
+        if (warn && (flags & BUSTER_CHECK_ICE) != 0)
+        {
+            const CheckValue comparison = node_view_value(s, node);
+            warn = !check_action_integer_constant(&comparison, 0);
+        }
+        tests |= warn ? UINT64_C(1) << NODE_CENSUS_SIGN_COMPARE : 0;
     }
-    if (op == CHECK_OP_CAST && policy->pointer_casts && (node_census_type_bits(s, a_type) & BUSTER_NODE_CENSUS_TYPE_POINTER) != 0)
+    if (policy->ordered && op >= CHECK_OP_LESS && op <= CHECK_OP_GREATER_EQUAL && binary)
+    {
+        tests |= node_census_ordered(s, a, b) ? UINT64_C(1) << NODE_CENSUS_ORDER : 0;
+    }
+    // A cast of a pointer, or of an array or a function, which the cast converts to one (check_warning_graph_pointer_cast's
+    // `from_pointer`, #3201), to an integer narrower than it or to an enumeration.
+    if (op == CHECK_OP_CAST && policy->pointer_casts && (node_census_type_bits(s, a_type) & BUSTER_NODE_CENSUS_TYPE_CONVERTS) != 0)
     {
         uint32_t width = 0;
         bool sign = false;
         const bool narrow = node_census_integer(types, type, &width, &sign) && width < 64;
         tests |= narrow || (type_bits & BUSTER_NODE_CENSUS_TYPE_ENUM) != 0 ? UINT64_C(1) << NODE_CENSUS_POINTER_CAST : 0;
     }
-    if ((op == CHECK_OP_DEREFERENCE || op == CHECK_OP_SUBSCRIPT) && policy->void_dereference && (node_census_type_bits(s, a_type) & BUSTER_NODE_CENSUS_TYPE_POINTER) != 0)
+    // A cast to a pointer of an integer narrower than it (#2914).
+    tests |= op == CHECK_OP_CAST && policy->int_pointer_casts && node_census_int_pointer_cast(s, node) ? UINT64_C(1) << NODE_CENSUS_POINTER_CAST : 0;
+    // (A pointer's own type: a function's byte has the pointer's bit and the void pointee's too.)
+    if ((op == CHECK_OP_DEREFERENCE || op == CHECK_OP_SUBSCRIPT) && policy->void_dereference && (node_census_type_bits(s, a_type) & BUSTER_NODE_CENSUS_TYPE_VOID_POINTEE) != 0 &&
+        node_census_kind(types, a_type) == BUSTER_TYPE_KIND_POINTER)
     {
         const TypeId pointee = type_unqualified(type_strip_aligned(types, type_element(types, node_census_base(types, a_type))));
         tests |= type_kind(types, pointee) == BUSTER_TYPE_KIND_VOID ? UINT64_C(1) << NODE_CENSUS_POINTER_CAST : 0;
     }
-    if (op == CHECK_OP_ADD && policy->string_plus_int && binary && (node_census_string(program, a) || node_census_string(program, b)))
+    if (op == CHECK_OP_ADD && binary && ((policy->string_plus_int && (node_census_string(program, a) || node_census_string(program, b))) ||
+        (policy->string_plus_char && node_census_character_addition(program, a, b, a_type, b_type))))
     {
         tests |= UINT64_C(1) << NODE_CENSUS_STRING_PLUS_INT;
     }
+    tests |= policy->tautology && node_census_tautology(s, node) ? UINT64_C(1) << NODE_CENSUS_TAUTOLOGY : 0;
     const bool packed = s->records != NULL ? s->packed_unit : token < parser->tokens.count && s->packed[token] != 0;
     tests |= op == CHECK_OP_ADDRESS && policy->packed_member && packed ? UINT64_C(1) << NODE_CENSUS_PACKED_MEMBER : 0;
     if ((op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF) && a < graph->count)
@@ -1746,7 +2514,7 @@ static uint64_t node_census_node(NodeCensusScratch* s, uint32_t node, uint32_t r
         }
         tests |= effect || expression_alignof || decays ? UINT64_C(1) << NODE_CENSUS_UNEVALUATED : 0;
     }
-    tests |= op != CHECK_OP_VALUE && node_census_constants(s, node) ? UINT64_C(1) << NODE_CENSUS_CONSTANT : 0;
+    tests |= op != CHECK_OP_VALUE && (node_census_constants(s, node) || node_census_constant_logical(s, node)) ? UINT64_C(1) << NODE_CENSUS_CONSTANT : 0;
     // The parser's tree: parentheses.
     const uint32_t count = parser->tokens.count;
     const uint8_t role = token < count ? parser->tree.roles[token] : PARSE_ROLE_NONE;
@@ -1767,7 +2535,7 @@ static uint64_t node_census_node(NodeCensusScratch* s, uint32_t node, uint32_t r
     {
         parentheses |= check_common_bitwise_precedence(parser, token, parent);
     }
-    parentheses |= policy->logical_not && op == CHECK_OP_NOT && check_common_comparison_role(parent_role) && token < parent;
+    parentheses |= policy->logical_not && op == CHECK_OP_NOT && (check_common_comparison_role(parent_role) || parent_role == PARSE_ROLE_BITWISE_AND) && token < parent;
     const bool shift = op == CHECK_OP_SHIFT_LEFT || op == CHECK_OP_SHIFT_RIGHT;
     for (uint32_t i = 0; policy->shift_parentheses && shift && i < 2; i += 1)
     {
@@ -1803,6 +2571,49 @@ static uint64_t node_census_node(NodeCensusScratch* s, uint32_t node, uint32_t r
     return tests;
 }
 
+// Whether a `return` at `token` is in the scope of a variable with a cleanup (CheckInput.cleanups, in source order: a
+// record's scope is from its declaration to its `end`, #3202). The program then computes the value first, as a RESULT's,
+// runs the cleanups and returns it (check_control_statement): the value's root is no return's after the pipeline, by the
+// program's own control, and reader time says the same by this (node_census_reader_expression, the window's chunk).
+// Of the records declared before the token, one's scope holds it where the furthest of their ends is past it, which
+// the last of them has (CheckInputCleanup.reach): a search, whatever the unit's records.
+static bool node_census_cleans(const CheckInput* input, uint32_t token)
+{
+    const CheckInputCleanup* cleanups = input->cleanups;
+    uint32_t low = 0;
+    uint32_t high = input->cleanup_count;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2;
+        low = cleanups[middle].declaration < token ? middle + 1 : low;
+        high = cleanups[middle].declaration < token ? high : middle;
+    }
+    return low != 0 && cleanups[low - 1].reach > token;
+}
+
+// Whether the object declared at `declaration`, whose initializer's whole value a root is, is an automatic one with an
+// asm label (#3201): one in a body, with no linkage, neither static nor `register` (a register variable's label names
+// its register, as musl's system calls' arguments' do). Its label is ignored with a warning at the label, which the
+// reader raises after the object's body, by this test (c_check_asm_input.c): the event is among the initializer's tokens
+// after the pipeline (they begin after the object's name, node_census_initializer_low) and not there yet when the
+// walk reads the initializer. So the declaration refuses its initializer, on both sides: its root is read as a brace
+// initializer's, which the machine doesn't read (node_census_root, node_census_reader_expression). In a unit with an
+// asm keyword alone.
+static bool node_census_labelled(const CheckInput* input, const Parser* parser, uint32_t declaration)
+{
+    const bool known = input->asm_capacity != 0 && declaration < input->token_count && declaration < parser->tokens.count;
+    const uint8_t bits = known ? input->declaration_bits[declaration] : 0;
+    const bool automatic = known && parser->tree.depths[declaration] != 0 && input->declaration_kinds[declaration] == C_BINDING_OBJECT &&
+                           (bits & (BUSTER_CHECK_BITS_REGISTER | BUSTER_CHECK_BITS_STATIC)) == 0 && check_input_linkage(input->declaration_bits, declaration) == 0;
+    const CheckInputAttributes* attributes = automatic ? check_input_attributes_at(input, declaration) : NULL;
+    bool result = false;
+    for (uint32_t i = 0; attributes != NULL && i < attributes->count && !result; i += 1)
+    {
+        result = attributes->records[i].kind == CHECK_ATTRIBUTE_ASM_LABEL;
+    }
+    return result;
+}
+
 // Whether a root's token is a for statement's clause's: its `)` (the increment's) or a `;` of its head.
 static bool node_census_for_clause(const Parser* parser, uint32_t token)
 {
@@ -1813,13 +2624,32 @@ static bool node_census_for_clause(const Parser* parser, uint32_t token)
     return result;
 }
 
-// The declared type of the object whose initializer's whole value is node `root`, by its INITIALIZE control.
+// The declaration's token of the object whose initializer's whole value is node `root`, by its INITIALIZE control:
+// BUSTER_CHECK_NONE for none.
+static uint32_t node_census_initialized_token(const NodeCensusScratch* s, uint32_t root)
+{
+    const uint32_t control = s->node_controls[root];
+    return control != BUSTER_CHECK_NONE ? s->program->controls[control].token : BUSTER_CHECK_NONE;
+}
+
+// The declared type of the object whose initializer's whole value is node `root`.
 static TypeId node_census_initialized_type(const NodeCensusScratch* s, uint32_t root)
 {
-    const CheckProgram* program = s->program;
-    const uint32_t control = s->node_controls[root];
-    const uint32_t declaration = control != BUSTER_CHECK_NONE ? program->controls[control].token : BUSTER_CHECK_NONE;
-    return declaration < program->input->token_count ? program->input->declared_types[declaration] : 0;
+    const uint32_t declaration = node_census_initialized_token(s, root);
+    return declaration < s->program->input->token_count ? s->program->input->declared_types[declaration] : 0;
+}
+
+// The low end of an initializer's root's tokens' span after the pipeline, its nodes' tokens' least being `lowest` and
+// its object's declaration's token `declaration` (BUSTER_CHECK_NONE for none): the token after the object's name
+// (#3017). The compiler puts a warning of a whole initializer at its source's first token, which is no node's where it
+// is a parenthesis (a cast's, a group's) or a keyword (check_warning_null_event), and an initializer's root is the
+// bare expression, with no node before it as an assignment's, a call's or a return's has. What stands between the name
+// and the source (the declarator's rest, its `=`) is the declaration's, whose events refuse its initializer too.
+// Reader time widens its event span by the same helper (node_census_reader_expression); warnings raised only after
+// that time also need their own silence test there, such as the null pointer constant's.
+static inline uint32_t node_census_initializer_low(uint32_t lowest, uint32_t declaration)
+{
+    return declaration != BUSTER_CHECK_NONE ? declaration + 1 : lowest;
 }
 
 // The walk of the expression whose root is node `root`: its graph subtree's nodes into the scratch's list, each with its
@@ -1897,20 +2727,25 @@ static uint64_t node_census_root_tests(NodeCensusScratch* s, uint32_t root, uint
     tests |= s->policy.loops && node_census_for_clause(parser, graph->tokens[root]) ? UINT64_C(1) << NODE_CENSUS_LOOP : 0;
     tests |= s->policy.unmodeled ? UINT64_C(1) << NODE_CENSUS_UNMODELED : 0;
     // A scalar object's initializer converts its value to the object's type in its plan, not at a node.
-    const TypeId declared = context != NODE_CENSUS_ROOT_INITIALIZER ? 0 : s->given_declared != 0 || s->records != NULL ? s->given_declared : node_census_initialized_type(s, root);
+    const bool given = s->given_declared != 0 || s->records != NULL;
+    const TypeId declared = context != NODE_CENSUS_ROOT_INITIALIZER ? 0 : given ? s->given_declared : node_census_initialized_type(s, root);
+    const uint32_t low = node_census_initializer_low(lowest, context != NODE_CENSUS_ROOT_INITIALIZER ? BUSTER_CHECK_NONE : given ? s->given_declaration :
+                                                             node_census_initialized_token(s, root));
     tests |= (s->policy.constant_conversion || s->policy.assign_enum) && declared != 0 && node_census_constant_changes(s, root, declared) ?
              UINT64_C(1) << NODE_CENSUS_CONSTANT : 0;
+    // And a null pointer constant that is no literal, which the initializer's walker warns of there (#3012).
+    tests |= s->policy.non_literal_null && node_census_null_warned(s, root, declared) ? UINT64_C(1) << NODE_CENSUS_CONSTANT : 0;
     tests |= declared != 0 && node_census_special_type(program->types, declared) ? UINT64_C(1) << NODE_CENSUS_TYPE : 0;
     tests |= s->policy.return_address && context == NODE_CENSUS_ROOT_RETURN && node_census_returns_address(s, root) ?
              UINT64_C(1) << NODE_CENSUS_RETURN_ADDRESS : 0;
     tests |= s->policy.unsequenced && unsequenced && node_census_unsequenced(s, walked, root) ? UINT64_C(1) << NODE_CENSUS_UNSEQUENCED : 0;
-    const bool events = s->event_prefix != NULL && lowest <= highest && s->event_prefix[highest + 1] != s->event_prefix[lowest];
+    const bool events = s->event_prefix != NULL && low <= highest && s->event_prefix[highest + 1] != s->event_prefix[low];
     tests |= events ? UINT64_C(1) << NODE_CENSUS_EVENT : 0;
     // T's actions' warnings for the expression's nodes, those the unit's nodes suppress aside: at least the ones the
     // graph run keeps a node (it drops an unevaluated operand's folds').
     const uint32_t actions = s->records != NULL ? s->records->action_warnings & 0x01ffffffu : 0;
     tests |= (actions & s->policy.action_bits) != 0 ? UINT64_C(1) << NODE_CENSUS_ACTION_WARNING : 0;
-    s->span_low = lowest;
+    s->span_low = low;
     s->span_high = highest;
     return tests;
 }
@@ -1971,6 +2806,7 @@ typedef enum NodeTestsTrigger
     NODE_TESTS_TRIGGER_ATOMIC_MEMBER,
     NODE_TESTS_TRIGGER_ENUM,
     NODE_TESTS_TRIGGER_SIGN_COMPARE,
+    NODE_TESTS_TRIGGER_ORDER,
     NODE_TESTS_TRIGGER_VOID_DEREFERENCE,
     NODE_TESTS_TRIGGER_CONVERSION,
     NODE_TESTS_TRIGGER_DIVISION,
@@ -1991,6 +2827,7 @@ static const char* const node_tests_trigger_names[NODE_TESTS_TRIGGERS] = {
     [NODE_TESTS_TRIGGER_ATOMIC_MEMBER] = "atomic-member",
     [NODE_TESTS_TRIGGER_ENUM] = "enum-operand",
     [NODE_TESTS_TRIGGER_SIGN_COMPARE] = "sign-compare",
+    [NODE_TESTS_TRIGGER_ORDER] = "pointer-integer-order",
     [NODE_TESTS_TRIGGER_VOID_DEREFERENCE] = "void-dereference",
     [NODE_TESTS_TRIGGER_CONVERSION] = "constant-conversion",
     [NODE_TESTS_TRIGGER_DIVISION] = "constant-divisor",
@@ -2118,6 +2955,14 @@ static inline __attribute__((always_inline)) uint32_t node_tests_conversion(cons
     return result;
 }
 
+// Whether the census's code is asked for a null pointer constant that is no literal (node_census_null_warned), of an
+// integer constant's record `o` converted to a type whose byte is `target_bits`: where that is a pointer's and the
+// record has no literal's flag. What the test asks beside (the constant's type, its value, its form) is its own to read.
+static inline bool node_tests_null_asked(const NodeCensusScratch* s, uint32_t o, uint8_t target_bits)
+{
+    return (target_bits & BUSTER_NODE_CENSUS_TYPE_POINTER) != 0 && (s->records->columns->value_flags[o] & BUSTER_CHECK_LITERAL_ZERO) == 0;
+}
+
 // The constants' tests (node_census_constant_tests) at record `r`, operator `op` at node `node`, whose operands'
 // records are `o` (UINT32_MAX for none), one of them a constant: whether one fires, into `fires`, where the columns
 // hold what it reads; and otherwise the trigger for the census's code, or NODE_TESTS_TRIGGERS for none. A comparison's
@@ -2155,13 +3000,16 @@ static inline NodeTestsTrigger node_tests_constants(const NodeCensusScratch* s, 
     }
     else if (op == CHECK_OP_SHIFT_LEFT || op == CHECK_OP_SHIFT_RIGHT || op == CHECK_OP_SHIFT_LEFT_ASSIGN || op == CHECK_OP_SHIFT_RIGHT_ASSIGN)
     {
-        // A shift whose constant count is negative or reaches its operand's promoted width, a left shift of a negative
+        // A shift whose constant count is negative or reaches its operand's promoted width (a compound shift's: its
+        // operand's own), a left shift of a negative
         // constant, and under -Wshift-sign-overflow a left shift of a signed or narrow operand by any constant.
         const bool left = op == CHECK_OP_SHIFT_LEFT || op == CHECK_OP_SHIFT_LEFT_ASSIGN;
         const uint32_t operand_ranges = o[0] != UINT32_MAX ? node_tests_ranges(s, columns->value_types[o[0]]) : 0;
         const uint32_t operand_width = (operand_ranges >> 8) & 0xffu;
         const bool operand_sign = (operand_ranges & BUSTER_NODE_TESTS_RANGE_WIDE_SIGNED) != 0;
-        const uint32_t promoted = operand_width < 32 ? 32 : operand_width;
+        // (A compound shift's count is tested against its first operand's own type: no promotion widens it.)
+        const bool compound = op == CHECK_OP_SHIFT_LEFT_ASSIGN || op == CHECK_OP_SHIFT_RIGHT_ASSIGN;
+        const uint32_t promoted = operand_width < 32 && !compound ? 32 : operand_width;
         bool count_wide = false;
         const bool counted = kinds[1] == CHECK_CONSTANT_INTEGER && node_tests_integer(s, o[1], &value, &count_wide);
         const bool out_of_range = counted && (value < 0 || operand_width == 0 || value >= (int64_t)promoted);
@@ -2227,38 +3075,48 @@ static inline NodeTestsTrigger node_tests_constants(const NodeCensusScratch* s, 
             const bool none = asked && !known && !wide;
             trigger = asked && !inside && !none ? NODE_TESTS_TRIGGER_COMPARISON : trigger;
         }
+        // An equality with a floating constant, -Wliteral-range's (#1875): the census's code's.
+        const bool equality = op == CHECK_OP_EQUAL || op == CHECK_OP_NOT_EQUAL;
+        trigger = policy->literal_range && equality && (kinds[0] == CHECK_CONSTANT_FLOATING || kinds[1] == CHECK_CONSTANT_FLOATING) ?
+                  NODE_TESTS_TRIGGER_COMPARISON : trigger;
     }
     else if (op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE || op == CHECK_OP_CONVERT)
     {
-        // A constant zero that is no literal converted to a pointer.
+        // An integer constant that is no literal converted to a pointer (#3012): the census's code's, which asks the
+        // compiler's own test of its value (node_census_null_warned). Here only what that test can't pass without: the
+        // record's own type a pointer's (an assignment's destination's, a conversion's target), the source an integer
+        // constant, its record without the literal's flag.
         const uint32_t side = op == CHECK_OP_ASSIGN ? 1 : 0;
-        const uint32_t source = side == 1 ? graph->operand1[node] : graph->operand0[node];
-        const bool computed = source < graph->count && graph->ops[source] != CHECK_OP_VALUE && graph->ops[source] != CHECK_OP_CAST;
-        const bool asked = policy->non_literal_null && (kept[r] & BUSTER_NODE_CENSUS_TYPE_POINTER) != 0 && kinds[side] == CHECK_CONSTANT_INTEGER && computed;
-        const bool known = asked && node_tests_integer(s, o[side], &value, &wide);
-        fired |= known && value == 0;
-        trigger = asked && wide ? NODE_TESTS_TRIGGER_NULL_CONSTANT : trigger;
+        const bool asked = policy->non_literal_null && kinds[side] == CHECK_CONSTANT_INTEGER && node_tests_null_asked(s, o[side], kept[r]);
+        trigger = asked ? NODE_TESTS_TRIGGER_NULL_CONSTANT : trigger;
     }
     *fires = fired;
     return trigger;
 }
 
-// An operator's classes for the tests' loop (NodeCensusScratch.own_classes, by CheckOp): outside the set, a write, an
-// address.
+// An operator's classes in the tests' loop. The set takes the first two bits directly; COPIES shares the
+// aggregate type's bit. The sign bit lists operators that have tests whatever their operands are.
 #define BUSTER_NODE_TESTS_CLASS_UNCODED 0x01u
-#define BUSTER_NODE_TESTS_CLASS_WRITE 0x04u
-#define BUSTER_NODE_TESTS_CLASS_ADDRESS 0x08u
+#define BUSTER_NODE_TESTS_CLASS_ADDRESS 0x02u
+#define BUSTER_NODE_TESTS_CLASS_COPIES BUSTER_NODE_CENSUS_TYPE_AGGREGATE
+#define BUSTER_NODE_TESTS_CLASS_WRITE 0x08u
+#define BUSTER_NODE_TESTS_CLASS_QUIET_ORDER 0x10u
+#define BUSTER_NODE_TESTS_CLASS_ALWAYS 0x80u
 // What a record is as an operand (NodeCensusScratch.own_properties, a byte a record): a constant; of an enumeration's
 // type, a pointer's, a pointer's whose pointee may be void, an array's; an addition or a subtraction; a comparison; a
 // left shift or a product. An operator's `own_sends` says which of its operands' properties send it to its own tests.
 #define BUSTER_NODE_TESTS_OPERAND_CONSTANT 0x01u
 #define BUSTER_NODE_TESTS_OPERAND_ENUM 0x02u
-#define BUSTER_NODE_TESTS_OPERAND_POINTER 0x04u
+#define BUSTER_NODE_TESTS_OPERAND_ARRAY 0x04u
 #define BUSTER_NODE_TESTS_OPERAND_VOID_POINTEE 0x08u
-#define BUSTER_NODE_TESTS_OPERAND_ARRAY 0x10u
+#define BUSTER_NODE_TESTS_OPERAND_CONVERTS 0x10u
 #define BUSTER_NODE_TESTS_OPERAND_SUM 0x20u
 #define BUSTER_NODE_TESTS_OPERAND_COMPARISON 0x40u
 #define BUSTER_NODE_TESTS_OPERAND_TRUTH 0x80u
+// A pointer once converted as an operand (BUSTER_NODE_CENSUS_TYPE_CONVERTS, as an operand's properties): a pointer's, an
+// array's or a function's value.
+_Static_assert(BUSTER_NODE_TESTS_OPERAND_CONVERTS == BUSTER_NODE_TESTS_CLASS_QUIET_ORDER,
+               "the ordered comparison and both operands use the same bit");
 _Static_assert(CHECK_OP_COUNT <= 128, "the own form's tables have an entry an operator");
 
 // The tree's tests (node_tests_tree) read a record's token's parent's role, and nearly every one ends there: a
@@ -2392,32 +3250,42 @@ static void node_tests_tables(NodeCensusScratch* s, const TypeTable* types)
         const CheckOp op = (CheckOp)code;
         const bool leaf = op == CHECK_OP_VALUE;
         const bool comparison = node_census_comparison(op);
+        const bool order = op >= CHECK_OP_LESS && op <= CHECK_OP_GREATER_EQUAL;
         const bool shift = op == CHECK_OP_SHIFT_LEFT || op == CHECK_OP_SHIFT_RIGHT;
         const bool copies = op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE || op == CHECK_OP_CONVERT || op == CHECK_OP_CONDITIONAL || op == CHECK_OP_COMMA ||
                             op == CHECK_OP_CAST;
         const bool truth_parent = op == CHECK_OP_NOT || op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR || op == CHECK_OP_CONDITION || op == CHECK_OP_CONDITIONAL;
-        s->own_classes[code] = (uint8_t)((!node_census_coded(op) ? BUSTER_NODE_TESTS_CLASS_UNCODED : 0) |
-                                         (node_census_modifies(op) ? BUSTER_NODE_TESTS_CLASS_WRITE : 0) | (op == CHECK_OP_ADDRESS ? BUSTER_NODE_TESTS_CLASS_ADDRESS : 0));
         s->own_operand_bits[code] = (uint8_t)((op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT ? BUSTER_NODE_TESTS_OPERAND_SUM : 0) |
                                               (comparison ? BUSTER_NODE_TESTS_OPERAND_COMPARISON : 0) |
                                               (op == CHECK_OP_SHIFT_LEFT || op == CHECK_OP_MULTIPLY ? BUSTER_NODE_TESTS_OPERAND_TRUTH : 0));
-        s->own_copies[code] = copies ? UINT8_MAX : 0;
         // A call's callee and arguments and a comma's discard are read at each, and the third operand of a conditional
         // (or of an operator outside the set); a member's record only in a unit with an atomic one, a comparison's
         // operands' signs and an assignment's names only under their warnings.
+        // The operators the CFG builder's observer may hear of (node_census_tautology) under its warnings.
+        const bool tautology = op == CHECK_OP_EQUAL || op == CHECK_OP_NOT_EQUAL || op == CHECK_OP_BIT_OR || op == CHECK_OP_LOGICAL_AND ||
+                               op == CHECK_OP_LOGICAL_OR;
+        if (code < 64)
+        {
+            s->common_operators[code] = node_census_common_candidate(policy, op) ? 0x80 : 0;
+        }
         const bool always = op == CHECK_OP_CALL || op == CHECK_OP_CONDITIONAL || op == CHECK_OP_COMMA ||
                             !node_census_coded(op) || (types->atomic_records && (op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW)) ||
-                            (policy->sign_compare && comparison) || (policy->self_assign && op == CHECK_OP_ASSIGN);
-        s->own_always[code] = !leaf && always ? 1 : 0;
+                            (policy->sign_compare && comparison) || (policy->self_assign && op == CHECK_OP_ASSIGN) || (policy->tautology && tautology) ||
+                            (policy->constant_logical && (op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR));
+        s->own_classes[code] = (uint8_t)((!node_census_coded(op) ? BUSTER_NODE_TESTS_CLASS_UNCODED : 0) | (op == CHECK_OP_ADDRESS ? BUSTER_NODE_TESTS_CLASS_ADDRESS : 0) |
+                                         (copies ? BUSTER_NODE_TESTS_CLASS_COPIES : 0) | (node_census_modifies(op) ? BUSTER_NODE_TESTS_CLASS_WRITE : 0) |
+                                         (order && policy->ordered && !always ? BUSTER_NODE_TESTS_CLASS_QUIET_ORDER : 0) | (!leaf && always ? BUSTER_NODE_TESTS_CLASS_ALWAYS : 0));
         // A constant operand's tests are no cast's (it converts nothing implicitly, and no other constant's test is a
         // cast's), and nor are an enumeration's: those read two operands' types, a conditional's arms' or a
         // conversion's, and a cast has one operand and converts by its own word.
         s->own_sends[code] = leaf ? 0 :
                              (uint8_t)((op != CHECK_OP_CAST ? BUSTER_NODE_TESTS_OPERAND_CONSTANT : 0) |
                                        (op != CHECK_OP_CAST && policy->enums ? BUSTER_NODE_TESTS_OPERAND_ENUM : 0) |
-                                       (op == CHECK_OP_CAST && policy->pointer_casts ? BUSTER_NODE_TESTS_OPERAND_POINTER : 0) |
+                                       (op == CHECK_OP_CAST && policy->pointer_casts ? BUSTER_NODE_TESTS_OPERAND_CONVERTS : 0) |
+                                       (op == CHECK_OP_ADD && policy->string_plus_char ? BUSTER_NODE_TESTS_OPERAND_CONVERTS : 0) |
+                                       (order && policy->ordered ? BUSTER_NODE_TESTS_OPERAND_CONVERTS : 0) |
                                        ((op == CHECK_OP_DEREFERENCE || op == CHECK_OP_SUBSCRIPT) && policy->void_dereference ? BUSTER_NODE_TESTS_OPERAND_VOID_POINTEE : 0) |
-                                       (op == CHECK_OP_ADD && policy->string_plus_int ? BUSTER_NODE_TESTS_OPERAND_ARRAY : 0) |
+                                       (op == CHECK_OP_ADD && (policy->string_plus_int || policy->string_plus_char) ? BUSTER_NODE_TESTS_OPERAND_ARRAY : 0) |
                                        (shift && policy->shift_parentheses ? BUSTER_NODE_TESTS_OPERAND_SUM : 0) |
                                        (comparison && policy->chained ? BUSTER_NODE_TESTS_OPERAND_COMPARISON : 0) |
                                        (truth_parent && truths ? BUSTER_NODE_TESTS_OPERAND_TRUTH : 0));
@@ -2434,11 +3302,12 @@ static void node_tests_tables(NodeCensusScratch* s, const TypeTable* types)
                                         op == CHECK_OP_CONVERT ? BUSTER_NODE_TESTS_QUIET_CONVERT : BUSTER_NODE_TESTS_QUIET_NONE);
         const bool bitwise = op == CHECK_OP_BIT_AND || op == CHECK_OP_BIT_OR || op == CHECK_OP_BIT_XOR;
         s->own_tree_marks[code] = (uint8_t)(op == CHECK_OP_NOT ? BUSTER_NODE_TESTS_TREE_NOT : op == CHECK_OP_ASSIGN ? BUSTER_NODE_TESTS_TREE_ASSIGN : 0);
-        s->own_tree_firsts[code] = (uint8_t)(comparison ? BUSTER_NODE_TESTS_TREE_NOT : op == CHECK_OP_CONDITION ? BUSTER_NODE_TESTS_TREE_ASSIGN : 0);
+        s->own_tree_firsts[code] = (uint8_t)(comparison || op == CHECK_OP_BIT_AND ? BUSTER_NODE_TESTS_TREE_NOT : op == CHECK_OP_CONDITION ? BUSTER_NODE_TESTS_TREE_ASSIGN : 0);
         s->own_tree_sends[code] = bitwise || op == CHECK_OP_CAST ? BUSTER_NODE_TESTS_OPERAND_COMPARISON : 0;
         s->own_roots[code] = (uint8_t)node_census_root_kind(op);
     }
     s->own_calls_quiet = !policy->type_safety;
+    s->own_int_pointer_casts = policy->int_pointer_casts;
 }
 
 // The parser's tree's tests of a record (operator `op`, at `token` of role `role`), as node_census_node reads them: a
@@ -2457,7 +3326,7 @@ static __attribute__((noinline)) uint64_t node_tests_tree(const NodeCensusScratc
     const bool head = parent_role == PARSE_ROLE_CLOSE_CONDITION || parent_role == PARSE_ROLE_CLOSE_FOR ||
                       (grandparent < token_count && parser->tree.roles[grandparent] == PARSE_ROLE_CLOSE_FOR);
     bool parentheses = check_common_comparison_role(role) && policy->parentheses && bitwise && check_common_bitwise_precedence(parser, token, parent);
-    parentheses |= op == CHECK_OP_NOT && policy->logical_not && check_common_comparison_role(parent_role) && token < parent;
+    parentheses |= op == CHECK_OP_NOT && policy->logical_not && (check_common_comparison_role(parent_role) || parent_role == PARSE_ROLE_BITWISE_AND) && token < parent;
     if (op == CHECK_OP_ASSIGN && policy->parentheses && head && role == PARSE_ROLE_ASSIGN && parser->tokens.kinds[token] == PARSE_KIND_EQUAL)
     {
         const bool for_condition = check_common_for_condition(parser, token, parent);
@@ -2507,7 +3376,7 @@ static __attribute__((noinline)) uint64_t node_tests_operator(const NodeCensusSc
     // What sent it: a constant operand alone has the constants' tests and no other.
     const uint8_t sent = (uint8_t)(all & s->own_sends[op]);
     bool fires = false;
-    if (s->own_always[op] == 0 && sent == BUSTER_NODE_TESTS_OPERAND_CONSTANT)
+    if ((s->own_classes[op] & BUSTER_NODE_TESTS_CLASS_ALWAYS) == 0 && sent == BUSTER_NODE_TESTS_OPERAND_CONSTANT)
     {
         trigger = node_tests_constants(s, r, node, op, o, &fires);
     }
@@ -2521,7 +3390,7 @@ static __attribute__((noinline)) uint64_t node_tests_operator(const NodeCensusSc
             }
         }
     }
-    if (s->own_always[op] == 0 && sent == BUSTER_NODE_TESTS_OPERAND_CONSTANT)
+    if ((s->own_classes[op] & BUSTER_NODE_TESTS_CLASS_ALWAYS) == 0 && sent == BUSTER_NODE_TESTS_OPERAND_CONSTANT)
     {
         // Done above.
     }
@@ -2532,13 +3401,17 @@ static __attribute__((noinline)) uint64_t node_tests_operator(const NodeCensusSc
         const bool conversions = policy->constant_conversion || policy->assign_enum;
         bool aggregate = (own & BUSTER_NODE_CENSUS_TYPE_AGGREGATE) != 0;
         uint32_t changes = BUSTER_NODE_TESTS_CONVERSION_NONE;
+        // An argument that may be a null pointer constant that is no literal (node_tests_null_asked): the census's code's.
+        bool nulls = false;
         const uint32_t first_argument = graph->argument_offsets[node];
         for (uint32_t i = 0; i < graph->argument_counts[node]; i += 1)
         {
             const uint32_t argument = node_tests_record(machine, graph->argument_nodes[first_argument + i]);
             const uint32_t kind = argument != UINT32_MAX ? (columns->standings[argument] >> 2) & 0x07u : 0;
             aggregate |= argument != UINT32_MAX && (kept[argument] & BUSTER_NODE_CENSUS_TYPE_AGGREGATE) != 0;
-            changes |= conversions && kind != CHECK_CONSTANT_NONE ? node_tests_conversion(s, argument, kind, node_view_argument_converted(s, node, i)) : 0;
+            const TypeId target = kind != CHECK_CONSTANT_NONE ? node_view_argument_converted(s, node, i) : 0;
+            changes |= conversions && kind != CHECK_CONSTANT_NONE ? node_tests_conversion(s, argument, kind, target) : 0;
+            nulls |= policy->non_literal_null && kind == CHECK_CONSTANT_INTEGER && node_tests_null_asked(s, argument, node_census_type_bits(s, target));
         }
         for (uint32_t i = 0; i < 3; i += 1)
         {
@@ -2560,7 +3433,8 @@ static __attribute__((noinline)) uint64_t node_tests_operator(const NodeCensusSc
         }
         tests |= callee || policy->type_safety ? UINT64_C(1) << NODE_CENSUS_CALLEE : 0;
         const bool enums = policy->enums && (all & BUSTER_NODE_TESTS_OPERAND_ENUM) != 0;
-        trigger = (changes & BUSTER_NODE_TESTS_CONVERSION_ASKED) != 0 ? NODE_TESTS_TRIGGER_CONVERSION : enums ? NODE_TESTS_TRIGGER_ENUM : trigger;
+        trigger = (changes & BUSTER_NODE_TESTS_CONVERSION_ASKED) != 0 ? NODE_TESTS_TRIGGER_CONVERSION : nulls ? NODE_TESTS_TRIGGER_NULL_CONSTANT :
+                  enums ? NODE_TESTS_TRIGGER_ENUM : trigger;
     }
     else
     {
@@ -2570,14 +3444,22 @@ static __attribute__((noinline)) uint64_t node_tests_operator(const NodeCensusSc
         const uint8_t first_bits = o[0] != UINT32_MAX ? kept[o[0]] : 0;
         const uint8_t first_property = o[0] != UINT32_MAX ? properties[o[0]] : 0;
         const uint8_t second_property = o[1] != UINT32_MAX ? properties[o[1]] : 0;
-        tests |= op == CHECK_OP_ADD && policy->string_plus_int && binary && (node_census_string(program, graph->operand0[node]) || node_census_string(program, graph->operand1[node])) ?
+        // An ordered comparison of exactly one operand that is a pointer once converted: the census's code's test's.
+        const bool order = op >= CHECK_OP_LESS && op <= CHECK_OP_GREATER_EQUAL && binary &&
+                           ((first_property & BUSTER_NODE_TESTS_OPERAND_CONVERTS) != 0) != ((second_property & BUSTER_NODE_TESTS_OPERAND_CONVERTS) != 0);
+        tests |= op == CHECK_OP_ADD && binary && ((policy->string_plus_int && (node_census_string(program, graph->operand0[node]) || node_census_string(program, graph->operand1[node]))) ||
+                 (policy->string_plus_char && node_census_character_addition(program, graph->operand0[node], graph->operand1[node],
+                    o[0] != UINT32_MAX ? columns->value_types[o[0]] : 0, o[1] != UINT32_MAX ? columns->value_types[o[1]] : 0))) ?
                  UINT64_C(1) << NODE_CENSUS_STRING_PLUS_INT : 0;
-        // A pointer cast to an integer narrower than it, or to an enumeration.
-        if (op == CHECK_OP_CAST && policy->pointer_casts && (first_bits & BUSTER_NODE_CENSUS_TYPE_POINTER) != 0)
+        tests |= policy->tautology && node_census_tautology(s, node) ? UINT64_C(1) << NODE_CENSUS_TAUTOLOGY : 0;
+        // A cast of a pointer, or of what a cast converts to one, to an integer narrower than it, or to an enumeration.
+        if (op == CHECK_OP_CAST && policy->pointer_casts && (first_bits & BUSTER_NODE_CENSUS_TYPE_CONVERTS) != 0)
         {
             const uint32_t width = node_tests_ranges(s, columns->value_types[r]) & 0x7fu;
             tests |= (width != 0 && width < 64) || (own & BUSTER_NODE_CENSUS_TYPE_ENUM) != 0 ? UINT64_C(1) << NODE_CENSUS_POINTER_CAST : 0;
         }
+        // A cast to a pointer of an integer narrower than it (#2914), which the casts' rule sends here.
+        tests |= op == CHECK_OP_CAST && policy->int_pointer_casts && node_census_int_pointer_cast(s, node) ? UINT64_C(1) << NODE_CENSUS_POINTER_CAST : 0;
         if (program->types->atomic_records && (op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW))
         {
             trigger = NODE_TESTS_TRIGGER_ATOMIC_MEMBER;
@@ -2589,6 +3471,10 @@ static __attribute__((noinline)) uint64_t node_tests_operator(const NodeCensusSc
         else if (policy->sign_compare && comparison && binary)
         {
             trigger = NODE_TESTS_TRIGGER_SIGN_COMPARE;
+        }
+        else if (policy->ordered && order)
+        {
+            trigger = NODE_TESTS_TRIGGER_ORDER;
         }
         else if ((op == CHECK_OP_DEREFERENCE || op == CHECK_OP_SUBSCRIPT) && policy->void_dereference && (first_bits & BUSTER_NODE_CENSUS_TYPE_VOID_POINTEE) != 0)
         {
@@ -2616,7 +3502,7 @@ static __attribute__((noinline)) uint64_t node_tests_operator(const NodeCensusSc
             trigger = node_tests_constants(s, r, node, op, o, &fires);
         }
     }
-    tests |= fires ? UINT64_C(1) << NODE_CENSUS_CONSTANT : 0;
+    tests |= fires || node_census_constant_logical(s, node) ? UINT64_C(1) << NODE_CENSUS_CONSTANT : 0;
     if (trigger != NODE_TESTS_TRIGGERS)
     {
         node_tests_send(r, trigger, visit, visits, counts);
@@ -2627,7 +3513,8 @@ static __attribute__((noinline)) uint64_t node_tests_operator(const NodeCensusSc
 // Whether the call at node `node` has an argument the calls' rule doesn't take though the call's test may find nothing:
 // a constant but an address's or an integer's of zero or 1 to 126, read from T's records and the call's own list of
 // arguments. The reader's verify asks it of each call the loop left out, beside the call's test, which finds an
-// aggregate's type or a constant its parameter's type changes.
+// aggregate's type or a constant its parameter's type changes, and sends a call with an argument that may be a null
+// pointer constant that is no literal.
 static bool node_tests_call_loud(const NodeCensusScratch* s, uint32_t node)
 {
     const NodeMachine* machine = s->records;
@@ -2651,7 +3538,7 @@ static bool node_tests_call_loud(const NodeCensusScratch* s, uint32_t node)
 // `type_bits` are the pass's, over all records). The unsequenced test reads the walk's `walked` nodes where
 // `unsequenced` says.
 static inline uint64_t node_tests_root(NodeCensusScratch* s, uint32_t root, NodeCensusRoot context, uint32_t count, uint32_t lowest, uint32_t highest, bool unsequenced,
-                                       uint32_t walked, uint32_t class_bits, uint32_t type_bits)
+                                       uint32_t walked, uint32_t class_bits, uint32_t type_bits, NodeFrontTypes* counts)
 {
     const NodeMachine* machine = s->records;
     const CheckProgram* program = s->program;
@@ -2684,6 +3571,11 @@ static inline uint64_t node_tests_root(NodeCensusScratch* s, uint32_t root, Node
                                  BUSTER_NODE_TESTS_CONVERSION_NONE;
         const bool changed = changes == BUSTER_NODE_TESTS_CONVERSION_CHANGES || (changes == BUSTER_NODE_TESTS_CONVERSION_ASKED && node_census_constant_changes(s, root, declared));
         tests |= changed ? UINT64_C(1) << NODE_CENSUS_CONSTANT : 0;
+        // And a null pointer constant that is no literal (node_census_root_tests'), asked of the census's code where it
+        // can be one.
+        const bool asked = policy->non_literal_null && kind == CHECK_CONSTANT_INTEGER && node_tests_null_asked(s, count - 1, node_census_type_bits(s, declared));
+        counts->own_root_nulls += asked;
+        tests |= asked && node_census_null_warned(s, root, declared) ? UINT64_C(1) << NODE_CENSUS_CONSTANT : 0;
         tests |= (node_census_type_bits(s, declared) & BUSTER_NODE_CENSUS_TYPE_SPECIAL) != 0 ? UINT64_C(1) << NODE_CENSUS_TYPE : 0;
     }
     const bool addresses = (class_bits & BUSTER_NODE_TESTS_CLASS_ADDRESS) != 0 || (type_bits & BUSTER_NODE_CENSUS_TYPE_ARRAY) != 0;
@@ -2765,6 +3657,8 @@ static uint64_t node_tests_expression(NodeCensusScratch* s, uint32_t root, NodeC
     s->own_types = loop->types;
     s->own_properties = loop->properties;
     uint64_t tests = loop->tests;
+    tests |= node_common_range(s, NULL, codes, first, count - 1);
+    tests |= node_census_common_warning(s, NULL, root) ? UINT64_C(1) << NODE_CENSUS_UNMODELED : 0;
     // The tree's tests, of the operands of each operator listed for them: each reads its own token's parent.
     uint64_t read[BUSTER_NODE_MACHINE_MOST / 64 + 1];
     for (uint32_t word = 0; s->own_tree_verify && word < words; word += 1)
@@ -2852,12 +3746,18 @@ static uint64_t node_tests_expression(NodeCensusScratch* s, uint32_t root, NodeC
                 const uint32_t node = r + 1 == count ? root : first + r;
                 const bool call = (CheckOp)codes[r] == CHECK_OP_CALL;
                 const bool cast = (CheckOp)codes[r] == CHECK_OP_CAST;
+                // An ordered comparison the orders' rule left out has an operand that is a pointer once converted;
+                // one the quiet rule left out has two plain integers.
+                const bool order = (CheckOp)codes[r] >= CHECK_OP_LESS && (CheckOp)codes[r] <= CHECK_OP_GREATER_EQUAL &&
+                                   (loop->operands[r] & BUSTER_NODE_TESTS_OPERAND_CONVERTS) != 0;
                 const uint64_t found = node_tests_operator(s, r, node, loop->operands[r], unsent, &sends, counts);
                 const bool wrong = found != 0 || sends != 0;
-                counts->own_quiet_checked += !call && !cast;
-                counts->own_quiet_wrong += !call && !cast && wrong;
+                counts->own_quiet_checked += !call && !cast && !order;
+                counts->own_quiet_wrong += !call && !cast && !order && wrong;
                 counts->own_quiet_casts_checked += cast;
                 counts->own_quiet_casts_wrong += cast && wrong;
+                counts->own_quiet_orders_checked += order;
+                counts->own_quiet_orders_wrong += order && wrong;
                 // A call left out has no constant the rule doesn't take, by its own list of arguments.
                 counts->own_quiet_calls_checked += call;
                 counts->own_quiet_calls_wrong += call && wrong;
@@ -2914,7 +3814,7 @@ static uint64_t node_tests_expression(NodeCensusScratch* s, uint32_t root, NodeC
     counts->own_operators += operators;
     counts->own_visited += visits != 0;
     counts->own_visits += visits;
-    tests |= node_tests_root(s, root, context, count, loop->lowest, loop->highest, unsequenced, walk_count, loop->class_bits, loop->type_bits);
+    tests |= node_tests_root(s, root, context, count, loop->lowest, loop->highest, unsequenced, walk_count, loop->class_bits, loop->type_bits, counts);
     *walked = count;
     return tests;
 }
@@ -2933,18 +3833,89 @@ static uint32_t node_census_event_id(const NodeCensusScratch* s)
 static uint32_t node_census_line(Preprocessor* pp, const Parser* parser, uint32_t token)
 {
     uint32_t line = 0;
-    if (token < parser->tokens.count && parser->tokens.sources[token] < pp->output.count && pp->output.locations != NULL)
+    if (token < parser->tokens.count && parse_source_index(&parser->tokens, token) < pp->output.count && pp->output.locations != NULL)
     {
         const char* name = NULL;
         uint32_t length = 0;
-        line = pp_presumed(pp, pp->output.locations[parser->tokens.sources[token]], &name, &length);
+        line = pp_presumed(pp, pp->output.locations[parse_source_index(&parser->tokens, token)], &name, &length);
     }
     return line;
+}
+
+// Add one inclusive span to the union. Full interior words are filled together; only the two edge words need masks.
+// Bounds refer to logical tokens, including for the last partial word. An absent or invalid span contributes nothing.
+static void node_census_cover(uint64_t* covered, uint32_t count, uint32_t low, uint32_t high)
+{
+    if (low <= high && high < count)
+    {
+        const uint32_t first = low >> 6;
+        const uint32_t last = high >> 6;
+        const uint64_t from = UINT64_MAX << (low & 63);
+        const uint64_t to = UINT64_MAX >> (63 - (high & 63));
+        if (first == last)
+        {
+            covered[first] |= from & to;
+        }
+        else
+        {
+            covered[first] |= from;
+            if (last > first + 1)
+            {
+                memset(covered + first + 1, 0xff, (uint64_t)(last - first - 1) * sizeof(uint64_t));
+            }
+            covered[last] |= to;
+        }
+    }
+}
+
+// Audit records, not tokens or refusing expressions: two warnings at one token, and two events of one warning, each
+// count. The initializer publisher is seeded with reader-owned source facts, as in the driver, so those facts do not
+// replay into its view. The stream and final use analysis retain their own views. A missing location is outside every span even when the
+// event retains a token for its warning policy. Declaration and unlowered-code warnings can be outside legitimately;
+// this inventory does not turn that fact alone into a failed silence test.
+static void node_census_event_inventory(NodeCensus* census, NodeCensusScratch* s, const CheckWarningEvents* views, uint32_t view_count)
+{
+    const Parser* parser = s->program->parser;
+    const uint32_t tokens = parser->tokens.count;
+    for (uint32_t view = 0; view < view_count; view += 1)
+    {
+        const uint32_t count = views[view].count;
+        const CheckWarningEvent* const events = views[view].events;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const CheckWarningEvent* event = events + i;
+            if (node_census_event_kept(s->pp, s->program->input, event))
+            {
+                const bool located = event->token < tokens && (event->flags & BUSTER_CHECK_WARNING_UNLOCATED) == 0;
+                const bool covered = located && (s->covered_tokens[event->token >> 6] >> (event->token & 63) & 1) != 0;
+                NodeCensusEvents* counts = census->events + event->id;
+                counts->kept += 1;
+                counts->outside += !covered;
+                counts->unlocated += !located;
+                if (!covered && counts->listed < node_census_list)
+                {
+                    counts->listed += 1;
+                    const char* option = event->id < BUSTER_ARRAY_LENGTH(check_warning_descriptions) ? check_warning_descriptions[event->id].option : NULL;
+                    const char* name = s->file;
+                    uint32_t length = (uint32_t)strlen(name);
+                    uint32_t line = 0;
+                    const uint32_t source = !located ? UINT32_MAX : event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parse_source_index(&parser->tokens, event->token);
+                    if (source < s->pp->output.count && s->pp->output.locations != NULL)
+                    {
+                        line = pp_presumed(s->pp, s->pp->output.locations[source], &name, &length);
+                    }
+                    printf("node-census: outside-event id=%u option=%s unit=%s file=%.*s line=%u token=%u located=%u\n", event->id,
+                           option != NULL ? option : "-", s->file, (int)length, name, line, event->token, located);
+                }
+            }
+        }
+    }
 }
 
 // One expression's counts, its tests `tests` and its `nodes` evaluated nodes, into `census`.
 static void node_census_count(NodeCensus* census, NodeCensusScratch* s, uint64_t tests, uint64_t nodes, NodeCensusRoot context, uint32_t root)
 {
+    node_census_cover(s->covered_tokens, s->program->parser->tokens.count, s->span_low, s->span_high);
     census->expressions += 1;
     census->nodes += nodes;
     census->root_expressions[context] += 1;
@@ -2977,15 +3948,22 @@ static void node_census_count(NodeCensus* census, NodeCensusScratch* s, uint64_t
     census->system_expressions += s->mixed_system;
     census->system_nodes += s->mixed_system ? nodes : 0;
     census->system_taken_nodes += s->mixed_system && tests == 0 ? nodes : 0;
+    // The warning whose event refuses it, the first in its tokens' span: CHECK_WARNING_ID_COUNT for none found there.
+    const uint32_t found = (tests >> NODE_CENSUS_EVENT & 1) != 0 ? node_census_event_id(s) : UINT32_MAX;
+    const uint32_t event = found < CHECK_WARNING_ID_COUNT ? found : CHECK_WARNING_ID_COUNT;
     if (census->records != NULL && census->record_count < census->record_capacity)
     {
         const uint32_t token = s->program->input->graph.tokens[root];
-        census->records[census->record_count++] = (NodeCensusRecord){ .line = node_census_line(s->pp, s->program->parser, token), .root = context, .tests = tests };
+        census->records[census->record_count++] = (NodeCensusRecord){
+            .line = node_census_line(s->pp, s->program->parser, token),
+            .root = context,
+            .tests = tests,
+            .event = event,
+        };
     }
     if ((tests >> NODE_CENSUS_EVENT & 1) != 0)
     {
-        const uint32_t id = node_census_event_id(s);
-        census->event_ids[id < CHECK_WARNING_ID_COUNT ? id : CHECK_WARNING_ID_COUNT] += 1;
+        census->event_ids[event] += 1;
     }
 }
 
@@ -3021,7 +3999,7 @@ static NodeCensusRoot node_census_root(const NodeCensusScratch* s, const CheckLo
             brace = parser->tokens.kinds[t] == PARSE_KIND_L_BRACE;
         }
         const bool whole = part != NULL && part->kind == CHECK_INIT_VALUE && part->bit_offset == 0 && part->bit_width == 0 && part->node == pop->node;
-        root = whole && scalar && !brace ? NODE_CENSUS_ROOT_INITIALIZER : NODE_CENSUS_ROOT_BRACE;
+        root = whole && scalar && !brace && !node_census_labelled(program->input, parser, control->token) ? NODE_CENSUS_ROOT_INITIALIZER : NODE_CENSUS_ROOT_BRACE;
     }
     return root;
 }
@@ -3058,9 +4036,10 @@ static void node_census_mark_controls(NodeCensusScratch* s, const CheckProgramBo
     {
         const CheckControl* control = program->controls + c;
         const uint32_t value = mark ? c : BUSTER_CHECK_NONE;
-        if (control->node < count)
+        const uint32_t node = check_control_expression_node(control);
+        if (node < count)
         {
-            s->node_controls[control->node] = value;
+            s->node_controls[node] = value;
         }
         if (control->kind == CHECK_CONTROL_INITIALIZE && initializers != NULL && control->target < initializers->count)
         {
@@ -3177,6 +4156,11 @@ _Static_assert((BUSTER_NODE_TESTS_KIND_BITS(BUSTER_NODE_TESTS_KIND_CONSTANT) & 0
 // And for C on the window (c_check_node_machine_window.c): whether the declaration's object has a symbol of its own (a
 // global's; NodeMachine.object_symbols), made with the byte.
 #define BUSTER_NODE_TESTS_LINE_SYMBOL 0x20u
+// The declaration's return contract, copied to NodeFactsReader.window_x_lines.
+#define BUSTER_NODE_TESTS_LINE_PLAIN 0x40u
+#define BUSTER_NODE_TESTS_LINE_STOPS 0x80u
+_Static_assert(BUSTER_NODE_TESTS_LINE_PLAIN == BUSTER_NODE_ROWS_LINE_PLAIN && BUSTER_NODE_TESTS_LINE_STOPS == BUSTER_NODE_ROWS_LINE_STOPS,
+               "a line's byte's bits are the rows' column's");
 // A window's record's part of the set's tests: an operator outside the set, an address taken, a special type, an
 // aggregate copied, a bit-field, an array, a leaf whose declaration the tests refuse.
 #define BUSTER_NODE_TESTS_SET_UNCODED 0x01u
@@ -3186,6 +4170,8 @@ _Static_assert((BUSTER_NODE_TESTS_KIND_BITS(BUSTER_NODE_TESTS_KIND_CONSTANT) & 0
 #define BUSTER_NODE_TESTS_SET_BIT_FIELD 0x10u
 #define BUSTER_NODE_TESTS_SET_ARRAY 0x20u
 #define BUSTER_NODE_TESTS_SET_DECLARATION 0x40u
+_Static_assert(BUSTER_NODE_TESTS_CLASS_UNCODED == BUSTER_NODE_TESTS_SET_UNCODED && BUSTER_NODE_TESTS_CLASS_ADDRESS == BUSTER_NODE_TESTS_SET_ADDRESS,
+               "the set takes the uncoded and address bits from the operator's class");
 // The masks a block, one line of the cache: the operators the loop left out of its list (the quiet rule's, and the calls
 // with no test to make), the operators listed for the tree's tests, the operators listed for their own, the writes, the
 // records that as a statement's top leave its test nothing (a write, a record of type void, a call left out whose
@@ -3195,6 +4181,9 @@ _Static_assert((BUSTER_NODE_TESTS_KIND_BITS(BUSTER_NODE_TESTS_KIND_CONSTANT) & 0
 #define BUSTER_NODE_TESTS_MASK_OPERATORS 2u
 #define BUSTER_NODE_TESTS_MASK_WRITES 3u
 #define BUSTER_NODE_TESTS_MASK_DISCARDS 4u
+#define BUSTER_NODE_TESTS_MASK_QUIET_CALLS 5u
+#define BUSTER_NODE_TESTS_MASK_QUIET_CASTS 6u
+#define BUSTER_NODE_TESTS_MASK_QUIET_ORDERS 7u
 #define BUSTER_NODE_TESTS_MASKS 8u
 
 // The outermost brace pair around token `token` into `opening` and `closing`: whether there is one. The parser's tree
@@ -3228,6 +4217,7 @@ static NodeCensusReader* node_census_reader_begin(const CheckInputReader* reader
     {
         memset(tests, 0, sizeof(*tests));
         NodeCensusScratch* s = &tests->scratch;
+        s->given_declaration = BUSTER_CHECK_NONE;
         tests->types = types;
         tests->event_low = UINT32_MAX;
         tests->program.input = input;
@@ -3339,6 +4329,13 @@ static NodeCensusReader* node_census_reader_begin(const CheckInputReader* reader
     return room ? tests : NULL;
 }
 
+// The tests' state reading `input` for the reader's output: the machine with no node of the walk's has a graph of its
+// own (c_check_node_machine_alone.c), and the census's code reads an expression's nodes there.
+static void node_census_reader_input(NodeCensusReader* tests, const CheckInput* input)
+{
+    tests->program.input = input;
+}
+
 // The reader's warning events since the last chunk, into the tests' bits. Out of line: its caller is inlined into the
 // front's own function, whose code this would move with each change here (on the 9700X its window's ticks read 1.3%
 // to 1.6% higher with ten instructions more inline).
@@ -3397,19 +4394,32 @@ static uint64_t node_census_reader_expression(NodeCensusReader* tests, uint32_t 
     const CheckGraph* graph = &program->input->graph;
     // An initializer's whole value is a scalar object's without a brace before it, as node_census_root has it.
     const bool nested = node_census_reader_nested(tests, token);
+    const CheckInput* input = program->input;
     NodeCensusRoot context = nested ? NODE_CENSUS_ROOT_OTHER : node_census_root_kind(op);
+    if (__builtin_expect(input->cleanup_count != 0, 0) && context == NODE_CENSUS_ROOT_RETURN && node_census_cleans(input, token))
+    {
+        // A return's value under a cleanup is another control's, as the program makes it (node_census_cleans).
+        context = NODE_CENSUS_ROOT_OTHER;
+    }
     if (op == CHECK_OP_INITIALIZE && !nested)
     {
         // A scalar's type: no struct, union or array, by its byte.
         const uint8_t declared_bits = declared != 0 ? node_census_type_bits(s, declared) : 0;
         const bool scalar = declared != 0 && (declared_bits & (BUSTER_NODE_CENSUS_TYPE_AGGREGATE | BUSTER_NODE_CENSUS_TYPE_ARRAY)) == 0;
+        // A brace between the object's name and its initializer's first token (the reader's, CheckInput.
+        // initializer_begins), which is where the plan's part begins (node_census_root's): one after it is its value's
+        // own, a cast's type's (`(enum { V })0`, #3202). The value's node's token where the reader has no such token.
         const uint32_t value_token = root < graph->count ? graph->tokens[root] : 0;
+        const uint32_t begin = declaration < input->token_count && check_sparse_present(input->initializer_begins) ? check_sparse_get(input->initializer_begins, declaration) :
+                                                                                                                     BUSTER_CHECK_NONE;
+        const uint32_t limit = begin != BUSTER_CHECK_NONE && begin < value_token ? begin : value_token;
         bool brace = declaration >= parser->tokens.count;
-        for (uint32_t t = declaration + 1; !brace && t < value_token && t < parser->tokens.count; t += 1)
+        for (uint32_t t = declaration + 1; !brace && t < limit && t < parser->tokens.count; t += 1)
         {
             brace = parser->tokens.kinds[t] == PARSE_KIND_L_BRACE;
         }
-        context = scalar && !brace ? NODE_CENSUS_ROOT_INITIALIZER : NODE_CENSUS_ROOT_BRACE;
+        // And an object with an asm label's is its declaration's to refuse (node_census_labelled), as a brace's is.
+        context = scalar && !brace && !node_census_labelled(input, parser, declaration) ? NODE_CENSUS_ROOT_INITIALIZER : NODE_CENSUS_ROOT_BRACE;
     }
     s->given_declared = context == NODE_CENSUS_ROOT_INITIALIZER ? declared : 0;
     uint32_t walked = 0;
@@ -3417,7 +4427,10 @@ static uint64_t node_census_reader_expression(NodeCensusReader* tests, uint32_t 
     // is its reference.
     uint64_t bits = given != NULL ? node_tests_expression(s, root, context, &walked, tests->types, given) : node_census_expression(s, root, 0, context, &walked);
     s->given_declared = 0;
-    bits |= node_census_reader_marks(tests, root < graph->count ? graph->tokens[root] : 0, s->span_low, s->span_high);
+    // An initializer's tokens begin after its object's name, as after the pipeline (node_census_initializer_low, #3201):
+    // a declarator's event that the reader has raised by now (an attribute it ignores) refuses its initializer here too.
+    const uint32_t marks_low = context == NODE_CENSUS_ROOT_INITIALIZER && declaration < parser->tokens.count ? node_census_initializer_low(s->span_low, declaration) : s->span_low;
+    bits |= node_census_reader_marks(tests, root < graph->count ? graph->tokens[root] : 0, marks_low, s->span_high);
     // A node the records don't hold refuses the expression (none does: T takes one range of nodes, whole).
     bits |= s->missed != 0 ? UINT64_C(1) << NODE_CENSUS_SIZE : 0;
     tests->types->tested_missed += s->missed;
@@ -3475,6 +4488,26 @@ static __attribute__((noinline)) uint8_t node_tests_window_line(NodeCensusScratc
     return bits;
 }
 
+// Direct calls can also terminate by declaration. Indirect calls use the callee's
+// checked type, including for a compound expression without a declaration line.
+static __attribute__((noinline)) uint8_t node_tests_window_returns(const NodeCensusScratch* s, uint32_t token)
+{
+    const CheckProgram* program = s->program;
+    const CheckInput* input = program->input;
+    const uint32_t declaration = node_census_declaration(program, token);
+    uint8_t bits = 0;
+    if (declaration < input->token_count && input->declaration_kinds != NULL)
+    {
+        const bool function = input->declaration_kinds[declaration] == C_BINDING_FUNCTION;
+        if (function || input->declaration_kinds[declaration] == C_BINDING_OBJECT)
+        {
+            const bool declared = function && check_program_return_declared(input, s->pp->table, declaration);
+            bits = declared || type_callee_noreturn(program->types, input->declared_types[declaration]) ? BUSTER_NODE_TESTS_LINE_STOPS : BUSTER_NODE_TESTS_LINE_PLAIN;
+        }
+    }
+    return bits;
+}
+
 // Whether the callee at the window's record `callee`, a name's leaf with a line, asks for its result
 // (node_census_wants_result's), as its line's byte's two bits: its declaration's fact, which the census's code makes,
 // kept in the line's byte.
@@ -3508,17 +4541,42 @@ static __attribute__((noinline)) uint8_t node_tests_window_wants(NodeCensusReade
 // the chunk's last record to its block's end.
 // With `contexts` (a constant where this is inlined), C on the window's bytes of the same records too
 // (c_check_node_machine_window.c), from the same gathers, and a declaration's line's byte says whether its object has
-// a symbol.
+// a symbol. With `rows` (another), each record's type too, a dword of the same lines' halves, for X's rows on the
+// window (c_check_node_machine_rows.c), which compare it with the record's target.
+// The sweep's four columns' places among a record's line's first eight dwords, and what reading sixteen lines' first
+// halves a step asks: a line is sixteen dwords, and the window's array is a whole number of steps, so a step whose
+// first record is one of a chunk's reads lines of the array alone.
+#define BUSTER_NODE_TESTS_COLUMN_WORD 1
+#define BUSTER_NODE_TESTS_COLUMN_FLAGS 2
+#define BUSTER_NODE_TESTS_COLUMN_OBJECT 3
+#define BUSTER_NODE_TESTS_COLUMN_STANDING 6
+_Static_assert(offsetof(NodeFactsRecord, word) == 4 * BUSTER_NODE_TESTS_COLUMN_WORD && offsetof(NodeFactsRecord, flags) == 4 * BUSTER_NODE_TESTS_COLUMN_FLAGS &&
+               offsetof(NodeFactsRecord, object) == 4 * BUSTER_NODE_TESTS_COLUMN_OBJECT && offsetof(NodeFactsRecord, standing) == 4 * BUSTER_NODE_TESTS_COLUMN_STANDING &&
+               sizeof(NodeFactsRecord) == 64 && BUSTER_NODE_FACTS_WINDOW % 16 == 0 && BUSTER_NODE_FRONT_RECORDS <= BUSTER_NODE_FACTS_WINDOW,
+               "the sweep's four columns are dwords of a line's first half, and a step's sixteen lines are the window's");
+
 static inline __attribute__((always_inline)) void node_tests_window_bytes_by(NodeCensusReader* tests, const struct NodeFactsReader* state, const NodeFront* front,
-                                                                           uint64_t* made, const bool contexts)
+                                                                           uint64_t* made, const bool contexts, const bool rows, const bool summaries)
 {
     NodeCensusScratch* s = &tests->scratch;
     const uint8_t* const records = (const uint8_t*)state->facts.records;
     const uint32_t count = front->count;
     const uint32_t end = (count + 63) & ~63u;
     const __m512i zero = _mm512_setzero_si512();
-    // Each lane's record's line, in bytes from the step's first.
+    // Each lane's record's line, in bytes from the step's first (the reader's verify's gathers).
     const __m512i lines = _mm512_set_epi32(960, 896, 832, 768, 704, 640, 576, 512, 448, 384, 320, 256, 192, 128, 64, 0);
+    // The four columns' dwords of four records, two a register (a record's eight dwords each): each column's four
+    // together, the word's, the flags', the object's and the standing's.
+    const __m512i columns = _mm512_set_epi32(16 + BUSTER_NODE_TESTS_COLUMN_STANDING + 8, 16 + BUSTER_NODE_TESTS_COLUMN_STANDING, BUSTER_NODE_TESTS_COLUMN_STANDING + 8,
+                                             BUSTER_NODE_TESTS_COLUMN_STANDING, 16 + BUSTER_NODE_TESTS_COLUMN_OBJECT + 8, 16 + BUSTER_NODE_TESTS_COLUMN_OBJECT,
+                                             BUSTER_NODE_TESTS_COLUMN_OBJECT + 8, BUSTER_NODE_TESTS_COLUMN_OBJECT, 16 + BUSTER_NODE_TESTS_COLUMN_FLAGS + 8,
+                                             16 + BUSTER_NODE_TESTS_COLUMN_FLAGS, BUSTER_NODE_TESTS_COLUMN_FLAGS + 8, BUSTER_NODE_TESTS_COLUMN_FLAGS,
+                                             16 + BUSTER_NODE_TESTS_COLUMN_WORD + 8, 16 + BUSTER_NODE_TESTS_COLUMN_WORD, BUSTER_NODE_TESTS_COLUMN_WORD + 8,
+                                             BUSTER_NODE_TESTS_COLUMN_WORD);
+    // And the four records' types, a line's first dword, in the permute's first lane (the rows' column); and their
+    // payloads, a line's third quadword, in its first four (the rows' values' column).
+    const __m512i type_columns = _mm512_set_epi32(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16 + 8, 16, 8, 0);
+    const __m512i payload_columns = _mm512_set_epi64(0, 0, 0, 0, 8 + 6, 8 + 2, 6, 2);
     uint64_t lines_made = 0;
     uint64_t values_checked = 0;
     uint64_t values_wrong = 0;
@@ -3532,6 +4590,10 @@ static inline __attribute__((always_inline)) void node_tests_window_bytes_by(Nod
         __m128i type_kind_bytes = _mm_setzero_si128();
         __m128i standing_bytes = _mm_setzero_si128();
         __m128i flag_bytes = _mm_setzero_si128();
+        __m128i line_bytes = _mm_setzero_si128();
+        __m512i type_dwords = zero;
+        __m512i value_low = zero;
+        __m512i value_high = zero;
         if (x < count)
         {
             const uint32_t live = count - x < 16 ? count - x : 16;
@@ -3539,10 +4601,43 @@ static inline __attribute__((always_inline)) void node_tests_window_bytes_by(Nod
             const __m128i taken = _mm_maskz_loadu_epi8(lanes, state->place_taken + x);
             const __mmask16 placed = _mm_test_epi8_mask(taken, taken);
             const uint8_t* const base = records + 64 * (uint64_t)x;
-            const __m512i words = _mm512_mask_i32gather_epi32(zero, placed, lines, base + offsetof(NodeFactsRecord, word), 1);
-            const __m512i flags = _mm512_mask_i32gather_epi32(zero, placed, lines, base + offsetof(NodeFactsRecord, flags), 1);
-            const __m512i objects = _mm512_mask_i32gather_epi32(zero, placed, lines, base + offsetof(NodeFactsRecord, object), 1);
-            const __m512i standings = _mm512_mask_i32gather_epi32(zero, placed, lines, base + offsetof(NodeFactsRecord, standing), 1);
+            // Four columns of the step's sixteen records (a record's word, flags, object and standing), by sixteen loads
+            // and twelve permutes: a gather of sixteen is 64 uops on Zen 5 (docs/coding-style.md, "SIMD and Zen 5"), and
+            // the four it took 256 a step. A line's first half is read whole, two records a register; one permute of two
+            // registers puts each column's four dwords of four records in a lane; and a column is that lane of the four
+            // permutes, the records the kernel didn't place read as zeros, as a masked gather's were. A step reads its
+            // sixteen lines whether placed or not: the window's own array's (the assert above the sweep).
+            __m512i fours[4];
+            __m128i types[4] = { _mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128() };
+            __m256i payloads[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256() };
+            for (uint32_t four = 0; four < 4; four += 1)
+            {
+                const uint8_t* const at = base + 4 * sizeof(NodeFactsRecord) * (uint64_t)four;
+                const __m512i first = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)(const void*)at)),
+                                                         _mm256_loadu_si256((const __m256i*)(const void*)(at + sizeof(NodeFactsRecord))), 1);
+                const __m512i second = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)(const void*)(at + 2 * sizeof(NodeFactsRecord)))),
+                                                          _mm256_loadu_si256((const __m256i*)(const void*)(at + 3 * sizeof(NodeFactsRecord))), 1);
+                fours[four] = _mm512_permutex2var_epi32(first, columns, second);
+                if (rows)
+                {
+                    types[four] = _mm512_castsi512_si128(_mm512_permutex2var_epi32(first, type_columns, second));
+                    payloads[four] = _mm512_castsi512_si256(_mm512_permutex2var_epi64(first, payload_columns, second));
+                }
+            }
+            if (rows)
+            {
+                // The step's sixteen types, four a lane, the records the kernel didn't place as zeros like the columns.
+                const __m512i joined = _mm512_inserti32x4(_mm512_inserti32x4(_mm512_inserti32x4(_mm512_castsi128_si512(types[0]), types[1], 1), types[2], 2), types[3], 3);
+                type_dwords = _mm512_maskz_mov_epi32(placed, joined);
+            }
+            const __m512i words_flags_low = _mm512_shuffle_i32x4(fours[0], fours[1], 0x44);
+            const __m512i words_flags_high = _mm512_shuffle_i32x4(fours[2], fours[3], 0x44);
+            const __m512i objects_standings_low = _mm512_shuffle_i32x4(fours[0], fours[1], 0xee);
+            const __m512i objects_standings_high = _mm512_shuffle_i32x4(fours[2], fours[3], 0xee);
+            const __m512i words = _mm512_maskz_shuffle_i32x4(placed, words_flags_low, words_flags_high, 0x88);
+            const __m512i flags = _mm512_maskz_shuffle_i32x4(placed, words_flags_low, words_flags_high, 0xdd);
+            const __m512i objects = _mm512_maskz_shuffle_i32x4(placed, objects_standings_low, objects_standings_high, 0x88);
+            const __m512i standings = _mm512_maskz_shuffle_i32x4(placed, objects_standings_low, objects_standings_high, 0xdd);
             // Its type's byte: the word's six bits at the byte's bits 1 to 3 and 5 to 7, and whether its type is void, by
             // the word's kind.
             const __m512i six = _mm512_srli_epi32(words, BUSTER_NODE_MACHINE_WORD_TESTS_SHIFT);
@@ -3575,7 +4670,7 @@ static inline __attribute__((always_inline)) void node_tests_window_bytes_by(Nod
                     const bool symbol = contexts && record->object != 0 && record->object < machine->object_count && machine->object_symbols[record->object] != 0;
                     lines_made += tests->line_bytes[number] == 0;
                     tests->line_bytes[number] = (uint8_t)(BUSTER_NODE_TESTS_LINE_KNOWN | (symbol ? BUSTER_NODE_TESTS_LINE_SYMBOL : 0) |
-                                                          node_tests_window_line(s, front->tokens[r], calls));
+                                                          node_tests_window_line(s, front->tokens[r], calls) | (rows ? node_tests_window_returns(s, front->tokens[r]) : 0));
                 }
                 line = _mm512_mask_i32gather_epi32(zero, named, numbers, tests->line_bytes, 1);
             }
@@ -3595,6 +4690,24 @@ static inline __attribute__((always_inline)) void node_tests_window_bytes_by(Nod
             const uint32_t wide = _mm512_test_epi32_mask(standings, _mm512_set1_epi32(BUSTER_NODE_MACHINE_WIDE));
             const uint32_t null = _mm512_testn_epi32_mask(objects, objects);
             const __mmask16 constant = (__mmask16)(some & (~address | wide | null));
+            if (rows)
+            {
+                // A record's value, for the rows' values (NodeFactsReader.window_x_values): its object's number where
+                // it has one and its constant is an address's (a name's read, an address constant's: what their
+                // rows' first entry holds; the test is X's own, node_machine_address's), and else its payload (a
+                // constant's bits, an address constant's offset where it has no object). The reader makes every
+                // object's leaf with an address's constant (c_check_input.c; a `constexpr` object's has its value's,
+                // and the window takes no read of one). A constant that is no address's may have an object all the
+                // same: the kernel's rules give one to a name's line and keep it through what they make of an
+                // address, and `(_Bool)&x` is an integer's constant, 1, of x's record. (None of the three corpora's
+                // records has both: the measurement record's count. A one-statement program found it.) A record
+                // the kernel didn't place has whatever its line has: its expression is not the window's.
+                const uint32_t designates = ~null & address;
+                value_low = _mm512_mask_mov_epi64(_mm512_inserti64x4(_mm512_castsi256_si512(payloads[0]), payloads[1], 1), (__mmask8)designates,
+                                                  _mm512_cvtepu32_epi64(_mm512_castsi512_si256(objects)));
+                value_high = _mm512_mask_mov_epi64(_mm512_inserti64x4(_mm512_castsi256_si512(payloads[2]), payloads[3], 1), (__mmask8)(designates >> 8),
+                                                   _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(objects, 1)));
+            }
             const __mmask16 bit_field = _mm512_test_epi32_mask(flags, _mm512_set1_epi32((int32_t)BUSTER_CHECK_BIT_FIELD));
             // A register object's flags are its leaf's, and a member's or an element's of it above that leaf in the same
             // expression: over the expression's records they say what its leaves' say.
@@ -3610,7 +4723,8 @@ static inline __attribute__((always_inline)) void node_tests_window_bytes_by(Nod
             // three bytes, the unsigned classes the odd ones from its first. An integer constant's value is what its
             // record says (node_facts_small): the payload and one, in its exponent, which the standing's gather has. A
             // constant of such a type has its value whole in its payload. One that says none (T's own record) reads as
-            // past every value, and its operator stays listed where the rule asks for a small one.
+            // past every value, and its operator stays listed where the rule asks for a small one. (An integer constant
+            // whose payload would be another storage's is no record of the columns': node_machine_whole, #3014.)
             const __m512i plain_words = _mm512_sub_epi32(_mm512_and_si512(words, _mm512_set1_epi32(0x00ffffff)),
                                                          _mm512_set1_epi32((int32_t)((uint32_t)BUSTER_TYPE_KIND_INTEGER << 16 | BUSTER_TYPED_CLASS_I8)));
             const __mmask16 integer = (__mmask16)(placed & ~bit_field) & _mm512_cmple_epu32_mask(plain_words, _mm512_set1_epi32(BUSTER_TYPED_CLASS_U64 - BUSTER_TYPED_CLASS_I8));
@@ -3640,6 +4754,7 @@ static inline __attribute__((always_inline)) void node_tests_window_bytes_by(Nod
                 const __mmask16 symbolled = _mm512_mask_test_epi32_mask(named, line, _mm512_set1_epi32(BUSTER_NODE_TESTS_LINE_SYMBOL));
                 const __mmask16 effects = _mm512_test_epi32_mask(flags, _mm512_set1_epi32((int32_t)(BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)));
                 const __mmask16 element = _mm512_test_epi32_mask(flags, _mm512_set1_epi32((int32_t)BUSTER_CHECK_VECTOR_ELEMENT));
+                const __mmask16 register_object = _mm512_test_epi32_mask(flags, _mm512_set1_epi32((int32_t)BUSTER_CHECK_REGISTER));
                 class_bytes = _mm512_cvtepi32_epi8(words);
                 fact_bytes = _mm512_cvtepi32_epi8(_mm512_srli_epi32(words, 8));
                 type_kind_bytes = _mm512_cvtepi32_epi8(_mm512_srli_epi32(words, 16));
@@ -3650,13 +4765,20 @@ static inline __attribute__((always_inline)) void node_tests_window_bytes_by(Nod
                 standing_bytes = _mm_or_si128(standing_bytes, _mm_maskz_set1_epi8(stray, (char)BUSTER_NODE_MACHINE_WIDE));
                 flag_bytes = _mm_or_si128(_mm_or_si128(_mm_maskz_set1_epi8(effects, BUSTER_NODE_CONTEXTS_EFFECTS), _mm_maskz_set1_epi8(element, BUSTER_NODE_CONTEXTS_VECTOR)),
                                           _mm_or_si128(_mm_maskz_set1_epi8(objected, BUSTER_NODE_CONTEXTS_OBJECT), _mm_maskz_set1_epi8(symbolled, BUSTER_NODE_CONTEXTS_SYMBOL)));
-                flag_bytes = _mm_or_si128(flag_bytes, _mm_maskz_set1_epi8(placed, BUSTER_NODE_CONTEXTS_PLACED));
+                flag_bytes = _mm_or_si128(flag_bytes, _mm_or_si128(_mm_maskz_set1_epi8(placed, BUSTER_NODE_CONTEXTS_PLACED),
+                                                                   _mm_maskz_set1_epi8(register_object, (char)BUSTER_NODE_CONTEXTS_REGISTER)));
                 // What a call's record says of its arguments' conversions (the kernel's call rule's two bits of its
                 // exponent, which the standing's gather has).
                 const __mmask16 converted_call = _mm512_test_epi32_mask(standings, _mm512_set1_epi32((int32_t)((uint32_t)BUSTER_NODE_FACTS_CONVERTED_CALL << 16)));
                 const __mmask16 plain_call = _mm512_test_epi32_mask(standings, _mm512_set1_epi32((int32_t)((uint32_t)BUSTER_NODE_FACTS_PLAIN_CALL << 16)));
                 flag_bytes = _mm_or_si128(flag_bytes, _mm_or_si128(_mm_maskz_set1_epi8(converted_call, BUSTER_NODE_CONTEXTS_CONVERTED),
                                                                    _mm_maskz_set1_epi8(plain_call, BUSTER_NODE_CONTEXTS_PLAIN)));
+                if (summaries)
+                {
+                    // A name's leaf's line's byte, as the gather has it (another record's is zero), for a summary's
+                    // side facts: the tests' loop asks it of a call's callee, and so does the sweep's own rule.
+                    line_bytes = _mm512_cvtepi32_epi8(line);
+                }
             }
             if (tests->verify_quiet)
             {
@@ -3671,6 +4793,15 @@ static inline __attribute__((always_inline)) void node_tests_window_bytes_by(Nod
                                        _mm512_mask_test_epi32_mask((__mmask16)(told & ~near), high, high);
                 values_checked += (uint64_t)_mm_popcnt_u32(told);
                 values_wrong += (uint64_t)_mm_popcnt_u32((uint32_t)(told & ~(whole & (same | past))));
+                // And a record the kernel didn't place has no byte, nor has a lane past the chunk's last record: a step
+                // reads such a line with the others, and the columns' masks leave it zeros.
+                const __m128i unplaced_bytes = _mm_or_si128(_mm_or_si128(_mm_or_si128(own_bytes, value_bytes), _mm_or_si128(class_bytes, fact_bytes)),
+                                                            _mm_or_si128(_mm_or_si128(type_kind_bytes, standing_bytes), flag_bytes));
+                values_wrong += (uint64_t)_mm_popcnt_u32(_mm_mask_test_epi8_mask((__mmask16)~placed, unplaced_bytes, unplaced_bytes));
+                if (rows)
+                {
+                    values_wrong += (uint64_t)_mm_popcnt_u32(_mm512_mask_test_epi32_mask((__mmask16)~placed, type_dwords, type_dwords));
+                }
             }
         }
         _mm_storeu_si128((__m128i*)(void*)(tests->window_types + x), own_bytes);
@@ -3683,26 +4814,49 @@ static inline __attribute__((always_inline)) void node_tests_window_bytes_by(Nod
             _mm_storeu_si128((__m128i*)(void*)(state->window_c_standings + x), standing_bytes);
             _mm_storeu_si128((__m128i*)(void*)(state->window_c_flags + x), flag_bytes);
         }
+        if (rows)
+        {
+            _mm512_storeu_si512(state->window_x_types + x, type_dwords);
+            _mm512_storeu_si512(state->window_x_values + x, value_low);
+            _mm512_storeu_si512(state->window_x_values + x + 8, value_high);
+        }
+        if (summaries)
+        {
+            _mm_storeu_si128((__m128i*)(void*)(state->window_x_lines + x), line_bytes);
+        }
     }
     *made += lines_made;
     tests->types->own_values_checked += values_checked;
     tests->types->own_values_wrong += values_wrong;
 }
 
-// The sweep in its two forms, each its own code: the tests' bytes alone, as it was before C ran on the window, and
-// with C's bytes where C runs. One sweep with a test a step of whether C runs read the tests' bytes 0.2 to 2 ticks a
+// The sweep in its four forms, each its own code: the tests' bytes alone, as it was before C ran on the window; with
+// C's bytes where C runs; with the records' types too where X's rows are made; and with the lines' bytes' column where
+// a summary's side facts are. One sweep with a test a step of whether C runs read the tests' bytes 0.2 to 2 ticks a
 // record over the first on the 9700X with C off (`sqlite3.c` to musl).
 static void node_tests_window_bytes(NodeCensusReader* tests, const struct NodeFactsReader* state, const NodeFront* front, uint64_t* made)
 {
-    if (state->c_tables != NULL)
+    if (state->x_tables != NULL && state->summaries)
     {
-        node_tests_window_bytes_by(tests, state, front, made, true);
+        node_tests_window_bytes_by(tests, state, front, made, true, true, true);
+    }
+    else if (state->x_tables != NULL)
+    {
+        node_tests_window_bytes_by(tests, state, front, made, true, true, false);
+    }
+    else if (state->c_tables != NULL)
+    {
+        node_tests_window_bytes_by(tests, state, front, made, true, false, false);
     }
     else
     {
-        node_tests_window_bytes_by(tests, state, front, made, false);
+        node_tests_window_bytes_by(tests, state, front, made, false, false, false);
     }
 }
+
+// A row of a GFNI byte transform. Bit 'to' in the result is copied from 'from' in
+// the input byte. GFNI stores the row for result bit 0 in the most significant byte.
+#define BUSTER_NODE_TESTS_COPY_BIT(to, from) ((uint64_t)(from) << (8u * (7u - (uint32_t)__builtin_ctz((uint32_t)(to)))))
 
 // The tests' loop over a chunk's `count` records, 64 a step: what each record is as an operand (its value's and its
 // type's bits and its operator's), its operands' such bytes together, its part of the set's tests, and a block's masks:
@@ -3710,24 +4864,30 @@ static void node_tests_window_bytes(NodeCensusReader* tests, const struct NodeFa
 // that as a statement's top leave its test nothing, and the operators left out of the second: the quiet rule's, which
 // `quiet_count` counts, the calls with no test to make, which `call_count` counts, and the casts with none, which
 // `cast_count` counts. And the chunk's casts over a call left out, their records' numbers compressed into the asks'
-// list: how many into `ask_count`.
-static void node_tests_window_loop(NodeCensusReader* tests, const NodeFront* front, uint32_t count, uint64_t* far_count, uint64_t* quiet_count, uint64_t* call_count,
-                                   uint64_t* cast_count, uint32_t* ask_count)
+// list: how many into `ask_count`. With `summaries` (X's rows with a summary's side facts), a block's mask of the calls
+// those facts ask a record at a time (NodeFactsReader.window_x_suspects), made here where each record's first
+// operand's place is at hand.
+static inline __attribute__((always_inline)) void node_tests_window_loop_by(NodeCensusReader* tests, const struct NodeFactsReader* state, const NodeFront* front, uint32_t count,
+                                                                          uint64_t* far_count, uint64_t* quiet_count, uint64_t* call_count, uint64_t* cast_count,
+                                                                          uint64_t* order_count, uint32_t* ask_count, const bool summaries)
 {
     const NodeCensusScratch* s = &tests->scratch;
     const __m512i quiet_pairs = _mm512_loadu_si512(s->own_quiet_pairs);
     const __mmask64 calls_rule = _cvtu64_mask64(s->own_calls_quiet ? UINT64_MAX : 0);
+    const __mmask64 int_pointer_rule = _cvtu64_mask64(s->own_int_pointer_casts ? UINT64_MAX : 0);
+    const __m512i plain_line = _mm512_set1_epi8(summaries ? (char)BUSTER_NODE_TESTS_LINE_PLAIN : 0);
+    const uint8_t* const line_column = summaries ? state->window_x_lines : NULL;
+    uint64_t* const suspect_masks = summaries ? state->window_x_suspects : NULL;
     __m512i previous = _mm512_setzero_si512();
     __m512i previous_values = _mm512_setzero_si512();
     __m512i previous_marks = _mm512_setzero_si512();
     __m512i previous_left_out = _mm512_setzero_si512();
+    __m512i previous_plain = _mm512_setzero_si512();
     // A half block's records' places.
     const __m512i places = _mm512_set_epi16(31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
     uint32_t ask_total = 0;
     uint64_t far_total = 0;
-    uint64_t quiet_total = 0;
-    uint64_t call_total = 0;
-    uint64_t cast_total = 0;
+    const __m512i converts = _mm512_set1_epi8((char)BUSTER_NODE_TESTS_OPERAND_CONVERTS);
     // A plain pointer that is a constant a test may read: its kind and its constant's bit, among a value's byte's
     // kind's three bits and that bit.
     const __m512i pointer_bits = _mm512_set1_epi8((char)((BUSTER_NODE_TESTS_KINDS - 1) << BUSTER_NODE_TESTS_KIND_SHIFT | BUSTER_NODE_TESTS_VALUE_CONSTANT));
@@ -3738,8 +4898,7 @@ static void node_tests_window_loop(NodeCensusReader* tests, const NodeFront* fro
         const __m512i quiets = node_window_table(s->own_quiets, codes);
         const __m512i classes = node_window_table(s->own_classes, codes);
         const __m512i operand_bits = node_window_table(s->own_operand_bits, codes);
-        const __m512i copies = node_window_table(s->own_copies, codes);
-        const __m512i always = node_window_table(s->own_always, codes);
+        const __mmask64 always = _mm512_movepi8_mask(classes);
         const __m512i sends = node_window_table(s->own_sends, codes);
         const __m512i tree_marks = node_window_table(s->own_tree_marks, codes);
         const __m512i tree_firsts = node_window_table(s->own_tree_firsts, codes);
@@ -3749,10 +4908,14 @@ static void node_tests_window_loop(NodeCensusReader* tests, const NodeFront* fro
         // What it is as an operand: a constant, its type's four bits (an enumeration, a pointer, a pointer to void, an
         // array), its operator's three.
         const __m512i constant = _mm512_and_si512(values, _mm512_set1_epi8(BUSTER_NODE_TESTS_VALUE_CONSTANT));
-        const __m512i enumeration = _mm512_and_si512(_mm512_srli_epi16(own, 2), _mm512_set1_epi8(BUSTER_NODE_TESTS_OPERAND_ENUM));
-        const __m512i pointed = _mm512_and_si512(_mm512_srli_epi16(own, 3),
-                                                 _mm512_set1_epi8(BUSTER_NODE_TESTS_OPERAND_POINTER | BUSTER_NODE_TESTS_OPERAND_VOID_POINTEE | BUSTER_NODE_TESTS_OPERAND_ARRAY));
-        const __m512i property = _mm512_or_si512(_mm512_or_si512(constant, enumeration), _mm512_or_si512(pointed, operand_bits));
+        // An array, pointer, function and nullptr are mutually exclusive type kinds, so the
+        // parity of the pointer and array bits is their union for the conversion property.
+        const __m512i type_properties = _mm512_gf2p8affine_epi64_epi8(own, _mm512_set1_epi64(
+            BUSTER_NODE_TESTS_COPY_BIT(BUSTER_NODE_TESTS_OPERAND_ENUM, BUSTER_NODE_CENSUS_TYPE_ENUM) |
+            BUSTER_NODE_TESTS_COPY_BIT(BUSTER_NODE_TESTS_OPERAND_CONVERTS, BUSTER_NODE_CENSUS_TYPE_CONVERTS) |
+            BUSTER_NODE_TESTS_COPY_BIT(BUSTER_NODE_TESTS_OPERAND_VOID_POINTEE, BUSTER_NODE_CENSUS_TYPE_VOID_POINTEE) |
+            BUSTER_NODE_TESTS_COPY_BIT(BUSTER_NODE_TESTS_OPERAND_ARRAY, BUSTER_NODE_CENSUS_TYPE_ARRAY)), 0);
+        const __m512i property = _mm512_or_si512(_mm512_or_si512(constant, type_properties), operand_bits);
         _mm512_storeu_si512(tests->window_properties + x, property);
         __mmask64 near_left = 0;
         __mmask64 far_left = 0;
@@ -3769,6 +4932,16 @@ static void node_tests_window_loop(NodeCensusReader* tests, const NodeFront* fro
         // bitwise operator or of a cast).
         const __m512i mark_left = node_window_operands(at_left, near_left, previous_marks, tree_marks);
         __mmask64 tree_first = _mm512_test_epi8_mask(tree_firsts, mark_left);
+        if (summaries)
+        {
+            // The calls a summary's side facts ask a record at a time (node_rows_window_summary): one whose callee is
+            // not, in this block or the block before, a plain function's name's leaf, by its line's byte's bit
+            // (another record's byte is zero). Any other call's own return fact is none.
+            const __m512i plain_bytes = _mm512_and_si512(_mm512_loadu_si512(line_column + x), plain_line);
+            const __m512i callee_plain = node_window_operands(at_left, near_left, previous_plain, plain_bytes);
+            suspect_masks[x / 64] = _cvtmask64_u64(_mm512_mask_testn_epi8_mask(_mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8((char)CHECK_OP_CALL)), callee_plain, callee_plain));
+            previous_plain = plain_bytes;
+        }
         if (__builtin_expect((far_left | far_right) != 0, 0))
         {
             // An operand before the block before: its byte by a load, a record at a time, and its operator's mark.
@@ -3793,15 +4966,16 @@ static void node_tests_window_loop(NodeCensusReader* tests, const NodeFront* fro
             operands = _mm512_loadu_si512(tests->window_operands + x);
         }
         // Its part of the set's tests.
-        const __m512i uncoded = _mm512_and_si512(classes, _mm512_set1_epi8(BUSTER_NODE_TESTS_CLASS_UNCODED));
-        const __m512i address = _mm512_and_si512(_mm512_srli_epi16(classes, 2), _mm512_set1_epi8(BUSTER_NODE_TESTS_SET_ADDRESS));
-        const __m512i special = _mm512_and_si512(_mm512_slli_epi16(own, 1), _mm512_set1_epi8(BUSTER_NODE_TESTS_SET_SPECIAL));
-        const __m512i aggregate = _mm512_and_si512(_mm512_slli_epi16(_mm512_and_si512(own, copies), 1), _mm512_set1_epi8(BUSTER_NODE_TESTS_SET_AGGREGATE));
-        const __m512i bit_field = _mm512_and_si512(_mm512_slli_epi16(values, 3), _mm512_set1_epi8(BUSTER_NODE_TESTS_SET_BIT_FIELD));
-        const __m512i array = _mm512_and_si512(_mm512_srli_epi16(own, 2), _mm512_set1_epi8(BUSTER_NODE_TESTS_SET_ARRAY));
-        const __m512i declaration = _mm512_and_si512(_mm512_slli_epi16(values, 4), _mm512_set1_epi8(BUSTER_NODE_TESTS_SET_DECLARATION));
-        const __m512i set = _mm512_or_si512(_mm512_or_si512(_mm512_or_si512(uncoded, address), _mm512_or_si512(special, aggregate)),
-                                            _mm512_or_si512(_mm512_or_si512(bit_field, array), declaration));
+        const __m512i fixed = _mm512_and_si512(classes, _mm512_set1_epi8(BUSTER_NODE_TESTS_SET_UNCODED | BUSTER_NODE_TESTS_SET_ADDRESS));
+        const __m512i copy_type = _mm512_and_si512(own, _mm512_or_si512(classes, _mm512_set1_epi8((char)~BUSTER_NODE_TESTS_CLASS_COPIES)));
+        const __m512i type_set = _mm512_gf2p8affine_epi64_epi8(copy_type, _mm512_set1_epi64(
+            BUSTER_NODE_TESTS_COPY_BIT(BUSTER_NODE_TESTS_SET_SPECIAL, BUSTER_NODE_CENSUS_TYPE_SPECIAL) |
+            BUSTER_NODE_TESTS_COPY_BIT(BUSTER_NODE_TESTS_SET_AGGREGATE, BUSTER_NODE_CENSUS_TYPE_AGGREGATE) |
+            BUSTER_NODE_TESTS_COPY_BIT(BUSTER_NODE_TESTS_SET_ARRAY, BUSTER_NODE_CENSUS_TYPE_ARRAY)), 0);
+        const __m512i value_set = _mm512_gf2p8affine_epi64_epi8(values, _mm512_set1_epi64(
+            BUSTER_NODE_TESTS_COPY_BIT(BUSTER_NODE_TESTS_SET_BIT_FIELD, BUSTER_NODE_TESTS_VALUE_BIT_FIELD) |
+            BUSTER_NODE_TESTS_COPY_BIT(BUSTER_NODE_TESTS_SET_DECLARATION, BUSTER_NODE_TESTS_VALUE_DECLARATION)), 0);
+        const __m512i set = _mm512_or_si512(_mm512_or_si512(fixed, type_set), value_set);
         _mm512_storeu_si512(tests->window_sets + x, set);
         // The quiet rule: an operator listed for a constant operand alone, whose constants' tests have nothing to say of
         // its operands' kinds. A kind is in its record's value's byte, three bits up: the pair's place in the table is the
@@ -3814,8 +4988,7 @@ static void node_tests_window_loop(NodeCensusReader* tests, const NodeFront* fro
         const __m512i paired = _mm512_permutexvar_epi8(pair, quiet_pairs);
         const __m512i own_bit = _mm512_or_si512(values, _mm512_set1_epi8((char)~BUSTER_NODE_TESTS_KIND_OWN));
         const __mmask64 quiet_class = _mm512_test_epi8_mask(_mm512_and_si512(paired, own_bit), quiets);
-        const __mmask64 alone = _mm512_testn_epi8_mask(always, always) &
-                                _mm512_cmpeq_epi8_mask(_mm512_and_si512(sends, operands), _mm512_set1_epi8(BUSTER_NODE_TESTS_OPERAND_CONSTANT));
+        const __mmask64 alone = ~always & _mm512_cmpeq_epi8_mask(_mm512_and_si512(sends, operands), _mm512_set1_epi8(BUSTER_NODE_TESTS_OPERAND_CONSTANT));
         // A subscript of the class's pairs has one test more, a null constant pointer's dereference: one whose pointer
         // is a constant a test may read stays listed.
         const __mmask64 subscripts = _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8((char)CHECK_OP_SUBSCRIPT));
@@ -3841,12 +5014,25 @@ static void node_tests_window_loop(NodeCensusReader* tests, const NodeFront* fro
         const __mmask64 writes = _mm512_test_epi8_mask(classes, _mm512_set1_epi8(BUSTER_NODE_TESTS_CLASS_WRITE));
         const __mmask64 voids = _mm512_test_epi8_mask(own, _mm512_set1_epi8(BUSTER_NODE_TESTS_TYPE_VOID));
         const __mmask64 casts = _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8((char)CHECK_OP_CAST));
-        // The casts' rule: a cast is sent to its test by a pointer operand alone (the table's), and that test asks
-        // whether its own type is an integer narrower than a pointer or an enumeration: none where its own type is
-        // void (a statement's discard of a pointer's top) or a pointer. A cast to an integer stays listed, whatever
-        // its width: the byte says none.
-        const __mmask64 quiet_casts = casts & _mm512_test_epi8_mask(sends, operands) &
+        // The casts' rule: a cast is sent to its test by an operand that is a pointer once converted alone (the
+        // table's), and that test asks whether its own type is an integer narrower than a pointer or an enumeration:
+        // none where its own type is void (a statement's discard of a pointer's top) or a pointer. A cast to an
+        // integer stays listed, whatever its width: the byte says none.
+        // With -Wint-to-pointer-cast's switches (#2914), a cast to a pointer of an operand that is no pointer once converted
+        // goes to its test too, which asks whether the operand is a narrow integer and no integer constant expression
+        // (node_census_int_pointer_cast): a byte says neither, a constant's being any constant's.
+        const __mmask64 int_pointer_casts = int_pointer_rule & casts & _mm512_test_epi8_mask(own, _mm512_set1_epi8((char)BUSTER_NODE_CENSUS_TYPE_POINTER)) &
+                                            ~_mm512_test_epi8_mask(operands, converts);
+        const __mmask64 quiet_casts = casts & _mm512_test_epi8_mask(sends, operands) & ~int_pointer_casts &
                                       _mm512_test_epi8_mask(own, _mm512_set1_epi8((char)(BUSTER_NODE_TESTS_TYPE_VOID | BUSTER_NODE_CENSUS_TYPE_POINTER)));
+        // The orders' rule (#3201): an ordered comparison is sent to its test by an operand that is a pointer once
+        // converted (the table's, under the warning), and that test asks for exactly one such operand: none where both
+        // are, a loop's `p < end`. Left out where nothing else sends it (a constant, an enumeration, a comparison under
+        // it) and its operator has no test whatever its operands are (the sign comparison's). An operand before the
+        // block before reads as none, and its comparison stays listed.
+        const __m512i sent_by = _mm512_and_si512(sends, operands);
+        const __m512i both = _mm512_ternarylogic_epi64(left, right, classes, 0x80);
+        const __mmask64 quiet_orders = _mm512_test_epi8_mask(both, converts) & _mm512_cmpeq_epi8_mask(sent_by, converts);
         const __m512i left_out = _mm512_movm_epi8(quiet_calls);
         const __m512i top_left_out = node_window_operands(at_left, near_left, previous_left_out, left_out);
         const uint64_t asks = _cvtmask64_u64(casts & voids & _mm512_test_epi8_mask(top_left_out, top_left_out));
@@ -3856,26 +5042,52 @@ static void node_tests_window_loop(NodeCensusReader* tests, const NodeFront* fro
         _mm512_storeu_si512(tests->window_asks + ask_total, _mm512_maskz_compress_epi16((__mmask32)(asks >> 32), _mm512_add_epi16(numbers, _mm512_set1_epi16(32))));
         ask_total += (uint32_t)_mm_popcnt_u32((uint32_t)(asks >> 32));
         // The block's masks.
-        const __m512i sent = _mm512_or_si512(always, _mm512_and_si512(sends, operands));
+        const __mmask64 sent = always | _mm512_test_epi8_mask(sends, operands) | int_pointer_casts;
         uint64_t* masks = tests->window_masks + BUSTER_NODE_TESTS_MASKS * (uint64_t)(x / 64);
         masks[BUSTER_NODE_TESTS_MASK_TREE] = tree_first | _mm512_test_epi8_mask(tree_sends, operands);
-        masks[BUSTER_NODE_TESTS_MASK_QUIET] = quiet | quiet_calls | quiet_casts;
-        quiet_total += (uint64_t)_mm_popcnt_u64(quiet);
-        call_total += (uint64_t)_mm_popcnt_u64(quiet_calls);
-        cast_total += (uint64_t)_mm_popcnt_u64(quiet_casts);
-        masks[BUSTER_NODE_TESTS_MASK_OPERATORS] = _mm512_test_epi8_mask(sent, sent) & ~quiet & ~quiet_calls & ~quiet_casts;
+        masks[BUSTER_NODE_TESTS_MASK_QUIET] = quiet | quiet_calls | quiet_casts | quiet_orders;
+        masks[BUSTER_NODE_TESTS_MASK_OPERATORS] = sent & ~quiet & ~quiet_calls & ~quiet_casts & ~quiet_orders;
         masks[BUSTER_NODE_TESTS_MASK_WRITES] = writes;
         masks[BUSTER_NODE_TESTS_MASK_DISCARDS] = writes | voids | quiet_calls;
+        masks[BUSTER_NODE_TESTS_MASK_QUIET_CALLS] = quiet_calls;
+        masks[BUSTER_NODE_TESTS_MASK_QUIET_CASTS] = quiet_casts;
+        masks[BUSTER_NODE_TESTS_MASK_QUIET_ORDERS] = quiet_orders;
         previous = property;
         previous_values = values;
         previous_marks = tree_marks;
         previous_left_out = left_out;
     }
     *far_count += far_total;
-    *quiet_count += quiet_total;
-    *call_count += call_total;
-    *cast_count += cast_total;
+    // Each block occupies one cache line. Count its masks together after the sweep to keep the
+    // four counters out of the block's live set. The four quiet masks cover disjoint operators.
+    __m512i totals = _mm512_setzero_si512();
+    for (uint32_t x = 0; x < count; x += 64)
+    {
+        const uint64_t* masks = tests->window_masks + BUSTER_NODE_TESTS_MASKS * (uint64_t)(x / 64);
+        totals = _mm512_add_epi64(totals, _mm512_popcnt_epi64(_mm512_loadu_si512(masks)));
+    }
+    uint64_t counts[BUSTER_NODE_TESTS_MASKS];
+    _mm512_storeu_si512(counts, totals);
+    *call_count += counts[BUSTER_NODE_TESTS_MASK_QUIET_CALLS];
+    *cast_count += counts[BUSTER_NODE_TESTS_MASK_QUIET_CASTS];
+    *order_count += counts[BUSTER_NODE_TESTS_MASK_QUIET_ORDERS];
+    *quiet_count += counts[BUSTER_NODE_TESTS_MASK_QUIET] - counts[BUSTER_NODE_TESTS_MASK_QUIET_CALLS] - counts[BUSTER_NODE_TESTS_MASK_QUIET_CASTS] - counts[BUSTER_NODE_TESTS_MASK_QUIET_ORDERS];
     *ask_count = ask_total;
+}
+
+// The loop in its two forms, each its own code: as it is without X's rows, and with the calls' mask for a summary's
+// side facts.
+static void node_tests_window_loop(NodeCensusReader* tests, const struct NodeFactsReader* state, const NodeFront* front, uint32_t count, uint64_t* far_count,
+                                   uint64_t* quiet_count, uint64_t* call_count, uint64_t* cast_count, uint64_t* order_count, uint32_t* ask_count)
+{
+    if (state->x_tables != NULL && state->summaries)
+    {
+        node_tests_window_loop_by(tests, state, front, count, far_count, quiet_count, call_count, cast_count, order_count, ask_count, true);
+    }
+    else
+    {
+        node_tests_window_loop_by(tests, state, front, count, far_count, quiet_count, call_count, cast_count, order_count, ask_count, false);
+    }
 }
 
 // The asks of a chunk: each of the `ask_count` casts in the loop's list, a record at a time. Its first operand is a call
@@ -3989,13 +5201,46 @@ static void node_tests_window_chunk(NodeCensusReader* tests, struct NodeFactsRea
     uint64_t* counts = types->facts_counts;
     NodeTestsLoop* loops = tests->loops;
     const bool verify_quiet = tests->verify_quiet;
+    NodeWindowCounter* const counter = node_window_counting != NULL && node_window_counting->family == NODE_WINDOW_TESTS ? node_window_counting : NULL;
+    uint64_t first_sample[3];
     const uint64_t t0 = __rdtsc();
+    first_sample[0] = node_window_stamp(counter);
     node_tests_window_bytes(tests, state, front, &counts[NODE_FACTS_COUNT_TESTS_LINES]);
     const uint64_t t1 = __rdtsc();
+    first_sample[1] = node_window_stamp(counter);
     uint32_t ask_count = 0;
-    node_tests_window_loop(tests, front, front->count, &counts[NODE_FACTS_COUNT_TESTS_FAR], &types->own_quiet, &types->own_quiet_calls, &types->own_quiet_casts, &ask_count);
+    node_tests_window_loop(tests, state, front, front->count, &counts[NODE_FACTS_COUNT_TESTS_FAR], &types->own_quiet, &types->own_quiet_calls, &types->own_quiet_casts,
+                           &types->own_quiet_orders, &ask_count);
     types->own_result_asks += node_tests_window_asks(tests, front, ask_count);
     const uint64_t t2 = __rdtsc();
+    first_sample[2] = node_window_stamp(counter);
+    if (counter != NULL)
+    {
+        // The repeated bytes and masks replace the same columns. The first run has filled the declaration
+        // memos already. Keep the shadow's counters and the first run's number of asks.
+        const uint64_t checked = types->own_values_checked;
+        const uint64_t wrong = types->own_values_wrong;
+        uint64_t made = 0;
+        uint64_t far = 0;
+        uint64_t quiet = 0;
+        uint64_t calls = 0;
+        uint64_t casts = 0;
+        uint64_t ordered = 0;
+        uint32_t asks = 0;
+        uint64_t second_sample[3];
+        second_sample[0] = node_window_stamp(counter);
+        node_tests_window_bytes(tests, state, front, &made);
+        (void)__rdtsc();
+        second_sample[1] = node_window_stamp(counter);
+        node_tests_window_loop(tests, state, front, front->count, &far, &quiet, &calls, &casts, &ordered, &asks);
+        (void)node_tests_window_asks(tests, front, asks);
+        (void)__rdtsc();
+        second_sample[2] = node_window_stamp(counter);
+        types->own_values_checked = checked;
+        types->own_values_wrong = wrong;
+        node_window_collect(counter, 0, first_sample, 2, front->count);
+        node_window_collect(counter, 1, second_sample, 2, front->count);
+    }
     types->own_result_casts += ask_count;
     // What every expression with nothing listed has, by the unit's warnings; and the unit's switches as bits.
     const uint64_t fixed = policy->unmodeled ? UINT64_C(1) << NODE_CENSUS_UNMODELED : 0;
@@ -4003,6 +5248,7 @@ static void node_tests_window_chunk(NodeCensusReader* tests, struct NodeFactsRea
     const uint32_t return_address = policy->return_address;
     // A root's token is inside a statement expression only in a unit that has one.
     const bool nests = reader->output->region_count != 0;
+    const bool cleanups = reader->output->cleanup_count != 0;
     uint32_t word_count = 0;
     uint32_t called = 0;
     for (uint32_t e = 0; e < state->expression_count; e += 1)
@@ -4087,7 +5333,13 @@ static void node_tests_window_chunk(NodeCensusReader* tests, struct NodeFactsRea
             // tokens.
             const uint32_t held = in_unit != 0 ? token : 0;
             const uint32_t nested = nests ? in_unit & (uint32_t)(tests->nested_bits[held >> 6] >> (held & 63) & 1) : 0;
-            const uint32_t context = nested != 0 ? NODE_CENSUS_ROOT_OTHER : s->own_roots[front->ops[root_record] & 0x7f];
+            uint32_t context = nested != 0 ? NODE_CENSUS_ROOT_OTHER : s->own_roots[front->ops[root_record] & 0x7f];
+            if (__builtin_expect(cleanups, 0) && context == NODE_CENSUS_ROOT_RETURN && node_census_cleans(reader->output, token))
+            {
+                // A return's value under a cleanup is another control's (node_census_reader_expression's), in the few
+                // units with a cleanup.
+                context = NODE_CENSUS_ROOT_OTHER;
+            }
             // Whether its top writes: its operand's last record. A root with a cast's operator is the front's discard at
             // a statement's terminator, the one such root it makes (CHECK_INPUT_FORM_DISCARD), and no explicit cast: what
             // a statement discards is its operand, whatever the root's token's role.
@@ -4099,6 +5351,15 @@ static void node_tests_window_chunk(NodeCensusReader* tests, struct NodeFactsRea
             const uint32_t addresses = (context == NODE_CENSUS_ROOT_RETURN) & return_address & ((set & (BUSTER_NODE_TESTS_SET_ADDRESS | BUSTER_NODE_TESTS_SET_ARRAY)) != 0);
             const uint32_t listed = (lists != 0) | !rooted | (unsequenced & (sequenced ^ 1)) | ((context == NODE_CENSUS_ROOT_STATEMENT) & discards) | addresses |
                                     ((state->placed[e] & BUSTER_NODE_FACTS_PLACED_WARNED) != 0);
+            if (listed == 0)
+            {
+                const NodeCommonWindow window = {
+                    .operands = state->facts.records + first, .root_record = state->facts.records + record,
+                    .first = state->firsts[e], .count = size, .root = root,
+                };
+                bits |= node_common_range(s, &window, front->ops + first, window.first, size);
+                bits |= node_census_common_warning(s, &window, root) ? UINT64_C(1) << NODE_CENSUS_UNMODELED : 0;
+            }
             bits |= fixed | (context == NODE_CENSUS_ROOT_OTHER ? UINT64_C(1) << NODE_CENSUS_CONTROL : 0);
             // A `for`'s clause, under -Wfor-loop-analysis alone, which lists most expressions (-Wall's other warnings):
             // its two loads are for those with nothing listed.
@@ -4279,6 +5540,22 @@ struct NodeShadowRecord
     bool fronted;
 };
 
+// The fields of a root's results the machine with no node of the walk's is compared by (NodeShadow.alone_fields).
+#define BUSTER_NODE_ALONE_FIELD_RECORDS 0u
+#define BUSTER_NODE_ALONE_FIELD_REFUSAL 1u
+#define BUSTER_NODE_ALONE_FIELD_DIGEST 2u
+#define BUSTER_NODE_ALONE_FIELD_TESTED 3u
+#define BUSTER_NODE_ALONE_FIELD_TESTS 4u
+#define BUSTER_NODE_ALONE_FIELD_SWEPT 5u
+#define BUSTER_NODE_ALONE_FIELD_SWEEP_REFUSAL 6u
+#define BUSTER_NODE_ALONE_FIELD_ROOT 7u
+#define BUSTER_NODE_ALONE_FIELD_TAPE 8u
+#define BUSTER_NODE_ALONE_FIELD_SIDE 9u
+#define BUSTER_NODE_ALONE_FIELDS 10u
+static const char* const node_alone_field_names[BUSTER_NODE_ALONE_FIELDS] = {
+    "records", "refusal", "digest", "tested", "tests", "swept", "sweep-refusal", "root", "tape", "side",
+};
+
 typedef struct NodeShadow NodeShadow;
 struct NodeShadow
 {
@@ -4437,6 +5714,12 @@ struct NodeShadow
     // builtin's semantics of its own?" differs (of `typed_library_calls` T asked it of there). Both must be none.
     uint64_t typed_objects;
     uint64_t typed_object_differences;
+    // And the program's own objects, which no declaration of the unit's declares (a multiversioned function's group's
+    // reference): reader time has nothing for one, and nothing to compare. And the objects whose asm label a rename
+    // pragma made once the reader was done (#3207): reader time has none for one, and T asks no label in such a unit
+    // (node_machine_renames); their other facts are compared.
+    uint64_t typed_objects_own;
+    uint64_t typed_objects_renamed;
     uint64_t typed_library_calls;
     uint64_t typed_library_differences;
     uint32_t typed_listed;
@@ -4456,6 +5739,178 @@ struct NodeShadow
     uint64_t swept_compared_entries;
     uint64_t swept_references;
     uint64_t swept_call_targets;
+    // The machine with no node of the walk's (--front-alone, c_check_node_machine_alone.c): the bodies it read whole and
+    // those it left, their postorder positions, its records, and its ticks, all of it and the sweeps' first run's; the
+    // roots it ran on; those the machine ran on from the walk's nodes too, compared, and the ones that differ, by the
+    // first field that does (the records' count, T's refusal, the records' digest, whether the tests ran, their bits or
+    // the root's kind, whether C and X ran, their refusal, the root's target or object, the tape, the side's digest);
+    // the roots only one of the two ran on (the walk's nodes' alone: in a function body, and outside any); and the
+    // roots it took whose tests the walk's own events then refused.
+    uint64_t alone_bodies;
+    uint64_t alone_bodies_left;
+    uint64_t alone_positions;
+    uint64_t alone_records;
+    uint64_t alone_ticks;
+    uint64_t alone_machine_ticks;
+    uint64_t alone_prepare_ticks;
+    uint64_t alone_front_ticks;
+    uint64_t alone_write_ticks;
+    uint64_t alone_sweep_ticks;
+    // The scan of each body's tokens for a root the front would lose: its ticks and the tokens it read.
+    uint64_t alone_scan_ticks;
+    uint64_t alone_scan_tokens;
+    // With --front-alone-split, the machine's first run by sweep (T, the tests, C, X) and the clock's reads that made it.
+    uint64_t alone_step_ticks[4];
+    uint64_t alone_step_reads;
+    uint64_t alone_roots;
+    uint64_t alone_taken;
+    uint64_t alone_compared;
+    uint64_t alone_differences;
+    uint64_t alone_fields[BUSTER_NODE_ALONE_FIELDS];
+    uint64_t alone_walk_only;
+    uint64_t alone_walk_only_outside;
+    uint64_t alone_own_only;
+    uint64_t alone_events_after;
+    // The roots it took, checked after the walk against the tokens the walk's class actions left to its visit, and
+    // those with one among their expression's tokens.
+    uint64_t alone_taken_checked;
+    uint64_t alone_taken_declined;
+    // The tokens of the bodies it read that the walk marked as left by its class actions.
+    uint64_t alone_declined_tokens;
+    uint64_t alone_listed;
+    // Its verdicts of the bodies the lowering lowered, by what stops it (BUSTER_NODE_ALONE_BODY_*), in bodies and in their
+    // tokens; and against the machine on the walk's nodes, for which a body is whole where every root the lowering popped
+    // is taken there: the bodies whole for both, for it alone (a root the lowering pops that is no root of the front's:
+    // a braced initializer's element), and for the walk's nodes' alone (a root the front lost that the lowering never
+    // pops: a condition it folds, a branch it drops). Neither is a difference: a body's verdict here says what the
+    // machine's roots allow, and the statements are another piece's.
+    uint64_t alone_verdicts[BUSTER_NODE_ALONE_BODY_VERDICTS];
+    uint64_t alone_verdict_tokens[BUSTER_NODE_ALONE_BODY_VERDICTS];
+    // By verdict too: its bodies' reading's ticks, their machine's first run's, those spent by the end of the chunk in
+    // which each is first stopped, and the bodies (and their tokens) a scan of the tokens' kinds and classes alone
+    // would refuse.
+    uint64_t alone_verdict_reading[BUSTER_NODE_ALONE_BODY_VERDICTS];
+    uint64_t alone_verdict_machine[BUSTER_NODE_ALONE_BODY_VERDICTS];
+    uint64_t alone_verdict_before[BUSTER_NODE_ALONE_BODY_VERDICTS];
+    uint64_t alone_verdict_scanned[BUSTER_NODE_ALONE_BODY_VERDICTS];
+    uint64_t alone_verdict_scanned_tokens[BUSTER_NODE_ALONE_BODY_VERDICTS];
+    uint64_t alone_scans_listed;
+    // Its roots against the program's controls, in the lowered bodies (node_census_body). By the control's kind
+    // (0: an EVALUATE, 1: a branch, 2: a RETURN with a value, 3: an INITIALIZE's part that is a value, 4: another with an
+    // expression, a SWITCH's, a variable-length array's bound, an indirect jump's, a kept result's): the controls;
+    // those whose expression's root's token has one root of its, none, or several; and those whose one root's control's
+    // token, as the reader had it before the walk, is the control's. Then the roots the machine ran on there in those
+    // bodies, and those some control's expression's token has.
+    uint64_t alone_pair_controls[5];
+    uint64_t alone_pair_one[5];
+    uint64_t alone_pair_none[5];
+    uint64_t alone_pair_several[5];
+    uint64_t alone_pair_token[5];
+    uint64_t alone_pair_roots;
+    uint64_t alone_pair_claimed;
+    uint64_t alone_pair_listed;
+    // --bodies (node_bodies_begin): a body's entries made from the program's controls and its roots' tapes, compared with
+    // the lowered function's. The lowered bodies; those the machine takes every popped root of; those the piece attempts,
+    // their tokens and the entries it made; those whose entries are the function's and those that differ; and the bodies
+    // it leaves out, in bodies and in tokens, by the first reason that does (NodeBodiesReason).
+    // Each count is two: of the comparison with the machine's tapes after the pipeline (0), and of the one with the tapes
+    // the machine with no node of the walk's kept before the walk, found by each control's token (1, with --front-alone;
+    // node_bodies_kept), whose "every root the machine's" is that machine's verdict of the body before the walk.
+    bool bodies;
+    // --statement-controls: the unit read as -c reads it, with the statement controls' path. The units the reader took
+    // the path in (those of 8,192 tokens and more, as in a compile), and the others.
+    bool statement_controls;
+    uint64_t statement_controls_units;
+    uint64_t statement_controls_without;
+    uint64_t bodies_lowered[2];
+    uint64_t bodies_tokens[2];
+    uint64_t bodies_whole[2];
+    uint64_t bodies_whole_tokens[2];
+    uint64_t bodies_attempted[2];
+    uint64_t bodies_attempted_tokens[2];
+    uint64_t bodies_entries[2];
+    uint64_t bodies_same[2];
+    uint64_t bodies_different[2];
+    uint64_t bodies_reasons[2][16];
+    uint64_t bodies_reason_tokens[2][16];
+    // Those left out for a control of another kind, by the first such control's kind (CheckControlKind).
+    uint64_t bodies_other_kinds[2][32];
+    uint64_t bodies_listed[2];
+    // Before the walk: the bodies the program dropped a range of (a constant `if`'s condition and the arm it skips), and
+    // those of them attempted, which must be none: a body with a condition that is any constant is refused there.
+    uint64_t bodies_dropped;
+    uint64_t bodies_dropped_attempted;
+    // The attempted bodies' plain locals (a class of their own, no size), and those whose address is taken.
+    uint64_t bodies_locals[2];
+    uint64_t bodies_locals_addressed[2];
+    // Before the walk: the attempted bodies whose tapes' named objects are the program's references of the body; those
+    // with an object the program does not list; those with a reference no tape names; and the two kinds' objects.
+    uint64_t bodies_references_same;
+    uint64_t bodies_references_more;
+    uint64_t bodies_references_fewer;
+    uint64_t bodies_references_extra;
+    uint64_t bodies_references_missing;
+    uint64_t bodies_references_listed;
+    // The controls' twin from the tokens (node_twin_build), on the lowered bodies: by its reason (NodeTwinReason, the
+    // attempted ones first) in bodies and tokens; the controls it made; the bodies whose controls are the program's and
+    // those that differ.
+    uint64_t twin_reasons[16];
+    uint64_t twin_reason_tokens[16];
+    uint64_t twin_controls;
+    uint64_t twin_same;
+    uint64_t twin_different;
+    uint64_t twin_listed;
+    // The return flow's silence by the twin's controls (node_twin_silent), on the bodies the twin attempts: those it
+    // proves silent, and their tokens; those the program's own return flow has a warning for; and those it proved silent
+    // of them, which must be none.
+    uint64_t twin_silent;
+    uint64_t twin_silent_tokens;
+    uint64_t twin_loud;
+    uint64_t twin_unsound;
+    // A producer's two sets, of the lowered bodies: those no test of the tokens alone refuses, which it would read and
+    // sweep; and those of them it would take (both comparisons the same, the return flow proved silent).
+    uint64_t producer_swept;
+    uint64_t producer_swept_tokens;
+    uint64_t producer_taken;
+    uint64_t producer_taken_tokens;
+    // The producer's own verdicts of the lowered bodies, made before the walk (c_check_node_bodies.c, --produce): by its
+    // reason (0: taken), in bodies and in tokens; the taken ones that are in the set above and those outside it; the
+    // taken ones whose kept controls are the program's and those that differ; and the bodies of the set above that it
+    // leaves, by its reason. With its ticks before any reading of a body and after, and the bodies it left unread
+    // (--produce-lean).
+    uint64_t produced_reasons[NODE_PRODUCER_REASONS];
+    uint64_t produced_reason_tokens[NODE_PRODUCER_REASONS];
+    uint64_t produced_bodies;
+    uint64_t produced_sound;
+    uint64_t produced_unsound;
+    uint64_t produced_controls_same;
+    uint64_t produced_controls_different;
+    uint64_t produced_missed[NODE_PRODUCER_REASONS];
+    uint64_t produced_missed_tokens[NODE_PRODUCER_REASONS];
+    uint64_t produced_before_ticks;
+    uint64_t produced_after_ticks;
+    uint64_t produced_unread;
+    uint64_t produced_unread_tokens;
+    // The bodies it takes of every body of the unit, lowered or not: a body the program does not lower (an inline-only
+    // definition's, an unused static function's) has no comparison above, and its verdict is here alone.
+    uint64_t produced_taken_all;
+    uint64_t produced_listed;
+    uint64_t produced_missed_listed;
+    // The units it ran in, by the unit's own reason not to take any body (0: none).
+    uint64_t produced_units[BUSTER_NODE_PRODUCER_UNITS];
+    uint64_t alone_body_tokens;
+    uint64_t alone_whole_both;
+    uint64_t alone_whole_both_tokens;
+    uint64_t alone_whole_own;
+    uint64_t alone_whole_walk;
+    // Of the bodies the walk's nodes' machine takes whole and it doesn't, those with a block's static or extern
+    // declaration, which are counted apart: a static object's initializer's values are roots of the front's that the
+    // lowering never pops (they are data), so the machine on the walk's nodes is not asked about them.
+    uint64_t alone_whole_walk_static;
+    uint64_t alone_bodies_listed;
+    // The times its front lost its waiting values (the arrays' room; a body's largest table), each a body's verdict's.
+    uint64_t alone_resets;
+    uint64_t alone_bodies_unread;
     uint64_t swept_differences;
     uint64_t swept_root_differences;
     uint64_t swept_refusal_differences;
@@ -4474,7 +5929,7 @@ struct NodeShadow
     // packed unit's addresses at least the witnesses', and its events the reader's own alone), which must be none too;
     // `tested_kind_differences` the popped roots whose kind the front's root gives otherwise than the control.
     // By test: the expressions reader time alone refuses by it, and the census alone.
-    uint16_t reader;
+    uint32_t reader;
     uint64_t tested_expressions;
     uint64_t tested_refused;
     uint64_t tested_any[NODE_CENSUS_TESTS];
@@ -4525,8 +5980,12 @@ struct NodeShadow
     uint64_t own_quiet_casts;
     uint64_t own_quiet_casts_checked;
     uint64_t own_quiet_casts_wrong;
+    uint64_t own_quiet_orders;
+    uint64_t own_quiet_orders_checked;
+    uint64_t own_quiet_orders_wrong;
     uint64_t own_result_casts;
     uint64_t own_result_asks;
+    uint64_t own_root_nulls;
     uint64_t own_quiet_checked;
     uint64_t own_quiet_wrong;
     uint64_t own_values_checked;
@@ -4557,6 +6016,34 @@ struct NodeShadow
     // C on the window: the listed expressions by reason, and the differences shown.
     uint64_t contexts_listed[BUSTER_NODE_CONTEXTS_REASONS];
     uint32_t contexts_shown;
+    // X's rows on the window: the differences shown.
+    uint32_t rows_shown;
+    // A summary's side facts on the window (--window-rows; node_shadow_summaries, after the pipeline): the roots reader
+    // time kept them for, each compared with the program's own walks on it, and the references the program's walk
+    // makes of them; those whose references differ and those whose return fact differs; the roots whose fold was
+    // asked (the kept ones; with the control, every root reader time typed) and, of them, those whose truth was (a
+    // branch's condition's), those whose truth check_program_branch_truth knows otherwise than their root's value
+    // says it, and those whose root's constant the controls' fold would not fold as a leaf of that value folds; of the
+    // compared, those with a stop and with an unknown for the program's fact, the conditions whose truth the program
+    // knows and the roots whose constant the controls fold; and the expressions the references' store had no room
+    // for. The switch selector type before promotion is compared with the warning pass; every difference must be zero.
+    uint64_t summary_selectors;
+    uint64_t summary_enum_selectors;
+    uint64_t summary_selector_differences;
+    uint64_t summary_compared;
+    uint64_t summary_references;
+    uint64_t summary_reference_differences;
+    uint64_t summary_fact_differences;
+    uint64_t summary_asked;
+    uint64_t summary_conditions;
+    uint64_t summary_truth_differences;
+    uint64_t summary_fold_differences;
+    uint64_t summary_stops;
+    uint64_t summary_unknowns;
+    uint64_t summary_truths;
+    uint64_t summary_folds;
+    uint64_t summary_unkept;
+    uint32_t summary_listed;
     uint64_t front_plain_ticks;
     uint64_t front_plain_records;
     uint64_t front_plain_differences;
@@ -5134,6 +6621,166 @@ static void node_shadow_tested(NodeShadow* shadow, const NodeCensusScratch* s, c
     }
 }
 
+// A summary's side facts, which reader time kept by root for each expression X's rows take whole on the window
+// (c_check_node_machine_rows.c's node_rows_window_keep), against the program's own walks after the pipeline: what a
+// pass after the reader reads below a full expression's root today, and what one summary node in its nodes' place
+// would have to answer (docs/node-machine.md, "A summary node's side facts on the window").
+// - Its references: check_program_references run on the root alone, the same set of objects as reader time's list
+//   (which has an object once a leaf).
+// - Its return fact: check_program_return_facts' byte for the root.
+// - Its truth, where it is a branch's condition (a BRANCH_FALSE's or a BRANCH_TRUE's node: the return flow and the
+//   warnings' reach ask it of those), which a summary node's value has to say: check_program_branch_truth, which
+//   reads a condition's operands, knows a truth for the root exactly where check_program_runtime_truth, which reads
+//   the root's value alone, does, and the same one.
+// - A switch's selector type before promotion, as read by -Wswitch (check_common_switch_selector_type).
+// - Its fold, the same: check_control_fold_truth, which walks below a root whose value is an integer's constant,
+//   folds it wherever that value alone would (a leaf's: an integer's constant with no effect and a truth).
+// With the control (BUSTER_NODE_READER_WINDOW_SUMMARY_FAULT) reader time kept each expression's facts with one of
+// them changed, and every root's references or fact must differ; and its truth and its fold are asked of every root
+// reader time typed, kept or not, so that the two are seen to count the expressions the window lists for them.
+static void node_shadow_summaries(NodeShadow* shadow, const NodeCensusScratch* s, CheckProgram* program, const NodeFrontTypes* typed, Arena* scratch)
+{
+    const CheckGraph* graph = &program->input->graph;
+    const uint64_t mark = scratch->length;
+    const uint32_t nodes = graph->count < typed->node_capacity ? graph->count : typed->node_capacity;
+    const uint64_t objects = (uint64_t)program->object_count + 2;
+    const bool control = (shadow->reader & BUSTER_NODE_READER_WINDOW_SUMMARY_FAULT) != 0;
+    const uint8_t* facts = check_program_return_facts(program, scratch, NULL, false);
+    uint32_t* seen = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, objects);
+    uint32_t* ours = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, objects);
+    uint32_t* marks = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)graph->count + 2);
+    uint32_t* stack = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, 4 * (uint64_t)graph->count + 64);
+    uint64_t* references = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)graph->count + objects);
+    uint8_t* needed = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, objects);
+    uint8_t* branches = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)graph->count + 1);
+    // (A unit with no node has no facts' column, and no root.)
+    const bool room = (facts != NULL || graph->count == 0) && seen != NULL && ours != NULL && marks != NULL && stack != NULL && references != NULL && needed != NULL &&
+                      branches != NULL;
+    // The controls' fold's own walk, on a stack of its own: a writer with what check_control_foldable reads of one for
+    // an expression without a statement's value.
+    const CheckControlWriter writer = {
+        .program = program,
+        .parser = program->parser,
+        .fold_stack = stack,
+        .fold_capacity = graph->count + 1,
+    };
+    if (room)
+    {
+        memset(seen, 0, objects * sizeof(uint32_t));
+        memset(ours, 0, objects * sizeof(uint32_t));
+        memset(marks, 0, ((uint64_t)graph->count + 2) * sizeof(uint32_t));
+        // The branches' conditions.
+        memset(branches, 0, (uint64_t)graph->count + 1);
+        for (uint32_t c = 0; c < program->control_count; c += 1)
+        {
+            const CheckControl* entry = program->controls + c;
+            if ((entry->kind == CHECK_CONTROL_BRANCH_FALSE || entry->kind == CHECK_CONTROL_BRANCH_TRUE) && entry->node < graph->count)
+            {
+                branches[entry->node] = 1;
+            }
+        }
+    }
+    shadow->summary_unkept += typed->summary_unkept + (room ? 0u : 1u);
+    uint32_t epoch = 0;
+    for (uint32_t root = 0; room && root < nodes; root += 1)
+    {
+        const bool kept = typed->summary_firsts[root] != UINT32_MAX;
+        const bool asked = kept || (control && typed->counts[root] != 0);
+        bool referenced = true;
+        bool returned = true;
+        bool selector_same = true;
+        uint32_t found = 0;
+        if (kept)
+        {
+            // The program's references of the root, and reader time's as a set.
+            const CheckControl evaluated = { .kind = CHECK_CONTROL_EVALUATE, .node = root, .target = BUSTER_CHECK_NONE };
+            const uint32_t* objects_kept = typed->summary_words + typed->summary_firsts[root];
+            uint32_t distinct = 0;
+            epoch += 1;
+            found = check_program_references(program, &evaluated, 1, epoch, seen, marks, stack, references, needed);
+            for (uint32_t i = 0; i < typed->summary_counts[root]; i += 1)
+            {
+                const uint32_t object = objects_kept[i];
+                referenced = referenced && object < program->object_count;
+                if (object < program->object_count)
+                {
+                    distinct += ours[object] != epoch ? 1u : 0u;
+                    ours[object] = epoch;
+                }
+            }
+            referenced = referenced && distinct == found;
+            for (uint32_t r = 0; r < found; r += 1)
+            {
+                referenced = referenced && ours[(uint32_t)(references[r] >> 32)] == epoch;
+            }
+            // Use the parser's condition and the warning pass's walk as the oracle. Its diagnostic is located at
+            // the selector's first token, which can have a different type from the value being switched on (#3200).
+            const uint32_t closer = graph->tokens[root];
+            if (graph->ops[root] == CHECK_OP_POSITIVE && closer < program->parser->tokens.count && program->parser->tree.roles[closer] == PARSE_ROLE_CLOSE_CONDITION)
+            {
+                const TypeId selector = check_common_switch_selector_type(program->input, program->stream, closer);
+                const uint64_t at = (uint64_t)typed->summary_firsts[root] + typed->summary_counts[root];
+                selector_same = selector != 0 && at < typed->summary_count && typed->summary_words[at] == selector;
+                shadow->summary_selectors += 1;
+                shadow->summary_enum_selectors += selector != 0 &&
+                                                  type_kind(program->types, type_unqualified(type_strip_aligned(program->types, selector))) == BUSTER_TYPE_KIND_ENUM;
+                shadow->summary_selector_differences += !selector_same;
+            }
+            returned = typed->summary_facts[root] == facts[root];
+            shadow->summary_compared += 1;
+            shadow->summary_references += found;
+            shadow->summary_reference_differences += !referenced;
+            shadow->summary_fact_differences += !returned;
+            shadow->summary_stops += (facts[root] & BUSTER_CHECK_RETURN_STOPS) != 0;
+            shadow->summary_unknowns += (facts[root] & BUSTER_CHECK_RETURN_UNKNOWN) != 0;
+        }
+        bool truthful = true;
+        bool folding = true;
+        if (asked)
+        {
+            // Its truth by its operands against its truth by its value; and its fold by the controls' walk against a
+            // leaf's of its value. (A root with a statement's value below it is none the window takes.)
+            const uint32_t first = typed->firsts[root];
+            const uint32_t records = typed->counts[root];
+            bool statement = graph->ops[root] == CHECK_OP_STATEMENT_VALUE;
+            for (uint32_t node = first; node + 1 < first + records && node < graph->count; node += 1)
+            {
+                statement = statement || graph->ops[node] == CHECK_OP_STATEMENT_VALUE;
+            }
+            bool branch = false;
+            bool truth = false;
+            const bool condition = branches[root] != 0;
+            const bool branched = condition && check_program_branch_truth(program, root, root, &branch);
+            const bool valued = condition && check_program_runtime_truth(program, root, root, &truth);
+            truthful = branched == valued && (!branched || branch == truth);
+            const CheckValue value = check_stream_value(program->stream, root);
+            uint32_t width = 0;
+            bool sign = false;
+            bool leaf_truth = false;
+            const bool leaf = check_action_integer_type(program->types, value.type, &width, &sign) && (value.flags & BUSTER_CHECK_SIDE_EFFECT) == 0 &&
+                              check_action_truth(program->types, &value, &leaf_truth);
+            bool fold_truth = false;
+            const bool folded = !statement && check_control_fold_truth(&writer, root, &fold_truth);
+            folding = !statement && folded == leaf && (!folded || fold_truth == leaf_truth);
+            shadow->summary_asked += 1;
+            shadow->summary_conditions += condition;
+            shadow->summary_truth_differences += !truthful;
+            shadow->summary_fold_differences += !folding;
+            shadow->summary_truths += kept && branched;
+            shadow->summary_folds += kept && folded;
+        }
+        if ((!referenced || !returned || !truthful || !folding || !selector_same) && shadow->summary_listed < node_census_list)
+        {
+            shadow->summary_listed += 1;
+            printf("node-shadow: window summaries difference file=%s line=%u token=%u %s: references=%s (the program's %u, reader time's %u) fact=%u (reader %u) truth=%s fold=%s selector=%s\n",
+                   s->file, node_census_line(s->pp, program->parser, graph->tokens[root]), graph->tokens[root], kept ? "kept" : "not kept", referenced ? "same" : "DIFFERENT", found,
+                   kept ? typed->summary_counts[root] : 0u, (uint32_t)facts[root], kept ? (uint32_t)typed->summary_facts[root] : 0u, truthful ? "same" : "DIFFERENT",
+                   folding ? "same" : "DIFFERENT", selector_same ? "same" : "DIFFERENT");
+        }
+    }
+    arena_pop_to(scratch, mark);
+}
+
 // Whether token `token` is in a body with a diagnostic or floating-point pragma, by the outermost braces around each
 // pragma: node_census_region's answer for a root no lowered body holds.
 static bool node_census_region_at(const CheckProgram* program, uint32_t token)
@@ -5152,10 +6799,481 @@ static bool node_census_region_at(const CheckProgram* program, uint32_t token)
     return found;
 }
 
+// A body's entries from its controls and its roots' tapes (measure-node-machine --shadow --bodies; docs/node-machine.md,
+// "A body's entries from its controls and its tapes"): #2850's statements' first piece, in the shadow. The comparison
+// above reads a tape against the entries its expression's nodes own, relative to the expression's first; it never
+// reads the entries a control owns (its branch, its return, its initializer's store, its jump) nor a temporary's local.
+// Here a lowered body's whole stream is made again from the program's controls and the tapes the machine makes of the
+// body's roots, and compared with the lowered function's, entry for entry: its kind, its class and its value.
+//
+// - A control's label is its first entry (check_lower_control places it there), the body's end's the entry after its
+//   last control's. A branch's or a jump's value is its target control's label's entry (check_lower_resolve_labels).
+// - A root's tape follows its control's label, each entry's value made the stream's: a declared object's or a
+//   parameter's local is the lowered function's, by the pairing the comparison above keeps (the locals' table is the
+//   piece after this one's); a temporary's is the function's locals less the body's temporaries, plus the temporaries
+//   before it; a label's is the tape's first entry in the body plus the label's place on the tape, and the control's own
+//   (BUSTER_NODE_MACHINE_CONTROL_LABEL) its control's target's; a call's row is the body's calls before it plus its own.
+// - A control's own entries follow its root's (check_lower_control pushes them before the root's task): a condition's
+//   branch, unless the condition is branches (its root's record is BUSTER_NODE_MACHINE_BRANCHED); a return's RETURN of
+//   the result's class, after a zero where a function with a result returns none; an initialization's SET_LOCAL of its
+//   plan's type's class; a jump's JUMP.
+// - The implicit return at the body's end (check_lower_part_body's): a void function's RETURN, main's zero and RETURN.
+//
+// A body the piece attempts: every root the lowering popped of it is the machine's, each the one root of an EVALUATE,
+// a branch, a RETURN or an INITIALIZE of one whole scalar value; it has no other control but JUMP and END; its stack is
+// not tracked; its function has a prototype or no parameter; its result is void or a scalar of a class I8 to F64. Every
+// other body is counted by the first reason that leaves it out: a root first, then the body's own.
+typedef enum NodeBodiesReason
+{
+    NODE_BODIES_ATTEMPTED,
+    // A root the machine does not take (a test's refusal, or T's, C's or X's).
+    NODE_BODIES_ROOT,
+    // A root that is no control's of the body, a second one of a control, one before its control's turn, or a control
+    // with an expression whose root the lowering did not pop.
+    NODE_BODIES_STRAY,
+    // A tracked stack (CheckLowerWriter.track): the lowering writes entries of its own between the controls'.
+    NODE_BODIES_TRACKED,
+    // A function without a prototype that has parameters: their promoted copies are entries before the first control.
+    NODE_BODIES_PROLOGUE,
+    // A result through a hidden pointer or a result object, or of a class past F64.
+    NODE_BODIES_RESULT,
+    NODE_BODIES_CONTROL,
+    // A return whose value a RESULT control kept, or a tail call's.
+    NODE_BODIES_RETURN,
+    // An initialization that is not one whole value of a scalar object without a brace.
+    NODE_BODIES_INITIALIZER,
+    NODE_BODIES_ROOM,
+    // Before the walk alone: a control with an expression whose token has no one root kept there with its tape and what
+    // is beside it; and a condition whose root's value is a constant, which the program may fold.
+    NODE_BODIES_UNKEPT,
+    NODE_BODIES_CONSTANT,
+    // A statement the program may leave out because no control reaches it (node_twin_unreached).
+    NODE_BODIES_REACH,
+    NODE_BODIES_REASONS,
+} NodeBodiesReason;
+
+static const char* const node_bodies_reason_names[NODE_BODIES_REASONS] = {
+    "attempted",          "a-root-the-machine-does-not-take",  "a-root-of-no-control-of-its-own", "a-tracked-stack", "copies-of-parameters-without-a-prototype",
+    "a-result-of-another-class", "a-control-of-another-kind", "a-return-of-another-kind",        "an-initialization-of-another-form", "no-room",
+    "a-control's-root-not-kept-before-the-walk", "a-condition-that-is-a-constant", "a-statement-no-control-reaches",
+};
+
+// What an entry's value is until the body's end: the stream's already; a control's index, whose label's entry it
+// becomes; a temporary's number among the body's; a declared object, whose local the lowered function gives.
+#define BUSTER_NODE_BODIES_VALUE 0u
+#define BUSTER_NODE_BODIES_LABEL 1u
+#define BUSTER_NODE_BODIES_TEMPORARY 2u
+#define BUSTER_NODE_BODIES_OBJECT 3u
+
+typedef struct NodeBodies NodeBodies;
+struct NodeBodies
+{
+    // The body's entries so far, `count` of `capacity`, and each one's value's kind (BUSTER_NODE_BODIES_*).
+    uint8_t* kinds;
+    uint8_t* classes;
+    uint64_t* values;
+    uint8_t* marks;
+    uint32_t capacity;
+    uint32_t count;
+    // Each control's first entry by its index in the body, the body's end's after them: `label_capacity` of them.
+    uint32_t* labels;
+    uint32_t label_capacity;
+    // By the function's local, `local_capacity` of them: whether an entry of the body takes its address.
+    uint8_t* addressed;
+    uint32_t local_capacity;
+    // The objects the body's tapes name, kept before the walk (a global's entry's, a call's callee's): `named_count` of
+    // `named_capacity`, for the comparison with the program's references of the body.
+    uint32_t* named;
+    uint32_t named_count;
+    uint32_t named_capacity;
+    const CheckProgramBody* body;
+    // The temporaries and the calls' rows of the tapes so far.
+    uint32_t temporaries;
+    uint32_t calls;
+    // The controls begun, and the one whose root is awaited or written (BUSTER_CHECK_NONE: none).
+    uint32_t next;
+    uint32_t open;
+    // The open control's root is written; it is branches.
+    bool rooted;
+    bool branched;
+    // Every root so far is the machine's; each is a control's own; the entries had room; the calls' rows are the function's.
+    bool whole;
+    bool placed;
+    bool room;
+    bool calls_same;
+    // The body's own reason (NodeBodiesReason), the reason of a root out of place (NODE_BODIES_STRAY, or before the walk
+    // _UNKEPT or _CONSTANT), the kind of its first control of another kind where that is the reason, its result's class
+    // and whether it has none.
+    uint8_t reason;
+    uint8_t unplaced;
+    uint8_t other_kind;
+    uint8_t result_class;
+    bool result_void;
+};
+
+static void node_bodies_put(NodeBodies* built, uint8_t kind, uint8_t class, uint64_t value, uint8_t mark)
+{
+    if (built->count < built->capacity)
+    {
+        built->kinds[built->count] = kind;
+        built->classes[built->count] = class;
+        built->values[built->count] = value;
+        built->marks[built->count] = mark;
+        built->count += 1;
+    }
+    else
+    {
+        built->room = false;
+    }
+}
+
+// Whether an INITIALIZE control's plan is one whole value of a scalar object whose local is a plain one, without a brace
+// before it: the machine's initializer root (node_census_root's).
+static bool node_bodies_initializer(const NodeCensusScratch* s, const CheckControl* control)
+{
+    const CheckProgram* program = s->program;
+    const CheckInitializers* initializers = program->initializers;
+    const TypeTable* types = program->types;
+    const Parser* parser = program->parser;
+    bool plain = initializers != NULL && control->target < initializers->count && control->token < program->input->token_count;
+    if (plain)
+    {
+        const CheckInitializer* plan = initializers->plans + control->target;
+        const CheckInitPart* part = plan->count == 1 ? plan->parts : NULL;
+        const TypeId declared = program->input->declared_types[control->token];
+        const bool scalar = declared != 0 && !node_census_aggregate(types, declared) && !type_kind_is_array(node_census_kind(types, declared));
+        bool brace = false;
+        for (uint32_t t = control->token + 1; part != NULL && t < part->token && t < parser->tokens.count && !brace; t += 1)
+        {
+            brace = parser->tokens.kinds[t] == PARSE_KIND_L_BRACE;
+        }
+        // (And of an object whose local is a plain one of its class: one aligned past 8 bytes, by its attribute or by its
+        // type, is a frame object, which the lowering's initialization writes through its address.)
+        const CheckInputAttributes* attributes = scalar ? check_input_attributes_at(program->input, control->token) : NULL;
+        const bool local = scalar && (attributes == NULL || attributes->alignment_log2 == 0) && type_alignment_log2(types, declared) <= 3;
+        plain = part != NULL && part->kind == CHECK_INIT_VALUE && part->bit_offset == 0 && part->bit_width == 0 && part->node < program->stream->count && scalar && local &&
+                !brace && !node_census_labelled(program->input, parser, control->token);
+    }
+    return plain;
+}
+
+// The body `body` of the lowered function at hand (NodeCensusScratch.function): nothing written, and its own reason.
+static void node_bodies_begin(NodeBodies* built, const NodeCensusScratch* s, const CheckProgramBody* body)
+{
+    const CheckProgram* program = s->program;
+    const TypeTable* types = program->types;
+    const Tier0Function* function = s->function;
+    const TypeId type = program->input->declared_types[body->declaration];
+    const TypeId result = type_return(types, type);
+    const bool none = result == BUSTER_TYPE_VOID;
+    const uint8_t class = none ? BUSTER_TYPED_CLASS_VOID : node_machine_class(s->machine, result);
+    built->body = body;
+    built->count = 0;
+    built->temporaries = 0;
+    built->calls = 0;
+    built->next = 0;
+    built->open = BUSTER_CHECK_NONE;
+    built->rooted = false;
+    built->branched = false;
+    built->whole = true;
+    built->placed = true;
+    built->unplaced = NODE_BODIES_STRAY;
+    built->room = true;
+    built->calls_same = true;
+    built->result_class = class;
+    built->result_void = none;
+    uint8_t reason = NODE_BODIES_ATTEMPTED;
+    if (body->count != body->entry_count)
+    {
+        reason = NODE_BODIES_TRACKED;
+    }
+    else if ((types->types.flags[type_index(type)] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0 && function->parameter_count != 0)
+    {
+        reason = NODE_BODIES_PROLOGUE;
+    }
+    else if (function->hidden_size != 0 || function->result_size != 0 || (!none && (class < BUSTER_TYPED_CLASS_I8 || class > BUSTER_TYPED_CLASS_F64)))
+    {
+        reason = NODE_BODIES_RESULT;
+    }
+    for (uint32_t c = body->first; reason == NODE_BODIES_ATTEMPTED && c < body->first + body->count; c += 1)
+    {
+        const CheckControl* control = program->controls + c;
+        const CheckControlKind kind = control->kind;
+        if (kind == CHECK_CONTROL_RETURN && (control->target == BUSTER_CHECK_CONTROL_KEPT || control->target == BUSTER_CHECK_CONTROL_TAIL))
+        {
+            reason = NODE_BODIES_RETURN;
+        }
+        else if (kind == CHECK_CONTROL_INITIALIZE && !node_bodies_initializer(s, control))
+        {
+            reason = NODE_BODIES_INITIALIZER;
+        }
+        else if (kind != CHECK_CONTROL_EVALUATE && kind != CHECK_CONTROL_INITIALIZE && kind != CHECK_CONTROL_RETURN && kind != CHECK_CONTROL_END &&
+                 kind != CHECK_CONTROL_BRANCH_FALSE && kind != CHECK_CONTROL_BRANCH_TRUE && kind != CHECK_CONTROL_JUMP)
+        {
+            reason = NODE_BODIES_CONTROL;
+            built->other_kind = (uint8_t)kind;
+        }
+    }
+    built->reason = reason == NODE_BODIES_ATTEMPTED && body->count >= built->label_capacity ? NODE_BODIES_ROOM : reason;
+}
+
+// The open control's own entries, after its root's, and no control open.
+static void node_bodies_close(NodeBodies* built, const NodeCensusScratch* s)
+{
+    if (built->open != BUSTER_CHECK_NONE)
+    {
+        const CheckProgram* program = s->program;
+        const CheckControl* control = program->controls + built->body->first + built->open;
+        const CheckControlKind kind = control->kind;
+        // The controls with an expression have one root each: a RETURN's where it has a value.
+        const bool expected = kind == CHECK_CONTROL_EVALUATE || kind == CHECK_CONTROL_BRANCH_FALSE || kind == CHECK_CONTROL_BRANCH_TRUE || kind == CHECK_CONTROL_INITIALIZE ||
+                              (kind == CHECK_CONTROL_RETURN && control->node != BUSTER_CHECK_NONE);
+        built->placed = built->placed && expected == built->rooted;
+        if ((kind == CHECK_CONTROL_BRANCH_FALSE || kind == CHECK_CONTROL_BRANCH_TRUE) && !built->branched)
+        {
+            node_bodies_put(built, kind == CHECK_CONTROL_BRANCH_FALSE ? BUSTER_TYPED_BRANCH_FALSE : BUSTER_TYPED_BRANCH_TRUE, BUSTER_TYPED_CLASS_I32, control->target,
+                            BUSTER_NODE_BODIES_LABEL);
+        }
+        else if (kind == CHECK_CONTROL_JUMP)
+        {
+            node_bodies_put(built, BUSTER_TYPED_JUMP, BUSTER_TYPED_CLASS_VOID, control->target, BUSTER_NODE_BODIES_LABEL);
+        }
+        else if (kind == CHECK_CONTROL_RETURN)
+        {
+            if (control->node == BUSTER_CHECK_NONE && !built->result_void)
+            {
+                node_bodies_put(built, BUSTER_TYPED_CONST, built->result_class, 0, BUSTER_NODE_BODIES_VALUE);
+            }
+            node_bodies_put(built, BUSTER_TYPED_RETURN, built->result_class, 0, BUSTER_NODE_BODIES_VALUE);
+        }
+        else if (kind == CHECK_CONTROL_INITIALIZE)
+        {
+            const CheckInitializer* plan = program->initializers->plans + control->target;
+            const uint32_t object = program->input->objects[control->token];
+            node_bodies_put(built, BUSTER_TYPED_SET_LOCAL, node_machine_class(s->machine, plan->type), object, BUSTER_NODE_BODIES_OBJECT);
+        }
+        built->open = BUSTER_CHECK_NONE;
+    }
+}
+
+// The controls up to `control` (an index in the body) begun and, but for it, ended: each one's label at its first entry.
+static void node_bodies_advance(NodeBodies* built, const NodeCensusScratch* s, uint32_t control)
+{
+    while (built->next <= control && built->next < built->body->count)
+    {
+        node_bodies_close(built, s);
+        built->labels[built->next] = built->count;
+        built->open = built->next;
+        built->rooted = false;
+        built->branched = false;
+        built->next += 1;
+    }
+}
+
+// A root's tape and what a splice reads beside it: the machine's own after the pipeline, or the one kept before the walk.
+typedef struct NodeBodiesTape NodeBodiesTape;
+struct NodeBodiesTape
+{
+    const uint8_t* kinds;
+    const uint8_t* classes;
+    const uint64_t* values;
+    // Each label's place on the tape.
+    const uint32_t* labels;
+    uint32_t entries;
+    uint32_t label_count;
+    uint32_t temporaries;
+    uint32_t calls;
+    bool branched;
+    // A global's entry holds its object, which the program's numbering makes its symbol: a tape kept before the walk.
+    bool objects;
+};
+
+// `tape` after the label of the body's control `index`: each entry's value the stream's.
+static void node_bodies_splice(NodeBodies* built, const NodeCensusScratch* s, uint32_t index, const NodeBodiesTape* tape)
+{
+    const CheckProgram* program = s->program;
+    node_bodies_advance(built, s, index);
+    const uint32_t start = built->count;
+    for (uint32_t t = 0; t < tape->entries; t += 1)
+    {
+        const uint8_t entry = tape->kinds[t];
+        const uint64_t value = tape->values[t];
+        const bool branch = entry >= BUSTER_TYPED_BRANCH_FALSE && entry <= BUSTER_TYPED_JUMP_VALUE;
+        if (node_shadow_local_kind(entry) && (value & BUSTER_NODE_MACHINE_TEMPORARY) != 0)
+        {
+            node_bodies_put(built, entry, tape->classes[t], built->temporaries + (value & ~BUSTER_NODE_MACHINE_TEMPORARY), BUSTER_NODE_BODIES_TEMPORARY);
+        }
+        else if (node_shadow_local_kind(entry))
+        {
+            node_bodies_put(built, entry, tape->classes[t], value, BUSTER_NODE_BODIES_OBJECT);
+        }
+        else if (branch && value == BUSTER_NODE_MACHINE_CONTROL_LABEL)
+        {
+            node_bodies_put(built, entry, tape->classes[t], program->controls[built->body->first + index].target, BUSTER_NODE_BODIES_LABEL);
+        }
+        else if (branch)
+        {
+            node_bodies_put(built, entry, tape->classes[t], value < tape->label_count ? (uint64_t)start + tape->labels[value] : UINT64_MAX, BUSTER_NODE_BODIES_VALUE);
+        }
+        else if (entry == BUSTER_TYPED_CALL)
+        {
+            node_bodies_put(built, entry, tape->classes[t], built->calls + value, BUSTER_NODE_BODIES_VALUE);
+        }
+        else if (tape->objects && node_shadow_global_kind(entry))
+        {
+            node_bodies_put(built, entry, tape->classes[t], value < program->object_count ? program->object_symbols[value] : UINT64_MAX, BUSTER_NODE_BODIES_VALUE);
+        }
+        else
+        {
+            node_bodies_put(built, entry, tape->classes[t], value, BUSTER_NODE_BODIES_VALUE);
+        }
+    }
+    built->temporaries += tape->temporaries;
+    built->calls += tape->calls;
+    built->rooted = true;
+    built->branched = tape->branched;
+}
+
+// The machine's tape of the root whose pop is `pop`, taken, after its control's label: each entry's value the stream's.
+static void node_bodies_root(NodeBodies* built, NodeCensusScratch* s, const NodeMachine* machine, const CheckLowerOwnerPop* pop, NodeCensusRoot context)
+{
+    const CheckProgram* program = s->program;
+    const CheckProgramBody* body = built->body;
+    const uint32_t index = s->node_controls[pop->node];
+    const bool own = index != BUSTER_CHECK_NONE && index >= body->first && index - body->first < body->count &&
+                     (built->open == BUSTER_CHECK_NONE || index - body->first > built->open || (index - body->first == built->open && !built->rooted));
+    const CheckControlKind kind = own ? program->controls[index].kind : CHECK_CONTROL_END;
+    const bool fits = own && (kind == CHECK_CONTROL_EVALUATE ? context == NODE_CENSUS_ROOT_STATEMENT :
+                              kind == CHECK_CONTROL_BRANCH_FALSE || kind == CHECK_CONTROL_BRANCH_TRUE ? context == NODE_CENSUS_ROOT_CONDITION :
+                              kind == CHECK_CONTROL_RETURN ? context == NODE_CENSUS_ROOT_RETURN :
+                              kind == CHECK_CONTROL_INITIALIZE ? context == NODE_CENSUS_ROOT_INITIALIZER : false);
+    built->placed = built->placed && fits;
+    if (fits && built->reason == NODE_BODIES_ATTEMPTED)
+    {
+        // Its calls' rows' contents, at the body's rows they are.
+        built->calls_same = built->calls_same && (machine->call_count == 0 || node_shadow_same_calls(machine, s->function, built->calls));
+        const NodeBodiesTape tape = {
+            .kinds = machine->kinds,
+            .classes = machine->classes,
+            .values = machine->tape,
+            .labels = machine->label_entries,
+            .entries = machine->entry_count,
+            .label_count = machine->label_count,
+            .temporaries = machine->temporary_count,
+            .calls = machine->call_count,
+            .branched = machine->count != 0 && (node_machine_record_state(machine, machine->count - 1) & BUSTER_NODE_MACHINE_BRANCHED) != 0,
+        };
+        node_bodies_splice(built, s, index - body->first, &tape);
+    }
+}
+
+// The body's end: its last controls, its implicit return, each value made the stream's, and the comparison with the
+// lowered function. `tokens` are the body's.
+static void node_bodies_end(NodeBodies* built, NodeShadow* shadow, NodeCensusScratch* s, uint64_t tokens, uint32_t source)
+{
+    const CheckProgram* program = s->program;
+    const CheckProgramBody* body = built->body;
+    const Tier0Function* function = s->function;
+    const uint8_t reason = !built->whole ? NODE_BODIES_ROOT : built->reason != NODE_BODIES_ATTEMPTED ? built->reason : !built->placed ? built->unplaced : NODE_BODIES_ATTEMPTED;
+    shadow->bodies_lowered[source] += 1;
+    shadow->bodies_tokens[source] += tokens;
+    shadow->bodies_whole[source] += built->whole;
+    shadow->bodies_whole_tokens[source] += built->whole ? tokens : 0;
+    bool attempted = reason == NODE_BODIES_ATTEMPTED;
+    if (attempted)
+    {
+        node_bodies_advance(built, s, body->count - 1);
+        node_bodies_close(built, s);
+        // A control with an expression and no root of the lowering's found only now.
+        attempted = built->placed;
+    }
+    if (attempted)
+    {
+        built->labels[body->count] = built->count;
+        if (built->result_void)
+        {
+            node_bodies_put(built, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0, BUSTER_NODE_BODIES_VALUE);
+        }
+        else if (body->is_main && built->result_class == BUSTER_TYPED_CLASS_I32)
+        {
+            node_bodies_put(built, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I32, 0, BUSTER_NODE_BODIES_VALUE);
+            node_bodies_put(built, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_I32, 0, BUSTER_NODE_BODIES_VALUE);
+        }
+        attempted = built->room;
+    }
+    const uint8_t final = attempted ? NODE_BODIES_ATTEMPTED : reason != NODE_BODIES_ATTEMPTED ? reason : !built->placed ? built->unplaced : NODE_BODIES_ROOM;
+    shadow->bodies_reasons[source][final] += 1;
+    shadow->bodies_reason_tokens[source][final] += tokens;
+    shadow->bodies_other_kinds[source][final == NODE_BODIES_CONTROL && built->other_kind < BUSTER_ARRAY_LENGTH(shadow->bodies_other_kinds[source]) ? built->other_kind : 0] += final == NODE_BODIES_CONTROL;
+    if (attempted)
+    {
+        // The comparison: the counts, then each entry. A temporary's local is the function's locals less the body's
+        // temporaries plus its number; a declared object's is the function's, each pairing kept.
+        const uint32_t declared = function->local_count >= built->temporaries ? function->local_count - built->temporaries : UINT32_MAX;
+        const char* field = function->count != built->count ? "count" : declared == UINT32_MAX ? "locals" : function->call_count != built->calls ? "calls" :
+                            !built->calls_same ? "calls'-rows" : NULL;
+        uint32_t at = 0;
+        for (uint32_t e = 0; field == NULL && e < built->count; e += 1)
+        {
+            const uint8_t mark = built->marks[e];
+            const uint64_t ours = built->values[e];
+            const uint64_t theirs = function->values[e];
+            const uint64_t value = mark == BUSTER_NODE_BODIES_LABEL ? (ours <= body->count ? built->labels[ours] : UINT64_MAX) :
+                                   mark == BUSTER_NODE_BODIES_TEMPORARY ? (uint64_t)declared + ours : ours;
+            at = e;
+            field = built->kinds[e] != function->kinds[e] ? "kind" : built->classes[e] != function->classes[e] ? "class" :
+                    mark == BUSTER_NODE_BODIES_OBJECT ? (theirs < declared && node_shadow_same_local(s, ours, theirs) ? NULL : "local") :
+                    value != theirs ? (mark == BUSTER_NODE_BODIES_LABEL ? "label" : mark == BUSTER_NODE_BODIES_TEMPORARY ? "temporary" : "value") : NULL;
+        }
+        // What the lowering's tasks write of a local beside the entries (check_lower_temporary's class, and the address
+        // taken of a plain local, which keeps it in its frame): a temporary's class is its entries', and a plain local's
+        // address is taken where an entry of the body takes it, and nowhere else.
+        if (field == NULL && function->local_count <= built->local_capacity && function->local_classes != NULL && function->local_flags != NULL)
+        {
+            memset(built->addressed, 0, function->local_count);
+            for (uint32_t e = 0; field == NULL && e < built->count; e += 1)
+            {
+                const uint8_t mark = built->marks[e];
+                const uint64_t local = mark == BUSTER_NODE_BODIES_TEMPORARY ? (uint64_t)declared + built->values[e] : mark == BUSTER_NODE_BODIES_OBJECT ? function->values[e] : UINT64_MAX;
+                if (local < function->local_count)
+                {
+                    const bool address = built->kinds[e] == BUSTER_TYPED_LOCAL_ADDRESS;
+                    built->addressed[local] |= address;
+                    at = e;
+                    field = mark == BUSTER_NODE_BODIES_TEMPORARY && !address && function->local_classes[local] != built->classes[e] ? "temporary's-class" : NULL;
+                }
+            }
+            for (uint32_t local = 0; field == NULL && local < function->local_count; local += 1)
+            {
+                // (A volatile declaration's local is kept in its frame by its declaration, which the lowering's own setup
+                // reads: no entry need take its address.)
+                const bool plain = function->local_classes[local] != BUSTER_TYPED_CLASS_VOID && (function->local_sizes == NULL || function->local_sizes[local] == 0) &&
+                                   (function->local_flags[local] & BUSTER_TYPED_LOCAL_VOLATILE) == 0;
+                const bool taken = (function->local_flags[local] & BUSTER_TYPED_LOCAL_ADDRESS_TAKEN) != 0;
+                shadow->bodies_locals[source] += plain;
+                shadow->bodies_locals_addressed[source] += plain && taken;
+                at = local;
+                field = plain && taken != (built->addressed[local] != 0) ? "address-taken" : NULL;
+            }
+        }
+        shadow->bodies_attempted[source] += 1;
+        shadow->bodies_attempted_tokens[source] += tokens;
+        shadow->bodies_entries[source] += built->count;
+        shadow->bodies_same[source] += field == NULL;
+        shadow->bodies_different[source] += field != NULL;
+        if (field != NULL && shadow->bodies_listed[source] < node_census_list)
+        {
+            shadow->bodies_listed[source] += 1;
+            printf("node-shadow: bodies%s difference file=%s line=%u field=%s entry=%u (the piece's entries %u, the function's %u; its locals %u, the tapes' temporaries %u)\n", source != 0 ? " before the walk" : "", s->file,
+                   node_census_line(s->pp, program->parser, body->opening), field, at, built->count, function->count, function->local_count, built->temporaries);
+        }
+    }
+}
+
 // The shadow of the census's taken expression whose root pop is `p` of the body's `pops`, of root kind `context`, whose
 // walk reached `walked` nodes, `nodes` of them evaluated.
-static void node_shadow_expression(NodeShadow* shadow, NodeCensusScratch* s, const CheckLowerOwnerPop* pops, uint32_t p, NodeCensusRoot context, uint32_t walked,
-                                   uint32_t nodes)
+static NodeMachineRefusal node_shadow_expression(NodeShadow* shadow, NodeCensusScratch* s, const CheckLowerOwnerPop* pops, uint32_t p, NodeCensusRoot context,
+                                                 uint32_t walked, uint32_t nodes)
 {
     NodeMachine* machine = s->machine;
     const CheckProgram* program = s->program;
@@ -5305,12 +7423,18 @@ static void node_shadow_expression(NodeShadow* shadow, NodeCensusScratch* s, con
         {
             node_facts_append(s->facts, s->body_stamp);
         }
+        if (s->bodies != NULL)
+        {
+            // Its tape into its body's entries, while the machine holds it.
+            node_bodies_root(s->bodies, s, machine, pop, context);
+        }
     }
     // The one sweep, for every expression T typed: C and X took it or refused it.
     if (shadow->fused && ran && (refusal == NODE_MACHINE_TAKEN || refusal == NODE_MACHINE_REFUSED_TEMPLATE || refusal == NODE_MACHINE_REFUSED_ROW))
     {
         node_shadow_fused(shadow, s, refusal, root_context, pop->target, object);
     }
+    return refusal;
 }
 
 // A cycle or instruction counter of this thread's user code (`config`, PERF_COUNT_HW_*), or -1.
@@ -5782,9 +7906,9 @@ static void node_shadow_facts(NodeShadow* shadow, NodeCensusScratch* s)
                     const char* name = s->file;
                     uint32_t length = (uint32_t)strlen(s->file);
                     uint32_t line = 0;
-                    if (token < parser->tokens.count && parser->tokens.sources[token] < s->pp->output.count && s->pp->output.locations != NULL)
+                    if (token < parser->tokens.count && parse_source_index(&parser->tokens, token) < s->pp->output.count && s->pp->output.locations != NULL)
                     {
-                        line = pp_presumed(s->pp, s->pp->output.locations[parser->tokens.sources[token]], &name, &length);
+                        line = pp_presumed(s->pp, s->pp->output.locations[parse_source_index(&parser->tokens, token)], &name, &length);
                     }
                     const uint32_t index = type_index(facts->expected_types[at]);
                     shadow->reads_listed += 1;
@@ -6089,11 +8213,11 @@ static void node_shadow_reader_facts_report(const NodeShadow* shadow)
         }
     }
     printf("node-shadow: reader-time fact words words rows=%" PRIu64 " (%.1f ticks each) declarations'-lines=%" PRIu64 " (%.1f ticks each; %" PRIu64
-           " made again) member-slots=%" PRIu64 " pointer-conversion-slots=%" PRIu64 "\n",
+           " made again; %" PRIu64 " uses asked the long way) member-slots=%" PRIu64 " pointer-conversion-slots=%" PRIu64 "\n",
            counts[NODE_FACTS_COUNT_ROWS], counts[NODE_FACTS_COUNT_ROWS] != 0 ? (double)counts[NODE_FACTS_COUNT_ROW_TICKS] / (double)counts[NODE_FACTS_COUNT_ROWS] : 0.0,
            counts[NODE_FACTS_COUNT_DECLARATION_LINES],
            counts[NODE_FACTS_COUNT_DECLARATION_LINES] != 0 ? (double)counts[NODE_FACTS_COUNT_LINE_TICKS] / (double)counts[NODE_FACTS_COUNT_DECLARATION_LINES] : 0.0,
-           counts[NODE_FACTS_COUNT_LINE_VERSIONS], counts[NODE_FACTS_COUNT_MEMBER_SLOTS], counts[NODE_FACTS_COUNT_PAIR_SLOTS]);
+           counts[NODE_FACTS_COUNT_LINE_VERSIONS], counts[NODE_FACTS_COUNT_LINE_ASKS], counts[NODE_FACTS_COUNT_MEMBER_SLOTS], counts[NODE_FACTS_COUNT_PAIR_SLOTS]);
     if (records != 0)
     {
         // The kernel's ticks a record of its windows, beside T's on the same expressions in the same turn; and the
@@ -6207,6 +8331,18 @@ static void node_shadow_reader_facts_report(const NodeShadow* shadow)
                    node_census_share(decided_records, counts[NODE_FACTS_COUNT_CONTEXTS_RECORDS]), counts[NODE_FACTS_COUNT_CONTEXTS_REFUSED],
                    counts[NODE_FACTS_COUNT_CONTEXTS_DIFFERENCES], counts[NODE_FACTS_COUNT_CONTEXTS_RECORD_DIFFERENCES], counts[NODE_FACTS_COUNT_CONTEXTS_STRIDES],
                    counts[NODE_FACTS_COUNT_CONTEXTS_STRIDES_ASKED], counts[NODE_FACTS_COUNT_CONTEXTS_CONVERTED], counts[NODE_FACTS_COUNT_CONTEXTS_FAR], swept);
+            // The updates C asks its plan of, and those of them the loop's masks took: another lists its expression.
+            const uint64_t updates = counts[NODE_FACTS_COUNT_CONTEXTS_UPDATES];
+            const uint64_t updates_taken = counts[NODE_FACTS_COUNT_CONTEXTS_UPDATES_TAKEN];
+            printf("node-shadow: window contexts updates=%" PRIu64 " (%.2f%% of the records swept) taken=%" PRIu64 " listed=%" PRIu64 "\n", updates, node_census_share(updates, swept),
+                   updates_taken, updates - updates_taken);
+            // The records the loop evaluates as branches, and those of them a statement's CONDITION.
+            printf("node-shadow: window contexts branched=%" PRIu64 " (%.2f%% of the records swept) of-them-a-condition=%" PRIu64 "\n", counts[NODE_FACTS_COUNT_CONTEXTS_BRANCHED],
+                   node_census_share(counts[NODE_FACTS_COUNT_CONTEXTS_BRANCHED], swept), counts[NODE_FACTS_COUNT_CONTEXTS_BRANCHED_ROOTS]);
+            // The operators' values, those of them whose consumer's conversion lists their expression, and the commas.
+            printf("node-shadow: window contexts valued=%" PRIu64 " (%.2f%% of the records swept) of-them-listed-for-their-target=%" PRIu64 " commas=%" PRIu64 "\n",
+                   counts[NODE_FACTS_COUNT_CONTEXTS_VALUED], node_census_share(counts[NODE_FACTS_COUNT_CONTEXTS_VALUED], swept), counts[NODE_FACTS_COUNT_CONTEXTS_SUNK],
+                   counts[NODE_FACTS_COUNT_CONTEXTS_COMMAS]);
             printf("node-shadow: window contexts listed, by an expression's first record's reason:");
             for (uint32_t reason = 1; reason < BUSTER_NODE_CONTEXTS_REASONS; reason += 1)
             {
@@ -6222,6 +8358,96 @@ static void node_shadow_reader_facts_report(const NodeShadow* shadow)
                    later_loop + later_targets + later_part, (double)(later_loop + later_targets + later_part) * per,
                    (double)(later_loop + later_targets + later_part) * per_decided, later_loop, (double)later_loop * per, later_targets, (double)later_targets * per, later_part,
                    (double)later_part * per);
+        }
+        if ((shadow->reader & BUSTER_NODE_READER_WINDOW_ROWS) != 0)
+        {
+            // X's rows on the window: the expressions C takes there.
+            const uint64_t expressions = counts[NODE_FACTS_COUNT_ROWS_EXPRESSIONS];
+            const uint64_t taken = counts[NODE_FACTS_COUNT_ROWS_TAKEN];
+            const uint64_t taken_records = counts[NODE_FACTS_COUNT_ROWS_TAKEN_RECORDS];
+            const uint64_t swept = counts[NODE_FACTS_COUNT_ROWS_SWEPT];
+            const uint64_t reads = counts[NODE_FACTS_COUNT_ROWS_READ_TICKS];
+            const uint64_t shapes = counts[NODE_FACTS_COUNT_ROWS_SHAPE_TICKS];
+            const uint64_t updates = counts[NODE_FACTS_COUNT_ROWS_UPDATE_TICKS];
+            const uint64_t write = counts[NODE_FACTS_COUNT_ROWS_WRITE_TICKS];
+            const uint64_t valued = counts[NODE_FACTS_COUNT_ROWS_VALUE_TICKS];
+            const uint64_t part = counts[NODE_FACTS_COUNT_ROWS_PART_TICKS];
+            const uint64_t reference = counts[NODE_FACTS_COUNT_ROWS_REFERENCE_TICKS];
+            const uint64_t later_reads = counts[NODE_FACTS_COUNT_ROWS_LATER_READ_TICKS];
+            const uint64_t later_shapes = counts[NODE_FACTS_COUNT_ROWS_LATER_SHAPE_TICKS];
+            const uint64_t later_updates = counts[NODE_FACTS_COUNT_ROWS_LATER_UPDATE_TICKS];
+            const uint64_t later_write = counts[NODE_FACTS_COUNT_ROWS_LATER_WRITE_TICKS];
+            const uint64_t later_valued = counts[NODE_FACTS_COUNT_ROWS_LATER_VALUE_TICKS];
+            const uint64_t later_part = counts[NODE_FACTS_COUNT_ROWS_LATER_PART_TICKS];
+            const double per = swept != 0 ? 1.0 / (double)swept : 0.0;
+            const double per_taken = taken_records != 0 ? 1.0 / (double)taken_records : 0.0;
+            printf("node-shadow: window rows expressions=%" PRIu64 " records=%" PRIu64 " taken=%" PRIu64 " (%.2f%%) their-records=%" PRIu64 " (%.2f%%) their-entries=%" PRIu64
+                   " differences=%" PRIu64 " not-kept-by-the-reference=%" PRIu64 " second-runs-that-differ=%" PRIu64 " records-swept=%" PRIu64 " entries-written=%" PRIu64 "\n",
+                   expressions, counts[NODE_FACTS_COUNT_ROWS_RECORDS], taken, node_census_share(taken, expressions), taken_records,
+                   node_census_share(taken_records, counts[NODE_FACTS_COUNT_ROWS_RECORDS]), counts[NODE_FACTS_COUNT_ROWS_ENTRIES], counts[NODE_FACTS_COUNT_ROWS_DIFFERENCES],
+                   counts[NODE_FACTS_COUNT_ROWS_UNKEPT], counts[NODE_FACTS_COUNT_ROWS_AGAIN_DIFFERENCES], swept, counts[NODE_FACTS_COUNT_ROWS_WRITTEN]);
+            printf("node-shadow: window rows listed, by an expression's first record's reason: update=%" PRIu64 " branches=%" PRIu64 " refused-conversion=%" PRIu64
+                   " constant-to-a-floating-class=%" PRIu64 "\n",
+                   counts[NODE_FACTS_COUNT_ROWS_LISTED_UPDATE], counts[NODE_FACTS_COUNT_ROWS_LISTED_BRANCHES], counts[NODE_FACTS_COUNT_ROWS_LISTED_CONVERSION],
+                   counts[NODE_FACTS_COUNT_ROWS_LISTED_FLOATING]);
+            printf("node-shadow: window rows records read a record at a time: a target's word=%" PRIu64 " (%.2f%% of the records swept) a line or a table=%" PRIu64
+                   " (%.2f%%) an update's line=%" PRIu64 " (%.2f%%); and operators evaluated as branches, a turn each=%" PRIu64 " (%.2f%%)\n",
+                   counts[NODE_FACTS_COUNT_ROWS_WORDS], node_census_share(counts[NODE_FACTS_COUNT_ROWS_WORDS], swept), counts[NODE_FACTS_COUNT_ROWS_LINES],
+                   node_census_share(counts[NODE_FACTS_COUNT_ROWS_LINES], swept), counts[NODE_FACTS_COUNT_ROWS_UPDATES],
+                   node_census_share(counts[NODE_FACTS_COUNT_ROWS_UPDATES], swept), counts[NODE_FACTS_COUNT_ROWS_BRANCHED],
+                   node_census_share(counts[NODE_FACTS_COUNT_ROWS_BRANCHED], swept));
+            // The entries' values: the records on each of their lists (BUSTER_NODE_ROWS_LIST_*), and the expressions
+            // whose calls' rows, labels and temporaries were numbered.
+            const uint64_t* lists = counts + NODE_FACTS_COUNT_ROWS_LIST;
+            uint64_t listed = 0;
+            for (uint32_t list = 0; list <= NODE_FACTS_COUNT_ROWS_LIST_LAST - NODE_FACTS_COUNT_ROWS_LIST; list += 1)
+            {
+                listed += lists[list];
+            }
+            printf("node-shadow: window rows values: tapes that differ in a value alone=%" PRIu64 "; records on a list=%" PRIu64 " (%.3f a record swept): its record's value=%" PRIu64
+                   " a store by name's destination's=%" PRIu64 " an integer constant's bits=%" PRIu64 " a stride=%" PRIu64 " the control's label=%" PRIu64 " the rest=%" PRIu64
+                   " a number of its expression's after the first=%" PRIu64 "; expressions numbered=%" PRIu64 " (%.2f%% of the taken), the records their labels' walks went over=%"
+                   PRIu64 "\n",
+                   counts[NODE_FACTS_COUNT_ROWS_VALUE_DIFFERENCES], listed, (double)listed * per, lists[0], lists[1], lists[2], lists[3], lists[4], lists[5], lists[6],
+                   counts[NODE_FACTS_COUNT_ROWS_NUMBERED], node_census_share(counts[NODE_FACTS_COUNT_ROWS_NUMBERED], taken), counts[NODE_FACTS_COUNT_ROWS_NUMBER_STEPS]);
+            const uint64_t sum = reads + shapes + updates + write + valued + part;
+            const uint64_t later_sum = later_reads + later_shapes + later_updates + later_write + later_valued + later_part;
+            printf("node-shadow: window rows ticks=%" PRIu64 " (%.2f a record swept, %.2f a record of the taken): the reads=%" PRIu64 " (%.2f) the shapes=%" PRIu64
+                   " (%.2f) the updates and the branches=%" PRIu64 " (%.2f) the rows=%" PRIu64 " (%.2f) the values=%" PRIu64 " (%.2f) an expression's part=%" PRIu64
+                   " (%.2f); the reference's X on the taken expressions=%" PRIu64 " (%.2f a record of theirs)\n",
+                   sum, (double)sum * per, (double)sum * per_taken, reads, (double)reads * per, shapes, (double)shapes * per, updates, (double)updates * per, write,
+                   (double)write * per, valued, (double)valued * per, part, (double)part * per, reference, (double)reference * per_taken);
+            printf("node-shadow: window rows a second run over the same chunk, not counted: ticks=%" PRIu64 " (%.2f a record swept, %.2f a record of the taken): the reads=%"
+                   PRIu64 " (%.2f) the shapes=%" PRIu64 " (%.2f) the updates and the branches=%" PRIu64 " (%.2f) the rows=%" PRIu64 " (%.2f) the values=%" PRIu64
+                   " (%.2f) an expression's part=%" PRIu64 " (%.2f)\n",
+                   later_sum, (double)later_sum * per, (double)later_sum * per_taken, later_reads, (double)later_reads * per, later_shapes, (double)later_shapes * per,
+                   later_updates, (double)later_updates * per, later_write, (double)later_write * per, later_valued, (double)later_valued * per, later_part,
+                   (double)later_part * per);
+            // A summary's side facts: what the sweep made at reader time, and the comparison after the pipeline.
+            const uint64_t summaries = counts[NODE_FACTS_COUNT_SUMMARY_EXPRESSIONS];
+            const uint64_t summary_ticks = counts[NODE_FACTS_COUNT_SUMMARY_TICKS];
+            const uint64_t later_summary_ticks = counts[NODE_FACTS_COUNT_SUMMARY_LATER_TICKS];
+            const uint64_t chunks = counts[NODE_FACTS_COUNT_TESTS_CHUNKS];
+            printf("node-shadow: window summaries expressions=%" PRIu64 " their-references=%" PRIu64 " (%.3f a record swept) with-an-unknown=%" PRIu64 " with-a-stop=%" PRIu64
+                   "; records listed for a reference=%" PRIu64 " calls asked a record at a time=%" PRIu64 " (%.3f a record swept) expressions reduced=%" PRIu64
+                   " second-runs-that-differ=%" PRIu64 "; operators whose turn lists for a second operand whose truth is known=%" PRIu64 "\n",
+                   summaries, counts[NODE_FACTS_COUNT_SUMMARY_REFERENCES], (double)counts[NODE_FACTS_COUNT_SUMMARY_REFERENCES] * per, counts[NODE_FACTS_COUNT_SUMMARY_UNKNOWN],
+                   counts[NODE_FACTS_COUNT_SUMMARY_STOPS], counts[NODE_FACTS_COUNT_SUMMARY_LISTED], counts[NODE_FACTS_COUNT_SUMMARY_SUSPECTS],
+                   (double)counts[NODE_FACTS_COUNT_SUMMARY_SUSPECTS] * per, counts[NODE_FACTS_COUNT_SUMMARY_REDUCED], counts[NODE_FACTS_COUNT_SUMMARY_AGAIN_DIFFERENCES],
+                   counts[NODE_FACTS_COUNT_SUMMARY_DECIDED]);
+            printf("node-shadow: window summaries compared=%" PRIu64 " (not kept: %" PRIu64 ") the program's references=%" PRIu64 " reference-differences=%" PRIu64
+                   " fact-differences=%" PRIu64 " (the program's: a stop=%" PRIu64 " an unknown=%" PRIu64 "); folds asked=%" PRIu64 " fold-differences=%" PRIu64
+                   " (of the compared: a constant folded=%" PRIu64 "); branches' conditions' truths asked=%" PRIu64 " truth-differences=%" PRIu64
+                   " (of the compared: a truth known=%" PRIu64 ")\n",
+                   shadow->summary_compared, shadow->summary_unkept, shadow->summary_references, shadow->summary_reference_differences, shadow->summary_fact_differences,
+                   shadow->summary_stops, shadow->summary_unknowns, shadow->summary_asked, shadow->summary_fold_differences, shadow->summary_folds,
+                   shadow->summary_conditions, shadow->summary_truth_differences, shadow->summary_truths);
+            printf("node-shadow: window summaries switch selectors=%" PRIu64 " enums=%" PRIu64 " type-differences=%" PRIu64 "\n",
+                   shadow->summary_selectors, shadow->summary_enum_selectors, shadow->summary_selector_differences);
+            printf("node-shadow: window summaries ticks=%" PRIu64 " (%.2f a record swept, %.0f a chunk); a second run over the same chunk, not counted: ticks=%" PRIu64
+                   " (%.2f a record swept, %.0f a chunk)\n",
+                   summary_ticks, (double)summary_ticks * per, chunks != 0 ? (double)summary_ticks / (double)chunks : 0.0, later_summary_ticks,
+                   (double)later_summary_ticks * per, chunks != 0 ? (double)later_summary_ticks / (double)chunks : 0.0);
         }
         printf("node-shadow: reader-time fact words chunks' ends: waiting values kept whole=%" PRIu64 " (their records %" PRIu64 ") kept as their place alone, cut=%" PRIu64
                "; the calls' arguments' list at most=%" PRIu64 " (room %u)\n",
@@ -6242,6 +8468,116 @@ static void node_shadow_report(const NodeShadow* shadow, const uint64_t* action_
            shadow->value_differences, shadow->entry_differences, shadow->twin_differences, shadow->row_nodes, shadow->action_nodes,
            shadow->verify ? ", verified" : "");
     printf("node-shadow: labels=%" PRIu64 " in taken expressions=%" PRIu64 "\n", shadow->labels, shadow->labeled_expressions);
+    for (uint32_t source = 0; shadow->bodies && source < 2; source += 1)
+    {
+        // The bodies' entries made from their controls and their roots' tapes (node_bodies_begin): the machine's after the
+        // pipeline, then those kept before the walk where the unit has them.
+        if (source != 0 && shadow->bodies_lowered[source] == 0)
+        {
+            continue;
+        }
+        const char* where = source != 0 ? " before the walk" : "";
+        if (source == 0 && shadow->statement_controls)
+        {
+            printf("node-shadow: bodies: read as -c reads a unit, the statement controls' path taken in units=%" PRIu64 " not-taken-in=%" PRIu64 "\n",
+                   shadow->statement_controls_units, shadow->statement_controls_without);
+        }
+        printf("node-shadow: bodies%s lowered=%" PRIu64 " (tokens %" PRIu64 ") the-machine-takes-every-root-of=%" PRIu64 " (tokens %" PRIu64 ", %.2f%%) attempted=%" PRIu64
+               " (tokens %" PRIu64 ", %.2f%%; entries %" PRIu64 ") same=%" PRIu64 " different=%" PRIu64 "\n",
+               where, shadow->bodies_lowered[source], shadow->bodies_tokens[source], shadow->bodies_whole[source], shadow->bodies_whole_tokens[source],
+               node_census_share(shadow->bodies_whole_tokens[source], shadow->bodies_tokens[source]), shadow->bodies_attempted[source], shadow->bodies_attempted_tokens[source],
+               node_census_share(shadow->bodies_attempted_tokens[source], shadow->bodies_tokens[source]), shadow->bodies_entries[source], shadow->bodies_same[source],
+               shadow->bodies_different[source]);
+        printf("node-shadow: bodies%s left out, by the first reason:", where);
+        for (uint32_t reason = NODE_BODIES_ATTEMPTED + 1; reason < NODE_BODIES_REASONS; reason += 1)
+        {
+            if (shadow->bodies_reasons[source][reason] != 0)
+            {
+                printf(" %s=%" PRIu64 " (tokens %" PRIu64 ", %.2f%%)", node_bodies_reason_names[reason], shadow->bodies_reasons[source][reason],
+                       shadow->bodies_reason_tokens[source][reason], node_census_share(shadow->bodies_reason_tokens[source][reason], shadow->bodies_tokens[source]));
+            }
+        }
+        printf("\n");
+        if (shadow->bodies_reasons[source][NODE_BODIES_CONTROL] != 0)
+        {
+            // CheckControlKind's names, in its order.
+            static const char* const kinds[] = { "evaluate", "initialize", "vla", "asm", "return", "switch", "case", "end", "stack-save", "allocate", "stack-restore", "label",
+                                                 "jump-indirect", "cleanup", "result", "lifetime", "exit", "branch-false", "branch-true", "jump" };
+            printf("node-shadow: bodies%s left out for a control of another kind, by the first such control:", where);
+            for (uint32_t kind = 0; kind < BUSTER_ARRAY_LENGTH(kinds); kind += 1)
+            {
+                if (shadow->bodies_other_kinds[source][kind] != 0)
+                {
+                    printf(" %s=%" PRIu64, kinds[kind], shadow->bodies_other_kinds[source][kind]);
+                }
+            }
+            printf("\n");
+        }
+        printf("node-shadow: bodies%s the attempted bodies' plain locals=%" PRIu64 " their address taken=%" PRIu64 "\n", where, shadow->bodies_locals[source],
+               shadow->bodies_locals_addressed[source]);
+        if (source != 0)
+        {
+            printf("node-shadow: bodies before the walk the program dropped a range of=%" PRIu64 " attempted-there=%" PRIu64 "\n", shadow->bodies_dropped,
+                   shadow->bodies_dropped_attempted);
+            printf("node-shadow: bodies before the walk references: the tapes' named objects the program's references of the body=%" PRIu64 " with-an-object-the-program-does-not-list=%"
+                   PRIu64 " (objects %" PRIu64 ") with-a-reference-no-tape-names=%" PRIu64 " (references %" PRIu64 ")\n",
+                   shadow->bodies_references_same, shadow->bodies_references_more, shadow->bodies_references_extra, shadow->bodies_references_fewer,
+                   shadow->bodies_references_missing);
+            // The controls' twin from the tokens (node_twin_build).
+            printf("node-shadow: controls from the tokens: attempted=%" PRIu64 " (tokens %" PRIu64 ", %.2f%%; controls %" PRIu64 ") same=%" PRIu64 " different=%" PRIu64 " left out:",
+                   shadow->twin_reasons[NODE_TWIN_ATTEMPTED], shadow->twin_reason_tokens[NODE_TWIN_ATTEMPTED],
+                   node_census_share(shadow->twin_reason_tokens[NODE_TWIN_ATTEMPTED], shadow->bodies_tokens[source]), shadow->twin_controls, shadow->twin_same, shadow->twin_different);
+            for (uint32_t reason = NODE_TWIN_ATTEMPTED + 1; reason < NODE_TWIN_REASONS; reason += 1)
+            {
+                if (shadow->twin_reasons[reason] != 0)
+                {
+                    printf(" %s=%" PRIu64 " (tokens %" PRIu64 ")", node_twin_reason_names[reason], shadow->twin_reasons[reason], shadow->twin_reason_tokens[reason]);
+                }
+            }
+            printf("\n");
+            printf("node-shadow: a producer of these: bodies no test of the tokens refuses, which it reads and sweeps=%" PRIu64 " (tokens %" PRIu64 ", %.2f%%) of them it takes=%" PRIu64
+                   " (tokens %" PRIu64 ", %.2f%%)\n",
+                   shadow->producer_swept, shadow->producer_swept_tokens, node_census_share(shadow->producer_swept_tokens, shadow->bodies_tokens[source]), shadow->producer_taken,
+                   shadow->producer_taken_tokens, node_census_share(shadow->producer_taken_tokens, shadow->bodies_tokens[source]));
+            if (shadow->produced_bodies != 0)
+            {
+                const uint64_t made = shadow->produced_reasons[NODE_PRODUCER_TAKEN];
+                printf("node-shadow: the producer, before the walk: lowered-bodies=%" PRIu64 " it-takes=%" PRIu64 " (tokens %" PRIu64 ", %.2f%%) of-them-in-the-set-above=%" PRIu64
+                       " outside-it=%" PRIu64 " its-kept-controls-the-program's=%" PRIu64 " different=%" PRIu64 " of-every-body-of-the-units-it-takes=%" PRIu64 "\n",
+                       shadow->produced_bodies, made, shadow->produced_reason_tokens[NODE_PRODUCER_TAKEN],
+                       node_census_share(shadow->produced_reason_tokens[NODE_PRODUCER_TAKEN], shadow->bodies_tokens[source]), shadow->produced_sound, shadow->produced_unsound,
+                       shadow->produced_controls_same, shadow->produced_controls_different, shadow->produced_taken_all);
+                printf("node-shadow: the producer leaves, by its first reason:");
+                for (uint32_t reason = NODE_PRODUCER_TAKEN + 1; reason < NODE_PRODUCER_REASONS; reason += 1)
+                {
+                    if (shadow->produced_reasons[reason] != 0)
+                    {
+                        printf(" %s=%" PRIu64 " (tokens %" PRIu64 ")", node_producer_reason_names[reason], shadow->produced_reasons[reason], shadow->produced_reason_tokens[reason]);
+                    }
+                }
+                printf("\nnode-shadow: the producer leaves of the set above, by its reason:");
+                for (uint32_t reason = NODE_PRODUCER_TAKEN + 1; reason < NODE_PRODUCER_REASONS; reason += 1)
+                {
+                    if (shadow->produced_missed[reason] != 0)
+                    {
+                        printf(" %s=%" PRIu64 " (tokens %" PRIu64 ")", node_producer_reason_names[reason], shadow->produced_missed[reason], shadow->produced_missed_tokens[reason]);
+                    }
+                }
+                printf("\nnode-shadow: the producer's ticks: before-any-reading=%" PRIu64 " after-the-reading=%" PRIu64 " bodies-left-unread=%" PRIu64 " (tokens %" PRIu64 ")\n",
+                       shadow->produced_before_ticks, shadow->produced_after_ticks, shadow->produced_unread, shadow->produced_unread_tokens);
+                printf("node-shadow: the producer's units, by the unit's own reason to take no body:");
+                for (uint32_t unit = 0; unit < BUSTER_NODE_PRODUCER_UNITS; unit += 1)
+                {
+                    printf(" %s=%" PRIu64, node_producer_unit_names[unit], shadow->produced_units[unit]);
+                }
+                printf("\n");
+            }
+            printf("node-shadow: controls from the tokens, the return flow: its silence proved for=%" PRIu64 " (tokens %" PRIu64 ", %.2f%%) of %" PRIu64 " attempted; the program warns of=%" PRIu64
+                   " proved-silent-and-warned-of=%" PRIu64 "\n",
+                   shadow->twin_silent, shadow->twin_silent_tokens, node_census_share(shadow->twin_silent_tokens, shadow->bodies_tokens[source]),
+                   shadow->twin_reasons[NODE_TWIN_ATTEMPTED], shadow->twin_loud, shadow->twin_unsound);
+        }
+    }
     printf("node-shadow: fusion evaluated=%" PRIu64 " unevaluated=%" PRIu64 " (under an unevaluated consumer %" PRIu64 ") inherited-context=%" PRIu64 " (not a value %" PRIu64
            ") calls=%" PRIu64 " (below a call %" PRIu64 ") segments-or-splits=%" PRIu64 " updates=%" PRIu64 " labeled-expressions=%" PRIu64
            " expressions-settled-later=%" PRIu64 " of %" PRIu64 "\n",
@@ -6359,8 +8695,10 @@ static void node_shadow_report(const NodeShadow* shadow, const uint64_t* action_
                shadow->typed_unpopped[NODE_MACHINE_TAKEN], shadow->typed_unpopped[NODE_MACHINE_REFUSED_CONTEXT], shadow->typed_unpopped_inside[NODE_MACHINE_TAKEN],
                shadow->typed_unpopped_inside[NODE_MACHINE_REFUSED_CONTEXT], shadow->typed_discards, shadow->typed_compared, shadow->typed_compared_records,
                shadow->typed_differences, shadow->typed_range_differences, shadow->typed_refusal_differences, shadow->typed_missing, shadow->typed_unrun);
-        printf("node-shadow: reader-time T objects=%" PRIu64 " differences=%" PRIu64 " library-calls=%" PRIu64 " differences=%" PRIu64 "\n", shadow->typed_objects,
-               shadow->typed_object_differences, shadow->typed_library_calls, shadow->typed_library_differences);
+        printf("node-shadow: reader-time T objects=%" PRIu64 " differences=%" PRIu64 " library-calls=%" PRIu64 " differences=%" PRIu64 " the-program's-own-objects=%" PRIu64
+               " objects-a-pragma-labelled=%" PRIu64 "\n",
+               shadow->typed_objects, shadow->typed_object_differences, shadow->typed_library_calls, shadow->typed_library_differences, shadow->typed_objects_own,
+               shadow->typed_objects_renamed);
     }
     if ((shadow->reader & BUSTER_NODE_READER_FACTS) != 0 && shadow->front_units != 0)
     {
@@ -6418,11 +8756,13 @@ static void node_shadow_report(const NodeShadow* shadow, const uint64_t* action_
                    " constants'-said-values-checked=%" PRIu64 " not-their-payloads'=%" PRIu64 "\n",
                    shadow->own_quiet, shadow->own_quiet_checked, shadow->own_quiet_wrong, shadow->own_values_checked, shadow->own_values_wrong);
             printf("node-shadow: own tests calls-left-out=%" PRIu64 " checked=%" PRIu64 " of-them-with-a-test=%" PRIu64 " of-them-with-a-loud-argument=%" PRIu64
-                   " casts-over-one=%" PRIu64 " callees-asked-for-their-result=%" PRIu64 "\n",
+                   " casts-over-one=%" PRIu64 " callees-asked-for-their-result=%" PRIu64 " initializers-asked-for-a-null-constant=%" PRIu64 "\n",
                    shadow->own_quiet_calls, shadow->own_quiet_calls_checked, shadow->own_quiet_calls_wrong, shadow->own_quiet_calls_loud, shadow->own_result_casts,
-                   shadow->own_result_asks);
+                   shadow->own_result_asks, shadow->own_root_nulls);
             printf("node-shadow: own tests casts-left-out=%" PRIu64 " checked=%" PRIu64 " of-them-with-a-test=%" PRIu64 "\n", shadow->own_quiet_casts,
                    shadow->own_quiet_casts_checked, shadow->own_quiet_casts_wrong);
+            printf("node-shadow: own tests pointers'-ordered-comparisons-left-out=%" PRIu64 " checked=%" PRIu64 " of-them-with-a-test=%" PRIu64 "\n", shadow->own_quiet_orders,
+                   shadow->own_quiet_orders_checked, shadow->own_quiet_orders_wrong);
             printf("node-shadow: own tests tree's-tests'-records-no-listed-operator-has checked=%" PRIu64 " of-them-with-a-test=%" PRIu64
                    " lists'-words-with-a-bit-past-their-expression=%" PRIu64 "\n",
                    shadow->own_tree_checked, shadow->own_tree_wrong, shadow->own_lists_past);
@@ -6452,6 +8792,75 @@ static void node_shadow_report(const NodeShadow* shadow, const uint64_t* action_
                shadow->swept_compared, shadow->swept_compared_entries, shadow->swept_differences, shadow->swept_root_differences, shadow->swept_refusal_differences,
                shadow->swept_tape_differences, shadow->swept_side_differences, shadow->swept_references, shadow->swept_call_targets);
     }
+    if (shadow->alone_bodies != 0 || shadow->alone_bodies_left != 0)
+    {
+        // The machine with no node of the walk's.
+        // Its ticks in place, one run of it: the compaction, the entries, the front and the records' copy (all of it less
+        // the machine's two runs), and the machine's first run on the chunks' roots (T, the tests, C and X).
+        const uint64_t reading = shadow->alone_ticks > shadow->alone_machine_ticks ? shadow->alone_ticks - shadow->alone_machine_ticks : 0;
+        printf("node-shadow: alone bodies=%" PRIu64 " left=%" PRIu64 " postorder-positions=%" PRIu64 " records=%" PRIu64 " roots=%" PRIu64 " taken=%" PRIu64
+               " ticks: its-reading=%" PRIu64 " (the compaction and the entries %" PRIu64 ", the front %" PRIu64 ", its graph's writing %" PRIu64
+               ") the-machine's-first-run=%" PRIu64 " a-position=%.1f\n",
+               shadow->alone_bodies, shadow->alone_bodies_left, shadow->alone_positions, shadow->alone_records, shadow->alone_roots, shadow->alone_taken, reading,
+               shadow->alone_prepare_ticks, shadow->alone_front_ticks, shadow->alone_write_ticks, shadow->alone_sweep_ticks,
+               shadow->alone_positions != 0 ? (double)(reading + shadow->alone_sweep_ticks) / (double)shadow->alone_positions : 0.0);
+        if (shadow->alone_step_reads != 0)
+        {
+            // The first run by sweep: each sweep's ticks, with the clock's reads that bound it.
+            printf("node-shadow: alone the machine's first run by sweep: T=%" PRIu64 " the-tests=%" PRIu64 " C=%" PRIu64 " X=%" PRIu64 " (%" PRIu64
+                   " of the clock's reads among them) the-rest-of-the-run=%" PRIu64 "\n",
+                   shadow->alone_step_ticks[0], shadow->alone_step_ticks[1], shadow->alone_step_ticks[2], shadow->alone_step_ticks[3], shadow->alone_step_reads,
+                   shadow->alone_sweep_ticks - (shadow->alone_step_ticks[0] + shadow->alone_step_ticks[1] + shadow->alone_step_ticks[2] + shadow->alone_step_ticks[3]));
+        }
+        printf("node-shadow: alone compared=%" PRIu64 " differences=%" PRIu64, shadow->alone_compared, shadow->alone_differences);
+        for (uint32_t field = 0; field < BUSTER_NODE_ALONE_FIELDS; field += 1)
+        {
+            if (shadow->alone_fields[field] != 0)
+            {
+                printf(" %s=%" PRIu64, node_alone_field_names[field], shadow->alone_fields[field]);
+            }
+        }
+        printf(" roots-of-the-walk's-nodes-alone=%" PRIu64 " (outside a body %" PRIu64 ") roots-of-its-own-alone=%" PRIu64 " taken-before-an-event-of-the-walk's=%" PRIu64
+               " taken-with-a-token-the-walk's-actions-left=%" PRIu64 " (of %" PRIu64 " checked; the bodies hold %" PRIu64 " such tokens)\n",
+               shadow->alone_walk_only, shadow->alone_walk_only_outside, shadow->alone_own_only, shadow->alone_events_after, shadow->alone_taken_declined,
+               shadow->alone_taken_checked, shadow->alone_declined_tokens);
+        static const char* const verdict_names[BUSTER_NODE_ALONE_BODY_VERDICTS] = { "whole", "a-token-left", "a-root-not-run", "T", "the-tests", "C-or-X", "no-room" };
+        printf("node-shadow: alone lowered-bodies' verdicts before the walk (their tokens %" PRIu64 "):", shadow->alone_body_tokens);
+        for (uint32_t verdict = 0; verdict < BUSTER_NODE_ALONE_BODY_VERDICTS; verdict += 1)
+        {
+            if (shadow->alone_verdicts[verdict] != 0)
+            {
+                printf(" %s=%" PRIu64 " (tokens %" PRIu64 ", %.2f%%)", verdict_names[verdict], shadow->alone_verdicts[verdict], shadow->alone_verdict_tokens[verdict],
+                       shadow->alone_body_tokens != 0 ? 100.0 * (double)shadow->alone_verdict_tokens[verdict] / (double)shadow->alone_body_tokens : 0.0);
+            }
+        }
+        printf(" not-read=%" PRIu64 " waiting-values-lost=%" PRIu64 "\n", shadow->alone_bodies_unread, shadow->alone_resets);
+        for (uint32_t verdict = 0; verdict < BUSTER_NODE_ALONE_BODY_VERDICTS; verdict += 1)
+        {
+            if (shadow->alone_verdicts[verdict] != 0)
+            {
+                // A verdict's bodies' ticks, and what a scan of the tokens alone would have refused.
+                printf("node-shadow: alone verdict=%s bodies=%" PRIu64 " tokens=%" PRIu64 " ticks: reading=%" PRIu64 " the-machine's-first-run=%" PRIu64
+                       " by-the-chunk-that-stops-them=%" PRIu64 " a-scan-of-the-tokens-refuses: bodies=%" PRIu64 " tokens=%" PRIu64 "\n",
+                       verdict_names[verdict], shadow->alone_verdicts[verdict], shadow->alone_verdict_tokens[verdict], shadow->alone_verdict_reading[verdict],
+                       shadow->alone_verdict_machine[verdict], shadow->alone_verdict_before[verdict], shadow->alone_verdict_scanned[verdict],
+                       shadow->alone_verdict_scanned_tokens[verdict]);
+            }
+        }
+        static const char* const pair_names[5] = { "evaluate", "branch", "return", "initialize", "another" };
+        printf("node-shadow: alone roots against the program's controls with an expression, in the lowered bodies:");
+        for (uint32_t slot = 0; slot < 5; slot += 1)
+        {
+            printf(" %s=%" PRIu64 " (one root %" PRIu64 ", none %" PRIu64 ", several %" PRIu64 "; its control's token the control's %" PRIu64 ")", pair_names[slot],
+                   shadow->alone_pair_controls[slot], shadow->alone_pair_one[slot], shadow->alone_pair_none[slot], shadow->alone_pair_several[slot], shadow->alone_pair_token[slot]);
+        }
+        printf(" roots-it-ran-on-there=%" PRIu64 " of-them-some-control's=%" PRIu64 "\n", shadow->alone_pair_roots, shadow->alone_pair_claimed);
+        printf("node-shadow: alone a scan of every body's tokens for a root the front would lose: tokens-read=%" PRIu64 " ticks=%" PRIu64 " a-token-read=%.2f\n",
+               shadow->alone_scan_tokens, shadow->alone_scan_ticks, shadow->alone_scan_tokens != 0 ? (double)shadow->alone_scan_ticks / (double)shadow->alone_scan_tokens : 0.0);
+        printf("node-shadow: alone bodies whole for it and for the walk's nodes' machine=%" PRIu64 " (tokens %" PRIu64 ") for-it-alone=%" PRIu64 " for-the-walk's-nodes'-alone=%" PRIu64
+               " (and with a block's static or extern declaration %" PRIu64 ")\n",
+               shadow->alone_whole_both, shadow->alone_whole_both_tokens, shadow->alone_whole_own, shadow->alone_whole_walk, shadow->alone_whole_walk_static);
+    }
     // The reader's coded walk in the files' one reading, by its parts (TSC ticks): beside the front's where it ran, and
     // alone where it didn't, the walk as it is.
     printf("node-shadow: walk ticks classes=%" PRIu64 " prepare=%" PRIu64 " actions=%" PRIu64 " visits=%" PRIu64 "\n",
@@ -6478,6 +8887,248 @@ static void node_shadow_report(const NodeShadow* shadow, const uint64_t* action_
 }
 
 // Body `b`'s pops (`pops`, `count` of them), counted into `census`.
+// The twin's controls of `body` against the program's, where the machine took the body whole before the walk
+// (`verdict`): their count and each one's kind, token, target and whether it has an expression. `tokens` are the body's.
+static void node_twin_compare(NodeTwin* twin, NodeShadow* shadow, const NodeCensusScratch* s, const CheckProgramBody* body, uint8_t verdict, uint64_t tokens)
+{
+    const CheckProgram* program = s->program;
+    const uint32_t closing = program->parser->tree.parents[body->opening];
+    bool dropped = false;
+    for (uint32_t r = 0; r < program->dropped_range_count && !dropped; r += 1)
+    {
+        const uint32_t low = (uint32_t)(program->dropped_ranges[r] >> 32);
+        dropped = low > body->opening && low < closing;
+    }
+    twin->reason = verdict != BUSTER_NODE_ALONE_BODY_WHOLE ? NODE_TWIN_UNWHOLE : dropped ? NODE_TWIN_DROPPED : NODE_TWIN_ATTEMPTED;
+    const bool made = twin->reason == NODE_TWIN_ATTEMPTED && node_twin_build(twin, body->opening);
+    shadow->twin_reasons[twin->reason] += 1;
+    shadow->twin_reason_tokens[twin->reason] += tokens;
+    if (made)
+    {
+        const char* field = twin->count != body->count ? "count" : NULL;
+        uint32_t at = 0;
+        for (uint32_t i = 0; field == NULL && i < twin->count; i += 1)
+        {
+            const CheckControl* control = program->controls + body->first + i;
+            const NodeTwinControl* entry = twin->entries + i;
+            const bool targeted = control->kind >= CHECK_CONTROL_BRANCH_FALSE || control->kind == CHECK_CONTROL_RETURN;
+            const bool noded = control->kind == CHECK_CONTROL_EVALUATE || control->kind >= CHECK_CONTROL_BRANCH_FALSE || control->kind == CHECK_CONTROL_RETURN;
+            at = i;
+            field = (CheckControlKind)entry->kind != control->kind ? "kind" : entry->token != control->token ? "token" : targeted && entry->target != control->target ? "target" :
+                    noded && entry->valued != (control->node != BUSTER_CHECK_NONE) ? "expression" : NULL;
+        }
+        shadow->twin_controls += twin->count;
+        shadow->twin_same += field == NULL;
+        shadow->twin_different += field != NULL;
+        // The return flow's silence by the twin's controls, against the program's own verdict of the body.
+        const bool silent = node_twin_silent(twin, body->declaration, body->is_main);
+        shadow->twin_silent += silent;
+        shadow->twin_silent_tokens += silent ? tokens : 0;
+        shadow->twin_loud += body->return_warning != 0;
+        shadow->twin_unsound += silent && body->return_warning != 0;
+        if (field != NULL && shadow->twin_listed < node_census_list)
+        {
+            shadow->twin_listed += 1;
+            printf("node-shadow: controls from the tokens difference file=%s line=%u field=%s control=%u (the twin's controls %u, the program's %u; its kind %u, the program's %u; its token %u, "
+                   "the program's %u)\n",
+                   s->file, node_census_line(s->pp, program->parser, body->opening), field, at, twin->count, body->count, at < twin->count ? twin->entries[at].kind : 0u,
+                   at < body->count ? (unsigned)program->controls[body->first + at].kind : 0u, at < twin->count ? twin->entries[at].token : 0u,
+                   at < body->count ? program->controls[body->first + at].token : 0u);
+        }
+    }
+}
+
+// The same body's entries from the tapes the machine with no node of the walk's kept before the walk (`fronted`'s, its
+// verdict of the body `verdict`): each control with an expression finds its root by its own token, and the root's kept
+// tape, labels, calls, temporaries and facts stand where the machine's after the pipeline stood. The controls are the
+// program's. A body with a condition whose root's value is any constant is refused: the program may fold it, dropping
+// an arm and the locals declared there. `tokens` are the body's.
+static void node_bodies_kept(NodeBodies* built, NodeShadow* shadow, NodeCensusScratch* s, const CheckProgramBody* body, const NodeFrontShadow* fronted, uint8_t verdict,
+                             uint64_t tokens)
+{
+    const CheckProgram* program = s->program;
+    const Tier0Function* function = s->function;
+    const NodeFrontTypes* kept = fronted->alone_types;
+    const uint32_t token_count = program->parser->tokens.count;
+    node_bodies_begin(built, s, body);
+    built->whole = verdict == BUSTER_NODE_ALONE_BODY_WHOLE;
+    built->named_count = 0;
+    // Whether the program dropped a range of the body: a constant `if`'s.
+    const uint32_t closing = program->parser->tree.parents[body->opening];
+    bool dropped = false;
+    for (uint32_t r = 0; r < program->dropped_range_count && !dropped; r += 1)
+    {
+        const uint32_t low = (uint32_t)(program->dropped_ranges[r] >> 32);
+        dropped = low > body->opening && low < closing;
+    }
+    // An `if` whose condition's root, kept before the walk at its closing token, is a constant: by the tokens alone, since
+    // the program's controls have no such condition where it folded it.
+    bool constant = false;
+    for (uint32_t token = body->opening + 1; built->whole && !constant && token < closing && token < token_count; token += 1)
+    {
+        const uint32_t close = program->parser->tree.parents[token];
+        if (program->parser->tokens.kinds[token] == PARSE_KIND_IF && close < token_count && program->parser->tree.roles[close] == PARSE_ROLE_CLOSE_CONDITION)
+        {
+            const uint32_t slot = fronted->alone_control_roots[close];
+            constant = slot != 0 && slot != UINT32_MAX && slot - 1 < kept->node_capacity && kept->side_label_firsts[slot - 1] != UINT32_MAX &&
+                       (kept->side_facts[slot - 1] & BUSTER_NODE_FRONT_SIDE_CONSTANT) != 0;
+        }
+    }
+    for (uint32_t i = 0; built->whole && built->reason == NODE_BODIES_ATTEMPTED && built->placed && i < body->count; i += 1)
+    {
+        const CheckControl* control = program->controls + body->first + i;
+        const CheckControlKind kind = control->kind;
+        const bool expected = kind == CHECK_CONTROL_EVALUATE || kind == CHECK_CONTROL_BRANCH_FALSE || kind == CHECK_CONTROL_BRANCH_TRUE || kind == CHECK_CONTROL_INITIALIZE ||
+                              (kind == CHECK_CONTROL_RETURN && control->node != BUSTER_CHECK_NONE);
+        if (expected)
+        {
+            const uint32_t slot = control->token < token_count ? fronted->alone_control_roots[control->token] : 0;
+            const uint32_t root = slot - 1;
+            const bool found = slot != 0 && slot != UINT32_MAX && root < kept->node_capacity && (kept->refusals[root] & BUSTER_NODE_FRONT_TYPED_SWEPT) != 0 &&
+                               kept->sweep_refusals[root] == NODE_MACHINE_TAKEN && kept->tape_counts[root] != UINT32_MAX && kept->side_label_firsts[root] != UINT32_MAX;
+            built->placed = found;
+            built->unplaced = NODE_BODIES_UNKEPT;
+            if (found)
+            {
+                // Its calls' rows at the body's: each one's callee, by the program's numbering, its arguments' count and
+                // classes, whether it is variadic, and no result object.
+                const uint32_t calls = kept->side_call_counts[root];
+                bool same = built->calls <= function->call_count && calls <= function->call_count - built->calls;
+                for (uint32_t k = 0; same && k < calls; k += 1)
+                {
+                    const uint64_t row = (uint64_t)kept->side_call_firsts[root] + k;
+                    const uint32_t at = built->calls + k;
+                    const uint32_t callee = kept->side_call_targets[row];
+                    const uint32_t count = kept->side_call_argument_counts[row];
+                    const uint32_t first = function->call_first[at];
+                    same = function->call_targets[at] == (callee != 0 && callee < program->object_count ? program->object_symbols[callee] : 0) &&
+                           function->call_argument_counts[at] == count && (function->call_variadic[at] != 0) == (kept->side_call_variadic[row] != 0) &&
+                           (function->call_result_objects == NULL || function->call_result_objects[at] == 0) && first <= function->argument_count &&
+                           count <= function->argument_count - first;
+                    for (uint32_t a = 0; same && a < count; a += 1)
+                    {
+                        same = function->argument_classes[first + a] == kept->side_argument_classes[kept->side_call_argument_firsts[row] + a] &&
+                               (function->argument_sizes == NULL || function->argument_sizes[first + a] == 0);
+                    }
+                }
+                built->calls_same = built->calls_same && same;
+                const uint64_t tape_first = kept->tape_firsts[root];
+                // The objects it names: a global's entry's, and each call's callee's.
+                for (uint32_t e = 0; e < kept->tape_counts[root]; e += 1)
+                {
+                    if (node_shadow_global_kind(kept->tape_kinds[tape_first + e]) && built->named_count < built->named_capacity)
+                    {
+                        built->named[built->named_count++] = (uint32_t)kept->tape_values[tape_first + e];
+                    }
+                }
+                for (uint32_t k = 0; k < calls; k += 1)
+                {
+                    const uint32_t callee = kept->side_call_targets[(uint64_t)kept->side_call_firsts[root] + k];
+                    if (callee != 0 && built->named_count < built->named_capacity)
+                    {
+                        built->named[built->named_count++] = callee;
+                    }
+                }
+                const NodeBodiesTape tape = {
+                    .kinds = kept->tape_kinds + tape_first,
+                    .classes = kept->tape_classes + tape_first,
+                    .values = kept->tape_values + tape_first,
+                    .labels = kept->side_labels + kept->side_label_firsts[root],
+                    .entries = kept->tape_counts[root],
+                    .label_count = kept->side_label_counts[root],
+                    .temporaries = kept->side_temporaries[root],
+                    .calls = calls,
+                    .branched = (kept->side_facts[root] & BUSTER_NODE_FRONT_SIDE_BRANCHED) != 0,
+                    .objects = true,
+                };
+                node_bodies_splice(built, s, i, &tape);
+            }
+        }
+    }
+    if (constant)
+    {
+        built->placed = false;
+        built->unplaced = NODE_BODIES_CONSTANT;
+    }
+    else if (built->whole && s->twin != NULL)
+    {
+        // A statement the program may leave out for no control reaching it (#2987), by the tokens and the kept roots'
+        // facts: the program's controls have none of it where it did.
+        node_twin_children(s->twin, body->opening);
+        if (node_twin_unreached(s->twin))
+        {
+            built->placed = false;
+            built->unplaced = NODE_BODIES_REACH;
+        }
+    }
+    const uint64_t before = shadow->bodies_attempted[1];
+    node_bodies_end(built, shadow, s, tokens, 1);
+    shadow->bodies_dropped += dropped;
+    shadow->bodies_dropped_attempted += dropped && shadow->bodies_attempted[1] != before;
+    if (shadow->bodies_attempted[1] != before && built->named_count < built->named_capacity)
+    {
+        // Its tapes' named objects against the program's references of the body (CheckProgram.references, sorted): each
+        // set's objects the other lacks.
+        for (uint32_t i = 1; i < built->named_count; i += 1)
+        {
+            const uint32_t object = built->named[i];
+            uint32_t at = i;
+            while (at != 0 && built->named[at - 1] > object)
+            {
+                built->named[at] = built->named[at - 1];
+                at -= 1;
+            }
+            built->named[at] = object;
+        }
+        uint32_t extra = 0;
+        uint32_t missing = 0;
+        uint32_t first_extra = 0;
+        uint32_t first_missing = 0;
+        uint32_t n = 0;
+        uint32_t r = 0;
+        while (n < built->named_count || r < body->reference_count)
+        {
+            const uint32_t named = n < built->named_count ? built->named[n] : UINT32_MAX;
+            const uint32_t referenced = r < body->reference_count ? program->references[body->reference_first + r] : UINT32_MAX;
+            if (named == referenced)
+            {
+                while (n < built->named_count && built->named[n] == named)
+                {
+                    n += 1;
+                }
+                r += 1;
+            }
+            else if (named < referenced)
+            {
+                first_extra = extra == 0 ? named : first_extra;
+                extra += 1;
+                while (n < built->named_count && built->named[n] == named)
+                {
+                    n += 1;
+                }
+            }
+            else
+            {
+                first_missing = missing == 0 ? referenced : first_missing;
+                missing += 1;
+                r += 1;
+            }
+        }
+        shadow->bodies_references_same += extra == 0 && missing == 0;
+        shadow->bodies_references_more += extra != 0;
+        shadow->bodies_references_fewer += missing != 0;
+        shadow->bodies_references_extra += extra;
+        shadow->bodies_references_missing += missing;
+        if ((extra != 0 || missing != 0) && shadow->bodies_references_listed < node_census_list)
+        {
+            shadow->bodies_references_listed += 1;
+            printf("node-shadow: bodies before the walk references file=%s line=%u the-tapes-name=%u the-program-lists=%u objects-the-program-does-not-list=%u (first %u) "
+                   "references-no-tape-names=%u (first %u)\n",
+                   s->file, node_census_line(s->pp, program->parser, body->opening), built->named_count, body->reference_count, extra, first_extra, missing, first_missing);
+        }
+    }
+}
+
 static void node_census_body(NodeCensus* census, NodeCensusScratch* s, uint32_t b, const CheckLowerOwnerPop* pops, uint32_t count)
 {
     const CheckProgram* program = s->program;
@@ -6513,6 +9164,13 @@ static void node_census_body(NodeCensus* census, NodeCensusScratch* s, uint32_t 
     }
     bool whole = true;
     uint64_t body_nodes = 0;
+    // Whether every root the lowering popped is taken by the machine at reader time, on the walk's nodes: what the
+    // machine with no node of the walk's said of the body before the walk is compared with (below).
+    bool reader_whole = true;
+    if (s->bodies != NULL)
+    {
+        node_bodies_begin(s->bodies, s, body);
+    }
     for (uint32_t p = 0; p < count; p += 1)
     {
         if (s->root_pop[p] == p)
@@ -6520,6 +9178,15 @@ static void node_census_body(NodeCensus* census, NodeCensusScratch* s, uint32_t 
             const NodeCensusRoot context = node_census_root(s, pops + p);
             uint32_t walked = 0;
             NodeFrontTypes* typed = program->input->node_front != NULL ? program->input->node_front->types : NULL;
+            if (typed != NULL)
+            {
+                const uint32_t root_node = pops[p].node;
+                const bool ran = root_node < typed->node_capacity && typed->counts[root_node] != 0;
+                const uint8_t flags = ran ? typed->refusals[root_node] : 0;
+                reader_whole = reader_whole && ran && (flags & BUSTER_NODE_FRONT_TYPED_REFUSAL) == NODE_MACHINE_TAKEN && (flags & BUSTER_NODE_FRONT_TYPED_TESTED) != 0 &&
+                               typed->tests != NULL && typed->tests[root_node] == 0 && (flags & BUSTER_NODE_FRONT_TYPED_SWEPT) != 0 && typed->sweep_refusals != NULL &&
+                               typed->sweep_refusals[root_node] == NODE_MACHINE_TAKEN;
+            }
             if (typed != NULL && pops[p].node < typed->node_capacity)
             {
                 // Reader time's T ran on it, or not, before the selection: the lowering popped this root.
@@ -6533,37 +9200,464 @@ static void node_census_body(NodeCensus* census, NodeCensusScratch* s, uint32_t 
             {
                 node_shadow_tested(census->shadow, s, typed, pops[p].node, tests, context, s->expression_nodes[p], true);
             }
-            if (census->shadow != NULL && tests == 0)
+            const NodeMachineRefusal refusal = census->shadow != NULL && tests == 0 ? node_shadow_expression(census->shadow, s, pops, p, context, walked, s->expression_nodes[p]) :
+                                                                                       NODE_MACHINE_REFUSED_ROOT;
+            if (s->bodies != NULL)
             {
-                node_shadow_expression(census->shadow, s, pops, p, context, walked, s->expression_nodes[p]);
+                s->bodies->whole = s->bodies->whole && tests == 0 && refusal == NODE_MACHINE_TAKEN;
             }
             whole = whole && tests == 0;
             body_nodes += s->expression_nodes[p];
         }
+    }
+    if (s->bodies != NULL)
+    {
+        const uint32_t end = program->parser->tree.parents[body->opening];
+        node_bodies_end(s->bodies, census->shadow, s, end > body->opening ? (uint64_t)end - body->opening + 1 : 0, 0);
     }
     for (uint32_t p = 0; p < count; p += 1)
     {
         s->node_pop[pops[p].node] = none;
     }
     node_census_mark_controls(s, body, false);
+    const NodeFrontShadow* fronted = program->input->node_front;
+    if (census->shadow != NULL && fronted != NULL && fronted->alone_types != NULL && fronted->alone_body_verdicts != NULL)
+    {
+        // The body's verdict of the machine with no node of the walk's, by its opening brace among the bodies it read.
+        NodeShadow* shadow = census->shadow;
+        const uint32_t closing = program->parser->tree.parents[body->opening];
+        const uint64_t tokens = closing > body->opening ? (uint64_t)closing - body->opening + 1 : 0;
+        uint32_t low = 0;
+        uint32_t high = fronted->alone_body_count;
+        while (low < high)
+        {
+            const uint32_t middle = low + (high - low) / 2;
+            if (fronted->alone_body_openings[middle] < body->opening)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+        shadow->alone_body_tokens += tokens;
+        if (low < fronted->alone_body_count && fronted->alone_body_openings[low] == body->opening)
+        {
+            const uint8_t verdict = fronted->alone_body_verdicts[low] < BUSTER_NODE_ALONE_BODY_VERDICTS ? fronted->alone_body_verdicts[low] : BUSTER_NODE_ALONE_BODY_ROOM;
+            const bool own = verdict == BUSTER_NODE_ALONE_BODY_WHOLE;
+            shadow->alone_verdicts[verdict] += 1;
+            shadow->alone_verdict_tokens[verdict] += tokens;
+            shadow->alone_verdict_reading[verdict] += fronted->alone_body_reading[low];
+            shadow->alone_verdict_machine[verdict] += fronted->alone_body_machine[low];
+            shadow->alone_verdict_before[verdict] += fronted->alone_body_before[low];
+            shadow->alone_verdict_scanned[verdict] += fronted->alone_body_scanned[low] != 0;
+            shadow->alone_verdict_scanned_tokens[verdict] += fronted->alone_body_scanned[low] != 0 ? tokens : 0;
+            shadow->alone_whole_both += own && reader_whole;
+            shadow->alone_whole_both_tokens += own && reader_whole ? tokens : 0;
+            shadow->alone_whole_own += own && !reader_whole;
+            bool statics = false;
+            for (uint32_t token = body->opening; !own && reader_whole && !statics && token < closing; token += 1)
+            {
+                const uint32_t name = program->parser->tokens.names[token];
+                statics = program->parser->tree.roles[token] == PARSE_ROLE_SPECIFIER && (name == C_NAME_STATIC || name == C_NAME_EXTERN);
+            }
+            shadow->alone_whole_walk += !own && reader_whole && !statics;
+            shadow->alone_whole_walk_static += !own && reader_whole && statics;
+            if (s->twin != NULL && fronted->alone_control_roots != NULL)
+            {
+                s->twin->parser = program->parser;
+                s->twin->input = program->input;
+                s->twin->types = program->types;
+                s->twin->kept = fronted->alone_types;
+                s->twin->roots = fronted->alone_control_roots;
+                const uint64_t kept_before = shadow->bodies_same[1];
+                const uint64_t twin_before = shadow->twin_same;
+                const uint64_t silent_before = shadow->twin_silent;
+                if (s->bodies_kept != NULL && fronted->alone_types->side_label_firsts != NULL)
+                {
+                    node_bodies_kept(s->bodies_kept, shadow, s, body, fronted, verdict, tokens);
+                }
+                node_twin_compare(s->twin, shadow, s, body, verdict, tokens);
+                // A producer's two sets. What it reads and sweeps: a body no test of the tokens alone refuses before any
+                // work (the scan, the twin's gates, the body's own reasons, which the tokens and the declarations give).
+                // What it takes of them: a body both comparisons attempted and found the same, its return flow proved
+                // silent.
+                s->twin->reason = NODE_TWIN_ATTEMPTED;
+                node_twin_gates(s->twin, body->opening);
+                const bool swept = fronted->alone_body_scanned[low] == 0 && s->twin->reason == NODE_TWIN_ATTEMPTED &&
+                                   (s->bodies_kept == NULL || s->bodies_kept->reason == NODE_BODIES_ATTEMPTED);
+                const bool taken = swept && shadow->bodies_same[1] != kept_before && shadow->twin_same != twin_before && shadow->twin_silent != silent_before;
+                shadow->producer_swept += swept;
+                shadow->producer_swept_tokens += swept ? tokens : 0;
+                shadow->producer_taken += taken;
+                shadow->producer_taken_tokens += taken ? tokens : 0;
+                if (fronted->produced_reasons != NULL)
+                {
+                    // The producer's own verdict of the body, made before the walk: a body it takes is in the set above,
+                    // and its kept controls are the program's; and what it leaves of that set, by its reason.
+                    const uint8_t reason = fronted->produced_reasons[low] < NODE_PRODUCER_REASONS ? fronted->produced_reasons[low] : NODE_PRODUCER_ROOM;
+                    const bool produced = reason == NODE_PRODUCER_TAKEN;
+                    shadow->produced_bodies += 1;
+                    shadow->produced_reasons[reason] += 1;
+                    shadow->produced_reason_tokens[reason] += tokens;
+                    shadow->produced_sound += produced && taken;
+                    shadow->produced_unsound += produced && !taken;
+                    shadow->produced_missed[reason] += !produced && taken;
+                    shadow->produced_missed_tokens[reason] += !produced && taken ? tokens : 0;
+                    const char* field = NULL;
+                    uint32_t at = 0;
+                    if (produced)
+                    {
+                        const NodeTwinControl* controls = fronted->produced_controls + fronted->produced_firsts[low];
+                        const uint32_t made = fronted->produced_counts[low];
+                        field = made != body->count ? "count" : NULL;
+                        for (uint32_t i = 0; field == NULL && i < made; i += 1)
+                        {
+                            const CheckControl* control = program->controls + body->first + i;
+                            const NodeTwinControl* entry = controls + i;
+                            const bool targeted = control->kind >= CHECK_CONTROL_BRANCH_FALSE || control->kind == CHECK_CONTROL_RETURN;
+                            const bool noded = control->kind == CHECK_CONTROL_EVALUATE || control->kind >= CHECK_CONTROL_BRANCH_FALSE || control->kind == CHECK_CONTROL_RETURN;
+                            at = i;
+                            field = (CheckControlKind)entry->kind != control->kind ? "kind" : entry->token != control->token ? "token" :
+                                    targeted && entry->target != control->target ? "target" : noded && entry->valued != (control->node != BUSTER_CHECK_NONE) ? "expression" : NULL;
+                        }
+                        shadow->produced_controls_same += field == NULL;
+                        shadow->produced_controls_different += field != NULL;
+                    }
+                    if (!produced && taken && shadow->produced_missed_listed < node_census_list)
+                    {
+                        shadow->produced_missed_listed += 1;
+                        printf("node-shadow: the producer leaves a body of the set: file=%s line=%u tokens=%" PRIu64 " reason=%s detail=%u\n", s->file,
+                               node_census_line(s->pp, program->parser, body->opening), tokens, node_producer_reason_names[reason], fronted->produced_details[low]);
+                    }
+                    if (produced && (!taken || field != NULL) && shadow->produced_listed < node_census_list)
+                    {
+                        shadow->produced_listed += 1;
+                        printf("node-shadow: the producer takes a body it should not: file=%s line=%u tokens=%" PRIu64 " in-the-set=%d (the scan and the gates %d, the kept tapes' "
+                               "comparison the same %d, the twin's the same %d, the return flow proved silent %d) its-controls=%s at=%u (its %u, the program's %u)\n",
+                               s->file, node_census_line(s->pp, program->parser, body->opening), tokens, taken, swept, shadow->bodies_same[1] != kept_before,
+                               shadow->twin_same != twin_before, shadow->twin_silent != silent_before, field != NULL ? field : "same", at, fronted->produced_counts[low], body->count);
+                    }
+                }
+            }
+            if (fronted->alone_root_tokens != NULL && fronted->alone_roots != NULL)
+            {
+                // Its roots against the body's controls: each control's expression's root's token, and the roots there.
+                const CheckGraph* graph = &program->input->graph;
+                const NodeFrontTypes* alone = fronted->alone_types;
+                const uint32_t token_count = program->parser->tokens.count;
+                for (uint32_t c = body->first; c < body->first + body->count; c += 1)
+                {
+                    const CheckControl* control = program->controls + c;
+                    const CheckControlKind kind = control->kind;
+                    const uint32_t slot = kind == CHECK_CONTROL_EVALUATE ? 0 : kind == CHECK_CONTROL_BRANCH_FALSE || kind == CHECK_CONTROL_BRANCH_TRUE ? 1 :
+                                          kind == CHECK_CONTROL_RETURN ? 2 : kind == CHECK_CONTROL_INITIALIZE ? 3 : 4;
+                    const CheckInitializer* plan = kind == CHECK_CONTROL_INITIALIZE && program->initializers != NULL && control->target < program->initializers->count ?
+                                                   program->initializers->plans + control->target : NULL;
+                    const uint32_t parts = plan != NULL ? plan->count : 1;
+                    for (uint32_t part = 0; part < parts; part += 1)
+                    {
+                        const uint32_t node = plan != NULL ? (plan->parts[part].kind == CHECK_INIT_VALUE ? plan->parts[part].node : BUSTER_CHECK_NONE) :
+                                              check_control_expression_node(control);
+                        if (node < graph->count && graph->tokens[node] < token_count)
+                        {
+                            uint32_t found = 0;
+                            uint32_t ran = 0;
+                            uint32_t root = BUSTER_CHECK_NONE;
+                            for (uint32_t link = fronted->alone_roots[graph->tokens[node]]; link != 0; link = fronted->alone_chains[link - 1])
+                            {
+                                found += 1;
+                                const bool run = link - 1 < alone->node_capacity && alone->counts[link - 1] != 0;
+                                ran += run;
+                                root = run ? link - 1 : root;
+                            }
+                            const bool one = ran == 1;
+                            const bool tokened = one && root < fronted->node_capacity && fronted->alone_root_tokens[root] == control->token;
+                            shadow->alone_pair_controls[slot] += 1;
+                            shadow->alone_pair_one[slot] += one;
+                            shadow->alone_pair_none[slot] += ran == 0;
+                            shadow->alone_pair_several[slot] += ran > 1;
+                            shadow->alone_pair_token[slot] += tokened;
+                            shadow->alone_pair_claimed += ran;
+                            if ((!one || !tokened) && verdict == BUSTER_NODE_ALONE_BODY_WHOLE && shadow->alone_pair_listed < node_census_list)
+                            {
+                                shadow->alone_pair_listed += 1;
+                                printf("node-shadow: alone a control of a whole body without its one root file=%s line=%u kind=%u roots=%u ran=%u its-token=%u the-control's=%u\n", s->file,
+                                       node_census_line(s->pp, program->parser, control->token), (unsigned)kind, found, ran,
+                                       root < fronted->node_capacity ? fronted->alone_root_tokens[root] : BUSTER_CHECK_NONE, control->token);
+                            }
+                        }
+                    }
+                }
+                for (uint32_t token = body->opening; token < closing && token < token_count; token += 1)
+                {
+                    for (uint32_t link = fronted->alone_roots[token]; link != 0; link = fronted->alone_chains[link - 1])
+                    {
+                        shadow->alone_pair_roots += link - 1 < alone->node_capacity && alone->counts[link - 1] != 0;
+                    }
+                }
+            }
+            const bool unscanned = verdict == BUSTER_NODE_ALONE_BODY_LEFT && fronted->alone_body_scanned[low] == 0;
+            const bool misscanned = verdict != BUSTER_NODE_ALONE_BODY_LEFT && fronted->alone_body_scanned[low] != 0;
+            if ((unscanned || misscanned) && shadow->alone_scans_listed < node_census_list)
+            {
+                // The scan and the front disagree on the body: listed, since the scan is to refuse a body before its reading.
+                shadow->alone_scans_listed += 1;
+                printf("node-shadow: alone %s file=%s line=%u verdict=%u tokens=%" PRIu64 "\n",
+                       unscanned ? "the scan finds no lost root in a body the front lost one of" : "the scan finds a lost root in a body the front lost none of", s->file,
+                       node_census_line(s->pp, program->parser, body->opening), verdict, tokens);
+            }
+            if (!own && reader_whole && !statics && shadow->alone_bodies_listed < node_census_list)
+            {
+                shadow->alone_bodies_listed += 1;
+                printf("node-shadow: alone refuses a body whose popped roots the walk's nodes' machine takes file=%s line=%u verdict=%u\n", s->file,
+                       node_census_line(s->pp, program->parser, body->opening), verdict);
+            }
+        }
+        else
+        {
+            shadow->alone_bodies_unread += 1;
+        }
+    }
     census->bodies += 1;
     census->bodies_taken += whole;
     census->bodies_taken_nodes += whole ? body_nodes : 0;
 }
 
+// Whether a rename pragma the reader took gave object `object` its asm label (#3207): one of the unit's records of
+// `#pragma redefine_extname`, without a warning, whose declaration (the one it labelled, check_input_symbol_attribute)
+// declares the object.
+static bool node_shadow_object_renamed(const CheckInput* input, uint32_t object)
+{
+    const CheckInputSymbolPragmas* pragmas = input->symbol_pragmas;
+    bool renamed = false;
+    for (uint32_t k = 0; pragmas != NULL && !renamed && k < pragmas->count; k += 1)
+    {
+        const CheckInputSymbolPragma* record = pragmas->records + k;
+        renamed = record->supported && record->kind == CHECK_SYMBOL_PRAGMA_REDEFINE && record->warning == CHECK_SYMBOL_WARNING_NONE &&
+                  record->declaration < input->token_count && input->objects[record->declaration] == object;
+    }
+    return renamed;
+}
+
+// Reader time's facts of an object (`facts`, NodeMachine.reader_facts' bits, and its static declaration
+// `reader_declaration`) against the program's (`declaration`, `twice`, `labelled`): whether they are the same.
+// - An object no declaration of the unit's declares is the program's own, made after the reader (#3203, `own`): reader
+//   time must have nothing for it.
+// - A label the program has and reader time has not is no difference where a rename pragma made it (`pragma`, #3207:
+//   T asks no label in such a unit), and is counted (`renamed`); any other difference of a label is one.
+typedef struct NodeShadowObject NodeShadowObject;
+struct NodeShadowObject
+{
+    bool same;
+    bool own;
+    bool renamed;
+};
+
+static NodeShadowObject node_shadow_object(uint8_t facts, uint32_t reader_declaration, uint32_t declaration, bool twice, bool labelled, bool pragma)
+{
+    const bool reader_labelled = (facts & BUSTER_NODE_MACHINE_OBJECT_LABELLED) != 0;
+    const bool own = (facts & BUSTER_NODE_MACHINE_OBJECT_DECLARED) == 0 && declaration != BUSTER_CHECK_NONE;
+    const bool renamed = !own && labelled && !reader_labelled && pragma;
+    const bool same = own ? reader_declaration == BUSTER_CHECK_NONE && facts == 0 :
+                            reader_declaration == declaration && ((facts & BUSTER_NODE_MACHINE_OBJECT_TWICE) != 0) == twice && (reader_labelled == labelled || renamed);
+    return (NodeShadowObject){ .same = same, .own = own, .renamed = renamed };
+}
+
 // File `file`, read with `options`, prepared and lowered as -c lowers it, counted into `census`: whether its options could
 // be read.
+// The machine with no node of the walk's (c_check_node_machine_alone.c) against the machine on the walk's nodes, a root
+// at a time, after the pipeline: a root the two ran on is one token's, the walk's node's in `graph` and the other graph's
+// node kept by that token. Their records' count, T's refusal, the records' digest, the tests and their bits, C's and
+// X's refusal, the root's target and object, the tape and the side's digest must be the same; the first field that
+// isn't is counted, and listed with --list. The roots one of them alone ran on are counted, the walk's nodes' by
+// whether they are in a function body (the other reads the bodies alone).
+static void node_shadow_alone(NodeShadow* shadow, const NodeFrontShadow* front, const NodeFrontTypes* typed, const CheckGraph* graph, const Parser* parser,
+                              Preprocessor* pp, const char* file)
+{
+    const NodeFrontTypes* alone = front->alone_types;
+    const uint32_t tokens = parser->tokens.count;
+    // A byte a token: whether a function body holds it.
+    uint8_t* inside = calloc((size_t)tokens + 1, 1);
+    for (uint32_t token = 0; inside != NULL && token < tokens; token += 1)
+    {
+        const uint32_t closing = parser->tree.roles[token] == PARSE_ROLE_OPEN_BODY ? parser->tree.parents[token] : tokens;
+        if (closing < tokens && closing > token)
+        {
+            memset(inside + token, 1, closing - token + 1);
+        }
+    }
+    shadow->alone_bodies += front->alone_bodies;
+    shadow->alone_bodies_left += front->alone_bodies_left;
+    shadow->alone_positions += front->alone_positions;
+    shadow->alone_records += front->alone_records;
+    shadow->alone_ticks += front->alone_ticks;
+    shadow->alone_machine_ticks += front->alone_machine_ticks;
+    shadow->alone_resets += front->alone_resets;
+    shadow->alone_taken_checked += front->alone_taken_checked;
+    shadow->alone_taken_declined += front->alone_taken_declined;
+    shadow->alone_declined_tokens += front->alone_declined_tokens;
+    shadow->alone_prepare_ticks += front->alone_prepare_ticks;
+    shadow->alone_front_ticks += front->alone_front_ticks;
+    shadow->alone_write_ticks += front->alone_write_ticks;
+    shadow->alone_scan_ticks += front->alone_scan_ticks;
+    shadow->alone_scan_tokens += front->alone_scan_tokens;
+    shadow->produced_before_ticks += front->produced_before_ticks;
+    shadow->produced_after_ticks += front->produced_after_ticks;
+    shadow->produced_unread += front->produced_unread;
+    shadow->produced_unread_tokens += front->produced_unread_tokens;
+    shadow->produced_units[front->produced_unit < BUSTER_NODE_PRODUCER_UNITS ? front->produced_unit : 0] += front->produced_ran;
+    for (uint32_t b = 0; front->produced_reasons != NULL && b < front->alone_body_count; b += 1)
+    {
+        shadow->produced_taken_all += front->produced_reasons[b] == NODE_PRODUCER_TAKEN;
+    }
+    shadow->alone_sweep_ticks += alone->ticks;
+    for (uint32_t step = 0; step < 4; step += 1)
+    {
+        shadow->alone_step_ticks[step] += alone->sweep_ticks[step];
+    }
+    shadow->alone_step_reads += alone->sweep_reads;
+    shadow->alone_roots += alone->expressions;
+    if ((shadow->reader & BUSTER_NODE_READER_PRODUCE_LEAN) != 0)
+    {
+        // As a compile would run it, the machine's one run keeps no digest and reads some bodies in part or not at all:
+        // nothing of a root is compared with the walk's.
+        free(inside);
+        return;
+    }
+    // The walk's nodes' roots in their order, each against the other's next one at its token: a token's roots are in the
+    // order they were made in both (`next`: by token, the other's next root + 1 there once its first is taken, or
+    // UINT32_MAX after its last).
+    uint32_t* next = calloc((size_t)tokens + 1, sizeof(uint32_t));
+    uint64_t matched = 0;
+    for (uint32_t node = 0; next != NULL && node < graph->count && node < typed->node_capacity; node += 1)
+    {
+        if (typed->counts[node] != 0)
+        {
+            const uint32_t token = graph->tokens[node];
+            const uint32_t kept = token >= tokens || next[token] == UINT32_MAX ? 0 : next[token] != 0 ? next[token] : front->alone_roots[token];
+            const uint32_t own = kept != 0 ? kept - 1 : BUSTER_CHECK_NONE;
+            if (token < tokens && own < alone->node_capacity)
+            {
+                next[token] = front->alone_chains[own] != 0 ? front->alone_chains[own] : UINT32_MAX;
+            }
+            if (own >= alone->node_capacity || alone->counts[own] == 0)
+            {
+                const bool body = inside != NULL && token < tokens && inside[token] != 0;
+                shadow->alone_walk_only += body;
+                shadow->alone_walk_only_outside += !body;
+                if (body && shadow->alone_listed < node_census_list)
+                {
+                    shadow->alone_listed += 1;
+                    printf("node-shadow: alone ran on no root the walk's nodes gave one file=%s line=%u token=%u\n", file, node_census_line(pp, parser, token), token);
+                }
+            }
+            else
+            {
+                matched += 1;
+                const uint8_t walk_flags = typed->refusals[node];
+                const uint8_t own_flags = alone->refusals[own];
+                const bool taken = (own_flags & BUSTER_NODE_FRONT_TYPED_REFUSAL) == NODE_MACHINE_TAKEN;
+                const bool tested = (walk_flags & BUSTER_NODE_FRONT_TYPED_TESTED) != 0 && (own_flags & BUSTER_NODE_FRONT_TYPED_TESTED) != 0;
+                const bool swept = (walk_flags & BUSTER_NODE_FRONT_TYPED_SWEPT) != 0 && (own_flags & BUSTER_NODE_FRONT_TYPED_SWEPT) != 0;
+                const bool both_taken = swept && typed->sweep_refusals[node] == NODE_MACHINE_TAKEN && alone->sweep_refusals[own] == NODE_MACHINE_TAKEN;
+                uint32_t field = BUSTER_NODE_ALONE_FIELDS;
+                if (typed->counts[node] != alone->counts[own])
+                {
+                    field = BUSTER_NODE_ALONE_FIELD_RECORDS;
+                }
+                else if ((walk_flags & BUSTER_NODE_FRONT_TYPED_REFUSAL) != (own_flags & BUSTER_NODE_FRONT_TYPED_REFUSAL))
+                {
+                    field = BUSTER_NODE_ALONE_FIELD_REFUSAL;
+                }
+                else if (typed->digests[node] != alone->digests[own])
+                {
+                    field = BUSTER_NODE_ALONE_FIELD_DIGEST;
+                }
+                else if ((walk_flags & BUSTER_NODE_FRONT_TYPED_TESTED) != (own_flags & BUSTER_NODE_FRONT_TYPED_TESTED))
+                {
+                    field = BUSTER_NODE_ALONE_FIELD_TESTED;
+                }
+                else if (tested && (typed->tests[node] != alone->tests[own] || typed->kinds[node] != alone->kinds[own]))
+                {
+                    field = BUSTER_NODE_ALONE_FIELD_TESTS;
+                }
+                else if ((walk_flags & BUSTER_NODE_FRONT_TYPED_SWEPT) != (own_flags & BUSTER_NODE_FRONT_TYPED_SWEPT))
+                {
+                    field = BUSTER_NODE_ALONE_FIELD_SWEPT;
+                }
+                else if (swept && typed->sweep_refusals[node] != alone->sweep_refusals[own])
+                {
+                    field = BUSTER_NODE_ALONE_FIELD_SWEEP_REFUSAL;
+                }
+                else if (swept && (typed->targets[node] != alone->targets[own] || typed->objects[node] != alone->objects[own]))
+                {
+                    field = BUSTER_NODE_ALONE_FIELD_ROOT;
+                }
+                else if (both_taken)
+                {
+                    const uint32_t entries = typed->tape_counts[node];
+                    const uint64_t walk_first = typed->tape_firsts[node];
+                    const uint64_t own_first = alone->tape_firsts[own];
+                    const bool same = entries == alone->tape_counts[own] &&
+                                      (entries == UINT32_MAX || entries == 0 ||
+                                       (memcmp(typed->tape_kinds + walk_first, alone->tape_kinds + own_first, entries) == 0 &&
+                                        memcmp(typed->tape_classes + walk_first, alone->tape_classes + own_first, entries) == 0 &&
+                                        memcmp(typed->tape_values + walk_first, alone->tape_values + own_first, (size_t)entries * sizeof(uint64_t)) == 0));
+                    field = !same ? BUSTER_NODE_ALONE_FIELD_TAPE : typed->side_digests[node] != alone->side_digests[own] ? BUSTER_NODE_ALONE_FIELD_SIDE : field;
+                }
+                shadow->alone_compared += 1;
+                shadow->alone_taken += taken && tested && alone->tests[own] == 0 && (own_flags & BUSTER_NODE_FRONT_TYPED_SWEPT) != 0 &&
+                                       alone->sweep_refusals[own] == NODE_MACHINE_TAKEN;
+                // A root it took before the walk raised an event at one of its tokens: what the gate on the walk's own
+                // diagnostics counts (the tests' bits differ there, which is counted above too).
+                shadow->alone_events_after += tested && (typed->tests[node] & (UINT64_C(1) << NODE_CENSUS_EVENT)) != 0 &&
+                                              (alone->tests[own] & (UINT64_C(1) << NODE_CENSUS_EVENT)) == 0;
+                if (field != BUSTER_NODE_ALONE_FIELDS)
+                {
+                    shadow->alone_differences += 1;
+                    shadow->alone_fields[field] += 1;
+                    if (shadow->alone_listed < node_census_list)
+                    {
+                        shadow->alone_listed += 1;
+                        printf("node-shadow: alone difference file=%s line=%u token=%u field=%s records=%u (alone %u) refusal=%s (alone %s) tests=%#" PRIx64 " (alone %#" PRIx64
+                               ")\n",
+                               file, node_census_line(pp, parser, token), token, node_alone_field_names[field], typed->counts[node], alone->counts[own],
+                               node_machine_refusal_names[walk_flags & BUSTER_NODE_FRONT_TYPED_REFUSAL], node_machine_refusal_names[own_flags & BUSTER_NODE_FRONT_TYPED_REFUSAL],
+                               (walk_flags & BUSTER_NODE_FRONT_TYPED_TESTED) != 0 ? typed->tests[node] : 0, (own_flags & BUSTER_NODE_FRONT_TYPED_TESTED) != 0 ? alone->tests[own] : 0);
+                    }
+                }
+            }
+        }
+    }
+    // The roots it alone ran on: it ran on `expressions` of them, and the walk's nodes gave `matched` of those one.
+    shadow->alone_own_only += alone->expressions > matched ? alone->expressions - matched : 0;
+    free(next);
+    free(inside);
+}
+
 static bool node_census_file(NodeCensus* census, const char* file, char** options, uint32_t option_count)
 {
     static LowerSource source;
     lower_source_node_front = census->shadow != NULL ? census->shadow->front : 0;
     lower_source_node_reader = census->shadow != NULL ? census->shadow->reader : 0;
-    const bool valid = lower_source_open(&source, file, options, option_count);
+    lower_source_return_flow = census->shadow != NULL && census->shadow->bodies;
+    lower_source_statement_controls = census->shadow != NULL && census->shadow->statement_controls;
+    const bool valid = lower_source_open(&source, file, options, option_count, false);
     lower_source_node_front = 0;
     lower_source_node_reader = 0;
+    lower_source_return_flow = false;
+    lower_source_statement_controls = false;
     const bool prepared = source.prepared;
     CheckCorpusPath* path = &source.path;
     CheckProgramSelection selected = source.selected;
+    if (prepared && census->shadow != NULL && census->shadow->statement_controls)
+    {
+        const bool taken = selected.program.input->statement_heads != NULL;
+        census->shadow->statement_controls_units += taken;
+        census->shadow->statement_controls_without += !taken;
+    }
     const uint64_t log_capacity = prepared ? 4 * (uint64_t)selected.program.stream->count + 65536 : 0;
     // Each body's labels: its controls' and the ones its tasks number (the shadow's branches are read there).
     const uint64_t label_capacity = prepared ? 2 * (uint64_t)selected.program.control_count + selected.program.body_count + 4 * (uint64_t)selected.program.stream->count + 65536 : 0;
@@ -6596,7 +9690,12 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                 first = i;
             }
         }
-        NodeCensusScratch s = { .program = &selected.program, .pp = &source.pp, .file = file };
+        NodeCensusScratch s = {
+            .program = &selected.program,
+            .pp = &source.pp,
+            .file = file,
+            .given_declaration = BUSTER_CHECK_NONE,
+        };
         s.policy = node_census_policy(&source.pp, selected.program.input);
         uint32_t** node_columns[] = { &s.marks, &s.parents, &s.depths, &s.node_controls, &s.list, &s.stack, &s.node_pop };
         bool room = node_census_events(&s, path, &scratch);
@@ -6656,6 +9755,62 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                 memset(s.object_stamps, 0, (uint64_t)objects * sizeof(uint32_t));
                 memset(s.local_stamps, 0, (uint64_t)locals * sizeof(uint32_t));
                 s.machine = &machine;
+                // As the reader's machine of the same run (NodeMachine.marks).
+                machine.marks = (shadow->reader & BUSTER_NODE_READER_WINDOW) == 0;
+            }
+            if (room && shadow->bodies)
+            {
+                // The bodies' entries: room for the longest lowered function's and a few more, and a label a control.
+                uint32_t entries = 0;
+                uint32_t controls = 0;
+                for (uint32_t b = 0; b < selected.program.body_count; b += 1)
+                {
+                    entries = lowered.entry_tokens[b] != 0 && lowered.functions[b].count > entries ? lowered.functions[b].count : entries;
+                    controls = selected.program.bodies[b].count > controls ? selected.program.bodies[b].count : controls;
+                }
+                // One for the tapes after the pipeline, one for those kept before the walk.
+                NodeBodies* builders = BUSTER_ARENA_PUSH_ARRAY(&scratch, NodeBodies, 2);
+                room = builders != NULL;
+                for (uint32_t which = 0; room && which < 2; which += 1)
+                {
+                    NodeBodies* built = builders + which;
+                    *built = (NodeBodies){ .capacity = entries + 64, .label_capacity = controls + 2 };
+                    built->kinds = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint8_t, (uint64_t)built->capacity);
+                    built->classes = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint8_t, (uint64_t)built->capacity);
+                    built->values = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint64_t, (uint64_t)built->capacity);
+                    built->marks = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint8_t, (uint64_t)built->capacity);
+                    built->labels = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint32_t, (uint64_t)built->label_capacity);
+                    built->local_capacity = locals + 1;
+                    built->addressed = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint8_t, (uint64_t)built->local_capacity);
+                    built->named_capacity = built->capacity;
+                    built->named = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint32_t, (uint64_t)built->named_capacity);
+                    room = built->kinds != NULL && built->classes != NULL && built->values != NULL && built->marks != NULL && built->labels != NULL && built->addressed != NULL &&
+                           built->named != NULL;
+                }
+                s.bodies = room ? builders : NULL;
+                s.bodies_kept = room ? builders + 1 : NULL;
+                // The controls' twin: its token columns, and room for a task, a label and a control a token.
+                const uint64_t token_room = (uint64_t)selected.program.parser->tokens.count + 1;
+                NodeTwin* twin = room ? BUSTER_ARENA_PUSH_ARRAY(&scratch, NodeTwin, 1) : NULL;
+                room = twin != NULL;
+                if (room)
+                {
+                    *twin = (NodeTwin){ .capacity = (uint32_t)token_room };
+                    uint32_t** columns[] = { &twin->first, &twin->last, &twin->next, &twin->previous, &twin->source_labels, &twin->plan_first, &twin->plan_last, &twin->plan_next,
+                                             &twin->labels };
+                    for (uint32_t c = 0; room && c < BUSTER_ARRAY_LENGTH(columns); c += 1)
+                    {
+                        *columns[c] = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint32_t, token_room);
+                        room = *columns[c] != NULL;
+                    }
+                    twin->tasks = room ? BUSTER_ARENA_PUSH_ARRAY(&scratch, NodeTwinTask, token_room) : NULL;
+                    twin->reach = room ? BUSTER_ARENA_PUSH_ARRAY(&scratch, NodeTwinReach, token_room) : NULL;
+                    twin->entries = room ? BUSTER_ARENA_PUSH_ARRAY(&scratch, NodeTwinControl, token_room) : NULL;
+                    twin->seen = room ? BUSTER_ARENA_PUSH_ARRAY(&scratch, uint8_t, token_room) : NULL;
+                    twin->queue = room ? BUSTER_ARENA_PUSH_ARRAY(&scratch, uint32_t, token_room) : NULL;
+                    room = room && twin->tasks != NULL && twin->reach != NULL && twin->entries != NULL && twin->seen != NULL && twin->queue != NULL;
+                    s.twin = room ? twin : NULL;
+                }
             }
             if (room && shadow->facts)
             {
@@ -6695,6 +9850,13 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                 }
                 first = end;
             }
+            const CheckWarningEvents event_views[] = {
+                path->input.warning_events,
+                selected.program.stream->warning_events,
+                check_warning_view(&path->warning_events),
+                path->undefined_checked ? check_warning_view(&path->undefined_warnings) : (CheckWarningEvents){ 0 },
+            };
+            node_census_event_inventory(census, &s, event_views, BUSTER_ARRAY_LENGTH(event_views));
             if (shadow != NULL)
             {
                 for (uint32_t op = 0; op < CHECK_OP_COUNT; op += 1)
@@ -6832,8 +9994,12 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                     shadow->own_quiet_casts += typed->own_quiet_casts;
                     shadow->own_quiet_casts_checked += typed->own_quiet_casts_checked;
                     shadow->own_quiet_casts_wrong += typed->own_quiet_casts_wrong;
+                    shadow->own_quiet_orders += typed->own_quiet_orders;
+                    shadow->own_quiet_orders_checked += typed->own_quiet_orders_checked;
+                    shadow->own_quiet_orders_wrong += typed->own_quiet_orders_wrong;
                     shadow->own_result_casts += typed->own_result_casts;
                     shadow->own_result_asks += typed->own_result_asks;
+                    shadow->own_root_nulls += typed->own_root_nulls;
                     shadow->own_quiet_checked += typed->own_quiet_checked;
                     shadow->own_values_checked += typed->own_values_checked;
                     shadow->own_values_wrong += typed->own_values_wrong;
@@ -6901,6 +10067,12 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                         shadow->contexts_shown += 1;
                         printf("node-shadow: window contexts difference file=%s line=%u token=%u\n", file, node_census_line(&source.pp, &source.parser, token), token);
                     }
+                    for (uint32_t d = 0; d < typed->rows_shown && shadow->rows_shown < node_census_list; d += 1)
+                    {
+                        const uint32_t token = typed->rows_tokens[d];
+                        shadow->rows_shown += 1;
+                        printf("node-shadow: window rows difference file=%s line=%u token=%u\n", file, node_census_line(&source.pp, &source.parser, token), token);
+                    }
                     for (uint32_t t = 0; t < NODE_TESTS_TRIGGERS; t += 1)
                     {
                         shadow->own_triggers[t] += typed->own_triggers[t] / 2;
@@ -6918,6 +10090,10 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                         // The enabled warnings as reader time read them, against the pipeline's.
                         const NodeCensusPolicy policy = node_census_policy(&source.pp, selected.program.input);
                         shadow->tested_policy_differences += typed->policy == NULL || memcmp(typed->policy, &policy, sizeof(policy)) != 0;
+                    }
+                    if (front->alone_types != NULL && front->alone_roots != NULL)
+                    {
+                        node_shadow_alone(shadow, front, typed, &path->input.graph, &source.parser, &source.pp, file);
                     }
                     const CheckProgram* program = &selected.program;
                     for (uint32_t node = 0; node < path->input.graph.count && node < typed->node_capacity; node += 1)
@@ -6946,8 +10122,10 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                             const NodeCensusRoot context = typed->kinds[node] < NODE_CENSUS_ROOTS ? (NodeCensusRoot)typed->kinds[node] : NODE_CENSUS_ROOT_OTHER;
                             uint32_t walked = 0;
                             s.given_declared = typed->declared[node];
+                            s.given_declaration = context == NODE_CENSUS_ROOT_INITIALIZER ? typed->declarations[node] : BUSTER_CHECK_NONE;
                             uint64_t tests = node_census_expression(&s, node, 0, context, &walked);
                             s.given_declared = 0;
+                            s.given_declaration = BUSTER_CHECK_NONE;
                             tests |= node_census_region_at(program, path->input.graph.tokens[node]) ? UINT64_C(1) << NODE_CENSUS_REGION : 0;
                             node_shadow_tested(shadow, &s, typed, node, tests, context, walked, false);
                         }
@@ -6973,9 +10151,14 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                         const bool twice = program->object_returns_twice != NULL && program->object_returns_twice[object] != 0;
                         const bool labelled = program->object_labelled != NULL && program->object_labelled[object] != 0;
                         const uint8_t facts = typed->object_facts[object];
-                        const bool same = typed->object_declarations[object] == declaration && ((facts & BUSTER_NODE_MACHINE_OBJECT_TWICE) != 0) == twice &&
-                                          ((facts & BUSTER_NODE_MACHINE_OBJECT_LABELLED) != 0) == labelled;
-                        shadow->typed_objects += declaration != BUSTER_CHECK_NONE || typed->object_declarations[object] != BUSTER_CHECK_NONE;
+                        const bool pragma = labelled && (facts & BUSTER_NODE_MACHINE_OBJECT_LABELLED) == 0 && node_shadow_object_renamed(&path->input, object);
+                        const NodeShadowObject compared = node_shadow_object(facts, typed->object_declarations[object], declaration, twice, labelled, pragma);
+                        const bool own = compared.own;
+                        const bool renamed = compared.renamed;
+                        const bool same = compared.same;
+                        shadow->typed_objects += !own && (declaration != BUSTER_CHECK_NONE || typed->object_declarations[object] != BUSTER_CHECK_NONE);
+                        shadow->typed_objects_own += own;
+                        shadow->typed_objects_renamed += renamed;
                         shadow->typed_object_differences += !same;
                         if (!same && shadow->typed_listed < node_census_list)
                         {
@@ -6984,6 +10167,12 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                                    typed->object_declarations[object], declaration, (facts & BUSTER_NODE_MACHINE_OBJECT_TWICE) != 0, twice,
                                    (facts & BUSTER_NODE_MACHINE_OBJECT_LABELLED) != 0, labelled);
                         }
+                    }
+                    if (typed->summary_firsts != NULL)
+                    {
+                        // The side facts reader time kept, against the program's own walks. (Last: the references'
+                        // walk marks the program's regions and compound initializers as reached.)
+                        node_shadow_summaries(shadow, &s, &selected.program, typed, &scratch);
                     }
                 }
                 for (uint32_t part = 0; part < BUSTER_CHECK_EXPRESSION_PARTS; part += 1)
@@ -7055,6 +10244,58 @@ static void node_census_report(const NodeCensus* census)
             printf("node-census: event id=%u option=%s expressions=%" PRIu64 "\n", id, option != NULL ? option : "-", census->event_ids[id]);
         }
     }
+    uint64_t kept = 0;
+    uint64_t outside = 0;
+    uint64_t unlocated = 0;
+    for (uint32_t id = 0; id < CHECK_WARNING_ID_COUNT; id += 1)
+    {
+        const NodeCensusEvents* events = census->events + id;
+        kept += events->kept;
+        outside += events->outside;
+        unlocated += events->unlocated;
+        if (events->kept != 0)
+        {
+            const char* option = id < BUSTER_ARRAY_LENGTH(check_warning_descriptions) ? check_warning_descriptions[id].option : NULL;
+            printf("node-census: event-inventory id=%u option=%s kept=%" PRIu64 " covered=%" PRIu64 " outside=%" PRIu64 " unlocated=%" PRIu64 "\n", id,
+                   option != NULL ? option : "-", events->kept, events->kept - events->outside, events->outside, events->unlocated);
+        }
+    }
+    printf("node-census: event-inventory total kept=%" PRIu64 " covered=%" PRIu64 " outside=%" PRIu64 " unlocated=%" PRIu64 "\n", kept, kept - outside, outside, unlocated);
+}
+
+// Whether anything the shadow compared differs from the pipeline's, or from its own second making: the command's
+// status, and what a fixture of the whole shadow asks (c_check_node_census_test.c's node_objects_test_fixture).
+static bool node_shadow_differs(const NodeShadow* shadow)
+{
+    if (shadow->statement_controls || (shadow->reader & BUSTER_NODE_READER_PRODUCE_LEAN) != 0)
+    {
+        // Read as -c reads it, a statement's value has no node of the walk's for its discard: the front's records and the
+        // machine's roots before the walk are not the walk's there, and what is compared is the machine's values and
+        // entries after the pipeline and the bodies' comparisons, which read the lowered function. So too where the
+        // producer runs as a compile would: the machine's one run keeps nothing a root is compared by.
+        return shadow->value_differences != 0 || shadow->entry_differences != 0 || shadow->twin_differences != 0 || shadow->bodies_different[0] != 0 ||
+               shadow->bodies_different[1] != 0 || shadow->bodies_dropped_attempted != 0 || shadow->twin_different != 0 || shadow->twin_unsound != 0 ||
+               shadow->produced_unsound != 0 || shadow->produced_controls_different != 0;
+    }
+    return shadow->value_differences != 0 || shadow->entry_differences != 0 || shadow->twin_differences != 0 || shadow->fused_differences != 0 ||
+           shadow->bodies_different[0] != 0 || shadow->bodies_different[1] != 0 || shadow->bodies_dropped_attempted != 0 || shadow->twin_different != 0 || shadow->twin_unsound != 0 ||
+           shadow->produced_unsound != 0 || shadow->produced_controls_different != 0 || shadow->facts_differences != 0 || shadow->facts_list_differences != 0 || shadow->facts_failures != 0 ||
+           shadow->facts_conversions != shadow->facts_conversions_derived || shadow->reads.same_differences != 0 || shadow->reads.misplaced != 0 ||
+           shadow->front_differences != 0 || shadow->typed_differences != 0 || shadow->typed_object_differences != 0 || shadow->typed_library_differences != 0 ||
+           shadow->swept_differences != 0 || shadow->alone_differences != 0 || shadow->alone_walk_only != 0 || shadow->alone_own_only != 0 ||
+           shadow->alone_bodies_unread != 0 || shadow->alone_taken_declined != 0 || shadow->alone_events_after != 0 || shadow->tested_unsound != 0 || shadow->tested_differences != 0 || shadow->tested_kind_differences != 0 ||
+           shadow->tested_missed != 0 || shadow->tested_policy_differences != 0 || shadow->reader_twin_differences != 0 || shadow->own_count_differences != 0 ||
+           shadow->own_quiet_wrong != 0 || shadow->own_quiet_calls_wrong != 0 || shadow->own_quiet_calls_loud != 0 || shadow->own_quiet_casts_wrong != 0 ||
+           shadow->own_quiet_orders_wrong != 0 || shadow->own_values_wrong != 0 || shadow->own_tree_wrong != 0 || shadow->own_direct_wrong != 0 ||
+           shadow->own_lists_past != 0 || shadow->flat_differences != 0 || shadow->reader_facts[NODE_FACTS_COUNT_DIFFERENCES] != 0 ||
+           shadow->reader_facts[NODE_FACTS_COUNT_LIST_DIFFERENCES] != 0 || shadow->reader_facts[NODE_FACTS_COUNT_FAILURES] != 0 ||
+           shadow->reader_facts[NODE_FACTS_COUNT_FRONT_DIFFERENCES] != 0 || shadow->reader_facts[NODE_FACTS_COUNT_WINDOW_DIFFERENCES] != 0 ||
+           shadow->reader_facts[NODE_FACTS_COUNT_TESTS_DIFFERENCES] != 0 || shadow->reader_facts[NODE_FACTS_COUNT_WINDOW_KERNEL_DIFFERENCES] != 0 ||
+           shadow->front_plain_differences != 0 || shadow->reader_facts[NODE_FACTS_COUNT_CONTEXTS_DIFFERENCES] != 0 ||
+           shadow->reader_facts[NODE_FACTS_COUNT_ROWS_DIFFERENCES] != 0 || shadow->reader_facts[NODE_FACTS_COUNT_ROWS_AGAIN_DIFFERENCES] != 0 ||
+           shadow->reader_facts[NODE_FACTS_COUNT_SUMMARY_AGAIN_DIFFERENCES] != 0 || shadow->summary_reference_differences != 0 ||
+           shadow->summary_fact_differences != 0 || shadow->summary_truth_differences != 0 || shadow->summary_fold_differences != 0 ||
+           shadow->summary_selector_differences != 0 || shadow->summary_unkept != 0 || shadow->front_window_name_differences != 0 || shadow->front_window_arguments_most > BUSTER_NODE_FRONT_RECORDS;
 }
 
 static int run_node_census(int count, char** arguments)
@@ -7065,6 +10306,7 @@ static int run_node_census(int count, char** arguments)
     uint32_t file_count = 0;
     bool valid = options != 0 && files != 0;
     bool shadowed = false;
+    NodeWindowCounter window_counter = { .descriptor = -1 };
     NodeShadow shadow = { .passes = 5, .repeat = 1 };
     for (int i = 0; valid && i < count; i += 1)
     {
@@ -7144,11 +10386,38 @@ static int run_node_census(int count, char** arguments)
             const uint8_t flags = (uint8_t)(BUSTER_NODE_FRONT_FLAT | BUSTER_NODE_FRONT_LEAN | (strcmp(arguments[i], "--front-flat-first") == 0 ? BUSTER_NODE_FRONT_FLAT_FIRST : 0));
             shadow.front = (uint8_t)(shadow.front | flags | ((shadow.front & BUSTER_NODE_FRONT_ORDER) != 0 ? 0 : BUSTER_NODE_FRONT_AFTER));
         }
+        else if (strcmp(arguments[i], "--statement-controls") == 0)
+        {
+            // The unit read as a compile reads it: an expression statement's value its control's own, no cast to void.
+            shadow.statement_controls = true;
+        }
+        else if (strcmp(arguments[i], "--bodies") == 0)
+        {
+            // Each lowered body's entries made again from the program's controls and its roots' tapes (node_bodies_begin).
+            shadow.bodies = true;
+        }
         else if (strcmp(arguments[i], "--front-tests") == 0)
         {
             // The census's tests at reader time, between T and C and X there, by the census's code on the view.
             shadow.front = (uint8_t)(shadow.front | BUSTER_NODE_FRONT_TYPES | BUSTER_NODE_FRONT_SWEEPS | ((shadow.front & BUSTER_NODE_FRONT_ORDER) != 0 ? 0 : BUSTER_NODE_FRONT_AFTER));
             shadow.reader |= BUSTER_NODE_READER_TESTS;
+        }
+        else if (strcmp(arguments[i], "--produce") == 0 || strcmp(arguments[i], "--produce-lean") == 0)
+        {
+            // The producer of a body's function without the walk, deciding each body before the walk's first chunk, with
+            // the bodies' comparisons it is compared with; and as a compile would run it (--produce-lean).
+            shadow.front = (uint8_t)(shadow.front | BUSTER_NODE_FRONT_TYPES | BUSTER_NODE_FRONT_SWEEPS | ((shadow.front & BUSTER_NODE_FRONT_ORDER) != 0 ? 0 : BUSTER_NODE_FRONT_AFTER));
+            shadow.reader |= BUSTER_NODE_READER_TESTS | BUSTER_NODE_READER_ALONE | BUSTER_NODE_READER_ALONE_FIRST | BUSTER_NODE_READER_PRODUCE |
+                             (strcmp(arguments[i], "--produce-lean") == 0 ? BUSTER_NODE_READER_PRODUCE_LEAN : 0);
+            shadow.bodies = true;
+        }
+        else if (strcmp(arguments[i], "--front-alone") == 0 || strcmp(arguments[i], "--front-alone-split") == 0 || strcmp(arguments[i], "--front-alone-first") == 0)
+        {
+            // The machine with no node of the walk's, a body at a time before the walk acts at it; and the machine on the
+            // walk's nodes after it, which it is compared with: T, the census's tests, C and X at reader time.
+            shadow.front = (uint8_t)(shadow.front | BUSTER_NODE_FRONT_TYPES | BUSTER_NODE_FRONT_SWEEPS | ((shadow.front & BUSTER_NODE_FRONT_ORDER) != 0 ? 0 : BUSTER_NODE_FRONT_AFTER));
+            shadow.reader |= BUSTER_NODE_READER_TESTS | BUSTER_NODE_READER_ALONE | (strcmp(arguments[i], "--front-alone-split") == 0 ? BUSTER_NODE_READER_SPLIT : 0) |
+                             (strcmp(arguments[i], "--front-alone-first") == 0 ? BUSTER_NODE_READER_ALONE_FIRST : 0);
         }
         else if (strcmp(arguments[i], "--front-facts") == 0 || strcmp(arguments[i], "--front-window") == 0)
         {
@@ -7174,6 +10443,25 @@ static int run_node_census(int count, char** arguments)
                                      ((shadow.front & BUSTER_NODE_FRONT_ORDER) != 0 ? 0 : BUSTER_NODE_FRONT_AFTER));
             shadow.reader |= BUSTER_NODE_READER_TESTS | BUSTER_NODE_READER_FACTS | BUSTER_NODE_READER_WINDOW | BUSTER_NODE_READER_WINDOW_TESTS |
                              BUSTER_NODE_READER_WINDOW_CONTEXTS;
+        }
+        else if (strcmp(arguments[i], "--window-rows") == 0)
+        {
+            // X's rows on the same window (c_check_node_machine_rows.c), beside X's tape on T's columns at reader time,
+            // their reference: --window-contexts' options with it, whose answers they are made from.
+            shadow.front = (uint8_t)(shadow.front | BUSTER_NODE_FRONT_TYPES | BUSTER_NODE_FRONT_SWEEPS | BUSTER_NODE_FRONT_LEAN |
+                                     ((shadow.front & BUSTER_NODE_FRONT_ORDER) != 0 ? 0 : BUSTER_NODE_FRONT_AFTER));
+            shadow.reader |= BUSTER_NODE_READER_TESTS | BUSTER_NODE_READER_FACTS | BUSTER_NODE_READER_WINDOW | BUSTER_NODE_READER_WINDOW_TESTS |
+                             BUSTER_NODE_READER_WINDOW_CONTEXTS | BUSTER_NODE_READER_WINDOW_ROWS;
+        }
+        else if (strcmp(arguments[i], "--window-counter") == 0)
+        {
+            valid = window_counter.event == NULL && i + 2 < count && node_window_select(&window_counter, arguments[i + 1], arguments[i + 2]);
+            i += valid ? 2 : 0;
+        }
+        else if (strcmp(arguments[i], "--no-window-summaries") == 0)
+        {
+            // The switch for a summary's side facts' cost: --window-rows without them, in the same executable.
+            shadow.reader |= BUSTER_NODE_READER_WINDOW_SUMMARY_OFF;
         }
         else if (strcmp(arguments[i], "--front-tests-last") == 0)
         {
@@ -7223,12 +10511,33 @@ static int run_node_census(int count, char** arguments)
             !(shadow.facts_operators && shadow.facts_mode == BUSTER_NODE_FACTS_LOADS) && !(shadow.facts_reads && shadow.facts_mode != BUSTER_NODE_FACTS_WHOLE);
     // --verify with T at reader time checks its rows and rules against the action there too.
     shadow.reader |= shadow.verify && (shadow.front & BUSTER_NODE_FRONT_TYPES) != 0 ? BUSTER_NODE_READER_VERIFY : 0;
+    valid = valid && (window_counter.event == NULL || (shadowed && (shadow.reader & BUSTER_NODE_READER_WINDOW_ROWS) != 0));
+    if (valid && window_counter.event != NULL)
+    {
+        valid = node_window_pmu_open(&window_counter);
+        if (!valid)
+        {
+            fprintf(stderr, "measure-node-machine: could not open or schedule pinned user counter %s\n", window_counter.event->name);
+        }
+        node_window_counting = valid ? &window_counter : NULL;
+    }
     NodeCensus census = { .shadow = shadowed ? &shadow : NULL };
     for (uint32_t i = 0; valid && i < file_count; i += 1)
     {
         valid = node_census_file(&census, files[i], options, option_count);
         fflush(stdout);
     }
+    node_window_counting = NULL;
+    if (window_counter.failed)
+    {
+        fprintf(stderr, "measure-node-machine: hardware counter reading failed\n");
+        valid = false;
+    }
+    if (valid && window_counter.event != NULL)
+    {
+        node_window_pmu_report(&window_counter, (shadow.reader & BUSTER_NODE_READER_WINDOW_SUMMARY_OFF) == 0);
+    }
+    node_window_pmu_close(&window_counter);
     if (valid)
     {
         node_census_report(&census);
@@ -7247,28 +10556,11 @@ static int run_node_census(int count, char** arguments)
     }
     else
     {
-        fprintf(stderr, "usage: compiler measure-node-machine [--list N] [--shadow [--scalar] [--verify] [--facts | --facts-lean | --facts-loads] [--facts-operators] [--facts-reads] [--facts-packed] [--facts-window N] [--passes N] [--repeat N]] [preprocessor options] file...\n");
+        fprintf(stderr, "usage: compiler measure-node-machine [--list N] [--shadow [--scalar] [--verify] [--facts | --facts-lean | --facts-loads] [--facts-operators] [--facts-reads] [--facts-packed] [--facts-window N] [--window-rows [--window-counter FAMILY EVENT]] [--passes N] [--repeat N]] [preprocessor options] file...\n");
     }
     free(files);
     free(options);
-    const bool differences = shadowed && (shadow.value_differences != 0 || shadow.entry_differences != 0 || shadow.twin_differences != 0 || shadow.fused_differences != 0 ||
-                                          shadow.facts_differences != 0 || shadow.facts_list_differences != 0 || shadow.facts_failures != 0 ||
-                                          shadow.facts_conversions != shadow.facts_conversions_derived || shadow.reads.same_differences != 0 ||
-                                          shadow.reads.misplaced != 0 || shadow.front_differences != 0 || shadow.typed_differences != 0 ||
-                                          shadow.typed_object_differences != 0 || shadow.typed_library_differences != 0 || shadow.swept_differences != 0 ||
-                                          shadow.tested_unsound != 0 || shadow.tested_differences != 0 || shadow.tested_kind_differences != 0 ||
-                                          shadow.tested_missed != 0 || shadow.tested_policy_differences != 0 || shadow.reader_twin_differences != 0 ||
-                                          shadow.own_count_differences != 0 || shadow.own_quiet_wrong != 0 || shadow.own_quiet_calls_wrong != 0 || shadow.own_quiet_calls_loud != 0 ||
-                                          shadow.own_quiet_casts_wrong != 0 ||
-                                          shadow.own_values_wrong != 0 || shadow.own_tree_wrong != 0 ||
-                                          shadow.own_direct_wrong != 0 || shadow.own_lists_past != 0 ||
-                                          shadow.flat_differences != 0 ||
-                                          shadow.reader_facts[NODE_FACTS_COUNT_DIFFERENCES] != 0 || shadow.reader_facts[NODE_FACTS_COUNT_LIST_DIFFERENCES] != 0 ||
-                                          shadow.reader_facts[NODE_FACTS_COUNT_FAILURES] != 0 || shadow.reader_facts[NODE_FACTS_COUNT_FRONT_DIFFERENCES] != 0 ||
-                                          shadow.reader_facts[NODE_FACTS_COUNT_WINDOW_DIFFERENCES] != 0 || shadow.reader_facts[NODE_FACTS_COUNT_TESTS_DIFFERENCES] != 0 ||
-                                          shadow.reader_facts[NODE_FACTS_COUNT_WINDOW_KERNEL_DIFFERENCES] != 0 || shadow.front_plain_differences != 0 ||
-                                          shadow.reader_facts[NODE_FACTS_COUNT_CONTEXTS_DIFFERENCES] != 0 ||
-                                          shadow.front_window_name_differences != 0 || shadow.front_window_arguments_most > BUSTER_NODE_FRONT_RECORDS);
+    const bool differences = shadowed && node_shadow_differs(&shadow);
     return valid && census.failures == 0 && census.files != 0 && !differences ? 0 : 1;
 }
 

@@ -14,7 +14,7 @@ congruence analysis, so only vector- and mask-typed values are substituted.
 Scalar congruence may still prove their vector users congruent. Tier 1 enables
 this restricted form by default in functions with vector or mask values;
 `--tier1-gvn` and `+gvn` continue to select the unrestricted solver. The filter
-has a 16-value SIMD path and an exact scalar twin. `test-ir-gvn` checks that
+filters 16 values at a time. `test-ir-gvn` checks that
 vector duplicates merge while their duplicate scalar instructions remain.
 The vector path computes the coarsest congruence partition: two values are
 congruent when their opcode, type, flags and semantic metadata match and their
@@ -25,8 +25,7 @@ dependences are numbered once each in dependency order ("Acyclic numbering"
 below). The values that reach a cycle start from opcode, type, flags and
 metadata classes and are repeatedly partitioned by the classes of their
 operands. An old class is part of the next key, so refinement only splits.
-Refinement ends when no class splits. After `sweep_limit` rounds (64 by default), scalar hashing and comparison sorting
-complete the same fixed point; a limit never authorizes an unfinished
+Refinement ends when no class splits. After `sweep_limit` rounds (64 by default), comparison sorting completes the same fixed point; a limit never authorizes an unfinished
 optimistic substitution. `IrGvnOptions.complete` refines every instruction in
 those rounds instead, as the pass did before the acyclic numbering: it is that
 numbering's exact oracle.
@@ -48,30 +47,49 @@ hashing the static key and the operand classes into a table of
 representatives. It is Kahn's algorithm. Instructions are visited in reverse
 postorder (unreachable blocks last), and an instruction whose operands all
 have classes is numbered at once; otherwise it waits, counting its unnumbered
-operands. When a value that something waits for is numbered, the use lists
-wake its users, and the users of every copy that resolves to it. The
+operands. Each unresolved input registers its user directly against the input’s copy root.
+Numbering the root wakes only those users. The
 instructions still waiting at the end are exactly those that reach a cycle.
-Only they are refined in rounds, their numbered operands' classes held fixed,
-and their classes are numbered after the acyclic ones so the two never
-collide. In reachable SSA code every operand except a phi's input along a back
-edge dominates its use, so it is numbered first. The use lists are walked only
-from the few values such a phi waits for. Impure and undef-tainted
+Within a block, a pending phi with a unique fingerprint of its static key and
+known incoming classes is already distinct from every other pending phi. The
+pass takes the fingerprints of the entire phi prefix before assigning these
+singletons final classes and waking their users. A collision leaves both phis
+for refinement. The cycle census still counts the instructions that reached a
+cycle before this step. The remaining unresolved values are refined in rounds
+with the final classes held fixed. In reachable SSA, every ordinary operand
+dominates its use. A phi-free function can therefore number instructions and
+check availability in one dominator-preorder traversal.
+Tier 1's three callers consume the rewritten function and can set
+`IrGvnOptions.apply_only`. If every block is reachable, the pass first
+checks whether each eligible phi is statically distinct from the other phis
+in its block. Incoming fingerprints include the predecessor, so their sum is
+independent of storage order. Unique fingerprints prove singleton classes.
+A repeated fingerprint declines the shortcut. When the proof succeeds,
+the phis receive their final classes before the dominator-preorder traversal.
+The omitted dependency-cycle census is reported as `BUSTER_IR_NONE`. The
+standard API and the complete-refinement oracle retain their exact census.
+The pass builds complete use lists only when it finds an undef. Impure and undef-tainted
 instructions are unique leaves and never wait.
 
 Numbering one value is a dependent chain: its key needs its operands' classes,
-which the instructions just before it usually publish. So this numbering is
-scalar, one hash, a chain walk and at most one four-word key comparison per
-instruction. The refinement rounds keep the eight-lane key hashing. A
-representative's key (payload, meta word and operand classes) occupies four of
-the eight field words of its own index; the existing hash, link and bucket
-columns hold the rest, so the table needs no scratch of its own. The waiting
-counts, the awaited flags and the list of members to refine add nine bytes per
-instruction, allocated on every path so that `scratch_bytes` doesn't depend on
-which one ran. Its probes share
+which the instructions just before it usually publish. The dependency walk hashes each ready instruction and searches up to eight adjacent fingerprints
+at once. Every matching fingerprint receives the full four-word key comparison and, for phis and
+vector constants, an exact comparison of the remaining operands. An empty lane terminates the search.
+The refinement rounds keep their eight-lane key hashing. Tags and row indices share the four spare
+field words with unresolved operand lists. Dense forward references can use extra scratch chunks.
+The pass releases those chunks before
+refinement. Singleton classes in large refinement rounds are already final,
+so their members leave the worklist while their classes remain available as operands. Its probes share
 the grouping's budget, `IrGvnOptions.probes` key comparisons per instruction
 (8). If the budget runs out, the numbering is abandoned and every instruction
 is refined in rounds instead, which counts as a collision-budget completion.
 The partition is the same either way; only class labels differ.
+
+After the initial partition, membership in the previous class already proves
+equality of opcode, flags, type and static payload. Subsequent rounds compare
+the parent class, dynamic operand classes and predecessor-ordered phi inputs.
+The complete-refinement oracle retains the full keys. The availability pass
+can skip acyclic singletons, since only a repeated class can remove a value.
 
 Eight contiguous `uint64_t` key columns feed two eight-lane hash groups per
 16-instruction batch. Every column has its exact logical length, partial
@@ -100,8 +118,7 @@ would be needed, it abandons the partial grouping and runs the original stable
 comparison sort on the same keys. The sort initializes its own index order and
 overwrites every tentative class. This bounds hostile collisions by a linear
 probe prefix plus the original `O(n log n)` key-comparison bound. The budget is
-a worst-case work guard, not a measured performance crossover. Explicit scalar
-completion bypasses hashing and takes that sorted oracle directly.
+a worst-case work guard, not a measured performance crossover. After the sweep limit, the solver hashes the keys in SIMD batches and groups by sorting.
 
 Neither grouping path changes the old class column before the new partition
 is complete. Numbering classes in first-occurrence order instead of sorted-key
@@ -110,8 +127,7 @@ phi relations and parent-class splits remain the same. By induction the entire
 refinement sequence is unchanged up to renaming, including cyclic recurrences
 and the number of rounds. The subsequent dominance walk chooses representatives
 by instruction traversal and class equality, not by the numeric class order.
-Neither the grouping nor the acyclic numbering dispatches anything to the weaker
-available-expression oracle: both compute the same congruence classes.
+Complete refinement checks the class count and partition.
 
 `IrGvnResult.acyclic` counts the instructions the acyclic numbering classed and
 `rounds` the refinement rounds of the rest, their static round included (zero
@@ -121,14 +137,24 @@ completions, separately from the existing sweep-limit `fallback` flag. A forced
 sorted round is not a collision fallback. These counters describe work, not
 elapsed time or generated program performance.
 
-A dominator-tree walk chooses a previously executed representative from each
-class. Bucket insertions are undone when leaving a dominator subtree. Equal
-expressions in sibling blocks therefore remain separate. The scalar oracle
-instead hashes available expressions by their already canonical operand IDs
-while walking that tree. It does not share partition refinement, and does not
-recognize cyclic phi congruences. Its output is semantically equivalent but
-need not have the same instruction count. The vector fixed-point solver with
-forced scalar hashing does produce the exact same output.
+The partition solver visits blocks in dominator preorder. Each dense class stores
+its representative and the preorder position at which that representative's
+subtree ends. A later instruction in the interval can reuse the representative.
+After the interval ends, the next occurrence starts a new interval. Equal
+expressions in sibling blocks therefore stay separate. Under the pressure policy,
+a truth value's interval ends with its defining block.
+
+Tier 1 compacts the seven instruction columns in batches of sixteen. A mask
+selects surviving instructions in reachable blocks. The forwarding map gives
+each operand its new position. Calls, joins and instructions with extra operands
+rebuild their side-table slices in instruction order. A join drops incoming
+edges from unreachable predecessors. Debug bindings follow the representative
+of their original anchor. The general IR rewrite and the compact rewrite share
+metadata sizing and copying. The fixtures compare their executable IR and
+debug assignments. Verification rebuilds the output graph and checks its rows and
+joins. If its block numbers and successor lists match the input graph, the input's
+dominator intervals also apply to the output. Every output operand is checked
+against its new instruction positions.
 
 The whitelist includes integer operations, exact bit conversions, floating
 sign negation, address calculations, parameters, constants and phis. Replacing
@@ -161,7 +187,9 @@ are not part of this implementation.
 `test-ir-gvn [--seed N]` is `run_ir_gvn_tests(argc, argv)`, with the command in
 `argv[0]`. Include its file after `ir_optimize_gvn.c` and
 `ir_optimize_test.c`. Tests compare the independent bounded interpreter on
-the input, partition output and scalar available-expression output. They
+the input and rewritten output. The default seed also checks the frozen digest of
+the rewritten fixture corpus. Separate fixtures compare exact cyclic removal
+counts and guarded key hashes captured before removing the walk. The tests
 cover cyclic congruences and deliberate recurrence splits, reordered phi
 inputs, sibling dominance, undef taint, repeated faulting operations,
 effects, unreachable copy cycles, random DAGs with planted duplicates,
@@ -214,12 +242,10 @@ acyclic work was eliminated; the acyclic numbering ("The acyclic numbering on
 the 9700X" below) does both on these inputs. Neither claims that the default C
 compilation path gets faster. Use `benchmark-ir-optimize-passes --pass gvn --instructions 4096
 --samples 21` for the existing whole-public-stage fixture, including preparation
-and rewriting, and `benchmark-ir-source --only gvn` (or `gvn-scalar`) for
-source-derived IR. `benchmark-ir-source` runs both GVN paths once on every
-function it prepared, requires both to accept it, and reports their removed
-instructions, refinement rounds, key comparisons and collision-budget
-completions before timing them in the same 21-pass medians as lowering and
-promotion.
+and rewriting. Use `benchmark-ir-source --only gvn` for source-derived IR.
+It reports removals, refinement rounds, key comparisons and collision-budget
+completions before timing GVN over the prepared corpus. The earlier
+measurements below include the retired walk as a control.
 
 On the 9700X, built with `BUSTER_DEBUG_INFO=0` and Clang 23.1.1, pinned to CPU
 2 under the shared lock, the synthetic fixture's 21-sample medians over three
@@ -364,3 +390,69 @@ acyclic numbering on the 9700X" above) later cut the option's added compile
 time on the frozen file from 127.1 to 74.1 ms with byte-identical objects. It
 changes what the option costs, not what it emits, so the reason to keep it off
 stands.
+
+## The pressure policy (#2719)
+
+`IrGvnOptions.pressure` applies only the congruences that pay for the live range
+they make, and `--tier1-passes=+numbering` runs the solver with it on the
+promoted function, after if-conversion and the switches of constants and
+before LICM (step 13's arena), where it sees the values promotion made of the
+locals. Before promotion, a local's reads are loads, which the solver never
+merges: what it merged there were constants, addresses and casts, each of which
+selection would fold into its user or recompute for nothing, and whose merged
+copy then held a register across blocks.
+
+- **A free value is never merged** (`ir_gvn_free`): a constant, a symbol's or a
+  frame object's address, an `address`, and the casts (`inttoptr`, `ptrtoint`,
+  `bitcast`, `copy`, `trunc`, `zext`, `sext`). The congruences are computed as
+  without the policy, so two sums of a value and equal constants are still one
+  class: the second sum merges, and its constant becomes dead.
+- **A truth value is merged only within its block.** A branch tests its
+  comparison's flags; a merged `i1` from another block takes a register and a
+  `setcc`.
+- **Any other value is merged across blocks.** A rule against merges with a call
+  on the dominator tree's path between the value and its representative changed
+  nothing measurable once the first two held (below), so there is none.
+
+A value the policy refuses becomes the representative of what it dominates.
+A function where nothing merges is returned as it was given, unwritten, which
+keeps the pass's cost to its analysis there. `test-ir-optimize`'s
+`gvn-pressure` pair has each rule.
+
+Measured before the clean implementation by an experiment's switches, in
+instructions by callgrind against `--tier1` (#2719's record; LICM's guide, "The
+pressure policy", has the programs and kernels):
+
+| Solver | Lua | speedtest1 | kernels |
+| --- | ---: | ---: | ---: |
+| before promotion, every value (`+gvn`) | +15.81% | +6.61% | +4.01% |
+| before promotion, within a block alone | +4.80% | +0.76% | |
+| before promotion, never a constant or address | +7.34% | +2.97% | |
+| before promotion, never a free value | −0.08% | +0.15% | ±0 |
+| promoted, never a free value | −0.60% | +1.21% | −4.79% |
+| that, never across a call | −0.65% | +0.37% | −4.79% |
+| that, a truth value within its block | −0.66% | −0.20% | −4.79% |
+| promoted, never a free value, a truth value within its block (the policy) | −0.65% | −0.24% | −4.79% |
+| promoted, never a free value, within a block alone | −0.17% | −0.16% | |
+
+With the policy and LICM's, `--tier1-passes=+hoist,+numbering` takes 0.64% of
+Lua's instructions and 0.45% of speedtest1's against `--tier1`, and 12.53% of
+the kernels'. On the 9700X ([#2719's record](https://github.com/buster14a/buster-performance/tree/d6732216ac9005ff91305d6d96ca2c42409ce295/docs/measurements/tier1-pressure-licm-gvn-2719-2026-11-23)),
+against `--tier1 --tier1-passes=+hoist` in one executable: speedtest1's
+cycles 0.9970 and instructions 0.9975, Lua's 0.9950 and 0.9932, the kernels'
+0.9682 and 0.9817, for 12.4% more of `sqlite3.c`'s `--tier1` compile than
+`+hoist` (16.2% more than neither). The programs move within code placement's
+noise, so it stays off by default.
+
+Tier 1 runs it with `IrGvnOptions.validated`, as LICM's pressure policy
+(LICM's guide, "What it costs to compile"): its preparation doesn't verify the
+promoted function again. On the 9700X (`measure-compile --runs 11` of
+`sqlite3.c`, `-c --tier1 --lanes 1`, on main at `747fbeff` and at
+`b7d0b5ed`), `+numbering` now adds 11.1% to 11.4% of the default compile's
+wall time, 11.5% of its cycles and 13.1% of its instructions, where it added
+12.2% to 12.4%, 12.6% to 12.8% and 15.1% to `+hoist`'s before. A profile puts
+most of what is left in the solver itself (the numbering, the partition and
+its visits) and in the rewrite and verification of the functions where it
+merges, so it stays off by default. Against `--tier1` at `747fbeff` it took
+0.96% of speedtest1's cycles and 1.1% of the kernels', and cost Lua 0.85% (one
+link order).

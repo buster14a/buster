@@ -11,8 +11,9 @@
 // a tentative definition, a static declaration, an alias, a static assertion, an error in one unit only, an inline
 // definition whose later declaration makes it external, a later attribute of a called function, a library function's
 // prototype that a unit reaches only by its builtin, an enumerator a body names, a tag first mentioned in a
-// prototype's return type, and a declaration that warns, which every unit reports again. Include after
-// c_check_attested.c; test-checker calls this through its forward declaration.
+// prototype's return type, a tag completed after names were declared through it (#3494), and a declaration that warns,
+// which every unit reports again. Include after c_check_attested.c; test-checker calls this through its forward
+// declaration.
 #ifndef BUSTER_C_CHECK_ATTESTED_TEST_INCLUDED
 #define BUSTER_C_CHECK_ATTESTED_TEST_INCLUDED
 
@@ -84,6 +85,80 @@ static const char* const check_attested_test_system_units[] =
     "#include <s.h>\nint a(void) { return 1; }\n",
     "#include \"u.h\"\nint b(void) { return 2; }\n",
     "#include <s.h>\nint c(void) { return 3; }\n",
+};
+
+// A tag completed after names were declared through it (#3494): a typedef of it, a function that returns a pointer to
+// it, a typedef of that typedef, a struct with a member that points to it, an enum, a struct named after its attribute,
+// and a tag that a parameter list defines for itself before the file scope's is complete (which mustn't close the file
+// scope's: its prototype warns in every unit, a root that reaches the tag's declarations). Units 1 and 3 complete the
+// tags one way, units 2 and 4 (WIDE) the other. What is declared before the completions has one hash in every unit. Each
+// completion, and each assertion after them, has one hash a way of completing the tags, though an assertion's tokens are
+// the same in every unit and list only names declared through the tags: unit 2 reads its own, and reaches what they
+// name. An enum of a fixed type is complete where it is declared, with a body or without, whatever names its type. The
+// assertions under STRICT hold the first way only: the compile's, whose second unit must report them.
+static const char check_attested_test_completion_header[] =
+    "typedef struct shape Shape; // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "Shape *make_shape(void); // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "typedef Shape *Handle; // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "struct list; // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "struct item { struct list *owner; }; // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "typedef struct item Item; // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "enum level; // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "typedef enum level Level; // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "struct __attribute__((aligned(8))) late; // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "typedef struct late Late; // 1:learned 2:reached 3:skipped 4:skipped\n"
+    "typedef short Base; // 1:learned 2:skipped 3:skipped 4:skipped\n"
+    "enum based : Base { B1 }; // 1:learned 2:skipped 3:skipped 4:skipped\n"
+    "enum bare : int; // 1:learned 2:skipped 3:skipped 4:skipped\n"
+    "struct ghost; // 1:learned 2:reached 3:reached 4:reached\n"
+    "void haunt(struct ghost { int x; } g); // 1:diagnostic 2:diagnostic 3:diagnostic 4:diagnostic\n"
+    "typedef struct ghost *Ghost; // 1:learned 2:reached 3:reached 4:reached\n"
+    "#ifdef WIDE\n"
+    "struct shape { long width; long height; }; // 2:learned 4:skipped\n"
+    "struct list { Item *first; long count; }; // 2:learned 4:skipped\n"
+    "enum level { LOW, HIGH = 0x100000000 }; // 2:learned 4:skipped\n"
+    "struct __attribute__((packed)) late { char c; long l; }; // 2:learned 4:skipped\n"
+    "struct ghost { long a; long b; }; // 2:learned 4:reached\n"
+    "#else\n"
+    "struct shape { int width; }; // 1:learned 3:skipped\n"
+    "struct list { Item *first; }; // 1:learned 3:skipped\n"
+    "enum level { LOW, HIGH }; // 1:learned 3:skipped\n"
+    "struct __attribute__((aligned(8))) late { char c; }; // 1:learned 3:skipped\n"
+    "struct ghost { int a; }; // 1:learned 3:reached\n"
+    "#endif\n"
+    "_Static_assert(sizeof(Shape) >= 4, \"shape\"); // 1:learned 2:learned 3:skipped 4:skipped\n"
+    "_Static_assert(sizeof(*make_shape()) >= 4, \"made\"); // 1:learned 2:learned 3:skipped 4:skipped\n"
+    "_Static_assert(sizeof(*(Handle)0) >= 4, \"handle\"); // 1:learned 2:learned 3:skipped 4:skipped\n"
+    "_Static_assert(sizeof(*((Item *)0)->owner) >= 8, \"owner\"); // 1:learned 2:learned 3:skipped 4:skipped\n"
+    "_Static_assert(sizeof(Level) >= 4, \"level\"); // 1:learned 2:learned 3:skipped 4:skipped\n"
+    "_Static_assert(sizeof(Late) >= 8, \"late\"); // 1:learned 2:learned 3:skipped 4:skipped\n"
+    "_Static_assert(sizeof(*(Ghost)0) >= 4, \"ghost\"); // 1:learned 2:learned 3:skipped 4:skipped\n"
+    "_Static_assert(sizeof(enum based) == 2 && sizeof(enum bare) == 4, \"fixed\"); // 1:learned 2:skipped 3:skipped 4:skipped\n"
+    "int plain_after(void); // 1:learned 2:skipped 3:skipped 4:skipped\n"
+    "#ifdef STRICT\n"
+    "_Static_assert(sizeof(Shape) == 4, \"shape\");\n"
+    "_Static_assert(sizeof(*make_shape()) == 4, \"made\");\n"
+    "_Static_assert(sizeof(*(Handle)0) == 4, \"handle\");\n"
+    "_Static_assert(sizeof(*((Item *)0)->owner) == 8, \"owner\");\n"
+    "_Static_assert(sizeof(Level) == 4, \"level\");\n"
+    "_Static_assert(sizeof(Late) == 8, \"late\");\n"
+    "_Static_assert(sizeof(*(Ghost)0) == 4, \"ghost\");\n"
+    "#endif\n";
+
+// Its units, and the compile's two: the second completes the tags the other way, where the strict assertions fail, which
+// a command that skipped them for the first unit's readings wouldn't report.
+static const char* const check_attested_test_completion_units[] =
+{
+    "#include \"c.h\"\nint a(void) { return 1; }\n",
+    "#define WIDE\n#include \"c.h\"\nint b(void) { return 2; }\n",
+    "#include \"c.h\"\nint c(void) { return 3; }\n",
+    "#define WIDE\n#include \"c.h\"\nint d(void) { return 4; }\n",
+};
+
+static const char* const check_attested_test_completion_failing_units[] =
+{
+    "#define STRICT\n#include \"c.h\"\nint a(void) { return 1; }\n",
+    "#define STRICT\n#define WIDE\n#include \"c.h\"\nint b(void) { return 2; }\n",
 };
 
 // The outcome named `name` of `length` bytes, or CHECK_ATTESTED_OUTCOMES.
@@ -299,12 +374,12 @@ static bool check_attested_test_same(const char* first, const char* second)
     return equal;
 }
 
-// The compile fixture's units [`first`, `first` + `count`) (written in `directory`, padded so that the first is the
-// costliest) compiled as one command with `options` and --attested=`mode`, in `directory`'s subdirectory `name`, its
+// Units [`first`, `first` + `count`) of `units`, each after `prefix` (written in `directory`, padded so that the first is
+// the costliest) compiled as one command with `options` and --attested=`mode`, in `directory`'s subdirectory `name`, its
 // diagnostics appended to diagnostics.err there: whether it ran with status `status`. The command's counts stay in
 // check_units_attested_last.
-static bool check_attested_test_unit_range(const char* directory, const char* name, const char* mode, const char* const* options, uint32_t option_count, uint32_t first,
-                                      uint32_t count, int status)
+static bool check_attested_test_units_range(const char* directory, const char* name, const char* mode, const char* const* options, uint32_t option_count,
+                                            const char* prefix, const char* const* units, uint32_t first, uint32_t count, int status)
 {
     char paths[8][24];
     char* arguments[24];
@@ -323,7 +398,7 @@ static bool check_attested_test_unit_range(const char* directory, const char* na
     {
         char text[4096];
         const int padding = (int)(count - u) * 256;
-        const int length = snprintf(text, sizeof(text), "/*%*s*/\n#include \"p.h\"\n%s", padding, "", check_attested_test_compile_units[u]);
+        const int length = snprintf(text, sizeof(text), "/*%*s*/\n%s%s", padding, "", prefix, units[u]);
         char path[640];
         snprintf(path, sizeof(path), "%s/unit%u.c", directory, u + 1);
         valid = length > 0 && (size_t)length < sizeof(text) && parse_test_write(path, text, (size_t)length);
@@ -361,6 +436,13 @@ static bool check_attested_test_unit_range(const char* directory, const char* na
         fprintf(stderr, "test-checker: attested: --attested=%s's command %s ended with status %d (expected %d)\n", mode, name, result, status);
     }
     return valid && result == status;
+}
+
+// The compile fixture's units [`first`, `first` + `count`) as one command (check_attested_test_units_range).
+static bool check_attested_test_unit_range(const char* directory, const char* name, const char* mode, const char* const* options, uint32_t option_count, uint32_t first,
+                                           uint32_t count, int status)
+{
+    return check_attested_test_units_range(directory, name, mode, options, option_count, "#include \"p.h\"\n", check_attested_test_compile_units, first, count, status);
 }
 
 // The compile fixture's first `count` units as one command (check_attested_test_unit_range), into a subdirectory `name` whose
@@ -678,15 +760,20 @@ struct CheckAttestedField
 static const CheckAttestedField check_attested_input_fields[] =
 {
     { "graph", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "discard_roots", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "statement_heads", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "environment", CHECK_ATTESTED_FIELD_NAME },
     { "diagnostic_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "nonnull_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "pack_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "visibility_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "symbol_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "weak_names", CHECK_ATTESTED_FIELD_NAME },
+    { "weak_name_count", CHECK_ATTESTED_FIELD_NAME },
     { "ms_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "ms_struct", CHECK_ATTESTED_FIELD_AMBIENT },
     { "object_visibility", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "private_visibility", CHECK_ATTESTED_FIELD_AMBIENT },
     { "visibility_error", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "loop_diagnostic", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "naked_diagnostic", CHECK_ATTESTED_FIELD_CONSEQUENCE },
@@ -764,6 +851,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "kr_warning_system", CHECK_ATTESTED_FIELD_AMBIENT },
     { "relaxed_tokens", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "pedantic_escapes", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "missing_variable_warnings", CHECK_ATTESTED_FIELD_AMBIENT },
     { "kr_warning_errors", CHECK_ATTESTED_FIELD_AMBIENT },
     { "x86_range_severities", CHECK_ATTESTED_FIELD_AMBIENT },
     { "x86_range_quiet", CHECK_ATTESTED_FIELD_AMBIENT },
@@ -777,8 +865,6 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "declaration_bits", CHECK_ATTESTED_FIELD_OWN },
     { "attributes", CHECK_ATTESTED_FIELD_OWN },
     { "typedef_result_contracts", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "ignored_asm_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "asm_warnings_prepared", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "sparse_pool", CHECK_ATTESTED_FIELD_AMBIENT },
     { "initializer_nodes", CHECK_ATTESTED_FIELD_OWN },
     { "initializer_begins", CHECK_ATTESTED_FIELD_OWN },
@@ -790,6 +876,9 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "marked_members", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "marked_member_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "marked_member_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "noreturn_members", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "noreturn_member_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "noreturn_member_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "marked_overloads", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "marked_overload_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "conditions", CHECK_ATTESTED_FIELD_CONSEQUENCE },
@@ -804,6 +893,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "availability_text_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "availability_text_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "warning_events", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "logical_parentheses", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "pragma_warnings", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "const_values", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "constant_warnings", CHECK_ATTESTED_FIELD_OWN },
@@ -870,15 +960,21 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "expression_numbering_checked", CHECK_ATTESTED_FIELD_MEASURE },
     { "expression_numbering_mismatches", CHECK_ATTESTED_FIELD_MEASURE },
     { "node_front", CHECK_ATTESTED_FIELD_MEASURE },
+    { "node_bodies", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "default_path_counts", CHECK_ATTESTED_FIELD_MEASURE },
     { "sizeof_queries", CHECK_ATTESTED_FIELD_MEASURE },
     { "sizeof_query_tokens", CHECK_ATTESTED_FIELD_MEASURE },
     { "diagnostic_limits", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "invalid_member_operands", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "diagnostic_report_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "walk_end", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "diagnostic_graph", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "rare_columns_shared", CHECK_ATTESTED_FIELD_AMBIENT },
     { "cpu_dispatch", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "no_builtin", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    // (The absolute value functions' identifiers where they are library builtins, #2914: options' and names', as
+    // the reader's library_names.)
+    { "absolute_names", CHECK_ATTESTED_FIELD_NAME },
     { "target_multiversion", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "target_candidates", CHECK_ATTESTED_FIELD_OWN },
     { "resource", CHECK_ATTESTED_FIELD_AMBIENT },
@@ -887,6 +983,15 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "sugar_nodes", CHECK_ATTESTED_FIELD_TYPES },
     { "sugar_mask", CHECK_ATTESTED_FIELD_TYPES },
     { "sugar_entries", CHECK_ATTESTED_FIELD_TYPES },
+    { "window_summaries", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "window_rows", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "window_row_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "window_row_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "window_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "window_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "window_nodes", CHECK_ATTESTED_FIELD_MEASURE },
+    { "integer_window_count", CHECK_ATTESTED_FIELD_MEASURE },
+    { "integer_window_removed", CHECK_ATTESTED_FIELD_MEASURE },
 };
 
 static const CheckAttestedField check_attested_reader_fields[] =
@@ -914,10 +1019,12 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "warning_bound_open", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "warning_query_arena", CHECK_ATTESTED_FIELD_AMBIENT },
     { "warning_queries", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "internal_linkage_roots", CHECK_ATTESTED_FIELD_NAME },
     { "bindings", CHECK_ATTESTED_FIELD_NAME },
     { "declared_types", CHECK_ATTESTED_FIELD_OWN },
     { "query_types", CHECK_ATTESTED_FIELD_OWN },
     { "sizeof_types", CHECK_ATTESTED_FIELD_OWN },
+    { "memo_pool", CHECK_ATTESTED_FIELD_AMBIENT },
     { "sizeof_capture", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_jobs", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_finishes", CHECK_ATTESTED_FIELD_TRANSIENT },
@@ -928,7 +1035,9 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "specifier_constexpr", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_restrict", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_query_depth", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "tag_run", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "specifier_placeholder", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_free_standing", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "tag_attributes", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "tag_name_list", CHECK_ATTESTED_FIELD_TRANSIENT },
@@ -946,6 +1055,9 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "fallthrough_block_next", CHECK_ATTESTED_FIELD_OWN },
     { "fallthrough_block_last", CHECK_ATTESTED_FIELD_OWN },
     { "fallthrough_block_state", CHECK_ATTESTED_FIELD_OWN },
+    { "fallthrough_targets", CHECK_ATTESTED_FIELD_OWN },
+    { "fallthrough_enums", CHECK_ATTESTED_FIELD_OWN },
+    { "fallthrough_enum_count", CHECK_ATTESTED_FIELD_OWN },
     { "fallthrough_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "deferred_statements", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "deferred_statement_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
@@ -958,7 +1070,6 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "function_name_ids", CHECK_ATTESTED_FIELD_AMBIENT },
     { "file_function_name_ids", CHECK_ATTESTED_FIELD_AMBIENT },
     { "function_name_body", CHECK_ATTESTED_FIELD_TRANSIENT },
-    { "return_types", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_kinds", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_bits", CHECK_ATTESTED_FIELD_OWN },
     { "definition_origins", CHECK_ATTESTED_FIELD_OWN },
@@ -977,6 +1088,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "designator_tokens", CHECK_ATTESTED_FIELD_OWN },
     { "designator_ranges", CHECK_ATTESTED_FIELD_OWN },
     { "selected_tokens", CHECK_ATTESTED_FIELD_OWN },
+    { "selected_sparse", CHECK_ATTESTED_FIELD_OWN },
     { "selection_type_ends", CHECK_ATTESTED_FIELD_OWN },
     { "selection_types", CHECK_ATTESTED_FIELD_OWN },
     { "cached_constants", CHECK_ATTESTED_FIELD_OWN },
@@ -994,6 +1106,9 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "enum_types", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "overload_candidates", CHECK_ATTESTED_FIELD_NAME },
     { "overload_capacity", CHECK_ATTESTED_FIELD_NAME },
+    { "overload_planned_capacity", CHECK_ATTESTED_FIELD_NAME },
+    { "overload_call_capacity", CHECK_ATTESTED_FIELD_NAME },
+    { "name_hooks", CHECK_ATTESTED_FIELD_AMBIENT },
     { "overload_index", CHECK_ATTESTED_FIELD_NAME },
     { "declarator_overloadable", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "builtins", CHECK_ATTESTED_FIELD_OWN },
@@ -1022,19 +1137,20 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "parallel_warning_ranges", CHECK_ATTESTED_FIELD_AMBIENT },
     { "declaration_specifiers", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_deduced", CHECK_ATTESTED_FIELD_OWN },
+    { "declaration_deduced_first", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_bases", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_starts", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_storage", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_flags", CHECK_ATTESTED_FIELD_OWN },
-    { "weak_names", CHECK_ATTESTED_FIELD_NAME },
-    { "weak_name_count", CHECK_ATTESTED_FIELD_NAME },
     { "declaration_abis", CHECK_ATTESTED_FIELD_OWN },
     { "attribute_bases", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_attributes", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_attributes", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_common", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "attribute_completion", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "declarator_parameter_attribute_completion", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "recovered_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "warning_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_declarations", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "prototype_depth", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "kr_declarator", CHECK_ATTESTED_FIELD_TRANSIENT },
@@ -1053,6 +1169,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "specifier_thread_local", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_identifier_list", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_recover", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "declarator_placeholder", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_names", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_names", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_names_mark", CHECK_ATTESTED_FIELD_TRANSIENT },
@@ -1076,6 +1193,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "parameter_seen", CHECK_ATTESTED_FIELD_NAME },
     { "parameter_previous", CHECK_ATTESTED_FIELD_OWN },
     { "parameter_shapes", CHECK_ATTESTED_FIELD_OWN },
+    { "parameter_arrays", CHECK_ATTESTED_FIELD_OWN },
     { "parameter_declarations", CHECK_ATTESTED_FIELD_OWN },
     { "parameter_declaration_next", CHECK_ATTESTED_FIELD_OWN },
     { "member_seen", CHECK_ATTESTED_FIELD_NAME },
@@ -1106,12 +1224,13 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "last_value", CHECK_ATTESTED_FIELD_OWN },
     { "value_counts", CHECK_ATTESTED_FIELD_OWN },
     { "value_next", CHECK_ATTESTED_FIELD_OWN },
-    { "walk_ends", CHECK_ATTESTED_FIELD_OWN },
-    { "walk_counts", CHECK_ATTESTED_FIELD_OWN },
     { "expression_declined", CHECK_ATTESTED_FIELD_OWN },
     { "scope_marks", CHECK_ATTESTED_FIELD_OWN },
     { "scope_ends", CHECK_ATTESTED_FIELD_OWN },
     { "scope_openings", CHECK_ATTESTED_FIELD_OWN },
+    { "plain_declarations", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "plain_prefixes", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "plain_declaration", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "scope_count", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "function_result", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "function_end", CHECK_ATTESTED_FIELD_TRANSIENT },
@@ -1143,6 +1262,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "late_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "deprecated_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "condition_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "alias_targets", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "tcb_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "merged_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "objc_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
@@ -1196,9 +1316,15 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "invalid_redefinition_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "typo", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "typo_disabled", CHECK_ATTESTED_FIELD_AMBIENT },
+    // A search for an undeclared attribute argument's name comes with an error, so a reading that makes one isn't
+    // attested; the scopes are the parse's, the same whoever makes them.
+    { "attribute_typo_searches", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "attribute_scopes", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "attribute_scope_parser", CHECK_ATTESTED_FIELD_AMBIENT },
     { "constant_names", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_named", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_missing", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "undeclared_report_counts", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "constant_failure", CHECK_ATTESTED_FIELD_TRANSIENT },
 };
 
@@ -1332,6 +1458,40 @@ static __attribute__((noinline)) void check_test_attested(CheckTest* test)
                          check_attested_test_command(&census, directory, "", check_attested_test_otherwise_units, "", 4, options, BUSTER_ARRAY_LENGTH(options), 0);
         check_test_expect(test, ran && check_attested_test_lines(&census, "q.h", check_attested_test_otherwise_header, 0xf),
                           "measure-attested: a declaration under another typedef or after #pragma pack is another hash");
+    }
+    unlink(header);
+    // A tag completed after names were declared through it (#3494).
+    snprintf(header, sizeof(header), "%s/c.h", directory);
+    written = ready && parse_test_write(header, check_attested_test_completion_header, strlen(check_attested_test_completion_header));
+    {
+        CheckAttested census = { .passes = 1, .twins = true, .records = records, .record_capacity = 1024 };
+        const char* options[] = { "-nostdinc", "-std=gnu17", "-c" };
+        const bool ran = written && records != NULL &&
+                         check_attested_test_command(&census, directory, "", check_attested_test_completion_units, "", 4, options, BUSTER_ARRAY_LENGTH(options), 0);
+        check_test_expect(test, ran && check_attested_test_lines(&census, "c.h", check_attested_test_completion_header, 0xf),
+                          "measure-attested: a declaration after a tag's completion has the hash of the completion its names were declared through");
+        check_test_expect(test, ran && census.completions != 0 && census.completion_names != 0 && census.listers != 0,
+                          "measure-attested: a tag's completion reaches the names declared through it by their listers");
+        // The compile: the second unit completes the tags the other way and expects the first one's sizes.
+        const char* compile[] = { "-nostdinc", "-std=gnu17", "--lanes", "1", "-c" };
+        char path[700];
+        snprintf(path, sizeof(path), "%s/off/diagnostics.err", directory);
+        unlink(path);
+        snprintf(path, sizeof(path), "%s/on/diagnostics.err", directory);
+        unlink(path);
+        const bool off = written && check_attested_test_units_range(directory, "off", "off", compile, BUSTER_ARRAY_LENGTH(compile), "",
+                                                                    check_attested_test_completion_failing_units, 0, 2, 1);
+        const bool on = written && check_attested_test_units_range(directory, "on", "on", compile, BUSTER_ARRAY_LENGTH(compile), "",
+                                                                   check_attested_test_completion_failing_units, 0, 2, 1);
+        check_test_expect(test, off && on && check_attested_test_compiled_same(directory, "on", "off", 1, true),
+                          "--attested=on reports the assertions that fail under another completion of a tag, as --attested=off does");
+        check_attested_test_compiled_remove(directory, "off", 2);
+        check_attested_test_compiled_remove(directory, "on", 2);
+        for (uint32_t u = 0; u < 2; u += 1)
+        {
+            snprintf(path, sizeof(path), "%s/unit%u.c", directory, u + 1);
+            unlink(path);
+        }
     }
     unlink(header);
     // A prototype in a system header and the same text in a user's.

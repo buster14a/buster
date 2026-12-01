@@ -3,6 +3,20 @@
 # BUSTER_COMPILER, its own executable's path, so that the commands test the configuration that runs them; run one by
 # hand with BUSTER_COMPILER set to a build's executable, such as build/compiler.
 
+== Test the early driver feedback corpus
+# #1427: small fixed driver cases (tests/ci/feedback/): preprocessing, parsing, checking, object generation, linking and
+# execution with clang, and an expected diagnostic. Every plain drawn item also runs it first, as its early result.
+bash tools/ci/feedback.sh smoke
+== Test deterministic work and growth contracts [1 CPU]
+# #2041: bounded dependency admission and sparse SSA storage at N, 2N and 4N, with semantic checks, deterministic
+# work/byte records, real excessive-work mutations and a check that production builds cannot enable the counters.
+# The standalone harnesses inherit this row's host and sanitizer flags; no elapsed time or RSS decides their verdict.
+bash tests/work-contracts/run.sh
+== Test runtime fixture roots and catalog contracts [1 CPU]
+# #3629: the same executable consumes private data trees outside the checkout. Mutations must fail, restorations
+# and added cases must pass, and catalogs must preserve required structural coverage without compiled case totals.
+cc -std=c17 -O2 -Wall -Wextra -Werror tools/ci/runtime-fixtures.c -o build/runtime-fixtures
+build/runtime-fixtures "$BUSTER_COMPILER" "$(command -v clang)" "$PWD"
 == Check unity fixture ownership without rebuilding
 # The existing compiler's dependency graph keeps private fixtures, arbitrary nested includes and test headers in
 # one main unit. Exact shared exceptions and shared-root structure may not grow silently; stale/incomplete records
@@ -73,7 +87,8 @@ unset CPATH C_INCLUDE_PATH
 unset CPATH C_INCLUDE_PATH
 "$BUSTER_COMPILER" test-files $BUSTER_CORPUS/sqlite/sqlite3.c
 == Test SQLite's shell by both tiers against clang's [4 CPUs]
-# #146: the frozen corpus's sqlite3.c and shell.c built into the sqlite3 shell by Tier 0, --tier1 and clang -O0; SQLite's
+# #146: the frozen corpus's sqlite3.c and shell.c built into the sqlite3 shell by Tier 0, --tier1, the tape path (each
+# file by -c --tape, sqlite3.c's object checked to be that path's, #3743) and clang -O0; SQLite's
 # own CLI tests (test/shellB.test's .sql files, from the tree fetch-sqlite.sh fetches) must pass, and they and
 # tests/sqlite's scripts must print clang's shell's output, byte for byte (docs/commands/c-testsuite.md). The harness's
 # own cases: the work directory is relative and the scripts' and tests' paths have blanks (the shells run in directories
@@ -108,19 +123,93 @@ if grep -q "shell by\|shell: built" "$directory/bad.txt"; then exit 1; fi
 cat "$directory/good.txt"
 grep -q "^test-sqlite: silent.sql: every build's output is clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: 9 of SQLite's CLI tests and 5 scripts: every build agrees with clang -O0's$" "$directory/good.txt"
+grep -q "^test-sqlite: --tape's sqlite3.c: the tape path's object$" "$directory/good.txt"
+# The tape path's build must have that path's sqlite3.c: one it leaves (a case range here, which the other builds
+# compile) fails the command there, where a build that fell to the full pipeline would be Tier 0's a second time.
+mkdir "$directory/left sqlite"
+printf 'int main(void) { return 0; }\n' > "$directory/left sqlite/shell.c"
+printf 'int left(int x) { switch (x) { case 1 ... 3: return 1; default: return 0; } }\n' > "$directory/left sqlite/sqlite3.c"
+if timeout 60 "$BUSTER_COMPILER" test-sqlite --clang clang --sqlite "$directory/left sqlite" --tests "$directory/sqlite tests" --scripts "$directory/sqlite scripts" \
+    --directory "$directory" > "$directory/left.txt" 2>&1; then exit 1; fi
+grep -q "^test-sqlite: --tape's sqlite3.c: the tape path left it (FAILED" "$directory/left.txt"
+grep -q "^test-sqlite: --tape's shell: FAILED$" "$directory/left.txt"
+grep -q "^test-sqlite: --tier1's shell: built$" "$directory/left.txt"
 == Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
 # #146: testfixture (tclsqlite.c, SQLite's test sources and the amalgamation its Makefile generates, which must be the
-# frozen corpus's sqlite3.c) built by SQLite's configure and Makefile with clang -O0, Tier 0 and --tier1, against Tcl 8.6's
+# frozen corpus's sqlite3.c) built by SQLite's configure and Makefile with clang -O0, Tier 0, --tier1 and the tape path
+# (whose CC compiles each unit by -c --tape; sqlite3.c's object must be that path's, #3743), against Tcl 8.6's
 # distribution package (hosted: Ubuntu 26.04's tcl8.6-dev, pinned below); each runs tests/sqlite/testfixture-subset.txt's
 # scripts of SQLite's `full` permutation, which clang's must all pass, and the other builds' every script must have
 # clang's state, errors and test count (docs/commands/c-testsuite.md). The full permutation runs on main, in a job of its
 # own (hosted-correctness.yml's `sqlite-full`). A host without Tcl's development package skips it, but a hosted runner.
+# The harness's own cases for the tape path's build run first, on a stand-in tree that needs no Tcl
+# (tests/sqlite/testfixture-stand-in: its configure writes a Makefile that compiles one file to an object and then
+# compiles and links the others with it in one command, as SQLite's does testfixture). The tape path's CC must split
+# that command: 2 units' objects, both that path's, and a program that runs (the command fails after it: the stand-in
+# is no test runner, and a run of no script passes nothing). With a sqlite3.c that path leaves (a case range, which the
+# other builds compile) the command must fail at the tape path's build, before any run: one that fell to the full
+# pipeline is Tier 0's a second time.
 unset CPATH C_INCLUDE_PATH
+directory=$(mktemp -d build/test-testfixture.XXXXXX)
+trap 'rm -rf "$directory"' EXIT
+cp -r tests/sqlite/testfixture-stand-in "$directory/taken"
+cp -r tests/sqlite/testfixture-stand-in "$directory/left"
+printf 'int f(int value) { switch (value) { case 1 ... 3: return 1; default: return 0; } }\n' > "$directory/left/sqlite3.c"
+for tree in taken left; do
+    if timeout 120 "$BUSTER_COMPILER" test-sqlite-testfixture --clang clang --tree "$directory/$tree" --tcl "$directory/$tree" --directory "$directory" \
+        > "$directory/$tree.txt" 2>&1; then exit 1; fi
+    grep -q "^test-sqlite-testfixture: --tier1's testfixture: built$" "$directory/$tree.txt"
+done
+grep -q "^test-sqlite-testfixture: --tape's testfixture: the tape path wrote 2 of its 2 units' objects, sqlite3.c's among them$" "$directory/taken.txt"
+grep -q "^test-sqlite-testfixture: --tape's testfixture: built$" "$directory/taken.txt"
+grep -q "^test-sqlite-testfixture: --tape's run: ended (status 0)$" "$directory/taken.txt"
+grep -q "^test-sqlite-testfixture: clang -O0's testfixture ran no script (FAILED)$" "$directory/taken.txt"
+grep -q "^test-sqlite-testfixture: --tape's testfixture: the tape path wrote 1 of its 2 units' objects$" "$directory/left.txt"
+grep -q "^test-sqlite-testfixture: --tape's testfixture: built, but the tape path left sqlite3.c (FAILED)$" "$directory/left.txt"
+if grep -q "run: ended" "$directory/left.txt"; then exit 1; fi
 tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 "$BUSTER_COMPILER" test-sqlite-testfixture --clang clang --tree build/sqlite --tcl "$tcl" --amalgamation "$BUSTER_CORPUS/sqlite/sqlite3.c" \
     --subset tests/sqlite/testfixture-subset.txt --jobs "${CORES:-4}" --directory build
 == Test the direct path's executables [8 CPUs]
 "$BUSTER_COMPILER" test-executable
+== Test the fused direct-to-object compiler [1 CPU]
+# #2850: a plain -c's compiler of one pass (c_direct.c). Its sources compile to well-formed objects; what it must leave
+# to the full compiler writes nothing; and its lexer's tokens do not depend on where the text falls in the lexer's
+# 64-byte blocks: 105 token sequences at each of 131 offsets after the last comment or literal before them, between six
+# separators, with an inactive group whose lines meet the skipper's blocks at each offset too.
+"$BUSTER_COMPILER" test-direct
+== Test the tape path [1 CPU]
+# #3743: a plain -c's one-core compiler built for throughput (c_tape.c), opt-in with --tape. Small programs compiled
+# by it are loaded and run in the test's process against frozen results, clang's for the same sources; each is compiled
+# again at three small window sizes and must be the same bytes; the units it must leave are left with nothing written;
+# and a generated unit of 1,500 functions crosses the windows of the usual size. (docs/commands/tape.md counts them.)
+# With -g (its second unit, c_tape_g.c) each program's object is the plain one with debug sections added, the same
+# bytes at every window size, and its DWARF is read by the test's own reader (forms, references, nesting, each
+# function's range against its symbol, names on their lines, rows that rise) and, with --cross-check, by
+# llvm-dwarfdump --verify; five programs call back into the test from lines they mark, where it reads their frames as
+# a debugger would, against frozen texts.
+"$BUSTER_COMPILER" test-tape --cross-check
+== Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
+# #3577: every C file under tests/ compiled with -c by default, which the direct path takes where it can and leaves to
+# the full pipeline where it can't, and with --no-direct, the full pipeline alone: each must exit alike and print the
+# same bytes, so that the direct path's diagnostics are the full pipeline's. The direct path must compile 260 of them
+# itself (285 of 4,578 on 2026-11-25), or the comparison would leave it out. In a sanitizer row, each compile runs
+# under the row's sanitizer, and a report of it is a difference.
+"$BUSTER_COMPILER" test-direct --differential --jobs "${CORES:-4}" --direct-floor 260 tests
+== Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
+# #3818 (#3817's step 0): every C file under tests/ and c-testsuite's programs compiled with --tape -c, which the tape
+# path takes where it can and leaves to the paths behind it where it can't, and with --no-direct, the full pipeline
+# alone, both with the frozen corpus's pinned predefines and headers, so that the counts are the same on every host.
+# Where the tape path writes a unit it must print what the full pipeline prints; until it can tell (#3817's step 1)
+# some don't. Their count may not rise above --tape-ceiling, and the units it writes with the full pipeline's silent
+# output may not fall below --tape-floor; a change of the tape path that lowers the first or raises the second moves
+# its pin with it (the run prints the new value). tests/'s ceiling has 20 of room for fixtures other changes add (292
+# differed with #3820's first checks), so that they don't stop at this row. docs/commands/tape.md has the row.
+test -f build/c-testsuite/tests/single-exec/00001.c
+corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
+    -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
+"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 183 --tape-floor 485 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 3 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 == Test the lanes [8 CPUs]
 "$BUSTER_COMPILER" test-lanes
 == Test the per-file jobs on the repository's sources, flat [8 CPUs]
@@ -132,6 +221,13 @@ tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 # The heading is the parallel runner's scheduling budget, not an affinity mask: the command's children each take up
 # to eight lanes, so declaring two CPUs let the runner co-schedule other two-CPU commands on the same cores.
 "$BUSTER_COMPILER" test-check-units --corpus build/c-testsuite/tests/single-exec
+# #3070: the root image's units, which each leave the preprocessor's state another way (predefined macros changed,
+# undefined, pushed and poisoned, macros of their own by the hundred, headers read once, lines moved, a fatal include),
+# each after the others on one lane, from the lane's root image: every object and diagnostic its own alone, and under
+# --poison-arenas every byte the root keeps the image's after each unit. Then the units with syntax errors, one of
+# which the checker reads through a copy of the preprocessor (the root dropped and captured again).
+"$BUSTER_COMPILER" test-check-units --corpus tests/units/root-image --option --lanes --option 1
+"$BUSTER_COMPILER" test-check-units --corpus tests/units/root-image/errors --option --lanes --option 1
 == Test the driver's commands of several source files [8 CPUs]
 # #152: generated programs of several units, and one of synth's shape, compiled by one command into executables
 # that run as clang's builds of them do and define what cc's links of their units' objects do, at every lane count
@@ -152,6 +248,31 @@ mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
 test "${#host_flags[@]}" -gt 0
 clang -std=c17 -O2 "${host_flags[@]}" -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/multicore.c -o build/test-driver-multicore
 ./build/test-driver-multicore "$BUSTER_COMPILER"
+== Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
+# #2850: a warm arena (lane.c's arena_reserve_warm, docs/arena-memory.md) holds an earlier compile's bytes where an
+# ordinary arena's are zero, so code that read a byte of one before writing it would give an object that depends on
+# them. BUSTER_TEST_ARENA_FILL=1 has the command's warm arenas hold a pattern instead: each unit's status, diagnostics
+# and object must be the plain compile's.
+unset CPATH C_INCLUDE_PATH
+directory=$(mktemp -d build/warm-arenas.XXXXXX)
+trap 'rm -rf "$directory"' EXIT
+test -f "$BUSTER_CORPUS/sqlite/sqlite3.c"
+test -f build/c-testsuite/tests/single-exec/00001.c
+compiled=0
+for source in "$BUSTER_CORPUS/sqlite/sqlite3.c" build/c-testsuite/tests/single-exec/*.c; do
+    plain=0
+    filled=0
+    "$BUSTER_COMPILER" -c -o "$directory/plain.o" "$source" > "$directory/plain.txt" 2>&1 || plain=$?
+    BUSTER_TEST_ARENA_FILL=1 "$BUSTER_COMPILER" -c -o "$directory/filled.o" "$source" > "$directory/filled.txt" 2>&1 || filled=$?
+    test "$plain" -eq "$filled" || { echo "$source: status $plain plain and $filled filled"; exit 1; }
+    cmp "$directory/plain.txt" "$directory/filled.txt" || { echo "$source: the diagnostics differ"; exit 1; }
+    if [ "$plain" -eq 0 ]; then
+        cmp "$directory/plain.o" "$directory/filled.o" || { echo "$source: the objects differ"; exit 1; }
+        compiled=$((compiled + 1))
+    fi
+done
+echo "warm arenas filled: $compiled units' objects are the plain compiles'"
+test "$compiled" -ge 200
 == Test c-testsuite's programs end to end [4 CPUs]
 # #145: each program checked, lowered, compiled by Tier 0 and linked by the direct path, by the vector paths and
 # the scalar twins, these with the identifiers' ids in another order (#153's --id-order), into the same bytes,
@@ -162,9 +283,15 @@ clang -std=c17 -O2 "${host_flags[@]}" -Wall -Wextra -Werror -fno-strict-aliasing
 # #140 and #138: each program compiled by the driver's --tier1 (each function Tier 1's pipeline takes by Tier 1, the
 # others by Tier 0, with both tiers' unwind tables, #177), by both paths, whose allocators assign registers differently,
 # both programs run; the scalar path's executable the same bytes with the ids in source order and in another (#153).
-# The declared subset must pass. #1116 also reports all Tier 1 function bytes against clang -O0's matching bytes;
-# --code-size implies the object/Clang cross-check and validates the evidence. Lua below is the required size corpus.
-"$BUSTER_COMPILER" test-c-testsuite --tier1 --code-size --clang clang --jobs "$BUSTER_PARALLEL_CPUS" --subset tests/c-testsuite/subset.txt build/c-testsuite
+# The declared subset must pass. #1116 and #2646 also require all Tier 1 function bytes, of objects compiled with
+# --tier1-no-inline, to be at most clang -O0's matching bytes; --check-code-size implies the object/Clang cross-check
+# and validates the evidence.
+"$BUSTER_COMPILER" test-c-testsuite --tier1 --check-code-size --clang clang --jobs "$BUSTER_PARALLEL_CPUS" --subset tests/c-testsuite/subset.txt build/c-testsuite
+== Test -S of c-testsuite's programs against -c and GNU as
+# #1362: each program's -S at Tier 0 and with --tier1, assembled by GNU as into -c's object but for the form contract's
+# normalizations (docs/commands/driver.md's "-S"), then linked from GNU as's object and run. The declared subset must
+# pass.
+"$BUSTER_COMPILER" test-assembly-output --c-testsuite build/c-testsuite --subset tests/c-testsuite/subset.txt
 == Reject unfinished SSA-source runs and preserve normal program exits [4 CPUs]
 # #925: real C preparation/promotions and all three child processes, no expected-output sidecar. Normal return and
 # native exits (including255) pass; alarms, interpreter limits and real record-write failure fail, with every process
@@ -181,6 +308,10 @@ clang -std=c17 -O2 "${host_flags[@]}" -Wall -Wextra -Werror -fno-strict-aliasing
 # promotion makes a block's locals undefined; each block's own locals are assigned and read under one condition, and
 # all three forms must give clang -O0's output.
 "$BUSTER_COMPILER" test-ssa-source --tier1 --generate 24 --seed 141 --lifetimes --clang clang
+# Check same-block values, loop-carried values, an escaped local and a scalar wrapper around an inlined vector body.
+"$BUSTER_COMPILER" test-ssa-source --typed --tier1 --lifetimes --clang clang tests/ir-source/private-values.c
+"$BUSTER_COMPILER" --tier1 --tier1-strict --verify -DBUSTER_TEST_INLINE_VECTOR=1 tests/ir-source/private-values.c -o build/test-tier1-private-vector
+./build/test-tier1-private-vector
 == Test the preprocessor on the repository's translation units against clang [2 CPUs]
 # --clang also preprocesses each unit with clang -E, with clang's predefines for its options, and compares the
 # tokens. -target and its triple (clang's default) go to both. clang's runs go to the job's clang server where it built
@@ -201,8 +332,29 @@ test "${#host_flags[@]}" -gt 0
 "$BUSTER_COMPILER" test-ssa-source --typed tests/interpreter/source.c
 "$BUSTER_COMPILER" test-ssa-source --typed --tier1 -DBUSTER_INTERPRETER_LARGE_WORDS=64 tests/interpreter/source.c
 "$BUSTER_COMPILER" interpret-c tests/interpreter/units-main.c tests/interpreter/units-library.c > build/interpreter-units.out && printf 'typed units: 1\n' | cmp - build/interpreter-units.out
+# #3311: structs and unions passed and returned in registers, by the interpreter's forms and both strict Tier 1 paths
+# against clang's output; and their code: an {int, int}'s fields kept in registers with no frame, and a {long, long}'s
+# result loaded from its slot with no red-zone copy.
+"$BUSTER_COMPILER" test-ssa-source --typed --tier1 --clang clang tests/ir-source/register-aggregates.c
+"$BUSTER_COMPILER" --tier1 --tier1-strict --verify -S -o build/register-aggregates.s tests/ir-source/register-aggregates.c
+if awk '/^add_i2:/,/^\tret/' build/register-aggregates.s | grep -q 'rsp'; then exit 1; fi
+if awk '/^add_l2:/,/^\tret/' build/register-aggregates.s | grep -q -- '-8(%rsp)'; then exit 1; fi
+# #2924: and its result's slot, returned whole and written at one width, is widened for the return alone (SROA's uses
+# scan marks it returned): its eightbytes aren't zeroed first.
+if awk '/^add_l2:/,/^\tret/' build/register-aggregates.s | grep -q 'movq \$0'; then exit 1; fi
+awk '/^add_i2:/,/^\tret/' build/register-aggregates.s | grep -q 'ret'
+# Exact-width call-site parts: small_args's 4- and 12-byte objects stay in registers; its stack holds only n's spill.
+test "$(awk '/^small_args:/,/^\tret/' build/register-aggregates.s | grep -c '(%rsp)')" -le 2
+awk '/^small_args:/,/^\tret/' build/register-aggregates.s | grep -q 'call sum_args'
+# Call sites' argument parts loaded at their own widths: objects that end at an inaccessible page (native only).
+"$BUSTER_COMPILER" --tier1 --tier1-strict -o build/register-aggregates-page-end tests/ir-source/register-aggregates-page-end.c
+build/register-aggregates-page-end > build/register-aggregates-page-end.out && printf 'page end 3615 654\n' | cmp - build/register-aggregates-page-end.out
 == Test native fixed-frame CFI and generated GDB/perf consumers [2 CPUs]
 "$BUSTER_COMPILER" test-unwind --cross-check
+== Test the caret display against clang
+# #2376: tests/carets' command lines, each run by this compiler and by clang with carets on, as both have them by
+# default; their exit statuses and diagnostics, source lines, gutters and carets among them, must be the same bytes.
+"$BUSTER_COMPILER" test-carets
 == Test the preprocessor's cases against clang (part 1 of 4)
 # --clang also preprocesses each case with clang -E and compares the tokens. --part deals the checks (the cases,
 # the header sets, the predefines' option sets in four slices, the fuzz batch's own checks and each of its modes)
@@ -235,32 +387,53 @@ if "$BUSTER_COMPILER" test-preprocessor --part 1/4 --part 2/4; then exit 1; fi
 # clang's runs go to the job's clang server where it built one (#2071), compared as the preprocessor's parts are.
 "$BUSTER_COMPILER" test-parser --clang ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
 "$BUSTER_COMPILER" test-parser --clang --files-only tests/parser-handoff/pragma-heavy.c ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
-== Test the semantic driver's diagnostics and emission against clang (part 1 of 8)
-# --part deals the driver test's checks (sections, and the cases of its two long sweeps) in turn to 8 parts, one CPU
-# each, which the runner packs beside the other commands: alone, the command took 197 s on a hosted runner and 48 s
-# on the 9700X, the list's longest. The eight parts together run each check once. As 4 parts, the first was the TSan
-# rows' longest command and the x86-64 TSan row's floor (1,287 s on the slowest CPU, #2658's lever 5); part K of 4 is
-# parts K and K + 4 of 8, which `costs split` gave each a share of. Buster's runs are this process's, and the oracle
-# clang's go to the job's clang server where it built one (#2071); with BUSTER_DRIVER_DIFFERENTIAL, each also runs as
-# a child, and a difference fails the command.
-"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 1/8 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
-== Test the semantic driver's diagnostics and emission against clang (part 2 of 8)
-"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 2/8 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
-== Test the semantic driver's diagnostics and emission against clang (part 3 of 8)
-"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 3/8 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
-== Test the semantic driver's diagnostics and emission against clang (part 4 of 8)
-"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 4/8 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
-== Test the semantic driver's diagnostics and emission against clang (part 5 of 8)
-"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 5/8 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
-== Test the semantic driver's diagnostics and emission against clang (part 6 of 8)
-"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 6/8 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
-== Test the semantic driver's diagnostics and emission against clang (part 7 of 8)
-"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 7/8 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
-== Test the semantic driver's diagnostics and emission against clang (part 8 of 8)
-"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 8/8 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 1 of 16)
+# --part deals the driver test's checks (sections, and the cases of its long sweeps) to 16 parts by their weights, each
+# to the part that weighs the least so far (CheckDriverPart), one CPU each, which the runner packs beside the other
+# commands: alone, the command took 197 s on a hosted runner and 48 s on the 9700X, the list's longest. The sixteen
+# parts together run each check once. As 4 parts, the first was the TSan rows' longest command and the x86-64 TSan row's
+# floor (1,287 s on the slowest CPU, #2658's lever 5). Dealt in turn to 8 parts, one held the semantic recovery sweep
+# whole (188 s of the 1,206 s the parts took on a 4-CPU Xeon VM) and took 511–535 s of the 600 s limit on hosted
+# runners, and on a slower one a merge candidate's timed out (#3399); part K of 8 is parts K and K + 8 of 16, which
+# `costs split` gave each half of. Buster's runs are this process's, and the oracle clang's go to the job's clang server
+# where it built one (#2071); with BUSTER_DRIVER_DIFFERENTIAL, each also runs as a child, and a difference fails the
+# command.
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 1/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 2 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 2/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 3 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 3/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 4 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 4/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 5 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 5/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 6 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 6/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 7 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 7/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 8 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 8/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 9 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 9/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 10 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 10/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 11 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 11/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 12 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 12/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 13 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 13/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 14 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 14/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 15 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 15/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+== Test the semantic driver's diagnostics and emission against clang (part 16 of 16)
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --part 16/16 --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
 == Check narrow-unsigned sign comparisons and admitted deferred diagnostics [2 CPUs]
-# This focused route compiles two bodies, requests two lanes and asserts the reported deferred admission.
+# Both common-warning suites share this grant: they compile independent bodies, request two lanes and assert the
+# reported deferred admission. Ordinary driver parts cover the uninitialized cases' default and scalar routes.
 "$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --sign-compare-only --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
+"$BUSTER_COMPILER" test-checker-driver --executable "$BUSTER_COMPILER" --uninitialized-only --in-process ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER"} ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}
 == Test the per-file jobs on the frozen musl units
 # #262's corpora: musl's 1,355 units with its build's options, the cache filled on 1, 2, 3 and 8 lanes and with
 # the ids in another order, as test-files does for the repository's units.
@@ -417,9 +590,10 @@ musl="$corpus/libc/musl"
 == Run #139's passes by both versions on every function of c-testsuite's programs and the frozen SQLite and musl sources
 # #139: each function lowered and promoted as test-ir-source does, then SROA, #866's solver, the optimizer's SCCP, dead-code
 # removal and CFG cleanup alone and together (and with Tier 1's layout and identities), value numbering with memory (#2718)
-# alone and with Tier 1's set, LICM, and each caller's unit
+# alone and with Tier 1's set, and each caller's unit
 # inlining, each by its vector and scalar versions, which must agree: exactly, and the solver against its exact oracle
-# and, semantically, its scalar twin (ir_source_passes.c).
+# and, semantically, its scalar twin; and LICM, one path since #2924, whose result moves nothing more when given back to
+# it (#2979; ir_source_passes.c).
 unset CPATH C_INCLUDE_PATH
 export SOURCE_DATE_EPOCH=1792454400
 corpus=$BUSTER_CORPUS
@@ -485,8 +659,7 @@ test "${#flags[@]}" -gt 0
 objects=$(mktemp -d)
 "$BUSTER_COMPILER" --lanes 1 --verify -c "${flags[@]}" -o "$objects/selected.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
 "$BUSTER_COMPILER" --lanes 1 --verify --lower-all -c "${flags[@]}" -o "$objects/all.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-"$BUSTER_COMPILER" --scalar --lanes 1 --verify --lower-all -c "${flags[@]}" -o "$objects/all-scalar.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-cmp "$objects/all.o" "$objects/all-scalar.o"
+"$BUSTER_COMPILER" test-lowering-templates "${flags[@]}" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
 rm -r "$objects"
 else
 printf 'SKIP: main.c -c compiles (the TSan/MSan rows run them alone after the suite; docs/ci.md)\n'
@@ -664,6 +837,10 @@ corpus=$BUSTER_CORPUS
 "$BUSTER_COMPILER" test-checker-corpus --clang clang --deferred 8 --symbols --report build/checker-sqlite.tsv --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c"
 == Test the scalar and AVX-512 assembly frontends
 "$BUSTER_COMPILER" test-assembler --cross-check
+== Test the assembly sink against GNU as
+# #1362: hand-built units printed as AT&T assembly (the sink -S is to write), and every form the matcher admits,
+# assembled by GNU as into the object writer's sections, symbols and relocations and the encoder's bytes.
+"$BUSTER_COMPILER" test-assembly-output --cross-check
 == Assemble a .s and a .S file that -c comes before
 # #652: a first argument that starts with '-' goes to the source commands at once, past the units' chains of command
 # names, but for the assembler's -c of a .s or .S file (main_assembly_source). Each assembles, the .S preprocessed, and
@@ -731,6 +908,10 @@ if "$BUSTER_COMPILER" test-preprocessor --compare-clang tests/preprocessor-oracl
 "$BUSTER_COMPILER" test-x86-target
 == Test local SSA construction and its memory interpreter
 "$BUSTER_COMPILER" test-ssa
+# #2924: a function of 2,200 nested goto loops (labels H0 to H2199, then their backward gotos in reverse) lists about
+# 4.8 M dominance-frontier pairs, past the dense constructor's budget: its promotion takes the bounded construction.
+awk 'BEGIN { print "int ladder(int lim)\n{\n    int n = 0;\n    int m = 0;"; for (j = 0; j < 2200; j += 1) printf "H%d:\n    n += 1;\n", j; for (j = 2199; j >= 0; j -= 1) printf "    if (n < lim)\n    {\n        m ^= n;\n        goto H%d;\n    }\n", j; print "    return m;\n}" }' > build/ssa-ladder.c
+"$BUSTER_COMPILER" -c --tier1 --tier1-strict --verify -o build/ssa-ladder.o build/ssa-ladder.c
 == Test the independent preprocessor fuzz harness in C23
 "$BUSTER_COMPILER" test-preprocessor-fuzz --std c23
 == Test the x86 semantics
@@ -746,8 +927,8 @@ if "$BUSTER_COMPILER" test-preprocessor --compare-clang tests/preprocessor-oracl
 # libc_nonshared.a's members, with readelf's.
 "$BUSTER_COMPILER" test-import --cross-check
 == Test Make dependency-rule serialization
-# #805's serializer, standalone until the driver calls it: the native build's AVX-512BW path (the host's alone since
-# #2924) over generated names against an independent quoting implementation, guarded tails, malformed records and
+# #805's serializer, standalone until the driver calls it: the native build's AVX-512 scan (VBMI's vpermb; the host's
+# alone since #2924) over generated names against an independent quoting implementation, guarded tails, malformed records and
 # capacities, and --oracle's -MT/-MQ target rules against the installed gcc and clang's -MM output.
 clang -std=c17 -O2 -march=native -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Wextra -Werror tests/driver/dependency_rule.c -o build/test-dependency-rule-native
 ./build/test-dependency-rule-native --oracle
@@ -798,6 +979,13 @@ errors=$(mktemp)
 directory=$(mktemp -d)
 if "$BUSTER_COMPILER" measure-tier1-programs --runs 1 > /dev/null 2> "$errors"; then exit 1; fi
 grep -q '^usage: measure-tier1-programs --clang PATH' "$errors"
+# #138: --compiles takes a count of rounds, and the timed compiles have nothing to build with --sizes-only.
+if "$BUSTER_COMPILER" measure-tier1-programs --compiles 0 --clang clang --sqlite "$directory/none" --speedtest "$directory/none" --lua "$directory/none" \
+    --scripts "$directory/none" --directory "$directory" > /dev/null 2> "$errors"; then exit 1; fi
+grep -q '^usage: measure-tier1-programs --clang PATH' "$errors"
+if "$BUSTER_COMPILER" measure-tier1-programs --sizes-only --compiles 1 --clang clang --sqlite "$directory/none" --lua "$directory/none" \
+    --directory "$directory" > /dev/null 2> "$errors"; then exit 1; fi
+grep -q '^usage: measure-tier1-programs --clang PATH' "$errors"
 if "$BUSTER_COMPILER" measure-tier1-programs --runs 1 --clang clang --sqlite "$directory/none" --speedtest "$directory/none" --lua "$directory/none" \
     --scripts "$directory/none" --directory "$directory" > "$errors" 2>&1; then exit 1; fi
 grep -q "^measure-tier1-programs: Tier 0's builds FAILED$" "$errors"
@@ -815,10 +1003,10 @@ clang -std=c17 -O2 "${host_flags[@]}" -Wall -Wextra -Werror -fno-strict-aliasing
 ./build/test-driver-tier1-code-size "$BUSTER_COMPILER" clang
 # #1116 is a deterministic object-size bound, independent of the machine's timing. Reuse this row's compiler and
 # frozen SQLite, and Lua 5.4.8 from the run's verified offline input bundle; include luac.c, not only the interpreter.
-# Enforce the issue's Lua corpus bound. SQLite's size status remains visible with enforced=0.
+# Enforce #1116's Lua corpus bound and #2646's SQLite one.
 directory=$(mktemp -d)
 bash tools/ci/hosted-offline.sh lua "$directory/lua"
-"$BUSTER_COMPILER" measure-tier1-programs --sizes-only --check-code-size=lua --clang clang --sqlite "$BUSTER_CORPUS/sqlite" \
+"$BUSTER_COMPILER" measure-tier1-programs --sizes-only --check-code-size --clang clang --sqlite "$BUSTER_CORPUS/sqlite" \
     --lua "$directory/lua/src" --directory "$directory"
 rm -rf "$directory"
 == Measure the frames and keep the frame pointer on request
@@ -831,7 +1019,7 @@ rm -rf "$directory"
 # make an 80-byte frame, resolved. A command without files prints its usage and fails.
 directory=$(mktemp -d)
 printf 'int g(char*);\nint f(int x) { char b[4096]; b[x & 4095] = 1; return g(b); }\nint leaf(int x) { return x + 1; }\n' > "$directory/f.c"
-"$BUSTER_COMPILER" -c -o "$directory/t0.o" "$directory/f.c"
+"$BUSTER_COMPILER" --no-direct -c -o "$directory/t0.o" "$directory/f.c"
 "$BUSTER_COMPILER" -c -fno-omit-frame-pointer -o "$directory/t0fp.o" "$directory/f.c"
 "$BUSTER_COMPILER" --tier1 --tier1-strict -c -fno-omit-frame-pointer -o "$directory/t1fp.o" "$directory/f.c"
 "$BUSTER_COMPILER" --tier1 --tier1-strict -c -fno-omit-frame-pointer -momit-leaf-frame-pointer -o "$directory/t1leaf.o" "$directory/f.c"
@@ -943,6 +1131,87 @@ test "$("$BUSTER_COMPILER" test-ir-source --print fetched tests/ir-source/atomic
 # 64-bit operations and 128-bit products; the program runs in the IR's forms, the typed stream's interpreter and Tier 1.
 "$BUSTER_COMPILER" test-ir-source --dominators tests/ir-source/overflow-builtins.c
 "$BUSTER_COMPILER" test-ssa-source --typed --tier1 --clang clang tests/ir-source/overflow-builtins.c
+== Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
+# #3310: each volatile lvalue's load and store is the typed stream's marked LOAD, STORE or SET and the IR's volatile
+# access (#3329: a volatile aggregate's copy, a marked COPY, its pieces), and an empty asm statement's "memory" clobber a
+# signal fence; the program runs in the IR's forms, the typed
+# stream's interpreter and Tier 1 against clang.
+"$BUSTER_COMPILER" test-ir-source --dominators tests/ir-source/volatiles.c
+"$BUSTER_COMPILER" test-ssa-source --typed --tier1 --clang clang tests/ir-source/volatiles.c
+objects=$(mktemp -d)
+# Each function's accesses, lowered and promoted: every one is volatile, and each barrier is its fence.
+for counted in stored_twice:8 read_twice:4 discarded:4 bit_fields:12 updated:10 incremented:10 element:8 member:10 mapped:6 \
+    floating:18 wide:6 packed:16 pointer:6 counted:4 barrier:0 barrier_operand:0 copied:16 assigned:16 \
+    complex_update:18 quad_update:18 limb_update:18 parts:12 asm_operand:10; do
+    name=${counted%%:*}
+    "$BUSTER_COMPILER" test-ir-source --print "$name" tests/ir-source/volatiles.c > "$objects/$name.ir"
+    test "$(grep -cE 'align=[0-9]+ volatile' "$objects/$name.ir")" -eq "${counted#*:}"
+done
+for name in barrier barrier_operand; do
+    test "$("$BUSTER_COMPILER" test-ir-source --print "$name" tests/ir-source/volatiles.c | grep -c 'fence.void seq_cst signal')" -eq 2
+done
+# Value numbering with memory and the other opt-in passes keep every access outside the frame that the default passes
+# emit (they merged, forwarded and dropped them).
+"$BUSTER_COMPILER" --tier1 --tier1-strict -c tests/ir-source/volatiles.c -o "$objects/default.o"
+"$BUSTER_COMPILER" --tier1 --tier1-strict --tier1-passes=+all -c tests/ir-source/volatiles.c -o "$objects/all.o"
+for name in stored_twice read_twice discarded bit_fields updated incremented element member mapped floating wide packed pointer counted \
+    barrier barrier_operand copied assigned complex_update quad_update limb_update parts asm_operand; do
+    for build in default all; do
+        objdump -d --no-show-raw-insn --disassemble="$name" "$objects/$build.o" | grep '(' | grep -vcE '%rsp|%rbp|lea ' > "$objects/$name.$build" || true
+    done
+    cat "$objects/$name.all"
+    cmp "$objects/$name.default" "$objects/$name.all"
+done
+test "$(cat "$objects/read_twice.all")" -eq 2
+test "$(cat "$objects/barrier.all")" -eq 2
+test "$(cat "$objects/copied.all")" -eq 4
+test "$(cat "$objects/asm_operand.all")" -eq 5
+# #3329: a volatile vector's accesses and a bool vector's copies, by the IR's forms and Tier 1 (the typed stream's
+# interpreter runs no vector), counted as above, at the default target and at x86-64-v4, whose 64-byte vector the IR
+# takes.
+"$BUSTER_COMPILER" test-ir-source --dominators tests/ir-source/volatile-vectors.c
+"$BUSTER_COMPILER" test-ssa-source --tier1 --clang clang tests/ir-source/volatile-vectors.c
+for counted in vector:4 vector_through:8 truth_vector:8; do
+    name=${counted%%:*}
+    "$BUSTER_COMPILER" test-ir-source --print "$name" tests/ir-source/volatile-vectors.c > "$objects/$name.ir"
+    test "$(grep -cE 'align=[0-9]+ volatile' "$objects/$name.ir")" -eq "${counted#*:}"
+done
+"$BUSTER_COMPILER" test-ir-source -march=x86-64-v4 --print vector_wide tests/ir-source/volatile-vectors.c > "$objects/vector_wide.ir"
+test "$(grep -cE 'align=[0-9]+ volatile' "$objects/vector_wide.ir")" -eq 4
+for march in x86-64 x86-64-v4; do
+    "$BUSTER_COMPILER" --tier1 --tier1-strict -march="$march" -c tests/ir-source/volatile-vectors.c -o "$objects/default.o"
+    "$BUSTER_COMPILER" --tier1 --tier1-strict -march="$march" --tier1-passes=+all -c tests/ir-source/volatile-vectors.c -o "$objects/all.o"
+    for name in vector vector_through vector_wide truth_vector; do
+        for build in default all; do
+            objdump -d --no-show-raw-insn --disassemble="$name" "$objects/$build.o" | grep '(' | grep -vcE '%rsp|%rbp|lea ' > "$objects/$name.$build" || true
+        done
+        cat "$objects/$name.all"
+        cmp "$objects/$name.default" "$objects/$name.all"
+    done
+    test "$(cat "$objects/vector.all")" -eq 2
+done
+test "$(cat "$objects/vector_wide.all")" -eq 2
+# A volatile object in %gs's space: a complex update's copies and a struct's assignment and read, each piece a volatile
+# access through %gs (check_lower_copy_segmented), in both printed forms; the passes keep every %gs access.
+for counted in complex_update:4 assigned:4 read:4; do
+    name=${counted%%:*}
+    "$BUSTER_COMPILER" test-ir-source --print "$name" tests/ir-source/volatile-segments.c > "$objects/$name.ir"
+    test "$(grep -cE 'align=[0-9]+ volatile gs' "$objects/$name.ir")" -eq "${counted#*:}"
+    test "$(grep -cE 'align=[0-9]+ gs' "$objects/$name.ir")" -eq 0
+done
+"$BUSTER_COMPILER" --tier1 --tier1-strict -c tests/ir-source/volatile-segments.c -o "$objects/default.o"
+"$BUSTER_COMPILER" --tier1 --tier1-strict --tier1-passes=+all -c tests/ir-source/volatile-segments.c -o "$objects/all.o"
+for name in complex_update assigned read; do
+    for build in default all; do
+        objdump -d --no-show-raw-insn --disassemble="$name" "$objects/$build.o" | grep -c '%gs:' > "$objects/$name.$build" || true
+    done
+    cat "$objects/$name.all"
+    cmp "$objects/$name.default" "$objects/$name.all"
+done
+test "$(cat "$objects/complex_update.all")" -eq 2
+test "$(cat "$objects/assigned.all")" -eq 2
+test "$(cat "$objects/read.all")" -eq 2
+rm -r "$objects"
 == Test deferred-body source-position environments
 "$BUSTER_COMPILER" test-environments
 == Test experimental Tier 1 scheduling, model coverage and native execution
@@ -953,8 +1222,81 @@ test "$("$BUSTER_COMPILER" test-ir-source --print fetched tests/ir-source/atomic
 "$BUSTER_COMPILER" test-ir-licm
 "$BUSTER_COMPILER" test-ir-unroll
 "$BUSTER_COMPILER" test-ir-sroa
+# #3309: loop store motion's fixtures against the interpreter as they are, promoted and optimized, and its faults.
+"$BUSTER_COMPILER" test-ir-store-motion
 # #2743: the loop vectorizer's fixtures by both paths at 16, 32 and 64 bytes against the interpreter, and its mutants.
 "$BUSTER_COMPILER" test-ir-vectorize
+# #2805: compare the C reductions built by the Tier 1 vectorizer and Clang.
+objects=$(mktemp -d)
+kernels=tests/ir/vectorize/minmax.c
+"$BUSTER_COMPILER" --tier1 --tier1-passes=+vectorize --tier1-strict --tier1-report --verify -march=x86-64-v4 -c "$kernels" -o "$objects/buster.o"
+objdump -d -M intel --no-show-raw-insn --disassemble=max_if_i32 "$objects/buster.o"
+clang -O2 -march=x86-64-v4 -c "$kernels" -o "$objects/clang.o"
+for impl in buster clang; do
+    clang -O2 tests/ir/vectorize/minmax-main.c "$objects/$impl.o" -o "$objects/$impl"
+    "$objects/$impl" > "$objects/$impl.out"
+done
+diff -u "$objects/clang.out" "$objects/buster.out"
+wc -l "$objects/buster.out"
+for kind in min max; do
+    for spelling in if cond; do
+        for sign in i32 u32; do
+            symbol=${kind}_${spelling}_${sign}
+            op=vp${kind}sd
+            if [ "$sign" = u32 ]; then op=vp${kind}ud; fi
+            objdump -d -M intel --no-show-raw-insn --disassemble="$symbol" "$objects/buster.o" > "$objects/$symbol.s"
+            grep -E "[[:space:]]$op[[:space:]]+zmm" "$objects/$symbol.s"
+            grep -E "[[:space:]]$op[[:space:]]+xmm" "$objects/$symbol.s"
+        done
+    done
+done
+for symbol in max_volatile max_inline_volatile; do
+    objdump -d -M intel --no-show-raw-insn --disassemble="$symbol" "$objects/buster.o" > "$objects/$symbol.s"
+    cat "$objects/$symbol.s"
+    if grep -E '[xyz]mm[0-9]+' "$objects/$symbol.s"; then exit 1; fi
+    # The condition and its winning arm each read the array. The inline control must exercise the inlined path.
+    test "$(grep -c 'DWORD PTR' "$objects/$symbol.s")" -ge 2
+    if grep -E '[[:space:]]call[[:space:]]' "$objects/$symbol.s"; then exit 1; fi
+done
+# -vectorize turns the pass off (#2743: on by default), and the available horizontal reductions require EVEX.
+"$BUSTER_COMPILER" --tier1 --tier1-passes=-vectorize --tier1-strict -march=x86-64-v4 -c "$kernels" -o "$objects/off.o"
+"$BUSTER_COMPILER" --tier1 --tier1-strict -march=x86-64-v3 -c "$kernels" -o "$objects/v3.o"
+objdump -d "$objects/off.o" "$objects/v3.o" > "$objects/scalar.s"
+if grep -E 'v?p(min|max)[su]d' "$objects/scalar.s"; then exit 1; fi
+# The default is the pass's: --tier1 alone gives +vectorize's object.
+"$BUSTER_COMPILER" --tier1 --tier1-strict -march=x86-64-v4 -c "$kernels" -o "$objects/default.o"
+cmp "$objects/buster.o" "$objects/default.o"
+rm -r "$objects"
+# #2808: affine streams in both directions, shared struct fields, exact sparse writes, alias fallback and page
+# boundaries against Clang -O0. Huge sparse mappings also require signed qword gather/scatter indices.
+objects=$(mktemp -d)
+trap 'rm -rf "$objects"' EXIT
+mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
+clang -std=c17 -O0 -fno-strict-aliasing "${sanitizer_flags[@]}" -DBUSTER_STRIDED_SUBJECT -DBUSTER_STRIDED_REFERENCE -c tests/driver/tier1_strided.c -o "$objects/reference.o"
+for target in x86-64 x86-64-v3 x86-64-v4 znver5; do
+    "$BUSTER_COMPILER" --tier1 --tier1-strict --tier1-passes=+vectorize --verify -O2 -fno-strict-aliasing -march="$target" -DBUSTER_STRIDED_SUBJECT -c tests/driver/tier1_strided.c -o "$objects/subject.o"
+    clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/tier1_strided.c "$objects/reference.o" "$objects/subject.o" -o "$objects/test"
+    "$objects/test"
+    if [ "$target" = x86-64-v4 ] || [ "$target" = znver5 ]; then
+        objdump -d --disassemble=checked_huge_i32 "$objects/subject.o" > "$objects/huge-i32.s"
+        objdump -d --disassemble=checked_huge_i64 "$objects/subject.o" > "$objects/huge-i64.s"
+        grep -q 'vpgatherqd' "$objects/huge-i32.s"
+        grep -q 'vpscatterqd' "$objects/huge-i32.s"
+        grep -q 'vpgatherqq' "$objects/huge-i64.s"
+        grep -q 'vpscatterqq' "$objects/huge-i64.s"
+    fi
+    if [ "$target" = znver5 ]; then
+        # VBMI is required for byte permutes. Prove both protected-page kernels reach the sparse vector path.
+        for function in checked_page_stride_u8 checked_page_reverse_u8; do
+            objdump -d --disassemble="$function" "$objects/subject.o" > "$objects/sparse-byte.s"
+            grep -Eq 'vperm[ti]2b' "$objects/sparse-byte.s"
+            grep -Eq 'vmovdqu8[[:space:]].*\),[[:space:]]*%[xyz]mm[0-9]+\{%k[1-7]\}' "$objects/sparse-byte.s"
+            grep -Eq 'vmovdqu8[[:space:]]+%[xyz]mm[0-9]+,[[:space:]]*.*\)\{%k[1-7]\}' "$objects/sparse-byte.s"
+        done
+    fi
+done
+rm -r "$objects"
+trap - EXIT
 "$BUSTER_COMPILER" test-ir-inline
 == Test dataflow bitsets
 "$BUSTER_COMPILER" test-dataflow
@@ -980,7 +1322,9 @@ clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags
 == Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 # #2554: the subject compiles at Tier 1 with no fallback, by both host paths, and runs against Clang's oracle; objdump
 # checks that the truth values became branches, constants are stores' immediates, no shift by zero is left, each
-# computed goto has its own indirect jump, (#2676) each select of a comparison is a cmov of its flags, with no setcc, and
+# computed goto has its own indirect jump, (#2676) each select of a comparison is a cmov of its flags, with no setcc,
+# (#2791) a select of a floating comparison by <, <=, > or >= a cmov of its ucomis's flags, on NaN and signed-zero
+# operands, (#2922) one of == or != two cmovs, the parity flag's too, unless its values recur through it, and
 # (#2745) no object a vector's value writes whole is zeroed first.
 mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/tier1_patterns.c -o build/test-driver-tier1-patterns
@@ -997,3 +1341,11 @@ clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags
 mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/tier1_symbols.c -o build/test-driver-tier1-symbols
 ./build/test-driver-tier1-symbols "$BUSTER_COMPILER" "$(command -v clang)"
+== Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
+# #3309: loops over globals in every shape the pass takes or refuses, strictly at Tier 1 with the pass and without it on
+# both host paths, each program's lines Clang -O0's; the report's counts; the issue's kernel with one load and one store
+# of each global; and which declarations' objects the emission lists (a definition of the unit's, not a weak, aliased,
+# preemptible, asm-labeled, section, common, volatile or thread-local one).
+mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/tier1_store_motion.c -o build/test-driver-tier1-store-motion
+./build/test-driver-tier1-store-motion "$BUSTER_COMPILER" "$(command -v clang)"

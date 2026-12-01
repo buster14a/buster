@@ -31,6 +31,31 @@ static bool check_input_vla_runtime_size(const TypeTable* types, TypeId type)
 
 // A known non-ICE value still denotes a VLA in block/prototype/type-name contexts. File declarations and
 // record members instead use Clang's constant-array folding extension, with its default-on context warning.
+// The `(` of the compound literal whose type name holds the declarator `open` opens, or BUSTER_CHECK_NONE: a compound literal
+// can't have a variable array's type, so clang folds its bound, as a file-scope declarator's (#2252: `(int[(1, 2)]){ 3 }`
+// in a body), its warning at that `(`.
+static uint32_t check_input_vla_compound(const CheckInputReader* reader, uint32_t open)
+{
+    const Parser* parser = reader->parser;
+    uint32_t compound = BUSTER_CHECK_NONE;
+    for (uint32_t token = open, steps = 0; token < parser->tokens.count && steps < parser->tokens.count; steps += 1)
+    {
+        const uint8_t role = parser->tree.roles[token];
+        const bool other = role == PARSE_ROLE_CLOSE_STRUCT || role == PARSE_ROLE_CLOSE_SIZEOF || role == PARSE_ROLE_CLOSE_CAST ||
+                           role == PARSE_ROLE_CLOSE_SPECIFIER || role == PARSE_ROLE_CLOSE_KEYWORD || role == PARSE_ROLE_CLOSE_BODY ||
+                           role == PARSE_ROLE_CLOSE_BLOCK;
+        compound = role == PARSE_ROLE_CLOSE_COMPOUND ? token : compound;
+        token = other || role == PARSE_ROLE_CLOSE_COMPOUND ? parser->tokens.count : parser->tree.parents[token];
+    }
+    // Its `(`, the opener before `open` whose closer it is.
+    uint32_t opener = BUSTER_CHECK_NONE;
+    for (uint32_t t = open; compound < parser->tokens.count && opener == BUSTER_CHECK_NONE && t-- > 0;)
+    {
+        opener = parser->tokens.kinds[t] == PARSE_KIND_L_PAREN && parser->tree.parents[t] == compound ? t : BUSTER_CHECK_NONE;
+    }
+    return opener;
+}
+
 static bool check_input_vla_force_constant(const CheckInputReader* reader, uint32_t open, bool parameter)
 {
     const Parser* parser = reader->parser;
@@ -40,7 +65,7 @@ static bool check_input_vla_force_constant(const CheckInputReader* reader, uint3
     for (uint32_t token = open, steps = 0; !parameter && token < parser->tokens.count && steps < parser->tokens.count; steps += 1)
     {
         const uint8_t role = parser->tree.roles[token];
-        if (role == PARSE_ROLE_CLOSE_STRUCT)
+        if (role == PARSE_ROLE_CLOSE_STRUCT || role == PARSE_ROLE_CLOSE_COMPOUND)
         {
             force = true;
             break;
@@ -79,7 +104,7 @@ static bool check_input_vla_defines(const CheckInputReader* reader, uint32_t fir
             const uint32_t after = parser->tree.parents[token] + 1;
             region_end = after > region_end ? after : region_end;
         }
-        if ((kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM) && reader->tag_types[token] == 0)
+        if ((kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM) && check_input_memo_get(reader, reader->tag_types, token) == 0)
         {
             const uint32_t body = check_input_tag_body(parser, token, end);
             const bool definition = body < end && parser->tokens.kinds[body] == PARSE_KIND_L_BRACE;
@@ -91,12 +116,10 @@ static bool check_input_vla_defines(const CheckInputReader* reader, uint32_t fir
 }
 
 // Whether a block-scope array's bound has a statement expression that holds more than expression statements (#1447): a
-// declaration (`[({ int k = n; k + 1; })]`), an if, a loop, a jump, a label or a block, at any depth, which only the walk
-// reads (check_input_region_prepare), in source order with the bound's other names. Such a bound is no integer constant
-// expression, so that the array is variable, and the walk checks and evaluates it whole, without the constant reader,
-// whose names would bind before the statements' declarations. A scan of the bound's tokens and its blocks' statements,
-// in a rare form's declarators only (those with a statement expression in a bound).
-static bool check_input_vla_walked(const CheckInputReader* reader, uint32_t open, uint32_t first, uint32_t end, bool parameter)
+// declaration (`[({ int k = n; k + 1; })]`), an if, a loop, a jump, a label or a block, at any depth. The source
+// walk binds its declarations before using the bound. Automatic arrays evaluate these bounds at runtime. Members
+// need a constant extent, so their declarator resumes after that walk and reads the bound with the captured names.
+static bool check_input_vla_statements(const CheckInputReader* reader, uint32_t first, uint32_t end)
 {
     const Parser* parser = reader->parser;
     bool statements = false;
@@ -119,7 +142,7 @@ static bool check_input_vla_walked(const CheckInputReader* reader, uint32_t open
             }
         }
     }
-    return statements && !parameter && reader->function_body != BUSTER_CHECK_NONE && !check_input_vla_force_constant(reader, open, parameter);
+    return statements;
 }
 
 // Whether the array declarator that `open` opens derives the declared entity itself: only array declarators and
@@ -199,8 +222,8 @@ static uint32_t check_input_vla_initializer_element(const CheckInputReader* read
 }
 
 // clang's error for a variable-length array that a bound makes where none can be (`open` its declarator's `[`, `name`
-// the declarator's name or BUSTER_CHECK_NONE in a type name), when the reader has no report yet: a member's, at its
-// name; a declarator's at file scope, at its name; a sizeof's type name in a file-scope initializer, at the
+// the declarator's name or BUSTER_CHECK_NONE in a type name), when the reader has no report yet: a declarator's at
+// file scope, at its name; a sizeof's type name in a file-scope initializer, at the
 // initializer's element. Elsewhere (a cast's or typeof's type name) the caller's report stays.
 // The construct whose group holds the declarator `open` opens: its closing token's role (a member's, a sizeof's or
 // _Alignof's, a cast's, a specifier's, a keyword's, a body's or a block's), PARSE_ROLE_CLOSE_BODY where there's none, with
@@ -233,12 +256,7 @@ static void check_input_vla_place(CheckInputReader* reader, uint32_t open, uint3
     const bool named = name < parser->tokens.count;
     uint32_t at = BUSTER_CHECK_NONE;
     CheckInputMessage message = CHECK_INPUT_DECLARATION;
-    if (context == PARSE_ROLE_CLOSE_STRUCT && named)
-    {
-        at = name;
-        message = CHECK_INPUT_VLA_FIELD;
-    }
-    else if (context == PARSE_ROLE_CLOSE_SIZEOF && !named && context_token < parser->tokens.count &&
+    if (context == PARSE_ROLE_CLOSE_SIZEOF && !named && context_token < parser->tokens.count &&
              parser->tokens.names[parser->tree.parents[context_token]] == C_NAME_SIZEOF)
     {
         // Not _Alignof's, whose variable type name clang takes at file scope.
@@ -254,7 +272,52 @@ static void check_input_vla_place(CheckInputReader* reader, uint32_t open, uint3
     if (at < parser->tokens.count && reader->output->report_count == 0 && !reader->output->resource)
     {
         check_input_report(reader, at, message);
+        if (message != CHECK_INPUT_CONSTANT_INITIALIZER && reader->output->report_count == 1)
+        {
+            // clang's once the declarator is read (#2252): after its bounds' commas' -Wunused-value, the following
+            // bounds' too, and before its initializer's. The token after its last `]`.
+            uint32_t after = parser->tree.parents[open] + 1;
+            while (after < parser->tokens.count && parser->tokens.kinds[after] == PARSE_KIND_L_SQUARE && parser->tree.parents[after] > after)
+            {
+                after = parser->tree.parents[after] + 1;
+            }
+            reader->output->reports[0].sort = after < parser->tokens.count ? after : 0;
+        }
     }
+}
+
+static bool check_input_vla_remember(CheckInputReader* reader, uint32_t open, uint32_t first, uint32_t end, bool parameter, bool star, bool unevaluated)
+{
+    CheckInput* output = reader->output;
+    const bool room = output->vla_count < output->vla_capacity;
+    output->resource |= !room;
+    if (room)
+    {
+        const uint32_t index = output->vla_count++;
+        output->vlas[index] = (CheckInputVla)
+        {
+            .declaration = BUSTER_CHECK_NONE,
+            .bound_begin = first,
+            .bound_end = end,
+            .bound_node = BUSTER_CHECK_NONE,
+            .body = parameter ? BUSTER_CHECK_NONE : reader->function_body,
+            .scope_begin = open,
+            .scope_end = reader->scope_count != 0 ? reader->scope_ends[reader->scope_count - 1] : end,
+            .evaluated = !parameter && !star && !unevaluated,
+        };
+        // The opener identifies declarator construction; the first bound token identifies type extents.
+        check_input_rare_claim(reader, &reader->vla_bounds[open]);
+        reader->vla_bounds[open] = index + 1;
+        check_input_rare_claim(reader, &reader->vla_bounds[first]);
+        reader->vla_bounds[first] = index + 1;
+        if (!unevaluated)
+        {
+            check_input_rare_claim(reader, &reader->vla_ends[end]);
+            reader->vla_ends[end] = index + 1;
+            check_input_sparse_mark(reader, end, true);
+        }
+    }
+    return room;
 }
 
 // The bound from `first` to `end` (its `]`) of the array declarator that `open` opens. One that defines a struct, union
@@ -263,8 +326,9 @@ static void check_input_vla_place(CheckInputReader* reader, uint32_t open, uint3
 // *definition is the definition's keyword and *job the job, and the caller reads the definition
 // (check_input_tag_definition, or a tag frame of its own) before it calls this again for the bound, which goes on with
 // the job. Otherwise *definition is BUSTER_CHECK_NONE and *job 0.
-static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint32_t first, uint32_t end, uint32_t name, bool parameter, bool star,
-                                  CheckConstantInput** job, uint32_t* definition, uint8_t* kind, uint64_t* extent, bool* zero_length, uint32_t* fold_warning)
+static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint32_t first, uint32_t end, uint32_t name, bool parameter, bool star, bool resumed,
+                                  CheckConstantInput** job, uint32_t* definition, uint8_t* kind, uint64_t* extent, bool* zero_length,
+                                  uint32_t* fold_warning, uint32_t* static_fold)
 {
     const Parser* parser = reader->parser;
     const uint32_t previous_warning_bound = reader->warning_bound_open;
@@ -274,7 +338,9 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
     *extent = 0;
     *zero_length = false;
     *fold_warning = BUSTER_CHECK_NONE;
+    *static_fold = 0;
     *definition = BUSTER_CHECK_NONE;
+    bool member = false;
     if (valid && first != end && !star)
     {
         const uint32_t reports = reader->output->report_count;
@@ -285,7 +351,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         // The reading's failure evidence, for its error in clang's words (#1447): a job's own, or this one.
         CheckConstantFailure failure = { .token = BUSTER_CHECK_NONE, .callee = BUSTER_CHECK_NONE };
         // Each undeclared name in the bound is clang's error at it, with its typo's correction (#1447, check_constant_name).
-        if (*job == 0 && check_input_vla_defines(reader, first, end))
+        if (*job == 0 && !resumed && check_input_vla_defines(reader, first, end))
         {
             reader->constant_names = CHECK_CONSTANT_NAMES_REPORT;
             *job = check_input_constant_job(reader, first, end);
@@ -304,17 +370,35 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
                 arena_pop_to(reader->scratch, input->mark);
             }
         }
-        else if (valid && check_input_vla_walked(reader, open, first, end, parameter))
+        else if (valid && !resumed && !parameter && reader->function_body != BUSTER_CHECK_NONE &&
+                 ((parser->tokens.flags[open] | parser->tokens.flags[end]) & BUSTER_PARSE_MEMBER_RECOVERY) == 0 &&
+                 check_input_vla_statements(reader, first, end) && !check_input_vla_force_constant(reader, open, parameter))
         {
             walked = true;
         }
         else if (valid)
         {
             TypeId unused = 0;
-            const bool cached = reader->bindings.count != 0 && reader->bindings.point[reader->bindings.count - 1] >= first;
-            reader->constant_names = CHECK_CONSTANT_NAMES_REPORT;
+            const bool cached = resumed || (reader->bindings.count != 0 && reader->bindings.point[reader->bindings.count - 1] >= first);
+            const uint32_t missing = reader->constant_missing;
+            reader->constant_names = resumed ? CHECK_CONSTANT_NAMES_RECOVER : CHECK_CONSTANT_NAMES_REPORT;
             valid = check_input_constant_read(reader, first, end, false, cached, false, &value, &unused, &failed, &failure);
             reader->constant_names = CHECK_CONSTANT_NAMES_NONE;
+            if (resumed && !reader->output->resource && !valid && failed >= first && failed < end &&
+                parser->tokens.kinds[failed] == PARSE_KIND_IDENTIFIER && parser->tree.roles[failed] == PARSE_ROLE_OPERAND &&
+                reader->output->declarations[failed] == BUSTER_CHECK_NONE && !check_constant_name_reported(reader, failed))
+            {
+                // A cached read can discover the failure without looking the name up again.
+                CheckConstantInput input = { .reader = reader, .names = CHECK_CONSTANT_NAMES_RECOVER, .first = first, .end = end };
+                check_constant_name(&input, failed);
+            }
+            if (resumed && !reader->output->resource && reader->constant_missing != missing)
+            {
+                // A missing initializer name prevents folding. Clang still checks the field's type
+                // and its bound's other expressions.
+                valid = true;
+                walked = true;
+            }
         }
         // A job that stopped at a definition has no value yet.
         const bool evaluated = *definition == BUSTER_CHECK_NONE;
@@ -323,39 +407,56 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         const bool non_integer = valid && evaluated && !walked && value.type != 0 && !check_action_is_integer(reader->types, value.type);
         valid = valid && (!evaluated || walked || check_action_is_integer(reader->types, value.type));
         // clang folds a GNU constant in an array bound, but not a saturated floating conversion's value.
+        const bool ice = check_input_integer_ice(reader, &value);
         const bool folded = evaluated && !walked && check_input_integer_constant(reader, &value) &&
                             (value.flags & (BUSTER_CHECK_GNU_DIVISION | BUSTER_CHECK_GNU_FLOAT_RANGE)) == 0 &&
-                            (check_input_integer_ice(reader, &value) || check_input_vla_force_constant(reader, open, parameter));
-        if (valid && evaluated && (folded || (value.flags & BUSTER_CHECK_ICE) != 0))
+                            (ice || check_input_vla_force_constant(reader, open, parameter));
+        uint32_t context_token;
+        const bool static_candidate = folded && !ice && !parameter && name < parser->tokens.count && reader->function_body != BUSTER_CHECK_NONE &&
+                                      reader->declarator_storage == C_NAME_STATIC &&
+                                      check_input_vla_context(reader, open, &context_token) != PARSE_ROLE_CLOSE_STRUCT;
+        int64_t number = 0;
+        const bool fixed = valid && evaluated && (folded || (value.flags & BUSTER_CHECK_ICE) != 0);
+        const bool converted = fixed && check_action_i64(reader->types, &value, &number);
+        if (fixed && (!static_candidate || (converted && number >= 0)))
         {
-            int64_t number = 0;
-            const bool converted = check_action_i64(reader->types, &value, &number);
             valid = converted && number >= 0;
             negative = converted && number < 0;
             *kind = BUSTER_TYPE_KIND_ARRAY;
             *extent = (uint64_t)number;
-            *zero_length = valid && number == 0 && check_input_integer_ice(reader, &value);
-            if (valid)
+            *zero_length = valid && number == 0 && ice;
+            if (valid && static_candidate)
+            {
+                // A static object may have a variably modified pointer type. Try the whole declarator once its shape
+                // is known, only if its own array storage would otherwise be variable.
+                *static_fold = value.flags | BUSTER_CHECK_GNU_CONSTANT;
+            }
+            else if (valid)
             {
                 // A constant bound, which no graph walk reads: its comma operators' left operands' -Wunused-value, which
                 // clang's constant-evaluated bound gives as it builds them, before the fold's warning (#2202).
                 check_input_attribute_unused(reader, first, end, true);
                 const uint32_t warnings = reader->warning_events.count;
-                check_input_constant_bound_warning(reader, first, end, &value, name < parser->tokens.count ? name : open, true);
-                *fold_warning = reader->warning_events.count > warnings && check_input_integer_ice(reader, &value) ? warnings : BUSTER_CHECK_NONE;
+                const uint32_t compound = name < parser->tokens.count ? BUSTER_CHECK_NONE : check_input_vla_compound(reader, open);
+                check_input_constant_bound_warning(reader, first, end, &value, name < parser->tokens.count ? name : compound < parser->tokens.count ? compound : open, true);
+                *fold_warning = reader->warning_events.count > warnings ? warnings : BUSTER_CHECK_NONE;
             }
         }
         else if (valid && evaluated)
         {
             *kind = BUSTER_TYPE_KIND_VARIABLE_ARRAY;
             *extent = (uint64_t)first + 1;
-            if (!walked && !parameter && reader->function_body == BUSTER_CHECK_NONE)
+            member = !parameter && name < parser->tokens.count && check_input_vla_context(reader, open, &context_token) == PARSE_ROLE_CLOSE_STRUCT;
+            if ((!walked || resumed) && !parameter && (member || reader->function_body == BUSTER_CHECK_NONE))
             {
-                // A variable bound at file scope (#2252: a sizeof's, an _Alignof's or a cast's type, or the declaration
-                // clang refuses), which no graph walk reads either: its commas' -Wunused-value, as clang builds them. (Not a
-                // parameter's, which its definition's walk reads.)
+                // A variable bound in a member or at file scope, which no graph walk reads. Keep its commas' -Wunused-value
+                // even when the completed field's type is rejected (#2252).
                 check_input_attribute_unused(reader, first, end, true);
             }
+            // Clang reads a bound constant-evaluated, where its runtime warnings are dropped (DiagRuntimeBehavior), and a
+            // variable one's fold failed, which checks no overflow (#2264: `(1 << 44, 3)`, `(2147483647 + 1, 3)`,
+            // `(2147483647 + 1) * n`).
+            check_input_warning_range(reader, first, end, check_constant_unevaluated_warnings(), CHECK_WARNING_INTEGER_OVERFLOW);
         }
         // A failure before the first undeclared name the reading reported is clang's error too, which its parser gives first
         // (#1447): `sizeof(struct Missing) - sizeof(missing)`'s.
@@ -393,7 +494,12 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
     // Only the completed sizeof type tells whether its size is runtime: a pointer to the variable array still has a
     // constant size. check_input_declarator rejects the completed runtime-sized query, preserving its initializer's
     // diagnostic. A cast's value and an _Alignof's result need no bound, and no VLA is captured for any of these.
-    bool unevaluated = false;
+    if (valid && *kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY && (parser->tokens.flags[open] & BUSTER_PARSE_MEMBER_RECOVERY) != 0)
+    {
+        // No member was declared, so this bound has no storage or runtime evaluation.
+        *kind = BUSTER_TYPE_KIND_INCOMPLETE_ARRAY;
+    }
+    bool unevaluated = member;
     if (valid && *kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY && !parameter && !star && reader->function_body == BUSTER_CHECK_NONE && name >= parser->tokens.count)
     {
         uint32_t context_token = BUSTER_CHECK_NONE;
@@ -407,39 +513,9 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         {
             check_input_vla_place(reader, open, name);
         }
-        CheckInput* output = reader->output;
-        const bool room = output->vla_count < output->vla_capacity;
-        output->resource |= valid && !room;
-        valid &= room;
-        if (valid)
-        {
-            const uint32_t index = output->vla_count++;
-            output->vlas[index] = (CheckInputVla)
-            {
-                .declaration = BUSTER_CHECK_NONE,
-                .bound_begin = first,
-                .bound_end = end,
-                .bound_node = BUSTER_CHECK_NONE,
-                .body = parameter ? BUSTER_CHECK_NONE : reader->function_body,
-                .scope_begin = open,
-                .scope_end = reader->scope_count != 0 ? reader->scope_ends[reader->scope_count - 1] : end,
-                .evaluated = !parameter && !star && !unevaluated,
-            };
-            // The opener identifies declarator construction; the first bound token identifies type extents.
-            // A C bound cannot begin with an array declarator opener, so these two sparse keys never collide.
-            check_input_rare_claim(reader, &reader->vla_bounds[open]);
-            reader->vla_bounds[open] = index + 1;
-            check_input_rare_claim(reader, &reader->vla_bounds[first]);
-            reader->vla_bounds[first] = index + 1;
-            if (!unevaluated)
-            {
-                check_input_rare_claim(reader, &reader->vla_ends[end]);
-                reader->vla_ends[end] = index + 1;
-                check_input_sparse_mark(reader, end, true);
-            }
-        }
+        valid = valid && check_input_vla_remember(reader, open, first, end, parameter, star, unevaluated);
     }
-    if (valid && *definition == BUSTER_CHECK_NONE)
+    if (valid && *definition == BUSTER_CHECK_NONE && *static_fold == 0)
     {
         if (*kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY && !star && !unevaluated)
         {
@@ -964,9 +1040,8 @@ static void check_input_vla_finish(CheckInputReader* reader)
     // lifetime, so one stack scan gives every transfer target its complete entry constraint in constant space
     // per token. Binding replay is finished; its scope scratch columns are available for this temporary map.
     // A unit without a variably modified declaration has no lifetime for a jump to enter, and the scans below would find
-    // nothing: the vector path tests the declarations' lifetimes 16 tokens at a time for one, and the scalar reader
-    // makes the scans anyway, their twin.
-    bool lifetimes = BUSTER_SCALAR_PATH(parser->options.scalar);
+    // nothing: the declarations' lifetimes are tested 16 tokens at a time for one.
+    bool lifetimes = false;
     for (uint32_t first = 0; !lifetimes && first < parser->tokens.count; first += 16)
     {
         // 64 bytes of the column that no write claimed are all zero (check_input_rare_marked, #628).

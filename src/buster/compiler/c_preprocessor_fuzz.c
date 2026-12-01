@@ -57,7 +57,7 @@ struct PPFuzzTally
     uint64_t cases;
     // The cases we accept.
     uint64_t accepted;
-    // The cases the vectorized kernels and their scalar twins disagree on.
+    // The cases the default and 64-byte window preparations disagree on.
     uint64_t kernels;
     // The cases compared with clang, the ones that differ from clang on the case alone, the ones clang read alone (to
     // confirm a difference, or sampled), and the ones whose batch gave another result than the case alone.
@@ -79,15 +79,18 @@ struct PPFuzzTally
     // Differences minimized and saved, and the ones reported.
     uint64_t saved;
     uint64_t reported;
+    // The sum of the cases' vectorized runs' digests (pp_kernel_digest), as -E and as a compile runs them: the cases'
+    // outputs, whatever the workers' shares, which must be the recorded sum at the default seed, count and start.
+    uint64_t digest;
 };
 
-// A worker's preprocessors (the vectorized kernels' and the scalar twins'), and their intern tables, which each case
+// A worker's preprocessors with default and 64-byte window preparation, and their intern tables, which each case
 // resets.
 typedef struct PPFuzzState PPFuzzState;
 struct PPFuzzState
 {
-    // The vectorized kernels' run and the scalar twins', with expansion starts (for the printers' line markers), and
-    // when both kernels run, theirs again as a compile runs them, without (pp_fuzz_run).
+    // The default and 64-byte window runs, with expansion starts (for the printers' line markers), and
+    // with both configurations requested, the same runs without expansion starts (pp_fuzz_run).
     Preprocessor runs[4];
     InternTable tables[4];
     bool tables_ready[4];
@@ -106,9 +109,9 @@ static const char* pp_fuzz_difference_name(PreprocessorFuzzDifference difference
         "token count",
         "token kind",
         "token spelling",
-        "the vectorized kernels and their scalar twins accept differently or give other numbers of diagnostics",
-        "the vectorized kernels and their scalar twins give different streams",
-        "the vectorized kernels and their scalar twins give different directive tables",
+        "the default and 64-byte window preparations accept differently or give other numbers of diagnostics",
+        "the default and 64-byte window preparations give different streams",
+        "the default and 64-byte window preparations give different directive tables",
         "the vectorized and scalar printers give different text",
         "the -P text doesn't lex back into the stream",
         "invalid",
@@ -121,16 +124,14 @@ static const char* pp_fuzz_difference_name(PreprocessorFuzzDifference difference
 
 // clang's oracle configuration (preprocessor_fuzz_clang): -undef -nostdinc -std=c17 or -std=c23. The runs keep their
 // expansion starts, since the kernels' check prints them with line markers too.
-static PPOptions pp_fuzz_options(bool c23, bool scalar, bool quiet)
+static PPOptions pp_fuzz_options(bool c23, bool windowed, bool quiet)
 {
-    (void)scalar;
-
     const PPOptions result = {
         .language = {
             .standard = c23 ? 2023 : 2017,
             .gnu = false,
         },
-        .scalar = BUSTER_SCALAR_PATH(scalar),
+        .window_bytes = windowed ? 64 : 0,
         .no_standard_includes = true,
         .expansion_starts = true,
         .trigraphs = !c23,
@@ -164,8 +165,7 @@ static bool pp_fuzz_text(Arena* arena, const PreprocessorFuzzCase* test_case, St
     return result;
 }
 
-// Preprocesses `text` with the first `kernels` sets of kernels: state->runs[0] the vectorized ones, state->runs[1] the
-// scalar twins, each from a reset intern table; state->ran[k] says whether run k had no errors. With both sets, also
+// Preprocesses the text with default windows in run 0 and 64-byte windows in run 1, each from a reset intern table; state->ran[k] says whether run k had no errors. With both sets, also
 // state->runs[2] and [3], the same without expansion starts, as a compile runs them: the main loop takes some direct
 // paths only then (pp_fuzz_kernels compares them too); and run 2 defers its history (PPOptions.defer_history), as -E
 // and `parse` do, which pp_fuzz_kernels records by preprocessing the text again (pp_run_source's replay). The runs stay
@@ -865,7 +865,7 @@ static PreprocessorFuzzDifference pp_fuzz_kernels(PPFuzzState* state, const char
         result = BUSTER_PPF_KERNEL_RESULTS;
         if (!pp_test_quiet)
         {
-            printf("%s: the vectorized and scalar kernels give %u and %u errors and %u and %u warnings\n", name, runs[0].errors, runs[1].errors, runs[0].warnings,
+            printf("%s: the default and 64-byte window preparations give %u and %u errors and %u and %u warnings\n", name, runs[0].errors, runs[1].errors, runs[0].warnings,
                    runs[1].warnings);
         }
     }
@@ -882,7 +882,7 @@ static PreprocessorFuzzDifference pp_fuzz_kernels(PPFuzzState* state, const char
         result = BUSTER_PPF_KERNEL_RESULTS;
         if (!pp_test_quiet)
         {
-            printf("%s (as a compile runs it): the vectorized and scalar kernels give %u and %u errors and %u and %u warnings\n", name, runs[2].errors,
+            printf("%s (as a compile runs it): the default and 64-byte window preparations give %u and %u errors and %u and %u warnings\n", name, runs[2].errors,
                    runs[3].errors, runs[2].warnings, runs[3].warnings);
         }
     }
@@ -902,26 +902,23 @@ static PreprocessorFuzzDifference pp_fuzz_kernels(PPFuzzState* state, const char
     for (uint32_t markers = 0; result == BUSTER_PPF_EQUAL && markers < 2; markers += 1)
     {
         size_t vector_length = 0;
-        size_t scalar_length = 0;
-        char* vector_text = pp_test_print(&runs[0], true, markers != 0, &vector_length);
-        char* scalar_text = pp_test_print(&runs[0], false, markers != 0, &scalar_length);
-        if (vector_text == 0 || scalar_text == 0 || vector_length != scalar_length || memcmp(vector_text, scalar_text, vector_length) != 0)
+        char* vector_text = pp_test_print(&runs[0], markers != 0, &vector_length);
+        if (vector_text == 0)
         {
             result = BUSTER_PPF_KERNEL_PRINTERS;
             if (!pp_test_quiet)
             {
-                printf("%s: the printers differ%s (%zu and %zu bytes)\n", name, markers ? " with line markers" : "", vector_length, scalar_length);
+                printf("%s: -E can't print the run%s\n", name, markers ? " with line markers" : "");
             }
         }
         free(vector_text);
-        free(scalar_text);
     }
     if (result == BUSTER_PPF_EQUAL && !pp_fuzz_unprintable(&runs[0], state))
     {
         PPSpellings ours = { 0 };
         PPSpellings printed = { 0 };
         size_t length = 0;
-        char* text = pp_test_print(&runs[0], true, false, &length);
+        char* text = pp_test_print(&runs[0], false, &length);
         const bool lexed = text != 0 && pp_stream_spellings(&runs[0], &ours) && pp_text_spellings((const uint8_t*)text, length, runs[0].split_kinds, pp_test_lex_flags(&runs[0]), &printed);
         char label[160];
         snprintf(label, sizeof(label), "%s (printed)", name);
@@ -965,7 +962,7 @@ static PreprocessorFuzzDifference pp_fuzz_clang_difference(Arena* scratch, const
     return result;
 }
 
-// BUSTER_PPF_ORACLE_KERNELS: `source`, as case oracle->id, by the vectorized kernels against their scalar twins.
+// BUSTER_PPF_ORACLE_KERNELS: `source`, as case oracle->id, with default and 64-byte windows.
 static PreprocessorFuzzDifference pp_fuzz_kernels_difference(Arena* scratch, const PreprocessorFuzzOracle* oracle, String8 source)
 {
     const uint64_t begin = scratch->length;
@@ -1292,6 +1289,7 @@ static bool pp_fuzz_case(Arena* arena, Arena* scratch, const PPFuzzOptions* opti
         const PreprocessorFuzzDifference kernels = pp_fuzz_kernels(&pp_fuzz_state, name);
         pp_test_quiet = quiet;
         tally->unprintable += pp_fuzz_state.unprintable;
+        tally->digest += pp_kernel_digest(&pp_fuzz_state.runs[0]) + 31 * pp_kernel_digest(&pp_fuzz_state.runs[2]);
         *ours = pp_fuzz_output(&pp_fuzz_state.runs[0], pp_fuzz_state.ran[0], arena, lost);
         tally->accepted += ours->valid && ours->accepted;
         test_case->isolated |= pp_fuzz_leaks(&pp_fuzz_state.runs[0]);
@@ -1768,6 +1766,7 @@ static void pp_fuzz_add(PPFuzzTally* total, const PPFuzzTally* part)
     total->unprintable += part->unprintable;
     total->saved += part->saved;
     total->reported += part->reported;
+    total->digest += part->digest;
 }
 
 // Reads a worker's counts from its pipe. Returns false if it can't read them all.
@@ -1937,7 +1936,10 @@ static bool pp_fuzz_batch(const PPFuzzOptions* options)
             }
             printf("\n");
             const bool compared = !options->with_clang || (total->compared == total->cases && total->unverified == 0);
-            result = result && total->cases == options->count && compared && total->kernels == 0 && total->differences == 0 && total->oracle == 0 && total->invalid == 0;
+            const bool frozen = options->seed == 1 && options->first == 0 && options->count == BUSTER_PP_FUZZ_CASES;
+            const bool recorded = !frozen || pp_kernel_digest_matches(total->digest, "fuzz", mode == 1 ? "c23" : "c17");
+            result = result && total->cases == options->count && compared && total->kernels == 0 && total->differences == 0 && total->oracle == 0 && total->invalid == 0 &&
+                     recorded;
         }
     }
     pp_fuzz_epoch_end(saved_epoch);

@@ -12,8 +12,8 @@
 //     a float under a statement, stored after it), against this file's own stack machine over the same stream
 //     (tier0_test_vector_interpret), whose rows' model is plain C (tier0_test_vector_model);
 //   - placement: each row under as many floating values as leave its VECTOR registers room, past 16 for the EVEX ones,
-//     and one past the room of a VEX form's, and a scratch register past the integer depths' table, which both paths
-//     take through the deep slots (#780);
+//     and one past the room of a VEX form's, and a scratch register past the integer depths' table, which the compile
+//     takes through the deep slots (#780);
 //   - aggregates in one vector register: functions of 16-, 32- and 64-byte vector parameters (in XMM, YMM and ZMM
 //     registers and on the stack) and results, as objects, as a front end hands them, called from C; and functions
 //     calling C functions of them, a vector argument on the stack among them;
@@ -1248,24 +1248,76 @@ static __attribute__((no_sanitize("function"))) void tier0_test_vector_run_body(
     body(shared->in, shared->ints, shared->floats, shared->out);
 }
 
-// A function compiled by both paths, which must agree (and tier0_validate take it), its records valid, its branches
-// sized, and encoded by the encoder into `image`. Returns the code's length, 0 for a failure or a refusal, and in *error
-// Tier 0's error: only `allowed` may refuse it (TIER0_ERROR_DEPTH where the depths may pass the tables), and every other
-// must compile.
+// The functions tier0_test_vector_encode compiled with a clean upper state and with a dirty one (#3335).
+static uint32_t tier0_test_vector_dirty[2];
+
+// #3335: where a function's code at a target with AVX has its vzeroupper records, as clang's VZeroUpperInsertion places
+// them: where its records name ymm0 to ymm15 or zmm0 to zmm15 (x86_upper_dirty), right before each call but one passing
+// an argument in a whole ymm or zmm register (tier0_call_wide), and right before the epilogue's teardown (its release and
+// pops before the ret) but where the result is in one (tier0_result_wide); nowhere else, and nowhere in a clean function.
+// Its calls' records are its CALL entries' in their order (tier0_emit_callee's). Returns the first record that breaks
+// that (one past the records for a vzeroupper missing before the teardown), or the count; *dirty whether it names one.
+static uint32_t tier0_test_vector_upper(const Tier0Function* function, const Tier0Code* code, bool* dirty)
+{
+    const X86Instruction* records = code->records;
+    *dirty = x86_upper_dirty(records, code->count);
+    uint32_t wrong = code->count;
+    uint32_t entry = 0;
+    uint32_t expected = 0;
+    uint32_t seen = 0;
+    for (uint32_t r = 0; r < code->count; r += 1)
+    {
+        const uint32_t form = records[r].form & BUSTER_X86_FORM_NUMBER;
+        seen += form == X86_FORM_VZEROUPPER ? 1 : 0;
+        if (form == X86_FORM_CALL_REL32 || form == X86_FORM_CALL_RM64)
+        {
+            while (entry < function->count && function->kinds[entry] != BUSTER_TYPED_CALL)
+            {
+                entry += 1;
+            }
+            const bool clears = entry < function->count && *dirty && !tier0_call_wide(function, (uint32_t)function->values[entry]);
+            const bool cleared = r > 0 && (records[r - 1].form & BUSTER_X86_FORM_NUMBER) == X86_FORM_VZEROUPPER;
+            wrong = wrong == code->count && (entry == function->count || clears != cleared) ? r : wrong;
+            expected += clears ? 1 : 0;
+            entry += 1;
+        }
+    }
+    // The epilogue's teardown, back from its ret: the pops, then the release.
+    uint32_t r = code->count != 0 ? code->count - 1 : 0;
+    while (r > 0 && (records[r - 1].form == X86_FORM_POP_R64 ||
+                     ((records[r - 1].form == X86_FORM_ADD_RM64_IMM8 || records[r - 1].form == X86_FORM_ADD_RM64_IMM32) && records[r - 1].rm == X86_REGISTER_RSP) ||
+                     (records[r - 1].form == X86_FORM_LEA_R64_M && records[r - 1].reg == X86_REGISTER_RSP) ||
+                     (records[r - 1].form == X86_FORM_MOV_RM64_R64 && records[r - 1].rm == X86_REGISTER_RSP)))
+    {
+        r -= 1;
+    }
+    const bool clears = *dirty && !tier0_result_wide(function);
+    const bool cleared = r > 0 && records[r - 1].form == X86_FORM_VZEROUPPER;
+    wrong = wrong == code->count && clears != cleared ? (cleared ? r - 1 : code->count + 1) : wrong;
+    expected += clears ? 1 : 0;
+    return wrong == code->count && seen != expected ? 0 : wrong;
+}
+
+// A function compiled (tier0_validate taking it), its records valid, its branches sized, and encoded by the encoder
+// into `image`. Returns the code's length, 0 for a failure or a refusal, and in *error Tier 0's error: only `allowed`
+// may refuse it (TIER0_ERROR_DEPTH where the depths may pass the tables), and every other must compile.
 static uint32_t tier0_test_vector_encode(Tier0TestTally* tally, const char* name, const Tier0Function* function, Arena* arena, uint8_t* image, Tier0Error allowed,
                                          Tier0Error* error)
 {
+    // At its target (#3335): one with AVX but for the SSE2 transport's, whose legacy SSE records become their VEX twins and
+    // whose dirty upper state a vzeroupper clears on the way out (tier0_test_vector_upper).
+    Tier0Function targeted = *function;
+    targeted.avx = function->vector_bytes != 16;
+    function = &targeted;
     const Tier0Check check = tier0_validate(function);
-    const Tier0Code scalar = tier0_compile_scalar(function, arena);
     const Tier0Code vector = tier0_compile(function, arena);
-    *error = scalar.error;
-    bool ready = tier0_test_expect(tally, check.error == TIER0_OK && tier0_test_same_code(&scalar, &vector), "vectors", "%s: rule \"%s\" at %u, or the paths differ (%d, %d)",
-                                   name, check.rule != 0 ? check.rule : "", check.node, scalar.error, vector.error);
-    ready = ready && tier0_test_expect(tally, scalar.error == TIER0_OK || scalar.error == allowed, "vectors", "%s: both paths refuse it with error %d at entry %u", name,
-                                       scalar.error, scalar.node);
-    ready = ready && scalar.error == TIER0_OK;
-    ready = ready && tier0_test_expect(tally, x86_validate(scalar.records, scalar.count) == scalar.count &&
-                                                  branch_sizing_validate(scalar.records, scalar.count, scalar.branches, scalar.targets, scalar.branch_count).error ==
+    *error = vector.error;
+    bool ready = tier0_test_expect(tally, check.error == TIER0_OK, "vectors", "%s: rule \"%s\" at %u", name, check.rule != 0 ? check.rule : "", check.node);
+    ready = ready && tier0_test_expect(tally, vector.error == TIER0_OK || vector.error == allowed, "vectors", "%s: the compile refuses it with error %d at entry %u", name,
+                                       vector.error, vector.node);
+    ready = ready && vector.error == TIER0_OK;
+    ready = ready && tier0_test_expect(tally, x86_validate(vector.records, vector.count) == vector.count &&
+                                                  branch_sizing_validate(vector.records, vector.count, vector.branches, vector.targets, vector.branch_count).error ==
                                                       BRANCH_SIZING_OK,
                                        "vectors", "%s: an invalid record or an invalid branch column", name);
     if (ready && function->vector_bytes != 0)
@@ -1274,17 +1326,21 @@ static uint32_t tier0_test_vector_encode(Tier0TestTally* tally, const char* name
         uint8_t* allowed_forms = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, X86_FORM_COUNT);
         if (allowed_forms != NULL)
         {
-            x86_target_forms_scalar(&target, allowed_forms);
+            x86_target_forms(&target, allowed_forms);
         }
-        ready = tier0_test_expect(tally, allowed_forms != NULL && x86_target_validate(allowed_forms, scalar.records, scalar.count) == scalar.count,
+        ready = tier0_test_expect(tally, allowed_forms != NULL && x86_target_validate(allowed_forms, vector.records, vector.count) == vector.count,
                                   "vectors", "%s: target-illegal emitted instruction", name);
     }
-    ready = ready && tier0_test_covered(tally, "vectors", name, &scalar);
-    uint32_t* offsets = ready ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)scalar.count + 1) : 0;
-    const BranchSizing sizing = offsets != 0 ? size_branches(scalar.records, scalar.count, scalar.branches, scalar.targets, scalar.branch_count, offsets) : (BranchSizing){ 0 };
+    ready = ready && tier0_test_covered(tally, "vectors", name, &vector);
+    bool dirty = false;
+    const uint32_t upper = ready && function->asm_body_count == 0 ? tier0_test_vector_upper(function, &vector, &dirty) : vector.count;
+    ready = ready && tier0_test_expect(tally, upper == vector.count, "vectors", "%s: record %u has a vzeroupper where clang's code has none, or lacks one (#3335)", name, upper);
+    tier0_test_vector_dirty[dirty ? 1 : 0] += ready ? 1 : 0;
+    uint32_t* offsets = ready ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)vector.count + 1) : 0;
+    const BranchSizing sizing = offsets != 0 ? size_branches(vector.records, vector.count, vector.branches, vector.targets, vector.branch_count, offsets) : (BranchSizing){ 0 };
     ready = ready && tier0_test_expect(tally, offsets != 0 && sizing.error == BRANCH_SIZING_OK, "vectors", "%s: the branches can't be sized", name);
-    const uint64_t room = BUSTER_X86_ENCODER_CAPACITY(scalar.count);
-    const int64_t vector_length = ready && room <= 4 * BUSTER_TIER0_TEST_PAGE ? x86_encode(scalar.records, scalar.count, image, room, 0, 0) : -1;
+    const uint64_t room = BUSTER_X86_ENCODER_CAPACITY(vector.count);
+    const int64_t vector_length = ready && room <= 4 * BUSTER_TIER0_TEST_PAGE ? x86_encode(vector.records, vector.count, image, room, 0, 0) : -1;
     ready = ready && tier0_test_expect(tally, vector_length > 0, "vectors",
                                        "%s: the encoder fails (%" PRId64 ")", name, vector_length);
     return ready ? (uint32_t)vector_length : 0;
@@ -1469,7 +1525,16 @@ static void tier0_test_vector_placed(Tier0TestVectorProgram* program, uint32_t k
     }
     for (uint32_t j = 0; j < kind->operand_count; j += 1)
     {
-        tier0_test_vector_simple_leaf(program, kind->operands[j], state);
+        if (kind->operand_count == 1 && result == BUSTER_TYPED_CLASS_VECTOR && tier0_test_vector_type_class(kind->operands[j]) == BUSTER_TYPED_CLASS_VECTOR)
+        {
+            // Keep the live floats across the unary row, including the VEX register limit and its deep fallback.
+            tier0_test_vector_address(program, 0, 0);
+            tier0_test_vector_emit(program, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_VECTOR, tier0_test_vector_type_bytes(kind->operands[j]));
+        }
+        else
+        {
+            tier0_test_vector_simple_leaf(program, kind->operands[j], state);
+        }
         if (k == BUSTER_TIER0_TEST_VECTOR_ADD_S && !program->overflow)
         {
             // The placement leaves are arbitrary bits. Make each lane a finite normal float so the scalar model and
@@ -1529,7 +1594,7 @@ static void tier0_test_vector_immediate_placement(Tier0TestTally* tally, const c
 {
     Tier0Function mapped = *function;
     mapped.entry_records = true;
-    const Tier0Code code = tier0_compile_scalar(&mapped, arena);
+    const Tier0Code code = tier0_compile(&mapped, arena);
     const Tier0TestVectorKind* kind = &tier0_test_vector_kinds[k];
     const bool deep = floats + kind->vex_reach > BUSTER_TIER0_FLOATING_DEPTHS;
     const uint32_t base = deep ? 0 : floats;
@@ -1564,13 +1629,41 @@ static void tier0_test_vector_immediate_placement(Tier0TestTally* tally, const c
                       "%s: deep row did not spill and restore every live float (spills %#x, fills %#x, wanted %#x)", name, spills, fills, live);
 }
 
+// A jump brings its vector in its slot. Join once at the widening row and once at the SET to exercise both
+// boundaries of LOAD / X86 / SET. The taken arm supplies a different vector from the straight-line load.
+static void tier0_test_vector_register_joins(Tier0TestVectorProgram* program)
+{
+    memset(program, 0, sizeof(*program));
+    const uint32_t vector = BUSTER_TYPED_CLASS_VECTOR;
+    for (uint32_t join = 0; join < 2; join += 1)
+    {
+        tier0_test_vector_address(program, 3, join * 64);
+        tier0_test_vector_emit(program, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I32, 1);
+        const uint32_t branch = program->count;
+        tier0_test_vector_emit(program, BUSTER_TYPED_BRANCH_FALSE, BUSTER_TYPED_CLASS_I32, 0);
+        program->constant_bytes[join] = join == 0 ? 4 : 16;
+        program->constants[8 * join] = 0x76543210u + join;
+        program->constant_count += 1;
+        tier0_test_vector_emit(program, BUSTER_TYPED_CONST, vector, join);
+        const uint32_t jump = program->count;
+        tier0_test_vector_emit(program, BUSTER_TYPED_JUMP_VALUE, vector, 0);
+        program->values[branch] = program->count;
+        tier0_test_vector_address(program, 0, 0);
+        tier0_test_vector_emit(program, BUSTER_TYPED_LOAD, vector, 4);
+        program->values[jump] = program->count + join;
+        tier0_test_vector_emit(program, BUSTER_TYPED_X86, vector, BUSTER_TIER0_TEST_VECTOR_EXTEND_B4);
+        tier0_test_vector_emit(program, BUSTER_TYPED_SET, vector, 16);
+    }
+    tier0_test_vector_emit(program, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0);
+}
+
 // Each kind at placements whose outcome this file works out apart from Tier 0: under no live values and under 8 floats
-// and 3 integers (which every kind fits); under 15 floats, the most a stream keeps live across an entry of another class
-// (their consumer's DUP, before it, takes the 16th: tier0_test_vector_adjacent), for the kinds without a VEX form, whose
-// VECTOR registers then go from xmm15 on past the XMM registers (from VECTOR(0) on where a floating operand takes the
-// 16th); and a VEX form's edge, under as many floats as leave its registers below 16 (its VECTOR registers from the
-// floating stack's depth, one past a floating result's where no floating operand takes its place), and one more; and a
-// scratch register (the andn row's) at the integer table's last depth, and past it. Each compiles by both paths and runs
+// and 3 integers (which every kind fits); under 15 floats, the most a stream keeps live across an entry of another
+// class (their consumer's DUP, before it, takes the 16th: tier0_test_vector_adjacent), for the kinds without a VEX
+// form, whose VECTOR registers then go from xmm15 on past the XMM registers (from VECTOR(0) on where a floating operand
+// takes the 16th); and a VEX form's edge, under as many floats as leave its registers below 16 (its VECTOR registers
+// from the floating stack's depth, one past a floating result's where no floating operand takes its place), and one
+// more; and a scratch register (the andn row's) at the integer table's last depth, and past it. Each compiles and runs
 // against the model: past a table, its stack's values in their deep slots and the row's operands in its first registers
 // (tier0_select_deep, #780), as under 15 floats a VEX form's row is.
 static void tier0_test_vector_placement(Tier0TestTally* tally, uint64_t seed, Tier0TestVectorShared* shared)
@@ -1622,6 +1715,20 @@ static void tier0_test_vector_placement(Tier0TestTally* tally, uint64_t seed, Ti
                 tier0_test_vector_inputs(shared, &state);
                 tier0_test_vector_check(tally, name, &function, image, length, shared, 0);
             }
+        }
+    }
+    if (ready)
+    {
+        tier0_test_vector_register_joins(program);
+        const Tier0Function function = tier0_test_vector_function(program);
+        arena_pop_to(&arena, 0);
+        Tier0Error error = TIER0_OK;
+        const char* name = "branches into a vector conversion";
+        const uint32_t length = tier0_test_vector_encode(tally, name, &function, &arena, image, TIER0_OK, &error);
+        if (length != 0)
+        {
+            tier0_test_vector_inputs(shared, &state);
+            tier0_test_vector_check(tally, name, &function, image, length, shared, NULL);
         }
     }
     arena_release(&arena);
@@ -1920,7 +2027,7 @@ static __attribute__((no_sanitize("function"))) void tier0_test_vector_run_widen
     _mm512_storeu_si512(shared->results[0], widen(tier0_test_vector_z(shared, 0)));
 }
 
-// Each hand-written function compiled by both paths and run natively, called from C (whose code, clang's, is the
+// Each hand-written function compiled and run natively, called from C (whose code, clang's, is the
 // oracle of the convention for the vectors), its result and what it wrote against this file's C of the same operations.
 static void tier0_test_vector_aggregates(Tier0TestTally* tally, const Tier0TestVectorAbi* abi, Tier0TestVectorShared* shared, uint64_t seed)
 {
@@ -2584,6 +2691,8 @@ static void tier0_test_vector_rules(Tier0TestTally* tally)
 // The vectors check: the rules, the placements, the aggregates, then `count` random programs.
 static void tier0_test_vectors(Tier0TestTally* tally, Tier0Tables* tables, uint64_t seed, uint32_t count, uint32_t* too_deep, uint64_t* entries)
 {
+    tier0_test_vector_dirty[0] = 0;
+    tier0_test_vector_dirty[1] = 0;
     tier0_test_vector_build_rows();
     Tier0TestVectorAbi abi;
     Tier0TestVectorShared* shared = mmap(0, sizeof(Tier0TestVectorShared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -2599,6 +2708,10 @@ static void tier0_test_vectors(Tier0TestTally* tally, Tier0Tables* tables, uint6
         tier0_test_vector_placement(tally, seed, shared);
         tier0_test_vector_aggregates(tally, &abi, shared, seed);
         tier0_test_vector_programs(tally, seed, count, shared, too_deep, entries);
+        printf("  vectors: %u functions' code named ymm0 to zmm15, each with a vzeroupper before its calls and its ret, %u didn't and had none (#3335)\n",
+               tier0_test_vector_dirty[1], tier0_test_vector_dirty[0]);
+        tier0_test_expect(tally, count < BUSTER_TIER0_TEST_VECTOR_PROGRAMS || (tier0_test_vector_dirty[0] != 0 && tier0_test_vector_dirty[1] != 0), "vectors",
+                          "the functions don't reach both a dirty and a clean upper state (#3335)");
     }
     if (shared != MAP_FAILED)
     {

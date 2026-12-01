@@ -7,13 +7,14 @@
 // inline scopes and CFI are separate interfaces; this module does not infer them from machine instructions.
 //
 // Rows are contiguous columns, with each function owning its next row range; offsets are nondecreasing and less than
-// the function size. Files are zero-based, lines are in [0, INT32_MAX], and a sequence has one file. The line program
-// explicitly selects that file, avoiding DWARF 5's initial file register of 1. Functions need not be in address order.
+// the function size. Files are zero-based and lines are in [0, INT32_MAX]. Each sequence explicitly selects its file,
+// avoiding DWARF 5's initial file register of 1. Functions need not be in address order.
 // A function may mark the row where its body starts (DebugFunction.prologue_end): DW_LNS_set_prologue_end before that
 // row, where gdb and lldb put a breakpoint on the function.
-// Four rows at a time: form the address/line deltas, spread their seven-bit groups with vpmultishiftqb, select their
-// valid bytes and compact directly into the line program. No temporary encoded rows or per-row allocations. The
-// exact path independently writes each opcode and LEB128 value; tails use it too. All vector loads/stores are bounded.
+// Four rows at a time: write fitting address/line deltas as special opcodes. For other deltas, spread the seven-bit
+// groups with vpmultishiftqb and compact each row's bytes into the line program. No per-row allocations. The rows
+// the groups stop before (a function's last rows, its body's row and a row in another file) are written one at a time,
+// each opcode and LEB128 value alone. All vector loads/stores are bounded.
 //
 // The caller owns every slice and keeps input and output disjoint. No padding is read or written. Empty units are
 // valid. debug_write checks inputs and measures all sections before writing; on DEBUG_ERROR_CAPACITY it sets the
@@ -30,6 +31,9 @@
 
 #define BUSTER_DEBUG_SECTIONS 5
 #define BUSTER_DEBUG_DWARF32_LIMIT 0xfffffff0u
+#define BUSTER_DEBUG_LINE_BASE (-5)
+#define BUSTER_DEBUG_LINE_RANGE 14
+#define BUSTER_DEBUG_OPCODE_BASE 13
 
 typedef enum DebugSectionKind
 {
@@ -111,7 +115,6 @@ struct DebugPlan
     DebugUnit unit;
     uint64_t bases[BUSTER_DEBUG_SECTIONS];
     uint64_t sizes[BUSTER_DEBUG_SECTIONS];
-    bool exact;
 };
 
 typedef struct DebugWriter DebugWriter;
@@ -176,23 +179,30 @@ static void debug_length(DebugWriter* writer, uint64_t offset, uint64_t value)
 // A row, its offset and line from the row before's; `prologue_end` marks it the function body's start.
 static void debug_row_scalar(DebugWriter* writer, uint32_t offset, int32_t line, bool prologue_end)
 {
-    debug_integer(writer, 2, 1); // DW_LNS_advance_pc
-    debug_uleb(writer, offset);
-    debug_integer(writer, 3, 1); // DW_LNS_advance_line
-    debug_sleb(writer, line);
+    const uint32_t adjusted = (uint32_t)line - BUSTER_DEBUG_LINE_BASE;
+    const uint64_t special = BUSTER_DEBUG_OPCODE_BASE + (uint64_t)offset * BUSTER_DEBUG_LINE_RANGE + adjusted;
+    uint8_t opcode = 1; // DW_LNS_copy
+    if (adjusted < BUSTER_DEBUG_LINE_RANGE && special <= UINT8_MAX)
+    {
+        opcode = (uint8_t)special;
+    }
+    else
+    {
+        debug_integer(writer, 2, 1); // DW_LNS_advance_pc
+        debug_uleb(writer, offset);
+        debug_integer(writer, 3, 1); // DW_LNS_advance_line
+        debug_sleb(writer, line);
+    }
     if (prologue_end)
     {
         debug_integer(writer, 10, 1); // DW_LNS_set_prologue_end
     }
-    debug_integer(writer, 1, 1); // DW_LNS_copy
+    debug_integer(writer, opcode, 1);
 }
 
-// Four rows, their previous offsets and lines already formed by the caller. Eight qwords carry alternating unsigned
-// address and signed line deltas; each pair becomes one 16-byte template, whose unused LEB groups are compressed out.
-static void debug_rows_vector(DebugWriter* writer, __m128i offset, __m128i line)
+// At least one of the four rows needs LEBs. Each pair of address and line qwords becomes a 16-byte template.
+static void debug_rows_pack(DebugWriter* writer, __m512i pc, __m512i ln, __mmask8 special, __m128i opcodes)
 {
-    const __m512i pc = _mm512_cvtepu32_epi64(_mm256_zextsi128_si256(offset));
-    const __m512i ln = _mm512_cvtepi32_epi64(_mm256_zextsi128_si256(line));
     const __m512i interleave = _mm512_set_epi64(11, 3, 10, 2, 9, 1, 8, 0);
     const __m512i values = _mm512_permutex2var_epi64(pc, interleave, ln);
     const __m512i sign = _mm512_srai_epi64(values, 63);
@@ -215,12 +225,16 @@ static void debug_rows_vector(DebugWriter* writer, __m128i offset, __m128i line)
     const __m512i order = _mm512_set_epi64(0x3f3f3f3f3c3b3a39ull, 0x383f34333231303full, 0x2f2f2f2f2c2b2a29ull, 0x282f24232221202full,
                                           0x1f1f1f1f1c1b1a19ull, 0x181f14131211101full, 0x0f0f0f0f0c0b0a09ull, 0x080f04030201000full);
     __m512i bytes = _mm512_permutexvar_epi8(order, groups);
-    bytes = _mm512_mask_set1_epi8(bytes, 0x0001000100010001ull, 2);
+    const __mmask64 starts = 0x0001000100010001ull;
+    const __m128i first = _mm_mask_mov_epi8(_mm_set1_epi8(2), special, opcodes); // DW_LNS_advance_pc or the entire row
+    bytes = _mm512_mask_expand_epi8(bytes, starts, _mm512_castsi128_si512(first));
     bytes = _mm512_mask_set1_epi8(bytes, 0x0040004000400040ull, 3);
     bytes = _mm512_mask_set1_epi8(bytes, 0x1000100010001000ull, 1);
     const __m512i valid_groups = _mm512_maskz_set1_epi8(_mm512_cmplt_epu8_mask(positions, repeated), 1);
     const __m512i valid = _mm512_permutexvar_epi8(order, valid_groups);
-    const __mmask64 keep = (_mm512_test_epi8_mask(valid, valid) & 0x0fbe0fbe0fbe0fbeull) | 0x1041104110411041ull;
+    const __mmask64 leb = (_mm512_test_epi8_mask(valid, valid) & 0x0fbe0fbe0fbe0fbeull) | 0x1041104110411041ull;
+    // A set bit at a special row's start removes bytes 1..15 of that row alone.
+    const __mmask64 keep = leb & ~(_pdep_u64(special, starts) * 0xfffeull);
     const uint32_t size = (uint32_t)__builtin_popcountll(keep);
     if (writer->bytes != 0)
     {
@@ -230,14 +244,39 @@ static void debug_rows_vector(DebugWriter* writer, __m128i offset, __m128i line)
     writer->size += size;
 }
 
-static void debug_line(const DebugUnit* unit, DebugWriter* writer, uint32_t* addresses, bool exact)
+static void debug_rows_vector(DebugWriter* writer, __m128i offset, __m128i line)
 {
+    // Widen before forming the opcode so neither a large PC nor a signed line delta can wrap into one byte.
+    const __m512i pc = _mm512_cvtepu32_epi64(_mm256_zextsi128_si256(offset));
+    const __m512i ln = _mm512_cvtepi32_epi64(_mm256_zextsi128_si256(line));
+    const __m512i adjusted = _mm512_sub_epi64(ln, _mm512_set1_epi64(BUSTER_DEBUG_LINE_BASE));
+    const __m512i advance = _mm512_mullo_epi64(pc, _mm512_set1_epi64(BUSTER_DEBUG_LINE_RANGE));
+    const __m512i opcode = _mm512_add_epi64(advance, _mm512_add_epi64(adjusted, _mm512_set1_epi64(BUSTER_DEBUG_OPCODE_BASE)));
+    const __mmask8 special = 0x0f & _mm512_cmplt_epu64_mask(adjusted, _mm512_set1_epi64(BUSTER_DEBUG_LINE_RANGE)) &
+                             _mm512_cmple_epu64_mask(opcode, _mm512_set1_epi64(UINT8_MAX));
+    const __m128i opcodes = _mm512_cvtepi64_epi8(opcode);
+    if (special == 0x0f)
+    {
+        debug_integer(writer, (uint32_t)_mm_cvtsi128_si32(opcodes), 4);
+    }
+    else
+    {
+        debug_rows_pack(writer, pc, ln, special, opcodes);
+    }
+}
+
+// The line program into `output`. Its writer is a local copy, stored back at the end: the bytes it writes could alias
+// `output` itself, so writing through it would reload its pointer and size after every store.
+static void debug_line(const DebugUnit* unit, DebugWriter* output, uint32_t* addresses)
+{
+    DebugWriter local = *output;
+    DebugWriter* writer = &local;
     debug_integer(writer, 0, 4);
     debug_integer(writer, 5, 2);
     debug_integer(writer, 8, 1);
     debug_integer(writer, 0, 1);
     debug_integer(writer, 0, 4);
-    const uint8_t header[] = { 1, 1, 1, 0xfb, 14, 13, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1 };
+    const uint8_t header[] = { 1, 1, 1, (uint8_t)BUSTER_DEBUG_LINE_BASE, BUSTER_DEBUG_LINE_RANGE, BUSTER_DEBUG_OPCODE_BASE, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1 };
     debug_bytes(writer, header, sizeof(header));
     // One directory format: path/string. One directory, the compilation directory.
     debug_integer(writer, 1, 1);
@@ -272,12 +311,12 @@ static void debug_line(const DebugUnit* unit, DebugWriter* writer, uint32_t* add
         uint32_t offset = 0;
         int32_t line = 1;
         uint32_t file = entry->file;
-        // The body's row, which the vector path's groups stop before and the exact path writes with its flag.
+        // The body's row, which the groups stop before, written alone with its flag.
         const uint32_t body = entry->prologue_end != 0 ? entry->prologue_end - 1 : UINT32_MAX;
         while (row < entry->row_count)
         {
-            // A row in another file than the row before's (DebugUnit.row_files) stops the groups too: the exact path writes
-            // DW_LNS_set_file before it.
+            // A row in another file than the row before's (DebugUnit.row_files) stops the groups too: DW_LNS_set_file goes
+            // before it.
             uint32_t change = row;
             while (unit->row_files != 0 && change < entry->row_count && unit->row_files[entry->first_row + change] == file)
             {
@@ -285,7 +324,7 @@ static void debug_line(const DebugUnit* unit, DebugWriter* writer, uint32_t* add
             }
             const uint32_t last = unit->row_files != 0 ? change : entry->row_count;
             const uint32_t stop = body >= row && body < last ? body : last;
-            for (; !exact && stop - row >= 4; row += 4)
+            for (; stop - row >= 4; row += 4)
             {
                 const uint32_t first = entry->first_row + row;
                 const __m128i offsets = _mm_loadu_si128((const __m128i*)(unit->offsets + first));
@@ -318,11 +357,12 @@ static void debug_line(const DebugUnit* unit, DebugWriter* writer, uint32_t* add
         debug_bytes(writer, end, sizeof(end));
     }
     debug_length(writer, 0, writer->size - 4);
+    *output = local;
 }
 
 // The unit's five sections, into `writers` (measured where they have no bytes), each function's line address into
 // `addresses` and the fields that point into the other sections into `fields` (DebugOutput's), unless they are null.
-static void debug_sections(const DebugUnit* unit, const uint64_t* bases, DebugWriter* writers, uint32_t* addresses, uint32_t* fields, bool exact)
+static void debug_sections(const DebugUnit* unit, const uint64_t* bases, DebugWriter* writers, uint32_t* addresses, uint32_t* fields)
 {
     // compile_unit: name/string, comp_dir/string, producer/string, language/data2, stmt_list/sec_offset,
     // addr_base/sec_offset, ranges/sec_offset; subprogram: name/string, low_pc/addrx, high_pc/data4,
@@ -332,7 +372,11 @@ static void debug_sections(const DebugUnit* unit, const uint64_t* bases, DebugWr
         2, 0x2e, 0, 3, 8, 0x11, 0x1b, 0x12, 6, 0x3a, 15, 0x3b, 15, 0, 0, 0,
     };
     debug_bytes(&writers[DEBUG_SECTION_ABBREV], abbreviations, sizeof(abbreviations));
-    DebugWriter* info = &writers[DEBUG_SECTION_INFO];
+    // Local copies of the writers, stored back at the end, as debug_line's.
+    DebugWriter info_local = writers[DEBUG_SECTION_INFO];
+    DebugWriter addr_local = writers[DEBUG_SECTION_ADDR];
+    DebugWriter ranges_local = writers[DEBUG_SECTION_RNGLISTS];
+    DebugWriter* info = &info_local;
     debug_integer(info, 0, 4);
     debug_integer(info, 5, 2);
     debug_integer(info, 1, 1); // DW_UT_compile
@@ -356,12 +400,12 @@ static void debug_sections(const DebugUnit* unit, const uint64_t* bases, DebugWr
         fields[DEBUG_SECTION_ADDR] = line_field + 4;
         fields[DEBUG_SECTION_RNGLISTS] = line_field + 8;
     }
-    DebugWriter* addr = &writers[DEBUG_SECTION_ADDR];
+    DebugWriter* addr = &addr_local;
     debug_integer(addr, 4 + 8ull * unit->function_count, 4);
     debug_integer(addr, 5, 2);
     debug_integer(addr, 8, 1);
     debug_integer(addr, 0, 1);
-    DebugWriter* ranges = &writers[DEBUG_SECTION_RNGLISTS];
+    DebugWriter* ranges = &ranges_local;
     debug_integer(ranges, 0, 4);
     debug_integer(ranges, 5, 2);
     debug_integer(ranges, 8, 1);
@@ -385,7 +429,10 @@ static void debug_sections(const DebugUnit* unit, const uint64_t* bases, DebugWr
     debug_integer(ranges, 0, 1);
     debug_length(info, 0, info->size - 4);
     debug_length(ranges, 0, ranges->size - 4);
-    debug_line(unit, &writers[DEBUG_SECTION_LINE], addresses, exact);
+    writers[DEBUG_SECTION_INFO] = info_local;
+    writers[DEBUG_SECTION_ADDR] = addr_local;
+    writers[DEBUG_SECTION_RNGLISTS] = ranges_local;
+    debug_line(unit, &writers[DEBUG_SECTION_LINE], addresses);
 }
 
 static bool debug_valid_string(String8 string)
@@ -422,7 +469,7 @@ static DebugError debug_validate(const DebugUnit* unit)
 }
 
 // Validate and size once, without changing the plan on failure. No output storage is needed yet.
-static DebugError debug_prepare(const DebugUnit* unit, const uint64_t* bases, DebugPlan* plan, bool exact)
+static DebugError debug_prepare(const DebugUnit* unit, const uint64_t* bases, DebugPlan* plan)
 {
     // Even the smallest encodings exceed DWARF32 at these counts. Check before traversing any supplied slices;
     // these bounds also keep the sizing pass's sums below uint64, including the largest permitted strings.
@@ -431,7 +478,7 @@ static DebugError debug_prepare(const DebugUnit* unit, const uint64_t* bases, De
     DebugWriter measured[BUSTER_DEBUG_SECTIONS] = { 0 };
     if (result == DEBUG_OK)
     {
-        debug_sections(unit, bases, measured, 0, 0, exact);
+        debug_sections(unit, bases, measured, 0, 0);
         for (uint32_t section = 0; section < BUSTER_DEBUG_SECTIONS; section += 1)
         {
             // The contribution ends within DWARF32's offsets, from its base.
@@ -445,7 +492,6 @@ static DebugError debug_prepare(const DebugUnit* unit, const uint64_t* bases, De
     {
         *plan = (DebugPlan){
             .unit = *unit,
-            .exact = exact,
         };
         for (uint32_t section = 0; section < BUSTER_DEBUG_SECTIONS; section += 1)
         {
@@ -483,16 +529,16 @@ static DebugError debug_emit(const DebugPlan* plan, DebugOutput* output)
         {
             writers[section].bytes = output->sections[section].bytes;
         }
-        debug_sections(&plan->unit, plan->bases, writers, output->line_addresses, output->fields, plan->exact);
+        debug_sections(&plan->unit, plan->bases, writers, output->line_addresses, output->fields);
     }
     return result;
 }
 
 // Defensive entry point for callers without an immutable preparation/emission handoff.
-static DebugError debug_write(const DebugUnit* unit, DebugOutput* output, bool exact)
+static DebugError debug_write(const DebugUnit* unit, DebugOutput* output)
 {
     DebugPlan plan;
-    DebugError result = debug_prepare(unit, output->bases, &plan, exact);
+    DebugError result = debug_prepare(unit, output->bases, &plan);
     if (result == DEBUG_OK)
     {
         result = debug_emit(&plan, output);

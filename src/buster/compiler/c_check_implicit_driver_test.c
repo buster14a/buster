@@ -381,8 +381,8 @@ static uint32_t check_test_common_candidate_reference(const uint8_t* kinds, cons
     return result;
 }
 
-// check_common_self_candidate's AVX-512 blocks against its scalar twin and the direct reading, on random streams that
-// end at a protected page: every start and end near the tail, block edges, members across a block edge, and walks of
+// check_common_self_candidate's AVX-512 blocks against the direct reading, on random streams that end at a protected
+// page: every start and end near the tail, block edges, members across a block edge, and walks of
 // every candidate the way the brace scan takes them.
 static void check_test_common_self_candidates(CheckTest* test)
 {
@@ -418,27 +418,25 @@ static void check_test_common_self_candidates(CheckTest* test)
             begin = begin + query % 2 <= length ? begin + query % 2 : begin;
             const uint32_t end = query % 4 == 0 ? length : begin + check_test_random(test) % (length - begin + 1);
             const uint32_t expected = check_test_common_candidate_reference(kinds, names, name, begin, end);
-            const uint32_t vector = check_common_self_candidate(kinds, names, name, begin, end, true);
-            const uint32_t scalar = check_common_self_candidate(kinds, names, name, begin, end, false);
-            same = vector == expected && scalar == expected;
+            same = check_common_self_candidate(kinds, names, name, begin, end) == expected;
         }
         uint32_t vector_count = 0;
-        uint32_t scalar_count = 0;
+        uint32_t reference_count = 0;
         uint64_t vector_sum = 0;
-        uint64_t scalar_sum = 0;
-        for (uint32_t at = check_common_self_candidate(kinds, names, name, 0, length, true); at < length;
-             at = check_common_self_candidate(kinds, names, name, at + 1, length, true))
+        uint64_t reference_sum = 0;
+        for (uint32_t at = check_common_self_candidate(kinds, names, name, 0, length); at < length;
+             at = check_common_self_candidate(kinds, names, name, at + 1, length))
         {
             vector_count += 1;
             vector_sum += (uint64_t)at * 2654435761u + vector_count;
         }
-        for (uint32_t at = check_common_self_candidate(kinds, names, name, 0, length, false); at < length;
-             at = check_common_self_candidate(kinds, names, name, at + 1, length, false))
+        for (uint32_t at = check_test_common_candidate_reference(kinds, names, name, 0, length); at < length;
+             at = check_test_common_candidate_reference(kinds, names, name, at + 1, length))
         {
-            scalar_count += 1;
-            scalar_sum += (uint64_t)at * 2654435761u + scalar_count;
+            reference_count += 1;
+            reference_sum += (uint64_t)at * 2654435761u + reference_count;
         }
-        walked = walked && vector_count == scalar_count && vector_sum == scalar_sum;
+        walked = walked && vector_count == reference_count && vector_sum == reference_sum;
         found += vector_count;
     }
     // A member's name straddling a block edge: `.` is lane 63 of the first block and the name lane 0 of the next.
@@ -460,12 +458,11 @@ static void check_test_common_self_candidates(CheckTest* test)
         for (uint32_t begin = 0; carried && begin <= 130; begin += 1)
         {
             const uint32_t expected = begin <= 129 ? 129 : 130;
-            carried = check_common_self_candidate(kinds, names, name, begin, 130, true) == expected &&
-                      check_common_self_candidate(kinds, names, name, begin, 130, false) == expected;
+            carried = check_common_self_candidate(kinds, names, name, begin, 130) == expected;
         }
     }
-    check_test_expect(test, same, "self-read candidates: SIMD blocks, scalar twin and the direct reading agree on every range");
-    check_test_expect(test, walked && found > 1000, "self-read candidates: both walks visit the same candidates");
+    check_test_expect(test, same, "self-read candidates: the SIMD blocks and the direct reading agree on every range");
+    check_test_expect(test, walked && found > 1000, "self-read candidates: the walk visits the direct reading's candidates");
     check_test_expect(test, carried, "self-read candidates: a member operator before a block edge carries into the next block");
     if (kind_map != MAP_FAILED)
     {
@@ -614,6 +611,18 @@ static void check_test_driver_unknown_builtins(CheckTest* test, const char* clan
         "void d(void) { __builtin_arm_nop(); int n = sizeof(__builtin_qux(1)); }\n",
         "void g(int n, ...) { __builtin_va_list ap; __builtin_c23_va_start(ap, 1, 2); }\n"
         "void h(int n, ...) { __builtin_va_list ap; __builtin_c23_va_start(ap); __builtin_c23_va_start(ap, n); int x = __builtin_c23_va_start; }\n",
+        // Without FILE the explicit spelling uses the same implicit declaration policy as any unknown builtin.
+        // A call in a later scope can diagnose the declaration again. The missing-header warning occurs once per name.
+        "void a(void* p) { fprintf(p, \"x\"); __builtin_fprintf(p, \"y\"); __builtin_fprintf(p, \"z\"); }\n"
+        "int b(void* p) { return sizeof(__builtin_fprintf(p, \"x\")); }\n"
+        "typedef struct Stream FILE;\n"
+        "int c(FILE* p) { return __builtin_fprintf(p, \"x\"); }\n",
+        // In C23 a missing FILE builtin never became a declaration that could correct a later name.
+        "void a(void* p) { __builtin_fprintf(p, \"x\"); }\n"
+        "void b(void* p) { __builtin_fwrite(\"x\", 1, 1, p); }\n"
+        "typedef struct Stream FILE;\n"
+        "void c(FILE* p) { __builtin_fprintf(p, \"x\"); }\n"
+        "void d(FILE* p) { __builtin_fprintg(p, \"x\"); }\n",
     };
     static const char* const options[][2] =
     {
@@ -622,6 +631,8 @@ static void check_test_driver_unknown_builtins(CheckTest* test, const char* clan
         { "-std=gnu23", NULL },
         { "-std=gnu17", "-Wno-implicit-function-declaration" },
         { "-std=gnu89", "-Wno-error=implicit-function-declaration" },
+        { "-std=gnu89", "-Wimplicit-function-declaration" },
+        { "-std=gnu17", "-Wno-builtin-requires-header" },
         { "-std=gnu17", "-Werror" },
         { "-std=gnu89", "-w" },
     };
@@ -659,11 +670,14 @@ static void check_test_driver_unknown_builtins(CheckTest* test, const char* clan
     unlink(path);
 }
 
+#include "c_check_inner_roots_test.c"
+
 static void check_test_driver_common_warnings(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     check_test_common_self_candidates(test);
     check_test_common_sizeof_memo(test);
     check_test_common_empty_history(test);
+    check_test_driver_inner_roots(test, clang, executable);
     static const char defaults[] =
         "#include <stdio.h>\n#include <string.h>\nenum E { A, B, C };\n"
         "int *f(void) { int a = 1; return &a; }\n"
@@ -714,7 +728,8 @@ static void check_test_driver_common_warnings(CheckTest* test, const char* clang
         "void g(void) { printf(\"%lc\\n\", (wint_t)L'x'); }\n";
     static const char switch_alias[] =
         "enum E { A = 1, B = 1, C = 2 };\n"
-        "int f(enum E e) { switch (e) { case A: return 1; case C: return 2; } return 0; }\n";
+        "int f(enum E e) { switch (e) { case A: return 1; case C: return 2; } return 0; }\n"
+        "int g(enum E e) { switch (e) { case 3 ... 5: return 3; case 7: default: return 7; } }\n";
     static const char sign_zero[] =
         "int a(int i) { return i < 0u; }\n"
         "int b(int i) { return i >= 0u; }\n"
@@ -832,6 +847,16 @@ static void check_test_driver_common_warnings(CheckTest* test, const char* clang
         "int h(int x)\n{\n    while (x) ;\n}\n"
         "int i(int x)\n{\n    while (x) ;\n      if (x) ;\n    return 0;\n}\n"
         "int j(int x)\n{\n    switch (x) {\n    case 1:\n        while (x) ;\n        break;\n    }\n    return 0;\n}\n";
+    static const char empty_recovery[] =
+        "void a(int c) {\n    for (; c;);\n    missing;\n}\n"
+        "void b(int c) {\n    while (c);\n    ((bad));\n    c++;\n}\n"
+        "void c(int n) {\n    for (; n;);\n    absent;\n        n++;\n}\n"
+        "void d(int n) {\n    while (n);\n    nope;\n    { n++; }\n}\n"
+        "void e(int n) {\n    while (n);\n        n();\n}\n"
+        "void f(int n) {\n    while (n);\n    absent + (n / 0);\n}\n"
+        "void g(int n) {\n    while (n);\n        n + absent;\n}\n"
+        "void h(int n) {\n    while (n);\n        if (n) absent; else n++;\n}\n"
+        "void i(int n) {\n    while (n);\n        if (n) absent;\n}\n";
     // #1339: the statement's invocation starts at the loop's column even when its body is defined farther right.
     // Keep quiet cases in their own unit: an earlier positive diagnostic would already have replayed the history.
     static const char empty_macro_bodies[] =
@@ -1175,6 +1200,50 @@ static void check_test_driver_common_warnings(CheckTest* test, const char* clang
         "int f(enum E e) { switch (e) { case EA: return 0; } return 0; }\n"
         "int g(enum E e) { switch (-e) { case 0: return 0; } return 0; }\n"
         "int h(enum E e) { switch (~e) { case 0: return 0; } return 0; }\n";
+    // A selector whose first token is not its root's (#3200): the switch reads the operand of its condition's promotion,
+    // not the node of the selector's first token; the warning stays at that token. A conditional, a promotion and a cast
+    // to an integer are no enumeration's values, as in clang.
+    static const char enum_selector_roots[] =
+        "enum E { A, B, C };\n"
+        "struct S { enum E kind; enum E bits : 2; int n; };\n"
+        "enum E table[4];\n"
+        "enum E get(void);\n"
+        "enum E (*getter)(void);\n"
+        "typedef enum E TE;\n"
+        "int f(struct S* s) { switch (s->kind) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int g(enum E e) { switch (e) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int h(enum E e) { switch ((e)) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int i(enum E* e) { switch (*e) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int j(enum E* e) { switch (e[0]) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int k(void) { switch (get()) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int l(enum E e, int c) { switch (c ? e : e) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m1(struct S s) { switch (s.kind) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m2(struct S* s) { switch (s->bits) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m3(enum E e) { switch (e = A) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m4(enum E e) { switch (e++) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m5(int x) { switch ((enum E)x) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m6(enum E e) { switch ((0, e)) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m7(enum E e) { switch (({ e; })) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m8(enum E e) { switch (*&e) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m9(int i) { switch (table[i]) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m10(void) { switch (getter()) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m11(enum E e) { switch (+e) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m12(enum E e) { switch ((int)e) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m13(enum E e) { switch (((e))) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m14(struct S* s) { switch (s->kind) { case A: return 1; case B: return 2; case C: return 3; } return 0; }\n"
+        "int m15(struct S* s) { switch (s->kind) { case A: return 1; case B: return 2; default: return 3; } }\n"
+        "int m16(int c, enum E e) { switch (c ? e : A) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m17(enum E e) { switch (_Generic(e, default: e)) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m18(enum E e) { switch (e += 1) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m19(enum E e) { switch (--e) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m20(struct S* s) { switch ((s)->kind) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m21(enum E e) { switch (__extension__ e) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m22(TE* t) { switch (t[1]) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m23(volatile struct S* s) { switch (s->kind) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m24(struct S* s) { switch (s->n) { case A: return 1; case B: return 2; } return 0; }\n"
+        "int m25(struct S* s) { switch (s->kind) { case A: case B: case C: return 1; case 7: return 2; } return 0; }\n"
+        "int m26(struct S* s) { switch (s[0].kind) { case A ... C: return 1; case 5 ... 3: return 2; } return 0; }\n"
+        "int m27(enum E* p) { switch ((p[0])) { } return 0; }\n";
     static const char format_wide_pointer[] =
         "int printf(const char *, ...);\n"
         "void f(void) { printf(\"%ls\", 1); printf(\"%ls\", (int*)0); }\n";
@@ -1245,13 +1314,14 @@ static void check_test_driver_common_warnings(CheckTest* test, const char* clang
         { unused_chains, { "-Wall", NULL, NULL, NULL } },
         { unused_values, { "-Wall", NULL, NULL, NULL } },
         { statement_expressions, { "-Wall", NULL, NULL, NULL } },
-        // buster gives no -Wpointer-bool-conversion, which clang gives for `&x ? p : p`.
+        // Isolate the returned-address diagnostic from the pointer-bool warning in `&x ? p : p`.
         { return_stack, { "-Wall", "-Wno-pointer-bool-conversion", NULL, NULL } },
         { generic_selection, { "-Wall", NULL, NULL, NULL } },
         { kr_deprecated, { NULL, NULL, NULL, NULL } },
         { self_initialization, { "-Wall", NULL, NULL, NULL } },
         { unused_but_set_parameters, { "-Wextra", NULL, NULL, NULL } },
         { empty_else_body, { "-Wall", NULL, NULL, NULL } },
+        { empty_recovery, { "-Wempty-body", NULL, NULL, NULL } },
         { empty_bodies, { "-Wall", NULL, NULL, NULL } },
         {
             empty_macro_bodies,
@@ -1335,6 +1405,7 @@ static void check_test_driver_common_warnings(CheckTest* test, const char* clang
         { self_assign_members, { "-Wall", "-Wextra", NULL, NULL } },
         { format_nonliteral_call, { "-Wall", NULL, NULL, NULL } },
         { enum_unary_selectors, { "-Wall", NULL, NULL, NULL } },
+        { enum_selector_roots, { "-Wall", NULL, NULL, NULL } },
         { format_wide_pointer, { "-Wall", NULL, NULL, NULL } },
         { boundary_return_uninit, { "-Wall", "-Wextra", NULL, NULL } },
         { format_reserved_archetype, { "-Wall", "-Werror", NULL, NULL } },

@@ -5,6 +5,16 @@
 // never another IR representation. Integer evaluation uses unsigned bits and refuses a faulting division or an
 // out-of-range shift. Unknown analysis state and an IR undef are different: undef must enter as overdefined.
 // The 16-item fold boundary uses bounded columns; it has no padding, alignment or inactive-lane read contract.
+//
+// SCCP and dead-code removal use worklists. DCE classifies roots in 16-instruction packets (#3445). The old vector sweeps
+// (rounds over every instruction with sixteen-lane folds and marks, pointer jumping for the threads, sixteen-lane ranks
+// and identity candidates) took 1.02 to 1.44 times their ticks when forced, more with size (#2924's 6987893038).
+// #860's AUTO bound kept SCCP and DCE's sweeps off below 8,192 instructions, but every rewrite (LICM's, GVN's, SROA's)
+// threaded blocks by the vector pointer jumping and SROA's split ran DCE's vector roots and sweeps, in every compile;
+// the deletion's whole-compile run measured their replacement (1,372 of 1,372 objects identical, sqlite3.c's and
+// Lua's Tier 1 compiles 0.4 to 1.2% fewer user cycles). #860 had measured the vector passes 9 to 11% ahead at 16K+
+// instructions in a near-single-block shape, which no corpus function reaches; the owner's decision (7112387760) was
+// asked without it, corrected in 7122231079. #3445 measures the replacement on that shape and on the real pipeline.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -12,7 +22,6 @@
 #include "host_isa.h"
 
 #define BUSTER_IR_OPTIMIZE_BATCH 16
-#define BUSTER_IR_OPTIMIZE_DEFAULT_SWEEPS 64
 #define BUSTER_IR_OPTIMIZE_SCCP 1u
 #define BUSTER_IR_OPTIMIZE_DCE 2u
 #define BUSTER_IR_OPTIMIZE_CFG 4u
@@ -26,24 +35,11 @@
 #define BUSTER_IR_OPTIMIZE_MERGE 32u
 #define BUSTER_IR_OPTIMIZE_MEMORY 64u
 #define BUSTER_IR_OPTIMIZE_PASSES (BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG | BUSTER_IR_OPTIMIZE_LAYOUT | BUSTER_IR_OPTIMIZE_IDENTITY | BUSTER_IR_OPTIMIZE_MERGE | BUSTER_IR_OPTIMIZE_MEMORY)
-#define BUSTER_IR_OPTIMIZE_AUTO 0u
-#define BUSTER_IR_OPTIMIZE_VECTOR 1u
-#define BUSTER_IR_OPTIMIZE_SCALAR 2u
 
 typedef struct IrOptimizeOptions IrOptimizeOptions;
 struct IrOptimizeOptions
 {
     uint32_t passes;
-    uint32_t sweep_limit;
-    // The caller's requested path. AUTO picks the passes' twin by the function's size (#860): the vector passes'
-    // per-call set-up doesn't pay on small functions, so below the measured bound the scalar passes run. Dominators
-    // use their own AUTO matrix budget, independently of this pass heuristic (#1352); the verifier runs its vector
-    // twin unless `scalar` asks for the scalar twins. VECTOR
-    // and SCALAR force a twin on every size: tests and benchmarks request them so each stays checked everywhere.
-    uint32_t path;
-    // The twin the internals run, resolved from `path` and the function's size by ir_optimize. The modules that call
-    // the internal pieces without ir_optimize set it directly (ir_optimize_licm.c, ir_optimize_sroa.c).
-    bool scalar;
 };
 
 typedef struct IrOptimizeResult IrOptimizeResult;
@@ -51,12 +47,10 @@ struct IrOptimizeResult
 {
     IrFunction function;
     uint64_t sccp_visits;
-    uint64_t sccp_sweeps;
     // The incoming values SCCP's phi transfers examined, executable or not: the work that grew as the square of a
     // join's predecessors when each visit met them all (#1729).
     uint64_t sccp_phi_incoming;
     uint64_t dce_visits;
-    uint64_t dce_sweeps;
     uint64_t scratch_bytes;
     uint32_t folded;
     uint32_t removed_instructions;
@@ -64,7 +58,6 @@ struct IrOptimizeResult
     // CFG cleanup's merged blocks (ir_optimize_merges): each joins its single predecessor; removed_blocks counts them too.
     uint32_t merged_blocks;
     uint32_t forwarded_loads;
-    bool worklist_fallback;
 };
 
 typedef enum IrOptimizeState
@@ -81,6 +74,24 @@ struct IrOptimizeWork
     IrCfg cfg;
     IrUses uses;
     Dominators dominators;
+    // What ir_optimize_prepare's dominator analysis gives past the tree (DominatorOptions.outputs): 0, or LICM's natural
+    // loops (#2719), which would otherwise take the analysis a second time.
+    uint32_t dominator_outputs;
+    // Set before ir_optimize_prepare where the function needs no verification (#2719: Tier 1's LICM and value numbering on
+    // the promoted function, which the passes since promotion, threading and if-conversion among them, take as it is, as
+    // these two do; #1379: a release compile's optimizer too, whose own result's check before selection is the
+    // load-bearing one, while with --verify promotion checks its output and the optimizer its input): the preparation
+    // builds its CFG without the structural verifier's shape, row and graph checks and doesn't check its operands'
+    // dominance. A pass's own result is still verified where it rewrites the function.
+    bool validated;
+    // With `validated`, the function's CFG (ssa_ir_promote_graph's), which the preparation takes in place of
+    // building its own (#1379: promotion's output's, borrowed while the function is unchanged); null otherwise.
+    const IrCfg* graph;
+    // Set before ir_optimize_prepare by a pass that reads no use list (#2719: LICM's pressure policy in a function
+    // without an undef, whose taint is all it reads them for): the preparation builds none, and `uses` stays empty.
+    bool without_uses;
+    // A pass using its own worklist and row rewrite needs just the graph and dominators.
+    bool analysis_only;
     uint8_t* states;
     IrConstant* values;
     // Allocated lazily by the first SIMD transfer; scalar functions keep their two-word lattice and no wide map.
@@ -88,7 +99,6 @@ struct IrOptimizeWork
     IrSimdValue* vector_values;
     Arena* scratch;
     IrError simd_error;
-    bool scalar;
     uint8_t* blocks;
     uint8_t* edges;
     uint8_t* live;
@@ -116,8 +126,6 @@ static __attribute__((unused)) IrOptimizeOptions ir_optimize_options(void)
 {
     const IrOptimizeOptions result = {
         .passes = BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG,
-        .sweep_limit = BUSTER_IR_OPTIMIZE_DEFAULT_SWEEPS,
-        .path = BUSTER_IR_OPTIMIZE_AUTO,
     };
     return result;
 }
@@ -254,8 +262,8 @@ static __attribute__((unused)) bool ir_optimize_fold_one(uint32_t operation, uin
     return folded;
 }
 
-// A returned bit authorizes its result slot. Inactive or refused slots are left unchanged by both paths.
-static __attribute__((unused)) uint16_t ir_optimize_fold_scalar(IrOptimizeFoldBatch batch, uint16_t active)
+// A returned bit authorizes its result slot. Inactive or refused slots are left unchanged.
+static __attribute__((unused)) uint16_t ir_optimize_fold_batch(IrOptimizeFoldBatch batch, uint16_t active)
 {
     uint16_t folded = 0;
     if (batch.count <= BUSTER_IR_OPTIMIZE_BATCH)
@@ -271,279 +279,98 @@ static __attribute__((unused)) uint16_t ir_optimize_fold_scalar(IrOptimizeFoldBa
     return folded;
 }
 
-static __attribute__((unused)) uint16_t ir_optimize_fold_vector(IrOptimizeFoldBatch batch, uint16_t active)
-{
-    uint16_t folded = 0;
-    if (batch.count <= BUSTER_IR_OPTIMIZE_BATCH)
-    {
-        for (uint32_t first = 0; first < batch.count; first += 8)
-        {
-            const uint32_t count = batch.count - first < 8 ? batch.count - first : 8;
-            const __mmask8 lanes = ((UINT32_C(1) << count) - 1) & (active >> first);
-            const __m256i operations = _mm256_maskz_loadu_epi32(lanes, batch.operation + first);
-            const __m256i widths = _mm256_maskz_loadu_epi32(lanes, batch.width + first);
-            const __mmask8 valid = lanes & _mm256_cmpgt_epi32_mask(widths, _mm256_setzero_si256()) & _mm256_cmple_epu32_mask(widths, _mm256_set1_epi32(64));
-            const __m512i shift = _mm512_sub_epi64(_mm512_set1_epi64(64), _mm512_cvtepu32_epi64(widths));
-            const __m512i masks = _mm512_srlv_epi64(_mm512_set1_epi64(-1), shift);
-            const __m512i left = _mm512_and_si512(_mm512_maskz_loadu_epi64(valid, batch.left + first), masks);
-            const __m512i raw_right = _mm512_maskz_loadu_epi64(valid, batch.right + first);
-            const __mmask8 shifts = _mm256_cmpge_epu32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_SHL)) & _mm256_cmple_epu32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_ASHR));
-            const __m512i right = _mm512_mask_blend_epi64(shifts, _mm512_and_si512(raw_right, masks), raw_right);
-            __m512i result = _mm512_setzero_si512();
-            __mmask8 done = 0;
-            __mmask8 selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_ADD));
-            if (selected != 0)
-            {
-                result = _mm512_mask_add_epi64(result, selected, left, right);
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_SUB));
-            if (selected != 0)
-            {
-                result = _mm512_mask_sub_epi64(result, selected, left, right);
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_MUL));
-            if (selected != 0)
-            {
-                result = _mm512_mask_mullo_epi64(result, selected, left, right);
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_AND));
-            if (selected != 0)
-            {
-                result = _mm512_mask_and_epi64(result, selected, left, right);
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_OR));
-            if (selected != 0)
-            {
-                result = _mm512_mask_or_epi64(result, selected, left, right);
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_XOR));
-            if (selected != 0)
-            {
-                result = _mm512_mask_xor_epi64(result, selected, left, right);
-                done |= selected;
-            }
-            const __mmask8 shift_valid = valid & _mm512_cmplt_epu64_mask(right, _mm512_cvtepu32_epi64(widths));
-            selected = shift_valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_SHL));
-            if (selected != 0)
-            {
-                result = _mm512_mask_sllv_epi64(result, selected, left, right);
-                done |= selected;
-            }
-            selected = shift_valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_LSHR));
-            if (selected != 0)
-            {
-                result = _mm512_mask_srlv_epi64(result, selected, left, right);
-                done |= selected;
-            }
-            selected = shift_valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_ASHR));
-            if (selected != 0)
-            {
-                const __m512i signed_left = _mm512_srav_epi64(_mm512_sllv_epi64(left, shift), shift);
-                result = _mm512_mask_srav_epi64(result, selected, signed_left, right);
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_EQ));
-            if (selected != 0)
-            {
-                result = _mm512_mask_mov_epi64(result, selected, _mm512_maskz_set1_epi64(_mm512_cmpeq_epi64_mask(left, right), 1));
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_NE));
-            if (selected != 0)
-            {
-                result = _mm512_mask_mov_epi64(result, selected, _mm512_maskz_set1_epi64(_mm512_cmpneq_epi64_mask(left, right), 1));
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_ULT));
-            if (selected != 0)
-            {
-                result = _mm512_mask_mov_epi64(result, selected, _mm512_maskz_set1_epi64(_mm512_cmplt_epu64_mask(left, right), 1));
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_ULE));
-            if (selected != 0)
-            {
-                result = _mm512_mask_mov_epi64(result, selected, _mm512_maskz_set1_epi64(_mm512_cmple_epu64_mask(left, right), 1));
-                done |= selected;
-            }
-            const __m512i sign = _mm512_sub_epi64(masks, _mm512_srli_epi64(masks, 1));
-            const __m512i biased_left = _mm512_xor_si512(left, sign);
-            const __m512i biased_right = _mm512_xor_si512(right, sign);
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_SLT));
-            if (selected != 0)
-            {
-                result = _mm512_mask_mov_epi64(result, selected, _mm512_maskz_set1_epi64(_mm512_cmplt_epu64_mask(biased_left, biased_right), 1));
-                done |= selected;
-            }
-            selected = valid & _mm256_cmpeq_epi32_mask(operations, _mm256_set1_epi32(IROPT_FOLD_SLE));
-            if (selected != 0)
-            {
-                result = _mm512_mask_mov_epi64(result, selected, _mm512_maskz_set1_epi64(_mm512_cmple_epu64_mask(biased_left, biased_right), 1));
-                done |= selected;
-            }
-            _mm512_mask_storeu_epi64(batch.result + first, done, _mm512_and_si512(result, masks));
-            folded |= (uint16_t)done << first;
-            uint32_t remaining = lanes & ~done;
-            while (remaining != 0)
-            {
-                const uint32_t i = first + (uint32_t)__builtin_ctz(remaining);
-                if (ir_optimize_fold_one(batch.operation[i], batch.width[i], batch.left[i], batch.right[i], &batch.result[i]))
-                {
-                    folded |= UINT32_C(1) << i;
-                }
-                remaining &= remaining - 1;
-            }
-        }
-    }
-    return folded;
-}
-
-// Up to 64 block ids fit four registers. A masked tail load authorizes only the logical source entries, and every
-// index has already been checked. Larger graphs use scalar indexed loads rather than Zen 5's expensive gathers.
-static __m512i ir_optimize_lookup_blocks(const uint32_t* values, const uint32_t* indices, uint32_t first, uint32_t count, uint32_t total)
-{
-    const __mmask16 active = (UINT32_C(1) << count) - 1;
-    const __m512i index = _mm512_maskz_loadu_epi32(active, indices + first);
-    __m512i result;
-    if (total <= 64)
-    {
-        __m512i tables[4];
-        for (uint32_t group = 0; group < 4; group += 1)
-        {
-            const uint32_t begin = group * 16;
-            const uint32_t amount = begin < total ? (total - begin < 16 ? total - begin : 16) : 0;
-            if (amount != 0)
-            {
-                tables[group] = _mm512_maskz_loadu_epi32((UINT32_C(1) << amount) - 1, values + begin);
-            }
-            else
-            {
-                tables[group] = _mm512_setzero_si512();
-            }
-        }
-        const __m512i low = _mm512_permutex2var_epi32(tables[0], index, tables[1]);
-        const __m512i high = _mm512_permutex2var_epi32(tables[2], index, tables[3]);
-        result = _mm512_mask_blend_epi32(_mm512_test_epi32_mask(index, _mm512_set1_epi32(32)), low, high);
-    }
-    else
-    {
-        uint32_t gathered[BUSTER_IR_OPTIMIZE_BATCH] = { 0 };
-        for (uint32_t i = 0; i < count; i += 1)
-        {
-            gathered[i] = values[indices[first + i]];
-        }
-        result = _mm512_loadu_si512(gathered);
-    }
-    return result;
-}
-
 // direct[b] is b for an observable block; otherwise the sole successor of a transparent unconditional jump.
 // The caller must protect phi-edge identity before classifying a block as transparent. A cycle of transparent
 // jumps resolves to its smallest block id, where the consumer retains a self-loop. This preserves nontermination.
-// Both implementations write exactly the same targets. Failure leaves targets and scratch.length unchanged.
-static __attribute__((unused, aligned(64))) bool ir_optimize_thread_targets(Arena* scratch, const uint32_t* direct, uint32_t count, uint32_t* targets, bool scalar)
+// Each block's chain is walked once, up to a block whose target is known or back to a block of this walk: the walked
+// blocks take that target, or the smallest block of the cycle found. Failure leaves targets and scratch.length unchanged.
+static __attribute__((unused, aligned(64))) bool ir_optimize_thread_targets(Arena* scratch, const uint32_t* direct, uint32_t count, uint32_t* targets)
 {
-    (void)scalar;
-
-    const uint64_t saved = scratch->length;
-    bool valid = count == 0 || (direct != 0 && targets != 0);
-    for (uint32_t block = 0; valid && block < count; block += 1)
+    if (count == 0) return true;
+    if (direct == NULL || targets == NULL) return false;
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    bool unresolved = false;
+    for (uint64_t first = 0; first < count; first += 16)
     {
-        valid = direct[block] < count;
-    }
-    uint32_t* current = 0;
-    uint32_t* minimum = 0;
-    uint32_t* next = 0;
-    uint32_t* next_minimum = 0;
-    if (valid && count != 0)
-    {
-        current = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-        minimum = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-        next = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-        next_minimum = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-        valid = current != 0 && minimum != 0 && next != 0 && next_minimum != 0;
-    }
-    if (valid && count != 0 && BUSTER_SCALAR_PATH(scalar))
-    {
-        for (uint32_t block = 0; block < count; block += 1)
+        const __mmask16 valid = (__mmask16)_bzhi_u32(UINT16_MAX, count - first < 16 ? (uint32_t)(count - first) : 16);
+        const __m512i successors = _mm512_maskz_loadu_epi32(valid, direct + first);
+        if (_mm512_mask_cmpge_epu32_mask(valid, successors, _mm512_set1_epi32((int32_t)count)) != 0) return false;
+        const __m512i ids = _mm512_add_epi32(_mm512_set1_epi32((int32_t)first), lanes);
+        const __mmask16 moved = _mm512_mask_cmpneq_epi32_mask(valid, successors, ids);
+        if (moved != 0 && !unresolved)
         {
-            current[block] = UINT32_MAX;
-            minimum[block] = UINT32_MAX;
+            // Rebase the signed gather indices around the middle of the unsigned ID range.
+            const void* origin = (const void*)((uintptr_t)direct + (UINT64_C(1) << 33));
+            const __m512i indices = _mm512_xor_si512(successors, _mm512_set1_epi32(INT32_MIN));
+            const __m512i following = _mm512_mask_i32gather_epi32(successors, moved, indices, origin, sizeof(uint32_t));
+            unresolved = _mm512_cmpneq_epi32_mask(following, successors) != 0;
         }
-        for (uint32_t block = 0; block < count; block += 1)
+    }
+    if (!unresolved)
+    {
+        memmove(targets, direct, (uint64_t)count * sizeof(uint32_t));
+        return true;
+    }
+    const uint64_t saved = scratch->length;
+    uint32_t* current = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
+    if (current == NULL) return false;
+    for (uint64_t first = 0; first < count; first += 16)
+    {
+        const __mmask16 valid = (__mmask16)_bzhi_u32(UINT16_MAX, count - first < 16 ? (uint32_t)(count - first) : 16);
+        const __m512i successors = _mm512_maskz_loadu_epi32(valid, direct + first);
+        const void* origin = (const void*)((uintptr_t)direct + (UINT64_C(1) << 33));
+        const __m512i indices = _mm512_xor_si512(successors, _mm512_set1_epi32(INT32_MIN));
+        const __m512i following = _mm512_mask_i32gather_epi32(successors, valid, indices, origin, sizeof(uint32_t));
+        const __mmask16 ready = _mm512_cmpeq_epi32_mask(following, successors);
+        _mm512_mask_storeu_epi32(current + first, valid, _mm512_mask_mov_epi32(_mm512_set1_epi32(-1), ready, successors));
+    }
+    for (uint64_t first = 0; first < count; first += 16)
+    {
+        const __mmask16 valid = (__mmask16)_bzhi_u32(UINT16_MAX, count - first < 16 ? (uint32_t)(count - first) : 16);
+        const __m512i known = _mm512_maskz_loadu_epi32(valid, current + first);
+        uint32_t pending = _mm512_mask_cmpeq_epi32_mask(valid, known, _mm512_set1_epi32(-1));
+        while (pending != 0)
         {
+            const uint32_t block = (uint32_t)first + (uint32_t)__builtin_ctz(pending);
+            pending &= pending - 1;
+            // A previous component walk in this packet may have resolved this block.
+            if (current[block] != UINT32_MAX) continue;
+            const uint32_t successor = direct[block];
+            if (current[successor] != UINT32_MAX)
+            {
+                current[block] = current[successor];
+                continue;
+            }
+            // The start is unresolved, so it cannot already name a finished representative.
+            // Its own ID is a unique temporary mark for all vertices visited by this walk.
             uint32_t node = block;
             uint32_t length = 0;
-            while (current[node] == UINT32_MAX && minimum[node] != block)
+            do
             {
-                minimum[node] = block;
-                next_minimum[node] = length;
-                next[length++] = node;
+                current[node] = block;
+                length += 1;
                 node = direct[node];
-            }
+            } while (current[node] == UINT32_MAX);
             uint32_t representative = current[node];
-            if (representative == UINT32_MAX)
+            if (representative == block)
             {
                 representative = node;
-                for (uint32_t i = next_minimum[node]; i < length; i += 1)
+                for (uint32_t other = direct[node]; other != node; other = direct[other])
                 {
-                    if (next[i] < representative)
-                    {
-                        representative = next[i];
-                    }
+                    if (other < representative) representative = other;
                 }
             }
+            node = block;
             for (uint32_t i = 0; i < length; i += 1)
             {
-                current[next[i]] = representative;
+                current[node] = representative;
+                node = direct[node];
             }
         }
     }
-    else if (valid && count != 0)
-    {
-        memcpy(current, direct, (uint64_t)count * sizeof(uint32_t));
-        for (uint32_t block = 0; block < count; block += 1)
-        {
-            minimum[block] = block;
-        }
-        for (uint64_t covered = 1; covered < count; covered *= 2)
-        {
-            for (uint64_t first = 0; first < count; first += BUSTER_IR_OPTIMIZE_BATCH)
-            {
-                const uint32_t amount = count - first < BUSTER_IR_OPTIMIZE_BATCH ? count - first : BUSTER_IR_OPTIMIZE_BATCH;
-                const __mmask16 active = (UINT32_C(1) << amount) - 1;
-                const __m512i target = ir_optimize_lookup_blocks(current, current, first, amount, count);
-                const __m512i path_minimum = ir_optimize_lookup_blocks(minimum, current, first, amount, count);
-                const __m512i old_minimum = _mm512_maskz_loadu_epi32(active, minimum + first);
-                _mm512_mask_storeu_epi32(next + first, active, target);
-                _mm512_mask_storeu_epi32(next_minimum + first, active, _mm512_min_epu32(old_minimum, path_minimum));
-            }
-            uint32_t* swap = current;
-            current = next;
-            next = swap;
-            swap = minimum;
-            minimum = next_minimum;
-            next_minimum = swap;
-        }
-        // After at least count hops, current points inside the terminal cycle, or at an observable fixed point.
-        // The propagated minima at those nodes contain the cycle only, never a smaller id on an incoming tail.
-        for (uint32_t block = 0; block < count; block += 1)
-        {
-            next[block] = minimum[current[block]];
-        }
-        current = next;
-    }
-    if (valid && count != 0)
-    {
-        memcpy(targets, current, (uint64_t)count * sizeof(uint32_t));
-    }
+    memcpy(targets, current, (uint64_t)count * sizeof(uint32_t));
     arena_pop_to(scratch, saved);
-    return valid;
+    return true;
 }
 
 static bool ir_optimize_equal(IrConstant a, IrConstant b)
@@ -824,7 +651,134 @@ static const uint8_t ir_optimize_transfer_kinds[BUSTER_IR_OP_TABLE] = {
     [IR_PTRTOINT] = 5,
     [IR_BITCAST] = 5,
     [IR_FNEG] = 5,
+    [IR_FADD] = 6,
+    [IR_FSUB] = 6,
+    [IR_FMUL] = 6,
+    [IR_FDIV] = 6,
+    [IR_FCMP] = 6,
+    [IR_SITOFP] = 7,
+    [IR_UITOFP] = 7,
+    [IR_FPTOSI] = 7,
+    [IR_FPTOUI] = 7,
+    [IR_FEXT] = 7,
+    [IR_FTRUNC] = 7,
 };
+
+static bool ir_optimize_simd_float(uint32_t op, uint32_t width, uint32_t bits, uint32_t predicate, const IrSimdValue* left, const IrSimdValue* right, IrSimdValue* output);
+static bool ir_optimize_simd_float_encode(uint64_t sign, unsigned __int128 m, int32_t e, uint32_t width, uint64_t* value);
+
+// Scalar floating operations (#2720) fold as a one-lane vector of ir_optimize_simd_float, where every floating
+// environment gives the same bits, and further only where the operation raises no exception flag: a folded scalar row
+// is no root (IROPT_MAY_TRAP), so nothing is left to raise one. So no operand is a NaN (a signaling one
+// raises invalid, and two quiet ones' payload would depend on the operands' order in the emitted instruction), the
+// result isn't one (an invalid operation's default NaN) and no division is by zero. f80 stays with the x87 at run time.
+static bool ir_optimize_float_binary(uint32_t op, uint32_t width, uint32_t predicate, uint64_t a, uint64_t b, uint64_t* value)
+{
+    const uint64_t exponent = width == 32 ? UINT64_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
+    const uint64_t fraction = width == 32 ? UINT64_C(0x007fffff) : UINT64_C(0x000fffffffffffff);
+    const uint64_t magnitude = exponent | fraction;
+    const bool operand_nan = (a & magnitude) > exponent || (b & magnitude) > exponent;
+    const bool divisor_zero = op == IR_FDIV && (b & magnitude) == 0;
+    const IrSimdValue left = { .words = { a } };
+    const IrSimdValue right = { .words = { b } };
+    IrSimdValue output = { 0 };
+    bool result = !operand_nan && !divisor_zero && ir_optimize_simd_float(op == IR_FCMP ? IR_VCMP : op, width, width, predicate, &left, &right, &output);
+    if (result)
+    {
+        *value = op == IR_FCMP ? output.words[0] & 1 : output.words[0];
+        result = op == IR_FCMP || (*value & magnitude) <= exponent;
+    }
+    return result;
+}
+
+// A conversion's exact value (#2720) under the same rule: no NaN or subnormal operand, an integer that the format holds
+// exactly, a floating value that is an integer the target holds, and a narrowing that loses no bit and stays normal.
+// Each raises no flag where it folds. Integer operands and results are 8 to 64 bits wide, floating ones f32 or f64.
+static bool ir_optimize_float_conversion(uint32_t op, uint32_t from, uint32_t to, uint64_t bits, uint64_t* value)
+{
+    const bool floating_source = op == IR_FPTOSI || op == IR_FPTOUI || op == IR_FEXT || op == IR_FTRUNC;
+    const uint32_t width = floating_source ? from : to;
+    const uint32_t precision = width == 32 ? 24 : 53;
+    const int32_t bias = width == 32 ? 127 : 1023;
+    // The floating format's fields: the source's for a floating source, the target's (unread here) for an integer one.
+    const uint64_t sign = floating_source ? UINT64_C(1) << (from - 1) : 0;
+    const uint64_t fraction = (UINT64_C(1) << (precision - 1)) - 1;
+    const uint64_t exponent = (UINT64_C(1) << (width - 1)) - 1 - fraction;
+    const bool zero = floating_source && (bits & ~sign) == 0;
+    const bool infinite = floating_source && (bits & ~sign) == exponent;
+    const bool special = floating_source && ((bits & exponent) == exponent || (bits & exponent) == 0);
+    const uint64_t significand = (bits & fraction) | (fraction + 1);
+    const int32_t scale = (int32_t)((bits & exponent) >> (precision - 1)) - bias - (int32_t)(precision - 1);
+    bool result = false;
+    if (op == IR_SITOFP || op == IR_UITOFP)
+    {
+        const uint64_t source_sign = UINT64_C(1) << (from - 1);
+        const bool negative = op == IR_SITOFP && (bits & source_sign) != 0;
+        const uint64_t source_mask = UINT64_MAX >> (64 - from);
+        const uint64_t magnitude = negative ? (~bits + 1) & source_mask : bits & source_mask;
+        const uint64_t target_sign = UINT64_C(1) << (to - 1);
+        result = magnitude == 0 || ir_optimize_simd_float_encode(negative ? target_sign : 0, magnitude, 0, to, value);
+        *value = magnitude == 0 ? 0 : *value;
+    }
+    else if (op == IR_FEXT || op == IR_FTRUNC)
+    {
+        const uint64_t target_sign = (bits & sign) != 0 ? UINT64_C(1) << (to - 1) : 0;
+        const uint64_t target_exponent = to == 32 ? UINT64_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
+        result = zero || infinite || (!special && ir_optimize_simd_float_encode(target_sign, significand, scale, to, value));
+        *value = zero ? target_sign : infinite ? target_sign | target_exponent : *value;
+    }
+    else if (!special)
+    {
+        // An integer's value: past the significand's bits the scale is a left shift, which the target's width bounds;
+        // below them the shifted-out bits must be zero.
+        const uint32_t right = scale < 0 ? (uint32_t)-scale : 0;
+        const bool integral = right < 64 && (significand & ((UINT64_C(1) << right) - 1)) == 0;
+        const uint32_t left = scale > 0 ? (uint32_t)scale : 0;
+        const uint64_t whole = integral ? (significand >> right) : 0;
+        const uint32_t length = 64 - (uint32_t)__builtin_clzll(whole | 1);
+        const bool negative = (bits & sign) != 0;
+        // A signed target holds magnitudes below 2^(to - 1), and its minimum itself; an unsigned one below 2^to, never
+        // negative.
+        const uint32_t room = op == IR_FPTOSI ? to - 1 : to;
+        const bool minimum = op == IR_FPTOSI && negative && length + left == to && whole == (UINT64_C(1) << (length - 1));
+        result = integral && whole != 0 && (length + left <= room || minimum) && !(op == IR_FPTOUI && negative);
+        const uint64_t magnitude = result ? whole << left : 0;
+        const uint64_t mask = UINT64_MAX >> (64 - to);
+        *value = (negative ? ~magnitude + 1 : magnitude) & mask;
+    }
+    else
+    {
+        result = zero;
+        *value = 0;
+    }
+    return result;
+}
+
+static uint8_t ir_optimize_float_transfer(const IrOptimizeWork* work, uint32_t i, IrConstant* value)
+{
+    const IrFunction* f = work->function;
+    const uint32_t op = f->op[i];
+    const uint32_t a = f->a[i];
+    const bool binary = ir_optimize_transfer_kinds[op] == 6;
+    const uint32_t from = ir_type_bits[f->type[a]];
+    const uint32_t to = ir_type_bits[f->type[i]];
+    const uint32_t floating = binary || op == IR_FPTOSI || op == IR_FPTOUI || op == IR_FEXT || op == IR_FTRUNC ? from : to;
+    const uint32_t integer = op == IR_SITOFP || op == IR_UITOFP ? from : op == IR_FPTOSI || op == IR_FPTOUI ? to : 64;
+    const bool sized = (floating == 32 || floating == 64) && (to == 32 || to == 64 || !(op == IR_FEXT || op == IR_FTRUNC)) && integer >= 8 &&
+                       integer <= 64 && (integer & (integer - 1)) == 0;
+    const uint8_t left = work->states[a];
+    const uint8_t right = binary ? work->states[f->b[i]] : IROPT_CONSTANT;
+    uint8_t result = left == IROPT_OVERDEFINED || right == IROPT_OVERDEFINED || !sized ? IROPT_OVERDEFINED : left == IROPT_UNKNOWN || right == IROPT_UNKNOWN ? IROPT_UNKNOWN : IROPT_CONSTANT;
+    if (result == IROPT_CONSTANT)
+    {
+        uint64_t bits = 0;
+        const bool folded = binary ? ir_optimize_float_binary(op, from, op == IR_FCMP ? f->c[i] : IR_EQ, work->values[a].low, work->values[f->b[i]].low, &bits)
+                                   : ir_optimize_float_conversion(op, from, to, work->values[a].low, &bits);
+        result = folded ? IROPT_CONSTANT : IROPT_OVERDEFINED;
+        *value = (IrConstant){ .low = bits };
+    }
+    return result;
+}
 
 // `examined` counts a phi's incoming values looked at (IrOptimizeResult.sccp_phi_incoming).
 static uint8_t ir_optimize_transfer(const IrOptimizeWork* work, uint32_t i, IrConstant* value, uint64_t* examined)
@@ -909,6 +863,10 @@ static uint8_t ir_optimize_transfer(const IrOptimizeWork* work, uint32_t i, IrCo
             *value = ir_optimize_constant(bits, width);
         }
     }
+    else if (kind >= 6)
+    {
+        result = ir_optimize_float_transfer(work, i, value);
+    }
     else
     {
         bool swap;
@@ -917,7 +875,16 @@ static uint8_t ir_optimize_transfer(const IrOptimizeWork* work, uint32_t i, IrCo
         {
             const uint8_t left_state = work->states[a];
             const uint8_t right_state = work->states[b];
-            if (left_state == IROPT_OVERDEFINED || right_state == IROPT_OVERDEFINED)
+            // An `and` of an undef is zero (#3424), as LLVM folds it: the undef may be zero, and the result is then zero
+            // whatever the other operand is. Not the undef itself, whose bits the `and`'s other operand clears: SROA's
+            // eightbytes (ir_sroa_widen) clear a field's bits in a word no store wrote before, an undef after promotion,
+            // and an undef that reaches a phi has no definition, so a register holding whatever it held.
+            if (operation == IROPT_FOLD_AND && (f->op[a] == IR_UNDEF || f->op[b] == IR_UNDEF))
+            {
+                result = IROPT_CONSTANT;
+                *value = (IrConstant){ 0 };
+            }
+            else if (left_state == IROPT_OVERDEFINED || right_state == IROPT_OVERDEFINED)
             {
                 result = IROPT_OVERDEFINED;
             }
@@ -966,7 +933,104 @@ static bool ir_optimize_publish(IrOptimizeWork* work, uint32_t i, uint8_t state,
     return changed;
 }
 
+// Loads have no dereferenceability proof. A potentially trapping scalar row survives unless folded.
+// Floating SIMD rows keep their original operands and effects for every MXCSR, even when their values fold.
+enum
+{
+    IROPT_ROOT = 1,
+    IROPT_MAY_TRAP = 2,
+    IROPT_SIMD_EFFECT = 4,
+};
+_Static_assert(BUSTER_IR_OP_TABLE == 128, "two 64-byte lookup tables cover all IR opcodes");
+static const uint8_t ir_optimize_effects[BUSTER_IR_OP_TABLE] = {
+    [IR_LOAD] = IROPT_ROOT,
+    [IR_STORE] = IROPT_ROOT,
+    [IR_CALL] = IROPT_ROOT,
+    [IR_CALL_INDIRECT] = IROPT_ROOT,
+    [IR_ALLOCA] = IROPT_ROOT,
+    [IR_STACK_SAVE] = IROPT_ROOT,
+    [IR_STACK_RESTORE] = IROPT_ROOT,
+    [IR_LIFETIME] = IROPT_ROOT,
+    [IR_FENCE] = IROPT_ROOT,
+    [IR_ATOMIC_RMW] = IROPT_ROOT,
+    [IR_MASKED_LOAD] = IROPT_ROOT,
+    [IR_MASKED_STORE] = IROPT_ROOT,
+    [IR_COMPRESS_STORE] = IROPT_ROOT,
+    [IR_GATHER] = IROPT_ROOT,
+    [IR_SCATTER] = IROPT_ROOT,
+    [IR_BR] = IROPT_ROOT,
+    [IR_CBR] = IROPT_ROOT,
+    [IR_SWITCH] = IROPT_ROOT,
+    [IR_BR_INDIRECT] = IROPT_ROOT,
+    [IR_RET] = IROPT_ROOT,
+    [IR_UNREACHABLE] = IROPT_ROOT,
+    [IR_SDIV] = IROPT_MAY_TRAP,
+    [IR_UDIV] = IROPT_MAY_TRAP,
+    [IR_SREM] = IROPT_MAY_TRAP,
+    [IR_UREM] = IROPT_MAY_TRAP,
+    [IR_SHL] = IROPT_MAY_TRAP,
+    [IR_LSHR] = IROPT_MAY_TRAP,
+    [IR_ASHR] = IROPT_MAY_TRAP,
+    [IR_FADD] = IROPT_MAY_TRAP | IROPT_SIMD_EFFECT,
+    [IR_FSUB] = IROPT_MAY_TRAP | IROPT_SIMD_EFFECT,
+    [IR_FMUL] = IROPT_MAY_TRAP | IROPT_SIMD_EFFECT,
+    [IR_FDIV] = IROPT_MAY_TRAP | IROPT_SIMD_EFFECT,
+    [IR_FMA] = IROPT_MAY_TRAP | IROPT_SIMD_EFFECT,
+    [IR_FCMP] = IROPT_MAY_TRAP,
+    [IR_FTRUNC] = IROPT_MAY_TRAP,
+    [IR_FEXT] = IROPT_MAY_TRAP,
+    [IR_SITOFP] = IROPT_MAY_TRAP | IROPT_SIMD_EFFECT,
+    [IR_UITOFP] = IROPT_MAY_TRAP | IROPT_SIMD_EFFECT,
+    [IR_FPTOSI] = IROPT_MAY_TRAP | IROPT_SIMD_EFFECT,
+    [IR_FPTOUI] = IROPT_MAY_TRAP | IROPT_SIMD_EFFECT,
+    [IR_VCMP] = IROPT_SIMD_EFFECT,
+};
+
 #include "ir_optimize_simd.c"
+
+// Newly executable blocks activate every instruction. An additional predecessor changes only the
+// executable-input set of the leading phis. SSA values notify their own users through the use list.
+static void ir_optimize_enqueue_block(IrOptimizeWork* work, uint32_t block, bool phis_only)
+{
+    const IrFunction* function = work->function;
+    const uint32_t end = function->block_offsets[(uint64_t)block + 1];
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    uint32_t tail = work->tail;
+    uint32_t added = 0;
+    for (uint32_t i = function->block_offsets[block]; i < end;)
+    {
+        // Limit the input packet to the writable span at the end of the ring. Its compressed
+        // output always fits, including when a phi already occupies the deferred-phi queue.
+        const uint32_t span = function->instruction_count - tail;
+        const uint32_t available = end - i < span ? end - i : span;
+        const uint32_t count = available < 16 ? available : 16;
+        const __mmask16 valid = (__mmask16)_bzhi_u32(UINT16_MAX, count);
+        __mmask16 active = valid;
+        if (phis_only)
+        {
+            const __m128i operations = _mm_maskz_loadu_epi8(valid, function->op + i);
+            active = _mm_mask_cmpeq_epi8_mask(valid, operations, _mm_set1_epi8(IR_PHI));
+        }
+        const __m128i queued = _mm_maskz_loadu_epi8(active, work->queued + i);
+        const __mmask16 fresh = _mm_mask_cmpeq_epi8_mask(active, queued, _mm_setzero_si128());
+        _mm_mask_storeu_epi8(work->queued + i, active, _mm_set1_epi8(1));
+        _mm512_mask_compressstoreu_epi32(work->queue + tail, fresh, _mm512_add_epi32(_mm512_set1_epi32((int32_t)i), lanes));
+        const uint32_t entries = (uint32_t)__builtin_popcount(fresh);
+        added += entries;
+        tail += entries;
+        if (tail == function->instruction_count)
+        {
+            tail = 0;
+        }
+        if (active != valid)
+        {
+            break;
+        }
+        i += count;
+    }
+    work->tail = tail;
+    work->queued_count += added;
+}
 
 static bool ir_optimize_mark_edge(IrOptimizeWork* work, uint32_t edge, bool queue)
 {
@@ -974,14 +1038,12 @@ static bool ir_optimize_mark_edge(IrOptimizeWork* work, uint32_t edge, bool queu
     if (changed)
     {
         const uint32_t block = work->cfg.successors[edge];
+        const bool executable = work->blocks[block] != 0;
         work->edges[edge] = 1;
         work->blocks[block] = 1;
         if (queue)
         {
-            for (uint32_t i = work->function->block_offsets[block]; i < work->function->block_offsets[(uint64_t)block + 1]; i += 1)
-            {
-                ir_optimize_enqueue(work, i);
-            }
+            ir_optimize_enqueue_block(work, block, executable);
         }
     }
     return changed;
@@ -1072,14 +1134,35 @@ static __attribute__((aligned(64))) bool ir_optimize_visit(IrOptimizeWork* work,
     return changed;
 }
 
+// A safety net, not a step verified IR takes: every value in an executable block has operands that dominate it, and a
+// phi's block became executable by an edge whose incoming value's block was executable before, so the worklist's fixed
+// point leaves none of them unknown. With a trap here, #2924's review found it never fired over the IR and Tier 1
+// suites, the metamorphic cases, test-ir-source --passes and c-testsuite's subset; it keeps a transfer that answers
+// unknown from known operands sound, by overdefining what is left and visiting its users again.
 static bool ir_optimize_settle_unknown(IrOptimizeWork* work, bool queue)
 {
     bool changed = false;
-    for (uint32_t i = 0; i < work->function->instruction_count; i += 1)
+    const IrFunction* function = work->function;
+    for (uint32_t block = 0; block < function->block_count; block += 1)
     {
-        if (work->blocks[work->cfg.instruction_blocks[i]] != 0 && work->states[i] == IROPT_UNKNOWN)
+        if (work->blocks[block] == 0)
         {
-            changed = ir_optimize_publish(work, i, IROPT_OVERDEFINED, (IrConstant){ 0 }, queue) || changed;
+            continue;
+        }
+        const uint32_t end = function->block_offsets[(uint64_t)block + 1];
+        for (uint32_t i = function->block_offsets[block]; i < end;)
+        {
+            const uint32_t count = end - i < 64 ? end - i : 64;
+            const __mmask64 valid = _bzhi_u64(UINT64_MAX, count);
+            const __m512i states = _mm512_maskz_loadu_epi8(valid, work->states + i);
+            uint64_t unknown = _mm512_mask_cmpeq_epi8_mask(valid, states, _mm512_set1_epi8(IROPT_UNKNOWN));
+            while (unknown != 0)
+            {
+                const uint32_t instruction = i + (uint32_t)__builtin_ctzll(unknown);
+                unknown &= unknown - 1;
+                changed = ir_optimize_publish(work, instruction, IROPT_OVERDEFINED, (IrConstant){ 0 }, queue) || changed;
+            }
+            i += count;
         }
     }
     return changed;
@@ -1087,12 +1170,9 @@ static bool ir_optimize_settle_unknown(IrOptimizeWork* work, bool queue)
 
 static __attribute__((aligned(64))) void ir_optimize_sccp_worklist(IrOptimizeWork* work)
 {
-    for (uint32_t i = 0; i < work->function->instruction_count; i += 1)
+    if (work->function->block_count != 0)
     {
-        if (work->blocks[work->cfg.instruction_blocks[i]] != 0)
-        {
-            ir_optimize_enqueue(work, i);
-        }
+        ir_optimize_enqueue_block(work, 0, false);
     }
     bool pending = true;
     while (pending)
@@ -1109,81 +1189,6 @@ static __attribute__((aligned(64))) void ir_optimize_sccp_worklist(IrOptimizeWor
             }
         }
         pending = ir_optimize_settle_unknown(work, true);
-    }
-}
-
-static void ir_optimize_sccp_sweeps(IrOptimizeWork* work, uint32_t limit)
-{
-    const IrFunction* f = work->function;
-    bool changed = true;
-    uint32_t sweep = 0;
-    while (changed && sweep < limit)
-    {
-        changed = false;
-        for (uint32_t rank = 0; rank < work->dominators.reachable_count; rank += 1)
-        {
-            const uint32_t block = work->dominators.rpo[rank];
-            if (work->blocks[block] != 0)
-            {
-                for (uint64_t first = f->block_offsets[block]; first < f->block_offsets[(uint64_t)block + 1]; first += BUSTER_IR_OPTIMIZE_BATCH)
-                {
-                    const uint32_t count = f->block_offsets[(uint64_t)block + 1] - first < BUSTER_IR_OPTIMIZE_BATCH ? f->block_offsets[(uint64_t)block + 1] - first : BUSTER_IR_OPTIMIZE_BATCH;
-                    uint32_t operation[BUSTER_IR_OPTIMIZE_BATCH] = { 0 };
-                    uint32_t width[BUSTER_IR_OPTIMIZE_BATCH] = { 0 };
-                    uint64_t left[BUSTER_IR_OPTIMIZE_BATCH] = { 0 };
-                    uint64_t right[BUSTER_IR_OPTIMIZE_BATCH] = { 0 };
-                    uint64_t values[BUSTER_IR_OPTIMIZE_BATCH] = { 0 };
-                    uint16_t active = 0;
-                    for (uint32_t lane = 0; lane < count; lane += 1)
-                    {
-                        const uint32_t i = first + lane;
-                        bool swap;
-                        operation[lane] = ir_optimize_fold_operation(f, i, &swap);
-                        if (operation[lane] != 0 && !ir_vector_type(f->type[i]) && work->states[f->a[i]] == IROPT_CONSTANT && work->states[f->b[i]] == IROPT_CONSTANT && ir_type_bits[f->type[f->a[i]]] <= 64 && work->values[f->b[i]].high == 0)
-                        {
-                            active |= UINT32_C(1) << lane;
-                            width[lane] = ir_type_bits[f->type[f->a[i]]];
-                            left[lane] = work->values[swap ? f->b[i] : f->a[i]].low;
-                            right[lane] = work->values[swap ? f->a[i] : f->b[i]].low;
-                        }
-                    }
-                    const IrOptimizeFoldBatch batch = {
-                        .count = count,
-                        .operation = operation,
-                        .width = width,
-                        .left = left,
-                        .right = right,
-                        .result = values,
-                    };
-                    const uint16_t folded = ir_optimize_fold_vector(batch, active);
-                    for (uint32_t lane = 0; lane < count; lane += 1)
-                    {
-                        const uint32_t i = first + lane;
-                        if ((folded & (UINT32_C(1) << lane)) != 0)
-                        {
-                            const IrConstant value = { .low = values[lane] };
-                            changed = ir_optimize_publish(work, i, IROPT_CONSTANT, value, false) || changed;
-                            work->statistics.sccp_visits += 1;
-                        }
-                        else
-                        {
-                            changed = ir_optimize_visit(work, i, false) || changed;
-                        }
-                    }
-                }
-            }
-        }
-        sweep += 1;
-        if (!changed)
-        {
-            changed = ir_optimize_settle_unknown(work, false);
-        }
-    }
-    work->statistics.sccp_sweeps += sweep;
-    if (changed)
-    {
-        work->statistics.worklist_fallback = true;
-        ir_optimize_sccp_worklist(work);
     }
 }
 
@@ -1208,63 +1213,6 @@ static uint32_t ir_optimize_single_successor(const IrOptimizeWork* work, uint32_
 
 #include "ir_optimize_layout.c"
 
-// 1 is an unconditional effect; 2 is a potential fault or floating-environment effect, discharged only by
-// a successful constant transfer. Loads remain roots even when nonvolatile: there is no dereferenceability proof. 3 is a
-// vector comparison (#141's element types). SIMD floating arithmetic and comparisons are roots whatever SCCP learns:
-// it folds a value only where every MXCSR gives it (ir_optimize_simd.c), and the rewrite keeps the original row, with
-// its operands live, for its flags and traps.
-// An integer comparison has no such effect and goes where its mask is unused.
-static const uint8_t ir_optimize_roots[BUSTER_IR_OP_TABLE] = {
-        [IR_LOAD] = 1,
-        [IR_STORE] = 1,
-        [IR_CALL] = 1,
-        [IR_CALL_INDIRECT] = 1,
-        [IR_ALLOCA] = 1,
-        [IR_STACK_SAVE] = 1,
-        [IR_STACK_RESTORE] = 1,
-        [IR_LIFETIME] = 1,
-        [IR_FENCE] = 1,
-        [IR_ATOMIC_RMW] = 1,
-        [IR_MASKED_LOAD] = 1,
-        [IR_MASKED_STORE] = 1,
-        [IR_COMPRESS_STORE] = 1,
-        [IR_GATHER] = 1,
-        [IR_SCATTER] = 1,
-        [IR_BR] = 1,
-        [IR_CBR] = 1,
-        [IR_SWITCH] = 1,
-        [IR_BR_INDIRECT] = 1,
-        [IR_RET] = 1,
-        [IR_UNREACHABLE] = 1,
-        [IR_SDIV] = 2,
-        [IR_UDIV] = 2,
-        [IR_SREM] = 2,
-        [IR_UREM] = 2,
-        [IR_SHL] = 2,
-        [IR_LSHR] = 2,
-        [IR_ASHR] = 2,
-        [IR_FADD] = 2,
-        [IR_FSUB] = 2,
-        [IR_FMUL] = 2,
-        [IR_FDIV] = 2,
-        [IR_FMA] = 2,
-        [IR_FCMP] = 2,
-        [IR_FTRUNC] = 2,
-        [IR_FEXT] = 2,
-        [IR_SITOFP] = 2,
-        [IR_UITOFP] = 2,
-        [IR_FPTOSI] = 2,
-        [IR_FPTOUI] = 2,
-        [IR_VCMP] = 3,
-};
-
-static bool ir_optimize_root(const IrOptimizeWork* work, uint32_t i)
-{
-    const uint32_t kind = ir_optimize_roots[work->function->op[i]];
-    const bool result = kind == 1 || (kind == 2 && work->states[i] != IROPT_CONSTANT) || ir_optimize_simd_effect(work->function, i);
-    return result;
-}
-
 // The identities' operations (#2554, ir_optimize_identities), by the operand whose known value makes them return the
 // other one: the right's zero (x + 0, x - 0, x | 0, x ^ 0 and a shift by zero) or the left's (0 + x, 0 | x, 0 ^ x),
 // the right's one (x * 1 and a division by one) or the left's (1 * x), and the right's all-ones or the left's (x & -1).
@@ -1274,72 +1222,123 @@ static bool ir_optimize_root(const IrOptimizeWork* work, uint32_t i)
 #define BUSTER_IR_OPTIMIZE_LEFT_ONE 8u
 #define BUSTER_IR_OPTIMIZE_RIGHT_ONES 16u
 #define BUSTER_IR_OPTIMIZE_LEFT_ONES 32u
-static const uint8_t ir_optimize_identity_kinds[BUSTER_IR_OP_TABLE] = {
-    [IR_ADD] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO,
-    [IR_SUB] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO,
-    [IR_OR] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO,
-    [IR_XOR] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO,
-    [IR_SHL] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO,
-    [IR_LSHR] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO,
-    [IR_ASHR] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO,
-    [IR_MUL] = BUSTER_IR_OPTIMIZE_RIGHT_ONE | BUSTER_IR_OPTIMIZE_LEFT_ONE,
-    [IR_UDIV] = BUSTER_IR_OPTIMIZE_RIGHT_ONE,
-    [IR_SDIV] = BUSTER_IR_OPTIMIZE_RIGHT_ONE,
-    [IR_AND] = BUSTER_IR_OPTIMIZE_RIGHT_ONES | BUSTER_IR_OPTIMIZE_LEFT_ONES,
-};
+// A conversion back to its operand's operand's type (#3311): a bitcast of a bitcast, and a truncation of an extension.
+// SROA's eightbytes (ir_sroa_widen) carry a double's bits as an i64 and a narrow field's as its extension. An `and` of
+// an undef is no identity: SCCP folds it to zero (ir_optimize_transfer, #3424).
+#define BUSTER_IR_OPTIMIZE_ROUND_TRIP 64u
+#define BUSTER_IR_OPTIMIZE_IDENTITIES(ROW) \
+    ROW(IR_BITCAST, BUSTER_IR_OPTIMIZE_ROUND_TRIP) \
+    ROW(IR_TRUNC, BUSTER_IR_OPTIMIZE_ROUND_TRIP) \
+    ROW(IR_ADD, BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO) \
+    ROW(IR_SUB, BUSTER_IR_OPTIMIZE_RIGHT_ZERO) \
+    ROW(IR_OR, BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO) \
+    ROW(IR_XOR, BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO) \
+    ROW(IR_SHL, BUSTER_IR_OPTIMIZE_RIGHT_ZERO) \
+    ROW(IR_LSHR, BUSTER_IR_OPTIMIZE_RIGHT_ZERO) \
+    ROW(IR_ASHR, BUSTER_IR_OPTIMIZE_RIGHT_ZERO) \
+    ROW(IR_MUL, BUSTER_IR_OPTIMIZE_RIGHT_ONE | BUSTER_IR_OPTIMIZE_LEFT_ONE) \
+    ROW(IR_UDIV, BUSTER_IR_OPTIMIZE_RIGHT_ONE) \
+    ROW(IR_SDIV, BUSTER_IR_OPTIMIZE_RIGHT_ONE) \
+    ROW(IR_AND, BUSTER_IR_OPTIMIZE_RIGHT_ONES | BUSTER_IR_OPTIMIZE_LEFT_ONES)
 
-// The identities' candidates among `count` (at most 64) operations, a bit each: their opcodes' kinds by a 128-byte
-// table's lookup, of which the scalar loop is the exact twin. Only these few read their operands' lattice states.
-static uint64_t ir_optimize_identity_candidates(const uint8_t* operations, uint32_t count, bool scalar)
+#define BUSTER_IR_OPTIMIZE_IDENTITY_ENTRY(op, kind) [op] = kind,
+static const uint8_t ir_optimize_identity_kinds[BUSTER_IR_OP_TABLE] = {
+    BUSTER_IR_OPTIMIZE_IDENTITIES(BUSTER_IR_OPTIMIZE_IDENTITY_ENTRY)
+};
+#undef BUSTER_IR_OPTIMIZE_IDENTITY_ENTRY
+
+#define BUSTER_IR_OPTIMIZE_IDENTITY_BIT(op, kind) | (UINT64_C(1) << (op))
+static const uint64_t ir_optimize_identity_bits = 0 BUSTER_IR_OPTIMIZE_IDENTITIES(BUSTER_IR_OPTIMIZE_IDENTITY_BIT);
+#undef BUSTER_IR_OPTIMIZE_IDENTITY_BIT
+#undef BUSTER_IR_OPTIMIZE_IDENTITIES
+
+// Inactive bytes load as zero, the invalid opcode with no identity bit. The shuffle uses the low six bits of each
+// opcode, so exclude higher opcodes before looking them up.
+BUSTER_INLINE uint64_t ir_optimize_identity_mask(const void* operations, __mmask64 active)
 {
-    uint64_t candidates = 0;
-    if (!scalar)
+    _Static_assert(IR_INVALID == 0, "zeroed lanes must contain the invalid opcode");
+    const __m512i codes = _mm512_maskz_loadu_epi8(active, operations);
+    const __mmask64 indexed = _mm512_cmplt_epu8_mask(codes, _mm512_set1_epi8(64));
+    return _mm512_mask_bitshuffle_epi64_mask(indexed, _mm512_set1_epi64((int64_t)ir_optimize_identity_bits), codes);
+}
+
+// Only selected operations need their operands' lattice states. A masked-off suffix across a page boundary is slow
+// on Zen 5. Move that load back to end at the last active byte, and renumber the mask back to the input's lanes.
+static uint64_t ir_optimize_identity_candidates(const uint8_t* operations, uint32_t count)
+{
+    const uintptr_t address = (uintptr_t)operations;
+    uint64_t candidates;
+    if (__builtin_expect((address & 4095u) > 4096u - 64u, 0))
     {
-        const __mmask64 valid = count >= 64 ? UINT64_MAX : (UINT64_C(1) << count) - 1;
-        const __m512i op = _mm512_maskz_loadu_epi8(valid, operations);
-        const __m512i kinds = _mm512_permutex2var_epi8(_mm512_loadu_si512(ir_optimize_identity_kinds), op, _mm512_loadu_si512(ir_optimize_identity_kinds + 64));
-        candidates = _mm512_mask_test_epi8_mask(valid, kinds, kinds);
+        const uint32_t shift = (64u - count) & 63u;
+        const __mmask64 active = count != 0 ? UINT64_MAX << shift : 0;
+        candidates = ir_optimize_identity_mask((const void*)(address - shift), active) >> shift;
     }
     else
     {
-        for (uint32_t lane = 0; lane < count; lane += 1)
-        {
-            candidates |= (uint64_t)(ir_optimize_identity_kinds[operations[lane]] != 0) << lane;
-        }
+        candidates = ir_optimize_identity_mask(operations, _bzhi_u64(UINT64_MAX, count));
     }
-    (void)scalar;
     return candidates;
 }
 
-// Whether SCCP knows `value`, of `type`'s bits (I1 to I64), is `expected` (zero, one or all ones) at those bits.
+// Whether SCCP knows `value`, of `type`'s bits (I1 to I64), is `expected` (zero, one or all ones) at those bits; or, for
+// zero, whether it is an undef (#3311), which may be any value, zero among them: an `or`, `xor` or `add` of one is its
+// other operand. Never the value forwarded in its place (#3424): an undef that reaches a phi has no definition.
 static bool ir_optimize_known(const IrOptimizeWork* work, uint32_t value, uint32_t type, uint64_t expected)
 {
     const uint32_t bits = ir_type_bits[type];
     const uint64_t mask = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
-    const bool result = work->states[value] == IROPT_CONSTANT && (work->values[value].low & mask) == (expected & mask);
+    const bool undefined = expected == 0 && work->function->op[value] == IR_UNDEF;
+    const bool result = (work->states[value] == IROPT_CONSTANT && (work->values[value].low & mask) == (expected & mask)) || undefined;
     return result;
 }
 
+// Whether `value` is a zero extension whose source's bits SCCP knows `mask` (of the same type) keeps all of (#3311): an
+// `and` of the two is the extension. SROA's eightbytes (ir_sroa_widen) clear a field's bits in a zeroed word and or the
+// field's extension in, which leaves this mask on a 32-bit value's extension.
+static bool ir_optimize_kept_extension(const IrOptimizeWork* work, uint32_t value, uint32_t mask)
+{
+    const IrFunction* f = work->function;
+    const bool extension = f->op[value] == IR_ZEXT && f->type[f->a[value]] >= IR_I1 && f->type[f->a[value]] <= IR_I64;
+    const uint32_t bits = extension ? ir_type_bits[f->type[f->a[value]]] : 64;
+    const uint64_t low = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+    return extension && work->states[mask] == IROPT_CONSTANT && (work->values[mask].low & low) == low;
+}
+
 // The operand instruction i returns unchanged by its kinds (ir_optimize_identity_kinds) and SCCP's facts, or
-// BUSTER_IR_NONE.
-static uint32_t ir_optimize_identity_source(const IrOptimizeWork* work, uint32_t i, uint32_t type)
+// BUSTER_IR_NONE: also an `and` of a zero extension and a mask that keeps its source's bits (#3311).
+static uint32_t ir_optimize_identity_source(const IrOptimizeWork* work, const uint32_t* forward, uint32_t i, uint32_t type)
 {
     const IrFunction* f = work->function;
     const uint32_t kind = ir_optimize_identity_kinds[f->op[i]];
-    const uint32_t a = f->a[i];
-    const uint32_t b = f->b[i];
+    // Its operands through the identities found before it (#3311), whose values they are: an `or` of an `and` of a zero
+    // extension that keeps its bits is that extension's `or`.
+    uint32_t a = f->a[i];
+    uint32_t b = f->b[i];
+    for (uint32_t step = 0; forward != 0 && step < 4; step += 1)
+    {
+        a = a < f->instruction_count && forward[a] != BUSTER_IR_NONE ? forward[a] : a;
+        b = b < f->instruction_count && forward[b] != BUSTER_IR_NONE ? forward[b] : b;
+    }
+    const bool ones = (kind & BUSTER_IR_OPTIMIZE_RIGHT_ONES) != 0;
     const bool right = ((kind & BUSTER_IR_OPTIMIZE_RIGHT_ZERO) != 0 && ir_optimize_known(work, b, type, 0)) || ((kind & BUSTER_IR_OPTIMIZE_RIGHT_ONE) != 0 && ir_optimize_known(work, b, type, 1)) ||
-                       ((kind & BUSTER_IR_OPTIMIZE_RIGHT_ONES) != 0 && ir_optimize_known(work, b, type, UINT64_MAX));
+                       ((kind & BUSTER_IR_OPTIMIZE_RIGHT_ONES) != 0 && ir_optimize_known(work, b, type, UINT64_MAX)) || (ones && ir_optimize_kept_extension(work, a, b));
     const bool left = ((kind & BUSTER_IR_OPTIMIZE_LEFT_ZERO) != 0 && ir_optimize_known(work, a, type, 0)) || ((kind & BUSTER_IR_OPTIMIZE_LEFT_ONE) != 0 && ir_optimize_known(work, a, type, 1)) ||
-                      ((kind & BUSTER_IR_OPTIMIZE_LEFT_ONES) != 0 && ir_optimize_known(work, a, type, UINT64_MAX));
-    const uint32_t result = right ? a : left ? b : BUSTER_IR_NONE;
+                      ((kind & BUSTER_IR_OPTIMIZE_LEFT_ONES) != 0 && ir_optimize_known(work, a, type, UINT64_MAX)) || (ones && ir_optimize_kept_extension(work, b, a));
+    const uint32_t inner = (kind & BUSTER_IR_OPTIMIZE_ROUND_TRIP) != 0 && a < f->instruction_count ? f->a[a] : BUSTER_IR_NONE;
+    const bool round = inner < f->instruction_count && f->type[inner] == type &&
+                       ((f->op[i] == IR_BITCAST && f->op[a] == IR_BITCAST) || (f->op[i] == IR_TRUNC && (f->op[a] == IR_ZEXT || f->op[a] == IR_SEXT)));
+    const uint32_t result = right ? a : left ? b : round ? inner : BUSTER_IR_NONE;
     return result;
 }
 
 // Identities' forwarding (#2554), after SCCP and before DCE: an integer operation, I1 to I64, of a reachable block that
 // returns one of its operands unchanged by SCCP's facts (ir_optimize_identity_kinds: a shift by zero, Lua's instruction
 // decoding's `>> 0`, a multiplication by one, a C `n * sizeof (char)`, and the rest) forwards that operand, of its own
-// type. Its users read the operand in its place (ir_optimize_rewrite), DCE marks the operand rather than it (a shift's
+// type; and a conversion of an integer, f32 or f64 back to its operand's operand's type (#3311) forwards that value.
+// A mask's bitcast to an integer and back to the same mask type does too (#1344): C's intrinsic signatures carry masks
+// as integers, leaving this round trip between a vector comparison and its mask consumer. Its users read the operand
+// in its place (ir_optimize_rewrite), DCE marks the operand rather than it (a shift's
 // root with it, ir_optimize_dce) and it is gone. An operand defines a value that dominates the operation, which
 // dominates the operation's users, so every use stays dominated. A chain of them forwards its first operand that isn't
 // one, found with path compression. A result SCCP folded and a vector's stay as they are. False where the map (`count`
@@ -1353,16 +1352,20 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
     for (uint64_t first = 0; ok && first < count; first += 64)
     {
         const uint32_t lanes = count - first < 64 ? (uint32_t)(count - first) : 64;
-        uint64_t candidates = ir_optimize_identity_candidates(f->op + first, lanes, BUSTER_SCALAR_PATH(work->scalar));
+        uint64_t candidates = ir_optimize_identity_candidates(f->op + first, lanes);
+        const __m512i states = _mm512_maskz_loadu_epi8(candidates, work->states + first);
+        candidates = _mm512_mask_cmpneq_epi8_mask(candidates, states, _mm512_set1_epi8(IROPT_CONSTANT));
         while (ok && candidates != 0)
         {
             const uint32_t i = (uint32_t)first + (uint32_t)__builtin_ctzll(candidates);
             candidates &= candidates - 1;
             const uint32_t type = f->type[i];
             uint32_t source = BUSTER_IR_NONE;
-            if (type >= IR_I1 && type <= IR_I64 && work->blocks[work->cfg.instruction_blocks[i]] != 0 && work->states[i] != IROPT_CONSTANT)
+            const bool scalar = (type >= IR_I1 && type <= IR_I64) || type == IR_F32 || type == IR_F64;
+            const bool mask = ir_mask_type(type) && f->op[i] == IR_BITCAST && ir_integer(f->type[f->a[i]]);
+            if ((scalar || mask) && work->blocks[work->cfg.instruction_blocks[i]] != 0)
             {
-                source = ir_optimize_identity_source(work, i, type);
+                source = ir_optimize_identity_source(work, forward, i, type);
                 source = source != BUSTER_IR_NONE && f->type[source] == type ? source : BUSTER_IR_NONE;
             }
             if (source != BUSTER_IR_NONE && forward == 0)
@@ -1379,10 +1382,17 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
             }
         }
     }
-    for (uint32_t i = 0; ok && forward != 0 && i < count; i += 1)
+    // Compression rewrites defined targets without changing which entries forward. Skip empty map entries in packets.
+    for (uint32_t first = 0; ok && forward != 0 && first < count;)
     {
-        if (forward[i] != BUSTER_IR_NONE)
+        const uint32_t live = count - first < 16 ? count - first : 16;
+        const __mmask16 active = (__mmask16)_bzhi_u32(UINT16_MAX, live);
+        const __m512i targets = _mm512_maskz_loadu_epi32(active, forward + first);
+        uint32_t members = _mm512_mask_cmpneq_epi32_mask(active, targets, _mm512_set1_epi32((int32_t)BUSTER_IR_NONE));
+        while (members != 0)
         {
+            const uint32_t i = first + (uint32_t)__builtin_ctz(members);
+            members &= members - 1;
             uint32_t root = forward[i];
             while (forward[root] != BUSTER_IR_NONE)
             {
@@ -1395,6 +1405,7 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
                 at = next;
             }
         }
+        first += live;
     }
     work->forward = ok ? forward : 0;
     return ok;
@@ -1407,20 +1418,18 @@ static uint32_t ir_optimize_forwarded(const IrOptimizeWork* work, uint32_t value
     return result;
 }
 
-static __attribute__((aligned(64))) bool ir_optimize_mark_operands(IrOptimizeWork* work, uint32_t i, bool queue)
+static __attribute__((aligned(64))) void ir_optimize_mark_operands(IrOptimizeWork* work, uint32_t i, uint32_t* queued)
 {
     const IrFunction* f = work->function;
-    bool changed = false;
     const bool collapsed_branch = (f->op[i] == IR_CBR || f->op[i] == IR_SWITCH) && ir_optimize_single_successor(work, work->cfg.instruction_blocks[i]) != BUSTER_IR_NONE;
     const uint32_t forwarded = ir_optimize_forwarded(work, i);
     if (forwarded != i)
     {
         // An identity (#2554): what its users read is its operand alone.
-        changed = work->live[forwarded] == 0;
-        work->live[forwarded] = 1;
-        if (changed && queue)
+        if (work->live[forwarded] == 0)
         {
-            ir_optimize_enqueue(work, forwarded);
+            work->live[forwarded] = 1;
+            work->queue[(*queued)++] = forwarded;
         }
     }
     else if ((work->states[i] != IROPT_CONSTANT || ir_optimize_simd_effect(f, i)) && !collapsed_branch)
@@ -1433,119 +1442,62 @@ static __attribute__((aligned(64))) bool ir_optimize_mark_operands(IrOptimizeWor
             if (executable && work->live[operand.value] == 0)
             {
                 work->live[operand.value] = 1;
-                changed = true;
-                if (queue)
-                {
-                    ir_optimize_enqueue(work, operand.value);
-                }
+                work->queue[(*queued)++] = operand.value;
             }
         }
     }
     work->statistics.dce_visits += 1;
-    return changed;
-}
-
-static __attribute__((aligned(64))) void ir_optimize_dce_worklist(IrOptimizeWork* work)
-{
-    for (uint32_t i = 0; i < work->function->instruction_count; i += 1)
-    {
-        if (work->live[i] != 0)
-        {
-            ir_optimize_enqueue(work, i);
-        }
-    }
-    while (work->queued_count != 0)
-    {
-        ir_optimize_mark_operands(work, ir_optimize_dequeue(work), true);
-    }
 }
 
 static __attribute__((aligned(64))) void ir_optimize_dce(IrOptimizeWork* work, IrOptimizeOptions options)
 {
     const IrFunction* f = work->function;
+    // Each root starts live. Compress its instruction number into the same worklist the operand walk extends.
+    const __m512i low = _mm512_loadu_si512(ir_optimize_effects);
+    const __m512i high = _mm512_loadu_si512(ir_optimize_effects + 64);
+    const __m512i lane_ids = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    uint32_t queued = 0;
     for (uint32_t block = 0; block < f->block_count; block += 1)
     {
-        if (work->blocks[block] != 0)
+        if (work->blocks[block] == 0)
         {
-            const uint32_t first = f->block_offsets[block];
-            const uint32_t end = f->block_offsets[(uint64_t)block + 1];
-            if ((options.passes & BUSTER_IR_OPTIMIZE_DCE) == 0)
+            continue;
+        }
+        const uint32_t first = f->block_offsets[block];
+        const uint32_t end = f->block_offsets[(uint64_t)block + 1];
+        if ((options.passes & BUSTER_IR_OPTIMIZE_DCE) == 0)
+        {
+            memset(work->live + first, 1, end - first);
+            continue;
+        }
+        for (uint32_t i = first; i < end;)
+        {
+            const uint32_t count = end - i < 16 ? end - i : 16;
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(UINT16_MAX, count);
+            const __m128i ops = _mm_maskz_loadu_epi8(lanes, f->op + i);
+            const __m128i kinds = _mm512_castsi512_si128(_mm512_permutex2var_epi8(low, _mm512_castsi128_si512(ops), high));
+            const __m128i states = _mm_maskz_loadu_epi8(lanes, work->states + i);
+            const __m128i flags = _mm_maskz_loadu_epi8(lanes, f->flags + i);
+            const __mmask16 may_trap = _mm_test_epi8_mask(kinds, _mm_set1_epi8(IROPT_MAY_TRAP));
+            const __mmask16 simd = _mm_test_epi8_mask(kinds, _mm_set1_epi8(IROPT_SIMD_EFFECT));
+            __mmask16 roots = lanes & (_mm_test_epi8_mask(kinds, _mm_set1_epi8(IROPT_ROOT)) |
+                                      _mm_mask_cmpneq_epi8_mask(may_trap, states, _mm_set1_epi8(IROPT_CONSTANT)) |
+                                      _mm_mask_cmpge_epu8_mask(simd, flags, _mm_set1_epi8(IR_SIMD_LANE_F32)));
+            if (work->forward != NULL)
             {
-                memset(work->live + first, 1, end - first);
+                const __m512i forwarded = _mm512_maskz_loadu_epi32(lanes, work->forward + i);
+                roots = _mm512_mask_cmpeq_epi32_mask(roots, forwarded, _mm512_set1_epi32(-1));
             }
-            else if (BUSTER_SCALAR_PATH(options.scalar))
-            {
-                for (uint32_t i = first; i < end; i += 1)
-                {
-                    work->live[i] = ir_optimize_root(work, i);
-                }
-            }
-            else
-            {
-                for (uint64_t at = first; at < end; at += BUSTER_IR_OPTIMIZE_BATCH)
-                {
-                    const uint32_t count = end - at < BUSTER_IR_OPTIMIZE_BATCH ? end - at : BUSTER_IR_OPTIMIZE_BATCH;
-                    const __mmask16 valid = (UINT32_C(1) << count) - 1;
-                    const __m128i op = _mm_maskz_loadu_epi8(valid, f->op + at);
-                    const __m128i kinds = _mm512_castsi512_si128(_mm512_permutex2var_epi8(_mm512_loadu_si512(ir_optimize_roots), _mm512_zextsi128_si512(op), _mm512_loadu_si512(ir_optimize_roots + 64)));
-                    const __m128i states = _mm_maskz_loadu_epi8(valid, work->states + at);
-                    // SIMD floating arithmetic (kind 2) and comparisons (kind 3) retain their effects, folded or not.
-                    const __m128i flags = _mm_maskz_loadu_epi8(valid, f->flags + at);
-                    const __mmask16 floating = (_mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8(3)) | _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8(2))) &
-                                              _mm_cmpge_epu8_mask(flags, _mm_set1_epi8(IR_SIMD_LANE_F32));
-                    const __mmask16 roots = valid & (_mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8(1)) | (_mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8(2)) & _mm_cmpneq_epi8_mask(states, _mm_set1_epi8(IROPT_CONSTANT))) |
-                                                floating);
-                    _mm_mask_storeu_epi8(work->live + at, valid, _mm_maskz_set1_epi8(roots, 1));
-                }
-            }
+            _mm_mask_storeu_epi8(work->live + i, lanes, _mm_maskz_set1_epi8(roots, 1));
+            _mm512_mask_compressstoreu_epi32(work->queue + queued, roots, _mm512_add_epi32(lane_ids, _mm512_set1_epi32((int32_t)i)));
+            queued += (uint32_t)__builtin_popcount(roots);
+            i += count;
         }
     }
-    // An identity is no root (a shift is one, #2554): only its users keep its operand.
-    for (uint32_t i = 0; work->forward != 0 && (options.passes & BUSTER_IR_OPTIMIZE_DCE) != 0 && i < f->instruction_count; i += 1)
+    // Liveness only changes once. The queue therefore holds at most one entry per instruction, including roots.
+    for (uint32_t next = 0; next < queued; next += 1)
     {
-        work->live[i] = work->forward[i] != BUSTER_IR_NONE ? 0 : work->live[i];
-    }
-    if ((options.passes & BUSTER_IR_OPTIMIZE_DCE) != 0)
-    {
-        if (options.scalar)
-        {
-            ir_optimize_dce_worklist(work);
-        }
-        else
-        {
-            bool changed = true;
-            uint32_t sweep = 0;
-            while (changed && sweep < options.sweep_limit)
-            {
-                changed = false;
-                for (uint32_t end = f->instruction_count; end != 0;)
-                {
-                    const uint32_t count = end < BUSTER_IR_OPTIMIZE_BATCH ? end : BUSTER_IR_OPTIMIZE_BATCH;
-                    const uint32_t first = end - count;
-                    const __m128i live = _mm_maskz_loadu_epi8((UINT32_C(1) << count) - 1, work->live + first);
-                    if (_mm_cmpneq_epi8_mask(live, _mm_setzero_si128()) != 0)
-                    {
-                        // The reverse in-batch walk observes operands marked by a later lane immediately. Snapshotting
-                        // one mask for all lanes would add up to 16 rounds to a straight dependency chain.
-                        for (uint32_t i = end; i > first; i -= 1)
-                        {
-                            if (work->live[i - 1] != 0)
-                            {
-                                changed = ir_optimize_mark_operands(work, i - 1, false) || changed;
-                            }
-                        }
-                    }
-                    end = first;
-                }
-                sweep += 1;
-            }
-            work->statistics.dce_sweeps = sweep;
-            if (changed)
-            {
-                work->statistics.worklist_fallback = true;
-                ir_optimize_dce_worklist(work);
-            }
-        }
+        ir_optimize_mark_operands(work, work->queue[next], &queued);
     }
 }
 
@@ -1571,16 +1523,22 @@ static IrCheck ir_optimize_check_reachable(const IrFunction* function, const IrC
 
 // `simd`: admission for callers that model vectors and masks. SCCP, GVN and LICM set it; SROA's default does not.
 // The first SIMD SCCP transfer allocates its sparse wide lattice, so this common preparation stays scalar-sized.
-// `scalar` picks the passes' twin. Dominators follow that explicit caller policy too (#1352), not the pass heuristic:
-// the analysis owns its matrix budget and scalar fallback.
-static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork* work, const IrFunction* function, Arena* output, Arena* scratch, bool scalar, bool simd)
+// Dominators own their matrix budget and scalar fallback (#1352).
+static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork* work, const IrFunction* function, Arena* output, Arena* scratch, bool simd)
 {
     work->function = function;
     work->scratch = scratch;
-    work->scalar = scalar;
     // Retain the CFG built by the structural verifier. No input changes before the optimizer consumes it, so
-    // rebuilding the same graph here would repeat its edge enumeration, deduplication and instruction map.
-    IrCheck check = ir_verify_cfg(function, scratch, output, &work->cfg);
+    // rebuilding the same graph here would repeat its edge enumeration, deduplication and instruction map. A verified
+    // function (`validated`) has its CFG built alone.
+    if (work->validated && work->graph != 0)
+    {
+        work->cfg = *work->graph;
+    }
+    IrCheck check = work->validated && work->graph != 0 ? ir_check(IR_OK, BUSTER_IR_NONE, 0) :
+                    work->validated                     ? ir_check(ir_cfg_validated(function, scratch, output, &work->cfg), BUSTER_IR_NONE, 0) :
+                                                          ir_prepare_cfg(function, scratch, output, &work->cfg, false);
+    const bool needs_order = !work->validated && check.error == IR_OK;
     if (check.error == IR_OK && !simd && ir_function_has_simd(function))
     {
         check.error = IR_ERROR_UNSUPPORTED;
@@ -1590,11 +1548,6 @@ static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork* 
     if (check.error == IR_OK && function->block_count != 0 && function->op[0] == IR_PHI)
     {
         check = ir_check(IR_ERROR_PHI, 0, 0);
-    }
-    // The use lists consume the same verified revision without repeating its shape, row or graph checks.
-    if (check.error == IR_OK)
-    {
-        check.error = ir_uses_validated(function, scratch, output, &work->uses);
     }
     if (check.error == IR_OK)
     {
@@ -1608,15 +1561,43 @@ static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork* 
             .predecessors = work->cfg.predecessors,
         };
         DominatorOptions options = dominators_options();
-        options.outputs = 0;
+        options.outputs = work->dominator_outputs;
         const DominatorStatus status = dominators_analyze(scratch, output, &cfg, options, &work->dominators);
-        check.error = status == DOMINATOR_OK ? IR_OK : status == DOMINATOR_NO_MEMORY ? IR_ERROR_MEMORY : IR_ERROR_DOMINANCE;
+        // A loop analysis past its matrices' limit is a function the pass that asked for it leaves as it was.
+        check.error = status == DOMINATOR_OK            ? IR_OK :
+                      status == DOMINATOR_NO_MEMORY     ? IR_ERROR_MEMORY :
+                      status == DOMINATOR_MATRIX_LIMIT  ? IR_ERROR_UNSUPPORTED :
+                                                          IR_ERROR_DOMINANCE;
     }
-    if (check.error == IR_OK)
+    if (needs_order)
     {
-        check = ir_optimize_check_reachable(function, &work->cfg, &work->dominators);
+        // The tree reads only the verified CFG. One operand walk now proves both local order and
+        // reachable dominance. A dead cross-block use is legal here; use the original diagnostic order
+        // for an inconclusive walk, or when admission or tree construction failed.
+        const IrDominance tree = {
+            .block_count = function->block_count,
+            .enter = work->dominators.preorder,
+            .leave = work->dominators.subtree_end,
+        };
+        if (check.error != IR_OK || ir_check_dominance(function, &work->cfg, &tree, scratch).error != IR_OK)
+        {
+            const IrCheck local = ir_check_dominance(function, &work->cfg, NULL, NULL);
+            if (local.error != IR_OK)
+            {
+                check = local;
+            }
+            else if (check.error == IR_OK)
+            {
+                check = ir_optimize_check_reachable(function, &work->cfg, &work->dominators);
+            }
+        }
     }
-    if (check.error == IR_OK)
+    // The use lists consume the same verified revision without repeating its shape, row or graph checks.
+    if (check.error == IR_OK && !work->without_uses)
+    {
+        check.error = ir_uses_validated(function, scratch, output, &work->uses);
+    }
+    if (check.error == IR_OK && !work->analysis_only)
     {
         bool ok = true;
         work->states = ir_allocate(scratch, function->instruction_count, sizeof(uint8_t), &ok);
@@ -1664,11 +1645,11 @@ static const uint8_t ir_optimize_rewrite_kinds[BUSTER_IR_OP_TABLE] = {
 // that SCCP left one way, joins that predecessor: the rewrite drops the predecessor's jump and goes on with the block's
 // instructions. A chain of such blocks becomes one block. `next` takes each block's merged successor (BUSTER_IR_NONE for
 // none) and `heads` each block's chain head, itself for a block that merges into none: the predecessors' functional graph
-// resolved by pointer jumping (ir_optimize_thread_targets, with its vector and scalar twins), as the threading's targets
+// resolved by ir_optimize_thread_targets, as the threading's targets
 // are. A merged block's phis each have one executable incoming value, which becomes the phi's users' operand, as an
 // identity's does (`work->forward`); its phis folded to constants stay constants. The predecessor counts are one pass over
 // the executable edges, a scatter of one count per edge. Returns the merges' count in *merges.
-static IrError ir_optimize_merges(IrOptimizeWork* work, const uint32_t* threads, Arena* scratch, bool scalar, uint32_t* next, uint32_t* heads, uint32_t* merges)
+static IrError ir_optimize_merges(IrOptimizeWork* work, const uint32_t* threads, Arena* scratch, uint32_t* next, uint32_t* heads, uint32_t* merges)
 {
     const IrFunction* f = work->function;
     const uint32_t count = f->block_count;
@@ -1721,7 +1702,7 @@ static IrError ir_optimize_merges(IrOptimizeWork* work, const uint32_t* threads,
             *merges += 1;
         }
     }
-    if (error == IR_OK && !ir_optimize_thread_targets(scratch, direct, count, heads, scalar))
+    if (error == IR_OK && !ir_optimize_thread_targets(scratch, direct, count, heads))
     {
         error = IR_ERROR_MEMORY;
     }
@@ -1787,55 +1768,8 @@ static IrError ir_optimize_merges(IrOptimizeWork* work, const uint32_t* threads,
     return error;
 }
 
-static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork* work, Arena* output, Arena* scratch, IrOptimizeOptions options, IrFunction* result)
+static IrSizes ir_optimize_metadata_sizes(const IrFunction* f)
 {
-    const IrFunction* f = work->function;
-    bool ok = true;
-    uint32_t* direct = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
-    uint32_t* threads = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
-    uint32_t* blocks = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
-    uint32_t* values = ir_allocate(scratch, f->instruction_count, sizeof(uint32_t), &ok);
-    IrError error = ok ? IR_OK : IR_ERROR_MEMORY;
-    for (uint32_t block = 0; ok && block < f->block_count; block += 1)
-    {
-        direct[block] = block;
-        blocks[block] = BUSTER_IR_NONE;
-        uint32_t live = 0;
-        for (uint32_t i = f->block_offsets[block]; i < f->block_offsets[(uint64_t)block + 1]; i += 1)
-        {
-            live += work->live[i] != 0 && ir_optimize_forwarded(work, i) == i;
-        }
-        const uint32_t target = ir_optimize_single_successor(work, block);
-        if ((options.passes & BUSTER_IR_OPTIMIZE_CFG) != 0 && block != 0 && work->blocks[block] != 0 && live == 1 && target != BUSTER_IR_NONE && f->op[f->block_offsets[target]] != IR_PHI)
-        {
-            direct[block] = target;
-        }
-    }
-    if (ok && !ir_optimize_thread_targets(scratch, direct, f->block_count, threads, BUSTER_SCALAR_PATH(options.scalar)))
-    {
-        error = IR_ERROR_MEMORY;
-    }
-    // Each block's merged successor and chain head (ir_optimize_merges), with BUSTER_IR_OPTIMIZE_MERGE; else none and itself.
-    uint32_t* next = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
-    uint32_t* heads = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
-    error = error == IR_OK && !ok ? IR_ERROR_MEMORY : error;
-    uint32_t merges = 0;
-    if (error == IR_OK && (options.passes & BUSTER_IR_OPTIMIZE_MERGE) != 0)
-    {
-        error = ir_optimize_merges(work, threads, scratch, BUSTER_SCALAR_PATH(options.scalar), next, heads, &merges);
-    }
-    for (uint32_t block = 0; error == IR_OK && (options.passes & BUSTER_IR_OPTIMIZE_MERGE) == 0 && block < f->block_count; block += 1)
-    {
-        next[block] = BUSTER_IR_NONE;
-        heads[block] = block;
-    }
-    uint32_t* order = NULL;
-    uint32_t order_count = f->block_count;
-    if (error == IR_OK && (options.passes & BUSTER_IR_OPTIMIZE_LAYOUT) != 0)
-    {
-        order = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
-        error = ok ? ir_optimize_layout_order(work, threads, scratch, BUSTER_SCALAR_PATH(options.scalar), order, &order_count) : IR_ERROR_MEMORY;
-    }
     IrSizes sizes = {
         .constant_count = f->constant_count,
         .vector_constant_count = f->vector_constant_count,
@@ -1849,6 +1783,121 @@ static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork* 
         .abi_call_count = f->abi_call_count,
         .passed_count = f->passed_count,
     };
+    return sizes;
+}
+
+static void ir_optimize_copy_metadata(const IrFunction* f, IrFunction* target)
+{
+    target->result_type = f->result_type;
+    target->symbol_count = f->symbol_count;
+    if (f->constant_count != 0)
+    {
+        memcpy(target->constants, f->constants, (uint64_t)f->constant_count * sizeof(IrConstant));
+    }
+    // A vector constant's payload (#141), which its IR_VCONST indexes as before.
+    if (f->vector_constant_count != 0)
+    {
+        memcpy(target->vector_constants, f->vector_constants, (uint64_t)f->vector_constant_count * sizeof(IrSimdValue));
+    }
+    // The machine rows (#141), which the row calls index as before.
+    if (f->row_count != 0)
+    {
+        memcpy(target->rows, f->rows, (uint64_t)f->row_count * sizeof(Tier0Operation));
+    }
+    // The asm bodies (#1839), which the body calls index as before.
+    if (f->asm_body_count != 0)
+    {
+        memcpy(target->asm_bodies, f->asm_bodies, (uint64_t)f->asm_body_count * sizeof(IrAsmBody));
+    }
+    if (f->slot_count != 0)
+    {
+        memcpy(target->slots, f->slots, (uint64_t)f->slot_count * sizeof(IrSlot));
+    }
+    if (f->address_count != 0)
+    {
+        memcpy(target->addresses, f->addresses, (uint64_t)f->address_count * sizeof(IrAddress));
+    }
+    if (f->call_type_count != 0)
+    {
+        memcpy(target->call_types, f->call_types, f->call_type_count);
+    }
+    if (f->parameter_count != 0)
+    {
+        memcpy(target->parameter_types, f->parameter_types, f->parameter_count);
+    }
+    if (f->abi_call_count != 0)
+    {
+        memcpy(target->abi_calls, f->abi_calls, (uint64_t)f->abi_call_count * sizeof(IrAbiCall));
+    }
+    if (f->passed_count != 0)
+    {
+        memcpy(target->passed, f->passed, (uint64_t)f->passed_count * sizeof(IrPassed));
+    }
+    target->parameter_passed = f->parameter_passed;
+    target->result_size = f->result_size;
+    target->result_abi = f->result_abi;
+    target->variadic = f->variadic;
+    target->incoming = f->incoming;
+}
+
+static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork* work, Arena* output, Arena* scratch, IrOptimizeOptions options, IrFunction* result)
+{
+    const IrFunction* f = work->function;
+    bool ok = true;
+    const bool cleanup_cfg = (options.passes & BUSTER_IR_OPTIMIZE_CFG) != 0;
+    uint32_t* direct = cleanup_cfg ? ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok) : NULL;
+    uint32_t* threads = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
+    uint32_t* blocks = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
+    uint32_t* values = ir_allocate(scratch, f->instruction_count, sizeof(uint32_t), &ok);
+    IrError error = ok ? IR_OK : IR_ERROR_MEMORY;
+    for (uint32_t block = 0; ok && block < f->block_count; block += 1)
+    {
+        blocks[block] = BUSTER_IR_NONE;
+        if (cleanup_cfg)
+        {
+            direct[block] = block;
+            uint32_t live = 0;
+            for (uint32_t i = f->block_offsets[block]; i < f->block_offsets[(uint64_t)block + 1]; i += 1)
+            {
+                live += work->live[i] != 0 && ir_optimize_forwarded(work, i) == i;
+            }
+            const uint32_t target = ir_optimize_single_successor(work, block);
+            if (block != 0 && work->blocks[block] != 0 && live == 1 && target != BUSTER_IR_NONE && f->op[f->block_offsets[target]] != IR_PHI)
+            {
+                direct[block] = target;
+            }
+        }
+        else
+        {
+            threads[block] = block;
+        }
+    }
+    if (ok && cleanup_cfg && !ir_optimize_thread_targets(scratch, direct, f->block_count, threads))
+    {
+        error = IR_ERROR_MEMORY;
+    }
+    // Each block's merged successor and chain head (ir_optimize_merges), with BUSTER_IR_OPTIMIZE_MERGE; else none and itself.
+    uint32_t* next = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
+    uint32_t* heads = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
+    error = error == IR_OK && !ok ? IR_ERROR_MEMORY : error;
+    uint32_t merges = 0;
+    if (error == IR_OK && (options.passes & BUSTER_IR_OPTIMIZE_MERGE) != 0)
+    {
+        error = ir_optimize_merges(work, threads, scratch, next, heads, &merges);
+    }
+    for (uint32_t block = 0; error == IR_OK && (options.passes & BUSTER_IR_OPTIMIZE_MERGE) == 0 && block < f->block_count; block += 1)
+    {
+        next[block] = BUSTER_IR_NONE;
+        heads[block] = block;
+    }
+    uint32_t* order = NULL;
+    uint32_t order_count = f->block_count;
+    if (error == IR_OK && (options.passes & BUSTER_IR_OPTIMIZE_LAYOUT) != 0)
+    {
+        order = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
+        error = ok ? ir_optimize_layout_order(work, threads, scratch, order, &order_count) : IR_ERROR_MEMORY;
+    }
+    IrSizes sizes = ir_optimize_metadata_sizes(f);
     for (uint32_t i = 0; error == IR_OK && i < f->instruction_count; i += 1)
     {
         values[i] = BUSTER_IR_NONE;
@@ -1864,7 +1913,7 @@ static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork* 
             // A folded phi becomes a constant after every surviving phi. Ordinary instruction order is unchanged.
             for (uint32_t phase = 0; phase < 2; phase += 1)
             {
-                for (uint32_t i = f->block_offsets[block]; i < end; i += 1)
+                for (uint32_t i = f->block_offsets[block]; i < end && (phase != 0 || f->op[i] == IR_PHI); i += 1)
                 {
                     const bool phi = f->op[i] == IR_PHI && work->states[i] != IROPT_CONSTANT;
                     if (work->live[i] != 0 && phi == (phase == 0) && ir_optimize_forwarded(work, i) == i)
@@ -1932,63 +1981,12 @@ static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork* 
     }
     if (error == IR_OK)
     {
-        candidate.result_type = f->result_type;
-        candidate.symbol_count = f->symbol_count;
-        if (f->constant_count != 0)
-        {
-            memcpy(candidate.constants, f->constants, (uint64_t)f->constant_count * sizeof(IrConstant));
-        }
-        // A vector constant's payload (#141), which its IR_VCONST indexes as before.
-        if (f->vector_constant_count != 0)
-        {
-            memcpy(candidate.vector_constants, f->vector_constants, (uint64_t)f->vector_constant_count * sizeof(IrSimdValue));
-        }
-        // The machine rows (#141), which the row calls index as before.
-        if (f->row_count != 0)
-        {
-            memcpy(candidate.rows, f->rows, (uint64_t)f->row_count * sizeof(Tier0Operation));
-        }
-        // The asm bodies (#1839), which the body calls index as before.
-        if (f->asm_body_count != 0)
-        {
-            memcpy(candidate.asm_bodies, f->asm_bodies, (uint64_t)f->asm_body_count * sizeof(IrAsmBody));
-        }
-        if (f->slot_count != 0)
-        {
-            memcpy(candidate.slots, f->slots, (uint64_t)f->slot_count * sizeof(IrSlot));
-        }
-        if (f->address_count != 0)
-        {
-            memcpy(candidate.addresses, f->addresses, (uint64_t)f->address_count * sizeof(IrAddress));
-        }
-        if (f->call_type_count != 0)
-        {
-            memcpy(candidate.call_types, f->call_types, f->call_type_count);
-        }
-        if (f->parameter_count != 0)
-        {
-            memcpy(candidate.parameter_types, f->parameter_types, f->parameter_count);
-        }
-        // The ABI records and the incoming frame as they were (each call keeps its index), and each label at its block
-        // as threaded: a label whose block is dead has none, and no surviving br_indirect may list or reach it.
-        if (f->abi_call_count != 0)
-        {
-            memcpy(candidate.abi_calls, f->abi_calls, (uint64_t)f->abi_call_count * sizeof(IrAbiCall));
-        }
-        if (f->passed_count != 0)
-        {
-            memcpy(candidate.passed, f->passed, (uint64_t)f->passed_count * sizeof(IrPassed));
-        }
+        ir_optimize_copy_metadata(f, &candidate);
         for (uint32_t label = 0; label < f->label_count; label += 1)
         {
             const uint32_t block = f->labels[label];
             candidate.labels[label] = block == BUSTER_IR_NONE || work->blocks[block] == 0 ? BUSTER_IR_NONE : blocks[threads[block]];
         }
-        candidate.parameter_passed = f->parameter_passed;
-        candidate.result_size = f->result_size;
-        candidate.result_abi = f->result_abi;
-        candidate.variadic = f->variadic;
-        candidate.incoming = f->incoming;
         uint32_t extra = 0;
         uint32_t constants = f->constant_count;
         uint32_t vector_constants = f->vector_constant_count;
@@ -2003,9 +2001,11 @@ static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork* 
             }
             for (uint32_t block = blocks[head] != BUSTER_IR_NONE && heads[head] == head ? head : BUSTER_IR_NONE; block != BUSTER_IR_NONE; block = next[block])
             {
+                const uint32_t target = ir_optimize_single_successor(work, block);
+                const uint32_t end = f->block_offsets[(uint64_t)block + 1];
                 for (uint32_t phase = 0; phase < 2; phase += 1)
                 {
-                    for (uint32_t i = f->block_offsets[block]; i < f->block_offsets[(uint64_t)block + 1]; i += 1)
+                    for (uint32_t i = f->block_offsets[block]; i < end && (phase != 0 || f->op[i] == IR_PHI); i += 1)
                     {
                         const bool phi = f->op[i] == IR_PHI && work->states[i] != IROPT_CONSTANT;
                         if (values[i] != BUSTER_IR_NONE && phi == (phase == 0))
@@ -2019,7 +2019,6 @@ static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork* 
                             candidate.a[out] = f->a[i];
                             candidate.b[out] = f->b[i];
                             candidate.c[out] = f->c[i];
-                            const uint32_t target = ir_optimize_single_successor(work, block);
                             if (work->states[i] == IROPT_CONSTANT && op != IR_CONST && op != IR_VCONST)
                             {
                                 // A known floating value does not discharge its environment effects. Keep its original
@@ -2057,6 +2056,7 @@ static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork* 
                             else if (op == IR_BR || ((op == IR_CBR || op == IR_SWITCH) && target != BUSTER_IR_NONE))
                             {
                                 candidate.op[out] = IR_BR;
+                                candidate.flags[out] = 0;
                                 candidate.a[out] = blocks[threads[target]];
                                 candidate.b[out] = BUSTER_IR_NONE;
                                 candidate.c[out] = BUSTER_IR_NONE;
@@ -2263,7 +2263,7 @@ static IrCheck ir_optimize_verify_result(const IrFunction* function, Arena* outp
         };
         // The unchanged revision's joins and same-block order already passed. Check the new tree and full SSA
         // dominance, including unreachable cross-block uses, without rebuilding or rechecking the graph.
-        check = ir_verify_dominance(function, &cfg, &dominance);
+        check = ir_verify_dominance(function, &cfg, &dominance, scratch);
         if (check.error == IR_ERROR_DOMINANCE && check.instruction != BUSTER_IR_NONE)
         {
             // The former preparation-first verifier reported reachable-use errors before dead-region errors.
@@ -2279,33 +2279,15 @@ static IrCheck ir_optimize_verify_result(const IrFunction* function, Arena* outp
     return check;
 }
 
-// #860's AUTO bound, measured on the 9700X against both twins on benchmark-ir-optimize's shapes and
-// benchmark-ir-source's corpora (sqlite3.c's 2602 functions, lua's 1096): the vector passes' per-block
-// set-up only pays on giant dataflow-dense functions — at 16K+ instructions in near-single-block shape
-// vector wins 9-11%, at 8K it breaks even, and it loses everywhere smaller or branchier — so the scalar
-// passes run everywhere else. No corpus function reaches the bound; the largest real instruction-per-block
-// density is chacha_block's 247, where vector still loses 5%.
-#define BUSTER_IR_OPTIMIZE_AUTO_VECTOR_INSTRUCTIONS 8192u
-#define BUSTER_IR_OPTIMIZE_AUTO_VECTOR_BLOCK_LENGTH 512u
-
-static bool ir_optimize_auto_scalar(const IrFunction* function)
-{
-    const bool result = function->instruction_count < BUSTER_IR_OPTIMIZE_AUTO_VECTOR_INSTRUCTIONS ||
-                        (uint64_t)function->block_count * BUSTER_IR_OPTIMIZE_AUTO_VECTOR_BLOCK_LENGTH > function->instruction_count;
-    return result;
-}
-
 static __attribute__((aligned(64))) IrCheck ir_optimize(const IrFunction* function, Arena* output, Arena* scratch, IrOptimizeOptions options, IrOptimizeResult* result)
 {
     const uint64_t output_mark = output->length;
     const uint64_t scratch_mark = scratch->length;
     IrOptimizeWork work = { 0 };
     IrCheck check = ir_check(IR_ERROR_METADATA, BUSTER_IR_NONE, options.passes);
-    if (output != scratch && options.path <= BUSTER_IR_OPTIMIZE_SCALAR && (options.passes & ~BUSTER_IR_OPTIMIZE_PASSES) == 0)
+    if (output != scratch && (options.passes & ~BUSTER_IR_OPTIMIZE_PASSES) == 0)
     {
-        options.scalar = options.path == BUSTER_IR_OPTIMIZE_SCALAR ||
-                         (options.path == BUSTER_IR_OPTIMIZE_AUTO && (options.scalar || ir_optimize_auto_scalar(function)));
-        check = ir_optimize_prepare(&work, function, output, scratch, BUSTER_SCALAR_PATH(options.scalar), true);
+        check = ir_optimize_prepare(&work, function, output, scratch, true);
     }
     if (check.error == IR_OK)
     {
@@ -2315,14 +2297,7 @@ static __attribute__((aligned(64))) IrCheck ir_optimize(const IrFunction* functi
         }
         if ((options.passes & BUSTER_IR_OPTIMIZE_SCCP) != 0)
         {
-            if (options.scalar)
-            {
-                ir_optimize_sccp_worklist(&work);
-            }
-            else
-            {
-                ir_optimize_sccp_sweeps(&work, options.sweep_limit);
-            }
+            ir_optimize_sccp_worklist(&work);
         }
         else
         {

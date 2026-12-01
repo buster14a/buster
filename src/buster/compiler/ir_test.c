@@ -24,11 +24,13 @@ struct IrTestTally
     // twins agreed.
     uint64_t verdicts;
     uint64_t uses;
+    // Where ir_test_pair keeps a fixture's retained graph (ir_verify_retained, #1379), apart from its scratch.
+    Arena* graphs;
 };
 
 // The verdicts' and the use lists' digests of a default run (seed 1, count 64).
-#define BUSTER_IR_TEST_VERDICTS_DIGEST UINT64_C(0xa439bc396d657bfd)
-#define BUSTER_IR_TEST_USES_DIGEST UINT64_C(0x99c0d102c96e08e2)
+#define BUSTER_IR_TEST_VERDICTS_DIGEST UINT64_C(0xd883c2aaa526a5af)
+#define BUSTER_IR_TEST_USES_DIGEST UINT64_C(0xe90ad4830146c42f)
 
 static void ir_test_fold(uint64_t* digest, uint64_t value)
 {
@@ -68,18 +70,371 @@ static void ir_test_instruction(IrFunction* function, uint32_t id, IrOp op, IrTy
     function->c[id] = c;
 }
 
+// Exercise the scalar diagnostic for every row, including lanes the batch accepted without calling it.
+// Shape must already have passed, so the row columns and nonempty block ranges can be traversed.
+static IrCheck ir_test_scalar_rows(const IrFunction* f)
+{
+    for (uint32_t b = 0; b < f->block_count; b += 1)
+    {
+        const uint32_t end = f->block_offsets[b + 1];
+        for (uint32_t i = f->block_offsets[b]; i < end; i += 1)
+        {
+            const IrCheck row = ir_check_instruction(f, i, false);
+            if (row.error != IR_OK)
+            {
+                return row;
+            }
+            if ((ir_terminator_table[f->op[i]] != 0) != (i == end - 1))
+            {
+                return ir_check(IR_ERROR_TERMINATOR, i, 0);
+            }
+        }
+    }
+    return ir_check(IR_OK, BUSTER_IR_NONE, 0);
+}
+
 static void ir_test_pair(IrTestTally* tally, const IrFunction* function, Arena* scratch, const IrDominance* dominance, bool expected_valid, const char* message)
 {
     const uint64_t mark = scratch->length;
     const IrCheck verified = ir_verify(function, scratch, dominance);
     ir_test_expect(tally, scratch->length == mark, "the verifier retained scratch");
     ir_test_expect(tally, (verified.error == IR_OK) == expected_valid, message);
+    if (dominance == NULL)
+    {
+        if (ir_check_shape(function).error == IR_OK)
+        {
+            const IrCheck rows = ir_check_rows(function);
+            const IrCheck scalar = ir_test_scalar_rows(function);
+            ir_test_expect(tally, rows.error == scalar.error && rows.instruction == scalar.instruction && rows.detail == scalar.detail,
+                           "batched rows match the scalar error, row and operand");
+        }
+        const IrCheck lowered = ir_verify_path(function, scratch, NULL, true);
+        ir_test_expect(tally, lowered.error == verified.error && lowered.instruction == verified.instruction && lowered.detail == verified.detail &&
+                              !lowered.dominance_checked && scratch->length == mark, "lowering verification disagrees with fresh CFG verification");
+    }
+    // #1379: the verification that keeps its CFG gives this one's verdict, keeps nothing where it fails, and its graph
+    // is the function's; --verify's audit (ir_cfg_current) refuses that graph with any of its arrays written.
+    if (tally->graphs != NULL)
+    {
+        const uint64_t graph_mark = tally->graphs->length;
+        IrCfg graph = { 0 };
+        const IrCheck retained = ir_verify_retained(function, tally->graphs, scratch, dominance, &graph);
+        ir_test_expect(tally, retained.error == verified.error && retained.instruction == verified.instruction && retained.detail == verified.detail &&
+                              retained.dominance_checked == verified.dominance_checked && scratch->length == mark &&
+                              (retained.error == IR_OK || tally->graphs->length == graph_mark),
+                       "the verification that keeps its graph disagrees with the verifier");
+        if (retained.error == IR_OK)
+        {
+            ir_test_expect(tally, ir_cfg_current(function, &graph, scratch) && scratch->length == mark, "a kept graph isn't the function's CFG");
+            uint32_t* const arrays[5] = { graph.successor_offsets, graph.successors, graph.predecessor_offsets, graph.predecessors, graph.instruction_blocks };
+            const uint32_t lengths[5] = { graph.block_count + 1, graph.edge_count, graph.block_count + 1, graph.edge_count, function->instruction_count };
+            for (uint32_t k = 0; k < 5; k += 1)
+            {
+                if (graph.block_count != 0 && lengths[k] != 0)
+                {
+                    const uint32_t entry = lengths[k] - 1;
+                    arrays[k][entry] ^= 1;
+                    ir_test_expect(tally, !ir_cfg_current(function, &graph, scratch), "a written graph passed the audit");
+                    arrays[k][entry] ^= 1;
+                }
+            }
+        }
+        arena_pop_to(tally->graphs, graph_mark);
+    }
     // The diagnostic itself is checked against the frozen digest of every verdict (BUSTER_IR_TEST_VERDICTS_DIGEST).
     ir_test_fold(&tally->verdicts, (uint64_t)verified.error | (uint64_t)verified.dominance_checked << 8 | (uint64_t)verified.detail << 16 | (uint64_t)verified.instruction << 32);
     if (expected_valid && dominance != 0)
     {
         ir_test_expect(tally, verified.dominance_checked, "supplied dominance view was not checked");
     }
+}
+
+// #1379: the row batch tests constants' payloads together, up to eight a gather of each half (ir_constant_fits_batch),
+// whatever their indices: rows name their constants out of order (row * 7 modulo the rows). Each scalar width's largest
+// payload is valid and the next isn't, in every lane of three batches, past the eighth constant of one too; the first of
+// two such rows is the error's, and the scalar diagnostic agrees. Outside the frozen corpus's digest.
+static void ir_test_constant_lanes(IrTestTally* tally, Arena* memory, Arena* scratch)
+{
+    const uint64_t mark = memory->length;
+    const uint64_t scratch_mark = scratch->length;
+    const uint32_t rows = 39;
+    const IrSizes sizes = {
+        .instruction_count = rows + 1,
+        .block_count = 1,
+        .constant_count = rows,
+    };
+    static const uint8_t types[] = { IR_I1, IR_I8, IR_I16, IR_I32, IR_I64, IR_PTR, IR_F32, IR_F64, IR_F80, IR_I128 };
+    const uint32_t kinds = sizeof(types) / sizeof(types[0]);
+    IrFunction function;
+    const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+    ir_test_expect(tally, created, "the constants' lanes fixture could not be created");
+    if (created)
+    {
+        function.result_type = IR_VOID;
+        function.block_offsets[1] = rows + 1;
+        // Every third row is no constant, so that a batch's constants' lanes aren't the first ones.
+        for (uint32_t row = 0; row < rows; row += 1)
+        {
+            const uint32_t bits = ir_type_bits[types[row % kinds]];
+            const uint32_t constant = row * 7 % rows;
+            ir_test_instruction(&function, row, row % 3 == 2 ? IR_UNDEF : IR_CONST, (IrType)types[row % kinds], row % 3 == 2 ? BUSTER_IR_NONE : constant, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            function.constants[constant].low = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+            function.constants[constant].high = bits <= 64 ? 0 : bits >= 128 ? UINT64_MAX : (UINT64_C(1) << (bits - 64)) - 1;
+        }
+        ir_test_instruction(&function, rows, IR_RET, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "each width's largest constant payload was refused");
+        for (uint32_t row = 0; row < rows; row += 1)
+        {
+            const uint32_t bits = ir_type_bits[types[row % kinds]];
+            if (bits < 128 && row % 3 != 2)
+            {
+                IrConstant* payload = &function.constants[function.a[row]];
+                const IrConstant saved = *payload;
+                payload->low = bits < 64 ? UINT64_C(1) << bits : saved.low;
+                payload->high = bits < 64 ? 0 : UINT64_C(1) << (bits - 64);
+                const IrCheck check = ir_verify(&function, scratch, NULL);
+                ir_test_expect(tally, check.error == IR_ERROR_TYPE && check.instruction == row, "a payload past its type's width was accepted in some lane");
+                const IrCheck batched = ir_check_rows(&function);
+                const IrCheck scalar = ir_test_scalar_rows(&function);
+                ir_test_expect(tally, batched.error == scalar.error && batched.instruction == scalar.instruction && batched.detail == scalar.detail,
+                               "the batch's constant payload verdict differs from the scalar diagnostic's");
+                // A later row's error doesn't hide this one's, wherever its lane.
+                const uint32_t later = row + 9 < rows && (row + 9) % 3 != 2 && ir_type_bits[types[(row + 9) % kinds]] < 64 ? row + 9 : BUSTER_IR_NONE;
+                if (later != BUSTER_IR_NONE)
+                {
+                    IrConstant* other = &function.constants[function.a[later]];
+                    const IrConstant kept = *other;
+                    other->high = 1;
+                    const IrCheck both = ir_verify(&function, scratch, NULL);
+                    ir_test_expect(tally, both.error == IR_ERROR_TYPE && both.instruction == row, "a later constant's error decided over an earlier one's");
+                    *other = kept;
+                }
+                *payload = saved;
+            }
+        }
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "the constants' lanes fixture was restored");
+    }
+    arena_pop_to(memory, mark);
+    ir_test_expect(tally, scratch->length == scratch_mark, "constant lane verification retained scratch");
+}
+
+// #1379: the dominance check leaves a phi's incoming values and a call's operands to the exact check
+// (ir_check_operands), which a vector proof of them didn't pay for on sqlite3.c's --tier1 compile. A switch to ten
+// blocks, each defining an integer and a pointer and joining in a block with a phi of the ten integers, a call of
+// `count` arguments (an indirect one, through the entry's pointer, for an even count), and later values: each operand
+// planted with a value of another block, of the call itself or after it must be the error at its operand, with the
+// tree and, for the local rule, without it.
+static void ir_test_dominance_lanes(IrTestTally* tally, Arena* memory, Arena* scratch, uint32_t count)
+{
+    const uint64_t mark = memory->length;
+    const uint64_t scratch_mark = scratch->length;
+    const bool indirect = count % 2 == 0;
+    const uint32_t arms = 10;
+    const uint32_t join = 4 + 3 * arms;
+    const uint32_t call = join + 1;
+    const uint32_t switch_words = 1 + 2 * (arms - 1);
+    const uint32_t phi_words = 2 * arms;
+    const IrSizes sizes = {
+        .instruction_count = join + 5,
+        .block_count = arms + 2,
+        .extra_count = switch_words + phi_words + count,
+        .constant_count = arms - 1,
+        .call_count = 1,
+        .call_type_count = count,
+        .parameter_count = 2,
+    };
+    IrFunction function;
+    const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+    uint32_t* enter = BUSTER_ARENA_PUSH_ARRAY(memory, uint32_t, arms + 2);
+    uint32_t* leave = BUSTER_ARENA_PUSH_ARRAY(memory, uint32_t, arms + 2);
+    ir_test_expect(tally, created && enter != NULL && leave != NULL, "the dominance lanes fixture could not be created");
+    if (created && enter != NULL && leave != NULL)
+    {
+        function.result_type = IR_I64;
+        function.symbol_count = 2;
+        function.parameter_types[0] = IR_I64;
+        function.parameter_types[1] = IR_I64;
+        ir_test_instruction(&function, 0, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 1, IR_PARAM, IR_I64, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 2, IR_SYMBOL_ADDR, IR_PTR, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 3, IR_SWITCH, IR_VOID, 0, 0, arms - 1);
+        function.extra[0] = 1;
+        for (uint32_t k = 1; k < arms; k += 1)
+        {
+            function.constants[k - 1].low = k;
+            function.extra[1 + (k - 1) * 2] = k - 1;
+            function.extra[2 + (k - 1) * 2] = k + 1;
+        }
+        // Each arm's block defines its values and goes to the join; the tree is the entry's and its children's.
+        enter[0] = 0;
+        leave[0] = arms + 2;
+        for (uint32_t arm = 1; arm <= arms; arm += 1)
+        {
+            const uint32_t first = 4 + 3 * (arm - 1);
+            function.block_offsets[arm] = first;
+            ir_test_instruction(&function, first, IR_ADD, IR_I64, 0, 1, BUSTER_IR_NONE);
+            ir_test_instruction(&function, first + 1, IR_SYMBOL_ADDR, IR_PTR, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_test_instruction(&function, first + 2, IR_BR, IR_VOID, arms + 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            function.extra[switch_words + (arm - 1) * 2] = arm;
+            function.extra[switch_words + (arm - 1) * 2 + 1] = first;
+            enter[arm] = arm;
+            leave[arm] = arm + 1;
+        }
+        enter[arms + 1] = arms + 1;
+        leave[arms + 1] = arms + 2;
+        function.block_offsets[arms + 1] = join;
+        function.block_offsets[arms + 2] = join + 5;
+        ir_test_instruction(&function, join, IR_PHI, IR_I64, switch_words, arms, BUSTER_IR_NONE);
+        function.calls[0] = (IrCall){
+            .argument_first = switch_words + phi_words,
+            .argument_count = count,
+            .type_first = 0,
+            .parameter_count = count,
+            .result_type = IR_I64,
+        };
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            function.call_types[k] = IR_I64;
+            function.extra[switch_words + phi_words + k] = k % 3 == 2 ? join : k % 3;
+        }
+        if (indirect)
+        {
+            ir_test_instruction(&function, call, IR_CALL_INDIRECT, IR_I64, 2, 0, BUSTER_IR_NONE);
+        }
+        else
+        {
+            ir_test_instruction(&function, call, IR_CALL, IR_I64, 1, 0, BUSTER_IR_NONE);
+        }
+        ir_test_instruction(&function, join + 2, IR_ADD, IR_I64, 0, call, BUSTER_IR_NONE);
+        ir_test_instruction(&function, join + 3, IR_SYMBOL_ADDR, IR_PTR, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, join + 4, IR_RET, IR_VOID, join + 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        const IrDominance tree = {
+            .enter = enter,
+            .leave = leave,
+            .block_count = arms + 2,
+        };
+        ir_test_expect(tally, ir_verify(&function, scratch, &tree).error == IR_OK && ir_verify(&function, scratch, NULL).error == IR_OK, "the dominance lanes fixture was refused");
+        // An indirect call's callee is its operand 0, before its arguments.
+        for (uint32_t kind = 0; indirect && kind < 2; kind += 1)
+        {
+            function.a[call] = kind == 0 ? 5 : join + 3;
+            const IrCheck with_tree = ir_verify(&function, scratch, &tree);
+            const IrCheck without = ir_verify(&function, scratch, NULL);
+            ir_test_expect(tally, with_tree.error == IR_ERROR_DOMINANCE && with_tree.instruction == call && with_tree.detail == 0, "an indirect callee's dominance error was lost");
+            ir_test_expect(tally, kind == 0 ? without.error == IR_OK : without.error == IR_ERROR_DOMINANCE && without.instruction == call && without.detail == 0, "an indirect callee's local order was misjudged");
+            function.a[call] = 2;
+        }
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            uint32_t* argument = &function.extra[switch_words + phi_words + k];
+            const uint32_t saved = *argument;
+            // Another block's value: the tree's error alone. The call itself, and a value after it: either's.
+            const uint32_t planted[3] = { 4 + 3 * (k % arms), call, join + 2 };
+            for (uint32_t kind = 0; kind < 3; kind += 1)
+            {
+                *argument = planted[kind];
+                const IrCheck with_tree = ir_verify(&function, scratch, &tree);
+                const IrCheck without = ir_verify(&function, scratch, NULL);
+                ir_test_expect(tally, with_tree.error == IR_ERROR_DOMINANCE && with_tree.instruction == call && with_tree.detail == 3 + k, "a call argument's dominance error was lost in some lane");
+                ir_test_expect(tally, kind == 0 ? without.error == IR_OK : without.error == IR_ERROR_DOMINANCE && without.instruction == call && without.detail == 3 + k,
+                               "a call argument's local order was misjudged in some lane");
+            }
+            *argument = saved;
+        }
+        for (uint32_t p = 0; p < arms; p += 1)
+        {
+            uint32_t* value = &function.extra[switch_words + p * 2 + 1];
+            const uint32_t saved = *value;
+            // Another arm's value doesn't dominate this arm's edge; the entry's does.
+            *value = 4 + 3 * ((p + 1) % arms);
+            const IrCheck with_tree = ir_verify(&function, scratch, &tree);
+            ir_test_expect(tally, with_tree.error == IR_ERROR_DOMINANCE && with_tree.instruction == join && with_tree.detail == 3 + p, "a phi's incoming dominance error was lost in some pair");
+            ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "a phi without a tree has no dominance rule");
+            *value = 1;
+            ir_test_expect(tally, ir_verify(&function, scratch, &tree).error == IR_OK, "a phi's incoming value from the entry was refused");
+            *value = saved;
+        }
+        ir_test_expect(tally, ir_verify(&function, scratch, &tree).error == IR_OK, "the dominance lanes fixture was restored");
+    }
+    arena_pop_to(memory, mark);
+    ir_test_expect(tally, scratch->length == scratch_mark, "dominance lane verification retained scratch");
+}
+
+// An asm body's result and named-label metadata survive verification (#2351). The malformed forms must fail before
+// a consumer reads absent columns or shifts by an invalid result-register index. These verdicts are outside the
+// original frozen corpus's digest.
+static void ir_test_asm_bodies(IrTestTally* tally, Arena* memory, Arena* scratch)
+{
+    const uint64_t mark = memory->length;
+    const uint64_t scratch_mark = scratch->length;
+    const IrSizes sizes = {
+        .instruction_count = 2,
+        .block_count = 1,
+        .call_count = 1,
+        .asm_body_count = 1,
+    };
+    const X86Instruction record = {
+        .form = X86_FORM_MOV_R32_IMM32,
+        .rm = X86_REGISTER_RAX,
+        .immediate = 19,
+    };
+    uint32_t label_records[2] = { 0, 1 };
+    const uint32_t label_names[2] = { 11, 12 };
+    IrFunction function = { 0 };
+    const bool made = ir_create(memory, &sizes, &function) == IR_OK;
+    ir_test_expect(tally, made, "asm body metadata fixture allocates");
+    if (made)
+    {
+        function.result_type = IR_I32;
+        function.block_offsets[1] = 2;
+        ir_test_instruction(&function, 0, IR_CALL, IR_I32, 0, 0, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 1, IR_RET, IR_VOID, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        function.calls[0] = (IrCall){
+            .result_type = IR_I32,
+            .body = 1,
+        };
+        function.asm_bodies[0] = (IrAsmBody){
+            .records = &record,
+            .count = 1,
+            .touched = 1u << X86_REGISTER_RAX,
+            .result = X86_REGISTER_RAX + 1,
+            .result_registers = 1u << X86_REGISTER_RAX,
+            .label_records = label_records,
+            .label_names = label_names,
+            .label_count = 2,
+        };
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "asm result and labels at both record boundaries verify");
+        function.asm_bodies[0].result = 33;
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error != IR_OK, "asm result past the register file is refused");
+        function.asm_bodies[0].result = 0;
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error != IR_OK, "nonvoid asm call without a result register is refused");
+        function.asm_bodies[0].result = X86_REGISTER_RCX + 1;
+        function.asm_bodies[0].result_registers = 1u << X86_REGISTER_RCX;
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error != IR_OK, "asm result in an untouched register is refused");
+        function.asm_bodies[0].result = X86_REGISTER_RAX + 1;
+        function.asm_bodies[0].result_registers = 1u << X86_REGISTER_RAX;
+        function.asm_bodies[0].label_records = NULL;
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error != IR_OK, "asm labels without record positions are refused");
+        function.asm_bodies[0].label_records = label_records;
+        function.asm_bodies[0].label_names = NULL;
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error != IR_OK, "asm labels without names are refused");
+        function.asm_bodies[0].label_names = label_names;
+        label_records[1] = 2;
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error != IR_OK, "asm label past the end is refused");
+        label_records[1] = 0;
+        function.asm_bodies[0].count = 0;
+        function.asm_bodies[0].records = NULL;
+        function.asm_bodies[0].result = 0;
+        function.asm_bodies[0].touched = 0;
+        function.asm_bodies[0].result_registers = 0;
+        function.calls[0].result_type = IR_VOID;
+        function.type[0] = IR_VOID;
+        function.result_type = IR_VOID;
+        function.a[1] = BUSTER_IR_NONE;
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "named labels of an empty asm body verify");
+    }
+    ir_test_expect(tally, scratch->length == scratch_mark, "asm body verification releases scratch");
+    arena_pop_to(memory, mark);
 }
 
 static bool ir_test_simple(Arena* arena, IrFunction* function)
@@ -286,6 +641,18 @@ static void ir_test_basic(IrTestTally* tally, Arena* memory, Arena* scratch)
         ir_test_pair(tally, &function, scratch, 0, false, "same-instruction use accepted");
         function.a[1] = 2;
         ir_test_pair(tally, &function, scratch, 0, false, "void or later definition accepted as an operand");
+        function.a[1] = 0;
+        // The first lane's invalid type must be diagnosed before its constant payload is examined, even
+        // if a later lane in this batch also fails. The width check includes the high half of a constant.
+        function.type[0] = UINT8_MAX;
+        function.a[1] = UINT32_MAX;
+        IrCheck constant = ir_verify(&function, scratch, NULL);
+        ir_test_expect(tally, constant.error == IR_ERROR_TYPE && constant.instruction == 0, "invalid constant type lost first-error precedence");
+        function.type[0] = IR_I64;
+        function.constants[0].high = 1;
+        constant = ir_verify(&function, scratch, NULL);
+        ir_test_expect(tally, constant.error == IR_ERROR_TYPE && constant.instruction == 0, "an I64 constant with high bits was accepted");
+        function.constants[0].high = 0;
         function.a[1] = 0;
         function.a[0] = 1;
         ir_test_pair(tally, &function, scratch, 0, false, "out-of-range constant index accepted");
@@ -974,6 +1341,16 @@ static void ir_test_calls_memory(IrTestTally* tally, Arena* memory, Arena* scrat
         ir_test_instruction(&function, 7, IR_CALL_INDIRECT, IR_I64, 4, 1, BUSTER_IR_NONE);
         ir_test_instruction(&function, 8, IR_RET, IR_VOID, 7, BUSTER_IR_NONE, BUSTER_IR_NONE);
         ir_test_pair(tally, &function, scratch, 0, true, "valid calls, volatile memory and scaled address rejected");
+        function.b[5] = BUSTER_IR_NONE;
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "an address must allow an absent index");
+        const uint32_t invalid_indices[] = { 1, function.instruction_count, UINT32_MAX - 1 };
+        for (uint32_t k = 0; k < sizeof(invalid_indices) / sizeof(invalid_indices[0]); k += 1)
+        {
+            function.b[5] = invalid_indices[k];
+            const IrCheck address = ir_verify(&function, scratch, NULL);
+            ir_test_expect(tally, address.error == IR_ERROR_TYPE && address.instruction == 5, "an address index must name an in-bounds I64");
+        }
+        function.b[5] = 0;
         // #1059's atomic accesses: an order on an atomic access alone, and one its kind takes (a store's relaxed, release or
         // seq_cst; a load's relaxed, consume, acquire or seq_cst), volatile or not.
         function.flags[2] = BUSTER_IR_ATOMIC | 5u << BUSTER_IR_ORDER_SHIFT;
@@ -1664,8 +2041,11 @@ static void ir_test_guards(IrTestTally* tally, Arena* memory, Arena* scratch)
     if (page_result >= 4096)
     {
         const uint64_t page = (uint64_t)page_result;
-        for (uint32_t count = 0; count <= 33; count += 1)
+        // Exercise the masked halves of the initial type window and the first sliding window.
+        static const uint32_t window_counts[] = {63, 64, 65, 127, 128, 129, 143, 144, 145};
+        for (uint32_t test = 0; test < 34 + BUSTER_ARRAY_LENGTH(window_counts); test += 1)
         {
+            const uint32_t count = test < 34 ? test : window_counts[test - 34];
             const uint64_t mark = memory->length;
             const IrSizes sizes = {
                 .instruction_count = count,
@@ -2457,6 +2837,7 @@ static void ir_test_switch_collision_family(IrTestTally* tally, Arena* memory, A
 #include "ir_simd_model_test.c"
 #include "ir_simd_execute.c"
 #include "ir_simd_test.c"
+#include "ir_copy_pair_test.c"
 
 static void ir_test_debug(IrTestTally* tally, Arena* memory, Arena* scratch)
 {
@@ -2561,6 +2942,140 @@ static void ir_test_debug(IrTestTally* tally, Arena* memory, Arena* scratch)
     arena_pop_to(memory, mark);
 }
 
+// Register-result bodies have an independent semantic check list, outside the historical random corpus's frozen
+// digest. Both verifier entry points must reject malformed bundles without retaining scratch.
+static void ir_test_asm_result_check(IrTestTally* tally, const IrFunction* function, Arena* scratch, bool valid, const char* message)
+{
+    const uint64_t mark = scratch->length;
+    const IrCheck checked = ir_verify(function, scratch, NULL);
+    const IrCheck lowered = ir_verify_path(function, scratch, NULL, true);
+    ir_test_expect(tally, (checked.error == IR_OK) == valid, message);
+    ir_test_expect(tally, checked.error == lowered.error && checked.instruction == lowered.instruction && checked.detail == lowered.detail,
+                   "asm result verification differs between the lowered and complete paths");
+    ir_test_expect(tally, scratch->length == mark, "asm result verification retained scratch");
+}
+
+static void ir_test_asm_results(IrTestTally* tally, Arena* memory, Arena* scratch)
+{
+    const uint64_t mark = memory->length;
+    const IrSizes sizes = {
+        .instruction_count = 8,
+        .block_count = 2,
+        .constant_count = 1,
+        .call_count = 1,
+        .asm_body_count = 1,
+    };
+    IrFunction function = { 0 };
+    const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+    ir_test_expect(tally, created, "asm result fixture allocation failed");
+    if (created)
+    {
+        function.result_type = IR_I64;
+        function.symbol_count = 2;
+        function.block_offsets[1] = 5;
+        function.block_offsets[2] = 8;
+        function.calls[0] = (IrCall){ .result_type = IR_I64, .body = 1 };
+        ir_test_instruction(&function, 0, IR_CONST, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 1, IR_CALL, IR_I64, 0, 0, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 4, IR_BR, IR_VOID, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 5, IR_COPY, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 6, IR_COPY, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 7, IR_RET, IR_VOID, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        const uint32_t primary = X86_REGISTER_RAX;
+        const uint32_t primary_bit = 1u << primary;
+        for (uint32_t reg = 0; reg < 32; reg += 1)
+        {
+            for (uint32_t wide = 0; reg != primary && wide < 2; wide += 1)
+            {
+                const uint32_t bit = 1u << reg;
+                const IrType type = reg < 16 ? (wide != 0 ? IR_I64 : IR_I32) : (wide != 0 ? IR_F64 : IR_F32);
+                function.asm_bodies[0] = (IrAsmBody){
+                    .touched = primary_bit | bit,
+                    .result = (uint8_t)(primary + 1),
+                    .result_registers = primary_bit | bit,
+                    .result_wide = primary_bit | (wide != 0 ? bit : 0),
+                };
+                ir_test_instruction(&function, 2, IR_ASM_RESULT, type, 1, reg, BUSTER_IR_NONE);
+                ir_test_instruction(&function, 3, IR_COPY, type, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                ir_test_asm_result_check(tally, &function, scratch, reg != X86_REGISTER_RSP, "a scalar asm result register or width was admitted incorrectly");
+            }
+        }
+        const uint32_t secondary = X86_REGISTER_RDX;
+        const uint32_t secondary_bit = 1u << secondary;
+        const IrAsmBody body = {
+            .touched = primary_bit | secondary_bit,
+            .result = (uint8_t)(primary + 1),
+            .result_registers = primary_bit | secondary_bit,
+            .result_wide = primary_bit | secondary_bit,
+        };
+        ir_test_instruction(&function, 2, IR_ASM_RESULT, IR_I64, 1, secondary, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 3, IR_COPY, IR_I64, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        for (uint32_t reg = 0; reg < 32; reg += 1)
+        {
+            for (uint32_t wide = 0; reg != secondary && wide < 2; wide += 1)
+            {
+                const uint32_t bit = 1u << reg;
+                const IrType type = reg < 16 ? (wide != 0 ? IR_I64 : IR_I32) : (wide != 0 ? IR_F64 : IR_F32);
+                function.asm_bodies[0] = (IrAsmBody){
+                    .touched = bit | secondary_bit,
+                    .result = (uint8_t)(reg + 1),
+                    .result_registers = bit | secondary_bit,
+                    .result_wide = (wide != 0 ? bit : 0) | secondary_bit,
+                };
+                function.type[1] = (uint8_t)type;
+                function.calls[0].result_type = (uint8_t)type;
+                ir_test_asm_result_check(tally, &function, scratch, reg != X86_REGISTER_RSP, "a primary scalar asm result register or width was admitted incorrectly");
+            }
+        }
+        function.asm_bodies[0] = body;
+        function.type[1] = IR_I64;
+        function.calls[0].result_type = IR_I64;
+        ir_test_asm_result_check(tally, &function, scratch, true, "valid multi-result asm body rejected");
+        function.type[2] = IR_I32;
+        ir_test_asm_result_check(tally, &function, scratch, false, "asm result projection with the wrong width accepted");
+        function.type[2] = IR_I64;
+        function.b[2] = primary;
+        ir_test_asm_result_check(tally, &function, scratch, false, "the primary result was projected again");
+        function.b[2] = 32;
+        ir_test_asm_result_check(tally, &function, scratch, false, "out-of-range asm result register accepted");
+        function.b[2] = UINT32_MAX;
+        ir_test_asm_result_check(tally, &function, scratch, false, "overflowing asm result register accepted");
+        function.b[2] = secondary;
+        function.a[2] = 0;
+        ir_test_asm_result_check(tally, &function, scratch, false, "asm result projection from a non-call accepted");
+        function.a[2] = 2;
+        ir_test_asm_result_check(tally, &function, scratch, false, "asm result projection referring to itself accepted");
+        function.a[2] = 1;
+        ir_test_instruction(&function, 3, IR_ASM_RESULT, IR_I64, 1, secondary, BUSTER_IR_NONE);
+        ir_test_asm_result_check(tally, &function, scratch, false, "duplicate asm result projection accepted");
+        ir_test_instruction(&function, 2, IR_COPY, IR_I64, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 3, IR_COPY, IR_I64, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 6, IR_ASM_RESULT, IR_I64, 1, secondary, BUSTER_IR_NONE);
+        ir_test_asm_result_check(tally, &function, scratch, false, "asm result projection in another block accepted");
+        ir_test_instruction(&function, 6, IR_COPY, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 2, IR_ASM_RESULT, IR_I64, 1, secondary, BUSTER_IR_NONE);
+        function.asm_bodies[0].result = 0;
+        ir_test_asm_result_check(tally, &function, scratch, false, "non-void asm call without its primary register accepted");
+        function.asm_bodies[0] = body;
+        function.asm_bodies[0].result = 33;
+        ir_test_asm_result_check(tally, &function, scratch, false, "out-of-range primary asm result accepted");
+        function.asm_bodies[0] = body;
+        function.asm_bodies[0].result_registers = secondary_bit;
+        ir_test_asm_result_check(tally, &function, scratch, false, "asm result mask omitted the primary register");
+        function.asm_bodies[0] = body;
+        function.asm_bodies[0].result_wide |= 1u << X86_REGISTER_RCX;
+        ir_test_asm_result_check(tally, &function, scratch, false, "asm result width mask named an undeclared result");
+        function.asm_bodies[0] = body;
+        function.asm_bodies[0].touched = primary_bit;
+        ir_test_asm_result_check(tally, &function, scratch, false, "asm result register outside the touched mask accepted");
+        function.asm_bodies[0] = body;
+        function.calls[0].body = 0;
+        function.a[1] = 1;
+        ir_test_asm_result_check(tally, &function, scratch, false, "an ordinary call was allowed asm result projections");
+    }
+    arena_pop_to(memory, mark);
+}
+
 static int run_ir_tests(int argc, char** argv)
 {
     uint64_t seed = 1;
@@ -2592,10 +3107,12 @@ static int run_ir_tests(int argc, char** argv)
     {
         Arena memory = arena_reserve(BUSTER_IR_TEST_ARENA_BYTES);
         Arena scratch = arena_reserve(BUSTER_IR_TEST_ARENA_BYTES);
+        Arena graphs = arena_reserve(BUSTER_IR_TEST_ARENA_BYTES);
         IrTestTally tally = {
             .seed = seed,
             .verdicts = UINT64_C(0xcbf29ce484222325),
             .uses = UINT64_C(0xcbf29ce484222325),
+            .graphs = graphs.base != 0 ? &graphs : NULL,
         };
         ir_test_expect(&tally, memory.base != 0 && scratch.base != 0, "IR test arenas could not be reserved");
         if (memory.base != 0 && scratch.base != 0)
@@ -2612,9 +3129,11 @@ static int run_ir_tests(int argc, char** argv)
             ir_test_switch(&tally, &memory, &scratch);
             ir_test_switch_collision_family(&tally, &memory, &scratch);
             ir_test_calls_memory(&tally, &memory, &scratch);
+            ir_copy_pair_tests(&tally, &memory, &scratch);
             ir_test_labels(&tally, &memory, &scratch);
             ir_test_label_lists(&tally, &memory, &scratch);
             ir_test_aggregates(&tally, &memory, &scratch);
+            ir_test_asm_results(&tally, &memory, &scratch);
             ir_test_types(&tally, &memory, &scratch);
             ir_test_simd(&tally, &memory, &scratch);
             const IrSimdModelTest model = ir_simd_model_test(stderr);
@@ -2626,6 +3145,13 @@ static int run_ir_tests(int argc, char** argv)
             ir_test_generated(&tally, &memory, &scratch, count);
             ir_test_dominance_generated(&tally, &memory, &scratch, count);
             ir_test_operand_windows(&tally, &memory, &scratch);
+            ir_test_asm_bodies(&tally, &memory, &scratch);
+            ir_test_constant_lanes(&tally, &memory, &scratch);
+            const uint32_t argument_counts[] = { 1, 2, 15, 16, 17, 33 };
+            for (uint32_t k = 0; k < sizeof(argument_counts) / sizeof(argument_counts[0]); k += 1)
+            {
+                ir_test_dominance_lanes(&tally, &memory, &scratch, argument_counts[k]);
+            }
             bool preserved = scratch.length == 19;
             for (uint32_t byte = 0; byte < 19; byte += 1)
             {
@@ -2643,6 +3169,7 @@ static int run_ir_tests(int argc, char** argv)
         result = tally.failures != 0;
         arena_release(&scratch);
         arena_release(&memory);
+        arena_release(&graphs);
     }
     return result;
 }

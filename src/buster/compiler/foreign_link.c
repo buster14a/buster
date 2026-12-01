@@ -139,7 +139,7 @@ static bool foreign_link_add_capacity(LinkCapacity* total, LinkCapacity added)
 
 // The resolver has already validated these tables. Count only local symbol records here: globals are represented
 // once per resolved name, so sizing by every input's full symbol table would reserve that handoff a second time.
-static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups, LinkCapacity* capacity)
+static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups, LinkCapacity* capacity, bool* has_shared_names)
 {
     *capacity = (LinkCapacity){ 0 };
     capacity->names = foreign->names.count;
@@ -166,6 +166,7 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
             }
         }
     }
+    *has_shared_names = shared != 0;
     // And _DYNAMIC (foreign_link_dynamic_symbol).
     const uint64_t aliases = shared * BUSTER_FOREIGN_LINK_COPY_ALIASES + 1;
     // A merged atom for each __start_ and __stop_ group. Its relocations are already counted in the input tables below.
@@ -362,11 +363,12 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
 
 #include "buster/compiler/foreign_unwind_link.c"
 
-// The names the linker defines in a foreign output of `kind`: lld's for any output, which in a dynamic PIE and a shared
-// library are the static PIE runtime's set (the image's and the sections' bounds, _DYNAMIC) with the dynamic runtime's.
+// The names the linker defines in a foreign output of `kind`: lld's for any output, which in a dynamic executable and a
+// shared library are the static PIE runtime's set (the image's and the sections' bounds, _DYNAMIC) with the dynamic
+// runtime's.
 static bool foreign_link_linker_name(RuntimeKind kind, const uint8_t* bytes, uint32_t length)
 {
-    const bool dynamic = kind == RUNTIME_KIND_DYNAMIC || kind == RUNTIME_KIND_SHARED;
+    const bool dynamic = runtime_kind_is_dynamic_executable(kind) || kind == RUNTIME_KIND_SHARED;
     return runtime_linker_name(kind, bytes, length) || (dynamic && runtime_linker_name(RUNTIME_KIND_STATIC_PIE, bytes, length));
 }
 
@@ -719,37 +721,18 @@ static ImportResult foreign_link_relocations(ForeignLink* output, const Foreign*
 }
 
 // Preserve the resolver's needed-library choices, including an unversioned as-needed DSO. Original ELF version
-// indices are local to each library; the writer needs one global index space and version rows grouped by library.
-// A needed library's DT_NEEDED name: its soname, or without one the basename of a -l search's path and the full
-// path of a positional input. A searched library must remain relocatable through the loader's search directories.
-static String8 foreign_link_library_name(const Foreign* foreign, const ForeignLibrary* library)
-{
-    const ForeignInput* input = &foreign->inputs[library->input];
-    String8 name = library->library.soname.length != 0 ? library->library.soname : input->path;
-    if (library->library.soname.length == 0 && (input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0)
-    {
-        for (uint64_t i = name.length; i != 0; i -= 1)
-        {
-            if (name.pointer[i - 1] == '/')
-            {
-                name.pointer += i;
-                name.length -= i;
-                break;
-            }
-        }
-    }
-    return name;
-}
+// indices are local to each library; the writer needs one global index space and version rows grouped by library. A
+// needed library's DT_NEEDED name is foreign_library_name's (foreign.c).
 
 // The earlier needed library of the same DT_NEEDED name as needed library `l` (given twice, as g++'s driver gives -lgcc_s),
 // plus 1, or 0: GNU ld, lld and mold take a library once, by its soname, and so does the output.
 static uint32_t foreign_link_duplicate(const Foreign* foreign, uint32_t l)
 {
-    const String8 name = foreign_link_library_name(foreign, &foreign->libraries[l]);
+    const String8 name = foreign_library_name(foreign, &foreign->libraries[l]);
     uint32_t result = 0;
     for (uint32_t e = 0; result == 0 && e < l; e += 1)
     {
-        const String8 earlier = foreign->libraries[e].needed ? foreign_link_library_name(foreign, &foreign->libraries[e]) : (String8){ 0 };
+        const String8 earlier = foreign->libraries[e].needed ? foreign_library_name(foreign, &foreign->libraries[e]) : (String8){ 0 };
         result = earlier.length == name.length && memcmp(earlier.pointer, name.pointer, name.length) == 0 ? e + 1 : 0;
     }
     return result;
@@ -787,7 +770,7 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
         output->library_versions[l] = duplicate != 0 ? output->library_versions[duplicate - 1] : 0;
         if (library->needed && duplicate == 0)
         {
-            const String8 name = foreign_link_library_name(foreign, library);
+            const String8 name = foreign_library_name(foreign, library);
             libraries[next_library] = (ExecutableLibrary){
                 .name = name,
                 .required = true,
@@ -850,87 +833,106 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
 // as the largest of its names. A function reached that way would need a canonical PLT entry, and a definition of no
 // size can't be copied: both are refused, naming the symbol.
 //
-// The imports are a bitset, 64 symbols' sources at a time; the fixups' kinds and targets are tested 16 at a time against
-// it (a gather of its words) on the vector path, one at a time on the exact path. Only the hits, a few in a program,
-// and the copies' aliases (the library's export addresses compared eight at a time) are handled one at a time.
-
-#define BUSTER_FOREIGN_LINK_DIRECT_KINDS                                                                                                                \
-    ((1u << BUSTER_LINK_FIXUP_PC32) | (1u << BUSTER_LINK_FIXUP_PC64) | (1u << BUSTER_LINK_FIXUP_ABS32) | (1u << BUSTER_LINK_FIXUP_ABS32S) |         \
-     (1u << BUSTER_LINK_FIXUP_CALL))
-
-static bool foreign_link_bit32(const uint32_t* bits, uint32_t index)
+// Classify 64 relocation kinds at a time, including the final partial block. A call
+// to an imported function uses its PLT entry. Other direct uses of imports need copies.
+// The returned count is the population of the output bitmap, which is used only when nonzero.
+static uint64_t foreign_link_mark_copies(const Link* link, uint32_t* copied)
 {
-    return (bits[index / 32] >> (index % 32) & 1) != 0;
-}
-
-// Whether a fixup of `kind` (without the wide flag) to an import needs a copy of it: a kind that reaches a library's
-// symbol neither through the GOT nor by an ABS64 nor, for a function, by a call (link_check_target's rule).
-static bool foreign_link_needs_copy(const Link* link, uint8_t kind, SymbolId target)
-{
-    const bool function = (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
-    return (BUSTER_FOREIGN_LINK_DIRECT_KINDS >> kind & 1) != 0 && !(kind == BUSTER_LINK_FIXUP_CALL && function);
-}
-
-// The link's imports as a bitset of 32-bit words, 64 symbols' sources at a time; their count.
-static uint64_t foreign_link_imports(const Link* link, uint32_t* imports, ForeignPath path)
-{
-    const LinkSymbols* symbols = &link->symbols;
-    uint64_t total = 0;
-    for (uint32_t first = 0; first < symbols->count; first += 64)
+    if (link->fixups.count <= 1)
     {
-        const uint32_t n = symbols->count - first < 64 ? symbols->count - first : 64;
-        uint64_t mask = 0;
-        if (path == FOREIGN_PATH_VECTOR)
+        return 0;
+    }
+    const uint32_t symbol_count = link->symbols.count;
+    bool expanded = false;
+    uint64_t word_bits = 0;
+    const LinkFixups* fixups = &link->fixups;
+    const uintptr_t base = (uintptr_t)fixups->kind;
+    const uintptr_t start = base + 1;
+    const uintptr_t end = base + fixups->count;
+    static const uint8_t direct[16] = {
+        [BUSTER_LINK_FIXUP_CALL] = 0x80, [BUSTER_LINK_FIXUP_PC32] = 0x80, [BUSTER_LINK_FIXUP_PC64] = 0x80,
+        [BUSTER_LINK_FIXUP_ABS32] = 0x80, [BUSTER_LINK_FIXUP_ABS32S] = 0x80,
+    };
+    const __m512i lookup = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)direct));
+    for (uintptr_t addr = start & ~(uintptr_t)63; addr < end; addr += 64)
+    {
+        const uintptr_t left = end - addr;
+        const __mmask64 high = _bzhi_u64(UINT64_MAX, left < 64 ? (unsigned)left : 64);
+        const __mmask64 live = addr < start ? high & (UINT64_MAX << (start - addr)) : high;
+        const __m512i raw = _mm512_maskz_loadu_epi8(live, (const void*)addr);
+        const __m512i kind = _mm512_and_si512(raw, _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND));
+        const __mmask64 known = _mm512_cmplt_epu8_mask(kind, _mm512_set1_epi8(16));
+        uint64_t hits = known & _mm512_movepi8_mask(_mm512_shuffle_epi8(lookup, kind));
+        if (!expanded)
         {
-            const __mmask64 lanes = _bzhi_u64(~0ull, n);
-            mask = _mm512_mask_cmpeq_epi8_mask(lanes, _mm512_maskz_loadu_epi8(lanes, symbols->source + first), _mm512_set1_epi8(BUSTER_LINK_SOURCE_FOREIGN_SHARED));
-        }
-        else
-        {
-            for (uint32_t i = 0; i < n; i += 1)
+            while (hits != 0)
             {
-                mask |= (uint64_t)(symbols->source[first + i] == BUSTER_LINK_SOURCE_FOREIGN_SHARED) << i;
+                const FixupId i = (FixupId)(addr + (unsigned)__builtin_ctzll(hits) - base);
+                const SymbolId target = fixups->target[i];
+                if (target >= 64)
+                {
+                    // A target beyond the register word needs the complete bitmap.
+                    // Seed its first word and include this fixup in the block below.
+                    memset(copied, 0, 2 * (((uint64_t)symbol_count + 63) / 64) * sizeof(*copied));
+                    memcpy(copied, &word_bits, sizeof(word_bits));
+                    expanded = true;
+                    break;
+                }
+                const bool call = (fixups->kind[i] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_CALL;
+                if (!call || (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION)
+                {
+                    word_bits |= UINT64_C(1) << target;
+                }
+                hits &= hits - 1;
             }
         }
-        imports[first / 32] = (uint32_t)mask;
-        imports[first / 32 + 1] = (uint32_t)(mask >> 32);
-        total += (uint64_t)__builtin_popcountll(mask);
+        if (hits != 0 && _mm512_mask_cmpeq_epi8_mask(hits, kind, _mm512_set1_epi8(BUSTER_LINK_FIXUP_CALL)) == 0)
+        {
+            for (; hits != 0; hits &= hits - 1)
+            {
+                const FixupId i = (FixupId)(addr + (unsigned)__builtin_ctzll(hits) - base);
+                const SymbolId target = fixups->target[i];
+                copied[target / 32] |= UINT32_C(1) << (target % 32);
+            }
+        }
+        while (hits != 0)
+        {
+            const FixupId i = (FixupId)(addr + (unsigned)__builtin_ctzll(hits) - base);
+            const SymbolId target = fixups->target[i];
+            const bool call = (fixups->kind[i] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_CALL;
+            if (!call || (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION)
+            {
+                copied[target / 32] |= UINT32_C(1) << (target % 32);
+            }
+            hits &= hits - 1;
+        }
+    }
+    uint64_t total = 0;
+    for (uint64_t first = 0; expanded && first < symbol_count; first += 64)
+    {
+        const uint32_t left = symbol_count - (uint32_t)first;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, left < 64 ? left : 64);
+        const __m512i source = _mm512_maskz_loadu_epi8(live, link->symbols.source + first);
+        const __mmask64 imported = _mm512_cmpeq_epi8_mask(source, _mm512_set1_epi8(BUSTER_LINK_SOURCE_FOREIGN_SHARED));
+        uint64_t seen;
+        memcpy(&seen, copied + first / 32, sizeof(seen));
+        const uint64_t bits = seen & imported;
+        memcpy(copied + first / 32, &bits, sizeof(bits));
+        total += (uint64_t)__builtin_popcountll(bits);
+    }
+    if (!expanded && word_bits != 0)
+    {
+        const __mmask64 live = symbol_count >= 64 ? UINT64_MAX : _bzhi_u64(UINT64_MAX, symbol_count);
+        const __m512i source = _mm512_maskz_loadu_epi8(live, link->symbols.source);
+        const uint64_t bits = word_bits & _mm512_cmpeq_epi8_mask(source, _mm512_set1_epi8(BUSTER_LINK_SOURCE_FOREIGN_SHARED));
+        if (symbol_count > 64)
+        {
+            memset(copied, 0, 2 * (((uint64_t)symbol_count + 63) / 64) * sizeof(*copied));
+        }
+        memcpy(copied, &bits, sizeof(bits));
+        total += (uint64_t)__builtin_popcountll(bits);
     }
     return total;
-}
-
-// The imports that some fixup needs a copy of, into the bitset `copied`.
-static void foreign_link_mark_copies(const Link* link, const uint32_t* imports, uint32_t* copied, ForeignPath path)
-{
-    const LinkFixups* fixups = &link->fixups;
-    FixupId first = 1;
-    if (path == FOREIGN_PATH_VECTOR)
-    {
-        const __m512i direct = _mm512_set1_epi32((int)BUSTER_FOREIGN_LINK_DIRECT_KINDS);
-        for (; first + 16 <= fixups->count; first += 16)
-        {
-            const __m512i kinds = _mm512_and_si512(_mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i*)(fixups->kind + first))), _mm512_set1_epi32(BUSTER_LINK_FIXUP_KIND));
-            const __mmask16 candidates = _mm512_test_epi32_mask(_mm512_srlv_epi32(direct, kinds), _mm512_set1_epi32(1));
-            if (candidates != 0)
-            {
-                const __m512i targets = _mm512_loadu_si512(fixups->target + first);
-                const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), candidates, _mm512_srli_epi32(targets, 5), imports, 4);
-                const __m512i bits = _mm512_srlv_epi32(words, _mm512_and_si512(targets, _mm512_set1_epi32(31)));
-                for (uint32_t hits = _mm512_mask_test_epi32_mask(candidates, bits, _mm512_set1_epi32(1)); hits != 0; hits &= hits - 1)
-                {
-                    const FixupId fixup = first + (FixupId)__builtin_ctz(hits);
-                    const SymbolId target = fixups->target[fixup];
-                    copied[target / 32] |= foreign_link_needs_copy(link, fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND, target) ? 1u << (target % 32) : 0;
-                }
-            }
-        }
-    }
-    for (; first < fixups->count; first += 1)
-    {
-        const SymbolId target = fixups->target[first];
-        const bool copy = foreign_link_bit32(imports, target) && foreign_link_needs_copy(link, fixups->kind[first] & BUSTER_LINK_FIXUP_KIND, target);
-        copied[target / 32] |= copy ? 1u << (target % 32) : 0;
-    }
 }
 
 // A copy's alignment (log2), as lld takes it: the largest power of two that divides the definition's address, at most
@@ -1011,23 +1013,21 @@ static bool foreign_link_define_copy(Link* link, SymbolId symbol, AtomId atom, u
     return result;
 }
 
-static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena)
+static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena, bool has_shared_names)
 {
     ForeignLinkResult result = { 0 };
     Link* link = &output->link;
-    const uint32_t words = 2 * ((link->symbols.count + 63) / 64);
+    const uint64_t words = 2 * (((uint64_t)link->symbols.count + 63) / 64);
     Scratch scratch = scratch_begin(arena);
-    uint32_t* imports = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, words);
-    uint32_t* copied = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, words);
-    result.error = imports != 0 && copied != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    uint32_t* copied = NULL;
     uint64_t marked = 0;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && foreign_link_imports(link, imports, foreign->path) != 0)
+    if (has_shared_names)
     {
-        memset(copied, 0, (uint64_t)words * sizeof(uint32_t));
-        foreign_link_mark_copies(link, imports, copied, foreign->path);
-        for (uint32_t w = 0; w < words; w += 1)
+        copied = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, words);
+        result.error = copied != NULL ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+        if (result.error == FOREIGN_LINK_ERROR_NONE)
         {
-            marked += (uint64_t)__builtin_popcount(copied[w]);
+            marked = foreign_link_mark_copies(link, copied);
         }
     }
     ForeignLinkCopy* copies = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignLinkCopy, marked) : 0;
@@ -1716,6 +1716,9 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
         output->dynamic.init = foreign_link_named(output, foreign, "_init");
         output->dynamic.fini = foreign_link_named(output, foreign, "_fini");
         output->dynamic.note = foreign_link_abi_note(foreign);
+        // The link's __tls_get_addr (#2101), the loader's, whose general- and local-dynamic accesses (-fPIC's objects')
+        // the writer relaxes to local- and initial-exec, consuming their calls, as the direct path's dynamic_inputs has it.
+        output->dynamic.tls_get_addr = foreign_link_symbol(output, foreign, "__tls_get_addr");
     }
     return result;
 }
@@ -1725,6 +1728,7 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
 typedef struct ForeignLinkBuild ForeignLinkBuild;
 struct ForeignLinkBuild
 {
+    bool has_shared_names;
     ForeignLink* output;
     const Foreign* foreign;
     Arena* arena;
@@ -1756,9 +1760,9 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
     *output = (ForeignLink){ 0 };
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
-    const bool kind_known = kind == RUNTIME_KIND_STATIC || kind == RUNTIME_KIND_STATIC_PIE || kind == RUNTIME_KIND_DYNAMIC || kind == RUNTIME_KIND_SHARED;
-    if (!foreign->started || foreign->failure.error != FOREIGN_ERROR_NONE || !kind_known ||
-        (kind == RUNTIME_KIND_DYNAMIC && (build->interpreter.pointer == 0 || build->interpreter.length == 0)))
+    const bool executable = runtime_kind_is_dynamic_executable(kind);
+    const bool kind_known = kind == RUNTIME_KIND_STATIC || kind == RUNTIME_KIND_STATIC_PIE || executable || kind == RUNTIME_KIND_SHARED;
+    if (!foreign->started || foreign->failure.error != FOREIGN_ERROR_NONE || !kind_known || (executable && (build->interpreter.pointer == 0 || build->interpreter.length == 0)))
     {
         result.error = FOREIGN_LINK_ERROR_INPUT;
     }
@@ -1766,10 +1770,10 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
     {
         result.error = foreign->libraries[library].needed ? FOREIGN_LINK_ERROR_UNSUPPORTED : FOREIGN_LINK_ERROR_NONE;
     }
-    // A shared library's libraries and versions are a dynamic PIE's, without the interpreter.
-    if (result.error == FOREIGN_LINK_ERROR_NONE && (kind == RUNTIME_KIND_DYNAMIC || kind == RUNTIME_KIND_SHARED))
+    // A shared library's libraries and versions are a dynamic executable's, without the interpreter.
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (executable || kind == RUNTIME_KIND_SHARED))
     {
-        result.error = foreign_link_libraries(output, foreign, arena, kind == RUNTIME_KIND_DYNAMIC ? build->interpreter : (String8){ 0 });
+        result.error = foreign_link_libraries(output, foreign, arena, executable ? build->interpreter : (String8){ 0 });
     }
     build->scratch = scratch_begin(arena);
     uint32_t* order = result.error == FOREIGN_LINK_ERROR_NONE ? foreign_link_order(foreign, build->scratch.arena) : 0;
@@ -1779,7 +1783,7 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
     {
         result.error = order != 0 ? foreign_link_bounds_plan(foreign, order, &build->bounds, build->scratch.arena) : FOREIGN_LINK_ERROR_MEMORY;
     }
-    if (result.error == FOREIGN_LINK_ERROR_NONE && !foreign_link_capacity(foreign, build->bounds.group_count, &capacity))
+    if (result.error == FOREIGN_LINK_ERROR_NONE && !foreign_link_capacity(foreign, build->bounds.group_count, &capacity, &build->has_shared_names))
     {
         result.error = FOREIGN_LINK_ERROR_CAPACITY;
     }
@@ -1971,10 +1975,10 @@ static bool foreign_link_startup_applies(const Foreign* foreign, RuntimeKind kin
     return options.applies_irelative || (entered && applies);
 }
 
-// The steps after the relocations but the check: the __start_ and __stop_ sections' relocations, a dynamic PIE's copies,
-// the dynamic images' _DYNAMIC, and the refusal of the IFUNCs a fixup reaches that the output can't take
-// (foreign_link_refuse_ifuncs): a shared library's that the loader can't bind, and every one of a static link whose
-// startup applies no IRELATIVE relocation (foreign_link_startup_applies).
+// The steps after the relocations but the check: the __start_ and __stop_ sections' relocations, a dynamic
+// executable's copies, the dynamic images' _DYNAMIC, and the refusal of the IFUNCs a fixup reaches that the output
+// can't take (foreign_link_refuse_ifuncs): a shared library's that the loader can't bind, and every one of a static
+// link whose startup applies no IRELATIVE relocation (foreign_link_startup_applies).
 static void foreign_link_build_end(ForeignLinkBuild* build)
 {
     ForeignLink* output = build->output;
@@ -1985,9 +1989,9 @@ static void foreign_link_build_end(ForeignLinkBuild* build)
         result.import = foreign_link_bounds_relocations(output, foreign, &build->bounds, build->arena);
         result.error = result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
     }
-    if (result.error == FOREIGN_LINK_ERROR_NONE && build->kind == RUNTIME_KIND_DYNAMIC)
+    if (result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
     {
-        result = foreign_link_copies(output, foreign, build->arena);
+        result = foreign_link_copies(output, foreign, build->arena, build->has_shared_names);
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE && build->kind != RUNTIME_KIND_STATIC)
     {
@@ -2065,9 +2069,11 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
 // The step after the check: a dynamic PIE's exports, a shared library's or a static executable's inputs for the writer.
 static void foreign_link_build_finish(ForeignLinkBuild* build)
 {
-    if (build->result.error == FOREIGN_LINK_ERROR_NONE && build->kind == RUNTIME_KIND_DYNAMIC)
+    if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
     {
         build->result.error = foreign_link_dynamic_finish(build->output, build->foreign, build->arena);
+        // -no-pie's: an ET_EXEC at a fixed address, with a dynamic PIE's dynamic metadata (#1503).
+        build->output->dynamic.position_dependent = build->kind == RUNTIME_KIND_NO_PIE;
     }
     else if (build->result.error == FOREIGN_LINK_ERROR_NONE && build->kind == RUNTIME_KIND_SHARED)
     {

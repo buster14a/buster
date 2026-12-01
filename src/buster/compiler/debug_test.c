@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// test-debug: independent line-machine decoding, scalar/vector bytes, guarded tails, input and capacity failures,
+// test-debug: independent line-machine decoding, a frozen digest of the units' bytes, guarded tails, input and capacity failures,
 // late-address patching, units written after others and where their fields are. --cross-check additionally asks
 // readelf, gdb and perf to consume an original fixed-layout three-function ELF with these five debug sections, as one
 // unit and as two (its first function's and the other two's, the second written at the first's sizes), linked by GNU
@@ -60,10 +60,36 @@ static uint64_t debug_test_leb(const uint8_t* bytes, uint64_t size, uint64_t* po
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
+// Decode a single unflagged row. With this header PC 16 fits every special line, and PC 17 only lines -5 through -1.
+static bool debug_test_delta(const uint8_t* bytes, uint64_t size, uint64_t* position, uint32_t pc, int32_t line)
+{
+    bool valid = *position < size;
+    if (valid)
+    {
+        const uint8_t opcode = bytes[(*position)++];
+        if (opcode >= 13)
+        {
+            const int32_t adjusted = opcode - 13;
+            valid = (uint32_t)(adjusted / 14) == pc && adjusted % 14 - 5 == line;
+        }
+        else
+        {
+            const bool fits = line >= -5 && line <= 8 && (pc < 17 || (pc == 17 && line < 0));
+            valid = !fits && opcode == 2;
+            const uint64_t address = debug_test_leb(bytes, size, position, false, &valid);
+            valid = valid && address == pc && *position < size && bytes[(*position)++] == 3;
+            const int64_t advance = (int64_t)debug_test_leb(bytes, size, position, true, &valid);
+            valid = valid && advance == line && *position < size && bytes[(*position)++] == 1;
+        }
+    }
+    return valid;
+}
+
 static bool debug_test_rows(void)
 {
-    const uint32_t offsets[] = { 0, 1, 63, 64, 127, 128, 16383, 16384, 2097151, 2097152, 268435455, 268435456, UINT32_MAX };
-    const int32_t lines[] = { 0, 1, -1, 63, 64, -64, -65, 8191, 8192, -8192, -8193, INT32_MIN, INT32_MAX };
+    const uint32_t offsets[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 63, 64, 127, 128, 16383, 16384,
+                                 2097151, 2097152, 268435455, 268435456, 0x80000000u, UINT32_MAX };
+    const int32_t lines[] = { -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 63, 64, -64, -65, 8191, 8192, -8192, -8193, INT32_MIN, INT32_MAX };
     bool valid = true;
     uint64_t checks = 0;
     for (uint32_t pc = 0; pc < BUSTER_ARRAY_LENGTH(offsets); pc += 1)
@@ -92,17 +118,13 @@ static bool debug_test_rows(void)
             uint64_t position = 0;
             for (uint32_t row = 0; valid && row < 4; row += 1)
             {
-                valid &= vector[position++] == 2;
-                valid &= debug_test_leb(vector, b.size, &position, false, &valid) == delta[row];
-                valid &= vector[position++] == 3;
-                valid &= (int64_t)debug_test_leb(vector, b.size, &position, true, &valid) == advance[row];
-                valid &= vector[position++] == 1;
+                valid &= debug_test_delta(vector, b.size, &position, delta[row], advance[row]);
             }
             valid &= position == b.size;
             checks += 1;
         }
     }
-    printf("debug LEB rows: %llu boundary batches, %s\n", (unsigned long long)checks, valid ? "pass" : "FAIL");
+    printf("debug special and LEB rows: %llu boundary batches, %s\n", (unsigned long long)checks, valid ? "pass" : "FAIL");
     return valid;
 }
 
@@ -124,6 +146,11 @@ static bool debug_test_random_rows(void)
             delta[row] = (uint32_t)(state >> 32);
             state = state * 6364136223846793005ull + 1442695040888963407ull;
             advance[row] = (int32_t)(state >> 32);
+            if ((batch & (1u << row)) != 0)
+            {
+                delta[row] %= 17;
+                advance[row] = (int32_t)((uint32_t)advance[row] % 14) - 5;
+            }
             debug_row_scalar(&a, delta[row], advance[row], false);
         }
         debug_rows_vector(&b, _mm_loadu_si128((const __m128i*)delta), _mm_loadu_si128((const __m128i*)advance));
@@ -131,15 +158,11 @@ static bool debug_test_random_rows(void)
         uint64_t position = 0;
         for (uint32_t row = 0; valid && row < 4; row += 1)
         {
-            valid &= vector[position++] == 2;
-            valid &= debug_test_leb(vector, b.size, &position, false, &valid) == delta[row];
-            valid &= vector[position++] == 3;
-            valid &= (int64_t)debug_test_leb(vector, b.size, &position, true, &valid) == advance[row];
-            valid &= vector[position++] == 1;
+            valid &= debug_test_delta(vector, b.size, &position, delta[row], advance[row]);
         }
         valid &= position == b.size;
     }
-    printf("debug LEB rows: 4096 deterministic random batches, %s\n", valid ? "pass" : "FAIL");
+    printf("debug special and LEB rows: 4096 deterministic mixed batches, %s\n", valid ? "pass" : "FAIL");
     return valid;
 }
 #endif
@@ -159,12 +182,23 @@ static DebugOutput debug_test_output(uint8_t* bytes, uint32_t* addresses, uint32
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
-// Walk the line machine independently; the header is skipped by its encoded length, not by emitter constants.
+// Walk the line machine independently, taking the special-opcode parameters from the section's header.
 static bool debug_test_decode(const DebugUnit* unit, const DebugOutput* output, const uint64_t* addresses)
 {
     const DebugSection* section = &output->sections[DEBUG_SECTION_LINE];
     uint32_t header = 0;
-    memcpy(&header, section->bytes + 8, 4);
+    int32_t line_base = 0;
+    uint32_t line_range = 0;
+    uint32_t opcode_base = 0;
+    bool valid = section->size >= 18;
+    if (valid)
+    {
+        memcpy(&header, section->bytes + 8, 4);
+        line_base = (int8_t)section->bytes[15];
+        line_range = section->bytes[16];
+        opcode_base = section->bytes[17];
+        valid = header >= 6 && section->bytes[12] == 1 && section->bytes[13] == 1 && line_range != 0 && opcode_base > 10;
+    }
     uint64_t position = 12ull + header;
     uint64_t address = 0;
     int64_t line = 1;
@@ -172,7 +206,7 @@ static bool debug_test_decode(const DebugUnit* unit, const DebugOutput* output, 
     uint32_t function = 0;
     uint32_t row = 0;
     bool prologue_end = false;
-    bool valid = position <= section->size;
+    valid &= position <= section->size;
     while (valid && position < section->size)
     {
         const uint8_t opcode = section->bytes[position++];
@@ -190,7 +224,11 @@ static bool debug_test_decode(const DebugUnit* unit, const DebugOutput* output, 
                 }
                 else if (extended == 1 && size == 1 && function < unit->function_count)
                 {
-                    valid &= address == addresses[function] + unit->functions[function].size && row == unit->functions[function].row_count;
+                    const DebugFunction* entry = &unit->functions[function];
+                    const uint32_t end = entry->first_row + entry->row_count;
+                    const uint32_t last_file = entry->row_count != 0 && unit->row_files != 0 ? unit->row_files[end - 1] : entry->file;
+                    const uint32_t last_line = entry->row_count != 0 ? unit->lines[end - 1] : 1;
+                    valid &= address == addresses[function] + entry->size && row == entry->row_count && line == last_line && file == last_file && !prologue_end;
                     function += 1;
                     row = 0;
                     line = 1;
@@ -219,10 +257,14 @@ static bool debug_test_decode(const DebugUnit* unit, const DebugOutput* output, 
         {
             prologue_end = true;
         }
-        else if (opcode == 1 && function < unit->function_count && row < unit->functions[function].row_count)
+        else if ((opcode == 1 || opcode >= opcode_base) && function < unit->function_count && row < unit->functions[function].row_count)
         {
-            // The row, with DW_LNS_set_prologue_end before it exactly when it is the function's body's (DW_LNS_copy then
-            // clears the flag).
+            if (opcode >= opcode_base)
+            {
+                const uint32_t adjusted = opcode - opcode_base;
+                address += adjusted / line_range;
+                line += line_base + (int32_t)(adjusted % line_range);
+            }
             const DebugFunction* entry = &unit->functions[function];
             const uint32_t index = entry->first_row + row;
             const uint32_t row_file = unit->row_files != 0 ? unit->row_files[index] : entry->file;
@@ -240,6 +282,19 @@ static bool debug_test_decode(const DebugUnit* unit, const DebugOutput* output, 
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
+#define BUSTER_DEBUG_TEST_UNITS_DIGEST 0xf5a9298721066e18ull
+
+// FNV-1a over `size` bytes, from `digest`.
+static uint64_t debug_test_digest(uint64_t digest, const void* bytes, uint64_t size)
+{
+    const uint8_t* data = bytes;
+    for (uint64_t i = 0; i < size; i += 1)
+    {
+        digest = (digest ^ data[i]) * 0x100000001b3ull;
+    }
+    return digest;
+}
+
 static bool debug_test_units(void)
 {
     bool valid = true;
@@ -282,16 +337,27 @@ static bool debug_test_units(void)
         .lines = lines,
     };
     valid &= a_bytes != 0 && b_bytes != 0;
+    // The sections' bytes, sizes, fields and line addresses of every case below, before the addresses are patched: a
+    // digest frozen on 2026-11-23 while the vector path and its exact twin wrote the same bytes for every case. Each row's
+    // meaning is checked independently by debug_test_decode; the digest holds the encoding (#2924).
+    uint64_t digest = 0xcbf29ce484222325ull;
     // Every count with each row in its function's file, then with rows in other files (DebugUnit.row_files, #2541): runs of
     // three and four, so that a change falls at every place of a vector group and on the body's row.
-    for (uint32_t test = 0; valid && test < 2 * 130; test += 1)
+    // One dense sequence also makes file switches and the prologue marker coincide with duplicate addresses.
+    for (uint32_t test = 0; valid && test <= 2 * 130; test += 1)
     {
-        const uint32_t count = test % 130;
+        const bool dense = test == 2 * 130;
+        const uint32_t count = dense ? 22 : test % 130;
         unit.row_files = test >= 130 ? row_files : 0;
         for (uint32_t row = 0; row < count; row += 1)
         {
             offsets[row] = row * 30000000u;
             lines[row] = row % 3 == 0 ? INT32_MAX : row % 3 == 1 ? 0 : row * 10000000u;
+            if (dense)
+            {
+                offsets[row] = row / 2;
+                lines[row] = 8 - row % 7;
+            }
             row_files[row] = row % 7 < 3 ? 1 : 0;
         }
         unit.row_count = count;
@@ -305,8 +371,16 @@ static bool debug_test_units(void)
         DebugOutput a = debug_test_output(a_bytes, a_addresses, 3);
         DebugOutput b = debug_test_output(b_bytes, b_addresses, 3);
         DebugPlan plan;
-        valid &= debug_write(&unit, &a, true) == DEBUG_OK && debug_prepare(&unit, b.bases, &plan, false) == DEBUG_OK && debug_emit(&plan, &b) == DEBUG_OK;
-        valid &= memcmp(a_addresses, b_addresses, sizeof(a_addresses)) == 0 && memcmp(a.fields, b.fields, sizeof(a.fields)) == 0;
+        valid &= debug_write(&unit, &a) == DEBUG_OK && debug_prepare(&unit, b.bases, &plan) == DEBUG_OK && debug_emit(&plan, &b) == DEBUG_OK;
+        digest = debug_test_digest(digest, b_addresses, sizeof(b_addresses));
+        digest = debug_test_digest(digest, b.fields, sizeof(b.fields));
+        for (uint32_t section = 0; valid && section < BUSTER_DEBUG_SECTIONS; section += 1)
+        {
+            digest = debug_test_digest(digest, &b.sections[section].size, sizeof(b.sections[section].size));
+            digest = debug_test_digest(digest, b.sections[section].bytes, b.sections[section].size);
+        }
+        // Each section refused for want of one byte, and the sections emitted again: every emit after a refusal must
+        // write what the first emit wrote.
         for (uint32_t section = 0; valid && section < BUSTER_DEBUG_SECTIONS; section += 1)
         {
             valid &= a.sections[section].size == b.sections[section].size && memcmp(a.sections[section].bytes, b.sections[section].bytes, a.sections[section].size) == 0;
@@ -322,13 +396,19 @@ static bool debug_test_units(void)
             b.sections[section].capacity = capacity;
             valid &= debug_emit(&plan, &b) == DEBUG_OK;
         }
+        valid &= memcmp(a_addresses, b_addresses, sizeof(a_addresses)) == 0 && memcmp(a.fields, b.fields, sizeof(a.fields)) == 0;
+        for (uint32_t section = 0; valid && section < BUSTER_DEBUG_SECTIONS; section += 1)
+        {
+            valid &= a.sections[section].size == b.sections[section].size && memcmp(a.sections[section].bytes, b.sections[section].bytes, a.sections[section].size) == 0;
+        }
         valid &= debug_finalize(&unit, &a, addresses) == DEBUG_OK && debug_test_decode(&unit, &a, addresses);
         const uint64_t invalid[] = { 0x401000, 0x204000, UINT64_MAX };
         valid &= debug_finalize(&unit, &b, invalid) == DEBUG_ERROR_ADDRESS;
         uint64_t first = 1;
         memcpy(&first, b.sections[DEBUG_SECTION_ADDR].bytes + 8, 8);
         valid &= first == 0;
-        valid &= debug_finalize(&unit, &b, addresses) == DEBUG_OK;
+        valid &= debug_finalize(&unit, &b, addresses) == DEBUG_OK && debug_test_decode(&unit, &b, addresses);
+        // After a refused finalize, the valid one must patch what finalizing the first emit patched.
         for (uint32_t section = 0; valid && section < BUSTER_DEBUG_SECTIONS; section += 1)
         {
             valid &= memcmp(a.sections[section].bytes, b.sections[section].bytes, a.sections[section].size) == 0;
@@ -336,6 +416,11 @@ static bool debug_test_units(void)
         const uint64_t moved[] = { 0x701000, 0x804000, 0x200000000ull };
         valid &= debug_finalize(&unit, &a, moved) == DEBUG_OK && debug_test_decode(&unit, &a, moved);
         valid &= memcmp(a.sections[DEBUG_SECTION_INFO].bytes, b.sections[DEBUG_SECTION_INFO].bytes, a.sections[DEBUG_SECTION_INFO].size) == 0;
+    }
+    if (valid && digest != BUSTER_DEBUG_TEST_UNITS_DIGEST)
+    {
+        printf("  debug units: digest %016llx, frozen %016llx\n", (unsigned long long)digest, (unsigned long long)BUSTER_DEBUG_TEST_UNITS_DIGEST);
+        valid = false;
     }
     DebugOutput output = debug_test_output(b_bytes, b_addresses, 3);
     if (valid)
@@ -347,43 +432,43 @@ static bool debug_test_units(void)
         functions[1].first_row = 1;
         functions[2].first_row = 1;
         offsets[0] = UINT32_MAX;
-        valid &= debug_write(&unit, &output, false) == DEBUG_ERROR_INPUT;
+        valid &= debug_write(&unit, &output) == DEBUG_ERROR_INPUT;
         offsets[0] = 0;
         lines[0] = UINT32_MAX;
-        valid &= debug_write(&unit, &output, false) == DEBUG_ERROR_INPUT;
+        valid &= debug_write(&unit, &output) == DEBUG_ERROR_INPUT;
         lines[0] = 1;
         functions[1].first_row = 0;
-        valid &= debug_write(&unit, &output, false) == DEBUG_ERROR_INPUT;
+        valid &= debug_write(&unit, &output) == DEBUG_ERROR_INPUT;
         functions[1].first_row = 1;
         functions[1].file = 2;
-        valid &= debug_write(&unit, &output, false) == DEBUG_ERROR_INPUT;
+        valid &= debug_write(&unit, &output) == DEBUG_ERROR_INPUT;
         functions[1].file = 1;
         // A row's file past the unit's files.
         unit.row_files = row_files;
         row_files[0] = 2;
-        valid &= debug_write(&unit, &output, false) == DEBUG_ERROR_INPUT;
+        valid &= debug_write(&unit, &output) == DEBUG_ERROR_INPUT;
         row_files[0] = 0;
         unit.row_files = 0;
         // A body's row past the function's rows.
         functions[0].prologue_end = 2;
-        valid &= debug_write(&unit, &output, false) == DEBUG_ERROR_INPUT;
+        valid &= debug_write(&unit, &output) == DEBUG_ERROR_INPUT;
         functions[0].prologue_end = 1;
         unit.directory = (String8){
             .pointer = "a\0b",
             .length = 3,
         };
-        valid &= debug_write(&unit, &output, false) == DEBUG_ERROR_INPUT;
+        valid &= debug_write(&unit, &output) == DEBUG_ERROR_INPUT;
         DebugUnit empty = { 0 };
-        valid &= debug_write(&empty, &output, false) == DEBUG_OK && debug_finalize(&empty, &output, 0) == DEBUG_OK && debug_test_decode(&empty, &output, 0);
+        valid &= debug_write(&empty, &output) == DEBUG_OK && debug_finalize(&empty, &output, 0) == DEBUG_OK && debug_test_decode(&empty, &output, 0);
         DebugPlan empty_plan;
-        valid &= debug_prepare(&empty, output.bases, &empty_plan, true) == DEBUG_OK && debug_emit(&empty_plan, &output) == DEBUG_OK &&
+        valid &= debug_prepare(&empty, output.bases, &empty_plan) == DEBUG_OK && debug_emit(&empty_plan, &output) == DEBUG_OK &&
                  debug_finalize(&empty, &output, 0) == DEBUG_OK && debug_test_decode(&empty, &output, 0);
         DebugUnit oversized = { .row_count = UINT32_MAX };
-        valid &= debug_write(&oversized, &output, false) == DEBUG_ERROR_LIMIT;
+        valid &= debug_write(&oversized, &output) == DEBUG_ERROR_LIMIT;
         unit.directory = BUSTER_S8(".");
         output.address_capacity = 2;
         b_addresses[0] = UINT32_MAX;
-        valid &= debug_write(&unit, &output, false) == DEBUG_ERROR_CAPACITY && b_addresses[0] == UINT32_MAX;
+        valid &= debug_write(&unit, &output) == DEBUG_ERROR_CAPACITY && b_addresses[0] == UINT32_MAX;
     }
     free(a_bytes);
     free(b_bytes);
@@ -423,23 +508,23 @@ static bool debug_test_plans(void)
     {
         valid &= mprotect(mapping + 2 * section * page, page, PROT_READ | PROT_WRITE) == 0;
     }
-    for (uint32_t exact = 0; valid && exact < 2; exact += 1)
+    if (valid)
     {
         DebugPlan plan = { 0 };
-        valid &= debug_prepare(&unit, bases, &plan, exact != 0) == DEBUG_OK;
+        valid &= debug_prepare(&unit, bases, &plan) == DEBUG_OK;
         uint8_t saved[sizeof(plan)];
         memcpy(saved, &plan, sizeof(plan));
         DebugUnit bad = unit;
         bad.row_count -= 1;
-        valid &= debug_prepare(&bad, bases, &plan, exact != 0) == DEBUG_ERROR_INPUT && memcmp(saved, &plan, sizeof(plan)) == 0;
+        valid &= debug_prepare(&bad, bases, &plan) == DEBUG_ERROR_INPUT && memcmp(saved, &plan, sizeof(plan)) == 0;
         bad = (DebugUnit){ .function_count = UINT32_MAX };
-        valid &= debug_prepare(&bad, bases, &plan, exact != 0) == DEBUG_ERROR_LIMIT && memcmp(saved, &plan, sizeof(plan)) == 0;
+        valid &= debug_prepare(&bad, bases, &plan) == DEBUG_ERROR_LIMIT && memcmp(saved, &plan, sizeof(plan)) == 0;
         for (uint32_t section = 0; valid && section < BUSTER_DEBUG_SECTIONS; section += 1)
         {
             uint64_t limit[BUSTER_DEBUG_SECTIONS];
             memcpy(limit, bases, sizeof(limit));
             limit[section] = BUSTER_DEBUG_DWARF32_LIMIT - plan.sizes[section];
-            valid &= debug_prepare(&unit, limit, &plan, exact != 0) == DEBUG_ERROR_LIMIT && memcmp(saved, &plan, sizeof(plan)) == 0;
+            valid &= debug_prepare(&unit, limit, &plan) == DEBUG_ERROR_LIMIT && memcmp(saved, &plan, sizeof(plan)) == 0;
         }
         // A missing/short section or address column: all variants must fail before touching any destination.
         for (uint32_t failure = 0; valid && failure < 2 * BUSTER_DEBUG_SECTIONS + 3; failure += 1)
@@ -557,7 +642,7 @@ static bool debug_test_bases(void)
         [DEBUG_SECTION_RNGLISTS] = 0x40000c,
     };
     memcpy(based.bases, bases, sizeof(bases));
-    valid &= valid && debug_write(&unit, &alone, false) == DEBUG_OK && debug_write(&unit, &based, false) == DEBUG_OK;
+    valid &= valid && debug_write(&unit, &alone) == DEBUG_OK && debug_write(&unit, &based) == DEBUG_OK;
     for (uint32_t section = 0; valid && section < BUSTER_DEBUG_SECTIONS; section += 1)
     {
         valid &= alone.sections[section].size == based.sections[section].size;
@@ -597,9 +682,9 @@ static bool debug_test_bases(void)
         refused.bases[section] = BUSTER_DEBUG_DWARF32_LIMIT - alone.sections[section].size;
         memset(based_bytes, 0xa5, BUSTER_DEBUG_SECTIONS * BUSTER_DEBUG_TEST_BYTES);
         based_addresses[0] = UINT32_MAX;
-        valid &= debug_write(&unit, &refused, false) == DEBUG_ERROR_LIMIT && based_addresses[0] == UINT32_MAX && based_bytes[0] == 0xa5;
+        valid &= debug_write(&unit, &refused) == DEBUG_ERROR_LIMIT && based_addresses[0] == UINT32_MAX && based_bytes[0] == 0xa5;
         refused.bases[section] -= 1;
-        valid &= debug_write(&unit, &refused, false) == DEBUG_OK;
+        valid &= debug_write(&unit, &refused) == DEBUG_OK;
     }
     free(alone_bytes);
     free(based_bytes);
@@ -616,14 +701,16 @@ static bool debug_test_guards(void)
     {
         valid &= mprotect(mapping, page, PROT_READ | PROT_WRITE) == 0 && mprotect(mapping + 2 * page, page, PROT_READ | PROT_WRITE) == 0 &&
                  mprotect(mapping + 4 * page, page, PROT_READ | PROT_WRITE) == 0;
-        for (uint32_t count = 0; valid && count <= 65; count += 1)
+        // The second sweep puts both four-byte stores and mixed groups against the protected output.
+        for (uint32_t test = 0; valid && test < 2 * 66; test += 1)
         {
+            const uint32_t count = test % 66;
             uint32_t* offsets = (uint32_t*)(mapping + page - count * 4);
             uint32_t* lines = (uint32_t*)(mapping + 3 * page - count * 4);
             for (uint32_t row = 0; row < count; row += 1)
             {
                 offsets[row] = row * 7;
-                lines[row] = row % 2 ? INT32_MAX : 0;
+                lines[row] = test >= 66 ? 1 + row % 11 : (row % 2 ? INT32_MAX : 0);
             }
             const String8 file = BUSTER_S8("guard.c");
             const DebugFunction function = {
@@ -641,9 +728,9 @@ static bool debug_test_guards(void)
                 .row_count = count,
             };
             DebugWriter measure = { 0 };
-            debug_line(&unit, &measure, 0, false);
+            debug_line(&unit, &measure, 0);
             DebugWriter write = { .bytes = mapping + 5 * page - measure.size };
-            debug_line(&unit, &write, 0, false);
+            debug_line(&unit, &write, 0);
             valid &= measure.size == write.size;
         }
         munmap(mapping, 6 * page);
@@ -777,13 +864,13 @@ static bool debug_test_consumers(bool keep, uint32_t way, bool split, const Test
     DebugOutput outputs[2] = { 0 };
     if (valid && !split)
     {
-        valid &= debug_write(&unit, &output, false) == DEBUG_OK && debug_finalize(&unit, &output, addresses) == DEBUG_OK;
+        valid &= debug_write(&unit, &output) == DEBUG_OK && debug_finalize(&unit, &output, addresses) == DEBUG_OK;
     }
     else if (valid)
     {
         outputs[0] = output;
         outputs[0].address_capacity = 1;
-        valid &= debug_write(&parts[0], &outputs[0], false) == DEBUG_OK && debug_finalize(&parts[0], &outputs[0], addresses) == DEBUG_OK;
+        valid &= debug_write(&parts[0], &outputs[0]) == DEBUG_OK && debug_finalize(&parts[0], &outputs[0], addresses) == DEBUG_OK;
         outputs[1] = output;
         outputs[1].line_addresses = address_offsets + 1;
         outputs[1].address_capacity = 2;
@@ -793,7 +880,7 @@ static bool debug_test_consumers(bool keep, uint32_t way, bool split, const Test
             outputs[1].sections[section].capacity -= outputs[0].sections[section].size;
             outputs[1].bases[section] = outputs[0].sections[section].size;
         }
-        valid &= debug_write(&parts[1], &outputs[1], false) == DEBUG_OK && debug_finalize(&parts[1], &outputs[1], addresses + 1) == DEBUG_OK;
+        valid &= debug_write(&parts[1], &outputs[1]) == DEBUG_OK && debug_finalize(&parts[1], &outputs[1], addresses + 1) == DEBUG_OK;
         // The two units' contributions, one after the other, for the fixture's sections.
         for (uint32_t section = 0; section < BUSTER_DEBUG_SECTIONS; section += 1)
         {

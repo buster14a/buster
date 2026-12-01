@@ -7,9 +7,13 @@
 //   build/compiler test-sqlite --clang PATH --sqlite DIR --tests DIR --scripts DIR [--directory DIR] [--keep]
 //
 // --sqlite's DIR holds the amalgamation (sqlite3.c, sqlite3.h) and the shell's source (shell.c): the frozen corpus's
-// SQLite 3.53.2. The shell is built three times, with the options SQLite's configure gives the shell (autosetup's
+// SQLite 3.53.2. The shell is built four times, with the options SQLite's configure gives the shell (autosetup's
 // OPT_SHELL) and its default math functions, from both files and -lm: by clang -O0 (the reference), by this compiler's
-// Tier 0 and by its --tier1. Every script is read first, and each must be a readable regular file. Each build then runs
+// Tier 0, by its --tier1 and by its tape path. The driver tries the tape path for one unit to an object alone (a
+// command that links ignores --tape), so that build is each file by `-c --tape` and the two objects linked by the
+// driver; sqlite3.c's object must say the tape path wrote it (a unit that path leaves is the full pipeline's, which
+// Tier 0's build already is), and shell.c's may be either's (the command says which). Every script is read first, and
+// each must be a readable regular file. Each build then runs
 // each script, each in a new empty directory as its working directory, as a copy there (script.sql) with a `.print` of
 // a sentinel line after its last line, its standard input /dev/null and its standard output and errors into one file:
 // - SQLite's own CLI tests (--tests: SQLite's test/ directory at 3.53.2's commit), the .sql files test/shellB.test
@@ -26,7 +30,7 @@
 // Layout: sqlite_test_spawn (one process), sqlite_test_build (one shell), sqlite_test_run (one script by one build),
 // sqlite_test_check (a script by every build, against the reference), run_sqlite_tests (the command).
 
-#define BUSTER_SQLITE_TEST_BUILDS 3
+#define BUSTER_SQLITE_TEST_BUILDS 4
 #define BUSTER_SQLITE_TEST_ARGUMENTS 40
 #define BUSTER_SQLITE_TEST_SCRIPTS 32
 
@@ -35,18 +39,21 @@ typedef enum SqliteTestBuild
     SQLITE_TEST_CLANG,
     SQLITE_TEST_TIER0,
     SQLITE_TEST_TIER1,
+    SQLITE_TEST_TAPE,
 } SqliteTestBuild;
 
 static const char* const sqlite_test_build_names[BUSTER_SQLITE_TEST_BUILDS] = {
     "clang -O0",
     "Tier 0",
     "--tier1",
+    "--tape",
 };
 
 static const char* const sqlite_test_build_files[BUSTER_SQLITE_TEST_BUILDS] = {
     "clang",
     "tier0",
     "tier1",
+    "tape",
 };
 
 // SQLite's configure's options for the shell (autosetup/sqlite-config.tcl's OPT_SHELL), and the math functions its
@@ -150,6 +157,69 @@ static int sqlite_test_spawn(char* const* argv, const char* directory, const cha
     return sqlite_test_spawn_with(argv, directory, output, errors, NULL, BUSTER_SQLITE_TEST_BUILD_SECONDS);
 }
 
+// Whether the object at `path` is the tape path's: its .comment says so ("buster tape"; the full pipeline's says
+// "buster", the direct path's "buster direct").
+static bool sqlite_test_tape_object(const char* path)
+{
+    static const char mark[] = "buster tape";
+    bool found = false;
+    const int file = open(path, O_RDONLY | O_CLOEXEC);
+    struct stat status;
+    if (file != -1 && fstat(file, &status) == 0 && S_ISREG(status.st_mode) && status.st_size >= (off_t)sizeof(mark))
+    {
+        const uint64_t size = (uint64_t)status.st_size;
+        const char* bytes = mmap(NULL, size, PROT_READ, MAP_PRIVATE, file, 0);
+        if (bytes != MAP_FAILED)
+        {
+            found = memmem(bytes, size, mark, sizeof(mark)) != NULL;
+            munmap((void*)bytes, size);
+        }
+    }
+    if (file != -1)
+    {
+        close(file);
+    }
+    return found;
+}
+
+// The tape path's shell: each of the two files by `-c --tape` into DIR/tape-NAME.o, sqlite3.c's of which that path
+// must have written, then both linked by the driver. Returns whether it built so.
+static bool sqlite_test_build_tape(SqliteTest* t, const char* include, char sources[2][PATH_MAX])
+{
+    static const char* const names[2] = { "shell", "sqlite3" };
+    char objects[2][PATH_MAX];
+    bool ok = true;
+    for (uint32_t u = 0; ok && u < 2; u += 1)
+    {
+        char* arguments[BUSTER_SQLITE_TEST_ARGUMENTS + 1];
+        uint32_t count = 0;
+        ok = sqlite_test_path(objects[u], "%s/tape-%s.o", t->directory, names[u]);
+        arguments[count++] = "/proc/self/exe";
+        arguments[count++] = "-c";
+        arguments[count++] = "--tape";
+        for (uint32_t o = 0; o < BUSTER_SQLITE_TEST_OPTIONS; o += 1)
+        {
+            arguments[count++] = (char*)sqlite_test_shell_options[o];
+        }
+        arguments[count++] = (char*)include;
+        arguments[count++] = sources[u];
+        arguments[count++] = "-o";
+        arguments[count++] = objects[u];
+        arguments[count] = NULL;
+        ok = ok && sqlite_test_spawn(arguments, NULL, NULL, t->errors) == 0;
+        // The amalgamation's object must be the tape path's. The shell's own file may be the full pipeline's: where
+        // clang has a warning for it the tape path, which prints none, leaves the unit (#3820).
+        const bool taken = ok && sqlite_test_tape_object(objects[u]);
+        if (ok)
+        {
+            printf("test-sqlite: --tape's %s.c: %s\n", names[u], taken ? "the tape path's object" : u == 1 ? "the tape path left it (FAILED: its object is another path's)" : "left to the full pipeline");
+        }
+        ok = ok && (taken || u != 1);
+    }
+    char* link[] = { "/proc/self/exe", objects[0], objects[1], "-lm", "-o", t->shells[SQLITE_TEST_TAPE], NULL };
+    return ok && sqlite_test_spawn(link, NULL, NULL, t->errors) == 0;
+}
+
 // Builds the shell of build `b` into t->shells[b], its errors appended to t->errors. Returns whether it built.
 static bool sqlite_test_build(SqliteTest* t, uint32_t b)
 {
@@ -179,7 +249,7 @@ static bool sqlite_test_build(SqliteTest* t, uint32_t b)
     arguments[count++] = sources[1];
     arguments[count++] = "-lm";
     arguments[count] = NULL;
-    ok = ok && sqlite_test_spawn(arguments, NULL, NULL, t->errors) == 0;
+    ok = ok && (b == SQLITE_TEST_TAPE ? sqlite_test_build_tape(t, include, sources) : sqlite_test_spawn(arguments, NULL, NULL, t->errors) == 0);
     printf("test-sqlite: %s's shell: %s\n", sqlite_test_build_names[b], ok ? "built" : "FAILED");
     return ok;
 }

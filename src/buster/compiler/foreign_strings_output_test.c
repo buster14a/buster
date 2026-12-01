@@ -2,9 +2,10 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Original assembly -> foreign resolution -> Link conversion -> string merging -> native executable. The programs
-// inspect the relocated bytes, interior aliases and requested alignment. Exact/vector producers and writers at
-// 1/2/3/8 lanes must emit identical images. Section-PC and named-PC32/CALL references exercise unchanged unmerged
-// fallback; named data-PC64 stays within one entry. GNU ld and lld execute the original programs with --cross-check.
+// inspect the relocated bytes, interior aliases, a shared one-byte suffix and requested alignment. Exact/vector
+// producers and writers at 1/2/3/8 lanes must emit identical images. Section-PC and named-PC32/CALL references
+// exercise unchanged unmerged fallback; named data-PC64 stays within one entry. GNU ld and lld execute the original
+// programs with --cross-check.
 
 static const char foreign_strings_output_entry[] =
     ".text\n.globl _start\n.type _start,@function\n_start:\n"
@@ -212,9 +213,33 @@ static void foreign_strings_output_relocations(ForeignTestTally* tally, const Fo
                         "ELF retains absolute/data-PC64/GOT forms and the precise unsupported PC32/CALL case", expected->name);
 }
 
+// The second object's "x" (.rodata.str1.1 + 7) shares the end of the first's "prefix" (#3044); the programs read it
+// through second_section32.
+static bool foreign_strings_output_suffix(const Foreign* foreign, const ForeignLink* converted, const ForeignStringsMerge* merged, uint64_t prefix)
+{
+    static const char wanted[] = ".rodata.str1.1";
+    const ForeignObject* original = &foreign->objects[2];
+    const ImportObject* imported = &converted->objects[2];
+    bool shared = false;
+    for (uint32_t section = 1; section < imported->section_count; section += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&original->elf, section);
+        const AtomId atom = imported->section_atoms[section];
+        String8 name = { 0 };
+        if (atom != 0 && merged->atom_inputs[atom] != 0 && import_section_name(&original->elf, &header, &name) && name.length == sizeof(wanted) - 1 &&
+            memcmp(name.pointer, wanted, name.length) == 0)
+        {
+            uint32_t mapped = 0;
+            shared = foreign_strings_offset(&merged->strings, merged->atom_inputs[atom] - 1, 7, &mapped) && mapped == prefix + 5;
+        }
+    }
+    return shared;
+}
+
 static void foreign_strings_output_structure(ForeignTestTally* tally, const Foreign* foreign, const ForeignLink* converted, const ForeignStringsMerge* merged)
 {
     const Link* link = &converted->link;
+    const SymbolId prefix = foreign_link_test_symbol(foreign, converted, "first_prefix");
     const SymbolId first = foreign_link_test_symbol(foreign, converted, "first_shared");
     const SymbolId first_repeat = foreign_link_test_symbol(foreign, converted, "first_shared_repeat");
     const SymbolId second = foreign_link_test_symbol(foreign, converted, "second_shared");
@@ -246,6 +271,64 @@ static void foreign_strings_output_structure(ForeignTestTally* tally, const Fore
     }
     valid = valid && empty >= 7;
     foreign_test_expect(tally, valid, "stable 1/2/4-byte duplicates, distinct groups, byte-interior aliases and stronger alignment", 0);
+    const bool suffix = prefix != 0 && link->symbols.atom[prefix] == link->symbols.atom[first] && foreign_strings_output_suffix(foreign, converted, merged, link->symbols.value[prefix]);
+    foreign_test_expect(tally, suffix, "the second object's one-byte \"x\" shares the end of the first's \"prefix\"", 0);
+}
+
+// Keep the second object's section map as after GC: either no string section survives, or just its single wide4 entry.
+static void foreign_strings_output_no_saving(ForeignTestTally* tally, const Foreign* foreign, const ForeignLink* converted, Arena* arena)
+{
+    const uint64_t saved = arena->length;
+    ImportObject maps[2] = { [1] = converted->objects[2] };
+    const SymbolId symbol = foreign_link_test_symbol(foreign, converted, "second_wide4");
+    const AtomId atom = symbol != 0 ? converted->link.symbols.atom[symbol] : 0;
+    uint32_t section = 1;
+    while (section < maps[1].section_count && maps[1].section_atoms[section] != atom)
+    {
+        section += 1;
+    }
+    maps[1].section_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, maps[1].section_count);
+    const bool ready = atom != 0 && converted->link.atoms.size[atom] == 8 && section < maps[1].section_count && maps[1].section_atoms != 0;
+    foreign_test_expect(tally, ready, "find the single four-byte-unit entry", 0);
+    if (ready)
+    {
+        memset(maps[1].section_atoms, 0, (uint64_t)maps[1].section_count * sizeof(AtomId));
+        ForeignLink view = *converted;
+        view.objects = maps;
+        Foreign input = {
+            .path = foreign->path,
+            .objects = foreign->objects + 1,
+            .object_count = 2,
+        };
+        const uint64_t mark = arena->length;
+        for (uint32_t test = 0; test < 4; test += 1)
+        {
+            const bool selected = test == 1 || test == 2;
+            maps[1].section_atoms[section] = selected ? atom : 0;
+            view.link.atoms.size[atom] = test == 2 ? 7 : 8;
+            input.path = test == 3 ? (ForeignPath)255 : foreign->path;
+            ForeignStringsMerge result;
+            uint8_t poison[sizeof(result)];
+            memset(poison, 0xa5, sizeof(poison));
+            memcpy(&result, poison, sizeof(result));
+            const ForeignStringsError error = foreign_strings_merge(&view, &input, arena, &result);
+            if (test < 2)
+            {
+                const bool empty = error == FOREIGN_STRINGS_ERROR_NONE && !result.applied && result.atom_inputs == 0 && result.strings.bytes == 0 &&
+                                   result.strings.size == 0 && result.strings.count == 0 && result.strings.input_count == 0 && result.strings.section_begin == 0 &&
+                                   result.strings.input_offset == 0 && result.strings.output_offset == 0 && result.strings.lengths == 0;
+                foreign_test_expect(tally, empty && result.input_bytes == (selected ? 8u : 0u) && arena->length == mark,
+                                    "no saving publishes only the original byte count and releases the arena", 0);
+            }
+            else
+            {
+                foreign_test_expect(tally, error == FOREIGN_STRINGS_ERROR_INPUT && memcmp(&result, poison, sizeof(result)) == 0 && arena->length == mark,
+                                    "a partial code unit or invalid empty-input path preserves the result and arena", 0);
+            }
+        }
+        view.link.atoms.size[atom] = 8;
+    }
+    arena_pop_to(arena, saved);
 }
 
 static void foreign_strings_output_oracles(ForeignTestTally* tally, const char* directory, char** inputs, uint32_t fixture)
@@ -320,6 +403,10 @@ static void foreign_strings_output_program(ForeignTestTally* tally, const char* 
             foreign_test_expect(tally, ready, "resolve and convert original objects", detail);
             if (ready)
             {
+                if (fixture == 0 && lane == 0)
+                {
+                    foreign_strings_output_no_saving(tally, &foreign, &converted, arena);
+                }
                 foreign_strings_output_relocations(tally, &foreign, &converted, fixture);
                 ForeignLink before;
                 memcpy(&before, &converted, sizeof(before));
@@ -398,8 +485,7 @@ static void foreign_strings_output_program(ForeignTestTally* tally, const char* 
                     };
                     const SymbolId entry = foreign_link_test_symbol(&foreign, &converted, "_start");
                     ExecutableResult written = { 0 };
-                    const bool emitted = accepted && entry != 0 && (path == 0 ? executable_test_write_exact(&converted.link, entry, destination_name, foreign_test_lanes[lane], &written) :
-                                                                                  executable_test_write(&converted.link, entry, destination_name, foreign_test_lanes[lane], &written, 0, 0));
+                    const bool emitted = accepted && entry != 0 && executable_test_write(&converted.link, entry, destination_name, foreign_test_lanes[lane], &written, 0, 0);
                     foreign_test_expect(tally, emitted, "write merged or unchanged fallback executable", detail);
                     char* run[] = {
                         destination,

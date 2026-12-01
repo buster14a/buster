@@ -46,7 +46,7 @@ static uint32_t check_test_repair_source_line(Preprocessor* pp, uint32_t source)
 
 static uint32_t check_test_repair_line(const Parser* parser, Preprocessor* pp, uint32_t token)
 {
-    const uint32_t line = check_test_repair_source_line(pp, parser->tokens.sources[token]);
+    const uint32_t line = check_test_repair_source_line(pp, parse_source_index(&parser->tokens, token));
     return line;
 }
 
@@ -297,10 +297,28 @@ static void check_test_repair_fixture(CheckTest* test, const CheckRepairFixture*
                 const uint32_t cut = repair.original_end;
                 const uint32_t count = view->tokens.count;
                 check_test_expression_comma_view(test, view, repair.original_end);
+                if (strcmp(fixture->name, "nested repair across a token packet") == 0)
+                {
+                    check_test_expect(test, cut == 30 && count == 33, "repair retains both complete statements across the packet boundary");
+                    if (count == 33)
+                    {
+                        check_test_expect(test, view->tree.roles[23] == PARSE_ROLE_OPERAND && view->tree.parents[23] == 24 &&
+                                               view->tree.roles[24] == PARSE_ROLE_TERMINATOR && view->tree.parents[24] == 30 &&
+                                               view->tree.roles[25] == PARSE_ROLE_SPECIFIER && view->tree.parents[25] == 27 &&
+                                               view->tree.roles[26] == PARSE_ROLE_OPERAND && view->tree.parents[26] == 25 &&
+                                               view->tree.depths[23] == 3 && view->tree.depths[26] == 3,
+                                          "the expression and following declaration keep their own parents at the packet boundary");
+                        check_test_expect(test, view->tree.parents[6] == 31 && view->tree.parents[7] == 30 &&
+                                               view->tree.roles[30] == PARSE_ROLE_CLOSE_BLOCK && view->tree.depths[30] == 2 &&
+                                               view->tree.parents[30] == 31 && view->tree.parents[31] == 32 &&
+                                               view->tree.roles[32] == PARSE_ROLE_CLOSE_BODY && view->tree.parents[32] == BUSTER_PARSE_ROOT,
+                                          "synthetic closing braces match each original opening and enclose the completed statements");
+                    }
+                }
                 bool original_tokens = cut != 0 && cut < count && cut <= original.diagnostics[repair.diagnostic].token &&
                                        memcmp(view->tokens.kinds, original.tokens.kinds, cut) == 0 &&
                                        memcmp(view->tokens.names, original.tokens.names, (uint64_t)cut * sizeof(uint32_t)) == 0 &&
-                                       memcmp(view->tokens.sources, original.tokens.sources, (uint64_t)cut * sizeof(uint32_t)) == 0 &&
+                                       parse_sources_equal(&view->tokens, &original.tokens, cut) &&
                                        memcmp(view->tokens.flags, original.tokens.flags, cut) == 0;
                 check_test_expect(test, original_tokens, "repair preserves every original token, name, source and flag before its cutoff");
                 uint32_t original_pragmas = 0;
@@ -331,7 +349,7 @@ static void check_test_repair_fixture(CheckTest* test, const CheckRepairFixture*
                     for (uint32_t side = 0; side < 2; side += 1)
                     {
                         const int64_t token = offsets[side];
-                        padded &= view->tokens.kinds[token] == 0 && view->tokens.names[token] == 0 && view->tokens.sources[token] == 0 &&
+                        padded &= view->tokens.kinds[token] == 0 && view->tokens.names[token] == 0 && parse_source_index(&view->tokens, token) == 0 &&
                                   view->tokens.flags[token] == 0 && view->tree.roles[token] == 0 && view->tree.parents[token] == 0 &&
                                   view->tree.depths[token] == 0 && view->postorder[token] == 0 && view->sizes[token] == 0;
                     }
@@ -381,7 +399,7 @@ static void check_test_repair_fixture(CheckTest* test, const CheckRepairFixture*
                 }
                 if (adapted || input.diagnostic_graph)
                 {
-                    const CheckOptions check_options = { .scalar = path_index == 0 };
+                    const CheckOptions check_options = { 0 };
                     CheckStream stream;
                     const bool checked = check_graph_run(&types.table, &input.graph, &values, &scratch, &check_options, &stream);
                     check_test_expect(test, checked, "repair diagnostic graph is valid");
@@ -534,6 +552,12 @@ static __attribute__((noinline)) void check_test_repairs(CheckTest* test, const 
             "ordinary missing name before syntax",
             "int f(void)\n{\n missing;\n return 0\n}\n",
             3,
+            CHECK_REPAIR_READY,
+        },
+        {
+            "nested repair across a token packet",
+            "void f(void) { { { int a; int b; int c; int d; int e; 1; int g; 2;\nint broken = ;\n} } }\n",
+            2,
             CHECK_REPAIR_READY,
         },
         {

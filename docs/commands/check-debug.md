@@ -12,14 +12,16 @@ requirements. [Command index](README.md).
   `check_program_emit`'s raw rows, the driver maps their tokens to presumed
   lines as the diagnostics place them, bounded per function by its
   declaration's and closing brace's places, and keeps a row per change of file
-  or line, and the body's start; each pass a vector path with
-  an exact twin (`--scalar`). The lowering and its loop over tasks are
+  or line, and the body's start; each pass a vector path, the raw rows of an
+  origin column's (Tier 1's) and the lines past a function's span by an exact
+  path row by row. The lowering and its loop over tasks are
   compiled twice, without the tokens (`check_program_lower`,
   `check_lower_drain`) and with them (`check_program_lower_sources`,
   `check_lower_drain_sources`), so that a compile without `-g` runs the code
   it ran before.
   `-c -g` writes the same unit into the object, relocated.
-  `test-check-debug [--cross-check]` checks the twins at `PROT_NONE` pages,
+  `test-check-debug [--cross-check]` checks the raw rows against the exact
+  path and the kept rows against what keeping means at `PROT_NONE` pages,
   the lines against `pp_presumed` on fixtures (a computed goto among them)
   and generated programs, that lowering with the tokens changes no typed
   function, and with `--cross-check` the executable through
@@ -84,6 +86,11 @@ object of it has no code or symbol of the two dead callees, the same code as
 without `-g`, and linked, the same frames, values and breakpoints (2). The
 instances' origins are abstract instances (no code): gdb 18 drops an instance
 whose origin is the out-of-line copy, whose `DW_AT_low_pc` it inherits. Its
+forward fixture (`check_debug_tier1_forward_test`, #2542) is the same program
+with the callees defined after `main`, so that every instance's origin, and its
+parameters' and locals', is an abstract instance the writer reaches after it,
+patched once every DIE is written: its DWARF verifies, and gdb shows the same
+frames, values and local as in the fixture written in order. Its
 header fixture (`check_debug_tier1_header_test`) expands a header's two static
 callees, the inner into the outer there and both into the main file's
 functions: gdb shows each frame at its line in its own file, in an executable
@@ -133,3 +140,33 @@ inside the same witnessed window. Reexecuting the definition independently
 must also remove its older same-ID spill.
 Full-emission certificate mutation tests live in
 `test-tier1-emit` ([the certificate command guide](tier1-certificate.md)).
+
+## Parallel debug publication (#2540)
+
+Run the parallel producer and its object-format checks alone with:
+
+```sh
+./build/compiler test-check-debug --parallel-only --cross-check
+```
+
+This focused command needs llvm-dwarfdump for `--cross-check`; the full
+command's GDB-dependent checks remain in `test-check-debug --cross-check`.
+
+`c_check_debug_parallel_test.c` forces two, three and eight debug lanes on the
+same emitted functions, independently of the driver's cost threshold. It
+compares all six sections, file numbers, source rows, function addresses,
+range/location offsets and static-object relocations, then the complete ELF
+object, with the one-lane publication. The fixtures cover no functions, one
+small function, uneven generated bodies, macros and named `#line` files,
+includes inside functions, failed `__has_include` probes with no loaded file,
+target-clone copies sharing source tokens, and
+both earlier and forward inline callees whose out-of-line bodies are dead.
+Each runs with retained parser statement ends and with the driver's derived
+ends. A failed CPU-pinning run checks that a scheduling fallback preserves
+parts workers already completed. A three-lane units board also requires idle
+unit workers to take actual debug parts and publish the same complete object.
+The bounded-scratch check finds room sufficient for the serial producer and
+requires a parallel attempt with that room to fall back without changing its
+publication. With `--cross-check`, llvm-dwarfdump also
+verifies each fixture's forced parallel object; the existing GDB fixtures
+check source frames, inline origins and value visibility.

@@ -32,7 +32,10 @@
 // time times the CPUs it held, as a runner's report gives them; a command without a line costs its CPUs times 10 s. A
 // FILE that names its runner's CPUs (`#: runner-cpus N`, as tools/ci/costs.c's tables do) deals each command to the
 // shard that, run on N CPUs, would end the earliest with it (test_deal_scheduled, #2031), shard 1 later by its
-// row's once-only steps where FILE gives them (`#: first-shard SECONDS`). The deal depends on the list
+// row's once-only steps where FILE gives them (`#: first-shard SECONDS`), and the shard runs its commands in another
+// order, which the deal simulates: the widest first (the most CPUs held), then the costliest of the same width
+// (test_deal_run_order, #2658), so that no command of one CPU holds the others idle in front of one of every CPU, and
+// the report follows that order. The deal depends on the list
 // and the costs alone, never on the machine, so that the N shards run every command once. Where FILE gives commands'
 // peak memory (`#: peak MIB TITLE`, #2031), a command also waits for memory: the running commands' peaks and its own
 // fit in 90% of the machine's (--memory MIB, or MemTotal), or it runs alone, and the summary names one past that
@@ -413,6 +416,74 @@ static uint64_t parallel_mebibytes_read(String8 line, uint64_t* mebibytes)
     return valid ? i : 0;
 }
 
+typedef struct ParallelTitleIndex ParallelTitleIndex;
+struct ParallelTitleIndex
+{
+    uint32_t* buckets;
+    uint64_t scan_budget;
+};
+
+// Use the spelling hash already used for interned names. Scaling its full range gives one bucket per command.
+static uint32_t parallel_title_bucket(String8 title, uint64_t count)
+{
+    const uint64_t hash = intern_hash_bytes((const uint8_t*)title.pointer, title.length);
+    return (uint32_t)(((__uint128_t)hash * count) >> 64);
+}
+
+static uint64_t parallel_find_title(Arena* arena, ParallelTitleIndex* index, const ParallelCommand* commands, uint64_t count, String8 title)
+{
+    if (index->scan_budget == 0)
+    {
+        // The optional index is attempted once. The ordinary scan still works when only the result arrays fit.
+        index->scan_budget = UINT64_MAX;
+        const ArenaFailure previous_failure = arena_failure;
+        index->buckets = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, 2 * count);
+        if (index->buckets != 0)
+        {
+            uint32_t* const heads = index->buckets;
+            uint32_t* const next = heads + count;
+            memset(heads, 0, count * sizeof(*heads));
+            // Prepending in reverse list order keeps the first match for equal titles.
+            for (uint64_t end = count; end != 0; end -= 1)
+            {
+                const uint32_t bucket = parallel_title_bucket(commands[end - 1].title, count);
+                next[end - 1] = heads[bucket];
+                heads[bucket] = (uint32_t)end;
+            }
+        }
+        else
+        {
+            arena_failure = previous_failure;
+        }
+    }
+    uint64_t found = count;
+    if (index->buckets != 0)
+    {
+        const uint32_t* const next = index->buckets + count;
+        uint32_t entry = index->buckets[parallel_title_bucket(title, count)];
+        while (entry != 0 && !parallel_equal(commands[entry - 1].title, title))
+        {
+            entry = next[entry - 1];
+        }
+        found = entry != 0 ? entry - 1 : count;
+    }
+    else
+    {
+        uint64_t i = 0;
+        while (i < count && !parallel_equal(commands[i].title, title))
+        {
+            i += 1;
+        }
+        found = i;
+        if (index->scan_budget != UINT64_MAX)
+        {
+            const uint64_t visited = i + (i < count);
+            index->scan_budget -= visited < index->scan_budget ? visited : index->scan_budget;
+        }
+    }
+    return found;
+}
+
 // Reads `text`'s costs for the list's commands: each line not blank nor a comment is `SECONDS TITLE`, a command's cost in
 // seconds of the CPUs it holds (its time, times its CPUs), then blanks, then its title as its heading has it. A title the
 // list doesn't have is left out (a command since removed); a command without a line costs its CPUs times 10 s. One
@@ -427,6 +498,9 @@ static ParallelCosts parallel_costs_parse(Arena* arena, const ParallelList* list
     const ParallelCommand* const commands = list->commands;
     ParallelCosts result = { .milliseconds = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count + 1), .peaks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count + 1) };
     bool* given = BUSTER_ARENA_PUSH_ARRAY(arena, bool, count + 1);
+    const uint64_t scratch_mark = arena->length;
+    // Pay to hash the list only after lookups have compared the equivalent of four full scans.
+    ParallelTitleIndex titles = { .scan_budget = count >= 32 && count <= UINT32_MAX ? 4 * count : UINT64_MAX };
     if (result.milliseconds == 0 || result.peaks == 0 || given == 0)
     {
         result.error = "out of memory for the costs";
@@ -534,11 +608,7 @@ static ParallelCosts parallel_costs_parse(Arena* arena, const ParallelList* list
                 end -= 1;
             }
             const String8 title = { .pointer = rest.pointer + start, .length = end - start };
-            uint64_t found = count;
-            for (uint64_t i = 0; i < count; i += 1)
-            {
-                found = found == count && parallel_equal(commands[i].title, title) ? i : found;
-            }
+            const uint64_t found = parallel_find_title(arena, &titles, commands, count, title);
             if (read == 0 || start == read || title.length == 0)
             {
                 result.error = "a peak that isn't MIB TITLE";
@@ -568,11 +638,7 @@ static ParallelCosts parallel_costs_parse(Arena* arena, const ParallelList* list
                 end -= 1;
             }
             const String8 title = { .pointer = line.pointer + start, .length = end - start };
-            uint64_t found = count;
-            for (uint64_t i = 0; i < count; i += 1)
-            {
-                found = found == count && parallel_equal(commands[i].title, title) ? i : found;
-            }
+            const uint64_t found = parallel_find_title(arena, &titles, commands, count, title);
             if (length == 0 || start == length || title.length == 0)
             {
                 result.error = "a cost that isn't SECONDS TITLE";
@@ -590,6 +656,7 @@ static ParallelCosts parallel_costs_parse(Arena* arena, const ParallelList* list
             }
         }
     }
+    arena_pop_to(arena, scratch_mark);
     return result;
 }
 
@@ -598,9 +665,11 @@ static ParallelCosts parallel_costs_parse(Arena* arena, const ParallelList* list
 // deal as test_deal_scheduled does instead: the costliest first, each to the shard that, run on that many CPUs as
 // parallel_run runs it, would end the earliest with it (#2031), shard 1 ending the costs' first-shard time later than
 // its commands alone: the time of its row's once-only steps. Where the costs give the runner's memory too, the simulated
-// shards hold the commands running at once to their share of it by their peaks, as parallel_run does. The deal needs
-// room for no more shards than commands, however many --shard asks for.
-static bool parallel_shards(Arena* arena, const ParallelList* list, const ParallelCosts* costs, uint64_t shards, uint64_t* assigned)
+// shards hold the commands running at once to their share of it by their peaks, as parallel_run does. run[k] is the
+// k-th command a shard starts (of those the deal gives it): with costs that name their runner's CPUs, the widest first,
+// then the costliest (test_deal_run_order, #2658), which the deal's simulation follows; else the list's order. The deal
+// needs room for no more shards than commands, however many --shard asks for.
+static bool parallel_shards(Arena* arena, const ParallelList* list, const ParallelCosts* costs, uint64_t shards, uint64_t* assigned, uint64_t* run)
 {
     const uint64_t count = list->count;
     const uint64_t runner_cpus = costs->runner_cpus;
@@ -619,17 +688,22 @@ static bool parallel_shards(Arena* arena, const ParallelList* list, const Parall
             held[i] = list->commands[i].cpus < runner_cpus ? list->commands[i].cpus : runner_cpus;
         }
         const uint64_t budget = costs->runner_memory * BUSTER_PARALLEL_MEMORY_PERCENT / 100;
-        test_deal_scheduled(costs->milliseconds, held, costs->peaks, count, shards, runner_cpus, budget, costs->first_milliseconds, order, loads, assigned, ends, holds, memories);
+        test_deal_scheduled(costs->milliseconds, held, costs->peaks, count, shards, runner_cpus, budget, costs->first_milliseconds, order, run, loads, assigned, ends, holds, memories);
     }
     else if (valid)
     {
         test_deal(costs->milliseconds, count, shards, order, loads, assigned);
+        for (uint64_t i = 0; i < count; i += 1)
+        {
+            run[i] = i;
+        }
     }
     return valid;
 }
 
-// The list's commands that the deal gives shard `shard` (from 0), in the list's order, as a list of their own, each with
-// its peak from the costs.
+// The list's commands that the deal gives shard `shard` (from 0), in the order the shard starts them (parallel_shards'
+// run order: the list's, or with costs that name their runner's CPUs, the widest first, then the costliest), as a list
+// of their own, each with its peak from the costs.
 static ParallelList parallel_list_shard(Arena* arena, const ParallelList* list, const ParallelCosts* costs, uint64_t shard, uint64_t shards)
 {
     // The list stays as it is while the shard's commands are copied.
@@ -637,14 +711,16 @@ static ParallelList parallel_list_shard(Arena* arena, const ParallelList* list, 
     const ParallelCommand* const commands = list->commands;
     ParallelList result = { .commands = BUSTER_ARENA_PUSH_ARRAY(arena, ParallelCommand, count + 1) };
     uint64_t* assigned = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count + 1);
-    if (result.commands == 0 || assigned == 0 || !parallel_shards(arena, list, costs, shards, assigned))
+    uint64_t* run = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count + 1);
+    if (result.commands == 0 || assigned == 0 || run == 0 || !parallel_shards(arena, list, costs, shards, assigned, run))
     {
         result.error = "out of memory for the shard";
     }
     ParallelCommand* const kept = result.commands;
     uint64_t kept_count = 0;
-    for (uint64_t i = 0; result.error == 0 && i < count; i += 1)
+    for (uint64_t k = 0; result.error == 0 && k < count; k += 1)
     {
+        const uint64_t i = run[k];
         if (assigned[i] == shard)
         {
             kept[kept_count] = commands[i];
@@ -775,6 +851,11 @@ static uint64_t parallel_clock(void)
 static double parallel_seconds(uint64_t nanoseconds)
 {
     return (double)nanoseconds / (double)BUSTER_PARALLEL_NANOSECONDS;
+}
+
+static uint64_t parallel_timeval_nanoseconds(struct timeval time)
+{
+    return (uint64_t)time.tv_sec * BUSTER_PARALLEL_NANOSECONDS + (uint64_t)time.tv_usec * 1000;
 }
 
 // KiB as whole MiB, rounded up: a process that touched any memory reports at least 1.
@@ -1022,7 +1103,7 @@ static void parallel_start(const ParallelCommand* command, const ParallelOptions
 // Builds a command's part of the report at the arena's end: its heading, with its outcome and time, then what it wrote,
 // read from its capture, which is then closed, so that only running commands hold one. Returns whether the arena held
 // it; a part it can't hold is parallel_lost_part.
-static bool parallel_render(Arena* arena, const ParallelCommand* command, const ParallelOptions* options, ParallelResult* result)
+static bool parallel_render(Arena* arena, const ParallelCommand* command, const ParallelOptions* options, ParallelResult* result, const struct rusage* usage)
 {
     char outcome[BUSTER_PARALLEL_OUTCOME_BYTES];
     parallel_outcome(result, options, outcome, sizeof(outcome));
@@ -1033,6 +1114,15 @@ static bool parallel_render(Arena* arena, const ParallelCommand* command, const 
                                  : parallel_append(arena, "== ", 3) && parallel_append(arena, command->title.pointer, command->title.length) && parallel_append(arena, ": ", 2) &&
                                        parallel_append(arena, outcome_text.pointer, outcome_text.length);
     built = built && parallel_append(arena, "\n", 1);
+    // Keep the heading that costs collect reads. The runner can give these times even when a command times out
+    // before it prints its own counters.
+    if (usage != 0)
+    {
+        char split[96];
+        const int length = snprintf(split, sizeof(split), "CPU time %.1f s user, %.1f s system\n",
+                                    parallel_seconds(parallel_timeval_nanoseconds(usage->ru_utime)), parallel_seconds(parallel_timeval_nanoseconds(usage->ru_stime)));
+        built = built && length > 0 && (size_t)length < sizeof(split) && parallel_append(arena, split, (uint64_t)length);
+    }
     struct stat stats;
     const uint64_t size = built && result->capture >= 0 && fstat(result->capture, &stats) == 0 && stats.st_size > 0 ? (uint64_t)stats.st_size : 0;
     char* bytes = size != 0 ? arena_push(arena, size, 1) : 0;
@@ -1218,14 +1308,6 @@ static void parallel_output_write(ParallelOutput* output, String8 part, uint64_t
     }
 }
 
-// The user and system time in a process's resource usage, in nanoseconds.
-static uint64_t parallel_cpu_time(const struct rusage* usage)
-{
-    const uint64_t seconds = (uint64_t)usage->ru_utime.tv_sec + (uint64_t)usage->ru_stime.tv_sec;
-    const uint64_t microseconds = (uint64_t)usage->ru_utime.tv_usec + (uint64_t)usage->ru_stime.tv_usec;
-    return seconds * BUSTER_PARALLEL_NANOSECONDS + microseconds * 1000;
-}
-
 // Reaps every running command whose shell has ended, at `now`, after killing whatever it left in its process group (its
 // shell, a zombie until it is reaped, still holds the group's id), and builds its part of the report. Returns how many it
 // reaped, whose CPUs it takes from *used and whose peaks from *memory_used; sets *full when the arena can't hold a part.
@@ -1251,7 +1333,7 @@ static uint64_t parallel_reap(Arena* arena, const ParallelList* list, const Para
                 waited = wait4(result->pid, &status, 0, &usage);
             } while (waited < 0 && errno == EINTR);
             result->status = status;
-            result->cpu = waited == result->pid ? parallel_cpu_time(&usage) : 0;
+            result->cpu = waited == result->pid ? parallel_timeval_nanoseconds(usage.ru_utime) + parallel_timeval_nanoseconds(usage.ru_stime) : 0;
             result->memory = waited == result->pid && usage.ru_maxrss > 0 ? (uint64_t)usage.ru_maxrss : 0;
             result->skipped = waited == result->pid && WIFEXITED(status) && WEXITSTATUS(status) == BUSTER_PARALLEL_SKIP_STATUS && !result->timed_out;
             result->passed = waited == result->pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 && !result->timed_out;
@@ -1262,7 +1344,7 @@ static uint64_t parallel_reap(Arena* arena, const ParallelList* list, const Para
             result->end = now;
             *used -= result->cpus;
             *memory_used -= list->commands[i].peak;
-            *full = !parallel_render(arena, &list->commands[i], options, result) || *full;
+            *full = !parallel_render(arena, &list->commands[i], options, result, waited == result->pid ? &usage : 0) || *full;
             reaped += 1;
         }
     }
@@ -1437,7 +1519,7 @@ static ParallelSummary parallel_run(Arena* arena, const ParallelList* list, cons
             // A command that couldn't start has ended.
             if (result->state == PARALLEL_STATE_ENDED)
             {
-                summary.memory_full = !parallel_render(arena, &list->commands[started], options, result) || summary.memory_full;
+                summary.memory_full = !parallel_render(arena, &list->commands[started], options, result, 0) || summary.memory_full;
             }
             started += 1;
             // One that couldn't start has failed.
@@ -1448,7 +1530,7 @@ static ParallelSummary parallel_run(Arena* arena, const ParallelList* list, cons
             // The run's end: what didn't start, a stop signal that came as the last command ended, then the summary.
             for (uint64_t i = started; i < list->count; i += 1)
             {
-                summary.memory_full = !parallel_render(arena, &list->commands[i], options, &results[i]) || summary.memory_full;
+                summary.memory_full = !parallel_render(arena, &list->commands[i], options, &results[i], 0) || summary.memory_full;
             }
             parallel_take_signals(signal_fd, results, started, false, &stops, &summary, &output);
             summary.elapsed = parallel_clock() - origin;

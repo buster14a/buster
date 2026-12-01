@@ -98,7 +98,7 @@ static TypeId check_input_alloc_sizeof(CheckInputReader* reader, uint32_t token,
     const uint32_t close = reader->ends[token];
     const bool named = close < parser->tokens.count && close > token + 2 && parser->tree.roles[close] == PARSE_ROLE_CLOSE_SIZEOF &&
                        parser->tree.parents[close] == token;
-    TypeId result = reader->query_types[token] != 0 ? reader->query_types[token] : BUSTER_CHECK_RARE(reader, sizeof_types, token);
+    TypeId result = reader->query_types[token] != 0 ? reader->query_types[token] : check_input_memo_get(reader, reader->sizeof_types, token);
     if (result == 0 && named)
     {
         result = reader->query_types[close];
@@ -329,7 +329,7 @@ static String8 check_input_alloc_tag_name(CheckInputReader* reader, uint32_t tag
                 const uint32_t name = types->tags.name[parent] != 0 ? types->tags.name[parent] : names->typedefs[parent];
                 capacity += check_input_packed_identifier(reader, name).length + 32;
             }
-            const uint32_t source = parser->tokens.sources[token];
+            const uint32_t source = parse_source_index(&parser->tokens, token);
             pp_history_ensure(reader->pp);
             const uint32_t location = pp_expansion_location(reader->pp, source, pp_history_at(reader->pp, source));
             const char* file = "";

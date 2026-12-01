@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Independent native fixtures for floating values in Tier 1 (#141), included after tier1_stack_test.c: two functions of
-// original IR through tier1_emit_function, which gives them to the CFG consumer's vector class, by both paths, with
+// original IR through tier1_emit_function, which gives them to the CFG consumer's vector class, with
 // constants rematerialized and not, with every xmm register and with few, and with and without a kept frame pointer.
 // C's own code of the same operations, in the same order, is the oracle: each result is compared bit for bit.
 //
@@ -521,6 +521,29 @@ static double tier1_float_value(uint64_t* random, bool nonnegative)
     return nonnegative || ((bits >> 40) & 1) == 0 ? magnitude : -magnitude;
 }
 
+// A scalar negation preserves a live input in another register. When the input dies in the result register,
+// the dedicated scratch holds the sign mask instead.
+static void tier1_float_negation_operands(Tier1EmitTest* test)
+{
+    const uint8_t source = 9;
+    for (uint32_t width = 4; width <= 8; width *= 2)
+    {
+        for (uint32_t same = 0; same < 2; same += 1)
+        {
+            const uint8_t result = same ? source : 2;
+            const uint8_t mask = same ? BUSTER_TIER1_SELECT_FLOAT_SCRATCH : result;
+            const Tier1SelectHoles holes = { .rule = TIER1_RULE_FLOAT_NEGATE, .width = (uint8_t)width, .left = source, .destination = result };
+            const Tier1SelectRecords records = tier1_select_expand(&holes);
+            const bool transfer = records.records[1].form == (width == 4 ? X86_FORM_MOVD_X_RM32 : X86_FORM_MOVQ_X_RM64) &&
+                                  records.records[1].reg == mask && records.records[1].rm == BUSTER_TIER1_SELECT_SCRATCH;
+            const bool sign = records.records[2].form == X86_FORM_XORPS_X_XM128 && records.records[2].reg == result &&
+                              records.records[2].rm == (same ? mask : source);
+            tier1_emit_test_expect(test, records.count == 3 && records.requested && transfer && sign,
+                                   "float negation toggles the sign with three records and preserves a separate input");
+        }
+    }
+}
+
 static bool tier1_float_same(double left, double right)
 {
     return memcmp(&left, &right, sizeof(left)) == 0;
@@ -574,7 +597,7 @@ static __attribute__((noinline, no_sanitize("function"))) uint64_t tier1_float_c
 // An unsigned signature's code on every named value under every rounding mode, each call's result and flags against C's
 // conversion's under the same mode (#2562); then, for a conversion to an unsigned I64, every value again with invalid
 // unmasked, in a child, which a spurious invalid would stop by SIGFPE. MXCSR is put back after each call.
-static void tier1_float_unsigned_run(Tier1EmitTest* test, const void* code, uint32_t signature, bool vector, bool rematerialize, uint32_t vector_mask, bool keep_pointer)
+static void tier1_float_unsigned_run(Tier1EmitTest* test, const void* code, uint32_t signature, bool rematerialize, uint32_t vector_mask, bool keep_pointer)
 {
     static const char* const modes[BUSTER_TIER0_TEST_UNSIGNED_MODES] = { "to nearest", "down", "up", "toward zero" };
     const uint32_t csr = _mm_getcsr();
@@ -593,8 +616,8 @@ static void tier1_float_unsigned_run(Tier1EmitTest* test, const void* code, uint
             const bool same = seen == expected && flags == oracle;
             if (!same && test->failures < 20)
             {
-                fprintf(stderr, "  float unsigned %s vector=%u remat=%u mask=%x pointer=%u rounding %s: value %u gave 0x%016" PRIx64 " flags 0x%02x, C's 0x%016" PRIx64 " flags 0x%02x\n",
-                        tier0_test_unsigned_names[signature], vector, rematerialize, vector_mask, keep_pointer, modes[mode], v, seen, flags, expected, oracle);
+                fprintf(stderr, "  float unsigned %s remat=%u mask=%x pointer=%u rounding %s: value %u gave 0x%016" PRIx64 " flags 0x%02x, C's 0x%016" PRIx64 " flags 0x%02x\n",
+                        tier0_test_unsigned_names[signature], rematerialize, vector_mask, keep_pointer, modes[mode], v, seen, flags, expected, oracle);
             }
             tier1_emit_test_expect(test, same, "an unsigned I64's conversion gives C's result and raises C's invalid and inexact flags, no others");
         }
@@ -624,16 +647,66 @@ static void tier1_float_unsigned_run(Tier1EmitTest* test, const void* code, uint
         const bool ran = child > 0 && waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
         if (!ran && test->failures < 20)
         {
-            fprintf(stderr, "  float unsigned %s vector=%u remat=%u mask=%x pointer=%u with invalid unmasked: status %d%s\n", tier0_test_unsigned_names[signature], vector, rematerialize,
+            fprintf(stderr, "  float unsigned %s remat=%u mask=%x pointer=%u with invalid unmasked: status %d%s\n", tier0_test_unsigned_names[signature], rematerialize,
                     vector_mask, keep_pointer, status, WIFSIGNALED(status) && WTERMSIG(status) == SIGFPE ? " (SIGFPE)" : "");
         }
         tier1_emit_test_expect(test, ran, "a conversion to an unsigned I64 of a value in its range raises no invalid, which runs unmasked");
     }
 }
 
-// One compile of a fixture (0 mixed, 1 the loop, 2 undefined operands, then the unsigned conversions), by one path and
-// one set of options, run on the samples, or for an unsigned conversion on Tier 0's named values.
-static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool vector, bool rematerialize, uint32_t vector_mask, bool keep_pointer)
+// A loaded I32 has zero upper bits. A parameter can arrive with arbitrary upper bits.
+static void tier1_float_unsigned_i32_storage(Tier1EmitTest* test)
+{
+    const IrSizes sizes = { .instruction_count = 5, .block_count = 1, .parameter_count = 2 };
+    const uint8_t registers[] = { X86_REGISTER_RDI, X86_REGISTER_RSI, X86_REGISTER_RAX, BUSTER_TIER1_EMIT_VECTOR_LOCATION, 0 };
+    for (uint32_t target = IR_F32; target <= IR_F64; target += 1)
+    {
+        IrFunction function;
+        const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+        tier1_emit_test_expect(test, created, "create the unsigned dword conversion");
+        if (!created)
+        {
+            return;
+        }
+        function.result_type = (uint8_t)target;
+        function.block_offsets[1] = 5;
+        function.parameter_types[0] = IR_PTR;
+        function.parameter_types[1] = IR_I32;
+        tier1_emit_test_node(&function, 0, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 1, IR_PARAM, IR_I32, 1, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 2, IR_LOAD, IR_I32, 0, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 3, IR_UITOFP, target, 1, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 4, IR_RET, IR_VOID, 3, BUSTER_IR_NONE);
+        for (uint32_t source = 1; source <= 2; source += 1)
+        {
+            function.a[3] = source;
+            Tier1SelectPlan plan;
+            uint32_t failed = BUSTER_IR_NONE;
+            const bool selected = tier1_select_plan(&function, NULL, &test->output, &test->scratch, &plan, &failed) == TIER1_SELECT_OK;
+            tier1_emit_test_expect(test, selected, "select the unsigned dword conversion");
+            if (selected)
+            {
+                const Tier1SelectHoles holes = tier1_select_holes(&plan, registers, 3);
+                const Tier1SelectRecords result = tier1_select_expand(&holes);
+                const bool clear = source == 1;
+                const uint16_t form = tier1_select_float_forms(target == IR_F32 ? 4 : 8)->from_integer[1];
+                // A parameter's conversion keeps the register path's zero-extending move; a loaded operand's folds into
+                // FLOAT_CONVERT_LOAD, whose dword memory reads into the scratch and whose qword converts as signed.
+                tier1_emit_test_expect(test, result.count == 3 &&
+                                      result.records[0].form == X86_FORM_MOV_R32_RM32 && result.records[0].rm == (clear ? X86_REGISTER_RSI : X86_REGISTER_RDI) &&
+                                      result.records[1].form == X86_FORM_XORPS_X_XM128 && result.records[2].form == form &&
+                                      result.records[2].rm == BUSTER_TIER1_SELECT_SCRATCH,
+                                      "an uncertified or folded I32 operand zero-extends through the scratch before signed qword conversion");
+            }
+            arena_pop_to(&test->output, 0);
+        }
+        arena_pop_to(&test->input, 0);
+    }
+}
+
+// One compile of a fixture (0 mixed, 1 the loop, 2 undefined operands, then the unsigned conversions), by one set of
+// options, run on the samples, or for an unsigned conversion on Tier 0's named values.
+static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool rematerialize, uint32_t vector_mask, bool keep_pointer)
 {
     IrFunction function;
     const bool conversion = fixture >= BUSTER_TIER1_FLOAT_UNSIGNED_FIRST;
@@ -651,12 +724,11 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool vect
     tier1_emit_test_expect(test, selected == TIER1_SELECT_OK, "the floating fixture selects");
     if (selected != TIER1_SELECT_OK && dominated && test->failures < 20)
     {
-        fprintf(stderr, "  float selection error=%u node=%u fixture=%u vector=%u\n", selected, node, fixture, vector);
+        fprintf(stderr, "  float selection error=%u node=%u fixture=%u\n", selected, node, fixture);
     }
     const Tier1EmitOptions options = {
         .register_mask = tier1_liveness_register_mask(),
         .vector_register_mask = vector_mask,
-        .vector = vector,
         .rematerialize = rematerialize,
         .frame_flags = keep_pointer ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0,
         .symbol_count = function.symbol_count,
@@ -667,7 +739,7 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool vect
     tier1_emit_test_expect(test, error == TIER1_EMIT_OK && test->scratch.length == scratch_mark, "the floating fixture emits through the CFG consumer");
     if (error != TIER1_EMIT_OK && selected == TIER1_SELECT_OK && test->failures < 20)
     {
-        fprintf(stderr, "  float emission error=%u node=%u fixture=%u vector=%u remat=%u mask=%x pointer=%u\n", error, node, fixture, vector, rematerialize, vector_mask, keep_pointer);
+        fprintf(stderr, "  float emission error=%u node=%u fixture=%u remat=%u mask=%x pointer=%u\n", error, node, fixture, rematerialize, vector_mask, keep_pointer);
     }
     if (error == TIER1_EMIT_OK)
     {
@@ -695,7 +767,7 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool vect
         tier1_float_misaligned = 0;
         if (tier1_emit_test_load(test, &emitted.code, &executable, &bytes))
         {
-            uint64_t random = UINT64_C(0x6a09e667f3bcc908) ^ ((uint64_t)vector_mask << 8) ^ (vector ? 1 : 0) ^ (rematerialize ? 2 : 0) ^ (keep_pointer ? 4 : 0) ^ ((uint64_t)fixture << 40);
+            uint64_t random = UINT64_C(0x6a09e667f3bcc909) ^ ((uint64_t)vector_mask << 8) ^ (rematerialize ? 2 : 0) ^ (keep_pointer ? 4 : 0) ^ ((uint64_t)fixture << 40);
             const uint32_t samples = conversion ? 0 : BUSTER_TIER1_FLOAT_SAMPLES;
             for (uint32_t sample = 0; sample < samples; sample += 1)
             {
@@ -728,7 +800,7 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool vect
                         {
                             first += 1;
                         }
-                        fprintf(stderr, "  float mixed vector=%u remat=%u mask=%x pointer=%u sample=%u result %a vs %a, first differing byte %u\n", vector, rematerialize, vector_mask, keep_pointer, sample, got, oracle, first);
+                        fprintf(stderr, "  float mixed remat=%u mask=%x pointer=%u sample=%u result %a vs %a, first differing byte %u\n", rematerialize, vector_mask, keep_pointer, sample, got, oracle, first);
                     }
                     tier1_emit_test_expect(test, same, "every floating rule's result is C's, bit for bit");
                 }
@@ -744,7 +816,7 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool vect
                     const double got = tier1_float_call_undefined(executable, elements, n);
                     if (!tier1_float_same(oracle, got) && test->failures < 20)
                     {
-                        fprintf(stderr, "  float undefined vector=%u remat=%u mask=%x pointer=%u n=%" PRId64 " result %a vs %a\n", vector, rematerialize, vector_mask, keep_pointer, n, got, oracle);
+                        fprintf(stderr, "  float undefined remat=%u mask=%x pointer=%u n=%" PRId64 " result %a vs %a\n", rematerialize, vector_mask, keep_pointer, n, got, oracle);
                     }
                     tier1_emit_test_expect(test, tier1_float_same(oracle, got), "phis with undefined operands give C's result, bit for bit");
                 }
@@ -761,14 +833,14 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool vect
                     const double got = tier1_float_call_loop(executable, elements, n, scale);
                     if (!tier1_float_same(oracle, got) && test->failures < 20)
                     {
-                        fprintf(stderr, "  float loop vector=%u remat=%u mask=%x pointer=%u n=%" PRId64 " result %a vs %a\n", vector, rematerialize, vector_mask, keep_pointer, n, got, oracle);
+                        fprintf(stderr, "  float loop remat=%u mask=%x pointer=%u n=%" PRId64 " result %a vs %a\n", rematerialize, vector_mask, keep_pointer, n, got, oracle);
                     }
                     tier1_emit_test_expect(test, tier1_float_same(oracle, got), "floating phis, branches, calls and their saves give C's result, bit for bit");
                 }
             }
             if (conversion)
             {
-                tier1_float_unsigned_run(test, executable, fixture - BUSTER_TIER1_FLOAT_UNSIGNED_FIRST, vector, rematerialize, vector_mask, keep_pointer);
+                tier1_float_unsigned_run(test, executable, fixture - BUSTER_TIER1_FLOAT_UNSIGNED_FIRST, rematerialize, vector_mask, keep_pointer);
             }
             tier1_emit_test_expect(test, tier1_float_misaligned == 0, "every call keeps the stack 16 bytes aligned");
         }
@@ -782,11 +854,433 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool vect
     arena_pop_to(&test->input, 0);
 }
 
+// Each precision, target bits and address shape: a base and displacement (the memory kind's Zen 5 row) or a scaled index
+// too (the indexed kind's), whose every record has measured Zen 5 costs (#3776).
+static void tier1_float_unsigned_dword_memory(Tier1EmitTest* test)
+{
+    for (uint32_t width = 4; width <= 8; width += 4)
+    {
+        for (uint32_t allowed = 0; allowed < 4; allowed += 1)
+        {
+            for (uint32_t indexed = 0; indexed < 2; indexed += 1)
+            {
+                const Tier1SelectHoles holes =
+                {
+                    .rule = TIER1_RULE_FLOAT_CONVERT_LOAD,
+                    .condition = BUSTER_TIER1_FLOAT_FROM_UNSIGNED,
+                    .width = (uint8_t)width,
+                    .source_width = 4,
+                    .destination = BUSTER_TIER1_EMIT_VECTOR_LOCATION + 7,
+                    .unsigned_dword_memory_forms = (uint8_t)allowed,
+                    .memory = { .rm = X86_REGISTER_RDI, .index = indexed ? X86_REGISTER_RSI : 0, .mode = indexed ? BUSTER_X86_MEMORY_BASE_INDEX(2) : BUSTER_X86_MEMORY_BASE, .displacement = -13 },
+                };
+                const bool direct = (allowed & (width == 4 ? 1u : 2u)) != 0;
+                const Tier1SelectRecords code = tier1_select_expand(&holes);
+                const uint32_t convert = direct ? 1 : 2;
+                const X86Instruction memory = code.records[direct ? 1 : 0];
+                const X86Instruction conversion = code.records[convert];
+                const uint16_t form = direct ? (width == 4 ? X86_FORM_VCVTUSI2SS_X_X_RM32 : X86_FORM_VCVTUSI2SD_X_X_RM32) :
+                                             tier1_select_float_forms(width)->from_integer[1];
+                tier1_emit_test_expect(test, code.count == convert + 1 && conversion.form == form && conversion.reg == 7,
+                                       "an unsigned dword memory conversion observes the requested precision's form");
+                tier1_emit_test_expect(test, memory.mode == holes.memory.mode && memory.rm == X86_REGISTER_RDI && memory.index == holes.memory.index && memory.displacement == -13,
+                                       "the sole dword read preserves the original base, scaled index and displacement");
+                tier1_emit_test_expect(test, code.records[convert - 1].form == X86_FORM_XORPS_X_XM128 && code.records[convert - 1].reg == 7 &&
+                                             (direct ? conversion.vvvv == 7 : memory.form == X86_FORM_MOV_R32_RM32 && memory.reg == BUSTER_TIER1_SELECT_SCRATCH && conversion.rm == BUSTER_TIER1_SELECT_SCRATCH),
+                                       "EVEX reads the zeroed merge source and baseline widens through reserved scratch");
+                tier1_emit_test_expect(test, x86_zen5_missing(code.records, code.count, BUSTER_X86_COST_ALL_COLUMNS) == 0, "the unsigned dword memory conversion has measured Zen 5 costs");
+            }
+        }
+    }
+}
+
+// The real target can admit either form independently. A register conversion does not use
+// embedded rounding or a mask, and preserves the software path on targets lacking its form.
+static void tier1_float_unsigned_i64_forms(Tier1EmitTest* test)
+{
+    for (uint32_t mask = 0; mask < 4; mask += 1)
+    {
+        for (uint32_t width = 4; width <= 8; width += 4)
+        {
+            const Tier1SelectHoles holes = { .rule = TIER1_RULE_FLOAT_CONVERT_WIDE, .scale = BUSTER_TIER1_FLOAT_FROM_UNSIGNED,
+                .source_width = 8, .width = (uint8_t)width, .left = X86_REGISTER_R9, .destination = BUSTER_TIER1_EMIT_VECTOR_LOCATION + 7,
+                .unsigned_i64_float_forms = (uint8_t)mask };
+            X86Instruction rows[32];
+            const uint32_t count = tier1_select_fixed(&holes, rows);
+            const bool hardware = (mask & (width == 4 ? 1u : 2u)) != 0;
+            const uint16_t form = width == 4 ? X86_FORM_VCVTUSI2SS_X_X_RM64 : X86_FORM_VCVTUSI2SD_X_X_RM64;
+            tier1_emit_test_expect(test, !hardware || x86_zen5_missing(rows, count, BUSTER_X86_COST_ALL_COLUMNS) == 0, "the emitted unsigned conversion has measured Zen 5 costs");
+            tier1_emit_test_expect(test, hardware ? count == 2 && rows[0].form == X86_FORM_XORPS_X_XM128 &&
+                                   rows[0].reg == 7 && rows[0].rm == 7 && rows[1].form == form &&
+                                   rows[1].reg == 7 && rows[1].vvvv == 7 && rows[1].rm == X86_REGISTER_R9 :
+                                   count > 2 && rows[count - 1].form != form,
+                                   "only the admitted unsigned qword register conversion replaces the software sequence");
+        }
+    }
+}
+
+static void tier1_float_conversion_loads(Tier1EmitTest* test)
+{
+    const IrSizes sizes = { .instruction_count = 6, .block_count = 1, .parameter_count = 2, .address_count = 1 };
+    const struct
+    {
+        uint8_t op;
+        uint8_t source;
+        uint8_t target;
+    } cases[] = {
+        { IR_SITOFP, IR_I32, IR_F32 }, { IR_SITOFP, IR_I64, IR_F32 },
+        { IR_SITOFP, IR_I32, IR_F64 }, { IR_SITOFP, IR_I64, IR_F64 },
+        { IR_FPTOSI, IR_F32, IR_I32 }, { IR_FPTOSI, IR_F32, IR_I64 },
+        { IR_FPTOSI, IR_F64, IR_I32 }, { IR_FPTOSI, IR_F64, IR_I64 },
+        { IR_FPTOUI, IR_F32, IR_I32 }, { IR_FPTOUI, IR_F64, IR_I32 },
+    };
+    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(cases); k += 1)
+    {
+        const bool from_integer = cases[k].op == IR_SITOFP;
+        const uint32_t source = cases[k].source;
+        const uint32_t target = cases[k].target;
+        const uint8_t registers[] = { X86_REGISTER_RDI, X86_REGISTER_RSI, X86_REGISTER_RDX,
+                                      from_integer ? X86_REGISTER_RAX : BUSTER_TIER1_EMIT_VECTOR_LOCATION + 3, from_integer ? BUSTER_TIER1_EMIT_VECTOR_LOCATION + 4 : X86_REGISTER_R9, 0 };
+        IrFunction function;
+        const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+        tier1_emit_test_expect(test, created, "create a scalar conversion with a loaded operand");
+        if (created)
+        {
+            function.result_type = (uint8_t)target;
+            function.block_offsets[1] = 6;
+            function.parameter_types[0] = IR_PTR;
+            function.parameter_types[1] = IR_I64;
+            tier1_emit_test_node(&function, 0, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 1, IR_PARAM, IR_I64, 1, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 2, IR_ADDRESS, IR_PTR, 0, 1);
+            function.c[2] = 0;
+            tier1_emit_test_node(&function, 3, IR_LOAD, source, 2, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 4, cases[k].op, target, 3, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 5, IR_RET, IR_VOID, 4, BUSTER_IR_NONE);
+            for (uint32_t address = 0; address <= 4; address += 1)
+            {
+                const uint8_t shift = address == 0 ? 0 : (uint8_t)(address - 1);
+                function.b[2] = address == 0 ? BUSTER_IR_NONE : 1;
+                function.addresses[0] = (IrAddress){ .offset = -7, .scale = (uint8_t)(1u << shift) };
+                for (uint32_t observable = 0; observable <= 1; observable += 1)
+                {
+                    function.flags[3] = observable != 0 ? BUSTER_IR_VOLATILE : 0;
+                    Tier1SelectPlan plan;
+                    uint32_t failed = BUSTER_IR_NONE;
+                    const bool selected = tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &failed) == TIER1_SELECT_OK;
+                    tier1_emit_test_expect(test, selected, "select the loaded scalar conversion");
+                    if (selected)
+                    {
+                        const Tier1SelectHoles holes = tier1_select_holes(&plan, registers, 4);
+                        const Tier1SelectRecords records = tier1_select_expand(&holes);
+                        const X86Instruction record = records.records[from_integer ? 1 : 0];
+                        const bool memory = (record.mode & BUSTER_X86_MODE_MEMORY) != 0;
+                        const uint16_t form = from_integer ? tier1_select_float_forms(target == IR_F32 ? 4 : 8)->from_integer[source == IR_I64] :
+                                                             tier1_select_float_forms(source == IR_F32 ? 4 : 8)->to_integer[target == IR_I64 || cases[k].op == IR_FPTOUI];
+                        tier1_emit_test_expect(test, records.count == (from_integer ? 2 : 1) && record.form == form && record.reg == (from_integer ? 4 : X86_REGISTER_R9),
+                                               "convert at the original register width directly into the destination");
+                        tier1_emit_test_expect(test, !from_integer || (records.records[0].form == X86_FORM_XORPS_X_XM128 && records.records[0].reg == record.reg),
+                                               "clear the upper-lane dependency of an integer-to-float conversion");
+                        tier1_emit_test_expect(test, memory == (observable == 0) && (plan.covered[3] != 0) == memory,
+                                               "fold an ordinary load and preserve a volatile load at its original node");
+                        if (memory)
+                        {
+                            tier1_emit_test_expect(test, !from_integer || x86_zen5_missing(records.records, records.count, BUSTER_X86_COST_ALL_COLUMNS) == 0, "the signed memory conversion has measured Zen 5 costs");
+                            const uint8_t mode = address == 0 ? BUSTER_X86_MEMORY_BASE : BUSTER_X86_MEMORY_BASE_INDEX(shift);
+                            tier1_emit_test_expect(test, record.mode == mode && record.rm == X86_REGISTER_RDI && (address == 0 || record.index == X86_REGISTER_RSI) && record.displacement == -7,
+                                                   "convert from the selected base, index, scale and displacement");
+                        }
+                    }
+                    arena_pop_to(&test->output, 0);
+                }
+            }
+        }
+        arena_pop_to(&test->input, 0);
+    }
+}
+
+static void tier1_float_fma_addend_addresses(Tier1EmitTest* test)
+{
+    const IrSizes sizes = { .instruction_count = 8, .block_count = 1, .parameter_count = 4, .address_count = 1 };
+    for (uint32_t type = IR_F32; type <= IR_F64; type += 1)
+    {
+        IrFunction function;
+        const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+        tier1_emit_test_expect(test, created, "create a scalar FMA with an addressed addend");
+        if (created)
+        {
+            function.result_type = (uint8_t)type;
+            function.block_offsets[1] = 8;
+            function.parameter_types[0] = IR_PTR;
+            function.parameter_types[1] = IR_I64;
+            function.parameter_types[2] = (uint8_t)type;
+            function.parameter_types[3] = (uint8_t)type;
+            tier1_emit_test_node(&function, 0, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 1, IR_PARAM, IR_I64, 1, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 2, IR_PARAM, type, 2, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 3, IR_PARAM, type, 3, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 4, IR_ADDRESS, IR_PTR, 0, 1);
+            function.c[4] = 0;
+            tier1_emit_test_node(&function, 5, IR_LOAD, type, 4, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 6, IR_FMA, type, 2, 3);
+            function.c[6] = 5;
+            tier1_emit_test_node(&function, 7, IR_RET, IR_VOID, 6, BUSTER_IR_NONE);
+            for (uint32_t address = 0; address <= 4; address += 1)
+            {
+                const uint8_t shift = address == 0 ? 0 : (uint8_t)(address - 1);
+                function.b[4] = address == 0 ? BUSTER_IR_NONE : 1;
+                function.addresses[0] = (IrAddress){ .offset = -7, .scale = (uint8_t)(1u << shift) };
+                Tier1SelectPlan plan;
+                uint32_t failed = BUSTER_IR_NONE;
+                const bool selected = tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &failed) == TIER1_SELECT_OK;
+                tier1_emit_test_expect(test, selected, "select a folded FMA addend address");
+                for (uint8_t x = 1; selected && x <= 3; x += 1)
+                {
+                    const uint8_t registers[8] = { X86_REGISTER_RDI, X86_REGISTER_RSI, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 1, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 2, X86_REGISTER_RDX,
+                                                   BUSTER_TIER1_EMIT_VECTOR_LOCATION + 3, (uint8_t)(BUSTER_TIER1_EMIT_VECTOR_LOCATION + x), 0 };
+                    const Tier1SelectHoles holes = tier1_select_holes(&plan, registers, 6);
+                    const Tier1SelectRecords records = tier1_select_expand(&holes);
+                    const bool separate = x == 1;
+                    const uint32_t at = x == 3 ? 1u : 0u;
+                    const X86Instruction memory = records.records[at];
+                    const uint16_t form = separate ? tier1_select_class_forms(type == IR_F32 ? 4 : 8, tier1_select_holes_encoding(&holes))->load :
+                                                     (type == IR_F32 ? X86_FORM_VFMADD213SS_X_X_XM32 : X86_FORM_VFMADD213SD_X_X_XM64);
+                    const uint8_t mode = address == 0 ? BUSTER_X86_MEMORY_BASE : BUSTER_X86_MEMORY_BASE_INDEX(shift);
+                    tier1_emit_test_expect(test, plan.covered[4] && plan.covered[5] && records.count == (x == 2 ? 1u : 2u) &&
+                                          memory.form == form && memory.rm == X86_REGISTER_RDI && memory.mode == mode &&
+                                          (address == 0 || memory.index == X86_REGISTER_RSI) && memory.displacement == -7,
+                                          "the actual addend load keeps its base, index, scale and displacement");
+                }
+                arena_pop_to(&test->output, 0);
+            }
+        }
+        arena_pop_to(&test->input, 0);
+    }
+}
+
+// A load in the first factor can use the existing 132/231 memory forms only when the
+// register factor cannot supply a competing NaN. The addend remains the original addend.
+static void tier1_float_first_fma_load(Tier1EmitTest* test)
+{
+    const IrSizes sizes = { .instruction_count = 8, .block_count = 1, .parameter_count = 3, .constant_count = 1 };
+    for (uint32_t type = IR_F32; type <= IR_F64; type += 1)
+    {
+        IrFunction function;
+        const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+        tier1_emit_test_expect(test, created, "create a scalar FMA with a loaded first factor");
+        for (uint32_t shape = 0; created && shape < 10; shape += 1)
+        {
+            const uint64_t bits32[] = { 0x3fa00000, 0xff800000, 0x7fc11234, 0xff800001 };
+            const uint64_t bits64[] = { UINT64_C(0x3ff4000000000000), UINT64_C(0xfff0000000000000),
+                                        UINT64_C(0x7ff8000000001234), UINT64_C(0xfff0000000000001) };
+            function.result_type = (uint8_t)type;
+            function.block_offsets[1] = 8;
+            function.parameter_types[0] = IR_PTR;
+            function.parameter_types[2] = (uint8_t)type;
+            tier1_emit_test_node(&function, 0, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE);
+            function.parameter_types[1] = shape == 6 ? (uint8_t)type : IR_I32;
+            tier1_emit_test_node(&function, 1, IR_PARAM, function.parameter_types[1], 1, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 2, IR_PARAM, type, 2, BUSTER_IR_NONE);
+            if (shape < 4 || shape >= 7)
+            {
+                const uint32_t literal = shape < 4 ? shape : 0;
+                function.constants[0].low = type == IR_F32 ? bits32[literal] : bits64[literal];
+                tier1_emit_test_node(&function, 3, IR_CONST, type, 0, BUSTER_IR_NONE);
+            }
+            else
+            {
+                const uint32_t operation = shape == 4 ? IR_SITOFP : shape == 5 ? IR_UITOFP : IR_COPY;
+                tier1_emit_test_node(&function, 3, operation, type, 1, BUSTER_IR_NONE);
+            }
+            tier1_emit_test_node(&function, 4, IR_LOAD, type, 0, BUSTER_IR_NONE);
+            function.flags[4] = shape == 7 ? BUSTER_IR_VOLATILE : 0;
+            if (shape == 9)
+            {
+                tier1_emit_test_node(&function, 5, IR_STORE, IR_VOID, 0, 2);
+            }
+            else
+            {
+                tier1_emit_test_node(&function, 5, IR_COPY, type, shape == 8 ? 4 : 2, BUSTER_IR_NONE);
+            }
+            tier1_emit_test_node(&function, 6, IR_FMA, type, 4, 3);
+            function.c[6] = 2;
+            tier1_emit_test_node(&function, 7, IR_RET, IR_VOID, 6, BUSTER_IR_NONE);
+            Tier1SelectPlan plan;
+            uint32_t failed = BUSTER_IR_NONE;
+            const bool selected = tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &failed) == TIER1_SELECT_OK;
+            tier1_emit_test_expect(test, selected, "select the scalar FMA first-factor alternatives");
+            if (selected)
+            {
+                const bool fold = shape < 2 || shape == 4 || shape == 5;
+                const Tier1SelectPattern pattern = plan.patterns[6];
+                tier1_emit_test_expect(test, (pattern.rule == TIER1_RULE_FLOAT_FMA_LOAD) == fold && (plan.covered[4] != 0) == fold &&
+                                       (!fold || (pattern.values[0] == 3 && pattern.values[1] == 2 && pattern.condition == 0)),
+                                       "only a non-NaN register factor allows the first load to occupy r/m");
+            }
+            arena_pop_to(&test->output, 0);
+        }
+        arena_pop_to(&test->input, 0);
+    }
+}
+
+static void tier1_float_fma_loads(Tier1EmitTest* test)
+{
+    const IrSizes sizes = { .instruction_count = 7, .block_count = 1, .parameter_count = 3, .constant_count = 1 };
+    for (uint32_t type = IR_F32; type <= IR_F64; type += 1)
+    {
+        IrFunction function;
+        const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+        tier1_emit_test_expect(test, created, "create a scalar FMA with a loaded operand");
+        for (uint32_t shape = 0; created && shape < 8; shape += 1)
+        {
+            function.result_type = (uint8_t)type;
+            function.block_offsets[1] = 7;
+            function.parameter_types[0] = IR_PTR;
+            function.parameter_types[1] = (uint8_t)type;
+            function.parameter_types[2] = (uint8_t)type;
+            tier1_emit_test_node(&function, 0, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 1, IR_PARAM, type, 1, BUSTER_IR_NONE);
+            if (shape >= 6)
+            {
+                function.constants[0].low = type == IR_F32 ? (shape == 6 ? UINT32_C(0x3fc00000) : UINT32_C(0x7fc12345)) :
+                                                            (shape == 6 ? UINT64_C(0x3ff8000000000000) : UINT64_C(0x7ff8123456789abc));
+                tier1_emit_test_node(&function, 1, IR_CONST, type, 0, BUSTER_IR_NONE);
+            }
+            tier1_emit_test_node(&function, 2, IR_PARAM, type, 2, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 3, IR_LOAD, type, 0, BUSTER_IR_NONE);
+            function.flags[3] = shape == 1 ? BUSTER_IR_VOLATILE : 0;
+            if (shape == 4)
+            {
+                tier1_emit_test_node(&function, 4, IR_STORE, IR_VOID, 0, 2);
+            }
+            else
+            {
+                tier1_emit_test_node(&function, 4, IR_COPY, type, shape == 5 ? 3 : 1, BUSTER_IR_NONE);
+            }
+            tier1_emit_test_node(&function, 5, IR_FMA, type, shape == 2 ? 3 : 1, shape == 2 ? 1 : (shape == 3 || shape >= 6) ? 2 : 3);
+            function.c[5] = shape == 3 || shape >= 6 ? 3 : 2;
+            tier1_emit_test_node(&function, 6, IR_RET, IR_VOID, 5, BUSTER_IR_NONE);
+            Tier1SelectPlan plan;
+            uint32_t failed = BUSTER_IR_NONE;
+            const bool selected = tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &failed) == TIER1_SELECT_OK;
+            tier1_emit_test_expect(test, selected, "select scalar FMA load alternatives");
+            if (selected)
+            {
+                const bool folded = plan.patterns[5].rule == TIER1_RULE_FLOAT_FMA_LOAD;
+                const bool addend = shape == 3 || shape >= 6;
+                tier1_emit_test_expect(test, folded == (shape == 0 || addend) && (plan.covered[3] != 0) == folded,
+                                      "only an eligible second multiplicand or addend becomes a memory operand");
+                for (uint8_t x = 1; folded && addend && x <= 3; x += 1)
+                {
+                    const uint8_t registers[7] = { X86_REGISTER_RDI, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 1, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 2, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 3,
+                                                   BUSTER_TIER1_EMIT_VECTOR_LOCATION + 4, (uint8_t)(BUSTER_TIER1_EMIT_VECTOR_LOCATION + x), 0 };
+                    const Tier1SelectHoles holes = tier1_select_holes(&plan, registers, 5);
+                    const Tier1SelectRecords records = tier1_select_expand(&holes);
+                    const bool keep_a = x == 1 && shape != 6;
+                    const X86Instruction fma = records.records[records.count - 1];
+                    const uint16_t form = type == IR_F32 ? (keep_a ? X86_FORM_VFMADD132SS_X_X_XM32 : X86_FORM_VFMADD213SS_X_X_XM32) :
+                                                           (keep_a ? X86_FORM_VFMADD132SD_X_X_XM64 : X86_FORM_VFMADD213SD_X_X_XM64);
+                    tier1_emit_test_expect(test, records.count == (x == 2 || (x == 1 && !keep_a) ? 1u : 2u) && fma.form == form && fma.reg == x &&
+                                          fma.vvvv == (keep_a ? BUSTER_TIER1_SELECT_FLOAT_SCRATCH : x == 1 ? 2 : 1) &&
+                                          fma.mode == (keep_a ? BUSTER_X86_REGISTER_DIRECT : BUSTER_X86_MEMORY_BASE) &&
+                                          fma.rm == (keep_a ? 2 : X86_REGISTER_RDI), "the loaded addend keeps its mathematical operand position");
+                }
+                for (uint8_t x = 1; folded && !addend && x <= 3; x += 1)
+                {
+                    const uint8_t registers[7] = { X86_REGISTER_RDI, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 1, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 2, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 3,
+                                                   BUSTER_TIER1_EMIT_VECTOR_LOCATION + 4, (uint8_t)(BUSTER_TIER1_EMIT_VECTOR_LOCATION + x), 0 };
+                    const Tier1SelectHoles holes = tier1_select_holes(&plan, registers, 5);
+                    const Tier1SelectRecords records = tier1_select_expand(&holes);
+                    const bool copy = x == 3;
+                    const uint16_t form = type == IR_F32 ? (x == 1 ? X86_FORM_VFMADD132SS_X_X_XM32 : X86_FORM_VFMADD231SS_X_X_XM32) :
+                                                          (x == 1 ? X86_FORM_VFMADD132SD_X_X_XM64 : X86_FORM_VFMADD231SD_X_X_XM64);
+                    const X86Instruction fma = records.records[copy];
+                    tier1_emit_test_expect(test, records.count == 1u + copy && fma.form == form && fma.reg == x && fma.vvvv == (x == 1 ? 2 : 1) &&
+                                          fma.rm == X86_REGISTER_RDI && fma.mode == BUSTER_X86_MEMORY_BASE, "132 and 231 preserve a, b, c for every destination");
+                    tier1_emit_test_expect(test, !copy || (records.records[0].form == X86_FORM_MOVAPS_X_XM && records.records[0].reg == x && records.records[0].rm == 2), "a fresh FMA destination starts with the addend");
+                }
+            }
+            arena_pop_to(&test->output, 0);
+        }
+        arena_pop_to(&test->input, 0);
+    }
+}
+
+static void tier1_float_fma_factor_addresses(Tier1EmitTest* test)
+{
+    const IrSizes sizes = { .instruction_count = 8, .block_count = 1, .parameter_count = 4, .address_count = 1 };
+    for (uint32_t type = IR_F32; type <= IR_F64; type += 1)
+    {
+        IrFunction function;
+        const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+        tier1_emit_test_expect(test, created, "create a scalar FMA with an addressed factor");
+        if (created)
+        {
+            function.result_type = (uint8_t)type;
+            function.block_offsets[1] = 8;
+            function.parameter_types[0] = IR_PTR;
+            function.parameter_types[1] = IR_I64;
+            function.parameter_types[2] = (uint8_t)type;
+            function.parameter_types[3] = (uint8_t)type;
+            tier1_emit_test_node(&function, 0, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 1, IR_PARAM, IR_I64, 1, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 2, IR_PARAM, type, 2, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 3, IR_PARAM, type, 3, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 4, IR_ADDRESS, IR_PTR, 0, 1);
+            function.c[4] = 0;
+            tier1_emit_test_node(&function, 5, IR_LOAD, type, 4, BUSTER_IR_NONE);
+            tier1_emit_test_node(&function, 6, IR_FMA, type, 2, 5);
+            function.c[6] = 3;
+            tier1_emit_test_node(&function, 7, IR_RET, IR_VOID, 6, BUSTER_IR_NONE);
+            for (uint32_t address = 0; address <= 4; address += 1)
+            {
+                const uint8_t shift = address == 0 ? 0 : (uint8_t)(address - 1);
+                function.b[4] = address == 0 ? BUSTER_IR_NONE : 1;
+                function.addresses[0] = (IrAddress){ .offset = -7, .scale = (uint8_t)(1u << shift) };
+                Tier1SelectPlan plan;
+                uint32_t failed = BUSTER_IR_NONE;
+                const bool selected = tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &failed) == TIER1_SELECT_OK;
+                tier1_emit_test_expect(test, selected, "select a folded FMA factor address");
+                for (uint8_t x = 1; selected && x <= 3; x += 1)
+                {
+                    const uint8_t registers[8] = { X86_REGISTER_RDI, X86_REGISTER_RSI, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 1, BUSTER_TIER1_EMIT_VECTOR_LOCATION + 2, X86_REGISTER_RDX,
+                                                   BUSTER_TIER1_EMIT_VECTOR_LOCATION + 3, (uint8_t)(BUSTER_TIER1_EMIT_VECTOR_LOCATION + x), 0 };
+                    const Tier1SelectHoles holes = tier1_select_holes(&plan, registers, 6);
+                    const Tier1SelectRecords records = tier1_select_expand(&holes);
+                    const X86Instruction memory = records.records[x == 3];
+                    const uint16_t form = type == IR_F32 ? (x == 1 ? X86_FORM_VFMADD132SS_X_X_XM32 : X86_FORM_VFMADD231SS_X_X_XM32) :
+                                                          (x == 1 ? X86_FORM_VFMADD132SD_X_X_XM64 : X86_FORM_VFMADD231SD_X_X_XM64);
+                    const uint8_t mode = address == 0 ? BUSTER_X86_MEMORY_BASE : BUSTER_X86_MEMORY_BASE_INDEX(shift);
+                    tier1_emit_test_expect(test, x86_zen5_missing(records.records, records.count, BUSTER_X86_COST_ALL_COLUMNS) == 0, "the emitted factor load has measured Zen 5 costs");
+                    tier1_emit_test_expect(test, plan.covered[4] && plan.covered[5] && records.count == (x == 3 ? 2u : 1u) &&
+                                          memory.form == form && memory.rm == X86_REGISTER_RDI && memory.mode == mode &&
+                                          (address == 0 || memory.index == X86_REGISTER_RSI) && memory.displacement == -7,
+                                          "the actual factor load keeps its base, index, scale and displacement");
+                }
+                arena_pop_to(&test->output, 0);
+            }
+        }
+        arena_pop_to(&test->input, 0);
+    }
+}
+
+#include "tier1_float_resize_load_test.c"
+#include "tier1_float_unsigned_qword_load_test.c"
+
 static void tier1_float_cases(Tier1EmitTest* test)
 {
+    tier1_float_unsigned_i64_forms(test);
     test->terms = 0;
     test->width = 8;
     test->selects = false;
+    tier1_float_conversion_loads(test);
+    tier1_float_resize_load_tests(test);
+    tier1_float_unsigned_dword_memory(test);
+    tier1_float_unsigned_qword_load_tests(test);
+    tier1_float_first_fma_load(test);
+    tier1_float_fma_loads(test);
+    tier1_float_fma_addend_addresses(test);
+    tier1_float_fma_factor_addresses(test);
     for (uint32_t fixture = 0; fixture < BUSTER_TIER1_FLOAT_FIXTURES; fixture += 1)
     {
         // Few xmm registers: the mixed fixture's eight parameters, which their definitions take at once, and one more;
@@ -794,11 +1288,13 @@ static void tier1_float_cases(Tier1EmitTest* test)
         // conversions' fixtures' too).
         // The other values go to their slots, and those live across a call too.
         const uint32_t few = fixture == 0 ? 0x1ffu : 0x7u;
-        for (uint32_t variant = 0; variant < 16; variant += 1)
+        for (uint32_t variant = 0; variant < 8; variant += 1)
         {
-            tier1_float_compile(test, fixture, (variant & 1) != 0, (variant & 2) != 0, (variant & 4) != 0 ? few : 0, (variant & 8) != 0);
+            tier1_float_compile(test, fixture, (variant & 1) != 0, (variant & 2) != 0 ? few : 0, (variant & 4) != 0);
         }
     }
+    tier1_float_unsigned_i32_storage(test);
+    tier1_float_negation_operands(test);
     // Some compile saves an xmm register around a call, so the rows' check reads such stores, not none (#1116).
     tier1_emit_test_expect(test, test->vector_saves != 0, "a floating value lives past a call in an xmm register, whose row its call stores and loads");
 }

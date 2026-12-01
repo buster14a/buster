@@ -9,6 +9,8 @@
 // undefined object's symbol the binding of the declaration its first emitted reference names, and keeps it, so a weak
 // attribute or `#pragma weak` after that reference leaves the symbol global (GCC makes it weak; the owner's decision on
 // #1447 follows clang). That walk takes the deferred bodies too, which clang emits at the unit's end.
+// Late transparent unions (#1844) need the same eager emission points for function addresses and for indirect calls,
+// including bodies with no reference to a named function. Their optional node column shares this walk.
 
 // What the emission walk finds of the watched objects' references (CheckProgramUses): each one's earliest emission
 // point among the eager references in `first` (BUSTER_CHECK_NONE before one, 0 for an object that isn't watched); and
@@ -16,7 +18,7 @@
 // what the deferred ones found: 1 where a late weak declaration applies to one, 2 where none applies to another.
 // With `records`, every reference to a watched object or to a deferred definition (`nodes`, its node plus one) is
 // listed too, with its source's node (`source`: BUSTER_CHECK_NONE for eager code) and emission point, for weak's
-// replay of clang's deferred emission (check_program_weak_deferred).
+// replay of clang's deferred emission (check_program_deferred_uses).
 typedef struct CheckProgramUseRecord CheckProgramUseRecord;
 struct CheckProgramUseRecord
 {
@@ -24,6 +26,7 @@ struct CheckProgramUseRecord
     uint32_t point;
     uint32_t token;
     uint32_t object;
+    bool data;
 };
 
 typedef struct CheckProgramUses CheckProgramUses;
@@ -32,13 +35,20 @@ struct CheckProgramUses
     uint32_t* first;
     uint32_t* use;
     uint8_t* deferred;
+    uint8_t* first_data;
     const uint32_t* nodes;
     CheckProgramUseRecord* records;
     uint32_t record_count;
     uint32_t record_capacity;
     uint32_t source;
+    // An exact replay can grow the records outside the walk's scratch marks.
+    Arena* record_arena;
+    // With late transparent unions, every emitted expression's earliest eager point (graph.count entries).
+    uint32_t* abi_nodes;
+    TypeId* abi_types;
     // A reference past `record_capacity`, which leaves the replay to the deferred bits.
     bool records_full;
+    bool data;
 };
 
 static bool check_program_weak_named(const CheckProgram* program, uint32_t object, uint32_t use, uint32_t point);
@@ -48,9 +58,22 @@ static void check_program_symbol_reference(const CheckProgram* program, CheckPro
 {
     uint32_t* first = uses->first;
     const bool listed = uses->records != NULL && object < program->object_count && (first[object] != 0 || uses->nodes[object] != 0);
+    if (listed && uses->record_count == uses->record_capacity && uses->record_arena != NULL && uses->record_capacity <= UINT32_MAX / 2)
+    {
+        const uint32_t capacity = uses->record_capacity * 2;
+        CheckProgramUseRecord* records = BUSTER_ARENA_PUSH_ARRAY(uses->record_arena, CheckProgramUseRecord, capacity);
+        if (records != NULL)
+        {
+            memcpy(records, uses->records, (uint64_t)uses->record_count * sizeof(*records));
+            uses->records = records;
+            uses->record_capacity = capacity;
+        }
+    }
     if (listed && uses->record_count < uses->record_capacity)
     {
-        uses->records[uses->record_count++] = (CheckProgramUseRecord){ .source = uses->source, .point = point, .token = token, .object = object };
+        uses->records[uses->record_count++] = (CheckProgramUseRecord){
+            .source = uses->source, .point = point, .token = token, .object = object, .data = uses->data,
+        };
     }
     else if (listed)
     {
@@ -62,6 +85,10 @@ static void check_program_symbol_reference(const CheckProgram* program, CheckPro
         if (earlier && uses->use != NULL)
         {
             uses->use[object] = token;
+            if (uses->first_data != NULL)
+            {
+                uses->first_data[object] = uses->data;
+            }
         }
         first[object] = earlier ? point : first[object];
     }
@@ -80,6 +107,11 @@ static void check_program_symbol_initializer(const CheckProgram* program, const 
         if (write->kind == CHECK_INIT_VALUE && write->node < program->input->graph.count && check_stream_overload_head(program->stream, write->node) != 0)
         {
             check_program_symbol_reference(program, uses, write->value.object, point, program->input->graph.tokens[write->node]);
+            if (uses->abi_types != NULL && write->overload_candidate != 0 && write->overload_candidate <= program->input->graph.overload_candidate_count)
+            {
+                uses->abi_nodes[write->node] = point < uses->abi_nodes[write->node] ? point : uses->abi_nodes[write->node];
+                uses->abi_types[write->node] = program->input->graph.overload_candidates[write->overload_candidate - 1].type;
+            }
         }
     }
 }
@@ -125,6 +157,11 @@ static void check_program_symbol_expression(const CheckProgram* program, uint32_
             if (selected != NULL)
             {
                 check_program_symbol_reference(program, uses, selected->object, point, token);
+                if (uses->abi_types != NULL)
+                {
+                    uses->abi_nodes[child] = point < uses->abi_nodes[child] ? point : uses->abi_nodes[child];
+                    uses->abi_types[child] = selected->type;
+                }
             }
         }
     }
@@ -144,9 +181,9 @@ static bool check_program_symbol_bodies(CheckProgram* program, CheckProgramUses*
     for (uint32_t b = 0; valid && b < program->body_count; b += 1)
     {
         const CheckProgramBody* body = program->bodies + b;
-        bool candidate = false;
         const bool eager = program->body_eager == NULL || program->body_eager[b] != 0;
-        for (uint32_t r = 0; (eager || uses->deferred != NULL) && !candidate && r < body->reference_count; r += 1)
+        bool candidate = uses->abi_nodes != NULL && eager;
+        for (uint32_t r = 0; (eager || uses->deferred != NULL || uses->records != NULL) && !candidate && r < body->reference_count; r += 1)
         {
             const uint32_t object = program->references[body->reference_first + r];
             candidate = object < program->object_count && (first[object] != 0 || (uses->nodes != NULL && uses->nodes[object] != 0));
@@ -205,6 +242,10 @@ static bool check_program_symbol_bodies(CheckProgram* program, CheckProgramUses*
                 {
                     check_target_feature_expression(&walk, &emission, item);
                     check_program_symbol_expression(program, item, walk.seen, uses, point);
+                    if (uses->abi_nodes != NULL)
+                    {
+                        uses->abi_nodes[item] = point < uses->abi_nodes[item] ? point : uses->abi_nodes[item];
+                    }
                 }
                 else
                 {
@@ -264,7 +305,7 @@ static bool check_program_weak_late(CheckProgram* program, const CheckProgramTar
     uint32_t* points = sorting != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
     uint8_t* late = points != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1) : NULL;
     bool valid = late != NULL;
-    const uint64_t* keys = valid && count > 1 ? c_bindings_sort(events->weak_keys, sorting, count, !scalar, UINT32_MAX) : events->weak_keys;
+    const uint64_t* keys = valid && count > 1 ? c_bindings_sort(events->weak_keys, sorting, count, UINT32_MAX) : events->weak_keys;
     for (uint32_t i = 0; valid && i < count; i += 1)
     {
         const uint32_t token = (uint32_t)keys[i];

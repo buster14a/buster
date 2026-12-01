@@ -8,14 +8,13 @@ requirements. [Command index](README.md).
 
 - Tier 1 selection publishes effective uses for `tier1_liveness.c`; the native
   consumer connects required locations, allocation, frames and spill/remat
-  records. The integer core is covered by bottom-up rewriting over state tables
-  `tier1_select_initialize` compiles from a grammar of the candidates' patterns
-  (`tier1_select_burs.c`, baked), the AVX-512 labeling taking 16 nodes of a depth
-  level. Maximal munch remains the grammar's fallback and a separate test
-  reference. `test-tier1-select` checks every fixture's plan against a frozen
-  digest (#2924) and its records; `test-tier1-pipeline` checks the kernels'
-  definitions and complete plans on every function, and
-  `benchmark-tier1-select-source` checks the kernels before timing.
+  records. The baked BURS grammar covers every supported Tier 1 operation.
+  AVX-512 labeling handles 16 nodes at a depth level. Each winning production
+  names a candidate from the operand walks. `test-tier1-select` checks the
+  ordered candidates and winning indices against a frozen digest and checks
+  the resulting machine plans. `test-tier1-pipeline` checks definitions and
+  complete plans, and `benchmark-tier1-select-source` validates each selected
+  function before timing the corpus.
   `test-checker-driver` requires byte-identical Tier 1 scalar/vector objects for
   the #1395 regressions at the same target, with either rematerialization mode,
   including a parameter-free leaf with volatile loads. Both production
@@ -44,7 +43,10 @@ requirements. [Command index](README.md).
   definition. A straight line whose allocation can't place a value (an evicted
   parameter whose incoming register another operand holds) goes through the CFG
   consumer too. The 128-bit integers are split into 64-bit halves before the
-  optimizer (`ir_wide.c`, #141): `test-tier1-wide [--seed N] [--programs N]
+  optimizer (`ir_wide.c`, #141), and their frame objects then into two `I64`
+  fields that promotion makes values (#3299, `check_tier1_passes`; the
+  driver's 128-bit integers' fixture in `test-checker-driver` checks them
+  against clang across units): `test-tier1-wide [--seed N] [--programs N]
   [--print] [--file IR]` runs hand-written and random 128-bit IR, and Tier 0's
   random 128-bit programs, through the split by both paths, the optimizer and
   both of Tier 1's paths natively, against the IR's interpreter on the unsplit
@@ -55,6 +57,14 @@ requirements. [Command index](README.md).
   hand-written IR through the split into 16- and 32-byte pieces by both paths,
   the interpreter and the optimizer, natively at x86-64's pieces, with its
   refusals and its scan's two paths (`tier1_wide_vectors_test.c`).
+  A register-class aggregate's fields stay in registers (#3311: SROA's
+  widening, and the function's own scalar parameters and result; the [IR optimization
+  guide](ir-optimization.md#register-class-aggregates-in-registers-3311)).
+  Fully defined private integer vector constructors also stay in registers
+  at AVX512F/BW/DQ/VL output targets (#3641), including distinct runtime
+  lanes, mixed constants and zero tails, in ordinary and inlined C bodies.
+  The [construction proof and regressions](ir-optimization.md#vectors-assembled-in-memory-1344-3641)
+  describe the supported shapes and conservative memory fallback.
   The convention's rarer aggregate shapes are taken; those of vectors still
   refuse explicitly ([the Tier 1 guide](../../docs/tier1.md)'s list). AVX-512's
   masks (#179) are selected (`kmov`, `kand`, `kor`, `kxor`, `knot`, and loads,
@@ -70,22 +80,32 @@ requirements. [Command index](README.md).
   builtin's row and every comparison into a mask (#1623) through the IR, SSA and
   the optimizer to Tier 1's native code; comparisons ANDed with a mask, which
   selection folds into one compare under that writemask, #1847) for bounded typed-stream/native
-  validation; `benchmark-tier1-pipeline [--clang PATH] [--repeat N]` times the
+  validation; a select of `F32` or `F64` values (#2842) is a blend without a branch, under k1 at
+  x86-64-v4 or by a lane mask elsewhere ([the selection guide](../../docs/tier1-selection.md)); `benchmark-tier1-pipeline [--clang PATH] [--repeat N]` times the
   pipeline's fixtures by Tier 1, Tier 0 and clang `-O0`/`-O2` (bounded kernels,
   not programs; under the 9700X's lock, CPU 2), and `benchmark-tier1-select-source
-  [--only select] [-E's options] file...` selection's core cycles per IR
+  [-E's options] file...` selection's core cycles per IR
   instruction on real C's functions, as `--tier1` prepares them (#141). A division by a constant that isn't a power of two is a
   multiplication by its reciprocal (Granlund and Montgomery), in either consumer,
   which saves the values `mul`'s `rax` and `rdx` would clobber (the [selection
   guide](../../docs/tier1-selection.md)). `measure-mask-spills` times a mask's spill and
   reload, to memory against to a general register (`mask_spill_measure.c`, #179's
   measured choice; the 9700X job runs it, `test-mask-spills` checks its programs).
+  A function whose code names ymm0 to zmm15 gets a `vzeroupper` before its
+  calls and its returns' epilogues, and at an AVX target the legacy SSE records
+  become their VEX twins (#2830, [the Tier 1 guide](../tier1.md)'s "The upper
+  vector state"). `test-tier1-emit` runs each twin against its legacy record
+  natively, and `test-tier1-masks` checks the placement. At a target with
+  AVX512VL, a function's 32- and 64-byte vectors avoid ymm0 to ymm15, its
+  kernels' wide temporaries take zmm31 and its calls save each vector at its own
+  width, so that a vectorized loop leaves its function clean (#3826);
+  `test-tier1-select` runs a reduction through that scratch natively.
   `test-tier1-model` checks the emitted-case measurement reader;
   `measure-tier1-model --manifest PATH --verify` constructs its eligible
   experiments without reporting timings. See [the Tier 1 guide](../../docs/tier1.md)
   for supported inputs and the complete C-source acceptance still pending.
 - `measure-tier1-programs --clang PATH [--tcc PATH] --sqlite DIR --speedtest DIR
-  --lua DIR --scripts DIR [--runs N] [--warmups N] [--directory DIR] [--keep]
+  --lua DIR --scripts DIR [--runs N] [--compiles N] [--warmups N] [--directory DIR] [--keep]
   [--uncounted] [--variant OPTION]... [--check-code-size[=lua|sqlite|all]] [--sizes-only]`
   (`tier1_programs_measure.c`, #138, #1189 and #1116) builds the
   programs Tier 1 is measured by against clang -O2: speedtest1 (DIR/sqlite3.c,
@@ -119,6 +139,20 @@ requirements. [Command index](README.md).
   with OPTION after its options, named `--tier1 OPTION`, checked and timed as
   every build is, with its medians against `--tier1`'s in the table (#172's
   `--variant --tier1-schedule=post`: [the scheduling guide](../tier1-scheduling.md)).
+  `--compiles N` (#138's compile time) also times the same builds: before the
+  runs, N rounds (after `--warmups`), each in a Williams design's order, of
+  every build's speedtest1 (clang's two objects and their link, the others' one
+  command) and Lua (one command of its 33 sources and the link). Each command
+  runs as a whole process, timed as a run is: clang and tcc are looked up on
+  `PATH`, and the outputs go to a `compiles` directory of their own, so the
+  checked executables are never replaced. Each pair's wall times, user cycles
+  and instructions are summed into a `tier1-programs-compile` line. After the
+  runs' table, it prints every pair's medians and a table of the builds by
+  compiler, with `--tier1` against clang -O2 and -O0. It isn't allowed with
+  `--sizes-only`. The caller's pinning applies, so on one CPU this compiler
+  compiles with one lane, as clang and tcc do. The 9700X job passes
+  `--compiles 3` on its dispatched runs (the nightly's), not on a pull
+  request's, whose job it would lengthen by about 40 s.
 - The same command reports **function sizes** separately for SQLite's
   `sqlite3.c` and all **34 Lua sources**, including `luac.c` and its `PrintCode`.
   Each source is compiled to a relocatable object by Tier 1 and Clang `-O0`
@@ -146,14 +180,14 @@ requirements. [Command index](README.md).
   and the Tier 1 compiler uses one lane:
 
   ```sh
-  ./build/compiler measure-tier1-programs --sizes-only --check-code-size=lua --clang clang --sqlite /path/to/sqlite --lua /path/to/lua/src
+  ./build/compiler measure-tier1-programs --sizes-only --check-code-size --clang clang --sqlite /path/to/sqlite --lua /path/to/lua/src
   ```
 
   The regular program measurement reports the same sizes before timing, and
-  its existing 9700X CI step enforces the Lua bound. Hosted correctness uses
-  the same Lua gate, the existing compiler build and verified offline inputs;
-  SQLite and `test-c-testsuite --tier1 --code-size` report their current size
-  status without enforcing the threshold. It also checks the size reader and
+  its existing 9700X CI step enforces both bounds. Hosted correctness uses
+  the same gates, the existing compiler build and verified offline inputs, and
+  enforces c-testsuite's with `test-c-testsuite --tier1 --check-code-size`
+  (#2646). It also checks the size reader and
   command with original synthetic sources. PR and merge-queue hardware policy
   is unchanged. These deterministic size checks make no runtime-performance
   claim and require no 9700X run.
@@ -181,6 +215,26 @@ requirements. [Command index](README.md).
   dispatch on every run.
 
 
+## Copies of locals (#2818)
+
+`test-tier1-pipeline --cross-check` also compiles `tests/tier1/copy-halves.c`
+through the production driver with `--tier1-strict --verify` (#2818). Six
+builds cover x86-64, x86-64-v3 and x86-64-v4, with rematerialization on and
+off. Each checks 16 struct sizes from 33 to 256 bytes, including odd tails,
+five input seeds, locals built by eight-byte stores, cold and identical-range
+copies, volatile sources, and sequential overlapping scalar assignments.
+Destinations are one byte past a 16-byte boundary and have byte guards on both
+sides. Every byte must match the fixture's independent formula, and the
+complete output must match Clang. Assembly checks require the 64-byte local
+copy to use four high-half loads at each target, so disabling pairing fails
+the test even when the resulting scalar copies remain semantically correct.
+An inline candidate's emitted body must pair too, while its later caller
+expands the unchanged scalar summary and eliminates unread fields through
+SROA. A single assembly-emission lane puts the candidate before the caller
+to expose accidental mutation of the shared summary.
+An unobserved aggregate destination also exercises paired-copy emission with
+the source's bytes kept in a frame object by an opaque call.
+
 ## Vector-only value numbering and LICM (#2781)
 
 The C driver's default Tier 1 pipeline includes `--tier1-passes=vectors`.
@@ -201,15 +255,18 @@ native output, and the counters with the policy on and off.
 ## Integer truth round trips (#1218)
 
 The C driver's Tier 1 path runs `ir_truth_simplify` after wide-integer splitting
-and before optimizer preparation. It rewrites an integer comparison's result,
-possibly copied or sign/zero-extended, tested equal or unequal to zero into the
-original comparison or its integer complement. Copies and extensions of the
-zero operand are recognized too. The bounded walks stop at truncations,
-nonzero constants and other producers; they never complement floating-point
-predicates. The pass changes only comparison operands and predicates in the
+and before optimizer preparation. An equality test against an integer
+comparison's true encoding reuses its predicate. Inequality uses its complement.
+Against zero the choices are reversed. Bounded walks through copies and integer
+extensions on either operand establish the encoding. For example, sign-extending
+i1 to i8 and then zero-extending to i64 gives 255 for true. Reversing the
+extension kinds gives 1. Truncations, other producers and mismatched constants
+end the match. The pass changes only comparison operands and predicates in the
 lane-owned IR, before use lists and verified-analysis revisions exist. The
 optimizer then removes dead chains and verifies the resulting SSA. Its
-64-byte opcode/type candidate scan has an exact scalar twin and masked tails.
+64-byte opcode/type candidate scan uses masked tails. The `truth-encoding` IR
+pair in `test-ir-optimize` checks both constant positions, mixed extensions
+through i128 and the comparisons that must survive.
 If-conversion (#1382) runs `ir_truth_simplify_values` on its own rounds'
 columns, which also turns a select of truth values tested against zero into an
 i1 select (`c && x` as `select c, x, c`), as
@@ -302,32 +359,119 @@ return classification before applying the table-base proof (#1829).
 Four of #138's patterns in Tier 1's executed code (its record's `patterns.py`),
 each removed where it is made:
 
-- **Truth values across blocks** (`ir_thread.c`). `&&`, `||`, `!` and `?:`
-  leave a block of phis, a short pure chain that tests them and a conditional
-  branch. The C driver threads such a block after `ir_truth_simplify` and before
+- **Truth values across blocks** (`ir_thread.c`). `&&`, `||`, `!` and `?:` leave
+  a block of phis, a short pure chain that tests them and a conditional branch.
+  The C driver threads such a block after `ir_truth_simplify` and before
   if-conversion. A predecessor that jumps to it takes a copy of its chain and
   branch, the phis read as that predecessor's inputs. A predecessor with a
   conditional edge to it goes on that edge straight to the successor the chain
   chooses, where its inputs are constants (one jump where both of its edges then
   reach one block). The truth rewrite then runs again, so a copied
   `icmp ne (zext c), 0` is `c`, the branch's own comparison. The block's values
-  must be read only by itself and by its successors' phis on its edges. It is not
-  the entry or a label's block, and its chain has at most four operations, at
-  most sixteen predecessors take copies, and the rewrite runs up to four rounds
-  (`a && b && c`). A block no reachable predecessor reaches any more is left an
-  `unreachable` alone. `test-ir-optimize`
-  runs nine IR text fixtures (`ir_thread_test.c`): `&&`, `||` with `!`, a loop's
-  found flag, a value read past the test, a switch's kept edge with mapped
-  successor phis, a collapse, `a && b && c`, a label's block and a self-loop.
-  Each is verified as complete SSA, folded into a frozen digest (#2924), and
-  executed against its input after threading and after the truth rewrite and
-  the optimizer. The candidate scan is checked against its definition.
+  must be read only by itself and by its successors' phis on its edges, but for
+  one case (#2608): a phi read past the block, where each reader (an
+  instruction's block, or a phi entry's predecessor) is dominated by a successor
+  other than the entry that has the block as its only predecessor. Lua's
+  `tonumberns` is a `?:` whose join's phis are the truth value and the number it
+  set, which the arithmetic reads after the test. That successor then starts
+  with a phi that merges the number again from each predecessor that now reaches
+  it (and from the block, where the block stays), and the readers read it: SSA
+  repair over the successor's dominance subtree. Both successors may merge one
+  phi, each for the readers it dominates: `lua_geti` and `lua_seti` test
+  `luaV_fastgeti`'s `?:`, whose slot the true successor copies and the false one
+  passes to `luaV_finishget` or `luaV_finishset`. The repair is a truth value's:
+  the block's test reads none of the phis read past it, and the first phi it
+  reads is a constant on an edge that decides the test, or an extended
+  comparison on one. `op_orderI`'s `docondjump` compares `cond`, a setcc on its
+  integer and float paths, with the instruction's k bit, which no edge decides;
+  each path's copy then branches on its own comparison, and the `pc++` successor
+  merges `trap` again for the fetch. Shifts by a constant below the width are
+  chain operations (`GETARG_k(i)`), and a copy's limit of four operations leaves
+  out its constants. A data select's join is left to if-conversion: in
+  `long y = x < lo ? lo : x; return y > hi ? hi : y;` no edge decides the test
+  and no input is a comparison, and a clamp to a constant (`y > 255`) tests the
+  value it clamps. Threading either made the driver's if-conversion test's
+  `if_clamp` three conditional branches where main has two cmovs. A value of the
+  chain still may not be read past the block, and a block that looks like a
+  loop's header in block order (a predecessor past it) isn't repaired, since
+  threading it would rotate the loop; a header laid out after its body is
+  threaded, which rotates the loop exactly. A phi input from a block laid out
+  past the join doesn't refuse the repair: each of `luaV_execute`'s handlers
+  takes `trap` from its dispatch, laid out last. Whether a successor dominates a
+  reader is a walk back over predecessors from the reader's block that stops at
+  the successors the block alone enters: the reader is dominated by the one it
+  meets where it neither meets both nor reaches the block itself (through its
+  other successor), and a walk past 64 blocks refuses the repair. The rewrite
+  walks again for a reader of a phi that both successors merge. These tests are cheap and come first,
+  and no dominator tree is built: #2608's first form built one in each round
+  with a block to repair, 1,153 of them on sqlite3.c (160,053 blocks in all),
+  where the walks now visit 1,294 blocks (320 on Lua's 33 sources). A successor
+  that only the block enters and that has phis or a merge keeps a predecessor: a
+  block whose predecessors would all be redirected to its other successor is
+  left alone, its test the same constant on every edge (Lua's `checktab`), which
+  SCCP folds; #2607's rule had left such a successor's phi empty. It is not the
+  entry or a label's block, and its chain has at most four operations, at most
+  sixteen predecessors take copies, and the rewrite runs up to four rounds
+  (`a && b && c`). A next round runs where this one changed something and left a
+  block to it: by the roles that keep a round's blocks apart, or a block to
+  repair whose readers no successor dominated yet
+  (`tonumberns(a, n) && tonumberns(b, m)`: the `&&` join first, then both `?:`
+  joins, the second of which took the `&&` join's test). A block that a copy
+  alone gives a candidate's shape asks for no round of its own, as before #2608:
+  in #2608's first form such rounds were 82 of the 92 it added on sqlite3.c,
+  each a CFG and an escape scan of the whole function, and Lua's 33 repairs are
+  the same without them. A block no reachable predecessor reaches any more is
+  left an `unreachable` alone. `test-ir-optimize` runs fifty-eight IR text
+  fixtures (`ir_thread_test.c`): `&&`, `||` with `!`, a loop's found flag, a
+  truth value read past its test (left alone: the test reads it), a switch's
+  kept edge with mapped successor phis, a collapse, `a && b && c`, a label's
+  block and a self-loop; and #2608's `tonumberns`, `tonumberns && tonumberns`
+  and `tonumberns && x < y` (two rounds each), `lua_geti`'s slot read in both
+  successors (both merge it), `op_orderI`'s `cond != GETARG_k(i)` (three
+  copies, `trap` merged) and the same with the k bit's shift by a variable
+  amount (no candidate: the shift may pass the width), readers through the successor's
+  subtree and on an edge out of it, a chain value read past the test, readers
+  where both successors' paths meet, a successor with a second predecessor, a
+  loop's header (beside a `?:` join that is threaded), a kept edge, a merge in
+  each successor, a reader on a loop's back edge in the subtree, an `&&` whose
+  right side is a `?:` (one round: the copy that gives the `?:` join a
+  candidate's shape asks for no other), two repairs, one inside the other's
+  subtree, whose reads are copied, merged and passed to a call, a vector a
+  ternary intrinsic reads (verified, not executed), a repair the roles left to a
+  second round, three blocks whose redirects would strand a successor's merge or
+  phi, two whose redirects strand a successor that has neither (threaded) and
+  two whose redirects leave a successor with a predecessor of its own, a merge
+  reached by one of two redirects, one kept by the block's own edge, a data
+  select's only phi tested and read past it behind a kept edge (left alone) and
+  the same number beside a truth value (merged again and read by a select), a
+  number read past two successors that reach each other (no walk), the entry as
+  either successor (it has no phi to merge in, and it dominates every reader:
+  the other successor merges the number, or the block is left alone), a block of
+  70 phis, past a 64-byte mask, the driver's `if_clamp`, a clamp to constants, a
+  truth value that no edge decides and one compared with a value from outside
+  the block (both threaded: comparisons on their edges), a number's join whose test reads none of its phis (a comparison of
+  values from outside it, and one of constants alone, which every edge decides),
+  a number read where both successors meet (each left alone), one read two
+  blocks into the false successor's subtree, two repairs in one round whose
+  second block's number is its first phi, a loop's header refused for its later
+  back edge alone, another whose back edge is its 18th predecessor, a `?:` join
+  with a phi input from a later block (threaded: not a header), a
+  header laid out after its body (threaded: the loop rotated), and a number read
+  63 and 64 blocks of jumps past the successor, the second also on an edge from
+  it (the walk's bound: merged, then left alone twice). #2608's fixtures draw
+  their random trials from a stream of their own, so that the programs generated
+  after them stay the ones value numbering with memory's digest was frozen on.
+  Each is verified as complete SSA, folded with the pass's work (the rounds run
+  and the blocks the walks visited) into a frozen digest (#2924), and executed
+  against its input after threading and after the truth rewrite and the
+  optimizer. The candidate scan and both passes of the escape scan are checked
+  against their definitions.
 - **Stored constants** (`tier1_select.c`, `tier1_select_burs.c`). A store of a
   constant is `mov $imm, mem` at its width, an 8-byte store's where the constant
   fits a sign-extended imm32, rather than the constant's register. The candidates
-  carry it as `compare_immediate` with no stored value. Maximal munch ranks it
-  above the register's form, and the grammar has a store of `IMM` with its own
-  action. A seq_cst store's exchange still takes a register.
+  carry it as `compare_immediate` with no stored value. The grammar selects
+  the store-of-`IMM` production when the constant fits. A seq_cst store's
+  exchange still takes a register.
 - **Identities** (`BUSTER_IR_OPTIMIZE_IDENTITY`, Tier 1's alone). After SCCP, an
   integer operation that returns one of its operands is removed:
   - `x + 0`, `0 + x`, `x - 0`, `x | 0`, `x ^ 0` and a shift by zero (Lua's
@@ -358,15 +502,49 @@ between them, and at least three increments of `pc` must be in place (`add
 $0x4`). In #2768's `patterns_spilled`, a handler that calls in one arm as Lua's
 `OP_GETTABUP` does, every indirect jump but the function's first must follow
 the load of its target at once, with no reload of a loop value between them.
-In #2745's objects that a 64-byte vector's value initializes whole (a struct's,
+In #2553's `patterns_frame`, Lua's `startfunc` and `OP_JMP` (a `pc` loaded
+from the call's frame, and one moved by the instruction's offset behind a hook's
+test), no indirect jump may follow a register move and no increment of 4 may
+come right before a load through the pointer it increments; in its
+`patterns_relink`, SQLite's `sqlite3CreateIndex` list walk, no register may be
+copied into another right before a jump back. In #2553's `patterns_skip`, SQLite's `substrFunc` loops with
+`SQLITE_SKIP_UTF8`'s `if (*(z++) >= 0xc0)`, no register may be copied into
+another right before a jump back: the comparison reads `z + 1` less one, and
+`z + 1` takes `z`'s register. The oracle runs it on ASCII, two- to four-byte
+characters, stray continuation bytes and an empty text, at counts before, at
+and past the text's end. In #2745's objects that a 64-byte vector's value initializes whole (a struct's,
 a union's, a compound literal's, and a union's other member read back), no
 store of a zero immediate may be left; a volatile object and a union whose
 designator moves to another member after the vector's keep their eight. In
+#2922's selects of floating `==` and `!=` (one of each, a loop's sum of them
+and a running last match), a `cmov` of the parity flag and no `setcc` must be
+left, and in a conditional scale by `==` (`c = p[i] == t ? c * 3 : c + 1`),
+whose accumulator recurs through the select's values by an operation, the truth
+value's `setcc`s and no parity `cmov`. In #2932's two-arm accumulations,
+`if (p[i] == t) c += 5; else c += 1`, integer and floating equality choose the
+increment independently of the accumulator. The shape check follows the
+returned register through the loop and requires exactly one arithmetic
+operation and no conditional move on that dependency. The execution oracle
+covers empty loops, both outcomes, unsigned wraparound, NaNs and signed zeros.
+In #2784's `patterns_gsub`, Lua's `str_gsub` loop, no register may be
+stored back into the memory the instruction before loaded it from:
 #2784's `patterns_gsub`, Lua's `str_gsub` loop, no register may be stored back
-into the memory the instruction before loaded it from. #2870's
+into the memory the instruction before loaded it from. In #2843's conditional
+sums, `s += p[i] > 0 ? p[i] : 1` over an `int`, an `unsigned` and an
+`unsigned short` array, whose select reads the load's register for its
+extension, each must have a cmov and no register moved into another. #2870's
 `patterns_sector`, SQLite's `pagerWriteLargeSector` cut down, leaves out a
 store into a slot two blocks after its reload, which the code's certificate
-must prove from the run's entries:
+must prove from the run's entries. #1344's compare-to-blend chains at all four
+mask widths, and its byte-compress chain, keep their masks in opmask registers
+without a round trip through a general register. A mask shared by two consumers
+and an integer return retains the one move needed for the return. Independent
+byte-level expectations cover every mask bit, unaligned buffers, integer XOR
+and narrowing followed by zero extension. #3479's `int`-indexed clamp, which
+vectorizes at znver5, runs at lengths around its 16 lanes and negative ones;
+its scalar loop, the one holding its `cmov`s, must have no sign extension and
+no stack access, and no shift in it may take its count in `cl`:
+
 
 ```sh
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/driver/tier1_patterns.c -o build/test-driver-tier1-patterns && ./build/test-driver-tier1-patterns build/compiler "$(command -v clang)"
@@ -376,6 +554,13 @@ The program measurements (speedtest1 and Lua's five scripts against
 #138's record) are in buster-performance, as #2554 asks.
 
 ## Address-arithmetic selection regressions
+
+For a single-use scaled index plus a signed 32-bit displacement, Tier 1 can
+put the displacement, the scale and the optional base in one LEA. An index-only
+`2*x + disp8` has a one-cycle dependency on Zen 5. Duplicating the index as a
+base saves three bytes but takes two cycles. The 32-bit form keeps the low
+32 bits of the sum. Two native
+operand rows cover the index-only encodings (#2700).
 
 `test-tier1-select` includes `tier1_address_arithmetic_test.c` (#1217) on
 both the scalar and bottom-up paths. It checks every power-of-two multiply
@@ -423,7 +608,7 @@ and kept, its value the accesses' base, where the returned sum does.
 A direct symbol's address folds into its memory operands rip-relative
 (#2573, [the selection guide](../tier1-selection.md)). `test-tier1-emit`'s
 `tier1_symbol_fold_test.c` plans a function of a direct, a GOT, a local-exec
-and an initial-exec symbol by both paths with the access column: the direct
+and an initial-exec symbol with the access column: the direct
 symbol's load, store, byte comparison and word comparison fused with a branch
 fold it from another block, no node computes its address, and the others keep
 their sequences; without the column every symbol folds and the consumer, given
@@ -431,8 +616,15 @@ it, refuses the plan. The code certifies and runs natively with its `PC32`,
 GOT and thread-pointer references resolved by the test, the comparisons'
 addends covering their immediates. Its repeated-access fixture (#2601) has the
 lowering's three symbol addresses and index extensions for three indexed
-accesses of one table in one block: every access reads the first of each, by
-both paths, and the code has one `lea` and runs natively. `tests/driver/tier1_symbols.c` is the
+accesses of one table in one block: every access reads the first of each, and
+the code has one `lea` and runs natively; with the index's
+sign extensions, which the parameter's signed storage holds, every access
+reads the parameter itself (#2843). `tier1_extension_test.c` loads a byte, a
+word or a doubleword with two uses, a comparison and an extension to I64
+that a select reads, in one block and across a branch: the
+select reads the load wherever its storage holds the extension, a word's
+sign extension stays its own, and a load the extension alone reads is its
+`movsx`'s operand; each runs natively against its oracle. `tests/driver/tier1_symbols.c` is the
 standalone native regression, run by `tools/ci/correctness.tests`: every
 width's loads, stores, comparisons with an immediate after the displacement
 field and branches on them, the operations that take a memory operand,

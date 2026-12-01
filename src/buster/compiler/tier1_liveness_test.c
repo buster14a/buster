@@ -305,7 +305,7 @@ static void tier1_liveness_test_fold(Tier1LivenessTest* test)
             arena_release(&tiny);
             tier1_liveness_test_expect(test, tier1_liveness_build(&plan, &test->right, &test->right, &rejected) == TIER1_LIVENESS_INVALID, "same output and scratch arena is rejected");
             IrFunction oversized = function;
-            oversized.instruction_count = BUSTER_TIER1_ALLOCATE_MAX_INTERVALS + 1;
+            oversized.instruction_count = BUSTER_TIER1_ALLOCATE_MAX_INPUTS + 1;
             Tier1SelectPlan oversized_plan = plan;
             oversized_plan.function = &oversized;
             tier1_liveness_test_expect(test, tier1_liveness_build(&oversized_plan, &test->right, &test->scratch, &rejected) == TIER1_LIVENESS_LIMIT, "oversized instruction count fails before reading borrowed columns");
@@ -476,6 +476,169 @@ static void tier1_liveness_test_cfg(Tier1LivenessTest* test, uint32_t blocks, ui
         }
     }
     tier1_liveness_test_expect(test, valid, "random accepted cyclic CFG completed");
+}
+
+// #1379's batches (tier1_liveness_batch) prove 16 nodes at a time and leave the rest to each node's own checks: a
+// planted error at every node of a function of several batches and blocks must give the plan's verdict, and the first
+// of two errors must decide it, wherever they fall in their batches. The function is tier1_liveness_test_cfg's shape
+// with fixed branches: each block's NOT of the first parameter, ADD of that and the second, and ICMP the CBR folds.
+static void tier1_liveness_test_batches(Tier1LivenessTest* test, uint32_t blocks, bool joins)
+{
+    arena_pop_to(&test->input, 0);
+    // With `joins`, each block after the second starts with a phi of the first parameter from its one predecessor,
+    // which its NOT reads.
+    const uint32_t phis = joins && blocks > 2 ? blocks - 2 : 0;
+    const IrSizes sizes = { .instruction_count = 3 + (blocks - 1) * 4 + phis, .block_count = blocks, .parameter_count = 2, .extra_count = phis * 2 };
+    IrFunction function;
+    bool valid = ir_create(&test->input, &sizes, &function) == IR_OK;
+    if (valid)
+    {
+        function.result_type = IR_I64;
+        function.parameter_types[0] = IR_I64;
+        function.parameter_types[1] = IR_I64;
+        tier1_liveness_test_node(&function, 0, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        tier1_liveness_test_node(&function, 1, IR_PARAM, IR_I64, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        tier1_liveness_test_node(&function, 2, IR_BR, IR_VOID, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        uint32_t first = 3;
+        for (uint32_t block = 1; block < blocks; block += 1)
+        {
+            function.block_offsets[block] = first;
+            uint32_t source = 0;
+            if (joins && block > 1)
+            {
+                const uint32_t join = (block - 2) * 2;
+                function.extra[join] = block - 1;
+                function.extra[join + 1] = 0;
+                tier1_liveness_test_node(&function, first, IR_PHI, IR_I64, join, 1, BUSTER_IR_NONE);
+                source = first;
+                first += 1;
+            }
+            tier1_liveness_test_node(&function, first, IR_NOT, IR_I64, source, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            tier1_liveness_test_node(&function, first + 1, IR_ADD, IR_I64, first, 1, BUSTER_IR_NONE);
+            tier1_liveness_test_node(&function, first + 2, IR_ICMP, IR_I1, 0, 1, IR_ULT);
+            if (block + 1 < blocks)
+            {
+                tier1_liveness_test_node(&function, first + 3, IR_CBR, IR_VOID, first + 2, block + 1, 1);
+            }
+            else
+            {
+                tier1_liveness_test_node(&function, first + 3, IR_RET, IR_VOID, first + 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            }
+            first += 4;
+        }
+        function.block_offsets[blocks] = function.instruction_count;
+    }
+    Tier1SelectPlan plan;
+    IrCfg cfg;
+    valid = valid && tier1_liveness_test_plan(test, &function, &plan, &cfg);
+    const uint32_t count = function.instruction_count;
+    const uint64_t scratch_mark = test->scratch.length;
+    // The straight-line consumer refuses a phi (its first is node 7, in the third block), and takes the rest.
+    const Tier1LivenessError straight_valid = phis != 0 ? TIER1_LIVENESS_UNSUPPORTED : TIER1_LIVENESS_OK;
+    tier1_liveness_test_expect(test, !valid || tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_OK, "the batches' fixture plan is valid for the CFG consumer");
+    tier1_liveness_test_expect(test, !valid || tier1_liveness_validate_plan(&plan, &test->scratch, false) == straight_valid, "the straight-line consumer refuses the fixture's phis alone");
+    // A node with an effective use, and the nodes with none of the CFG consumer's own kinds of rule.
+    uint32_t covered_value = BUSTER_IR_NONE;
+    for (uint32_t node = 0; valid && node < count; node += 1)
+    {
+        covered_value = covered_value == BUSTER_IR_NONE && plan.covered[node] != 0 ? node : covered_value;
+    }
+    tier1_liveness_test_expect(test, !valid || blocks < 3 || covered_value != BUSTER_IR_NONE, "the batches' fixture folds a comparison into its branch");
+    uint32_t planted = 0;
+    for (uint32_t node = 0; valid && node < count; node += 1)
+    {
+        const bool ordinary = function.op[node] != IR_PARAM && function.op[node] != IR_PHI;
+        // Two covers.
+        const uint8_t cover = plan.covered[node];
+        plan.covered[node] = 2;
+        tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_INVALID, "a node covered twice is refused in any lane");
+        plan.covered[node] = cover;
+        // A pattern of a call's rule on an operation that is no call.
+        const uint8_t rule = plan.patterns[node].rule;
+        plan.patterns[node].rule = TIER1_RULE_CALL;
+        tier1_liveness_test_expect(test, !ordinary || tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_INVALID, "a call's rule on another operation is refused in any lane");
+        // A division by a register, which the straight-line consumer doesn't take, and an error after it.
+        plan.patterns[node].rule = TIER1_RULE_DIVIDE;
+        if (ordinary && cover == 0 && phis == 0)
+        {
+            tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, false) == TIER1_LIVENESS_UNSUPPORTED, "a division by a register is the CFG consumer's in any lane");
+            for (uint32_t later = node + 1; later < count; later += 7)
+            {
+                const uint8_t saved = plan.covered[later];
+                plan.covered[later] = 2;
+                tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, false) == TIER1_LIVENESS_UNSUPPORTED, "an earlier node's refusal decides over a later node's error");
+                plan.covered[later] = saved;
+            }
+            for (uint32_t earlier = 0; earlier < node; earlier += 5)
+            {
+                const uint8_t saved = plan.covered[earlier];
+                plan.covered[earlier] = 2;
+                tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, false) == TIER1_LIVENESS_INVALID, "an earlier node's error decides over a later node's refusal");
+                plan.covered[earlier] = saved;
+            }
+        }
+        plan.patterns[node].rule = rule;
+        // A phi's own pattern: uncovered, of the phi rule.
+        if (function.op[node] == IR_PHI)
+        {
+            plan.covered[node] = 1;
+            tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_INVALID, "a covered phi is refused in any lane");
+            // Its reader, the NOT after it, would refuse its own type: the phi's error comes first.
+            const uint8_t reader = function.type[node + 1];
+            function.type[node + 1] = IR_I128;
+            tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_INVALID, "a covered phi's error decides over its reader's refusal");
+            function.type[node + 1] = reader;
+            plan.covered[node] = cover;
+            plan.patterns[node].rule = TIER1_RULE_ROW;
+            tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_INVALID, "a phi of another rule is refused in any lane");
+            plan.patterns[node].rule = rule;
+        }
+        // A float, which the CFG consumer alone takes, and a 128-bit integer, which neither does.
+        const uint8_t type = function.type[node];
+        if (ordinary && type != IR_VOID)
+        {
+            function.type[node] = IR_F32;
+            tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_OK, "a float is the CFG consumer's in any lane");
+            tier1_liveness_test_expect(test, phis != 0 || tier1_liveness_validate_plan(&plan, &test->scratch, false) == TIER1_LIVENESS_UNSUPPORTED, "a float isn't the straight-line consumer's in any lane");
+            function.type[node] = IR_I128;
+            tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_UNSUPPORTED, "a 128-bit integer is neither consumer's in any lane");
+            function.type[node] = type;
+        }
+        // A slice that ends before it begins.
+        const uint32_t begin = plan.effective_use_offsets[node];
+        const uint32_t end = plan.effective_use_offsets[node + 1];
+        if (begin != 0)
+        {
+            plan.effective_use_offsets[node + 1] = begin - 1;
+            tier1_liveness_test_expect(test, tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_INVALID, "an unordered use slice is refused in any lane");
+            plan.effective_use_offsets[node + 1] = end;
+        }
+        // Each effective use's value: the node itself, a void one, a covered one, one past the function, and one of a
+        // later block, which the CFG consumer alone takes.
+        for (uint32_t use = begin; use < end; use += 1)
+        {
+            const uint32_t value = plan.effective_use_values[use];
+            const uint32_t block = cfg.instruction_blocks[node];
+            const uint32_t values[] = { node, 2, covered_value, count, count - 2 };
+            for (uint32_t k = 0; k < sizeof(values) / sizeof(values[0]); k += 1)
+            {
+                plan.effective_use_values[use] = values[k];
+                // The last block's comparison, which its return doesn't fold: before the node, or in a later block.
+                const bool before = k == 4 && values[k] < node;
+                const bool beyond = k == 4 && values[k] >= function.block_offsets[block + 1];
+                const Tier1LivenessError cfg_error = tier1_liveness_validate_plan(&plan, &test->scratch, true);
+                tier1_liveness_test_expect(test, cfg_error == (before || beyond ? TIER1_LIVENESS_OK : TIER1_LIVENESS_INVALID), "a use's value is ordered, uncovered, typed and within the function in any lane");
+                tier1_liveness_test_expect(test, k != 4 || phis != 0 || tier1_liveness_validate_plan(&plan, &test->scratch, false) == (before ? TIER1_LIVENESS_OK : TIER1_LIVENESS_INVALID), "the straight-line consumer takes no later block's value");
+                planted += 1;
+            }
+            plan.effective_use_values[use] = value;
+        }
+    }
+    tier1_liveness_test_expect(test, !valid || planted >= count, "the batches' fixture planted its uses' errors");
+    tier1_liveness_test_expect(test, test->scratch.length == scratch_mark, "plan validation restores its scratch");
+    tier1_liveness_test_expect(test, !valid || tier1_liveness_validate_plan(&plan, &test->scratch, true) == TIER1_LIVENESS_OK, "the batches' fixture is restored after each planted error");
+    tier1_liveness_test_expect(test, !valid || tier1_liveness_validate_plan(&plan, &test->scratch, false) == straight_valid, "the batches' fixture is restored for the straight-line consumer");
+    tier1_liveness_test_expect(test, valid, "batches' fixture completed");
 }
 
 static void tier1_liveness_test_many_values(Tier1LivenessTest* test, uint32_t count)
@@ -798,25 +961,24 @@ static void tier1_liveness_test_narrow(Tier1LivenessTest* test)
             Tier1Liveness vector;
             if (tier1_liveness_test_build(test, &plan, &cfg, &vector))
             {
+                // The I64 zero extension is the I16's register (#2843): the I16 has its store and the extension, and its
+                // canonical storage is zero past its 16 bits, so the return reads it, and nothing computes the extension.
                 const uint32_t expected_values[] =
                 {
                     0,
                     1,
                     3,
-                    5,
                 };
                 const uint32_t expected_starts[] =
                 {
                     0,
                     3,
                     7,
-                    11,
                 };
                 const uint32_t expected_ends[] =
                 {
                     9,
                     7,
-                    11,
                     13,
                 };
                 const uint32_t expected_offsets[] =
@@ -825,7 +987,6 @@ static void tier1_liveness_test_narrow(Tier1LivenessTest* test)
                     2,
                     3,
                     5,
-                    6,
                 };
                 const uint32_t expected_uses[] =
                 {
@@ -833,16 +994,16 @@ static void tier1_liveness_test_narrow(Tier1LivenessTest* test)
                     8,
                     6,
                     8,
-                    10,
                     12,
                 };
                 const Tier1AllocationInput* allocation = &vector.allocation;
-                tier1_liveness_test_expect(test, allocation->count == 4 && allocation->use_count == 6 && vector.cross_block_values == 2, "narrow definitions and cross-block uses retain ordinary GPR intervals");
-                if (allocation->count == 4 && allocation->use_count == 6)
+                tier1_liveness_test_expect(test, allocation->count == 3 && allocation->use_count == 5 && vector.cross_block_values == 2, "narrow definitions and cross-block uses retain ordinary GPR intervals");
+                if (allocation->count == 3 && allocation->use_count == 5)
                 {
-                    tier1_liveness_test_expect(test, memcmp(allocation->values, expected_values, sizeof(expected_values)) == 0 && memcmp(allocation->starts, expected_starts, sizeof(expected_starts)) == 0 && memcmp(allocation->ends, expected_ends, sizeof(expected_ends)) == 0, "narrow load and widening have exact use-before-definition endpoints");
+                    tier1_liveness_test_expect(test, memcmp(allocation->values, expected_values, sizeof(expected_values)) == 0 && memcmp(allocation->starts, expected_starts, sizeof(expected_starts)) == 0 && memcmp(allocation->ends, expected_ends, sizeof(expected_ends)) == 0, "narrow load and widened value have exact use-before-definition endpoints");
                     tier1_liveness_test_expect(test, memcmp(allocation->use_offsets, expected_offsets, sizeof(expected_offsets)) == 0 && memcmp(allocation->use_positions, expected_uses, sizeof(expected_uses)) == 0, "narrow selected uses are neither dropped nor fabricated");
                 }
+                tier1_liveness_test_expect(test, plan.covered[5] != 0 && plan.patterns[6].values[0] == 3, "the return reads the I16's register for its zero extension (#2843)");
                 tier1_liveness_test_expect(test, tier1_select_width(IR_I8) == 4 && tier1_select_width(IR_I16) == 4 && plan.patterns[1].width == 1 && plan.patterns[4].width == 2, "narrow register storage is separate from source memory width");
             }
         }
@@ -951,6 +1112,12 @@ static int run_tier1_liveness_tests(int argc, char** argv)
         for (uint32_t i = 0; i < sizeof(boundaries) / sizeof(boundaries[0]); i += 1)
         {
             tier1_liveness_test_many_values(&test, boundaries[i]);
+        }
+        const uint32_t batch_blocks[] = { 2, 5, 9, 12, 40 };
+        for (uint32_t i = 0; i < sizeof(batch_blocks) / sizeof(batch_blocks[0]); i += 1)
+        {
+            tier1_liveness_test_batches(&test, batch_blocks[i], false);
+            tier1_liveness_test_batches(&test, batch_blocks[i], true);
         }
         tier1_liveness_test_guards(&test);
         tier1_liveness_test_calls(&test);

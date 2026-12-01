@@ -28,6 +28,14 @@ static bool check_test_literal_table_source(char* source, uint64_t capacity, con
         {
             used += snprintf(source + used, capacity - (uint64_t)used, "%d%s", (int)(i % 128) - 64, separator);
         }
+        else if (form == 8 || form == 9)
+        {
+            static const char* const signed_values[] = { "-0", "-1", "-0x7F", "-128", "-0X80", "127", "0x00",
+                                                         "-0\\" "\n" "77", "0x0\\" "\n" "fL", "-0x0000000000000080" };
+            static const char* const unsigned_values[] = { "-0", "-0x00", "0", "0xFF", "255" };
+            const char* spelling = form == 8 ? signed_values[i % BUSTER_ARRAY_LENGTH(signed_values)] : unsigned_values[i % BUSTER_ARRAY_LENGTH(unsigned_values)];
+            used += snprintf(source + used, capacity - (uint64_t)used, "%s%s", spelling, separator);
+        }
         else if (form == 2)
         {
             used += snprintf(source + used, capacity - (uint64_t)used, "-0x123456789L%s", separator);
@@ -99,7 +107,7 @@ static void check_test_literal_table_case(CheckTest* test, const char* source, b
         CheckDeferred deferred = { .fail_after_replay = path == 4 };
         const PPOptions preprocessing = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
         const ParseOptions parsing = { .scalar = path == 1 };
-        const CheckOptions checking = { .scalar = path == 1 };
+        const CheckOptions checking = { 0 };
         bool ready = output.base != NULL && scratch.base != NULL && intern_initialize(&identifiers) &&
                      pp_initialize(&pp, &preprocessing, &identifiers) && parse_initialize(&parser, &parsing, preprocessing.language) &&
                      pp_run_source(&pp, "literal-table.c", (const uint8_t*)source, strlen(source)) && parse_translation_unit(&parser, &pp) &&
@@ -152,6 +160,32 @@ static void check_test_literal_table_case(CheckTest* test, const char* source, b
     }
 }
 
+// check_literal_table_shape's grammar a token at a time: a number after a comma or a minus, a minus after a comma, a
+// comma after a number, the list neither empty nor ending in a minus; the numbers' count, or 0.
+static uint32_t check_test_literal_shape_reference(const uint8_t* kinds, uint32_t count)
+{
+    uint32_t numbers = 0;
+    uint8_t previous = PARSE_KIND_COMMA;
+    bool valid = count != 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint8_t kind = kinds[i];
+        valid &= (kind == PARSE_KIND_NUMBER && (previous == PARSE_KIND_COMMA || previous == PARSE_KIND_MINUS)) ||
+                 (kind == PARSE_KIND_MINUS && previous == PARSE_KIND_COMMA) || (kind == PARSE_KIND_COMMA && previous == PARSE_KIND_NUMBER);
+        numbers += kind == PARSE_KIND_NUMBER;
+        previous = kind;
+    }
+    return valid && previous != PARSE_KIND_MINUS ? numbers : 0;
+}
+
+static uint32_t check_test_literal_draw(uint64_t* state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    return (uint32_t)(*state >> 32);
+}
+
 static void check_test_literal_table_shapes(CheckTest* test)
 {
     const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
@@ -167,28 +201,58 @@ static void check_test_literal_table_shapes(CheckTest* test)
             kinds[i] = i % 3 == 0 ? PARSE_KIND_MINUS : i % 3 == 1 ? PARSE_KIND_NUMBER : PARSE_KIND_COMMA;
         }
         const uint32_t expected = count % 3 == 1 ? 0 : (count + 1) / 3;
-        check_test_expect(test, check_literal_table_shape(kinds, 0, count, true) == expected && check_literal_table_shape(kinds, 0, count, false) == expected,
+        check_test_expect(test, check_literal_table_shape(kinds, 0, count) == expected,
                           "literal grammar carries minus/number/comma state across every guarded tail");
         for (uint32_t at = 0; at < count; at += 17)
         {
             const uint8_t saved = kinds[at];
             kinds[at] = PARSE_KIND_PLUS;
-            check_test_expect(test, check_literal_table_shape(kinds, 0, count, true) == 0 && check_literal_table_shape(kinds, 0, count, false) == 0,
+            check_test_expect(test, check_literal_table_shape(kinds, 0, count) == 0,
                               "nonliteral operators make the whole table retain general checking");
             kinds[at] = saved;
         }
     }
+    // Lists of numbers, commas and minuses, mostly well formed: each token, with one chance in 24, takes a kind its
+    // predecessor doesn't allow (a number after a number, a comma after a comma or a minus, a minus after a number or a
+    // minus), at every length to 257 and so at every lane of the 64-token blocks, against the grammar's reading.
+    uint32_t accepted = 0;
+    uint32_t refused = 0;
+    bool same = true;
+    // Its own generator, so that the tests after it draw what they drew before (generated fixtures are keyed by source).
+    uint64_t state = UINT64_C(0x9e3779b97f4a7c15);
+    for (uint32_t trial = 0; ready && trial < 2048; trial += 1)
+    {
+        const uint32_t count = trial % 258;
+        uint8_t* kinds = mapping + page - count;
+        uint8_t previous = PARSE_KIND_COMMA;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const uint8_t allowed = previous == PARSE_KIND_NUMBER ? PARSE_KIND_COMMA : check_test_literal_draw(&state) % 4 == 0 && previous == PARSE_KIND_COMMA ? PARSE_KIND_MINUS : PARSE_KIND_NUMBER;
+            const uint8_t wrong = previous == PARSE_KIND_NUMBER ? (check_test_literal_draw(&state) % 2 == 0 ? PARSE_KIND_NUMBER : PARSE_KIND_MINUS) :
+                                  previous == PARSE_KIND_MINUS ? (check_test_literal_draw(&state) % 2 == 0 ? PARSE_KIND_COMMA : PARSE_KIND_MINUS) : PARSE_KIND_COMMA;
+            kinds[i] = check_test_literal_draw(&state) % 24 == 0 ? wrong : allowed;
+            previous = kinds[i];
+        }
+        const uint32_t expected = check_test_literal_shape_reference(kinds, count);
+        same &= check_literal_table_shape(kinds, 0, count) == expected;
+        accepted += expected != 0;
+        refused += count != 0 && expected == 0;
+    }
+    check_test_expect(test, same, "literal grammar: the 64-token blocks read random lists as the grammar does at every length");
+    check_test_expect(test, accepted != 0 && refused != 0, "literal grammar: the random lists reach both verdicts");
     if (mapping != MAP_FAILED)
     {
         munmap(mapping, page * 2);
     }
 }
 
-// An independent recursive reading of check_literal_table_rows's grammar: `{ list }` rows of exactly `columns` numbers.
-static uint32_t check_test_literal_rows_reference(const uint8_t* kinds, uint32_t count, uint32_t columns)
+// An independent recursive reading of check_literal_table_rows's grammar: `{ list }` rows of exactly `columns` numbers, or
+// with `exact` false from 1 to `columns`; the numbers' count, or 0, and the rows' in `rows_found`.
+static uint32_t check_test_literal_rows_reference(const uint8_t* kinds, uint32_t count, uint32_t columns, bool exact, uint64_t* rows_found)
 {
     uint32_t at = 0;
     uint32_t numbers = 0;
+    uint64_t rows = 0;
     bool valid = count != 0 && columns != 0;
     while (valid && at < count)
     {
@@ -210,28 +274,33 @@ static uint32_t check_test_literal_rows_reference(const uint8_t* kinds, uint32_t
                 valid = valid && at < count && kinds[at] == PARSE_KIND_R_BRACE;
             }
         }
-        valid = valid && at < count && row == columns;
+        valid = valid && at < count && row != 0 && (exact ? row == columns : row <= columns);
         at += 1;
         numbers += row;
+        rows += 1;
         if (valid && at < count)
         {
             valid = kinds[at] == PARSE_KIND_COMMA;
             at += 1;
         }
     }
+    *rows_found = valid ? rows : 0;
     return valid ? numbers : 0;
 }
 
-// Writes a random table of `rows` rows of `columns` items (an optional minus, a number) with random inner and outer
+// Writes a random table of `rows` rows of `columns` items, or with `short_rows` of 1 to `columns`, (an optional minus, a number) with random inner and outer
 // trailing commas into `kinds`, and returns its length.
-static uint32_t check_test_literal_rows_stream(CheckTest* test, uint8_t* kinds, uint32_t rows, uint32_t columns)
+static uint32_t check_test_literal_rows_stream(CheckTest* test, uint8_t* kinds, uint32_t rows, uint32_t columns, bool short_rows, uint32_t* numbers)
 {
     uint32_t length = 0;
+    *numbers = 0;
     for (uint32_t r = 0; r < rows; r += 1)
     {
+        const uint32_t row = short_rows ? 1 + check_test_random(test) % columns : columns;
         kinds[length] = PARSE_KIND_L_BRACE;
         length += 1;
-        for (uint32_t c = 0; c < columns; c += 1)
+        *numbers += row;
+        for (uint32_t c = 0; c < row; c += 1)
         {
             if (check_test_random(test) % 4 == 0)
             {
@@ -240,7 +309,7 @@ static uint32_t check_test_literal_rows_stream(CheckTest* test, uint8_t* kinds, 
             }
             kinds[length] = PARSE_KIND_NUMBER;
             kinds[length + 1] = PARSE_KIND_COMMA;
-            length += c + 1 < columns || check_test_random(test) % 3 == 0 ? 2 : 1;
+            length += c + 1 < row || check_test_random(test) % 3 == 0 ? 2 : 1;
         }
         kinds[length] = PARSE_KIND_R_BRACE;
         kinds[length + 1] = PARSE_KIND_COMMA;
@@ -249,9 +318,9 @@ static uint32_t check_test_literal_rows_stream(CheckTest* test, uint8_t* kinds, 
     return length;
 }
 
-// check_literal_table_rows's SIMD grammar equals its scalar twin, and both equal the recursive reading, on random tables of
-// rows (every brace, minus and trailing comma at every block edge) and on single-token mutations of them, each ending at a
-// protected page.
+// check_literal_table_rows's SIMD grammar equals the recursive reading, exact and with short rows, on random tables of
+// full and short rows (every brace, minus and trailing comma at every block edge) and on single-token mutations of them,
+// each ending at a protected page.
 static void check_test_literal_table_rows_shapes(CheckTest* test)
 {
     static const uint8_t alphabet[] = { PARSE_KIND_NUMBER, PARSE_KIND_COMMA, PARSE_KIND_MINUS, PARSE_KIND_L_BRACE, PARSE_KIND_R_BRACE, PARSE_KIND_PLUS };
@@ -264,12 +333,16 @@ static void check_test_literal_table_rows_shapes(CheckTest* test)
     bool same = true;
     bool counted = true;
     bool mutated = false;
+    bool shortened = false;
     for (uint32_t trial = 0; ready && trial < 3000; trial += 1)
     {
         const uint32_t columns = 1 + check_test_random(test) % (trial % 5 == 0 ? 17 : 5);
         const uint32_t most = (uint32_t)(sizeof(stream) - 2) / (3 * columns + 3);
         const uint32_t rows = 1 + check_test_random(test) % (most < 48 ? most : 48);
-        uint32_t length = check_test_literal_rows_stream(test, stream, rows, columns);
+        const bool short_rows = trial % 3 == 1;
+        const bool exact = trial / 4 % 2 == 0;
+        uint32_t numbers = 0;
+        uint32_t length = check_test_literal_rows_stream(test, stream, rows, columns, short_rows, &numbers);
         const uint32_t mutation = trial % 4;
         if (mutation != 0 && length > 0)
         {
@@ -293,24 +366,26 @@ static void check_test_literal_table_rows_shapes(CheckTest* test)
         }
         uint8_t* kinds = mapping + page - length;
         memcpy(kinds, stream, length);
-        const uint32_t expected = check_test_literal_rows_reference(kinds, length, columns);
-        const uint32_t vector = check_literal_table_rows(kinds, 0, length, columns, false);
-        const uint32_t scalar = check_literal_table_rows(kinds, 0, length, columns, true);
-        same = same && vector == scalar && scalar == expected;
-        counted = counted && (mutation != 0 || expected == rows * columns);
+        uint64_t expected_rows = 0;
+        uint64_t found_rows = 0;
+        const uint32_t expected = check_test_literal_rows_reference(kinds, length, columns, exact, &expected_rows);
+        same = same && check_literal_table_rows(kinds, 0, length, columns, exact, &found_rows) == expected && found_rows == expected_rows;
+        counted = counted && (mutation != 0 || (exact && short_rows) || (expected == numbers && expected_rows == rows));
+        shortened = shortened || (mutation == 0 && short_rows && !exact && expected != 0 && expected != rows * columns);
         mutated = mutated || (mutation != 0 && expected == 0);
         for (uint32_t prefix = length > 192 ? length - 192 : 0; same && trial % 16 == 0 && prefix < length; prefix += 1)
         {
             uint8_t* tail = mapping + page - prefix;
             memmove(tail, kinds, prefix);
-            same = check_literal_table_rows(tail, 0, prefix, columns, false) == check_literal_table_rows(tail, 0, prefix, columns, true) &&
-                   check_literal_table_rows(tail, 0, prefix, columns, true) == check_test_literal_rows_reference(tail, prefix, columns);
+            same = check_literal_table_rows(tail, 0, prefix, columns, exact, &found_rows) ==
+                   check_test_literal_rows_reference(tail, prefix, columns, exact, &expected_rows) && found_rows == expected_rows;
             memcpy(kinds, stream, length);
         }
     }
-    check_test_expect(test, same, "rows grammar: SIMD blocks, scalar twin and the recursive reading agree on tables, mutations and every guarded tail");
-    check_test_expect(test, counted && mutated, "rows grammar: unmutated tables count rows times columns, and mutations reach refusals");
-    check_test_expect(test, check_literal_table_rows(stream, 0, 0, 4, false) == 0 && check_literal_table_rows(stream, 0, 0, 4, true) == 0,
+    check_test_expect(test, same, "rows grammar: SIMD blocks and the recursive reading agree on tables, mutations and every guarded tail");
+    check_test_expect(test, counted && mutated && shortened, "rows grammar: unmutated tables count their rows and numbers, short rows included, and mutations reach refusals");
+    uint64_t empty_rows = 0;
+    check_test_expect(test, check_literal_table_rows(stream, 0, 0, 4, false, &empty_rows) == 0,
                       "rows grammar: an empty table is ineligible");
     if (mapping != MAP_FAILED)
     {
@@ -321,6 +396,7 @@ static void check_test_literal_table_rows_shapes(CheckTest* test)
 // A file-scope table of `rows` rows of `columns` elements of `type` (#1383). Form 0 spells unsigned values as
 // check_test_literal_table_source does, 1 signed ones, 2 floating ones; each fallback form changes one row: 3 shortens
 // it, 4 nests every row once more (`table[][2][columns]`), 5 designates its element, 6 designates the row and 7 adds.
+// Forms 8 and 9 shorten every row (zeros after it): 8 to 1 + 5r mod `columns` items, 9 to one.
 static bool check_test_literal_rows_source(char* source, uint64_t capacity, const char* type, uint32_t rows, uint32_t columns, uint32_t form, bool sized)
 {
     int used = snprintf(source, capacity, "#define V 13\n%s table[", type);
@@ -336,7 +412,7 @@ static bool check_test_literal_rows_source(char* source, uint64_t capacity, cons
     {
         const bool changed = r == 7;
         used += snprintf(source + used, capacity - (uint64_t)used, form == 6 && changed ? "[7]={" : form == 4 ? "{{" : "{");
-        const uint32_t length = form == 3 && changed ? columns - 1 : columns;
+        const uint32_t length = form == 3 && changed ? columns - 1 : form == 8 ? 1 + r * 5 % columns : form == 9 ? 1 : columns;
         for (uint32_t c = 0; c < length && used > 0 && (uint64_t)used < capacity; c += 1)
         {
             const uint32_t i = r * columns + c;
@@ -428,6 +504,62 @@ static bool check_test_literal_records_source(char* source, uint64_t capacity, u
     return used > 0 && (uint64_t)used < capacity;
 }
 
+// Each spelling ends at the guard page. Exercise the source type's unary minus
+// before conversion to the destination, and reject forms that need the ordinary checker.
+static void check_test_literal_table_radices(CheckTest* test, uint8_t* guard)
+{
+    static const struct
+    {
+        const char* spelling;
+        uint64_t bits;
+        uint8_t width;
+        bool negative;
+        bool is_signed;
+        bool valid;
+    } cases[] = {
+        { "0B1'0000000", (uint64_t)-128, 8, true, true, true },
+        { "0o377u", 255, 8, false, false, true },
+        { "020000000000", UINT32_C(0x80000000), 64, true, false, true },
+        { "0xffffffff", 1, 8, true, true, true },
+        { "0xffffffffL", (uint64_t)-INT64_C(4294967295), 64, true, true, true },
+        { "1ULL", UINT64_MAX, 64, true, false, true },
+        { "0xffff'ffff'ffff'ffffllu", UINT64_MAX, 64, false, false, true },
+        { "18446744073709551615", UINT64_MAX, 64, false, false, true },
+        { "19000000000000000000u", 0, 64, false, false, false },
+        { "18446744073709551616u", 0, 64, false, false, false },
+        { "0x10000000000000000", 0, 64, false, false, false },
+        { "128", 0, 8, false, true, false },
+        { "129", 0, 8, true, true, false },
+        { "1", 0, 64, true, false, false },
+        { "0x'ff", 0, 8, false, false, false },
+        { "12''34", 0, 32, false, false, false },
+        { "12'u", 0, 32, false, false, false },
+        { "1uLl", 0, 64, false, false, false },
+        { "42uwb", 0, 64, false, false, false },
+        { "42.0", 0, 64, false, false, false },
+    };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
+    {
+        const uint32_t length = (uint32_t)strlen(cases[i].spelling);
+        uint8_t* spelling = guard - length;
+        memcpy(spelling, cases[i].spelling, length);
+        uint64_t bits = 0;
+        const bool valid = check_literal_table_value(spelling, length, cases[i].negative, cases[i].width, cases[i].is_signed, &bits);
+        check_test_expect(test, valid == cases[i].valid && (!valid || bits == cases[i].bits), "guarded table spelling preserves its type, range and suffix");
+    }
+    for (uint32_t zeros = 0; zeros <= 129; zeros += 1)
+    {
+        const uint32_t length = 2 + zeros + 4;
+        uint8_t* spelling = guard - length;
+        memcpy(spelling, "0x", 2);
+        memset(spelling + 2, '0', zeros);
+        memcpy(spelling + 2 + zeros, "1'fU", 4);
+        uint64_t bits = 0;
+        const bool valid = check_literal_table_value(spelling, length, false, 8, false, &bits);
+        check_test_expect(test, valid && bits == 31, "a separator and its digits may cross either side of a spelling packet");
+    }
+}
+
 static void check_test_literal_table_contract(CheckTest* test, const char* element)
 {
     char source[8192];
@@ -456,6 +588,10 @@ static void check_test_literal_table_contract(CheckTest* test, const char* eleme
     check_test_expect(test, ready, "literal table stores end at a protected page");
     if (ready)
     {
+        if (strcmp(element, "unsigned char") == 0)
+        {
+            check_test_literal_table_radices(test, mapping + page);
+        }
         const uint32_t declaration = input.literal_tables->declaration;
         const uint32_t begin = check_sparse_get(input.initializer_begins, declaration);
         const uint32_t end = check_sparse_get(input.initializer_ends, declaration);
@@ -519,7 +655,8 @@ static void check_test_literal_table_contract(CheckTest* test, const char* eleme
                 for (uint32_t count = 0; count <= found; count += 1)
                 {
                     uint8_t* bytes = mapping + page - (uint64_t)count * (width / 8);
-                    bool same = check_literal_table_batch(&reader, tokens, count, width, false, bytes);
+                    const CheckLiteralTableSource span = check_literal_table_span(&reader, begin + 1, end - 1);
+                    bool same = check_literal_table_batch(&reader, &span, tokens, count, width, false, bytes);
                     for (uint32_t lane = 0; same && lane < count; lane += 1)
                     {
                         CheckLiteral literal;
@@ -656,7 +793,7 @@ static void check_test_literal_table_order(CheckTest* test)
         CheckInitializers plans = { 0 };
         const PPOptions preprocessing = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
         const ParseOptions parsing = { .scalar = path == 1 };
-        const CheckOptions checking = { .scalar = path == 1 };
+        const CheckOptions checking = { 0 };
         bool valid = output.base != NULL && scratch.base != NULL && intern_initialize(&identifiers) &&
                      pp_initialize(&pp, &preprocessing, &identifiers) && parse_initialize(&parser, &parsing, preprocessing.language) &&
                      pp_run_source(&pp, "literal-table-order.c", (const uint8_t*)source, strlen(source)) && parse_translation_unit(&parser, &pp) &&
@@ -715,6 +852,17 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
     check_test_literal_table_contract(test, "records");
     check_test_literal_table_order(test);
     char source[32768];
+    // The endpoints are in the main file. Inside that span the numeric spellings can still
+    // come from a macro definition, token pasting, a synthetic integer or a line splice.
+    static const char* const numbers[] = { "0x1a", "0x1\\\na" };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(numbers); i += 1)
+    {
+        snprintf(source, sizeof(source),
+                 "#define CAT(a,b) a ## b\n#define VALUES 0231, CAT(0x1,7), __LINE__, __COUNTER__\n"
+                 "#define FOUR(...) __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__\n"
+                 "unsigned table[] = {17, FOUR(FOUR(FOUR(VALUES))), %s, 19u};\n", numbers[i]);
+        check_test_literal_table_case(test, source, true, false);
+    }
     static const uint32_t counts[] = { 127, 128, 129, 255, 256, 257 };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(counts); i += 1)
     {
@@ -723,6 +871,17 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         if (made)
         {
             check_test_literal_table_case(test, source, counts[i] >= BUSTER_CHECK_LITERAL_TABLE_MINIMUM, false);
+        }
+    }
+    for (uint32_t tail = 0; tail < BUSTER_CHECK_LITERAL_TABLE_BATCH; tail += 1)
+    {
+        const uint32_t form = tail % 2 == 0 ? 8 : 9;
+        const char* type = form == 8 ? "signed char" : "unsigned char";
+        const bool made = check_test_literal_table_source(source, sizeof(source), type, BUSTER_CHECK_LITERAL_TABLE_MINIMUM + tail, form, false);
+        check_test_expect(test, made, "negated literal table fixture fits");
+        if (made)
+        {
+            check_test_literal_table_case(test, source, true, false);
         }
     }
     static const char* const types[] = { "signed char", "short", "unsigned short", "int", "unsigned", "long", "unsigned long",
@@ -764,8 +923,8 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         }
     }
     // Arrays of structs of integer members (#1383), whose padding the table leaves zero, at file scope and as block-scope
-    // statics, sized and not; a struct with a double member and one with a bit-field keep the ordinary path. Each runs
-    // against clang's build.
+    // statics, sized and not, and with a double member; one with a bit-field keeps the ordinary path. Each runs against
+    // clang's build.
     for (uint32_t form = 0; form < 5; form += 1)
     {
         static const char* const records[] = {
@@ -792,7 +951,7 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         check_test_expect(test, fits, "struct literal table native fixture fits");
         if (fits)
         {
-            check_test_literal_table_case(test, source, form < 3, false);
+            check_test_literal_table_case(test, source, form < 4, false);
             check_test_program_source(test, source, "literal-table-records", clang);
         }
     }
@@ -804,7 +963,7 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
             check_test_expect(test, made, "record table source fixture fits");
             if (made)
             {
-                check_test_literal_table_case(test, source, form < 3, false);
+                check_test_literal_table_case(test, source, form < 3 || form == 4, false);
             }
         }
     }
@@ -852,9 +1011,12 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
             { "const unsigned char", 33, 4, 0, true },  { "const unsigned char", 32, 4, 0, true },  { "const unsigned char", 31, 4, 0, false },
             { "int", 43, 3, 1, true },                  { "unsigned short", 9, 16, 0, true },       { "long", 129, 1, 1, true },
             { "signed char", 26, 5, 1, true },          { "unsigned long long", 17, 8, 0, true },  { "double", 33, 4, 2, true },
-            { "const float", 22, 6, 2, true },          { "int", 33, 4, 3, false },                 { "int", 33, 4, 4, false },
+            { "const float", 22, 6, 2, true },          { "int", 33, 4, 3, true },                 { "int", 33, 4, 4, false },
             { "int", 33, 4, 5, false },                 { "int", 33, 4, 6, false },                 { "int", 33, 4, 7, false },
-            { "volatile int", 33, 4, 0, false },        { "_Bool", 33, 4, 0, false },               { "double", 33, 4, 3, false },
+            { "volatile int", 33, 4, 0, false },        { "_Bool", 33, 4, 0, false },               { "double", 33, 4, 3, true },
+            { "int", 80, 4, 8, true },                  { "double", 80, 4, 8, true },               { "const float", 40, 16, 8, true },
+            { "unsigned char", 64, 7, 8, true },        { "unsigned long", 129, 1, 8, true },       { "unsigned char", 200, 8, 9, false },
+            { "short", 200, 4, 9, true },               { "long", 33, 4, 4, false },
         };
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
         {
@@ -880,10 +1042,11 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
                 check_test_literal_table_case(test, source, true, true);
             }
         }
-        for (uint32_t form = 0; form < 3; form += 1)
+        for (uint32_t form = 0; form < 6; form += 1)
         {
-            const char* type = form == 0 ? "const unsigned char" : form == 1 ? "int" : "double";
-            bool made = check_test_literal_rows_source(source, sizeof(source), type, 43, 3, form, true);
+            // Forms 3 to 5 are short rows (8) of each element kind.
+            const char* type = form % 3 == 0 ? "const unsigned char" : form % 3 == 1 ? "int" : "double";
+            bool made = check_test_literal_rows_source(source, sizeof(source), type, form < 3 ? 43 : 80, 3, form < 3 ? form : 8, true);
             const uint64_t length = strlen(source);
             const int appended = made ? snprintf(source + length, sizeof(source) - length,
                                                 "int tested(int n){return (int)table[(unsigned)n%%43][(unsigned)n%%3]+(int)table[45][2]+(int)sizeof table+"

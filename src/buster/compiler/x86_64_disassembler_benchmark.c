@@ -62,6 +62,9 @@ static int x86_decode_benchmark_compare(const void* left, const void* right)
     return (a > b) - (a < b);
 }
 
+// The instructions a call decodes with --calls N (0: the whole stream in one call), to time calls of a few.
+static uint32_t x86_decode_benchmark_calls;
+
 // The disassembly workloads, phases and state-conditioned measurement loop are original project code.
 static uint64_t x86_decode_benchmark_pass(const uint8_t* source, uint32_t size, X86Decoded* decoded, uint32_t capacity, uint32_t phase, uint32_t repeats)
 {
@@ -78,7 +81,25 @@ static uint64_t x86_decode_benchmark_pass(const uint8_t* source, uint32_t size, 
         }
         else
         {
-            const X86DecodeResult result = x86_disassemble(source, size, decoded, capacity);
+            X86DecodeResult result = { 0 };
+            if (x86_decode_benchmark_calls == 0)
+            {
+                result = x86_disassemble(source, size, decoded, capacity);
+            }
+            else
+            {
+                // A call of N instructions at a time, each from where the last stopped.
+                bool more = true;
+                while (more && result.consumed < size)
+                {
+                    const uint64_t room = capacity - result.count < x86_decode_benchmark_calls ? capacity - result.count : x86_decode_benchmark_calls;
+                    const X86DecodeResult step = x86_disassemble(source + result.consumed, size - (uint32_t)result.consumed, decoded + result.count, room);
+                    result.count += step.count;
+                    result.consumed += step.consumed;
+                    result.status = step.status == X86_DECODE_OUTPUT_FULL ? X86_DECODE_OK : step.status;
+                    more = step.count != 0 && result.status == X86_DECODE_OK;
+                }
+            }
             // Retain every published record store even in the decode-only phase.
             __asm__ volatile("" : : "r"(decoded) : "memory");
             checksum += result.consumed + result.count + result.status;
@@ -198,6 +219,14 @@ int run_x86_disassembler_benchmark(int argc, char** argv)
             valid = valid && argv[i][0] >= '0' && argv[i][0] <= '9' && *end == 0 && value > 0 && value <= (1u << 24);
             iterations = value > 0 && value <= (1u << 24) ? (uint32_t)value : 0;
         }
+        else if (strcmp(argv[i], "--calls") == 0 && i + 1 < argc)
+        {
+            i += 1;
+            char* end = 0;
+            const unsigned long value = strtoul(argv[i], &end, 10);
+            valid = valid && argv[i][0] >= '0' && argv[i][0] <= '9' && *end == 0 && value > 0 && value <= 1024;
+            x86_decode_benchmark_calls = value > 0 && value <= 1024 ? (uint32_t)value : 0;
+        }
         else if (strcmp(argv[i], "--after-scalar") == 0 && i + 1 < argc)
         {
             i += 1;
@@ -266,11 +295,15 @@ int run_x86_disassembler_benchmark(int argc, char** argv)
         const int cycles = x86_decode_benchmark_counter(PERF_COUNT_HW_CPU_CYCLES);
         const int instructions = x86_decode_benchmark_counter(PERF_COUNT_HW_INSTRUCTIONS);
         printf("disassembler stream=%s bytes=%u instructions=%llu passes=21 after-scalar=%ums fixed-iterations=%u\n", file != 0 ? file : vectors ? "synthetic-vector" : "synthetic-compiler", size, (unsigned long long)result.count, after_scalar, iterations);
-        const uint64_t table_bytes = sizeof(x86_decode_buckets) + x86_decode_storage_bytes + sizeof(x86_decode_indices) + (uint64_t)x86_decode_index_count * sizeof(*x86_decode_index_rows) +
-                                     sizeof(x86_decode_length_table) + sizeof(x86_decode_checks) + sizeof(x86_decode_simple) + sizeof(x86_disassembly_plans) + sizeof(x86_disassembly_registers);
-        printf("initialization=%.3fms (encoder64=%.3fms address32=%.3fms decoder+format=%.3fms) decoder-tables=%llu bytes entries=%u index-cells=%u\n", initialization_ns / 1000000.0,
+        const uint64_t table_bytes = sizeof(x86_decode_buckets) + x86_decode_storage_bytes + sizeof(x86_decode_lane_indices) + (uint64_t)x86_decode_cell_count * sizeof(*x86_decode_cells) +
+                                     (uint64_t)x86_decode_list_count * sizeof(*x86_decode_lists) + sizeof(x86_decode_tails) + sizeof(x86_decode_legacy_tails) + sizeof(x86_decode_vector_tails) +
+                                     sizeof(x86_decode_map_tails) + sizeof(x86_decode_checks) + sizeof(x86_decode_lane_forms) + sizeof(x86_decode_lane_rows) + sizeof(x86_disassembly_plans) +
+                                     sizeof(x86_disassembly_registers) + sizeof(x86_decode_starts) + sizeof(x86_decode_rex_direct) + sizeof(x86_decode_escaped_direct) +
+                                     sizeof(x86_decode_direct_pages) + sizeof(x86_decode_shuffles) + sizeof(x86_decode_trailing_class) + sizeof(x86_decode_trailing_index) + sizeof(x86_decode_trailing_forms) + sizeof(x86_decode_trailing_registers) +
+                                     sizeof(x86_decode_literal) + sizeof(x86_decode_sib_fields);
+        printf("initialization=%.3fms (encoder64=%.3fms address32=%.3fms decoder+format=%.3fms) decoder-tables=%llu bytes entries=%u lane-index-cells=%u\n", initialization_ns / 1000000.0,
                (normal_initialized - initialization_start) / 1000000.0, (addresses_initialized - normal_initialized) / 1000000.0, (initialization_ns - (addresses_initialized - initialization_start)) / 1000000.0,
-               (unsigned long long)table_bytes, x86_decode_entry_count, x86_decode_index_count);
+               (unsigned long long)table_bytes, x86_decode_entry_count, x86_decode_cell_count);
         for (uint32_t phase = only_phase < 0 ? 0 : (uint32_t)only_phase; phase < (only_phase < 0 ? 4 : (uint32_t)only_phase + 1); phase += 1)
         {
             double samples[3][BUSTER_X86_DECODE_BENCH_PASSES];

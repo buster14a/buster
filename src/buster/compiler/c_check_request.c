@@ -41,16 +41,10 @@ struct CheckRequestScan
 {
     // The first option that asks for code generation the driver doesn't implement (check_request_codegen_option).
     const char* codegen;
-    // The last of -fstack-protector, -fstack-protector-strong and -fstack-protector-all, unless -fno-stack-protector
-    // follows it.
-    const char* stack_protector;
-    // The last -fcf-protection or -fcf-protection=VALUE, unless it is -fcf-protection=none.
-    const char* cf_protection;
     // The object and linkage options the producer doesn't implement, refused where the request emits code (#1124), each
-    // family's last option deciding: the last -fvisibility= or -fvisibility-ms-compat (check_request_visibility), and
-    // -ffunction-sections and -fdata-sections unless their -fno- forms follow them. -f[no-]common goes on to
-    // pp_parse_options as any other option does: common definitions are emitted (#147, c_predefines.c).
-    const char* visibility;
+    // family's last option deciding: -ffunction-sections and -fdata-sections unless their -fno- forms follow them.
+    // -f[no-]common goes on to pp_parse_options as any other option does: common definitions are emitted (#147,
+    // c_predefines.c), and so do -fvisibility= and -fvisibility-ms-compat, whose default visibility the code has (#3576).
     const char* function_sections;
     const char* data_sections;
     // The last -fshort-enums, unless -fno-short-enums follows it.
@@ -64,14 +58,24 @@ struct CheckRequestScan
     bool pack_value;
 };
 
+// What a request makes of its code (check_request_refusal, check_request_read): none (-E, -fsyntax-only, check and the
+// dumps), an object that another link may take (-c, and the clients that compile as -c does), or the executable of a
+// link, whose code no other link takes. A request that emits code is any but NONE.
+typedef enum CheckRequestCode
+{
+    CHECK_REQUEST_CODE_NONE,
+    CHECK_REQUEST_CODE_OBJECT,
+    CHECK_REQUEST_CODE_EXECUTABLE,
+} CheckRequestCode;
+
 // What a request asks for that the driver doesn't implement (check_request_refusal), in the order the driver reports
 // them: the first that applies.
 typedef enum CheckRequestError
 {
     CHECK_REQUEST_ACCEPTED,
     // Code generation the driver doesn't implement: the first option of check_request_codegen_option's (or a bare
-    // -fvisibility), else the stack protector's or -fcf-protection's that decides, else, for a request that emits code,
-    // the object and linkage options' (#1124).
+    // -fvisibility), else, for a request that emits code, the object and linkage options' (#1124): function and data
+    // sections.
     CHECK_REQUEST_CODEGEN,
     // Instrumentation the driver doesn't implement, for a request that emits code, from the resolved predefines rather
     // than from an enabling option, which a later -fno-sanitize= or -fno-openmp may have cancelled (#1112): a sanitizer,
@@ -79,9 +83,6 @@ typedef enum CheckRequestError
     CHECK_REQUEST_SANITIZER,
     CHECK_REQUEST_COVERAGE,
     CHECK_REQUEST_OPENMP,
-    // Position-independent code for shared libraries (-fPIC, -fpic), for a request that emits code: Tier 0 can't yet
-    // emit shared-library-safe symbol and TLS accesses (#811).
-    CHECK_REQUEST_PIC,
     // An ABI layout the checker doesn't implement (-fshort-enums, -fpack-struct).
     CHECK_REQUEST_LAYOUT,
     // A language or target the checker doesn't take (check_input_target_supported).
@@ -179,8 +180,8 @@ static bool check_request_codegen_option(const char* argument, COptionMatch matc
     }
     // These complete spellings request the behavior already emitted. Exemptions are never prefixes: -mcmodel=small-bogus
     // and -fzero-call-used-regs=skip,all are still refused by name. Within these families, an earlier unsupported
-    // request isn't cancelled by a later inactive spelling; the stack protector's and CET's families are resolved
-    // separately (check_request_scan) and do honor a later disabling spelling.
+    // request isn't cancelled by a later inactive spelling. CET's family (#3570) and the stack protector's four spellings
+    // (#3558) are taken, the last of each deciding (pp_parse_options).
     static const uint16_t inactive[] = {
         C_OPTION_FTRIVIAL_AUTO_VAR_INIT_EQ_UNINITIALIZED,
         C_OPTION_FZERO_CALL_USED_REGS_EQ_SKIP,
@@ -226,21 +227,21 @@ static bool check_request_pack_value(const char* digits, uint64_t* value)
     return valid;
 }
 
-// Whether the last -fvisibility= or -fvisibility-ms-compat, `option` (or null), changes the default visibility the
-// producer doesn't implement: -fvisibility-ms-compat, and hidden, protected or internal. Only the last counts, as clang's
-// driver reads them; a malformed last value is pp_parse_options' clang-compatible invalid-value error.
-static bool check_request_visibility(const char* option)
+// Whether `match` is one of the stack protector's options the code has (#3558, predefines_stack_guard):
+// -fstack-protector, -fstack-protector-strong, -fstack-protector-all and -fno-stack-protector, which pp_parse_options
+// resolves and every request takes. The family's other spellings (GCC's -fstack-protector-explicit, a misspelling) stay
+// check_request_codegen_option's refusals.
+static bool check_request_stack_protector(COptionMatch match)
 {
-    const char* value = option != NULL ? option + sizeof("-fvisibility") - 1 : "";
-    return option != NULL && (strcmp(option, "-fvisibility-ms-compat") == 0 || strcmp(value, "=hidden") == 0 || strcmp(value, "=protected") == 0 ||
-                              strcmp(value, "=internal") == 0);
+    return match.exact == C_OPTION_FNO_STACK_PROTECTOR || match.exact == C_OPTION_FSTACK_PROTECTOR || match.exact == C_OPTION_FSTACK_PROTECTOR_STRONG ||
+           match.exact == C_OPTION_FSTACK_PROTECTOR_ALL;
 }
 
 // Reads `argument`, one that is no option's value (pp_option_takes_value's), into `scan`: whether it goes on to
 // pp_parse_options. Only an option that asks for code generation the driver doesn't implement stays apart, since the
-// preprocessor doesn't model it; the stack protector's, -fcf-protection's, the layout options and the object and
-// linkage options go on, for their predefined macros, and so does a bare -fvisibility, which clang doesn't take. `match`
-// is the argument's IDs (c_option_find).
+// preprocessor doesn't model it; the stack protector's, -fcf-protection's and -fvisibility='s (which the code has, #3558,
+// #3570 and #3576), the layout options and the object and linkage options go on, for their predefined macros, and so
+// does a bare -fvisibility, which clang doesn't take. `match` is the argument's IDs (c_option_find).
 static bool check_request_scan_match(CheckRequestScan* scan, const char* argument, COptionMatch match)
 {
     bool passed = true;
@@ -260,14 +261,10 @@ static bool check_request_scan_match(CheckRequestScan* scan, const char* argumen
         scan->invalid_pack = valid ? NULL : argument;
         scan->packed_value = value == 0 && valid ? NULL : argument;
     }
-    else if (match.exact == C_OPTION_FNO_STACK_PROTECTOR || match.exact == C_OPTION_FSTACK_PROTECTOR || match.exact == C_OPTION_FSTACK_PROTECTOR_STRONG ||
-             match.exact == C_OPTION_FSTACK_PROTECTOR_ALL)
-    {
-        scan->stack_protector = match.exact == C_OPTION_FNO_STACK_PROTECTOR ? NULL : argument;
-    }
     else if (match.exact == C_OPTION_FCF_PROTECTION || match.joined == C_OPTION_FCF_PROTECTION_EQ)
     {
-        scan->cf_protection = match.exact == C_OPTION_FCF_PROTECTION_EQ_NONE ? NULL : argument;
+        // CET's family (#3570): every request takes it, the last deciding (predefines_cf_protection), whose invalid value
+        // is pp_parse_options' clang-compatible error.
     }
     else if (match.exact == C_OPTION_FFUNCTION_SECTIONS || match.exact == C_OPTION_FNO_FUNCTION_SECTIONS)
     {
@@ -279,13 +276,14 @@ static bool check_request_scan_match(CheckRequestScan* scan, const char* argumen
     }
     else if (match.exact == C_OPTION_FVISIBILITY_MS_COMPAT || match.joined == C_OPTION_FVISIBILITY_EQ)
     {
-        scan->visibility = argument;
+        // The default visibility (#3576): every request takes it, the last deciding (predefines_default_visibility),
+        // whose invalid value is pp_parse_options' clang-compatible error.
     }
     else if (match.exact == C_OPTION_FVISIBILITY)
     {
         scan->codegen = scan->codegen != NULL ? scan->codegen : argument;
     }
-    else if (check_request_codegen_option(argument, match))
+    else if (!check_request_stack_protector(match) && check_request_codegen_option(argument, match))
     {
         scan->codegen = scan->codegen != NULL ? scan->codegen : argument;
         passed = false;
@@ -294,21 +292,19 @@ static bool check_request_scan_match(CheckRequestScan* scan, const char* argumen
 }
 
 // What the request scanned into `scan` asks for that the driver doesn't implement: code generation's options, with the
-// object and linkage options' when `emits` (-c, or a link), which the driver reports before a usage error; then, with
-// `options` (null before they are parsed), its instrumentation and its position-independent code when `emits`, its
-// layout and its language and target too, the first that applies in that order.
-static CheckRequestRefusal check_request_refusal(const CheckRequestScan* scan, const PPOptions* options, bool emits)
+// object and linkage options' when it emits code (`code` OBJECT for -c, EXECUTABLE for a link), which the driver
+// reports before a usage error; then, with `options` (null before they are parsed), its instrumentation when it emits
+// code, its layout and its language and target too, the first that applies in that order. -fPIC and -fpic are taken
+// wherever code is emitted (#2101, CheckProgramOptions.pic).
+static CheckRequestRefusal check_request_refusal(const CheckRequestScan* scan, const PPOptions* options, CheckRequestCode code)
 {
     CheckRequestRefusal result = { .error = CHECK_REQUEST_ACCEPTED };
-    const char* visibility = check_request_visibility(scan->visibility) ? scan->visibility : NULL;
-    const char* object = !emits ? NULL : visibility != NULL ? visibility : scan->function_sections != NULL ? scan->function_sections : scan->data_sections;
-    const char* codegen = scan->codegen != NULL ? scan->codegen : scan->stack_protector != NULL ? scan->stack_protector :
-                          scan->cf_protection != NULL ? scan->cf_protection : object;
+    const bool emits = code != CHECK_REQUEST_CODE_NONE;
+    const char* object = !emits ? NULL : scan->function_sections != NULL ? scan->function_sections : scan->data_sections;
+    const char* codegen = scan->codegen != NULL ? scan->codegen : object;
     const bool sanitized = options != NULL && emits && options->predefines.sanitizers != 0;
     const bool covered = options != NULL && emits && options->predefines.sanitize_coverage;
     const bool parallel = options != NULL && emits && options->predefines.openmp_enabled;
-    const char* pic = options != NULL && emits ? (options->predefines.pic == BUSTER_PREDEFINES_PIC_BIG ? "-fPIC" :
-                                                  options->predefines.pic == BUSTER_PREDEFINES_PIC_SMALL ? "-fpic" : NULL) : NULL;
     const char* packed = scan->pack_value ? scan->packed_value : scan->packed_bare;
     const char* layout = scan->invalid_pack != NULL ? scan->invalid_pack : scan->short_enums != NULL ? scan->short_enums : packed;
     if (codegen != NULL)
@@ -329,10 +325,6 @@ static CheckRequestRefusal check_request_refusal(const CheckRequestScan* scan, c
             snprintf(result.spelling, sizeof(result.spelling), "%s%s%s", sanitized ? "-fsanitize" : covered ? "-fsanitize-coverage" : "-fopenmp",
                      runtime != NULL ? "=" : "", runtime != NULL ? runtime : "");
         }
-    }
-    else if (pic != NULL)
-    {
-        result = (CheckRequestRefusal){ .error = CHECK_REQUEST_PIC, .option = pic };
     }
     else if (options != NULL && layout != NULL)
     {
@@ -371,9 +363,6 @@ static void check_request_describe(FILE* stream, const CheckRequestRefusal* refu
         case CHECK_REQUEST_OPENMP:
             fprintf(stream, "unsupported code generation option '%s' (OpenMP code generation is not implemented)", named);
             break;
-        case CHECK_REQUEST_PIC:
-            fprintf(stream, "unsupported code generation option '%s' (position-independent code for shared libraries is not implemented)", named);
-            break;
         case CHECK_REQUEST_LAYOUT:
             fprintf(stream, "unsupported option '%s' (the checker does not implement its ABI layout)", named);
             break;
@@ -406,12 +395,12 @@ static void check_request_describe_text(const CheckRequestRefusal* refusal, char
 // taken out), as the driver reads them (the source benchmarks', the IR's commands' on real C): the arguments scanned
 // (check_request_scan), those that go on and the file parsed by pp_parse_options in `arena`, which the result's strings
 // and arrays borrow from, then refused or accepted as the driver would (check_request_refusal, with code generation's
-// refusals when `emits`). Whether the request was read and accepted, with it in *parsed (semantic pragmas on, as every
+// refusals as `code` asks). Whether the request was read and accepted, with it in *parsed (semantic pragmas on, as every
 // semantic consumer reads them) and the file's path in *input (null if the arguments name none); otherwise *parsed is
 // all zero, never a partly read configuration, *input is null, and *refusal says why, if the options were read and
 // refused, or is CHECK_REQUEST_ACCEPTED where they couldn't be read at all (no room, an option pp_parse_options refuses
 // or one without its value, or -o).
-static bool check_request_read(PPOptions* parsed, CheckRequestRefusal* refusal, const char** input, char** arguments, uint32_t count, bool emits, Arena* arena)
+static bool check_request_read(PPOptions* parsed, CheckRequestRefusal* refusal, const char** input, char** arguments, uint32_t count, CheckRequestCode code, Arena* arena)
 {
     char** own = BUSTER_ARENA_PUSH_ARRAY(arena, char*, (uint64_t)count + 1);
     CheckRequestScan scan = { 0 };
@@ -439,10 +428,10 @@ static bool check_request_read(PPOptions* parsed, CheckRequestRefusal* refusal, 
     const char* path = 0;
     const char* output = 0;
     bool markers = false;
-    const CheckRequestRefusal codegen = check_request_refusal(&scan, NULL, emits);
+    const CheckRequestRefusal codegen = check_request_refusal(&scan, NULL, code);
     const bool read = own != 0 && codegen.error == CHECK_REQUEST_ACCEPTED && pp_parse_options((int)passed, own, &result, arena, &path, &output, &markers) &&
                       output == 0;
-    *refusal = read ? check_request_refusal(&scan, &result, emits) : codegen;
+    *refusal = read ? check_request_refusal(&scan, &result, code) : codegen;
     const bool accepted = read && refusal->error == CHECK_REQUEST_ACCEPTED;
     result.semantic_pragmas = true;
     if (accepted)
@@ -460,7 +449,7 @@ static bool check_request_read(PPOptions* parsed, CheckRequestRefusal* refusal, 
 // check_request_read of `file` read with `options` (`option_count` of them, -E's, before it): accepted only with the
 // file as its input, so that an option without its value, which would take the file's place, leaves no configuration.
 static bool check_request_parse(PPOptions* parsed, CheckRequestRefusal* refusal, const char** input, const char* file, char** options, uint32_t option_count,
-                                bool emits, Arena* arena)
+                                CheckRequestCode code, Arena* arena)
 {
     char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, (uint64_t)option_count + 1);
     for (uint32_t i = 0; arguments != 0 && i < option_count; i += 1)
@@ -471,7 +460,7 @@ static bool check_request_parse(PPOptions* parsed, CheckRequestRefusal* refusal,
     {
         arguments[option_count] = (char*)file;
     }
-    bool accepted = arguments != 0 && check_request_read(parsed, refusal, input, arguments, option_count + 1, emits, arena);
+    bool accepted = arguments != 0 && check_request_read(parsed, refusal, input, arguments, option_count + 1, code, arena);
     if (arguments == 0)
     {
         *refusal = (CheckRequestRefusal){ .error = CHECK_REQUEST_ACCEPTED };
@@ -491,7 +480,7 @@ static bool check_request_parse(PPOptions* parsed, CheckRequestRefusal* refusal,
 // predefines its functions' target attributes resolve against (CheckProgram.body_targets), the same for every client,
 // so that none compiles for another target than its source was preprocessed for. `unit` holds the unit's own borrowed
 // state (its initializers, assembly, prepared data and their references) and the client's explicit overrides (the
-// scalar path, #129's models, #177's lifetimes), which this keeps. The predefines are `pp`'s: the program reads them
+// scalar path, #129's models, #177's lifetimes, whether its code may go into a shared library: `pic`), which this keeps. The predefines are `pp`'s: the program reads them
 // while it is checked, so `pp` outlives check_program.
 static CheckProgramOptions check_request_program_options(const Preprocessor* pp, CheckProgramOptions unit)
 {
@@ -500,6 +489,18 @@ static CheckProgramOptions check_request_program_options(const Preprocessor* pp,
     unit.predefines = &pp->options.predefines;
     unit.frame_pointer = predefines_frame_pointer(&pp->options.predefines);
     unit.probe_stack = predefines_stack_clash(&pp->options.predefines);
+    // The stack protector the options ask for (#3558), which the lowering guards the functions by.
+    unit.stack_protector = predefines_stack_guard(&pp->options.predefines);
+    // CET's protection the options ask for (#3570): the indirect branches' targets the code marks and the object's note.
+    unit.cf_protection = predefines_cf_protection(&pp->options.predefines);
+    // -fPIC's and -fpic's code (#2101) where the client's output may go into a shared library: -fPIE's elsewhere, as a
+    // link's executable takes them.
+    unit.pic = unit.pic && (pp->options.predefines.pic == BUSTER_PREDEFINES_PIC_BIG || pp->options.predefines.pic == BUSTER_PREDEFINES_PIC_SMALL);
+    // -fvisibility='s (#3576): the visibility of the definitions that give none, as a symbol's flags have it.
+    const uint8_t visibility = predefines_default_visibility(&pp->options.predefines);
+    unit.visibility = visibility == BUSTER_PREDEFINES_VISIBILITY_HIDDEN    ? BUSTER_LINK_SYMBOL_HIDDEN :
+                      visibility == BUSTER_PREDEFINES_VISIBILITY_PROTECTED ? BUSTER_LINK_SYMBOL_PROTECTED :
+                                                                             BUSTER_LINK_SYMBOL_DEFAULT;
     // -fpatchable-function-entry's NOPs (#1447), which predefines_finish_options checked: every function's without the
     // attribute, and the section of every entry whose attribute names none.
     const char* section = 0;
@@ -550,6 +551,13 @@ static CheckRequestReceipt check_request_receipt(const Preprocessor* pp, const c
     uint64_t digest = check_request_mix_word(0, 1, target.features);
     digest = check_request_mix_word(digest, 2, target.extensions);
     digest = check_request_mix_word(digest, 3, (uint64_t)target.architecture << 1 | (target.native_znver5 ? 1u : 0u));
+    // A tuning with slow unaligned 16-byte accesses (#1373, X86Target.slow_unaligned_16), which bounds the memmoves the code
+    // computes: mixed in where it is set alone, so that every other request's digest stays what it was.
+    digest = target.prefer_256 ? check_request_mix_word(digest, 41, 1) : digest;
+    digest = target.slow_unaligned_16 ? check_request_mix_word(digest, 40, 1) : digest;
+    // A default visibility other than default (#3576), which changes the code but no macro, mixed in the same way.
+    const uint8_t visibility = predefines_default_visibility(predefines);
+    digest = visibility != BUSTER_PREDEFINES_VISIBILITY_DEFAULT ? check_request_mix_word(digest, 42, visibility) : digest;
     digest = check_request_mix_word(digest, 4, (uint64_t)language.standard << 32 | (uint64_t)language.gnu << 16 | (uint64_t)language.gnu_keywords << 8 | language.digraphs);
     const uint64_t lexical = (uint64_t)options->freestanding | (uint64_t)options->no_builtin << 1 | (uint64_t)options->undefine << 2 | (uint64_t)options->trigraphs << 3 |
                              (uint64_t)options->assembly << 4 | (uint64_t)options->clang_features << 5 | (uint64_t)options->no_standard_includes << 6 |

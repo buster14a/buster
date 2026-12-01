@@ -6,8 +6,8 @@
 constructor. Include it after `ir_optimize.c` and call
 `ir_optimize_sroa(function, output, scratch, ir_sroa_options(), result)`.
 `IrSroaResult.function` is a fresh verified function containing typed scalar
-slots. Pass that result to the existing `ssa_ir_promote` or
-`ssa_ir_promote_scalar`, with a separate output arena, to obtain scalar SSA.
+slots. Pass that result to the existing `ssa_ir_promote`, with a separate
+output arena, to obtain scalar SSA.
 The split function must remain alive through promotion. This explicit
 composition respects the upstream promoter's independent-arena contract.
 Promotion additionally requires an entry block with no incoming edges;
@@ -23,12 +23,14 @@ displacements without host overflow. Every pointer use is then examined.
 Calls, returns, pointer comparisons/conversions, stored addresses, phis,
 selects and unknown indexed addresses exclude the whole source slot.
 Address-taken or volatile slot flags and any volatile access also exclude it.
-The vector path packs observed pointer uses from the stable sparse use list
-into 16-use SoA packets, then classifies memory, forwarding and escaped uses
-with opcode/position/flag masks. Partial packets flush explicitly. Scalar
-reduction applies escaped roots, including repeated roots in one packet.
-The scalar oracle independently enumerates instruction operands. Both paths
-consider the same reachable uses, and the complete scan precedes rewriting.
+The scan packs observed pointer uses from the stable sparse use list into
+16-use SoA packets, then classifies memory, forwarding and escaped uses with
+opcode/position/flag masks. Partial packets flush explicitly. Scalar reduction
+applies escaped roots, including repeated roots in one packet. It considers the
+reachable uses alone, and the complete scan precedes rewriting. Its scalar twin,
+which enumerated every instruction's operands, went in #2924: timed alone in
+Tier 1's pipeline on the 9700X, the scan took 0.94 to 0.98 of its time at every
+function size.
 
 A field key is the source slot, byte offset and scalar type. Every access must
 fit within the original slot. Distinct keys must have disjoint byte ranges;
@@ -69,9 +71,13 @@ owned by its output or scratch arena.
 
 `test-ir-sroa [--seed N]` is `run_ir_sroa_tests(argc, argv)`, with the command
 in `argv[0]`. Include it after `ir_optimize_sroa.c`,
-`ir_optimize_test.c` and upstream `ssa_ir.c`. The tests compare exact scalar
-and vector splitting, guarded interval queries, partial allocation rollback,
-and both upstream promotion algorithms. An independent byte-memory fixture
+`ir_optimize_test.c` and upstream `ssa_ir.c`. The tests check each fixture's
+expected fields and split slots, the uses scan's escapes on every lane of its
+16-use packets (one slot's uses at each count from 0 to 33, and 34 slots' uses
+sharing packets, six of them escaping off the packets' first lanes, with their
+counts and results derived by hand), the escape mask against its definition,
+guarded interval queries, partial allocation rollback, and upstream
+promotion. An independent byte-memory fixture
 interpreter checks returned values and faults for direct fields, pointer
 copies, checked negative offsets, randomized gaps, conditional stores and
 loops. Private nonescaping stores are excluded from the observable trace
@@ -81,7 +87,7 @@ residual aggregate slots after promotion.
 
 ## In `--tier1`
 
-`--tier1` doesn't run this stage (#1189). An experiment ran it before
+The original `--tier1` pipeline did not run this stage (#1189). An experiment ran it before
 promotion, in `--tier1`'s pipeline, and counted user-space instructions by
 callgrind against the same head without it:
 
@@ -101,7 +107,10 @@ removes those escapes.
 Memcopies, partial/overlapping field splitting, dynamic array indexing,
 pointer phi/select analysis and aggregate call ABI handling remain outside
 this conservative implementation. Target-host compile-time, stack-size and
-generated-code measurements remain pending.
+generated-code measurements remained pending for that original field stage.
+The selective vector and register-class aggregate paths described below and
+in the [IR optimization guide](commands/ir-optimization.md) now use SROA in
+Tier 1; the historical measurements above do not describe those later paths.
 
 The implementation is original. LLVM's [pass documentation](
 https://llvm.org/docs/Passes.html#sroa-scalar-replacement-of-aggregates) was
@@ -133,4 +142,20 @@ it, and isn't a field: a zeroed object's `i64` stores don't overlap the vector
 that overwrites them. Without the options SROA keeps its #139 contract,
 refusing SIMD functions and address-taken slots; `test-ir-sroa`'s escape-mask
 oracle has the two forwarding conversions too.
+
+## Runtime integer vector construction (#3641)
+
+`IrSroaOptions.construct` extends the constant/splat recovery with distinct
+runtime integer lanes and constants. It is off by default: the target-aware
+C driver and inline expander enable it only where the existing lane insertion
+and widening rules are available (AVX512F/BW/DQ/VL). The proof covers a private
+object's fully defined vector load in one block, with every runtime lane
+coming from one intact scalar store. The recipe preserves source SSA values
+and uses independent 16-byte pieces and a balanced width-change tree, with a
+direct widening for a low scalar followed by zeros. It does not add a new IR
+opcode or backend rule.
+
+See [vectors assembled in memory](commands/ir-optimization.md#vectors-assembled-in-memory-1344-3641)
+for the byte-provenance proof, overlap and escape refusals, the default-path
+integration, allocation bounds, and the IR and strict native regressions.
 

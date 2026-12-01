@@ -98,10 +98,11 @@ requirements. [Command index](README.md).
   folds them (`c_check_builtin_library.c`), and the plain names (`sin`,
   `strlen`) are builtins as `-fno-builtin`, `-fno-builtin-NAME` and
   `-ffreestanding` say, declared implicitly with their prototypes as clang
-  declares them; a plain call of `memcpy`, `memmove` or `memset` of a constant
-  size of at most 32 bytes, of `abs`, `labs` or `llabs`, or of `fabs`,
-  `copysign` or their kin is computed in its place, as clang -O0's code
-  computes its intrinsic (#1373); `test-checker --program-library` and
+  declares them; a plain call of `memcpy`, `memset` or `memcmp` of a constant size of at
+  most 32 bytes, of `memmove` of up to eight target-width pieces (four with
+  `minsize`, up to 512 bytes at znver5), of `abs`, `labs` or `llabs`, or of `fabs`, `copysign` or their kin is
+  computed in its place, as clang -O0's code computes its intrinsic, and so are
+  `__builtin_copysign` and `__builtin_copysignf` (#1373); `test-checker --program-library` and
   `test-checker-driver` check them against clang (the guide's "Library
   builtins"). The plain table is
   pinned to Clang 23.1.4's official build, CI's reference: its GNU library

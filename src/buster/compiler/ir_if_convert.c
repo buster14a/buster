@@ -3,8 +3,8 @@
 //
 // Bounded scalar if-conversion (#1382). Include after ir.c. The caller supplies verified SSA, before publishing use
 // lists or a verified-analysis revision, and immediately runs the ordinary optimizer. A successful result borrows the
-// input's immutable tables: both the input and output arena must remain alive until that optimizer materializes its
-// result. The input is never mutated, including shared/overlapping extra slices.
+// input's immutable tables, extending the constant table only for missing AND identities. Both arenas stay alive until
+// the optimizer materializes its result. The input is never mutated, including shared/overlapping extra slices.
 //
 // A 64-byte opcode mask finds conditional terminators, with no padded-tail reads. A region is
 // a reachable head ending in a conditional branch whose two sides reach one join: each side is either the join itself
@@ -19,24 +19,26 @@
 // call, a stack release, a lifetime marker or an observable load), since no arm row writes. Then only the rows the
 // join's phis need, through represented operands, move to the head's end, before its branch. Each needed row must be
 // total: constants, copies, wrapping integer arithmetic, bitwise operations, integer comparisons, selects, integer and
-// pointer conversions, addresses, and shifts by an in-range constant. A plain load is speculated where the head made
-// a plain access (a load or a store) of the same address and at least its size after its last release (a call, a
-// stack restore or a lifetime marker), which could unmap or reuse the memory; nothing else proves an address. A row
-// no phi needs stays in its arm, which becomes an unreachable stub ending in `unreachable`, for SCCP/DCE/CFG cleanup to
-// remove; it must still be one that could have moved (or a reused one), so that dropping it drops no effect or fault.
+// pointer conversions, exact integer-to-floating conversions, addresses, shifts by an in-range constant and floating negations; its values integers, pointers
+// or (#2842) F32 and F64, which raise no floating exception there (ir_if_convert_value_type). A plain load is
+// speculated where the head made a plain access (a load or a store) of the same address and at least its size after its
+// last release (a call, a stack restore or a lifetime marker), which could unmap or reuse the memory; nothing else
+// proves an address. A row no phi needs stays in its arm, which becomes an unreachable stub ending in `unreachable`,
+// for SCCP/DCE/CFG cleanup to remove; it must still be one that could have moved (or a reused one), so that dropping it
+// drops no effect or fault.
 // Each arm moves at most four non-constant rows (its blocks hold at most 32 in all); their cost and two per select is
-// at most eight. These are conservative policy bounds, not measured latencies; IR_CBR has no branch probability.
+// at most eight. An explicitly predictable branch is excluded from the candidate mask.
 //
 // A join reached only by the region's two edges turns each phi into a select in place. A join with other
 // predecessors keeps its phis: each takes a new select row in the head for the region's two entries, which become one
 // entry from the head (LLVM SimplifyCFG's FoldTwoEntryPHINode and SpeculativelyExecuteBB, for the C lowering's
 // shapes). The head then branches to the join. A region's blocks overlap no other region's in a round, except that a
 // join may head another region (sequential clamps). Rows are permuted, and new ones are only the folded selects and
-// the sunk accumulations' zeros.
+// the sunk accumulations' identity constants.
 //
 // Two cost rules: a head whose condition reads a phi that the join's phis flow into (a running maximum) stays a
 // branch, since the select would put the comparison on the loop's carried chain; and an in-place phi of `s op x` and
-// `s` becomes `s op select(c, x, 0)`, so that an accumulator waits for the operation alone.
+// `s` becomes `s op select(c, x, identity)`, so that an accumulator waits for the operation alone.
 //
 // A converted head whose only reachable predecessor chain leads up to a conditional branch may now be an arm of an
 // outer region (a nested `?:`, `&&` inside `||`), so the pass runs again, at most four rounds. Between rounds and
@@ -72,10 +74,12 @@
 #define BUSTER_IR_IF_CONVERT_KEY_FLAGS 16u
 // The rows the head reads its condition through, for a recurrence of the join's values (below).
 #define BUSTER_IR_IF_CONVERT_RECURRENCE_ROWS 16u
-// A round's new rows: a folded join's select, and the zero a sunk accumulation selects on its true or false side.
+// A new row holds a folded join's select or the identity for an operation originally on the true or false side.
 #define BUSTER_IR_IF_CONVERT_FRESH_SELECT 0u
-#define BUSTER_IR_IF_CONVERT_FRESH_ZERO_TRUE 1u
-#define BUSTER_IR_IF_CONVERT_FRESH_ZERO_FALSE 2u
+#define BUSTER_IR_IF_CONVERT_FRESH_OP_TRUE 1u
+#define BUSTER_IR_IF_CONVERT_FRESH_OP_FALSE 2u
+#define BUSTER_IR_IF_CONVERT_FRESH_LITERAL_BITS 3u
+#define BUSTER_IR_IF_CONVERT_FRESH_SELECT_BITS 4u
 
 typedef struct IrIfConvertResult IrIfConvertResult;
 struct IrIfConvertResult
@@ -105,19 +109,24 @@ struct IrIfConvertRegion
     uint32_t false_from;
     // The region's rows moving to the head, a slice of IrIfConvertWork.moved.
     uint32_t moved;
-    uint32_t moved_count;
+    uint8_t moved_count;
+    // One bit per in-place phi records a two-arm fold and its common operand in each arm.
+    uint8_t pairs;
+    uint8_t true_right;
+    uint8_t false_right;
+    uint8_t literal_phis;
     uint32_t phis;
-    // The region's new rows, a slice of IrIfConvertWork.fresh: its sunk accumulations' zeros, then a folded join's
+    // The region's new rows, a slice of IrIfConvertWork.fresh: its identities or literal-select rows, then a folded join's
     // selects, the first of which is `selects` (BUSTER_IR_NONE where the join's phis become the selects).
     uint32_t fresh;
-    uint32_t zeros;
+    uint32_t head_rows;
     uint32_t selects;
 };
 
 typedef struct IrIfConvertFresh IrIfConvertFresh;
 struct IrIfConvertFresh
 {
-    // A select's phi, or a zero's operation row and the phi it accumulates.
+    // A select's phi, or an identity's operation row and the phi it accumulates.
     uint32_t row;
     uint32_t phi;
     uint32_t kind;
@@ -159,7 +168,8 @@ struct IrIfConvertWork
     uint32_t* alias;
     uint32_t* moved;
     IrIfConvertFresh* fresh;
-    // A sunk accumulation's phi: its operation row; the operation row: its zero's index in `fresh`.
+    // A sunk accumulation's phi names its operation row, which names the identity in fresh.
+    // A literal phi names its fresh integer select directly.
     uint32_t* sunk;
     // 1 for an accepted region's arm block, 2 for the candidate's while it is analyzed.
     uint8_t* arms;
@@ -172,6 +182,8 @@ struct IrIfConvertWork
     uint32_t fresh_count;
     // A zero in the constant table, or BUSTER_IR_NONE: a sunk accumulation's zero rows name it.
     uint32_t zero;
+    // One bit per integer type whose accepted AND needs its all-ones constant.
+    uint32_t and_types;
     uint32_t folded;
     uint32_t reused;
     uint32_t loads;
@@ -179,12 +191,14 @@ struct IrIfConvertWork
     uint32_t recurrences;
     // An accepted head could be an arm of an outer region in the next round.
     bool nested;
+    bool paired;
 };
 
-_Static_assert(IR_OP_COUNT == 70, "a new operation needs its class in ir_if_convert_barriers");
+_Static_assert(IR_OP_COUNT == 71, "a new operation needs its class in ir_if_convert_barriers");
 // Everything not listed is neither: pure operations, constants, loads (plain, masked and gathered; an observable plain
 // one is a write, below), phis, allocation and the stack save. A call may free or unmap memory; a stack restore and a lifetime's end release a
-// frame's; IR_INVALID never verifies but stays conservative.
+// frame's; IR_INVALID never verifies but stays conservative. IR_ASM_RESULT is an immutable snapshot, with no memory
+// effect; it is absent from the speculation costs so it stays in its producer call's block (#2144).
 static const uint8_t ir_if_convert_barriers[BUSTER_IR_OP_TABLE] = {
     [IR_INVALID] = BUSTER_IR_IF_CONVERT_WRITE | BUSTER_IR_IF_CONVERT_RELEASE,
     [IR_STORE] = BUSTER_IR_IF_CONVERT_WRITE,
@@ -214,11 +228,14 @@ static const uint8_t ir_if_convert_costs[BUSTER_IR_OP_TABLE] = {
     [IR_ASHR] = 1,
     [IR_NEG] = 1,
     [IR_NOT] = 1,
+    [IR_FNEG] = 1,
     [IR_ICMP] = 1,
     [IR_SELECT] = 2,
     [IR_TRUNC] = 1,
     [IR_ZEXT] = 1,
     [IR_SEXT] = 1,
+    [IR_SITOFP] = 1,
+    [IR_UITOFP] = 1,
     [IR_INTTOPTR] = 1,
     [IR_PTRTOINT] = 1,
     [IR_BITCAST] = 1,
@@ -260,14 +277,19 @@ static const uint8_t ir_if_convert_numbered[BUSTER_IR_OP_TABLE] = {
     [IR_LOAD] = 1,
 };
 
-static uint64_t ir_if_convert_candidates(const uint8_t* operations, uint32_t count)
+static uint64_t ir_if_convert_candidates(const uint8_t* operations, const uint8_t* flags, uint32_t count)
 {
     uint64_t candidates = 0;
     if (count != 0 && count <= BUSTER_IR_IF_CONVERT_BATCH)
     {
         const __mmask64 valid = UINT64_MAX >> (BUSTER_IR_IF_CONVERT_BATCH - count);
         const __m512i op = _mm512_maskz_loadu_epi8(valid, operations);
-        candidates = valid & _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(IR_CBR));
+        const __mmask64 branches = valid & _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(IR_CBR));
+        if (branches != 0)
+        {
+            const __m512i hints = _mm512_maskz_loadu_epi8(branches, flags);
+            candidates = branches & ~_mm512_test_epi8_mask(hints, _mm512_set1_epi8(BUSTER_IR_BRANCH_PREDICTABLE));
+        }
     }
     return candidates;
 }
@@ -275,6 +297,16 @@ static uint64_t ir_if_convert_candidates(const uint8_t* operations, uint32_t cou
 static bool ir_if_convert_scalar_type(uint32_t type)
 {
     return (type >= IR_I1 && type <= IR_I64) || type == IR_PTR;
+}
+
+// A row's or a phi's type the pass takes: the scalar ones, and since #2842 the floating values Tier 1 selects without a
+// branch (TIER1_RULE_FLOAT_BLEND), F32 and F64. Of the total operations a copy, a select, a bitcast and a negation
+// make one: none of them raises a floating exception (C's -x and IEC 60559's negate are quiet, the others move bits),
+// so a moved one sets no status flag C's code wouldn't have. Integer-to-floating conversions move only with the
+// exact-range proof below. Floating arithmetic, comparisons and the other conversions stay in their arms.
+static bool ir_if_convert_value_type(uint32_t type)
+{
+    return ir_if_convert_scalar_type(type) || type == IR_F32 || type == IR_F64;
 }
 
 // The last row of [first, end) whose class has one of `classes`' bits, or BUSTER_IR_NONE: the classes looked up 64
@@ -314,7 +346,11 @@ static uint32_t ir_if_convert_filter(const IrFunction* f, uint32_t first, uint32
     }
     if ((key.fields & BUSTER_IR_IF_CONVERT_KEY_FLAGS) != 0)
     {
-        m &= _mm_cmpeq_epi8_mask(_mm_maskz_loadu_epi8(valid, f->flags + first), _mm_set1_epi8((char)key.flags));
+        // Copy provenance changes neither an access's value nor the address it proves readable. The same bit is
+        // still significant on other operations, whose flags retain their complete equality check.
+        const uint8_t mask = key.op == IR_LOAD || key.op == IR_STORE ? (uint8_t)~BUSTER_IR_COPY_PIECE : UINT8_MAX;
+        const __m128i flags = _mm_and_si128(_mm_maskz_loadu_epi8(valid, f->flags + first), _mm_set1_epi8((char)mask));
+        m &= _mm_cmpeq_epi8_mask(flags, _mm_set1_epi8((char)(key.flags & mask)));
     }
     if ((key.fields & BUSTER_IR_IF_CONVERT_KEY_A) != 0)
     {
@@ -331,15 +367,17 @@ static uint32_t ir_if_convert_filter(const IrFunction* f, uint32_t first, uint32
     return m;
 }
 
-// Whether row q computes row r's value: the same operation, type, flags and fields, value operands compared by their
-// representatives, an address's scale and offset by content. A load's alignment doesn't change its value.
+// Whether row q computes row r's value: the same operation, type, semantic flags and fields, value operands compared
+// by their representatives, an address's scale and offset by content. A load's alignment or copy provenance doesn't
+// change its value.
 static bool ir_if_convert_same(const IrIfConvertWork* work, uint32_t r, uint32_t q)
 {
     const IrFunction* const f = work->function;
     const uint32_t* const alias = work->alias;
     const uint32_t op = f->op[r];
     const uint32_t mask = ir_value_mask(f, r);
-    bool same = f->op[q] == op && f->type[q] == f->type[r] && f->flags[q] == f->flags[r] && ir_value_mask(f, q) == mask;
+    const uint32_t flags = op == IR_LOAD || op == IR_STORE ? ~BUSTER_IR_COPY_PIECE : UINT32_MAX;
+    bool same = f->op[q] == op && f->type[q] == f->type[r] && ((f->flags[q] ^ f->flags[r]) & flags) == 0 && ir_value_mask(f, q) == mask;
     same = same && (op == IR_LOAD || f->alignment_log2[q] == f->alignment_log2[r]);
     same = same && ((mask & 1) != 0 ? alias[f->a[r]] == alias[f->a[q]] : f->a[r] == f->a[q]);
     same = same && ((mask & 2) != 0 ? alias[f->b[r]] == alias[f->b[q]] : f->b[r] == f->b[q]);
@@ -426,19 +464,50 @@ static bool ir_if_convert_accessed(const IrIfConvertWork* work, uint32_t first, 
     return found;
 }
 
+// Whether an integer-to-floating conversion is exact for every value of its operand, and therefore raises no flag
+// in any rounding mode (#2842). The integer's entire width must fit the target's precision. A zero extension exposes
+// a smaller unsigned range for either conversion; a sign extension does so only while the value is interpreted as
+// signed. In particular, sitofp(zext(sext x)) cannot use x's signed range: the zero extension made it unsigned.
+// Each extension strictly reduces the width, so this walk takes at most the integer type count's steps.
+static bool ir_if_convert_exact_float(const IrIfConvertWork* work, uint32_t i)
+{
+    const IrFunction* const f = work->function;
+    const uint32_t precision = f->type[i] == IR_F32 ? 24 : 53;
+    uint32_t value = work->alias[f->a[i]];
+    uint32_t bits = ir_type_bits[f->type[value]];
+    bool signed_value = f->op[i] == IR_SITOFP;
+    bool extending = true;
+    while (bits > precision && extending)
+    {
+        const uint32_t op = f->op[value];
+        extending = op == IR_ZEXT || (signed_value && op == IR_SEXT);
+        if (extending)
+        {
+            signed_value = signed_value && op == IR_SEXT;
+            value = work->alias[f->a[value]];
+            bits = ir_type_bits[f->type[value]];
+        }
+    }
+    return bits <= precision;
+}
+
 // An arm row's speculation cost, or BUSTER_IR_IF_CONVERT_UNSAFE. A load costs one where the head's access proves its
 // address; `proven` is the row after the head's last release (or its first).
 static uint32_t ir_if_convert_cost(const IrIfConvertWork* work, uint32_t i, uint32_t proven, uint32_t terminator)
 {
     const IrFunction* const f = work->function;
     const uint32_t op = f->op[i];
-    const bool load = op == IR_LOAD && f->flags[i] == 0;
+    const bool load = op == IR_LOAD && (f->flags[i] & ~BUSTER_IR_COPY_PIECE) == 0;
     uint32_t cost = op == IR_CONST ? 0 : load ? 1 : ir_if_convert_costs[op] != 0 ? ir_if_convert_costs[op] : BUSTER_IR_IF_CONVERT_UNSAFE;
-    bool safe = cost != BUSTER_IR_IF_CONVERT_UNSAFE && ir_if_convert_scalar_type(f->type[i]) && (f->flags[i] == 0 || load);
+    bool safe = cost != BUSTER_IR_IF_CONVERT_UNSAFE && ir_if_convert_value_type(f->type[i]) && (f->flags[i] == 0 || load);
     const uint32_t mask = ir_value_mask(f, i);
-    safe = safe && ((mask & 1) == 0 || ir_if_convert_scalar_type(f->type[f->a[i]]));
-    safe = safe && ((mask & 2) == 0 || ir_if_convert_scalar_type(f->type[f->b[i]]));
-    safe = safe && ((mask & 4) == 0 || ir_if_convert_scalar_type(f->type[f->c[i]]));
+    safe = safe && ((mask & 1) == 0 || ir_if_convert_value_type(f->type[f->a[i]]));
+    safe = safe && ((mask & 2) == 0 || ir_if_convert_value_type(f->type[f->b[i]]));
+    safe = safe && ((mask & 4) == 0 || ir_if_convert_value_type(f->type[f->c[i]]));
+    if (safe && (op == IR_SITOFP || op == IR_UITOFP))
+    {
+        safe = ir_if_convert_exact_float(work, i);
+    }
     if (safe && (op == IR_SHL || op == IR_LSHR || op == IR_ASHR))
     {
         const uint32_t count = work->alias[f->b[i]];
@@ -595,20 +664,64 @@ static bool ir_if_convert_shared(const IrIfConvertWork* work, const uint32_t* ro
     return shared;
 }
 
-// An in-place phi whose arm value is its other value s combined with x, `s op x` (an addition, a subtraction from s,
-// an or or a xor of an integer), and which nothing else reads: the operation's row selects x or zero instead, and the
-// phi becomes `s op select`, so that a loop's accumulator waits for one operation, not for the select as well
-// (InstCombine's fold of a select of a binary operation; clang -O2's conditional sums add a cmov of zero).
-static void ir_if_convert_sink(IrIfConvertWork* work, const uint32_t* rows, uint32_t row_count, uint32_t join_first, uint32_t phis, uint32_t true_from, uint32_t false_from)
+// A boolean parameter or a direct integer comparison. A copy or extension can hide the C truth test of an fcmp;
+// leave those forms to the truth pass and the selector.
+static bool ir_if_convert_integer_condition(const IrFunction* f, uint32_t condition)
+{
+    bool integer = f->op[condition] == IR_PARAM;
+    if (f->op[condition] == IR_ICMP)
+    {
+        const uint32_t operands[] = { f->a[condition], f->b[condition] };
+        integer = ir_integer(f->type[operands[0]]);
+        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(operands); k += 1)
+        {
+            const uint32_t op = f->op[operands[k]];
+            integer = integer && op != IR_FCMP && op != IR_COPY && op != IR_ZEXT && op != IR_SEXT;
+        }
+    }
+    return integer;
+}
+
+// A general-register condition can select the exact bits of two floating literals with a cmov. One bitcast
+// then transfers the result to the floating register. Keep the original rows for debug bindings and other uses.
+// Charging the three new rows to two private moving literals and their phi keeps fresh_count within its bound.
+static void ir_if_convert_literal_arms(IrIfConvertWork* work, const uint32_t* rows, uint32_t row_count, uint32_t join_first, IrIfConvertRegion* region, uint32_t phi, const uint32_t* values)
+{
+    const IrFunction* f = work->function;
+    const uint32_t condition = f->a[f->block_offsets[(uint64_t)region->head + 1] - 1];
+    if (values[0] != values[1] && f->op[values[0]] == IR_CONST && f->op[values[1]] == IR_CONST &&
+        work->moving[values[0]] && work->moving[values[1]] && work->arms[work->cfg.instruction_blocks[values[0]]] == 2 &&
+        work->arms[work->cfg.instruction_blocks[values[1]]] == 2 && ir_if_convert_integer_condition(f, condition) &&
+        !ir_if_convert_shared(work, rows, row_count, join_first, region->phis, phi, values[0]) &&
+        !ir_if_convert_shared(work, rows, row_count, join_first, region->phis, phi, values[1]))
+    {
+        for (uint32_t k = 0; k < 2; k += 1)
+        {
+            work->fresh[work->fresh_count++] = (IrIfConvertFresh){ .row = values[k], .phi = phi, .kind = BUSTER_IR_IF_CONVERT_FRESH_LITERAL_BITS };
+        }
+        region->literal_phis |= 1u << (phi - join_first);
+        work->sunk[phi] = work->fresh_count;
+        work->fresh[work->fresh_count++] = (IrIfConvertFresh){ .row = phi, .phi = phi, .kind = BUSTER_IR_IF_CONVERT_FRESH_SELECT_BITS };
+    }
+}
+
+// An unshared arm's s op x selected against s becomes s op select(c, x, identity). AND selects all ones at its
+// width. Admit it only for register arithmetic: a C arm reload can reach this pass without its volatile flag.
+static void ir_if_convert_sink(IrIfConvertWork* work, const uint32_t* rows, uint32_t row_count, uint32_t join_first, IrIfConvertRegion* region, bool arm_load)
 {
     const IrFunction* const f = work->function;
     const IrCfg* const cfg = &work->cfg;
-    for (uint32_t phi = join_first; work->zero != BUSTER_IR_NONE && phi < join_first + phis; phi += 1)
+    for (uint32_t phi = join_first; phi < join_first + region->phis; phi += 1)
     {
         const uint32_t values[2] = {
-            work->alias[ir_if_convert_incoming(f, phi, true_from)],
-            work->alias[ir_if_convert_incoming(f, phi, false_from)],
+            work->alias[ir_if_convert_incoming(f, phi, region->true_from)],
+            work->alias[ir_if_convert_incoming(f, phi, region->false_from)],
         };
+        if (f->type[phi] == IR_F32 || f->type[phi] == IR_F64)
+        {
+            ir_if_convert_literal_arms(work, rows, row_count, join_first, region, phi, values);
+            continue;
+        }
         uint32_t chosen = BUSTER_IR_NONE;
         uint32_t side = 0;
         for (uint32_t s = 0; s < 2 && chosen == BUSTER_IR_NONE; s += 1)
@@ -617,11 +730,17 @@ static void ir_if_convert_sink(IrIfConvertWork* work, const uint32_t* rows, uint
             const uint32_t other = values[1 - s];
             const uint32_t op = f->op[r];
             const uint32_t type = f->type[r];
+            const bool zero_op = op == IR_ADD || op == IR_SUB || op == IR_OR || op == IR_XOR;
             bool candidate = work->moving[r] != 0 && work->arms[cfg->instruction_blocks[r]] == 2 && work->arms[cfg->instruction_blocks[other]] != 2 &&
-                             work->sunk[r] == BUSTER_IR_NONE && (op == IR_ADD || op == IR_SUB || op == IR_OR || op == IR_XOR) && type == f->type[phi] &&
-                             type >= IR_I8 && type <= IR_I64;
+                             work->sunk[r] == BUSTER_IR_NONE && (op == IR_AND || (zero_op && work->zero != BUSTER_IR_NONE)) &&
+                             type == f->type[phi] && type >= IR_I8 && type <= IR_I64;
             candidate = candidate && (work->alias[f->a[r]] == other || (op != IR_SUB && work->alias[f->b[r]] == other));
-            candidate = candidate && !ir_if_convert_shared(work, rows, row_count, join_first, phis, phi, r);
+            if (candidate && op == IR_AND)
+            {
+                const uint32_t branch = f->block_offsets[(uint64_t)region->head + 1] - 1;
+                candidate = !arm_load && ir_if_convert_integer_condition(f, f->a[branch]);
+            }
+            candidate = candidate && !ir_if_convert_shared(work, rows, row_count, join_first, region->phis, phi, r);
             chosen = candidate ? r : BUSTER_IR_NONE;
             side = s;
         }
@@ -630,12 +749,54 @@ static void ir_if_convert_sink(IrIfConvertWork* work, const uint32_t* rows, uint
             work->fresh[work->fresh_count] = (IrIfConvertFresh){
                 .row = chosen,
                 .phi = phi,
-                .kind = side == 0 ? BUSTER_IR_IF_CONVERT_FRESH_ZERO_TRUE : BUSTER_IR_IF_CONVERT_FRESH_ZERO_FALSE,
+                .kind = side == 0 ? BUSTER_IR_IF_CONVERT_FRESH_OP_TRUE : BUSTER_IR_IF_CONVERT_FRESH_OP_FALSE,
             };
+            if (f->op[chosen] == IR_AND)
+            {
+                work->and_types |= 1u << f->type[chosen];
+            }
             work->sunk[chosen] = work->fresh_count;
             work->sunk[phi] = chosen;
             work->fresh_count += 1;
             work->sunk_count += 1;
+        }
+    }
+}
+
+// A pair of private arm operations can distribute over their join's select. Record operand order
+// while the current arms are marked, before permuting the rows into their final blocks.
+static void ir_if_convert_plan_pairs(IrIfConvertWork* work, IrIfConvertRegion* region, uint32_t join_first)
+{
+    _Static_assert(2 * BUSTER_IR_IF_CONVERT_ARM_ROWS <= UINT8_MAX, "the two arm row lists fit the moved count");
+    _Static_assert(BUSTER_IR_IF_CONVERT_PHI_LIMIT <= 8, "the pair masks hold one bit per phi");
+    const IrFunction* f = work->function;
+    for (uint32_t p = 0; p < region->phis; p += 1)
+    {
+        const uint32_t phi = join_first + p;
+        const uint32_t yes = work->alias[ir_if_convert_incoming(f, phi, region->true_from)];
+        const uint32_t no = work->alias[ir_if_convert_incoming(f, phi, region->false_from)];
+        const uint32_t op = f->op[yes];
+        if (yes != no && op == f->op[no] && (op == IR_ADD || op == IR_SUB || op == IR_OR || op == IR_XOR) &&
+            f->type[phi] >= IR_I8 && f->type[phi] <= IR_I64 && work->moving[yes] != 0 && work->moving[no] != 0 &&
+            work->arms[work->cfg.instruction_blocks[yes]] == 2 && work->arms[work->cfg.instruction_blocks[no]] == 2)
+        {
+            const uint32_t ya = work->alias[f->a[yes]];
+            const uint32_t yb = work->alias[f->b[yes]];
+            const uint32_t na = work->alias[f->a[no]];
+            const uint32_t nb = work->alias[f->b[no]];
+            const bool commute = op != IR_SUB;
+            const bool left = ya == na || (commute && ya == nb);
+            const bool right = commute && (yb == na || yb == nb);
+            const uint32_t* moved = work->moved + region->moved;
+            if ((left || right) && !ir_if_convert_shared(work, moved, region->moved_count, join_first, region->phis, phi, yes) &&
+                !ir_if_convert_shared(work, moved, region->moved_count, join_first, region->phis, phi, no))
+            {
+                work->paired = true;
+                region->pairs |= 1u << p;
+                region->true_right |= (uint32_t)!left << p;
+                region->false_right |= (uint32_t)(na != (left ? ya : yb)) << p;
+                work->sunk_count += 1;
+            }
         }
     }
 }
@@ -693,7 +854,7 @@ static void ir_if_convert_region(IrIfConvertWork* work, uint32_t branch)
     for (uint32_t i = join_first; safe && i < f->block_offsets[(uint64_t)join + 1] && f->op[i] == IR_PHI; i += 1)
     {
         phis += 1;
-        safe = phis <= BUSTER_IR_IF_CONVERT_PHI_LIMIT && f->b[i] == predecessors && ir_if_convert_scalar_type(f->type[i]);
+        safe = phis <= BUSTER_IR_IF_CONVERT_PHI_LIMIT && f->b[i] == predecessors && ir_if_convert_value_type(f->type[i]);
     }
     safe = safe && phis != 0;
     const bool recurrence = safe && ir_if_convert_recurrence(f, f->a[branch], join_first, phis);
@@ -735,7 +896,7 @@ static void ir_if_convert_region(IrIfConvertWork* work, uint32_t branch)
         const uint32_t r = rows[k];
         const uint32_t op = f->op[r];
         uint32_t representative = BUSTER_IR_NONE;
-        if (ir_if_convert_numbered[op] != 0 && (op != IR_LOAD || f->flags[r] == 0))
+        if (ir_if_convert_numbered[op] != 0 && (op != IR_LOAD || (f->flags[r] & ~BUSTER_IR_COPY_PIECE) == 0))
         {
             for (uint32_t j = k; j > 0 && representative == BUSTER_IR_NONE; j -= 1)
             {
@@ -830,11 +991,15 @@ static void ir_if_convert_region(IrIfConvertWork* work, uint32_t branch)
             }
         }
         region.moved_count = work->moved_count - region.moved;
+        if (!fold && sides[0].count != 0 && sides[1].count != 0 && region.moved_count >= 2)
+        {
+            ir_if_convert_plan_pairs(work, &region, join_first);
+        }
         if (!fold)
         {
-            ir_if_convert_sink(work, rows, row_count, join_first, phis, true_from, false_from);
+            ir_if_convert_sink(work, rows, row_count, join_first, &region, loads != 0);
         }
-        region.zeros = work->fresh_count - region.fresh;
+        region.head_rows = work->fresh_count - region.fresh;
         region.selects = fold ? work->fresh_count : BUSTER_IR_NONE;
         for (uint32_t p = 0; fold && p < phis; p += 1)
         {
@@ -889,6 +1054,40 @@ static void ir_if_convert_region(IrIfConvertWork* work, uint32_t branch)
     }
 }
 
+// With both arm operands in their final order, the later operation can select either differing
+// operand. The join applies the common operation, and normal DCE drops the earlier arm operation.
+static void ir_if_convert_rewrite_pairs(const IrIfConvertWork* work, IrFunction* view, const uint32_t* order)
+{
+    for (uint32_t r = 0; r < work->region_count; r += 1)
+    {
+        const IrIfConvertRegion* region = work->regions + r;
+        uint32_t pairs = region->pairs;
+        while (pairs != 0)
+        {
+            const uint32_t p = (uint32_t)__builtin_ctz(pairs);
+            const uint32_t phi = view->block_offsets[region->join] + p;
+            const uint32_t yes = view->b[phi];
+            const uint32_t no = view->c[phi];
+            const uint32_t select = yes > no ? yes : no;
+            const bool true_right = (region->true_right & (1u << p)) != 0;
+            const bool false_right = (region->false_right & (1u << p)) != 0;
+            const uint32_t common = true_right ? view->b[yes] : view->a[yes];
+            const uint32_t x = true_right ? view->a[yes] : view->b[yes];
+            const uint32_t y = false_right ? view->a[no] : view->b[no];
+            view->op[phi] = view->op[yes];
+            view->op[select] = IR_SELECT;
+            view->a[select] = view->a[phi];
+            view->b[select] = x;
+            view->c[select] = y;
+            view->a[phi] = common;
+            view->b[phi] = select;
+            view->c[phi] = BUSTER_IR_NONE;
+            work->sunk[order[select]] = order[phi];
+            pairs &= pairs - 1;
+        }
+    }
+}
+
 // Row i of the input as output row `out`: its operands by their representatives' new rows, a head's branch to its
 // join, an arm's branch as `unreachable`, a join's phi as its select or with one entry for the region's two, and the
 // phis' and calls' value slices appended from `extra` on. The next free extra word.
@@ -915,23 +1114,30 @@ static uint32_t ir_if_convert_row(const IrIfConvertWork* work, IrFunction* view,
     const uint32_t sunk = work->sunk[i];
     if (sunk != BUSTER_IR_NONE && f->op[i] != IR_PHI)
     {
-        // A sunk accumulation's operation selects its other operand x or zero, on the side the operation was.
-        const IrIfConvertFresh zero = work->fresh[sunk];
-        const IrIfConvertRegion region = work->regions[work->joins[work->cfg.instruction_blocks[zero.phi]] - 1];
-        const bool on_true = zero.kind == BUSTER_IR_IF_CONVERT_FRESH_ZERO_TRUE;
-        const uint32_t other = alias[ir_if_convert_incoming(f, zero.phi, on_true ? region.false_from : region.true_from)];
+        // A sunk accumulation's operation selects its other operand x or the identity, on the side the operation was.
+        const IrIfConvertFresh identity = work->fresh[sunk];
+        const IrIfConvertRegion region = work->regions[work->joins[work->cfg.instruction_blocks[identity.phi]] - 1];
+        const bool on_true = identity.kind == BUSTER_IR_IF_CONVERT_FRESH_OP_TRUE;
+        const uint32_t other = alias[ir_if_convert_incoming(f, identity.phi, on_true ? region.false_from : region.true_from)];
         const uint32_t x = alias[f->a[i]] == other ? alias[f->b[i]] : alias[f->a[i]];
         view->op[out] = IR_SELECT;
         view->a[out] = values[alias[f->a[f->block_offsets[(uint64_t)region.head + 1] - 1]]];
         view->b[out] = on_true ? values[x] : fresh[sunk];
         view->c[out] = on_true ? fresh[sunk] : values[x];
     }
+    else if (join != 0 && (work->regions[join - 1].literal_phis & (1u << (i - f->block_offsets[block]))) != 0)
+    {
+        view->op[out] = IR_BITCAST;
+        view->a[out] = fresh[sunk];
+        view->b[out] = BUSTER_IR_NONE;
+        view->c[out] = BUSTER_IR_NONE;
+    }
     else if (sunk != BUSTER_IR_NONE)
     {
         // Its phi: the operation of the other value and the select.
-        const IrIfConvertFresh zero = work->fresh[work->sunk[sunk]];
+        const IrIfConvertFresh identity = work->fresh[work->sunk[sunk]];
         const IrIfConvertRegion region = work->regions[join - 1];
-        const bool on_true = zero.kind == BUSTER_IR_IF_CONVERT_FRESH_ZERO_TRUE;
+        const bool on_true = identity.kind == BUSTER_IR_IF_CONVERT_FRESH_OP_TRUE;
         view->op[out] = f->op[sunk];
         view->a[out] = values[alias[ir_if_convert_incoming(f, i, on_true ? region.false_from : region.true_from)]];
         view->b[out] = values[sunk];
@@ -1004,6 +1210,55 @@ static uint32_t ir_if_convert_row(const IrIfConvertWork* work, IrFunction* view,
     return extra;
 }
 
+// The input's constant indices stay valid. Borrow its table when it already holds the masks, otherwise append
+// just the missing widths to one private copy. Functions without a sunk AND need no search or copy.
+static IrError ir_if_convert_ones(const IrIfConvertWork* work, Arena* output, IrFunction* view, uint32_t* indices)
+{
+    const IrFunction* const f = work->function;
+    IrConstant added[IR_I64 - IR_I8 + 1];
+    uint32_t count = 0;
+    IrError error = IR_OK;
+    for (uint32_t types = work->and_types; types != 0 && error == IR_OK; types &= types - 1)
+    {
+        const uint32_t type = (uint32_t)__builtin_ctz(types);
+        const uint64_t mask = UINT64_MAX >> (64 - ir_type_bits[type]);
+        uint32_t index = 0;
+        while (index < f->constant_count && (f->constants[index].low != mask || f->constants[index].high != 0))
+        {
+            index += 1;
+        }
+        if (index == f->constant_count)
+        {
+            if (count == UINT32_MAX - index)
+            {
+                error = IR_ERROR_LIMIT;
+            }
+            else
+            {
+                index += count;
+                added[count++] = (IrConstant){ .low = mask };
+            }
+        }
+        indices[type - IR_I8] = index;
+    }
+    if (error == IR_OK && count != 0)
+    {
+        bool ok = true;
+        view->constant_count += count;
+        view->constants = ir_allocate(output, view->constant_count, sizeof(IrConstant), &ok);
+        if (ok)
+        {
+            if (f->constant_count != 0)
+            {
+                memcpy(view->constants, f->constants, (uint64_t)f->constant_count * sizeof(IrConstant));
+            }
+            memcpy(view->constants + f->constant_count, added, count * sizeof(IrConstant));
+        }
+        error = ok ? IR_OK : IR_ERROR_MEMORY;
+    }
+    return error;
+}
+
 static IrError ir_if_convert_rewrite(const IrIfConvertWork* work, Arena* output, Arena* scratch, IrFunction* result)
 {
     const IrFunction* const f = work->function;
@@ -1051,6 +1306,11 @@ static IrError ir_if_convert_rewrite(const IrIfConvertWork* work, Arena* output,
         view.extra_count = (uint32_t)extras;
         error = ok ? IR_OK : IR_ERROR_MEMORY;
     }
+    uint32_t ones[IR_I64 - IR_I8 + 1] = { 0 };
+    if (error == IR_OK && work->and_types != 0)
+    {
+        error = ir_if_convert_ones(work, output, &view, ones);
+    }
     if (error == IR_OK && !ir_debug_create(output, &view, f->debug))
     {
         error = IR_ERROR_MEMORY;
@@ -1067,7 +1327,7 @@ static IrError ir_if_convert_rewrite(const IrIfConvertWork* work, Arena* output,
         {
             memcpy(view.calls, f->calls, (uint64_t)f->call_count * sizeof(IrCall));
         }
-        // A head keeps its rows, then takes its sunk accumulations' zeros, its arms' moving rows and a folded region's
+        // A head keeps its rows, then takes its identities or literal selects, its arms' moving rows and a folded region's
         // selects before its branch. An arm keeps the rows that don't move, as an unreachable stub.
         uint32_t next = 0;
         for (uint32_t block = 0; block < blocks; block += 1)
@@ -1082,7 +1342,7 @@ static IrError ir_if_convert_rewrite(const IrIfConvertWork* work, Arena* output,
                 {
                     order[next++] = i;
                 }
-                for (uint32_t z = 0; z < region.zeros; z += 1)
+                for (uint32_t z = 0; z < region.head_rows; z += 1)
                 {
                     order[next++] = count + region.fresh + z;
                 }
@@ -1120,6 +1380,48 @@ static IrError ir_if_convert_rewrite(const IrIfConvertWork* work, Arena* output,
             }
         }
         ir_debug_remap(f, &view, values, NULL, NULL);
+        uint32_t extra = f->extra_count;
+        for (uint32_t out = 0; out < total; out += 1)
+        {
+            const uint32_t i = order[out];
+            if (i >= count)
+            {
+                // The head holds the region's new selects, their literal bit patterns and any sunk accumulations' identities.
+                const IrIfConvertFresh entry = work->fresh[i - count];
+                const IrIfConvertRegion region = work->regions[work->joins[work->cfg.instruction_blocks[entry.phi]] - 1];
+                const bool bits = entry.kind == BUSTER_IR_IF_CONVERT_FRESH_SELECT_BITS || entry.kind == BUSTER_IR_IF_CONVERT_FRESH_LITERAL_BITS;
+                const bool select = entry.kind == BUSTER_IR_IF_CONVERT_FRESH_SELECT || entry.kind == BUSTER_IR_IF_CONVERT_FRESH_SELECT_BITS;
+                view.op[out] = select ? IR_SELECT : IR_CONST;
+                view.type[out] = bits ? (f->type[entry.phi] == IR_F32 ? IR_I32 : IR_I64) : f->type[entry.row];
+                view.flags[out] = 0;
+                view.alignment_log2[out] = 0;
+                if (select)
+                {
+                    // A bit select immediately follows its two literal rows in true, false order.
+                    view.a[out] = values[alias[f->a[f->block_offsets[(uint64_t)region.head + 1] - 1]]];
+                    view.b[out] = bits ? out - 2 : values[alias[ir_if_convert_incoming(f, entry.phi, region.true_from)]];
+                    view.c[out] = bits ? out - 1 : values[alias[ir_if_convert_incoming(f, entry.phi, region.false_from)]];
+                }
+                else
+                {
+                    view.a[out] = bits ? f->a[entry.row] : f->op[entry.row] == IR_AND ? ones[view.type[out] - IR_I8] : work->zero;
+                    view.b[out] = BUSTER_IR_NONE;
+                    view.c[out] = BUSTER_IR_NONE;
+                }
+                if (view.debug != NULL)
+                {
+                    view.debug->origins[out] = BUSTER_IR_NONE;
+                }
+            }
+            else
+            {
+                extra = ir_if_convert_row(work, &view, values, fresh, i, out, extra);
+            }
+        }
+        if (work->paired)
+        {
+            ir_if_convert_rewrite_pairs(work, &view, order);
+        }
         // A sunk accumulation's operation row now holds its select, not the value a binding of it described.
         for (uint32_t k = 0; view.debug != NULL && work->sunk_count != 0 && k < view.debug->binding_count; k += 1)
         {
@@ -1139,33 +1441,6 @@ static IrError ir_if_convert_rewrite(const IrIfConvertWork* work, Arena* output,
             {
                 scope->kind = IR_DEBUG_BIND_UNAVAILABLE;
                 scope->value = BUSTER_IR_NONE;
-            }
-        }
-        uint32_t extra = f->extra_count;
-        for (uint32_t out = 0; out < total; out += 1)
-        {
-            const uint32_t i = order[out];
-            if (i >= count)
-            {
-                // A folded region's select of a phi's two entries, or a sunk accumulation's zero, in the head.
-                const IrIfConvertFresh entry = work->fresh[i - count];
-                const IrIfConvertRegion region = work->regions[work->joins[work->cfg.instruction_blocks[entry.phi]] - 1];
-                const bool select = entry.kind == BUSTER_IR_IF_CONVERT_FRESH_SELECT;
-                view.op[out] = select ? IR_SELECT : IR_CONST;
-                view.type[out] = f->type[entry.row];
-                view.flags[out] = 0;
-                view.alignment_log2[out] = 0;
-                view.a[out] = select ? values[alias[f->a[f->block_offsets[(uint64_t)region.head + 1] - 1]]] : work->zero;
-                view.b[out] = select ? values[alias[ir_if_convert_incoming(f, entry.phi, region.true_from)]] : BUSTER_IR_NONE;
-                view.c[out] = select ? values[alias[ir_if_convert_incoming(f, entry.phi, region.false_from)]] : BUSTER_IR_NONE;
-                if (view.debug != NULL)
-                {
-                    view.debug->origins[out] = BUSTER_IR_NONE;
-                }
-            }
-            else
-            {
-                extra = ir_if_convert_row(work, &view, values, fresh, i, out, extra);
             }
         }
         view.arena_bytes = output->length - mark;
@@ -1233,15 +1508,20 @@ static void ir_if_convert_fold_casts(IrFunction* function)
     }
 }
 
-// One round over `function`: its regions found, then rewritten into output. A round without regions borrows it.
-static IrCheck ir_if_convert_round(const IrFunction* function, uint64_t first_candidate, Arena* output, Arena* scratch, IrIfConvertResult* converted, bool* again)
+// One round over `function`: its regions found, then rewritten into output. A round without regions borrows it. With
+// `graph`, the function's CFG (ssa_ir_promote_graph's), which the round reads rather than builds.
+static IrCheck ir_if_convert_round(const IrFunction* function, const IrCfg* graph, uint64_t first_candidate, Arena* output, Arena* scratch, IrIfConvertResult* converted, bool* again)
 {
     IrIfConvertWork work = {
         .function = function,
     };
     const uint32_t count = function->instruction_count;
     const uint8_t* const operations = function->op;
-    IrCheck check = ir_check(ir_cfg_validated(function, scratch, scratch, &work.cfg), BUSTER_IR_NONE, 0);
+    if (graph != 0)
+    {
+        work.cfg = *graph;
+    }
+    IrCheck check = ir_check(graph != 0 ? IR_OK : ir_cfg_validated(function, scratch, scratch, &work.cfg), BUSTER_IR_NONE, 0);
     bool ok = check.error == IR_OK;
     const uint32_t blocks = function->block_count;
     work.regions = ir_allocate(scratch, blocks, sizeof(IrIfConvertRegion), &ok);
@@ -1306,7 +1586,7 @@ static IrCheck ir_if_convert_round(const IrFunction* function, uint64_t first_ca
         for (uint64_t first = first_candidate; first < count; first += BUSTER_IR_IF_CONVERT_BATCH)
         {
             const uint32_t lanes = count - first < BUSTER_IR_IF_CONVERT_BATCH ? count - (uint32_t)first : BUSTER_IR_IF_CONVERT_BATCH;
-            uint64_t candidates = ir_if_convert_candidates(operations + first, lanes);
+            uint64_t candidates = ir_if_convert_candidates(operations + first, function->flags + first, lanes);
             while (candidates != 0)
             {
                 ir_if_convert_region(&work, (uint32_t)first + (uint32_t)__builtin_ctzll(candidates));
@@ -1339,7 +1619,8 @@ static IrCheck ir_if_convert_round(const IrFunction* function, uint64_t first_ca
     return check;
 }
 
-static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* scratch, IrIfConvertResult* result)
+// ir_if_convert's, with the function's CFG (`graph`, or null; ssa_ir_promote_graph's), which the first round borrows (#1379).
+static IrCheck ir_if_convert_graph(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrIfConvertResult* result)
 {
     const uint64_t om = output->length;
     const uint64_t sm = scratch->length;
@@ -1354,7 +1635,7 @@ static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* s
         while (first_candidate < count && !candidate)
         {
             const uint32_t lanes = count - first_candidate < BUSTER_IR_IF_CONVERT_BATCH ? count - (uint32_t)first_candidate : BUSTER_IR_IF_CONVERT_BATCH;
-            candidate = ir_if_convert_candidates(operations + first_candidate, lanes) != 0;
+            candidate = ir_if_convert_candidates(operations + first_candidate, function->flags + first_candidate, lanes) != 0;
             first_candidate += candidate ? 0 : BUSTER_IR_IF_CONVERT_BATCH;
         }
     }
@@ -1369,7 +1650,7 @@ static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* s
         const uint64_t mark = scratch->length;
         const IrFunction input = converted.function;
         // A later round's input has no conditional branch before the first one's.
-        check = ir_if_convert_round(&input, round == 0 ? first_candidate : 0, output, scratch, &converted, &again);
+        check = ir_if_convert_round(&input, round == 0 ? graph : 0, round == 0 ? first_candidate : 0, output, scratch, &converted, &again);
         again = again && check.error == IR_OK;
         arena_pop_to(scratch, mark);
     }
@@ -1383,6 +1664,11 @@ static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* s
     }
     arena_pop_to(scratch, sm);
     return check;
+}
+
+static __attribute__((unused)) IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* scratch, IrIfConvertResult* result)
+{
+    return ir_if_convert_graph(function, 0, output, scratch, result);
 }
 
 #endif

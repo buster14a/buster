@@ -51,8 +51,9 @@ record resolves to its ID once (`x86_zen5_id`); consumers carry the byte as a
 column (`Tier1SelectCode.cost_ids`) and look up 32 at a time
 (`x86_zen5_lookup`): four banks of 64 16-bit entries, eight ZMM registers per
 column, a `vpermi2w` per bank and two blends by the ID's bits 6 and 7. Every
-byte indexes a slot, the slots past the rows unknown, so no ID wraps. The
-scalar twin (`x86_zen5_lookup_scalar`) is a load per ID.
+byte indexes a slot, the slots past the rows unknown, so no ID wraps. Since
+#2924 the lookup has no scalar twin; its tests check each output against the
+column's entry for its ID.
 
 ## Columns
 
@@ -107,8 +108,12 @@ registers 0 to 11 are written and 13 to 15 are constants, opmasks 1 to 5 and 6
 and 7. A masked case's target runs under k7, every other element selected:
 merging, or zeroing for a load into a vector register. A floating-point case's registers start at 1.0 of its element and its
 constant sources are 1.0, or 0.0 for an addition, subtraction or fused
-multiply-add, so that every chain keeps the value 1.0 and never reaches a
-denormal, infinity or NaN; integers are 3. Divisions divide a 57-bit dividend
+multiply-add, keeping those arithmetic chains at 1.0 or 0.0; integers are 3.
+Packed integer/float conversions start their vector registers and sources at
+zero: their result bits feed the next conversion exactly, without producing a
+subnormal or rounding. `test-x86-zen5` checks every packed FMA and conversion
+fixture with clear MXCSR status at all four rounding modes, both FTZ settings
+and both DAZ settings. Divisions divide a 57-bit dividend
 (`0x0123456789abcdef`) by 3 with RDX zero: their latency is that operand
 range's, not a small quotient's.
 
@@ -327,6 +332,21 @@ precision on registers, each 4 cycles' latency, 2 per cycle and one macro-op
 Its scatters then added 10 `MEMORY_INDEX` rows, `vpscatterdd` to `vpscatterqq` at every width x86 has: one every 3
 (`vpscatterqq` of 16 bytes) to 17 cycles (`vpscatterdd` of 64), 16 to 88 macro-ops, and no latency, as a scatter has
 no result (the harness's scatter takes no chain through its index) (the same record).
+[#1387](https://github.com/buster14a/buster/issues/1387)'s positive one (#3140) then added `FLD1` on registers,
+measured as `FLDZ` is (a push and the `fstp st0` that pops it) by one `--missing --table` process on the 9700X
+(CPU 2, under the lock, built `BUSTER_DEBUG_INFO=0` at `4704727a` with the change): its row is `FLDZ`'s, a push
+every 1.1 cycles, one macro-op on the FP pipes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/x87-fld1-row-1387-2026-11-23)).
+
+The register transfers used by #1387 have one macro-op each. On the 9700X,
+the independent fixture issued one `FST ST(0)` every 2.00 cycles and one
+`FXCH ST(i)` every 0.50 cycles, exchanging occupied stack registers.
+[Measurement record](https://github.com/buster14a/buster-performance/blob/53e3d8d61b7edd0efcf8a033da10d6dcff7c8703/docs/measurements/x87-register-transfers-1387-2026-11-24/register-costs.txt).
+
+[#2806](https://github.com/buster14a/buster/issues/2806) adds 40 measured register rows. The ten packed FMA forms have
+4 cycles of latency and the 30 signed and unsigned conversions have 3 cycles. All issued at 0.5 cycles per instruction
+on the Ryzen 7 9700X. The [measurement record](https://github.com/buster14a/buster-performance/tree/9799f023d1467831095141b0fb5ab3ed4f8d199d/docs/measurements/packed-numeric-costs-2806-2026-11-26)
+contains the exact forms, values and qualification.
 
 What the rows say, a few families (cycles; derived values in italics):
 
@@ -369,6 +389,51 @@ rows: the objects of `sqlite3.c`, speedtest1 and Lua's 34 files at Tier 0 and
 `--tier1`, at the default target and `-march=znver5`, are the same bytes from
 `main` and this change (Tier 0's `inc` and `dec` still cost no more than `add`
 and `sub`, and every rematerialized copy still costs no more than its reload).
+
+[#2830](https://github.com/buster14a/buster/issues/2830) added 63 rows: `vzeroupper`, and
+the VEX twins of the legacy SSE forms Tier 1 selects (`tier1_emit_vex`): `vmovss`, `vmovsd`
+and `vmovaps` stores, the scalar arithmetic, `vucomis*`, `vcmps*`, the conversions, `vmovd`
+and `vmovq` between register files, and `vpaddq`, each at its legacy form's operand kinds.
+They were measured by one `--missing --table` process on the 9700X (CPU 2, under the lock,
+built `BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0` at the change). Each twin has its legacy form's
+latency and throughput but `vmovd` and `vmovq` into an xmm register: 2.5 cycles and one
+macro-op, against the legacy forms' 4.5 cycles and two. The arithmetic's memory forms block
+fewer pipes, and the scalar loads' address path is 4.5 cycles rather than 4. `vzeroupper`
+has a throughput of one per cycle and one macro-op. The same process printed every other row as committed. The 2,084 rows share
+218 IDs. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-upper-state-2830-2026-11-23)
+has the process's output.
+
+[#3335](https://github.com/buster14a/buster/issues/3335) added `vmovhps`'s two rows (`VMOVHPS_X_X_M64`,
+memory and indexed memory), Tier 0's VEX twin of the `movhps` its halves copies load
+(`tier0_vex`). One `--missing --table` process on the 9700X (CPU 2, under the lock, a
+Release build at the change) measured them: the same values as the legacy `movhps` rows,
+one macro-op at half a cycle's throughput, a chain through VEX.vvvv of 2 cycles. The 2,087
+rows share 219 IDs. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-upper-state-3335-2026-11-23)
+has the process's output.
+
+[#3767](https://github.com/buster14a/buster/issues/3767) added four rows: the memory and indexed
+memory kinds of `vcvtusi2ss` and `vcvtusi2sd` from a qword (`VCVTUSI2SS_X_X_RM64`,
+`VCVTUSI2SD_X_X_RM64`), into which Tier 1 folds an unsigned 64-bit load. One `--missing --table`
+process on the 9700X (CPU 2, under the lock, built `BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0`
+at the change) measured them: the same values as the signed `vcvtsi2ss` and `vcvtsi2sd` memory
+rows, one macro-op at half a cycle's throughput and a latency of 7.5 cycles (8.5 indexed), 4.5
+(5.5) of them the load's, where the register form's is 5.5 cycles and two macro-ops. The same
+process printed every other row as committed.
+The 2,135 rows share 221 IDs. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-unsigned-qword-load-3767-2026-11-30)
+has the process's output.
+
+[#3776](https://github.com/buster14a/buster/issues/3776) added four rows: the memory and indexed
+memory kinds of `vcvtusi2ss` and `vcvtusi2sd` from a dword (`VCVTUSI2SS_X_X_RM32`,
+`VCVTUSI2SD_X_X_RM32`), into which Tier 1 folds an unsigned 32-bit load on the targets that allow
+them (#3167, `unsigned_dword_memory_forms`). Their register kind has no row: the register path
+widens through `mov r32, r32` and converts the qword as signed. One `--missing --table` process on
+the 9700X (CPU 2, under the lock, built `BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0` at the change,
+before #3767's rows) measured them: the same values as the signed `vcvtsi2ss` and `vcvtsi2sd` memory
+rows, one macro-op at half a cycle's throughput and a latency of 7.5 cycles (8.5 indexed), 4.5 (5.5)
+of them the load's. The same process printed every other row as committed. No complete function of
+the coverage checks folds such a load, so `test-tier1-emit` checks the fold's expansion at both
+kinds (`tier1_float_unsigned_dword_memory`). With #3767's, the 2,139 rows share 221 IDs. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-unsigned-dword-rows-3776-2026-11-30)
+has the process's output.
 
 ## Consumers
 

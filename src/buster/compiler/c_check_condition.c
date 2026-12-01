@@ -17,11 +17,14 @@
 // Each function declaration where some condition holds (its own or one of an earlier redeclaration that it inherits) has
 // its list, the conditions in the order clang reads them: the redeclarations' in source order (CheckInput.
 // condition_declarations, by the declaration's name token, which is what a use's lookup finds). A use of the name reads
-// that list. clang checks diagnose_if's conditions that name no parameter at each use of the name (DiagnoseUseOfDecl,
-// check_input_condition_uses) and the others at each call (c_check_condition_graph.c); an error among those that hold is
+// that list. Every diagnose_if is inherited; an enable_if only by a redeclaration without one of its own, and then only
+// the previous declaration's first, as clang's attribute merge has it (#2464). clang checks diagnose_if's conditions that
+// name no parameter at each use of the name (DiagnoseUseOfDecl, check_input_condition_uses) and the others at each call
+// (c_check_condition_graph.c), each with the parameters of the declaration that wrote it; an error among those that hold is
 // the only one given, the first, else every warning. An enable_if whose condition doesn't hold makes the call "no matching
-// function", naming the first in the order clang checks them: the latest declaration's first, each declaration's in source
-// order. A use of a function with an enable_if that isn't always true, other than a call's callee, is clang's "cannot take
+// function", naming the first in source order; an inherited one names the parameters of the declaration that wrote it,
+// not those of the one the call found, which clang binds the arguments to, so each parameter it reads is unknown (#2464).
+// A use of a function with an enable_if that isn't always true, other than a call's callee, is clang's "cannot take
 // address" error. An overloadable function's conditions take part in its overload resolution (c_check_overload.c): an
 // enable_if that doesn't admit a call makes its candidate not viable, more of them rank it better, and ones that differ
 // make two overloads of one signature (check_condition_same, clang's profile of the expression); a call reads its
@@ -588,6 +591,51 @@ static CheckConditionBuild check_condition_steps(CheckInputReader* reader, Check
     return result;
 }
 
+// Clang's diagnose_if handler takes the severity and optional group after the subject and condition succeed.
+static bool check_condition_diagnostic(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute,
+                                       CheckCondition* condition)
+{
+    uint32_t first = 0;
+    uint32_t end = 0;
+    String8 text = { 0 };
+    bool valid = check_input_attribute_argument(attribute, 2, &first, &end);
+    const uint32_t string = valid ? check_condition_string(reader->parser, first, end) : first;
+    valid = valid && check_input_attribute_string(reader, string, end - (string - first), false, &text);
+    if (valid)
+    {
+        const bool error = check_input_attribute_equal(text, "error");
+        valid = error || check_input_attribute_equal(text, "warning");
+        condition->kind = error ? CHECK_CONDITION_ERROR : CHECK_CONDITION_WARNING;
+        if (!valid)
+        {
+            check_input_attribute_argument_error(reader, attributes, attribute, string, CHECK_ARGUMENT_DIAGNOSTIC_TYPE, 0);
+        }
+    }
+    if (valid && check_input_attribute_argument(attribute, 3, &first, &end))
+    {
+        const uint32_t group_string = check_condition_string(reader->parser, first, end);
+        char group[128];
+        const bool decoded = check_input_attribute_string(reader, group_string, end - (group_string - first), false, &text);
+        const bool fits = decoded && text.length != 0 && text.length < sizeof(group) && memchr(text.pointer, 0, text.length) == NULL;
+        if (fits)
+        {
+            memcpy(group, text.pointer, text.length);
+            group[text.length] = 0;
+        }
+        const uint32_t index = fits ? pp_warning_group_index(group) : UINT32_MAX;
+        valid = index != UINT32_MAX;
+        if (valid)
+        {
+            condition->group = (uint16_t)(index + 1);
+        }
+        else
+        {
+            check_input_attribute_argument_error(reader, attributes, attribute, group_string, CHECK_ARGUMENT_WARNING_GROUP, 0);
+        }
+    }
+    return valid;
+}
+
 // One attribute's condition (above), into `condition`: its kind, message and state, its steps where it names a parameter.
 // A system header's condition whose shape the steps don't take is opaque; a user's is "not yet supported".
 static CheckConditionBuild check_condition_build(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute* attribute, uint32_t parameters,
@@ -608,19 +656,9 @@ static CheckConditionBuild check_condition_build(CheckInputReader* reader, Check
         .end = end,
         .function = function,
         .profile = BUSTER_CHECK_NONE,
-        .group = attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF ? attribute->warning_group : 0,
         .kind = CHECK_CONDITION_ENABLE,
         .state = CHECK_CONDITION_OPAQUE,
     };
-    uint32_t type_first = 0;
-    uint32_t type_end = 0;
-    String8 type_text = { 0 };
-    if (valid && attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF && check_input_attribute_argument(attribute, 2, &type_first, &type_end))
-    {
-        const uint32_t string = check_condition_string(parser, type_first, type_end);
-        valid = check_input_attribute_string(reader, string, type_end - (string - type_first), false, &type_text);
-        condition->kind = check_input_attribute_equal(type_text, "error") ? CHECK_CONDITION_ERROR : CHECK_CONDITION_WARNING;
-    }
     // The names, a function parameter's first, and the place of the parameter each names.
     bool dependent = false;
     uint32_t* places = valid && end > first ? BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint32_t, end - first) : NULL;
@@ -691,6 +729,11 @@ static CheckConditionBuild check_condition_build(CheckInputReader* reader, Check
                                                                      CHECK_CONDITION_UNSUPPORTED;
         condition->state = result == CHECK_CONDITION_BUILT ? CHECK_CONDITION_DEPENDENT : CHECK_CONDITION_OPAQUE;
         result = result == CHECK_CONDITION_UNSUPPORTED && system ? CHECK_CONDITION_BUILT : result;
+    }
+    if (result == CHECK_CONDITION_BUILT && attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF &&
+        !check_condition_diagnostic(reader, attributes, attribute, condition))
+    {
+        result = CHECK_CONDITION_FAILED;
     }
     return result;
 }
@@ -814,7 +857,7 @@ static uint32_t check_condition_overload_prior(CheckInputReader* reader, uint32_
     signature_hash = object_size ? type_hash_mix(signature_hash, 1) : signature_hash;
     reader->output->resource |= reader->overload_candidates != NULL && !hashed;
     const uint64_t key = check_overload_index_key(signature_hash, name, UINT32_MAX);
-    const uint32_t slot = hashed ? check_overload_index_find(&reader->overload_index, key, name, UINT32_MAX, reader->parser->options.scalar) : UINT32_MAX;
+    const uint32_t slot = hashed ? check_overload_index_find(&reader->overload_index, key, name, UINT32_MAX) : UINT32_MAX;
     const CheckConditionTable table = check_condition_table(reader->output);
     uint32_t prior = BUSTER_CHECK_NONE;
     for (uint32_t linked = hashed ? check_overload_index_head(&reader->overload_index, slot) : UINT32_MAX; prior == BUSTER_CHECK_NONE && linked != UINT32_MAX;
@@ -833,7 +876,7 @@ static uint32_t check_condition_overload_prior(CheckInputReader* reader, uint32_
 // its previous declaration `previous` has, the list kept where any holds. The function's type is `type`, its parameters'
 // names `parameters` and its parameter list's `(` `list`. False after an error.
 static bool check_input_conditions(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t name, TypeId type, uint32_t parameters, uint32_t list,
-                                   uint32_t previous)
+                                   uint32_t previous, uint32_t completion)
 {
     CheckInput* input = reader->output;
     const Parser* parser = reader->parser;
@@ -862,7 +905,7 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
         if ((attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF || attribute->kind == CHECK_ATTRIBUTE_ENABLE_IF) && !attribute->ignored && !attribute->subject_ignored)
         {
             CheckCondition condition;
-            const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, attribute);
+            CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, attribute);
             // (A user's object-size wrapper keeps a shape the steps don't take, a `__builtin_object_size` of its parameter, as
             // a system header's condition is kept: it decides nothing.)
             const CheckConditionBuild built = check_condition_build(reader, attributes, attribute, parameters, list, function, name, system || object_sized,
@@ -872,11 +915,29 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
             {
                 check_input_attribute_error(reader, attributes, attribute->first, attribute->end, CHECK_ATTRIBUTE_ERROR_UNKNOWN);
             }
-            // A condition with an error of its own is dropped, as clang drops the attribute, and the unit goes on (#2383):
-            // its error is recovered (phase 1 of semantic error recovery), completing at the declarator's end, after the
-            // warnings its expression gave.
-            const bool dropped = built == CHECK_CONDITION_FAILED && check_input_attribute_errors_recover(reader, attributes, &recovery, reader->attribute_completion);
-            attribute->ignored |= dropped;
+            if (built == CHECK_CONDITION_FAILED && attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF && input->report_count == recovery.reports + 1)
+            {
+                CheckInputReport* report = input->reports + recovery.reports;
+                if (report->message == CHECK_INPUT_UNDECLARED && report->token >= attribute->argument_first && report->token < attribute->argument_end)
+                {
+                    report->attribute = attribute->first;
+                    report->attribute_name = true;
+                }
+                const uint32_t detail = report->detail & 255u;
+                const bool diagnostic = report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
+                                        (detail == CHECK_ARGUMENT_DIAGNOSTIC_TYPE || detail == CHECK_ARGUMENT_WARNING_GROUP);
+                if (attribute->declaration_prefix && diagnostic)
+                {
+                    // Specifier conditions share the ordinary handlers' order.
+                    recovery.suborder_base = BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER;
+                }
+                else if (!attribute->declaration_prefix && (diagnostic || report->attribute_name))
+                {
+                    // Trailing conditions are parsed after the declaration and its other handlers.
+                    recovery.suborder_base = 4 * BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER;
+                }
+            }
+            const bool dropped = built == CHECK_CONDITION_FAILED && check_input_attribute_recover(reader, attributes, &recovery, completion, true, false);
             valid = built == CHECK_CONDITION_BUILT || dropped;
             const uint32_t index = valid && !dropped ? check_condition_append(reader, &condition) : BUSTER_CHECK_NONE;
             valid &= dropped || index != BUSTER_CHECK_NONE;
@@ -900,10 +961,24 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
     previous = valid && overloadable && !sized ? check_condition_overload_prior(reader, name, type, &own_entry) : previous;
     const CheckConditionDeclaration* inherited = valid && !sized && previous < parser->tokens.count && input->condition_declaration_count != 0 ?
                                                  check_condition_declaration(input, previous) : NULL;
+    // Every diagnose_if is inherited, but clang's redeclaration takes an enable_if only where it has none of its own, and
+    // then only the previous declaration's first, as its attribute merge skips a kind the declaration already has (#2464):
+    // a list's enable_ifs are one declaration's, its own or the one it inherits.
+    bool own_enable = false;
+    for (uint32_t i = 0; i < own_count; i += 1)
+    {
+        own_enable |= input->conditions[own_indices[i]].kind == CHECK_CONDITION_ENABLE;
+    }
+    uint32_t first_enable = BUSTER_CHECK_NONE;
+    for (uint32_t i = 0; inherited != NULL && first_enable == BUSTER_CHECK_NONE && i < inherited->count; i += 1)
+    {
+        first_enable = input->conditions[inherited->conditions[i]].kind == CHECK_CONDITION_ENABLE ? i : BUSTER_CHECK_NONE;
+    }
+    const uint32_t enable_inherited = !overloadable && !own_enable ? first_enable : BUSTER_CHECK_NONE;
     uint32_t inherited_count = 0;
     for (uint32_t i = 0; inherited != NULL && i < inherited->count; i += 1)
     {
-        inherited_count += !overloadable || input->conditions[inherited->conditions[i]].kind != CHECK_CONDITION_ENABLE ? 1u : 0u;
+        inherited_count += input->conditions[inherited->conditions[i]].kind != CHECK_CONDITION_ENABLE || i == enable_inherited ? 1u : 0u;
     }
     uint32_t* list_indices = inherited_count == 0 ? own_indices :
                              valid ? BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint32_t, (uint64_t)inherited_count + own_count) : NULL;
@@ -913,7 +988,7 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
     for (uint32_t i = 0; valid && inherited_count != 0 && i < inherited->count; i += 1)
     {
         list_indices[count] = inherited->conditions[i];
-        count += !overloadable || input->conditions[inherited->conditions[i]].kind != CHECK_CONDITION_ENABLE ? 1u : 0u;
+        count += input->conditions[inherited->conditions[i]].kind != CHECK_CONDITION_ENABLE || i == enable_inherited ? 1u : 0u;
     }
     for (uint32_t i = 0; valid && inherited_count != 0 && i < own_count; i += 1)
     {

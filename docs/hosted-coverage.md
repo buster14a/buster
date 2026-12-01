@@ -36,7 +36,12 @@ Each drawn item, native or vector, records its target and predicate, then runs `
 over `x86_64_encoder.c`; the entire input must use vector lexer kernels and
 match the scalar twin. This is direct execution evidence for that lexer input,
 not a counter proving that every vector implementation ran. The verdict
-requires a passing qualified execution of every item.
+requires a passing qualified execution of every item. The plain vector
+builder also runs the [seeded failure fixture](../tests/ci/vector-seeds.sh).
+It compiles the same lexer comparison with two test-only changes to masked
+loads. One changes a plus token to minus. The other drops the 65th byte.
+Each input passes with the seed disabled. With the seed enabled, the
+comparison reports a mismatch and the draw verdict fails the assigned item.
 
 The full suites use the same inventory, sharded by row-specific costs: four
 items a configuration.
@@ -52,8 +57,8 @@ claim about every kernel or input:
 | Dataflow (`dataflow.c`) | `test-dataflow` | Scalar/vector fixpoints, independent reachability checks, boundary sizes and protected pages; see [dataflow](commands/dataflow.md). |
 | Checker, lowering, IR, allocation and emission | `test-checker` and corpus tests, `test-lowering`, `test-ir-*`, `test-tier1-*`, `test-emission-metadata` | Unit and end-to-end fixtures, independent oracles and scalar comparisons where those tests specify them. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
 
-For a scalar host build, a test's request for a vector path can select its
-scalar fallback instead. Conversely, `-march=znver5`, `--simd`, and vector
+There is no scalar host build to fall back to: a host without the predicate
+can't build the compiler. Conversely, `-march=znver5`, `--simd`, and vector
 widths in a fixture can describe the **generated program**, not the host
 compiler. Those options alone do not establish host-vector execution.
 
@@ -82,8 +87,9 @@ compiler. Those options alone do not establish host-vector execution.
   [sanitizer policy](ci.md#sanitizer-builds-and-detection-policy).
 - The vector target uses generic x86-64-v4 tuning, not the measured `znver5`
   binary; hosted virtual machines also have different CPU, OS and page-policy
-  behavior. Native 9700X correctness and performance remain separate nightly
-  or dispatched evidence. Neither the hosted row nor this map establishes
+  behavior. Each nightly snapshot runs the full native suite. A backlog state
+  with qualifying full hosted evidence runs the [native smoke](../tools/ci/znver5-smoke.tests)
+  and its selected measurements. Other backlog states run the full native suite. Neither the hosted row nor this map establishes
   native performance or complete Zen 5 equivalence.
 - The full SQLite Tcl suite is nightly, outside the ordinary hosted inventory.
   Self-host qualification is a separate workflow, with a bounded smoke and a

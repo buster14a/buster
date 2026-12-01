@@ -242,6 +242,7 @@ static const char* const link_benchmark_kind_names[RUNTIME_KINDS] = {
     [RUNTIME_KIND_STATIC] = "static",
     [RUNTIME_KIND_STATIC_PIE] = "static-pie",
     [RUNTIME_KIND_SHARED] = "shared",
+    [RUNTIME_KIND_NO_PIE] = "no-pie",
 };
 
 static const char* const link_benchmark_kind_links[RUNTIME_KINDS] = {
@@ -249,6 +250,7 @@ static const char* const link_benchmark_kind_links[RUNTIME_KINDS] = {
     [RUNTIME_KIND_STATIC] = "a static executable",
     [RUNTIME_KIND_STATIC_PIE] = "a static PIE",
     [RUNTIME_KIND_SHARED] = "a shared library",
+    [RUNTIME_KIND_NO_PIE] = "a position-dependent dynamic executable",
 };
 
 typedef struct LinkBenchmarkSettings LinkBenchmarkSettings;
@@ -562,7 +564,6 @@ struct LinkBenchmarkBinding
     Bind bind;
     SymbolId* name_symbols;
     uint32_t* named;
-    SymbolId* symbols;
     uint64_t* members;
     // The COMDAT signatures that have joined: a static link's bind_end sets the bit of each group it keeps, and a run
     // that started with them set would discard the first group of each signature too.
@@ -578,16 +579,14 @@ static bool link_benchmark_save(LinkBenchmarkBinding* saved, const Bind* bind, A
         .bind = *bind,
         .name_symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, runtime->global_names.count),
         .named = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, runtime->global_names.count),
-        .symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, runtime->link.symbols.count),
         .members = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, 2 * words + 1),
         .signatures = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, signature_words + 1),
     };
-    const bool result = saved->name_symbols != 0 && saved->named != 0 && saved->symbols != 0 && saved->members != 0 && saved->signatures != 0;
+    const bool result = saved->name_symbols != 0 && saved->named != 0 && saved->members != 0 && saved->signatures != 0;
     if (result)
     {
         memcpy(saved->name_symbols, bind->name_symbols, runtime->global_names.count * sizeof(SymbolId));
         memcpy(saved->named, bind->named, runtime->global_names.count * sizeof(uint32_t));
-        memcpy(saved->symbols, bind->symbols, runtime->link.symbols.count * sizeof(SymbolId));
         memcpy(saved->members, bind->members_needed, words * sizeof(uint64_t));
         memcpy(saved->members + words, bind->members_joined, words * sizeof(uint64_t));
         memcpy(saved->signatures, bind->signatures, signature_words * sizeof(uint64_t));
@@ -602,7 +601,6 @@ static void link_benchmark_load(const LinkBenchmarkBinding* saved, Bind* bind)
     *bind = saved->bind;
     memcpy(bind->name_symbols, saved->name_symbols, runtime->global_names.count * sizeof(SymbolId));
     memcpy(bind->named, saved->named, runtime->global_names.count * sizeof(uint32_t));
-    memcpy(bind->symbols, saved->symbols, runtime->link.symbols.count * sizeof(SymbolId));
     memcpy(bind->members_needed, saved->members, words * sizeof(uint64_t));
     memcpy(bind->members_joined, saved->members + words, words * sizeof(uint64_t));
     memcpy(bind->signatures, saved->signatures, (runtime->group_signatures + 63) / 64 * sizeof(uint64_t));
@@ -718,6 +716,11 @@ static SnapshotResult link_benchmark_open(Runtime* runtime, const char* cache, R
     {
         result = runtime_open_shared(runtime, cache);
     }
+    else if (kind == RUNTIME_KIND_NO_PIE)
+    {
+        // Only --kinds no-pie asks: the cache's opener alone takes the kind.
+        result = runtime_open_cache(runtime, cache, kind);
+    }
     else
     {
         result = runtime_open(runtime, cache);
@@ -754,7 +757,7 @@ static bool link_benchmark_direct_begin(LinkBenchmarkDirect* direct)
         const uint64_t opened_faults = counted ? link_benchmark_faults() : 0;
         const bool loaded = opened.status == SNAPSHOT_STATUS_LOADED;
         const uint64_t begun_at = counted ? executable_now() : opened_at;
-        result = loaded && bind_begin(&bind, link, &runtime, BIND_PATH_VECTOR, &program->bytes, units, direct->arena);
+        result = loaded && bind_begin(&bind, link, &runtime, &program->bytes, units, direct->arena);
         const uint64_t end = executable_now();
         if (counted)
         {
@@ -779,7 +782,7 @@ static bool link_benchmark_direct_begin(LinkBenchmarkDirect* direct)
     direct->opened = result;
     const SnapshotStatus status = result ? link_benchmark_open(&direct->runtime, direct->cache, direct->kind, direct->cache_bounded).status : SNAPSHOT_STATUS_MISSING;
     result = result && status == SNAPSHOT_STATUS_LOADED;
-    result = result && bind_begin(&direct->bind, link, &direct->runtime, BIND_PATH_VECTOR, &program->bytes, units, direct->arena);
+    result = result && bind_begin(&direct->bind, link, &direct->runtime, &program->bytes, units, direct->arena);
     result = result && link_program_generate_atoms(program);
     result = result && link_benchmark_mark(&direct->atoms_added, link, &program->bytes, direct->marks);
     result = result && link_benchmark_save(&direct->binding, &direct->bind, direct->marks);
@@ -1244,7 +1247,7 @@ static uint32_t link_benchmark_arguments(char** arguments, const char* linker, c
     }
     else
     {
-        arguments[count++] = "-pie";
+        arguments[count++] = runtime->kind == RUNTIME_KIND_NO_PIE ? "-no-pie" : "-pie";
         arguments[count++] = "-dynamic-linker";
         arguments[count++] = runtime->loader_path.pointer;
     }

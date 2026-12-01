@@ -532,20 +532,17 @@ static const char* const tier1_wide_test_refusals[] = {
     "}\n",
 };
 
-// A function from IR text, by both of ir_parse.c's paths, which must agree.
+// A function from IR text.
 static bool tier1_wide_test_parse(Tier1WideTest* test, const char* name, const char* text, IrFunction* function)
 {
     const String8 source = { .pointer = (char*)text, .length = strlen(text) };
-    IrFunction twin;
-    const IrParseResult vector = ir_parse(source, &test->output, &test->scratch, function);
-    const IrParseResult scalar = ir_parse_scalar(source, &test->output, &test->scratch, &twin);
-    bool ok = tier1_wide_test_expect(test, vector.error == IR_PARSE_OK && scalar.error == IR_PARSE_OK && vector.consumed == scalar.consumed, "both IR parsers take the program");
+    const IrParseResult parsed = ir_parse(source, &test->output, &test->scratch, function);
+    const bool ok = tier1_wide_test_expect(test, parsed.error == IR_PARSE_OK, "the IR parser takes the program");
     if (!ok)
     {
-        printf("test-tier1-wide: %s: parse error %u line %" PRIu64 ", scalar %u line %" PRIu64 "\n", name, (unsigned)vector.error, vector.line, (unsigned)scalar.error, scalar.line);
+        printf("test-tier1-wide: %s: parse error %u line %" PRIu64 "\n", name, (unsigned)parsed.error, parsed.line);
     }
-    return ok && tier1_wide_test_expect(test, function->instruction_count == twin.instruction_count && memcmp(function->op, twin.op, function->instruction_count) == 0 && memcmp(function->type, twin.type, function->instruction_count) == 0,
-                                        "both parsers make the same function");
+    return ok;
 }
 
 // A function's dominance, from its CFG, as the verifier and Tier 1's selection take it.
@@ -691,7 +688,7 @@ static uint8_t* tier1_wide_test_load(Tier1WideTest* test, Tier1EmitResult* emitt
 
 // The optimized function by one of Tier 1's paths: planned, emitted, its allocation certified, and run natively on every
 // input in a child process, which must leave the expected buffers.
-static void tier1_wide_test_native(Tier1WideTest* test, const char* name, const IrFunction* function, const IrDominance* dominance, bool vector, bool rematerialize, const uint8_t* inputs, const uint64_t* counts,
+static void tier1_wide_test_native(Tier1WideTest* test, const char* name, const IrFunction* function, const IrDominance* dominance, bool rematerialize, const uint8_t* inputs, const uint64_t* counts,
                                    const uint8_t* expected)
 {
     const uint64_t output_mark = test->output.length;
@@ -701,14 +698,13 @@ static void tier1_wide_test_native(Tier1WideTest* test, const char* name, const 
     bool ok = tier1_wide_test_expect(test, selected == TIER1_SELECT_OK, "Tier 1 selects the split function");
     if (!ok)
     {
-        printf("test-tier1-wide: %s, %s path: selection error %u at node %u (%s)\n", name, vector ? "vector" : "scalar", (unsigned)selected, node, node < function->instruction_count ? ir_op_names[function->op[node]] : "-");
+        printf("test-tier1-wide: %s: selection error %u at node %u (%s)\n", name, (unsigned)selected, node, node < function->instruction_count ? ir_op_names[function->op[node]] : "-");
     }
     Tier1EmitDiagnostic diagnostic = { 0 };
     const Tier1EmitOptions options = {
         .diagnostic = &diagnostic,
         .certify = true,
         .register_mask = tier1_liveness_register_mask(),
-        .vector = vector,
         .rematerialize = rematerialize,
     };
     Tier1EmitResult emitted = { 0 };
@@ -718,7 +714,7 @@ static void tier1_wide_test_native(Tier1WideTest* test, const char* name, const 
         ok = tier1_wide_test_expect(test, error == TIER1_EMIT_OK, "Tier 1 emits the split function");
         if (!ok)
         {
-            printf("test-tier1-wide: %s, %s path%s: emission error %u at node %u (cause %u, error %u)\n", name, vector ? "vector" : "scalar", rematerialize ? ", rematerializing" : "", (unsigned)error, node,
+            printf("test-tier1-wide: %s%s: emission error %u at node %u (cause %u, error %u)\n", name, rematerialize ? ", rematerializing" : "", (unsigned)error, node,
                    (unsigned)diagnostic.cause, diagnostic.error);
             if (test->failures <= 2)
             {
@@ -728,7 +724,7 @@ static void tier1_wide_test_native(Tier1WideTest* test, const char* name, const 
     }
     uint64_t mapped = 0;
     const bool print = test->print;
-    test->print = print && vector && rematerialize;
+    test->print = print && rematerialize;
     if (test->print && ok)
     {
         printf("test-tier1-wide: %s:\n", name);
@@ -763,7 +759,7 @@ static void tier1_wide_test_native(Tier1WideTest* test, const char* name, const 
             {
                 if (actual[byte] != wanted[byte])
                 {
-                    printf("test-tier1-wide: %s, %s path, input %u: byte %u is %02x, the interpreter's %02x\n", name, vector ? "vector" : "scalar", input, byte, actual[byte], wanted[byte]);
+                    printf("test-tier1-wide: %s, input %u: byte %u is %02x, the interpreter's %02x\n", name, input, byte, actual[byte], wanted[byte]);
                     byte = BUSTER_TIER1_WIDE_TEST_BUFFER;
                 }
             }
@@ -860,7 +856,7 @@ static void tier1_wide_test_program(Tier1WideTest* test, const char* name, const
     }
     for (uint32_t run = 0; ok && run < 2; run += 1)
     {
-        tier1_wide_test_native(test, name, &optimized.function, &dominance, true, run != 0, inputs, counts, expected);
+        tier1_wide_test_native(test, name, &optimized.function, &dominance, run != 0, inputs, counts, expected);
     }
     test->programs += 1;
     tier1_wide_test_expect(test, test->scratch.length == 0, "every stage returns the scratch arena");
@@ -953,6 +949,82 @@ static uint32_t tier1_wide_test_generate(Tier1WideTest* test, char* text, uint32
     }
     length += (uint32_t)snprintf(text + length, BUSTER_TIER1_WIDE_TEST_TEXT - length, "  %%%u = ret.void\n}\n", next);
     return length;
+}
+
+// Comparisons of two 128-bit extensions (#3035): every predicate of two sign extensions and of two zero extensions
+// from i64 and from i32, which the split compares as their sources, and of a sign and a zero extension, which keep the
+// halves' general comparison; each truth value stored as a byte. Each pair of operands is a loaded word xored with a
+// constant, so that the all-zero inputs compare the constants themselves: equal values, the extremes of the 64-bit
+// signed range on either side of its sign boundary, and the 32-bit ones. Through every stage as a fixture, against the
+// interpreter on the unsplit function; and the split must leave a select for the mixed pairs' ordered predicates alone.
+static void tier1_wide_test_extended_compares(Tier1WideTest* test, char* text)
+{
+    static const uint64_t pairs[][2] = {
+        { 0, 0 },
+        { UINT64_C(0x8000000000000000), UINT64_C(0x7fffffffffffffff) },
+        { UINT64_C(0xffffffffffffffff), 0 },
+        { UINT64_C(0x80000000), UINT64_C(0x7fffffff) },
+        { UINT64_C(0xffffffff80000000), UINT64_C(0x8000000000000000) },
+    };
+    static const char* const predicates[] = { "eq", "ne", "lt", "le", "gt", "ge", "ult", "ule", "ugt", "uge" };
+    // Each kind's extensions of its first and second operand, and the width they extend.
+    static const char* const kinds[][3] = {
+        { "sext", "sext", "i64" },
+        { "zext", "zext", "i64" },
+        { "sext", "sext", "i32" },
+        { "zext", "zext", "i32" },
+        { "sext", "zext", "i64" },
+    };
+    const uint32_t pair_count = BUSTER_ARRAY_LENGTH(pairs);
+    uint32_t length = (uint32_t)snprintf(text, BUSTER_TIER1_WIDE_TEST_TEXT, "function (ptr) -> void {\nb0:\n  %%0 = param.ptr 0\n");
+    uint32_t next = 1;
+    uint32_t stored = 0;
+    for (uint32_t p = 0; p < pair_count; p += 1)
+    {
+        length += (uint32_t)snprintf(text + length, BUSTER_TIER1_WIDE_TEST_TEXT - length,
+                                     "  %%%u = address.ptr %%0 offset=%u\n  %%%u = load.i64 %%%u align=8\n  %%%u = address.ptr %%0 offset=%u\n  %%%u = load.i64 %%%u align=8\n"
+                                     "  %%%u = const.i64 0x%" PRIx64 "\n  %%%u = xor.i64 %%%u, %%%u\n  %%%u = const.i64 0x%" PRIx64 "\n  %%%u = xor.i64 %%%u, %%%u\n"
+                                     "  %%%u = trunc.i32 %%%u\n  %%%u = trunc.i32 %%%u\n",
+                                     next, 16 * p, next + 1, next, next + 2, 16 * p + 8, next + 3, next + 2, next + 4, pairs[p][0], next + 5, next + 1, next + 4, next + 6, pairs[p][1], next + 7,
+                                     next + 3, next + 6, next + 8, next + 5, next + 9, next + 7);
+        const uint32_t wide[2] = { next + 5, next + 7 };
+        const uint32_t narrow[2] = { next + 8, next + 9 };
+        next += 10;
+        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(kinds); k += 1)
+        {
+            const bool word = strcmp(kinds[k][2], "i32") == 0;
+            const uint32_t a = word ? narrow[0] : wide[0];
+            const uint32_t b = word ? narrow[1] : wide[1];
+            length += (uint32_t)snprintf(text + length, BUSTER_TIER1_WIDE_TEST_TEXT - length, "  %%%u = %s.i128 %%%u\n  %%%u = %s.i128 %%%u\n", next, kinds[k][0], a, next + 1, kinds[k][1], b);
+            const uint32_t x = next;
+            const uint32_t y = next + 1;
+            next += 2;
+            for (uint32_t q = 0; q < BUSTER_ARRAY_LENGTH(predicates); q += 1)
+            {
+                length += (uint32_t)snprintf(text + length, BUSTER_TIER1_WIDE_TEST_TEXT - length,
+                                             "  %%%u = icmp.i1 %%%u, %%%u %s\n  %%%u = zext.i8 %%%u\n  %%%u = address.ptr %%0 offset=%u\n  %%%u = store.void %%%u, %%%u align=1\n", next, x, y,
+                                             predicates[q], next + 1, next, next + 2, BUSTER_TIER1_WIDE_TEST_HALF + stored, next + 3, next + 2, next + 1);
+                next += 4;
+                stored += 1;
+            }
+        }
+    }
+    length += (uint32_t)snprintf(text + length, BUSTER_TIER1_WIDE_TEST_TEXT - length, "  %%%u = ret.void\n}\n", next);
+    tier1_wide_test_expect(test, length < BUSTER_TIER1_WIDE_TEST_TEXT && stored <= BUSTER_TIER1_WIDE_TEST_HALF, "the extended comparisons' program fits");
+    tier1_wide_test_program(test, "comparisons of extensions", text, 0, UINT32_MAX, UINT32_MAX, false, true);
+    // The split's selects: the mixed pairs' eight ordered predicates' alone.
+    const uint64_t output_mark = test->output.length;
+    IrFunction function;
+    IrWideResult split = { 0 };
+    bool ok = tier1_wide_test_parse(test, "comparisons of extensions", text, &function);
+    ok = ok && ir_wide_split(&function, &test->output, &test->scratch, &split).error == IR_OK;
+    uint32_t selects = 0;
+    for (uint32_t i = 0; ok && i < split.function.instruction_count; i += 1)
+    {
+        selects += split.function.op[i] == IR_SELECT;
+    }
+    tier1_wide_test_expect(test, ok && selects == 8 * pair_count, "the split compares two extensions of one kind as their sources, and only mixed ones by halves");
+    arena_pop_to(&test->output, output_mark);
 }
 
 typedef void (*Tier1WideTestTyped)(const void*, const void*, void*);
@@ -1072,7 +1144,6 @@ static uint32_t tier1_wide_test_typed(Tier1WideTest* test, uint32_t count)
                 .diagnostic = &diagnostic,
                 .certify = true,
                 .register_mask = tier1_liveness_register_mask(),
-                .vector = true,
                 .rematerialize = true,
             };
             Tier1EmitResult emitted = { 0 };
@@ -1247,7 +1318,6 @@ static uint32_t tier1_wide_test_x87(Tier1WideTest* test, uint32_t count)
                 .diagnostic = &diagnostic,
                 .certify = true,
                 .register_mask = tier1_liveness_register_mask(),
-                .vector = true,
                 .rematerialize = true,
             };
             Tier1EmitResult emitted = { 0 };
@@ -1434,7 +1504,6 @@ static void tier1_wide_test_x87_phis(Tier1WideTest* test, char* text)
             .diagnostic = &diagnostic,
             .certify = true,
             .register_mask = tier1_liveness_register_mask(),
-            .vector = true,
         };
         Tier1EmitResult emitted = { 0 };
         const Tier1EmitError error = selected == TIER1_SELECT_OK ? tier1_emit_function(&plan, &options, test->baseline, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
@@ -1807,6 +1876,7 @@ static __attribute__((unused)) int run_tier1_wide_tests(int argc, char** argv)
             if (file == 0)
             {
                 tier1_wide_test_x87_phis(&test, text);
+                tier1_wide_test_extended_compares(&test, text);
             }
             for (uint32_t p = 0; file == 0 && p < programs; p += 1)
             {
@@ -1827,9 +1897,9 @@ static __attribute__((unused)) int run_tier1_wide_tests(int argc, char** argv)
                 printf("test-tier1-wide: Tier 0's long double programs: %u of %u through the optimizer and Tier 1 natively\n", x87, BUSTER_TIER1_WIDE_TEST_TYPED);
                 typed += x87;
             }
-            // The fixtures, the long double phis' two programs and the conversions' (tier1_wide_test_x87_phis) and the
-            // random programs.
-            const uint64_t expected_runs = 2u * (BUSTER_ARRAY_LENGTH(tier1_wide_test_fixtures) + 3 + programs) * BUSTER_TIER1_WIDE_TEST_INPUTS + typed;
+            // The fixtures, the long double phis' two programs and the conversions' (tier1_wide_test_x87_phis), the
+            // extended comparisons' (tier1_wide_test_extended_compares) and the random programs.
+            const uint64_t expected_runs = 2u * (BUSTER_ARRAY_LENGTH(tier1_wide_test_fixtures) + 4 + programs) * BUSTER_TIER1_WIDE_TEST_INPUTS + typed;
             tier1_wide_test_expect(&test, file != 0 || test.native_runs == expected_runs, "every program runs natively on every input, with rematerialization and without");
             tier1_wide_test_expect(&test, file != 0 || test.refused == BUSTER_ARRAY_LENGTH(tier1_wide_test_refusals), "every refusal");
         }

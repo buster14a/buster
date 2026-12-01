@@ -338,6 +338,33 @@ static const char* const parse_predeclared_typedefs[] =
 #define BUSTER_PARSE_TOKEN_PADDING 128
 // The second colon split from one preprocessing `::` token, distinct from adjacent expanded `:` tokens.
 #define BUSTER_PARSE_COLONCOLON_SECOND 0x10u
+// On an identifier, a diagnostic-only reparse retains a previously diagnosed unknown type as a specifier, even when
+// removing its invalid declarator tail changes the following token. On a semicolon, the same private bit marks a
+// discarded declarator after an attribute prefix; no user null declaration has it. Input conversion clears the
+// preprocessor's printing flag before either recovery uses it.
+#define BUSTER_PARSE_RECOVERED_TYPE 0x40u
+#define BUSTER_PARSE_DROPPED_DECLARATOR BUSTER_PARSE_RECOVERED_TYPE
+// A recovery view marks the `;` or opening brace that stands in for a discarded statement.
+#define BUSTER_PARSE_DROPPED_STATEMENT BUSTER_PARSE_RECOVERED_TYPE
+// On a recovered call's opener and its retained argument delimiters, this marks where a later error can
+// resume. On a placeholder operand or member name, it tells the checker to cut the invalid expression.
+#define BUSTER_PARSE_RECOVERY_ARGUMENT BUSTER_PARSE_RECOVERED_TYPE
+_Static_assert(BUSTER_PARSE_RECOVERED_TYPE == BUSTER_PP_NAME_LINE, "private parser flag cleared during preprocessing-token conversion");
+// Private recovery views mark an inserted suppress argument ')' when clang dropped the attribute. Its original
+// arguments still produce diagnostics; the repaired closer must not make the attribute applicable. The parser
+// does not need the preprocessor printer's NAME_SPACE/NAME_LINE flags, so conversion clears those two bits first.
+#define BUSTER_PARSE_DROPPED_ATTRIBUTE 0x20u
+// On an opening bracket a diagnostic view reads a nameless member's array bound. On a ']' or ';' it
+// retained the preceding member operand up to a malformed tail. The original delimiters keep their sources.
+#define BUSTER_PARSE_MEMBER_RECOVERY BUSTER_PARSE_DROPPED_ATTRIBUTE
+#define BUSTER_PARSE_PP_FLAGS ((uint8_t)~(BUSTER_PP_NAME_SPACE | BUSTER_PP_NAME_LINE))
+_Static_assert(BUSTER_PARSE_DROPPED_ATTRIBUTE == BUSTER_PP_NAME_SPACE, "private parser flag cleared during preprocessing-token conversion");
+// An argument can synchronize at a comma or at the end of a call, group or subscript.
+BUSTER_INLINE bool parse_argument_delimiter(uint8_t kind)
+{
+    return kind == PARSE_KIND_COMMA || kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE;
+}
+
 // A `#pragma pack` comes just before the token (parse_mark_pragma_packs, #1127): clang reads it among a declaration's
 // specifiers, after a tag's body too, where it takes it for what may follow a type. The preprocessor's output tokens
 // never have this bit, which is a context's pending flag alone (BUSTER_PP_JOIN_LINE), so the parser's tokens take it.
@@ -358,6 +385,8 @@ struct ParseTokens
     // Each token's index in the preprocessor's output: its location and spelling are there. Both halves of a split
     // `::` have the `::`'s.
     uint32_t* sources;
+    // A contiguous PP stream is its own source map. The writable column remains reserved for a remapped stream.
+    bool identity_sources;
     // The output's flags (BUSTER_PP_START_OF_LINE, BUSTER_PP_SPACE): clang's recovery reads line breaks in places.
     uint8_t* flags;
     uint32_t count;
@@ -367,6 +396,61 @@ struct ParseTokens
     uint32_t* pragma_positions;
     uint32_t pragma_count;
 };
+
+// A grammar token's PP position, including the parser's zero sentinels before and after the unit.
+BUSTER_INLINE uint32_t parse_source_index(const ParseTokens* tokens, int64_t token)
+{
+    const uint32_t identity = (uint64_t)token < tokens->count ? (uint32_t)token : 0;
+    return tokens->identity_sources ? identity : tokens->sources[token];
+}
+
+BUSTER_INLINE __m512i parse_source_gather(const ParseTokens* tokens, __m512i indices, __mmask16 lanes)
+{
+    const __mmask16 live = _mm512_mask_cmplt_epu32_mask(lanes, indices, _mm512_set1_epi32((int32_t)tokens->count));
+    return tokens->identity_sources ? _mm512_maskz_mov_epi32(live, indices) : _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, indices, tokens->sources, 4);
+}
+
+BUSTER_INLINE __m512i parse_source_vector(const ParseTokens* tokens, uint32_t at, __mmask16 lanes)
+{
+    __m512i sources;
+    if (tokens->identity_sources)
+    {
+        const __m512i indices = _mm512_add_epi32(_mm512_set1_epi32((int32_t)at), _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+        const __mmask16 live = _mm512_mask_cmplt_epu32_mask(lanes, indices, _mm512_set1_epi32((int32_t)tokens->count));
+        sources = _mm512_maskz_mov_epi32(live, indices);
+    }
+    else
+    {
+        sources = _mm512_maskz_loadu_epi32(lanes, tokens->sources + at);
+    }
+    return sources;
+}
+
+// A reduced or repaired view owns an explicit PP position for each live token it copies.
+static __attribute__((unused)) void parse_copy_sources(uint32_t* to, const ParseTokens* tokens, uint32_t at, uint32_t length)
+{
+    if (tokens->identity_sources)
+    {
+        for (uint32_t i = 0; i < length; i += 1)
+        {
+            to[i] = at + i;
+        }
+    }
+    else
+    {
+        memcpy(to, tokens->sources + at, (size_t)length * sizeof(*to));
+    }
+}
+
+static __attribute__((unused)) bool parse_sources_equal(const ParseTokens* a, const ParseTokens* b, uint32_t count)
+{
+    bool equal = true;
+    for (uint32_t i = 0; i < count && equal; i += 1)
+    {
+        equal = parse_source_index(a, i) == parse_source_index(b, i);
+    }
+    return equal;
+}
 
 // Whether the '#' at `hash` in the output, which starts a line, begins a pragma, and where the pragma's
 // BUSTER_PP_KIND_PRAGMA_END is: the preprocessor writes a pragma as '#' starting a line, the pragma's tokens (none of
@@ -777,26 +861,47 @@ struct ParseDiagnostic
     // The token where the parser knew it, where that is after `token` (a counted_by family's second error, at its
     // argument's first token, known at the type name the first is at, #1842), or 0 for `token` itself.
     uint32_t publication;
-    // A missing `;` after a declaration's declarator before what clang takes for a declaration specifier (#147): clang's
-    // ParseDeclGroup goes on as if the `;` were there, and reads the specifier as the next declaration's first.
+    // The exclusive end of a complete type after sizeof/alignof without parentheses, retained by error recovery for
+    // its two insertion hints. Zero means that the type did not finish before recovery's boundary.
+    uint32_t fixit_type_end;
+    // A delimiter error with a proven diagnostic-only continuation. Ordinarily this inserts a missing declaration
+    // semicolon; an attribute's missing ')' or ']' instead retains its already-read arguments (#2332).
     bool resumed;
     // A parameter's missing or unknown type. A diagnostic-only view may recover it as int after proving the whole
     // enclosing declaration structurally complete, while preserving the original tokens and error.
     bool parameter_type;
-    // An attributed block declaration with no type. `argument` is its first GNU attribute; a diagnostic-only view
-    // keeps the declarator with implicit int, as Sema does, while the original missing-type error still rejects it.
+    // An attributed block declaration with no type. `argument` is its complete leading attribute prefix; a private
+    // view uses int to retain its expression checks. C23 keeps an invalid binding, and the original error rejects it.
     bool declaration_type;
+    // A misplaced C23 list after a block declaration's GNU prefix. Its arguments and following declaration remain
+    // structurally complete; the checker drops that list's attributes after reading its argument diagnostics.
+    // Also marks an unknown type after a block's attribute prefix, diagnosed before those attributes' type checks.
+    bool attribute_prefix;
+    // An error that is part of a resumed error's recovery, given after it (#2914: a stray GNU attribute argument's second and
+    // third "expected ')'" and its declaration's error): it stops no recovery round of its own.
+    bool consequent;
     // A balanced malformed type-name tail is removed without inserting a declaration terminator.
     bool resume_delete;
     // A rejected call retains its callee, parentheses and arguments before/after the unread one in the diagnostic
     // view. The original parse error stays; the callee is invalid before expression checking.
     bool resume_call;
+    // The failed argument belongs directly to a block expression statement's call. Only this parser-proven form
+    // can end that call at a semicolon without also abandoning an initializer, return expression or enclosing call.
+    bool call_statement;
+    // First token of a completed operand before a recovered statement or member delimiter. Zero means none.
+    // An unusable operand can make Clang skip the delimiter without diagnosing it.
+    uint32_t recovery_expression_begin;
     // The callee can precede the diagnostic, where an argument is a type instead of an expression.
     uint32_t resume_callee;
-    // The first later argument to retain through the closing parenthesis, or zero for an empty lookup-only call.
-    uint32_t resume_call_arguments;
+    // The comma ending the rejected argument, or the closing delimiter if no later argument remains.
+    uint32_t resume_call_tail;
     // An ordinary call uses its callee's value; an attribute-led call only classifies the name before rejecting it.
     bool resume_call_value;
+    // A malformed argument stopped at a semicolon before the call's closer. The diagnostic-only view keeps its
+    // callee and the other arguments, appends a synthetic ')', and resumes at the original semicolon.
+    bool resume_call_semi;
+    // Insert a diagnostic-only missing operand before a delimiter in a retained argument (#3372).
+    bool resume_operand;
     // A K&R parameter declaration's missing semicolon skips its malformed tail through the next semicolon, or up
     // to the mandatory body brace. Its recovery view replaces [token, resume_end) with one semicolon; zero means
     // the ordinary insertion before token. This is diagnostic-only metadata, never acceptance of the input.
@@ -804,6 +909,23 @@ struct ParseDiagnostic
     // A later declarator of an unknown type is never declared by clang. Its failed initializer discards the list
     // from its first comma, before the diagnostic's token. Zero keeps the ordinary [token, resume_end) range.
     uint32_t resume_begin;
+    // A suppress argument's diagnostic can precede the missing delimiter repaired at this token. Zero uses token.
+    uint32_t resume_at;
+    // A missing C23 attribute-list end needs one or two brackets. Zero keeps the ordinary single-token insertion.
+    uint8_t resume_closers;
+    // With resume_delete, resume_closers counts the `)`s put after the deletion instead (a GNU attribute list's entries
+    // kept before a stray argument's attribute, #2914); this puts a `;` after them, where the deletion reached the end.
+    bool resume_terminate;
+    // A C23 list that consumes the rest of a block still needs a statement, or a declaration's semicolon, at its
+    // original '}'. This is that ParseMessage, or zero. The private view supplies ';' and retains the error separately.
+    uint8_t resume_follow;
+    // The retained attribute reader republishes this diagnostic (a missing string or invalid escape), or a malformed
+    // GNU suppress leaves a declarator error before an unread C23 list. Argument names the owning suppress token;
+    // the driver's resumed stream omits the scaffold only after the reader reports its corresponding error.
+    bool resume_attribute;
+    // The deletion (resume_begin to resume_end) is a whole statement clang's recovery made a StmtError, such as one
+    // that starts at an orphan `)` (#2406). check_prefix_resume marks the `;` it keeps (BUSTER_PARSE_DROPPED_STATEMENT).
+    bool resume_statement;
     // A case's or default's missing `:` before a `;`, which clang's recovery reads as the label's empty statement
     // (check_prefix_resume puts a `:` before the `;` and parses the view again).
     bool resume_colon;
@@ -813,7 +935,8 @@ struct ParseDiagnostic
     // undeclared one makes the expression invalid, whose rest is skipped to the `;` without this error. The checker's
     // view decides which (check_driver_typo_edits).
     bool probe;
-    // A tentative typo's tail that a recovery view left out (CheckPrefixTails, check_driver_typo_tail).
+    // A tentative typo's tail that a recovery view left out (CheckPrefixTails, check_driver_typo_tail), or an orphan
+    // closer skipped because of an unresolved name (check_driver_recovery_diagnostics), marked after the final reading.
     bool tail;
 };
 
@@ -1238,13 +1361,23 @@ struct ParseScalar
     // it read as an expression's, at the argument's first token (BUSTER_PARSE_NONE if none), and its message.
     uint32_t error_follow_token;
     uint8_t error_follow_message;
+    // Before it, where the type name's argument goes on (`counted_by(T n)`): clang's "expected ')'" at that token, its note
+    // at the group's `(`, as ParseBoundsAttribute's (#1842); BUSTER_PARSE_NONE for none, and the `(`.
+    uint32_t error_follow_paren;
+    uint32_t error_follow_open;
     uint8_t error_message;
     uint8_t error_place;
-    // Whether the error is a missing `;` that clang's recovery reads past (ParseDiagnostic.resumed).
+    // Whether the error has a proven diagnostic-only continuation (ParseDiagnostic.resumed).
     bool error_resumed;
     bool error_resume_delete;
     uint32_t error_resume_end;
     uint32_t error_resume_begin;
+    uint32_t error_resume_at;
+    uint8_t error_resume_closers;
+    uint8_t error_resume_follow;
+    bool error_resume_attribute;
+    // Whether the deletion is a whole statement (ParseDiagnostic.resume_statement).
+    bool error_resume_statement;
     // Whether the error is a case's or default's missing `:` before a `;` (ParseDiagnostic.resume_colon).
     bool error_resume_colon;
     // Whether the error is an expression statement's missing `;` after its first name (ParseDiagnostic.probe).
@@ -1405,6 +1538,9 @@ struct ParseBracketBlock
     uint8_t opener_lanes[64];
     int8_t relative_depths[64];
     uint64_t open;
+    // Absolute depth at lane zero. The clamp mask marks unmatched closers that leave the depth at zero.
+    uint32_t base_depth;
+    uint64_t clamps;
 } __attribute__((aligned(64)));
 
 // What K2's rules read of each lane's kind and its neighbors' kinds, the same in every round, for a block
@@ -1421,14 +1557,17 @@ struct ParseRoleStatics
 } __attribute__((aligned(64)));
 
 // The working arrays of the kernels, by token, and what they found.
+typedef struct ParseBlockWork ParseBlockWork;
 typedef struct ParseKernels ParseKernels;
 struct ParseKernels
 {
     uint8_t* vkinds;
     // The depth before each token of ( [ { (K1), and each token's node depth in every group, ? : and case : included,
     // where a closer is outside its group (K1's second part).
-    uint32_t* depths;
     uint32_t* node_depths;
+    // The precedence keys encode each live lane's relative depth in their upper three bits.
+    const ParseBlockWork* depth_work;
+    bool deep_node_depths;
     uint32_t* enclosing;
     // K1's view of each block of 64 tokens, and what K2's rules read of each block's kinds.
     ParseBracketBlock* bracket_blocks;
@@ -1495,7 +1634,7 @@ struct ParseStatementStack
 // What the vector K5 reads of each token's surroundings, a bit per token for 64 tokens: whether its statement context is
 // a block (OPEN_BLOCK or OPEN_BODY), as parse_statement_event reads it (the group around the token, or for a closer of
 // ( [ { the group around its opener); and whether it is a closer whose opener follows `if`, or `while`. The vector K2
-// writes them, and parse_statement_contexts checks them.
+// writes them.
 typedef struct ParseStatementContext ParseStatementContext;
 struct ParseStatementContext
 {
@@ -1796,11 +1935,27 @@ struct ParseFallback
     // identifier, or met a name only earlier file-scope declarations decide (ParseScalarResult.undecided): the whole unit
     // goes to the scalar parser.
     bool errors;
+    // The typedef declarations whose names the items saw as file-scope type names, which the fallback then made ordinary
+    // names again: those before the last item's first token.
+    uint32_t visible;
 };
 
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The kernels' scalar twins together
+
+// The tree's columns (parse_tree_columns) that parse_vector_tiles derives a tile at a time, the unit's, or all null for
+// none: `sizes` alone may be null among them.
+typedef struct ParseTileColumns ParseTileColumns;
+struct ParseTileColumns
+{
+    uint32_t* postorder;
+    uint32_t* positions;
+    uint32_t* ends;
+    uint32_t* first_children;
+    uint32_t* next_siblings;
+    uint32_t* sizes;
+};
 
 typedef struct ParseKernelResult ParseKernelResult;
 struct ParseKernelResult
@@ -1808,6 +1963,11 @@ struct ParseKernelResult
     ParseFallback fallback;
     uint64_t flagged_tokens;
     bool everything;
+    // parse_vector_tiles: the tiles it parsed, whether one of them sent the unit to parse_vector as one, and whether the
+    // kernels' arrays couldn't be had.
+    uint32_t tiles;
+    bool tiles_refused;
+    bool out_of_memory;
 };
 
 
@@ -1876,11 +2036,11 @@ struct ParseParentTables
 // ---------------------------------------------------------------------------------------------------------------------
 // K2 in AVX-512
 //
-// The rules of parse_role_rule, for 64 tokens at once in byte lanes. A token's role depends on the token before it
+// The role rules for 64 tokens at once in byte lanes. A token's role depends on the token before it
 // (through its pred class), on its group's role and on the typed state of the specifiers before it, so the block is
 // evaluated in rounds: each round computes every lane's role from the previous round's, until nothing changes. Every
-// dependency points backward, so the fixpoint is the sequential twin's result, and a round fixes at least one more lane:
-// a block that hasn't converged after BUSTER_PARSE_ROLE_ROUNDS rounds is done by the twin's loop. What crosses blocks:
+// dependency points backward, so every round settles at least one more lane. A block that needs more rounds continues
+// out of line, with consecutive increments and decrements resolved by an operand-state prefix. What crosses blocks:
 // the features of the two tokens before the block, its typed state, and by depth the role of each open group's opener
 // (with the typed state before an attribute's keyword, and the kind before it).
 //
@@ -1892,6 +2052,7 @@ struct ParseParentTables
 // round needs to confirm them. On sqlite3 and the libc corpus nearly every block converges in one round, so the block
 // loop runs one, and a block that needs more leaves it.
 
+// The last histogram bucket counts packets that need eight or more rounds.
 #define BUSTER_PARSE_ROLE_ROUNDS 8
 // The blocks whose statics (parse_role_statics_avx512) are worked out together, before their rounds: 8 KB of them.
 #define BUSTER_PARSE_ROLE_CHUNK 32
@@ -2289,7 +2450,6 @@ struct ParseFound8
 
 // A block's in-block work for both passes, which depends on no other block, so that every block's runs first, many
 // blocks in flight at once, and the passes are left with the window work, whose chain from block to block is short.
-typedef struct ParseBlockWork ParseBlockWork;
 struct ParseBlockWork
 {
     // The keys relative to the block's lowest node depth * 32 (dead lanes 0xFF), and the searches' thresholds.
@@ -2462,15 +2622,13 @@ struct ParseVectorBuffers
     // Only the kernel benchmark uses these traversal buffers. Production tree-only parsing leaves them null;
     // clients requesting traversal columns build them after popping the vector workspace (#628).
     uint32_t* last_children;
-    uint32_t* before;
     uint32_t* postorder;
     uint32_t* positions;
     uint32_t* subtree_ends;
     uint32_t* first_children;
     uint32_t* next_siblings;
-    uint32_t* subtree_starts;
     uint32_t* sizes;
-    // K2's blocks by the rounds they took (index 0: the twin did them), and K4's blocks whose depths span more than
+    // K2's blocks by the rounds they took, and K4's blocks whose depths span more than
     // byte lanes hold, which run as two 16-bit blocks.
     uint64_t rounds[BUSTER_PARSE_ROLE_ROUNDS + 1];
     uint64_t wide_blocks;
@@ -2530,89 +2688,197 @@ static uint32_t parse_postorder(const uint32_t* parents, uint32_t count, uint32_
     return written;
 }
 
-// The tree's columns (#186, #544): what the checker reads of the tree besides the parents and the roles, from the
-// parents, in three passes without a branch on the tree, where the postorder alone took five and the checker's reader
-// two more for the rest. For each token:
-//   - its subtree's end, its last token (every subtree is a run of tokens): its own, or its last child's where that
-//     child comes after it;
-//   - its first child and its next sibling, in token order (BUSTER_PARSE_NONE where it has none);
-//   - its position in the postorder, and the postorder itself, the token at each position. In postorder a subtree's
-//     tokens are a run that ends with its root, after every token whose subtree ends before it, and its other tokens
-//     are those its source run holds, so the root's position is C(v) + end(v) - v, where C(v), the number of tokens
-//     whose subtree ends before v, is an exclusive prefix sum of how many subtrees end at each token.
-// The first pass, forward, writes each token's last child (each parent's last write); the second, backward, sees a
-// token after its children after it, so that its subtree's end is its last child's, and pushes each token on its
-// parent's list of children, which leaves the first child at its head and each sibling linked to the next; the third,
-// forward, takes the prefix sum as it goes. `last_children` and `before` have count + 1 entries, and each column count
-// + 1: the last is the sentinel the checker's reader had (its own end, no child, no sibling), and the roots' writes go
-// to it during the passes. With `sizes` (else 0), each position also gets its subtree's size, end(v) - start(v) + 1,
-// where start(v) is its first child's start where that child comes before it, else v, in `starts`.
-//
-// Data-parallel? The passes are a scatter's loads and stores: per token, two of the backward pass's loads and a
-// read-modify-write land at the token's parent, its last child and its subtree's end, and each forward pass makes a
-// store at its parent or its position. On Zen 5 a zmm `vpgatherdd` takes about 12.6 cycles for 16 lanes and a
-// `vpscatterdd` 17 (docs/coding-style.md), against three scalar loads and two stores a cycle, and a block's writes to
-// one parent conflict, since a parent's children are near it: the passes stay scalar. The third pass in AVX-512 (its
-// prefix sum in registers, the positions a vector store) and the counts kept in the positions column were each slower
-// on the 9700X, and so was one fused backward pass, which leaves each end at its parent through a select's address:
-// docs/c-parser.md's "The tree's columns" has the numbers.
-static void parse_tree_columns(const uint32_t* parents, uint32_t count, uint32_t* last_children, uint32_t* before, uint32_t* postorder, uint32_t* positions,
-                               uint32_t* ends, uint32_t* first_children, uint32_t* next_siblings, uint32_t* starts, uint32_t* sizes)
+// Each subtree occupies consecutive source tokens. A root followed by a token from another tree
+// ends a complete forest. Following the next token's parents proves the boundary, even for a root
+// with children on its right. A deep chain can stay in this tile until a later boundary.
+#define BUSTER_PARSE_COLUMN_TILE 2048u
+
+static uint32_t parse_tree_column_cut(const uint32_t* parents, uint32_t begin, uint32_t end)
 {
-    // 0: no child after the token, as a child at 0 comes after none.
-    memset(last_children, 0, ((uint64_t)count + 1) * sizeof(uint32_t));
-    memset(first_children, 0xff, ((uint64_t)count + 1) * sizeof(uint32_t));
-    memset(before, 0, ((uint64_t)count + 1) * sizeof(uint32_t));
-    for (uint32_t i = 0; i < count; i += 1)
+    uint32_t cut = end;
+    if (end - begin > BUSTER_PARSE_COLUMN_TILE)
     {
-        last_children[parents[i] == BUSTER_PARSE_NONE ? count : parents[i]] = i;
+        uint32_t at = begin + BUSTER_PARSE_COLUMN_TILE - 1;
+        while (at < end && cut == end)
+        {
+            const uint32_t length = end - at < 16 ? end - at : 16;
+            const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, length);
+            const __m512i block = _mm512_maskz_loadu_epi32(live, parents + at);
+            uint32_t roots = _mm512_mask_cmpeq_epi32_mask(live, block, _mm512_set1_epi32(-1));
+            while (roots != 0)
+            {
+                const uint32_t root = at + (uint32_t)__builtin_ctz(roots);
+                uint32_t node = root + 1;
+                for (uint32_t depth = 0; depth < 16 && node > root && node < end; depth += 1)
+                {
+                    node = parents[node];
+                }
+                if (node == BUSTER_PARSE_NONE)
+                {
+                    cut = root + 1;
+                    break;
+                }
+                roots &= roots - 1;
+            }
+            at += length;
+        }
     }
-    for (uint32_t v = count; v-- > 0;)
+    return cut;
+}
+
+// Each source token v follows every subtree ending before it and another end(v) - v tokens in
+// postorder. Prefix the counts of subtree ends, then add that distance to get 16 distinct ranks.
+BUSTER_INLINE __m512i parse_tree_column_ranks(__m512i counts, __m512i ends, __m512i tokens, uint32_t* sum)
+{
+    counts = _mm512_add_epi32(counts, _mm512_maskz_alignr_epi32(0xfffe, counts, counts, 15));
+    counts = _mm512_add_epi32(counts, _mm512_maskz_alignr_epi32(0xfffc, counts, counts, 14));
+    counts = _mm512_add_epi32(counts, _mm512_maskz_alignr_epi32(0xfff0, counts, counts, 12));
+    counts = _mm512_add_epi32(counts, _mm512_maskz_alignr_epi32(0xff00, counts, counts, 8));
+    const __m512i before = _mm512_add_epi32(_mm512_set1_epi32((int32_t)*sum), _mm512_maskz_alignr_epi32(0xfffe, counts, counts, 15));
+    *sum += (uint32_t)_mm_extract_epi32(_mm512_extracti32x4_epi32(counts, 3), 3);
+    return _mm512_add_epi32(before, _mm512_sub_epi32(ends, tokens));
+}
+
+// Each live rank is a distinct destination. The x86 scatter leaves its destinations' shadow unchanged
+// under MemorySanitizer. Its generic counterpart instruments just the written lanes.
+BUSTER_INLINE void parse_tree_scatter_ranks(uint32_t* column, __mmask16 live, __m512i ranks, __m512i values)
+{
+#if __has_feature(memory_sanitizer)
+    typedef bool ParseLaneMask __attribute__((ext_vector_type(16)));
+    __builtin_masked_scatter(__builtin_bit_cast(ParseLaneMask, live), (__v16si)ranks, (__v16su)values, column);
+#else
+    _mm512_mask_i32scatter_epi32(column, live, ranks, values, 4);
+#endif
+}
+
+// Whole forests occupy the same [begin, end) in both orders. Derive the columns in that interval
+// alone, including for a tile of the parser or an attested declaration at a nonzero offset.
+static void parse_tree_columns_range(const uint32_t* parents, uint32_t begin, uint32_t end, uint32_t* postorder, uint32_t* positions, uint32_t* ends,
+                                     uint32_t* first_children, uint32_t* next_siblings, uint32_t* sizes)
+{
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    const __m512i reverse = _mm512_sub_epi32(_mm512_set1_epi32(15), lanes);
+    const __m512i none = _mm512_set1_epi32(-1);
+    while (begin < end)
     {
-        const uint32_t parent = parents[v];
-        const uint32_t slot = parent != BUSTER_PARSE_NONE ? parent : count;
-        const uint32_t sibling = first_children[slot];
-        next_siblings[v] = parent != BUSTER_PARSE_NONE ? sibling : BUSTER_PARSE_NONE;
-        first_children[slot] = v;
-        // ends[last] is v's end when last comes after v, and was written then; otherwise it is unused. Unpredictable,
-        // so that Clang selects (cmov) rather than branching around the load.
-        const uint32_t last = last_children[v];
-        const uint32_t end = ends[last];
-        const uint32_t own = __builtin_unpredictable(last > v) ? end : v;
-        ends[v] = own;
-        before[own] += 1;
+        const uint32_t cut = parse_tree_column_cut(parents, begin, end);
+        const uint32_t length = cut - begin;
+        const size_t bytes = (size_t)length * sizeof(uint32_t);
+        memset(first_children + begin, 0xff, bytes);
+        // For sizes, the first child's start is needed later in source order. Borrow the next
+        // unwritten part of postorder if it fits. Otherwise use this tile and publish its inverse last.
+        const bool borrowed = end - cut >= length;
+        uint32_t* const starts = postorder + (borrowed ? length : 0);
+        // A parent's end is its last right child's end. These edges form disjoint paths
+        // toward larger tokens. Start with singleton paths, one subtree ending at each token.
+        for (uint32_t at = begin; at < cut; at += 16)
+        {
+            const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, cut - at < 16 ? cut - at : 16);
+            const __m512i tokens = _mm512_add_epi32(lanes, _mm512_set1_epi32((int32_t)at));
+            _mm512_mask_storeu_epi32(ends + at, live, tokens);
+            _mm512_mask_storeu_epi32(positions + at, live, _mm512_set1_epi32(1));
+        }
+        uint32_t edge_count = 0;
+        for (uint32_t stop = cut; stop > begin;)
+        {
+            const uint32_t width = stop - begin < 16 ? stop - begin : 16;
+            const uint32_t at = stop - width;
+            const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, width);
+            const __m512i parent = _mm512_permutexvar_epi32(reverse, _mm512_mask_loadu_epi32(none, live, parents + at));
+            const __m512i child = _mm512_sub_epi32(_mm512_set1_epi32((int32_t)at + 15), lanes);
+            const __mmask16 linked = _mm512_cmpneq_epi32_mask(parent, none);
+            // In reverse order, the nearest earlier lane with the same parent is the next
+            // sibling. Other children take the head from a block already visited. For a
+            // repeated scatter destination x86 commits the highest lane, the earliest child.
+            const __m512i conflicts = _mm512_conflict_epi32(parent);
+            const __mmask16 local = _mm512_test_epi32_mask(conflicts, conflicts);
+            const __m512i sibling = _mm512_add_epi32(_mm512_set1_epi32((int32_t)at - 16), _mm512_lzcnt_epi32(conflicts));
+            const __m512i next = _mm512_mask_i32gather_epi32(_mm512_mask_mov_epi32(none, linked, sibling), linked & ~local, parent, first_children, 4);
+            _mm512_mask_storeu_epi32(next_siblings + at, live, _mm512_permutexvar_epi32(reverse, next));
+            _mm512_mask_i32scatter_epi32(first_children, linked, parent, child, 4);
+            const __mmask16 last_right = _mm512_mask_cmplt_epu32_mask(_mm512_cmpeq_epi32_mask(next, none), parent, child);
+            _mm512_mask_compressstoreu_epi32(postorder + begin + edge_count, last_right, child);
+            edge_count += (uint32_t)__builtin_popcount((uint32_t)last_right);
+            stop = at;
+        }
+        // Children are in descending order. Each child's end is final before it extends
+        // its parent. No subtree can end at a parent that has a child to its right.
+        for (uint32_t i = 0; i < edge_count; i += 1)
+        {
+            const uint32_t child = postorder[begin + i];
+            const uint32_t parent = parents[child];
+            const uint32_t end_token = ends[child];
+            ends[parent] = end_token;
+            positions[parent] = 0;
+            positions[end_token] += 1;
+        }
+        if (sizes != NULL)
+        {
+            // Only an earlier first child can extend a subtree to the left. Compact those parents
+            // into the unpublished sizes and resolve their starts in increasing source order.
+            uint32_t left_count = 0;
+            for (uint32_t at = begin; at < cut; at += 16)
+            {
+                const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, cut - at < 16 ? cut - at : 16);
+                const __m512i tokens = _mm512_add_epi32(lanes, _mm512_set1_epi32((int32_t)at));
+                const __m512i first = _mm512_maskz_loadu_epi32(live, first_children + at);
+                const __mmask16 earlier = _mm512_mask_cmplt_epu32_mask(live, first, tokens);
+                _mm512_mask_storeu_epi32(starts + at, live, tokens);
+                _mm512_mask_compressstoreu_epi32(sizes + begin + left_count, earlier, tokens);
+                left_count += (uint32_t)__builtin_popcount((uint32_t)earlier);
+            }
+            for (uint32_t i = 0; i < left_count; i += 1)
+            {
+                const uint32_t v = sizes[begin + i];
+                starts[v] = starts[first_children[v]];
+            }
+        }
+        uint32_t sum = begin;
+        for (uint32_t offset = 0; offset < length; offset += 16)
+        {
+            const uint32_t at = begin + offset;
+            const uint32_t width = length - offset < 16 ? length - offset : 16;
+            const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, width);
+            const __m512i tokens = _mm512_add_epi32(lanes, _mm512_set1_epi32((int32_t)at));
+            const __m512i end_tokens = _mm512_maskz_loadu_epi32(live, ends + at);
+            const __m512i ranks = parse_tree_column_ranks(_mm512_maskz_loadu_epi32(live, positions + at), end_tokens, tokens, &sum);
+            _mm512_mask_storeu_epi32(positions + at, live, ranks);
+            if (sizes == NULL || borrowed)
+            {
+                parse_tree_scatter_ranks(postorder, live, ranks, tokens);
+            }
+            if (sizes != NULL)
+            {
+                const __m512i spans = _mm512_sub_epi32(end_tokens, _mm512_maskz_loadu_epi32(live, starts + at));
+                parse_tree_scatter_ranks(sizes, live, ranks, _mm512_add_epi32(spans, _mm512_set1_epi32(1)));
+            }
+        }
+        if (sizes != NULL && !borrowed)
+        {
+            for (uint32_t at = begin; at < cut; at += 16)
+            {
+                const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, cut - at < 16 ? cut - at : 16);
+                const __m512i tokens = _mm512_add_epi32(lanes, _mm512_set1_epi32((int32_t)at));
+                parse_tree_scatter_ranks(postorder, live, _mm512_maskz_loadu_epi32(live, positions + at), tokens);
+            }
+        }
+        begin = cut;
     }
+}
+
+static void parse_tree_columns_sentinel(uint32_t count, uint32_t* positions, uint32_t* ends, uint32_t* first_children, uint32_t* next_siblings)
+{
     first_children[count] = BUSTER_PARSE_NONE;
     next_siblings[count] = BUSTER_PARSE_NONE;
     ends[count] = count;
-    uint32_t sum = 0;
-    if (sizes == 0)
-    {
-        for (uint32_t v = 0; v < count; v += 1)
-        {
-            const uint32_t position = sum + ends[v] - v;
-            positions[v] = position;
-            postorder[position] = v;
-            sum += before[v];
-        }
-    }
-    else
-    {
-        for (uint32_t v = 0; v < count; v += 1)
-        {
-            const uint32_t position = sum + ends[v] - v;
-            positions[v] = position;
-            postorder[position] = v;
-            sum += before[v];
-            // starts[v] is read only where the first child comes before v, which wrote it; v's own slot otherwise.
-            const uint32_t first = first_children[v];
-            const bool before_v = first < v;
-            const uint32_t start = starts[before_v ? first : v];
-            starts[v] = __builtin_unpredictable(before_v) ? start : v;
-            sizes[position] = ends[v] - starts[v] + 1;
-        }
-    }
     positions[count] = count;
+}
+
+static void parse_tree_columns(const uint32_t* parents, uint32_t count, uint32_t* postorder, uint32_t* positions, uint32_t* ends, uint32_t* first_children,
+                               uint32_t* next_siblings, uint32_t* sizes)
+{
+    parse_tree_columns_range(parents, 0, count, postorder, positions, ends, first_children, next_siblings, sizes);
+    parse_tree_columns_sentinel(count, positions, ends, first_children, next_siblings);
 }
 
 // The tree's columns but the postorder, from the parents and their postorder, as the checker's reader derived them
@@ -2656,6 +2922,12 @@ static void parse_tree_links(const uint32_t* parents, const uint32_t* postorder,
 
 #include "buster/compiler/c_gnu.c"
 
+// The C driver's tile (ParseOptions.tile_tokens) without --parse-tile=N: a workspace of about 0.4 MB, inside the
+// second-level cache. On the 9700X, sqlite3.c's parse beside seven other compiles takes 8.7 ms by it and 22.0 ms as one
+// unit, tiles of 1,024 and of 16,384 tokens measure as it does, and a compile alone takes the same time either way
+// (docs/all-core-path.md, "The parser by tiles").
+#define BUSTER_PARSE_TILE_TOKENS 4096
+
 typedef struct ParseOptions ParseOptions;
 struct ParseOptions
 {
@@ -2668,6 +2940,9 @@ struct ParseOptions
     bool sizes;
     // Retain bounded GNU attribute and asm-label records for a semantic consumer; syntax-only callers leave it off.
     bool extension_metadata;
+    // The vector path by tiles of about this many tokens (#2536, parse_vector_tiles): 0 for the unit as one, the twin.
+    // The C driver's is --parse-tile=N, BUSTER_PARSE_TILE_TOKENS by default.
+    uint32_t tile_tokens;
     // Where a parse's temporaries go (the vector path's arrays, the scalar parser's stacks and the postorder's passes),
     // which it pops at its end: the caller's arena, whose pages its next stage then takes again (the C driver's checker
     // reads its scratch from where the parse's were), or null for the parser's own.
@@ -2686,6 +2961,10 @@ struct ParseStatistics
     // The whole unit went to the scalar parser: unbalanced brackets, a typedef the pass can't read, a do without its
     // while, or an error the fallback found (which the scalar parser then reports as it would alone).
     bool whole;
+    // The tiles the vector path parsed the unit by (ParseOptions.tile_tokens), 0 where it parsed it as one, and whether
+    // a tile it couldn't take sent the unit to be parsed as one after them.
+    uint32_t tiles;
+    bool tiles_refused;
 };
 
 // Why a specifier in a private diagnostic view can be read after its original parse failed.
@@ -2693,6 +2972,7 @@ typedef enum ParseRecoveredType
 {
     PARSE_RECOVERED_TYPE_NONE,
     PARSE_RECOVERED_TYPE_UNKNOWN,
+    // A missing type after attributes: implicit int before C23, an invalid declaration's placeholder in C23.
     PARSE_RECOVERED_TYPE_IMPLICIT_INT,
 } ParseRecoveredType;
 
@@ -2722,6 +3002,10 @@ struct Parser
     const uint32_t* origins;
     ParseTokens tokens;
     ParseTree tree;
+    // The completed tree of this unit when its only missing token was a function body's closing brace.
+    // Private views copy Parser by value. Only the parser that owns these columns can supply the tree.
+    const Parser* completed_body_owner;
+    ParseTree completed_body;
     // The tree in postorder, for a unit without errors: the token at each position, and with ParseOptions.sizes its
     // subtree's size (its subtree is the `sizes[k]` positions ending at k).
     uint32_t* postorder;
@@ -2791,7 +3075,7 @@ static __attribute__((unused)) const uint8_t* parse_embed_bytes(const Parser* pa
     *length = 0;
     if (pp != NULL && pp->embed_count != 0 && token < parser->tokens.count && parser->tokens.sources != NULL)
     {
-        const uint32_t source = parser->tokens.sources[token];
+        const uint32_t source = parse_source_index(&parser->tokens, token);
         if (source < pp->output.count && pp->output.kinds[source] == BUSTER_PP_KIND_EMBED && pp->output.values[source] < pp->embed_count)
         {
             const PPEmbed* embed = pp->embeds + pp->output.values[source];
@@ -2839,7 +3123,7 @@ static uint32_t parse_end_location(const Preprocessor* pp)
 // The location just after parser token `t`'s spelling.
 static uint32_t parse_token_end(const Parser* parser, const Preprocessor* pp, uint32_t t)
 {
-    const uint32_t s = parser->tokens.sources[t];
+    const uint32_t s = parse_source_index(&parser->tokens, t);
     const uint8_t kind = pp->output.kinds[s];
     const uint32_t location = pp->output.locations[s];
     uint32_t result = pp->output.values[s];
@@ -2855,7 +3139,7 @@ static uint32_t parse_token_end(const Parser* parser, const Preprocessor* pp, ui
     else if (kind == C_TOKEN_COLONCOLON)
     {
         // The first half of a split `::` ends at the second.
-        result = location + 1 + (t + 1 < parser->tokens.count && parser->tokens.sources[t + 1] == s ? 0 : 1);
+        result = location + 1 + (t + 1 < parser->tokens.count && parse_source_index(&parser->tokens, t + 1) == s ? 0 : 1);
     }
     return result;
 }
@@ -2926,7 +3210,7 @@ static uint32_t parse_expansion_context(const Preprocessor* pp, uint32_t source)
 
 static uint32_t parse_primary_end(const Parser* parser, const Preprocessor* pp, uint32_t token)
 {
-    const uint32_t source = parser->tokens.sources[token];
+    const uint32_t source = parse_source_index(&parser->tokens, token);
     uint32_t result = parse_token_end(parser, pp, token);
     uint32_t origin = pp_history_at(pp, source);
     uint32_t location = BUSTER_PP_NONE;
@@ -2969,13 +3253,13 @@ static uint32_t parse_diagnostic_location(const Parser* parser, const Preprocess
     uint32_t result;
     if (diagnostic->place == BUSTER_PARSE_AFTER_PREVIOUS && t > 0 && t - 1 < parser->tokens.count)
     {
-        const uint32_t previous = parse_expansion_context(pp, parser->tokens.sources[t - 1]);
-        const bool inside = previous != 0 && t < parser->tokens.count && previous == parse_expansion_context(pp, parser->tokens.sources[t]);
-        result = inside ? parse_primary_location(pp, parser->tokens.sources[t]) : parse_primary_end(parser, pp, t - 1);
+        const uint32_t previous = parse_expansion_context(pp, parse_source_index(&parser->tokens, t - 1));
+        const bool inside = previous != 0 && t < parser->tokens.count && previous == parse_expansion_context(pp, parse_source_index(&parser->tokens, t));
+        result = inside ? parse_primary_location(pp, parse_source_index(&parser->tokens, t)) : parse_primary_end(parser, pp, t - 1);
     }
     else if (t < parser->tokens.count)
     {
-        result = parse_primary_location(pp, parser->tokens.sources[t]);
+        result = parse_primary_location(pp, parse_source_index(&parser->tokens, t));
     }
     else
     {
@@ -2997,7 +3281,7 @@ static void parse_diagnostic_message(const Parser* parser, const Preprocessor* p
     else if (diagnostic->argument != BUSTER_PARSE_NONE && diagnostic->argument < parser->tokens.count)
     {
         const uint32_t a = diagnostic->argument;
-        const uint32_t start = pp->output.locations[parser->tokens.sources[a]];
+        const uint32_t start = pp->output.locations[parse_source_index(&parser->tokens, a)];
         const uint32_t end = parse_token_end(parser, pp, a);
         const uint8_t* bytes = pp_location_bytes(pp, start);
         const uint32_t length = bytes != 0 && end > start ? (end - start < sizeof(spelling) - 1 ? end - start : (uint32_t)sizeof(spelling) - 1) : 0;
@@ -3012,6 +3296,8 @@ BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, 
                                              ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count, ParseBindingTrace* trace);
 BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
                                       ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count);
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_resumed_tree(Parser* view, uint32_t tree_capacity, Arena* scratch);
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_repair_tree(Parser* view, Arena* scratch, const ParseTree* completed);
 BUSTER_PARSER_ENTRY bool parse_tables_initialize(void);
 BUSTER_PARSER_ENTRY __attribute__((unused)) bool parse_tables_initialized(void);
 BUSTER_PARSER_ENTRY bool parse_initialize(Parser* parser, const ParseOptions* options, CLanguage language);

@@ -76,9 +76,14 @@ of those that ran at once, without what the runner kills after the shell ends;
 it is at least the runner's own peak, 10 MiB for a Develop build and 32 MiB for
 an ASan one, since the shell starts in the runner's memory, whose peak its
 `exec` records),
-then its output, in the list's order as soon as it and every command before it
-have ended; with `--github`, between `::group::` and `::endgroup::`, and an
-`::error::` annotation for each that failed. Then come a summary line, with the
+then a line such as `CPU time 32.7 s user, 7.4 s system`, followed by the
+command's output. Both figures come from the same `wait4` as the total and
+include children the shell or its descendants reaped. The runner prints the
+split even when it kills the command at its deadline, so a timeout before the
+command's own final report still shows where the accounted CPU time went.
+Reports appear in list order as soon as each command and those before it have
+ended. With `--github`, each report is between `::group::` and `::endgroup::`,
+with an `::error::` annotation for each failure. Then come a summary line, with the
 commands' CPU time and their passed, failed, skipped and not-started counts, and
 a line naming each command that failed. A command that exits with status 77
 (Automake's skip code) is reported as skipped and counted apart, and a test
@@ -123,7 +128,8 @@ of shards, a runner each (`--shard K/N`), since a plain row's 2,437 s of CPU
 took 14.6 minutes on one 4-CPU runner. The runner deals the list's commands to
 the shards, the costliest first (of two that cost the same, the earlier in the
 list), each to the shard whose commands cost the least so far (of those, the
-first), and runs its shard's in the list's order (`parallel_shards`).
+first), and runs its shard's in the list's order (`parallel_shards`), or, by
+costs that name their runner's CPUs, in the run order below.
 `--costs FILE` gives the costs, a line `SECONDS TITLE` for each command (blank
 lines and `#` comments aside): its time times the CPUs it held, as a runner's
 report gives both, then its title as its heading has it. A command without a
@@ -134,10 +140,23 @@ A FILE may also name the CPUs of the runner its costs were measured on, in a
 line `#: runner-cpus N` (N from 1 to 1,024, once). With it, the deal minds each
 shard's schedule (`test_deal_scheduled` in `test_deal.h`, #2031). It still takes
 the costliest first, but gives each to the shard that would end the earliest
-with it, run on N CPUs as the runner runs it (in the list's order, each command
-holding its CPUs, at most N, for its cost over them). A deal by costs alone
-can't see that a long command starts only after the 8-CPU commands before it on
-its shard, which hold every CPU. A line `#: first-shard SECONDS` (once) gives the
+with it, run on N CPUs as the runner runs it (in the shard's run order below,
+each command holding its CPUs, at most N, for its cost over them). A deal by
+costs alone can't see that a long command starts only after the 8-CPU commands
+before it on its shard, which hold every CPU.
+
+With `#: runner-cpus`, a shard also runs its commands in another order than the
+list's, and reports them in it (`test_deal_run_order`, #2658): the widest first
+(the most CPUs held, at most N), then the costliest of the same width, which is
+the longest, then the list's order. In the list's order, a command of one CPU
+held the others idle while a command of every CPU waited behind it: on 29
+November 2026 the runtime fixtures' contracts (150 s on one CPU, which the
+tables had never measured) did so at the start of the vector MSan and TSan rows'
+longest shards, whose commands, simulated in the run order from their own
+logs, ended 168 s and 120 s sooner. The widest commands now fill the runner
+alone one after another, and those of one CPU fill it together after them, the
+longest first, so the last to end are short. The order depends on the costs
+alone, like the deal, which simulates it. A line `#: first-shard SECONDS` (once) gives the
 time of the steps that a row's shard 1 alone runs besides its commands; the
 scheduled deal counts shard 1 as ending that much later, so it gets less.
 Lines `#: peak MIB TITLE` give commands' peak memory, and `#: runner-memory MIB`
@@ -145,7 +164,7 @@ Lines `#: peak MIB TITLE` give commands' peak memory, and `#: runner-memory MIB`
 running commands' peaks and its own fit in 90% of the machine's memory
 (`--memory MIB`, or MemTotal by default; `test_deal_memory_fits`), as it admits
 one only when its CPUs fit. A command that doesn't fit yet holds back the ones
-after it, so the list's order stays the schedule. A command alone always starts,
+after it, so the shard's order stays the schedule. A command alone always starts,
 so one past the budget still runs, alone, and the summary names it: `parallel:
 TITLE needs N MiB at its peak, past the M MiB the commands at once may hold, so
 it ran alone` (a `::warning` with `--github`). With the runner's memory too, the
@@ -160,8 +179,8 @@ report's first line names the shard: `parallel: shard K of N, M of T commands,
 at most J CPUs at once`. A shard may have no commands (N past the list's), which
 passes.
 
-The 9700X job's test step ("Run complete native vector correctness before benchmarks") runs every
-test through it, with `--timeout 600`, before the benchmarks, which run one at
+The 9700X job's “Run native vector correctness before benchmarks” step uses
+`--timeout 600` for both the full and smoke inventories. Benchmarks run one at
 a time and pinned. Its commands share CPUs 0 to 7 (`taskset`), one per core,
 and the runner holds them to those 8 CPUs together (#522). Tests such as
 test-lanes and test-files start lanes of their own and the call-graph check
@@ -195,8 +214,9 @@ command holds one CPU, or the `[N CPUs]` its heading declares:
 - the commands of one CPU follow, the longest first by their times on the hosted
   runners and the 9700X. A long command that checks independent things runs as
   parts, each a command of its own that the runner packs beside the others
-  (`--part K/N`): test-checker-driver as 4 (the list's longest, 197 s on a hosted
-  runner and 48 s on the 9700X, whose start late in the list ended the step),
+  (`--part K/N`): test-checker-driver as 16 (the list's longest, 197 s on a hosted
+  runner and 48 s on the 9700X, whose start late in the list ended the step;
+  dealt by their weights, `CheckDriverPart`, since #3399),
   test-checker as 8 (141 s on a hosted runner, holding 2 CPUs while it kept 1.03
   busy) and test-preprocessor's checks without files as 4, dealt by their
   weights (`pp_test_sections`). The parts together run each check once, with
@@ -301,7 +321,10 @@ as expected with its times, CPU times and peak memory written as `*`:
   the last with none, which the deal takes without room for each shard (past the
   list's commands, no shard gets one); costs that name their runner's CPUs
   (`#: runner-cpus 4`), whose deal gives a 60 s command a shard of its own while
-  the same costs without them put an 8-CPU command before it; costs with peaks
+  the same costs without them put an 8-CPU command before it; the run order,
+  in which an 8-CPU command starts before a 60 s command of one CPU listed
+  first and equal ones keep the list's order, and the list's order without the
+  runner's CPUs; costs with peaks
   and the runner's memory (#2031), whose deal keeps two 600 MiB commands of a
   1,000 MiB runner apart while the same costs without the runner's memory put
   them together; a run under `--memory 1000` in which the second 600 MiB command

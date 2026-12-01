@@ -80,7 +80,11 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
         .token = token,
         .number = call ? failure->expected : 0,
         .type = arithmetic ? pointee : type,
-        .value = call ? failure->actual | ((uint64_t)failure->variadic << 32) : member ? failure->name : binary ? failure->second_type : 0,
+        // (sizeof's and alignof's keyword as written, whose spelling clang's message takes, where it reports at the keyword:
+        // a type's operand, in parentheses; check_driver_attribute_argument.)
+        .value = call ? failure->actual | ((uint64_t)failure->variadic << 32) : member ? failure->name : binary ? failure->second_type :
+                 size && token + 2 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_L_PAREN && check_input_attribute_type_start(reader, token + 2) ?
+                 parser->tokens.names[token] : 0,
         .note_token = BUSTER_CHECK_NONE,
     };
     // A member's name follows its operator, where clang reports a missing member and `->` of no pointer.
@@ -141,7 +145,11 @@ static void check_input_constant_failure_report(CheckInputReader* reader, const 
     const CheckConstantError mapped = evidence ? check_constant_failure_error(reader, failure, failure->token) :
                                                  (CheckConstantError){ .error = CHECK_ARGUMENT_EXPECTED_EXPRESSION };
     const uint32_t before = reader->output->report_count;
-    if (mapped.error == CHECK_ARGUMENT_EXPECTED_EXPRESSION)
+    if (evidence && failure->diagnostic == CHECK_DIAG_RECOVERED_MEMBER)
+    {
+        check_input_report(reader, failure->token, CHECK_INPUT_INVALID_USE);
+    }
+    else if (mapped.error == CHECK_ARGUMENT_EXPECTED_EXPRESSION)
     {
         check_input_report(reader, fallback, CHECK_INPUT_DECLARATION);
     }
@@ -365,7 +373,7 @@ static bool check_input_bound_evaluated(const Parser* parser, uint32_t comma, ui
 // clang's warnings of the comma operators' left operands in an attribute's expression argument [first, end) (#1447,
 // Sema's CheckCommaOperands), each once however often the argument is read: -Wunused-value's, or -Wunused-comparison's
 // with its note at an equality, where check_input_attribute_unused_of says the operand's value is unused. A constant array
-// bound's too (#2202, `bound`), which no graph walk reads: there clang queues them in a function body to its end.
+// bound's too (#2202, `bound`), which no graph walk reads: there clang queues a "has no effect" in a function body to its end.
 static void check_input_attribute_unused(CheckInputReader* reader, uint32_t first, uint32_t end, bool bound)
 {
     const Parser* parser = reader->parser;
@@ -384,6 +392,9 @@ static void check_input_attribute_unused(CheckInputReader* reader, uint32_t firs
             const bool retained = check_warning_set_add(&reader->source_warning_keys, key);
             reader->output->resource |= !retained;
             const bool comparison = unused.message >= BUSTER_CHECK_UNUSED_EQUALITY;
+            // Only the "has no effect" one is queued (DiagIfReachable): a comparison's and the `void *` cast's question
+            // clang gives at once, in a function body too (#2252), as check_common_report_discarded does an expression's.
+            const bool queued = bound && unused.message == BUSTER_CHECK_UNUSED_COMMA;
             const CheckWarningEvent event =
             {
                 .id = comparison ? CHECK_WARNING_ID_UNUSED_COMPARISON : CHECK_WARNING_ID_UNUSED_VALUE,
@@ -391,7 +402,7 @@ static void check_input_attribute_unused(CheckInputReader* reader, uint32_t firs
                 .token = unused.token,
                 .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                 .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
-                .completion = bound ? check_input_unused_completion(parser, unused.token) : unused.token + 1,
+                .completion = queued ? check_input_unused_completion(parser, unused.token) : unused.token + 1,
                 .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = unused.message },
             };
             const CheckWarningNote note =
@@ -423,7 +434,10 @@ static bool check_input_attribute_expression(CheckInputReader* reader, CheckInpu
     const uint32_t before = reader->output->report_count;
     const bool valid = check_input_constant_read(reader, first, end, false, false, scoped, value, &unused, &failed, &failure);
     *call_failure = false;
-    if (!valid && !reader->output->resource && reader->output->report_count == before)
+    // (An argument a stray token follows, `aligned(n n)`, is clang's parse error at that token, which the argument list's
+    // reading gives; the argument's own errors are none: clang drops its delayed typos with the failed expression, #2914.)
+    const bool stray = end < parser->tokens.count && parser->tokens.kinds[end] != PARSE_KIND_COMMA && parser->tokens.kinds[end] != PARSE_KIND_R_PAREN;
+    if (!valid && !stray && !reader->output->resource && reader->output->report_count == before)
     {
         const uint32_t token = failure.diagnostic != CHECK_DIAG_NONE && failure.token < parser->tokens.count ? failure.token :
                                failed != BUSTER_CHECK_NONE ? failed : first;

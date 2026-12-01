@@ -31,6 +31,10 @@ struct Tier1EmitTest
     uint64_t native_skipped;
     // The floating fixtures' compiles whose calls save an xmm register (#1116's check of their rows).
     uint32_t vector_saves;
+    // The call fixtures' register arguments whose hint each consumer was checked to name (#2646): the CFG consumer's
+    // uses, and the straight-line consumer's intervals that end at their calls.
+    uint32_t general_hints;
+    uint32_t straight_hints;
 };
 
 // A requested output policy may exceed the current CPU. The policy/encoding checks still run; only the native call skips.
@@ -146,7 +150,7 @@ static __attribute__((no_sanitize("function"))) uint64_t tier1_emit_test_call(co
 
 // The code with its branches sized, encoded into `bytes` of new pages and made executable: whether it runs natively
 // here. The caller unmaps `executable` (MAP_FAILED where nothing was mapped).
-static bool tier1_emit_test_load(Tier1EmitTest* test, Tier1SelectCode* code, void** executable, uint64_t* bytes)
+static bool tier1_emit_test_load_checked(Tier1EmitTest* test, Tier1SelectCode* code, void** executable, uint64_t* bytes, bool measured)
 {
     const uint64_t capacity = BUSTER_X86_ENCODER_CAPACITY(code->count);
     *bytes = (capacity + 4095) & ~UINT64_C(4095);
@@ -171,7 +175,10 @@ static bool tier1_emit_test_load(Tier1EmitTest* test, Tier1SelectCode* code, voi
         }
         tier1_emit_test_expect(test, covered, "every frame and body record has a covered form");
         // #181: and a complete Zen 5 row (x86_zen5_rows.c), which the model's consumers need.
-        tier1_emit_test_expect(test, x86_zen5_missing(code->records, code->count, BUSTER_X86_COST_ALL_COLUMNS) == 0, "every frame and body record has a complete Zen 5 row");
+        if (measured)
+        {
+            tier1_emit_test_expect(test, x86_zen5_missing(code->records, code->count, BUSTER_X86_COST_ALL_COLUMNS) == 0, "every frame and body record has a complete Zen 5 row");
+        }
         ready = x86_target_validate(test->allowed, code->records, code->count) == code->count && x86_encode(code->records, code->count, *executable, capacity, 0, 0) > 0;
         tier1_emit_test_expect(test, ready, "baseline encoder accepts complete frame and body");
         ready = ready && mprotect(*executable, *bytes, PROT_READ | PROT_EXEC) == 0;
@@ -179,6 +186,18 @@ static bool tier1_emit_test_load(Tier1EmitTest* test, Tier1SelectCode* code, voi
     }
     free(offsets);
     return ready && tier1_emit_test_native(test, code->records, code->count);
+}
+
+static bool tier1_emit_test_load(Tier1EmitTest* test, Tier1SelectCode* code, void** executable, uint64_t* bytes)
+{
+    return tier1_emit_test_load_checked(test, code, executable, bytes, true);
+}
+
+// New memory forms can be checked for exact semantics and target legality before native timing supplies their
+// scheduler rows. Keep the existing measured fixtures' cost-coverage assertion; never invent a cost for these tests.
+static bool tier1_emit_test_load_unmeasured(Tier1EmitTest* test, Tier1SelectCode* code, void** executable, uint64_t* bytes)
+{
+    return tier1_emit_test_load_checked(test, code, executable, bytes, false);
 }
 
 static void tier1_emit_test_execute(Tier1EmitTest* test, const IrFunction* function, Tier1EmitResult* emitted)
@@ -217,7 +236,7 @@ static void tier1_emit_test_pressure(Tier1EmitTest* test)
                 IrFunction function;
                 const bool created = tier1_emit_test_fixture(test, &function);
                 tier1_emit_test_expect(test, created, "construct original pressure IR");
-                for (uint32_t vector = 0; created && vector < 2; vector += 1)
+                if (created)
                 {
                     uint32_t ordinary_spills = 0;
                     for (uint32_t remat = 0; remat < 2; remat += 1)
@@ -232,7 +251,6 @@ static void tier1_emit_test_pressure(Tier1EmitTest* test)
                                 .certify = true,
                                 .register_mask = (1u << X86_REGISTER_RAX) | (1u << X86_REGISTER_RDI) | (1u << X86_REGISTER_RSI),
                                 .frame_flags = size % 3 == 0 ? 0 : size % 3 == 1 ? BUSTER_TIER1_FRAME_KEEP_POINTER : BUSTER_TIER1_FRAME_NO_RED_ZONE | BUSTER_TIER1_FRAME_PROBE_STACK,
-                                .vector = vector != 0,
                                 .rematerialize = remat != 0,
                             };
                             Tier1EmitResult emitted;
@@ -241,7 +259,7 @@ static void tier1_emit_test_pressure(Tier1EmitTest* test)
                             tier1_emit_test_expect(test, error == TIER1_EMIT_OK, "liveness, allocation, frame and fragment emission succeed");
                             if (error != TIER1_EMIT_OK && test->failures < 20)
                             {
-                                fprintf(stderr, "  emission error=%u node=%u vector=%u remat=%u\n", error, node, vector, remat);
+                                fprintf(stderr, "  emission error=%u node=%u remat=%u\n", error, node, remat);
                             }
                             tier1_emit_test_expect(test, test->scratch.length == scratch_mark, "complete emission returns scratch");
                             if (error == TIER1_EMIT_OK)
@@ -297,7 +315,7 @@ static void tier1_emit_test_failures(Tier1EmitTest* test)
         const uint64_t scratch_mark = test->scratch.length;
         for (uint32_t failure = 0; failure < 4; failure += 1)
         {
-            Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .vector = true, .rematerialize = true, .certify = true };
+            Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .rematerialize = true, .certify = true };
             Tier1EmitError wanted = TIER1_EMIT_INVALID;
             Arena limited = test->output;
             uint8_t* denied = calloc(X86_FORM_COUNT, 1);
@@ -346,7 +364,7 @@ static void tier1_emit_test_failures(Tier1EmitTest* test)
         if (ready)
         {
             // The entry is its own loop's header: the CFG consumer puts a block before it and jumps back to the loop.
-            const Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .vector = true, .certify = true };
+            const Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .certify = true };
             Tier1EmitResult output;
             const bool emitted = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &output, &node) == TIER1_EMIT_OK;
             tier1_emit_test_expect(test, emitted, "a loop through the entry goes through the CFG consumer");
@@ -364,7 +382,7 @@ static void tier1_emit_test_failures(Tier1EmitTest* test)
     ready = ir_create(&test->input, &empty_sizes, &function) == IR_OK && tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
     if (ready)
     {
-        const Tier1EmitOptions options = { .vector = true, .certify = true };
+        const Tier1EmitOptions options = { .certify = true };
         Tier1EmitResult output;
         const Tier1EmitError error = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &output, &node);
         tier1_emit_test_expect(test, error == TIER1_EMIT_OK && output.code.count == 0 && output.allocation.spill_count == 0, "empty pipeline accepts null columns");
@@ -395,14 +413,18 @@ static uint64_t tier1_emit_test_save_row(const Tier1EmitResult* emitted, uint32_
         row = 1ull << reg;
         *load = form == X86_FORM_MOV_R64_RM64;
     }
+    // An xmm register's, by movsd in a function without vectors, else by its class's move at its value's width, 16 bytes
+    // up to the function's widest (tier1_emit_cfg_vector_save_form, #3826).
     const uint32_t vector_row = emitted->general && reg < 16 && ((prepared->vector_save_mask >> reg) & 1) != 0 ? tier1_emit_cfg_vector_save_row(emitted, reg) : UINT32_MAX;
-    const Tier1SelectFloatForms* wide = prepared->vector_bytes != 0 ? tier1_select_class_forms(prepared->vector_bytes, tier1_emit_encoding(prepared)) : NULL;
-    const uint16_t vector_store = wide != NULL ? wide->store : X86_FORM_MOVSD_XM64_X;
-    const uint16_t vector_load = wide != NULL ? wide->load : X86_FORM_MOVSD_X_XM64;
-    if (memory && vector_row < emitted->frame.count && (form == vector_store || form == vector_load) && record->displacement == emitted->frame.offset[vector_row])
+    for (uint32_t width = 8; memory && vector_row < emitted->frame.count && width <= 64; width *= 2)
     {
-        row = 1ull << (16 + reg);
-        *load = form == vector_load;
+        const bool movsd = width == 8 && prepared->vector_bytes == 0;
+        const Tier1SelectFloatForms* forms = width >= 16 && width <= prepared->vector_bytes ? tier1_select_class_forms(width, tier1_emit_encoding(prepared)) : NULL;
+        const uint16_t store = movsd ? X86_FORM_MOVSD_XM64_X : forms != NULL ? forms->store : X86_FORM_NONE;
+        const uint16_t load_form = movsd ? X86_FORM_MOVSD_X_XM64 : forms != NULL ? forms->load : X86_FORM_NONE;
+        const bool saved = store != X86_FORM_NONE && (form == store || form == load_form) && record->displacement == emitted->frame.offset[vector_row];
+        row = saved ? 1ull << (16 + reg) : row;
+        *load = saved ? form == load_form : *load;
     }
     const uint32_t mask_row = emitted->general && reg < 8 && ((prepared->mask_save_mask >> reg) & 1) != 0 ? tier1_emit_cfg_mask_save_row(emitted, reg) : UINT32_MAX;
     for (uint32_t width = 1; memory && mask_row < emitted->frame.count && width <= 8; width *= 2)
@@ -465,10 +487,17 @@ static bool tier1_emit_test_general_rows_used(const Tier1EmitResult* emitted)
 // Whether every call-save store is loaded back (#1116), of a general, an xmm or an opmask register: a call owes its
 // general registers' loads until something needs them, and loads the others back right after it, but each value it
 // stores lives past it, so a load of that register from its row follows before the code leaves the straight-line run it
-// is in (a branch, a return, a trap or an indirect jump). A store whose load is lost is the failure owing loads could
-// introduce; this checks each store, not a total.
+// is in (a branch, a return, a trap or an indirect jump), but for a general register some block takes owed (#2610). A
+// store whose load is lost is the failure owing loads could introduce; this checks each store, not a total.
 static bool tier1_emit_test_saves_loaded(const Tier1EmitResult* emitted)
 {
+    // The general registers whose loads some block takes owed (#2610, Tier1EmitResult.entry_owed) may stay owed past a
+    // jump: that block loads them back where it needs them, which the code certificate proves on every edge.
+    uint64_t carried = 0;
+    for (uint32_t b = 0; emitted->general && emitted->entry_owed != 0 && b < emitted->cfg_input.block_count; b += 1)
+    {
+        carried |= emitted->entry_owed[b];
+    }
     uint64_t pending = 0;
     bool loaded = true;
     uint32_t branch = 0;
@@ -480,13 +509,59 @@ static bool tier1_emit_test_saves_loaded(const Tier1EmitResult* emitted)
             branch += 1;
         }
         const bool leaves = form == X86_FORM_RET || form == X86_FORM_UD2 || form == X86_FORM_JMP_RM64 || (branch < emitted->code.branch_count && emitted->code.branches[branch] == r);
-        loaded &= !leaves || pending == 0;
+        loaded &= !leaves || (pending & ~carried) == 0;
         pending = leaves ? 0 : pending;
         bool load = false;
         const uint64_t row = tier1_emit_test_save_row(emitted, r, &load);
         pending = load ? pending & ~row : pending | row;
     }
-    return loaded && pending == 0;
+    return loaded && (pending & ~carried) == 0;
+}
+
+// Every kind that adds space beyond the per-node bound, across a full chunk and a partial one. Two calls use
+// one ABI descriptor; the covered call still counts records, but only the uncovered one can need references.
+static void tier1_emit_test_capacity(Tier1EmitTest* test)
+{
+    uint8_t operations[130] = { [0] = IR_VCONST, [63] = IR_CALL, [64] = IR_CALL_INDIRECT, [65] = IR_CALL, [126] = IR_CALL, [127] = IR_ALLOCA, [128] = IR_RET, [129] = IR_VCONST };
+    uint32_t descriptors[130] = { [65] = 1, [126] = 2 };
+    uint8_t covered[130] = { [64] = 1 };
+    IrCall calls[] = {
+        { .abi = 1, .argument_count = 3 },
+        { .row = 1 },
+        { .body = 1 },
+    };
+    IrAbiCall abi = { .call.stack_bytes = 16 };
+    IrAsmBody body = { .count = 5, .branch_count = 3, .passed = 2 };
+    IrFunction function = {
+        .op = operations,
+        .b = descriptors,
+        .instruction_count = 130,
+        .calls = calls,
+        .call_count = 3,
+        .abi_calls = &abi,
+        .abi_call_count = 1,
+        .asm_bodies = &body,
+        .asm_body_count = 1,
+        .vector_constant_count = 1,
+        .parameter_passed = 1,
+        .parameter_count = 2,
+        .result_size = 12,
+    };
+    const Tier1SelectPlan plan = { .function = &function, .covered = covered };
+    const uint32_t call = 4 + 4 * 3 + 5 * (BUSTER_ABI_INTEGER_ARGUMENTS + BUSTER_ABI_VECTOR_ARGUMENTS) + 16;
+    const uint32_t assembly = 5 + 4 + 2 + 2 * (BUSTER_TIER1_EMIT_GENERAL_REGISTERS + 15 + 7);
+    const uint32_t records = 6 + 2 * call + BUSTER_TIER1_EMIT_ROW_RECORDS + assembly + 35 + 4;
+    const Tier1EmitCfgCapacity plain = tier1_emit_cfg_capacity(&plan, false);
+    const Tier1EmitCfgCapacity probed = tier1_emit_cfg_capacity(&plan, true);
+    tier1_emit_test_expect(test, plain.records == records && plain.branches == 3 && plain.references == 7 && plain.literals == 2, "size each call occurrence and both vector literals");
+    tier1_emit_test_expect(test, probed.records == records + 4 * 7 + BUSTER_TIER1_EMIT_PROBE_RECORDS && probed.branches == 3 + 2 + BUSTER_TIER1_EMIT_PROBE_BRANCHES &&
+                                 probed.references == plain.references && probed.literals == plain.literals, "probe the dynamic allocation and the outgoing areas of function calls");
+    function.instruction_count = 64;
+    const Tier1EmitCfgCapacity full = tier1_emit_cfg_capacity(&plan, false);
+    tier1_emit_test_expect(test, full.records == 6 + call + 2 && full.branches == 0 && full.references == 6 && full.literals == 1, "the last call in a complete 64-node chunk contributes");
+    function.instruction_count = 0;
+    const Tier1EmitCfgCapacity empty = tier1_emit_cfg_capacity(&plan, true);
+    tier1_emit_test_expect(test, empty.records == 6 && empty.branches == 0 && empty.references == 0 && empty.literals == 0, "only the argument records contribute with no nodes");
 }
 
 // The call-save rows' helpers (Tier1EmitSaves) on random rows, owners and masks against their definitions: a reset leaves
@@ -580,16 +655,26 @@ static void tier1_emit_test_calls_before(Tier1EmitTest* test)
 #include "tier1_variadic_test.c"
 #include "tier1_dropped_test.c"
 #include "tier1_ties_test.c"
+#include "tier1_extension_test.c"
 #include "tier1_sequences_test.c"
 #include "tier1_code_certificate_test.c"
+#include "tier1_asm_result_test.c"
 #include "tier1_stack_test.c"
 #include "tier1_float_test.c"
+#include "tier1_packed_memory_test.c"
+#include "tier1_float_row_load_test.c"
 #include "tier1_induction_test.c"
 #include "tier1_storage_test.c"
 #include "tier1_branch_layout_test.c"
+#include "tier1_float_select_emit_test.c"
+#include "tier1_float_compare_load_test.c"
 #include "tier1_address_sink_test.c"
 #include "tier1_hot_recipes_test.c"
+#include "tier1_frame_recipe_test.c"
 #include "tier1_symbol_fold_test.c"
+#include "tier1_vex_test.c"
+#include "tier1_upper_vectors_test.c"
+#include "tier1_upper_certificate_test.c"
 
 // Frame objects' addresses in their users' memory operands (#982): the selected plan's folded loads, stores and
 // addresses take the frame's base register at the object's offset plus the walked displacement, filled at emission as
@@ -937,158 +1022,154 @@ static void tier1_emit_test_objects(Tier1EmitTest* test)
 {
     for (uint32_t shape = 0; shape < 13; shape += 1)
     {
-        for (uint32_t vector = 0; vector < 2; vector += 1)
+        for (uint32_t flags = 0; flags < (shape >= 5 ? 4 : shape == 2 ? 2 : 1); flags += 1)
         {
-            for (uint32_t flags = 0; flags < (shape >= 5 ? 4 : shape == 2 ? 2 : 1); flags += 1)
+            test->terms = shape;
+            IrFunction function = { 0 };
+            const bool created = tier1_emit_test_object_fixture(test, shape, &function);
+            tier1_emit_test_expect(test, created, "construct original object IR");
+            Tier1SelectPlan plan;
+            uint32_t node = BUSTER_IR_NONE;
+            // Every non-entry block is an immediate child of entry: the preheader's one successor or the two
+            // comparison exits. Cross-block uses, including the exits' returned parameters, need this proof.
+            uint32_t dominance_enter[3] = { 0, 1, 2 };
+            uint32_t dominance_leave[3] = { function.block_count, 2, 3 };
+            const IrDominance dominance = { .enter = dominance_enter, .leave = dominance_leave, .block_count = function.block_count };
+            const Tier1SelectError selected = created ? tier1_select_plan(&function, function.block_count > 1 ? &dominance : 0, &test->output, &test->scratch, &plan, &node) : TIER1_SELECT_ERROR_INVALID;
+            tier1_emit_test_expect(test, selected == TIER1_SELECT_OK, "select real object IR");
+            if (selected == TIER1_SELECT_OK)
             {
-                test->terms = shape;
-                IrFunction function = { 0 };
-                const bool created = tier1_emit_test_object_fixture(test, shape, &function);
-                tier1_emit_test_expect(test, created, "construct original object IR");
-                Tier1SelectPlan plan;
-                uint32_t node = BUSTER_IR_NONE;
-                // Every non-entry block is an immediate child of entry: the preheader's one successor or the two
-                // comparison exits. Cross-block uses, including the exits' returned parameters, need this proof.
-                uint32_t dominance_enter[3] = { 0, 1, 2 };
-                uint32_t dominance_leave[3] = { function.block_count, 2, 3 };
-                const IrDominance dominance = { .enter = dominance_enter, .leave = dominance_leave, .block_count = function.block_count };
-                const Tier1SelectError selected = created ? tier1_select_plan(&function, function.block_count > 1 ? &dominance : 0, &test->output, &test->scratch, &plan, &node) : TIER1_SELECT_ERROR_INVALID;
-                tier1_emit_test_expect(test, selected == TIER1_SELECT_OK, "select real object IR");
-                if (selected == TIER1_SELECT_OK)
+                Tier1EmitDiagnostic diagnostic = { 0 };
+                const Tier1EmitOptions options = {
+                    .certify = true,
+                    .diagnostic = &diagnostic,
+                    .register_mask = tier1_liveness_register_mask(),
+                    .frame_flags = (flags & 1) != 0 ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0,
+                    .rematerialize = flags < 2,
+                };
+                Tier1EmitResult emitted;
+                const uint64_t scratch_mark = test->scratch.length;
+                const Tier1EmitError error = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node);
+                if (error != TIER1_EMIT_OK && test->failures < 20)
                 {
-                    Tier1EmitDiagnostic diagnostic = { 0 };
-                    const Tier1EmitOptions options = {
-                        .certify = true,
-                        .diagnostic = &diagnostic,
-                        .register_mask = tier1_liveness_register_mask(),
-                        .frame_flags = (flags & 1) != 0 ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0,
-                        .vector = vector != 0,
-                        .rematerialize = flags < 2,
-                    };
-                    Tier1EmitResult emitted;
-                    const uint64_t scratch_mark = test->scratch.length;
-                    const Tier1EmitError error = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node);
-                    if (error != TIER1_EMIT_OK && test->failures < 20)
-                    {
-                        fprintf(stderr, "tier1-emit: object emission (shape=%u, vector=%u, frame_flags=0x%x, error=%u, error_node=%u, cause=%u, cause_error=%u)\n",
-                                shape, vector, options.frame_flags, (unsigned)error, node, (unsigned)diagnostic.cause, diagnostic.error);
-                    }
-                    tier1_emit_test_expect(test, error == TIER1_EMIT_OK, "object pipeline emits through the CFG consumer");
-                    if (error == TIER1_EMIT_OK)
-                    {
-                        tier1_emit_test_expect(test, emitted.general, "a frame object takes the CFG consumer");
-                        bool covered = true;
-                        for (uint32_t n = 0; n < function.instruction_count; n += 1)
-                        {
-                            covered &= function.op[n] != IR_STACK_ADDR || (plan.covered[n] != 0) == !(shape == 6 && n == 2);
-                        }
-                        tier1_emit_test_expect(test, covered, "every folded object address leaves no lea");
-                        uint32_t object_leas = 0;
-                        for (uint32_t n = 0; n < function.instruction_count; n += 1)
-                        {
-                            object_leas += plan.covered[n] == 0 && plan.patterns[n].rule == TIER1_RULE_STACK_ADDRESS;
-                        }
-                        tier1_emit_test_expect(test, object_leas == (shape == 6 ? 1u : 0u), "only an escaping object address keeps its lea");
-                        if (shape == 3)
-                        {
-                            tier1_emit_test_expect(test, !plan.covered[3] && plan.patterns[6].stack_object == 0 &&
-                                                           (plan.covered[7] ? plan.patterns[8].stack_object : plan.patterns[7].stack_object) == 0,
-                                                   "shared displaced address remains for its escape while both memory users fold it");
-                        }
-                        if (shape == 6)
-                        {
-                            tier1_emit_test_expect(test, plan.patterns[4].stack_object == 1 && plan.patterns[5].stack_object == 1 &&
-                                                           (plan.covered[7] ? plan.patterns[8].stack_object : plan.patterns[7].stack_object) == 0,
-                                                   "shared frame address remains for a pointer store and its folded memory uses keep their own objects");
-                        }
-                        if (shape == 8)
-                        {
-                            int32_t offset = 0;
-                            const uint32_t first = emitted.code.node_first[5];
-                            const uint32_t end = emitted.code.node_first[6];
-                            const X86Instruction* record = end > first ? &emitted.code.records[end - 1] : 0;
-                            tier1_emit_test_expect(test, !plan.covered[5] && plan.patterns[5].stack_object == 1 && plan.patterns[5].displacement == 0 &&
-                                                           tier1_emit_cfg_object(&function, &emitted, 1, &offset) && offset != 0 && record != 0 &&
-                                                           record->form == X86_FORM_LEA_R64_M && record->mode == BUSTER_X86_MEMORY_BASE_INDEX(0) &&
-                                                           record->rm == (uint8_t)emitted.frame.base_register && record->displacement == offset,
-                                                   "an escaping indexed frame address keeps its lea and the frame's nonzero final displacement");
-                        }
-                        bool placed = true;
-                        uint32_t compared = 0;
-                        int32_t low = INT32_MAX;
-                        int32_t high = INT32_MIN;
-                        for (uint32_t n = 0; n < function.instruction_count; n += 1)
-                        {
-                            const Tier1SelectPattern* pattern = &plan.patterns[n];
-                            const uint32_t rule = pattern->rule;
-                            const bool memory = !plan.covered[n] && pattern->stack_object != BUSTER_IR_NONE &&
-                                                (rule == TIER1_RULE_LOAD || rule == TIER1_RULE_LOAD_ADDRESS || rule == TIER1_RULE_STORE || rule == TIER1_RULE_STORE_ADDRESS || rule == TIER1_RULE_ADDRESS ||
-                                                 rule == TIER1_RULE_LOAD_OPERAND || pattern->compare_memory);
-                            if (memory)
-                            {
-                                const uint32_t first = emitted.code.node_first[n];
-                                const uint32_t span = emitted.code.node_first[n + 1] - first;
-                                int32_t offset = 0;
-                                const bool found = span != 0 && tier1_emit_cfg_object(&function, &emitted, pattern->stack_object, &offset);
-                                int32_t total = 0;
-                                const X86Instruction* record = found && !__builtin_add_overflow(offset, pattern->displacement, &total) ? &emitted.code.records[first + span - 1] : 0;
-                                if (rule == TIER1_RULE_LOAD_OPERAND && record != 0 && (record->mode & BUSTER_X86_MODE_MEMORY) == 0)
-                                {
-                                    // A commutative operation whose destination is the address's index loads into it first, then
-                                    // takes its other operand (#2602).
-                                    record = &emitted.code.records[first];
-                                }
-                                if (pattern->compare_memory && record != 0)
-                                {
-                                    record = 0;
-                                    uint32_t accesses = 0;
-                                    bool consumed = false;
-                                    for (uint32_t r = first; r < first + span; r += 1)
-                                    {
-                                        const X86Instruction* candidate = &emitted.code.records[r];
-                                        const X86Effects* effects = x86_effects(candidate->form);
-                                        if (effects->operation == X86_OPERATION_CMP && (candidate->mode & BUSTER_X86_MODE_MEMORY) != 0)
-                                        {
-                                            record = candidate;
-                                            accesses += 1;
-                                            placed &= effects->width == (shape == 10 ? 1 : shape == 12 ? 2 : 8);
-                                        }
-                                        consumed |= record != 0 && effects->operation == (shape >= 11 ? X86_OPERATION_JCC : X86_OPERATION_SETCC);
-                                    }
-                                    compared += 1;
-                                    placed &= accesses == 1 && consumed && (rule == TIER1_RULE_BRANCH_COMPARE) == (shape >= 11);
-                                }
-                                placed &= record != 0 && record->rm == (uint8_t)emitted.frame.base_register && record->displacement == total;
-                                low = record != 0 && total < low ? total : low;
-                                high = record != 0 && total > high ? total : high;
-                            }
-                        }
-                        tier1_emit_test_expect(test, placed, "each folded memory operand reads the frame base at object plus walked displacement");
-                        if (shape == 0)
-                        {
-                            tier1_emit_test_expect(test, placed && low < 128 && high >= 128, "the emitted displacements straddle the 8-bit edge");
-                        }
-                        if (shape == 2 || shape == 7 || shape == 8 || shape == 10 || shape == 12)
-                        {
-                            tier1_emit_test_expect(test, emitted.frame.realigned, "the over-aligned object realigns the frame");
-                        }
-                        if (shape >= 9)
-                        {
-                            bool folded = true;
-                            for (uint32_t n = 0; n < function.instruction_count; n += 1)
-                            {
-                                folded &= function.op[n] != IR_LOAD || plan.covered[n] != 0;
-                            }
-                            tier1_emit_test_expect(test, compared == 1 && folded, "one frame-object CMP covers the load before its boolean result or branch");
-                            tier1_emit_test_expect(test, emitted.frame.frame_pointer == (shape == 10 || shape == 12 || (flags & 1) != 0), "comparison fixtures keep the requested or realignment frame pointer");
-                        }
-                        tier1_emit_test_expect(test, test->scratch.length == scratch_mark, "object emission returns scratch");
-                        tier1_emit_test_execute_object(test, shape, &function, &emitted);
-                    }
+                    fprintf(stderr, "tier1-emit: object emission (shape=%u, frame_flags=0x%x, error=%u, error_node=%u, cause=%u, cause_error=%u)\n",
+                            shape, options.frame_flags, (unsigned)error, node, (unsigned)diagnostic.cause, diagnostic.error);
                 }
-                arena_pop_to(&test->output, 0);
-                arena_pop_to(&test->input, 0);
+                tier1_emit_test_expect(test, error == TIER1_EMIT_OK, "object pipeline emits through the CFG consumer");
+                if (error == TIER1_EMIT_OK)
+                {
+                    tier1_emit_test_expect(test, emitted.general, "a frame object takes the CFG consumer");
+                    bool covered = true;
+                    for (uint32_t n = 0; n < function.instruction_count; n += 1)
+                    {
+                        covered &= function.op[n] != IR_STACK_ADDR || (plan.covered[n] != 0) == !(shape == 6 && n == 2);
+                    }
+                    tier1_emit_test_expect(test, covered, "every folded object address leaves no lea");
+                    uint32_t object_leas = 0;
+                    for (uint32_t n = 0; n < function.instruction_count; n += 1)
+                    {
+                        object_leas += plan.covered[n] == 0 && plan.patterns[n].rule == TIER1_RULE_STACK_ADDRESS;
+                    }
+                    tier1_emit_test_expect(test, object_leas == (shape == 6 ? 1u : 0u), "only an escaping object address keeps its lea");
+                    if (shape == 3)
+                    {
+                        tier1_emit_test_expect(test, !plan.covered[3] && plan.patterns[6].stack_object == 0 &&
+                                                       (plan.covered[7] ? plan.patterns[8].stack_object : plan.patterns[7].stack_object) == 0,
+                                               "shared displaced address remains for its escape while both memory users fold it");
+                    }
+                    if (shape == 6)
+                    {
+                        tier1_emit_test_expect(test, plan.patterns[4].stack_object == 1 && plan.patterns[5].stack_object == 1 &&
+                                                       (plan.covered[7] ? plan.patterns[8].stack_object : plan.patterns[7].stack_object) == 0,
+                                               "shared frame address remains for a pointer store and its folded memory uses keep their own objects");
+                    }
+                    if (shape == 8)
+                    {
+                        int32_t offset = 0;
+                        const uint32_t first = emitted.code.node_first[5];
+                        const uint32_t end = emitted.code.node_first[6];
+                        const X86Instruction* record = end > first ? &emitted.code.records[end - 1] : 0;
+                        tier1_emit_test_expect(test, !plan.covered[5] && plan.patterns[5].stack_object == 1 && plan.patterns[5].displacement == 0 &&
+                                                       tier1_emit_cfg_object(&function, &emitted, 1, &offset) && offset != 0 && record != 0 &&
+                                                       record->form == X86_FORM_LEA_R64_M && record->mode == BUSTER_X86_MEMORY_BASE_INDEX(0) &&
+                                                       record->rm == (uint8_t)emitted.frame.base_register && record->displacement == offset,
+                                               "an escaping indexed frame address keeps its lea and the frame's nonzero final displacement");
+                    }
+                    bool placed = true;
+                    uint32_t compared = 0;
+                    int32_t low = INT32_MAX;
+                    int32_t high = INT32_MIN;
+                    for (uint32_t n = 0; n < function.instruction_count; n += 1)
+                    {
+                        const Tier1SelectPattern* pattern = &plan.patterns[n];
+                        const uint32_t rule = pattern->rule;
+                        const bool memory = !plan.covered[n] && pattern->stack_object != BUSTER_IR_NONE &&
+                                            (rule == TIER1_RULE_LOAD || rule == TIER1_RULE_LOAD_ADDRESS || rule == TIER1_RULE_STORE || rule == TIER1_RULE_STORE_ADDRESS || rule == TIER1_RULE_ADDRESS ||
+                                             rule == TIER1_RULE_LOAD_OPERAND || pattern->compare_memory);
+                        if (memory)
+                        {
+                            const uint32_t first = emitted.code.node_first[n];
+                            const uint32_t span = emitted.code.node_first[n + 1] - first;
+                            int32_t offset = 0;
+                            const bool found = span != 0 && tier1_emit_cfg_object(&function, &emitted, pattern->stack_object, &offset);
+                            int32_t total = 0;
+                            const X86Instruction* record = found && !__builtin_add_overflow(offset, pattern->displacement, &total) ? &emitted.code.records[first + span - 1] : 0;
+                            if (rule == TIER1_RULE_LOAD_OPERAND && record != 0 && (record->mode & BUSTER_X86_MODE_MEMORY) == 0)
+                            {
+                                // A commutative operation whose destination is the address's index loads into it first, then
+                                // takes its other operand (#2602).
+                                record = &emitted.code.records[first];
+                            }
+                            if (pattern->compare_memory && record != 0)
+                            {
+                                record = 0;
+                                uint32_t accesses = 0;
+                                bool consumed = false;
+                                for (uint32_t r = first; r < first + span; r += 1)
+                                {
+                                    const X86Instruction* candidate = &emitted.code.records[r];
+                                    const X86Effects* effects = x86_effects(candidate->form);
+                                    if (effects->operation == X86_OPERATION_CMP && (candidate->mode & BUSTER_X86_MODE_MEMORY) != 0)
+                                    {
+                                        record = candidate;
+                                        accesses += 1;
+                                        placed &= effects->width == (shape == 10 ? 1 : shape == 12 ? 2 : 8);
+                                    }
+                                    consumed |= record != 0 && effects->operation == (shape >= 11 ? X86_OPERATION_JCC : X86_OPERATION_SETCC);
+                                }
+                                compared += 1;
+                                placed &= accesses == 1 && consumed && (rule == TIER1_RULE_BRANCH_COMPARE) == (shape >= 11);
+                            }
+                            placed &= record != 0 && record->rm == (uint8_t)emitted.frame.base_register && record->displacement == total;
+                            low = record != 0 && total < low ? total : low;
+                            high = record != 0 && total > high ? total : high;
+                        }
+                    }
+                    tier1_emit_test_expect(test, placed, "each folded memory operand reads the frame base at object plus walked displacement");
+                    if (shape == 0)
+                    {
+                        tier1_emit_test_expect(test, placed && low < 128 && high >= 128, "the emitted displacements straddle the 8-bit edge");
+                    }
+                    if (shape == 2 || shape == 7 || shape == 8 || shape == 10 || shape == 12)
+                    {
+                        tier1_emit_test_expect(test, emitted.frame.realigned, "the over-aligned object realigns the frame");
+                    }
+                    if (shape >= 9)
+                    {
+                        bool folded = true;
+                        for (uint32_t n = 0; n < function.instruction_count; n += 1)
+                        {
+                            folded &= function.op[n] != IR_LOAD || plan.covered[n] != 0;
+                        }
+                        tier1_emit_test_expect(test, compared == 1 && folded, "one frame-object CMP covers the load before its boolean result or branch");
+                        tier1_emit_test_expect(test, emitted.frame.frame_pointer == (shape == 10 || shape == 12 || (flags & 1) != 0), "comparison fixtures keep the requested or realignment frame pointer");
+                    }
+                    tier1_emit_test_expect(test, test->scratch.length == scratch_mark, "object emission returns scratch");
+                    tier1_emit_test_execute_object(test, shape, &function, &emitted);
+                }
             }
+            arena_pop_to(&test->output, 0);
+            arena_pop_to(&test->input, 0);
         }
     }
 }
@@ -1189,77 +1270,153 @@ static bool tier1_emit_test_lifetime_fixture(Tier1EmitTest* test, uint32_t shape
     return ok;
 }
 
+// Each slot starts in its block and ends at both neighbors. Its live back edge reaches the previous block's entry.
+// A second slot stays live around every cycle. The old four matrices for 2,050 blocks and 2,051 marked slots need
+// over 2.5 MiB. Bound only the lifetime pass's scratch and check every hull, including the partial final group.
+static void tier1_emit_test_many_lifetimes(Tier1EmitTest* test)
+{
+    const uint32_t locals = 2049;
+    const uint32_t blocks = 1 + locals; // Synthetic CFG entry before the IR's first loop header.
+    const uint32_t slots = locals + 3; // One end-only, one live throughout the loops, one unmarked.
+    const uint32_t per_block = 6;
+    const IrSizes sizes = {
+        .instruction_count = locals * per_block,
+        .block_count = locals,
+        .slot_count = slots,
+    };
+    IrFunction function;
+    bool ok = ir_create(&test->input, &sizes, &function) == IR_OK;
+    uint32_t* positions = ir_allocate(&test->input, blocks + 1, 4, &ok);
+    uint32_t* offsets = ir_allocate(&test->input, blocks + 1, 4, &ok);
+    uint32_t* edges = ir_allocate(&test->input, 2 * blocks, 4, &ok);
+    uint32_t* starts = ir_allocate(&test->input, slots, 4, &ok);
+    uint32_t* ends = ir_allocate(&test->input, slots, 4, &ok);
+    tier1_emit_test_expect(test, ok, "construct many frame-object lifetime columns");
+    if (ok)
+    {
+        edges[0] = 1;
+        offsets[1] = 1;
+        positions[1] = 2;
+        uint32_t edge = 1;
+        for (uint32_t i = 0; i < locals; i += 1)
+        {
+            const uint32_t block = i + 1;
+            const uint32_t node = per_block * i;
+            tier1_emit_test_node(&function, node, IR_LIFETIME, IR_VOID, i == 0 ? locals : i - 1, 1);
+            tier1_emit_test_node(&function, node + 1, IR_LIFETIME, IR_VOID, i + 1, 1);
+            if (i == 0)
+            {
+                tier1_emit_test_node(&function, node + 2, IR_LIFETIME, IR_VOID, locals + 1, 0);
+            }
+            tier1_emit_test_node(&function, node + 3, IR_LIFETIME, IR_VOID, i, 1);
+            tier1_emit_test_node(&function, node + 4, IR_LIFETIME, IR_VOID, i, 0);
+            function.block_offsets[i + 1] = node + per_block;
+            if (i != 0)
+            {
+                edges[edge++] = block - 1;
+            }
+            if (i + 1 < locals)
+            {
+                edges[edge++] = block + 1;
+            }
+            offsets[block + 1] = edge;
+            positions[block + 1] = positions[block] + 2 * per_block;
+        }
+        const Tier1CfgInput input = {
+            .block_starts = positions,
+            .successor_offsets = offsets,
+            .successors = edges,
+            .block_count = blocks,
+            .edge_count = edge,
+            .position_count = positions[blocks],
+        };
+        Arena bounded = test->scratch;
+        bounded.capacity = bounded.length + (384u << 10);
+        const Tier1EmitError solved = tier1_emit_cfg_lifetimes(&function, &input, &bounded, starts, ends);
+        tier1_emit_test_expect(test, solved == TIER1_EMIT_OK && bounded.length == test->scratch.length, "many cross-block lifetimes fit 384 KiB of temporary scratch");
+        bool exact = solved == TIER1_EMIT_OK;
+        for (uint32_t i = 0; exact && i < locals; i += 1)
+        {
+            const uint32_t first = i == 0 ? positions[1] + 8 : positions[i];
+            const uint32_t end = positions[i + 2] + (i + 1 < locals);
+            exact = starts[i] == first && ends[i] == end;
+        }
+        tier1_emit_test_expect(test, exact, "each frame lifetime includes its last start, live exit and both successor entries");
+        tier1_emit_test_expect(test, solved == TIER1_EMIT_OK && starts[locals + 1] == positions[1] && ends[locals + 1] == positions[blocks], "one frame object propagates through all loops");
+        tier1_emit_test_expect(test, solved == TIER1_EMIT_OK && starts[locals] == 0 && ends[locals] == positions[blocks] && starts[locals + 2] == 0 && ends[locals + 2] == positions[blocks], "end-only and unmarked frame objects keep the whole function");
+        bounded.capacity = bounded.length + 128;
+        tier1_emit_test_expect(test, tier1_emit_cfg_lifetimes(&function, &input, &bounded, starts, ends) == TIER1_EMIT_MEMORY && bounded.length == test->scratch.length, "a lifetime scratch refusal releases its partial allocations");
+    }
+    arena_pop_to(&test->input, 0);
+}
+
 static void tier1_emit_test_lifetimes(Tier1EmitTest* test)
 {
     for (uint32_t shape = 0; shape < 4; shape += 1)
     {
-        for (uint32_t vector = 0; vector < 2; vector += 1)
+        IrFunction function;
+        const bool created = tier1_emit_test_lifetime_fixture(test, shape, &function);
+        tier1_emit_test_expect(test, created && ir_verify(&function, &test->scratch, 0).error == IR_OK, "construct lifetime IR");
+        Tier1SelectPlan plan;
+        uint32_t node = BUSTER_IR_NONE;
+        // Shape 2's dominator tree: the entry block over both of the others, whose values they read.
+        uint32_t dominance_enter[3] = { 0, 1, 2 };
+        uint32_t dominance_leave[3] = { 3, 2, 3 };
+        const IrDominance tree = { .enter = dominance_enter, .leave = dominance_leave, .block_count = 3 };
+        const Tier1SelectError selected = created ? tier1_select_plan(&function, shape == 2 ? &tree : 0, &test->output, &test->scratch, &plan, &node) :
+                                                    TIER1_SELECT_ERROR_INVALID;
+        tier1_emit_test_expect(test, selected == TIER1_SELECT_OK, "select lifetime IR");
+        if (selected == TIER1_SELECT_OK)
         {
-            IrFunction function;
-            const bool created = tier1_emit_test_lifetime_fixture(test, shape, &function);
-            tier1_emit_test_expect(test, created && ir_verify(&function, &test->scratch, 0).error == IR_OK, "construct lifetime IR");
-            Tier1SelectPlan plan;
-            uint32_t node = BUSTER_IR_NONE;
-            // Shape 2's dominator tree: the entry block over both of the others, whose values they read.
-            uint32_t dominance_enter[3] = { 0, 1, 2 };
-            uint32_t dominance_leave[3] = { 3, 2, 3 };
-            const IrDominance tree = { .enter = dominance_enter, .leave = dominance_leave, .block_count = 3 };
-            const Tier1SelectError selected = created ? tier1_select_plan(&function, shape == 2 ? &tree : 0, &test->output, &test->scratch, &plan, &node) :
-                                                        TIER1_SELECT_ERROR_INVALID;
-            tier1_emit_test_expect(test, selected == TIER1_SELECT_OK, "select lifetime IR");
-            if (selected == TIER1_SELECT_OK)
+            const Tier1EmitOptions options = {
+                .certify = true,
+                .register_mask = tier1_liveness_register_mask(),
+                .rematerialize = true,
+            };
+            Tier1EmitResult emitted;
+            const uint64_t scratch_mark = test->scratch.length;
+            const Tier1EmitError error = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node);
+            tier1_emit_test_expect(test, error == TIER1_EMIT_OK && emitted.general, "lifetime markers take the CFG consumer");
+            if (error == TIER1_EMIT_OK)
             {
-                const Tier1EmitOptions options = {
-                    .certify = true,
-                    .register_mask = tier1_liveness_register_mask(),
-                    .vector = vector != 0,
-                    .rematerialize = true,
-                };
-                Tier1EmitResult emitted;
-                const uint64_t scratch_mark = test->scratch.length;
-                const Tier1EmitError error = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node);
-                tier1_emit_test_expect(test, error == TIER1_EMIT_OK && emitted.general, "lifetime markers take the CFG consumer");
-                if (error == TIER1_EMIT_OK)
+                int32_t first = 0;
+                int32_t second = 0;
+                const bool found = tier1_emit_cfg_object(&function, &emitted, 0, &first) && tier1_emit_cfg_object(&function, &emitted, 1, &second);
+                const bool apart = shape == 0 || shape == 3;
+                tier1_emit_test_expect(test, found && (apart ? first == second : first != second && (first - second >= 64 || second - first >= 64)),
+                                       shape == 3 ? "an object only markers refer to shares its row by its markers" :
+                                       apart ? "objects whose lifetimes don't meet share a frame row" : "objects whose lifetimes meet take rows of their own");
+                tier1_emit_test_expect(test, test->scratch.length == scratch_mark, "lifetime emission returns scratch");
+                Tier1SelectCode* code = &emitted.code;
+                const uint64_t capacity = BUSTER_X86_ENCODER_CAPACITY(code->count);
+                const uint64_t bytes = (capacity + 4095) & ~UINT64_C(4095);
+                void* executable = mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                uint32_t* offsets = malloc((uint64_t)code->count * sizeof(uint32_t));
+                bool ready = executable != MAP_FAILED && offsets != 0;
+                if (ready)
                 {
-                    int32_t first = 0;
-                    int32_t second = 0;
-                    const bool found = tier1_emit_cfg_object(&function, &emitted, 0, &first) && tier1_emit_cfg_object(&function, &emitted, 1, &second);
-                    const bool apart = shape == 0 || shape == 3;
-                    tier1_emit_test_expect(test, found && (apart ? first == second : first != second && (first - second >= 64 || second - first >= 64)),
-                                           shape == 3 ? "an object only markers refer to shares its row by its markers" :
-                                           apart ? "objects whose lifetimes don't meet share a frame row" : "objects whose lifetimes meet take rows of their own");
-                    tier1_emit_test_expect(test, test->scratch.length == scratch_mark, "lifetime emission returns scratch");
-                    Tier1SelectCode* code = &emitted.code;
-                    const uint64_t capacity = BUSTER_X86_ENCODER_CAPACITY(code->count);
-                    const uint64_t bytes = (capacity + 4095) & ~UINT64_C(4095);
-                    void* executable = mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-                    uint32_t* offsets = malloc((uint64_t)code->count * sizeof(uint32_t));
-                    bool ready = executable != MAP_FAILED && offsets != 0;
-                    if (ready)
-                    {
-                        const BranchSizingCheck checked = branch_sizing_validate(code->records, code->count, code->branches, code->targets, code->branch_count);
-                        ready = checked.error == BRANCH_SIZING_OK && size_branches(code->records, code->count, code->branches, code->targets, code->branch_count, offsets).error == BRANCH_SIZING_OK;
-                        ready = ready && x86_target_validate(test->allowed, code->records, code->count) == code->count && x86_encode(code->records, code->count, executable, capacity, 0, 0) > 0;
-                        ready = ready && mprotect(executable, bytes, PROT_READ | PROT_EXEC) == 0;
-                    }
-                    tier1_emit_test_expect(test, ready, "lifetime fixture encodes and maps");
-                    uint64_t random = UINT64_C(0x5a17e7e5d1ce0001) + shape;
-                    for (uint32_t sample = 0; ready && sample < 32; sample += 1)
-                    {
-                        const uint64_t a = tier1_emit_test_random(&random);
-                        const uint64_t b = tier1_emit_test_random(&random) | 1;
-                        tier1_emit_test_expect(test, tier1_emit_test_call(executable, a, b) == a + b, "native lifetime fixture returns a + b");
-                    }
-                    if (executable != MAP_FAILED)
-                    {
-                        munmap(executable, bytes);
-                    }
-                    free(offsets);
+                    const BranchSizingCheck checked = branch_sizing_validate(code->records, code->count, code->branches, code->targets, code->branch_count);
+                    ready = checked.error == BRANCH_SIZING_OK && size_branches(code->records, code->count, code->branches, code->targets, code->branch_count, offsets).error == BRANCH_SIZING_OK;
+                    ready = ready && x86_target_validate(test->allowed, code->records, code->count) == code->count && x86_encode(code->records, code->count, executable, capacity, 0, 0) > 0;
+                    ready = ready && mprotect(executable, bytes, PROT_READ | PROT_EXEC) == 0;
                 }
+                tier1_emit_test_expect(test, ready, "lifetime fixture encodes and maps");
+                uint64_t random = UINT64_C(0x5a17e7e5d1ce0001) + shape;
+                for (uint32_t sample = 0; ready && sample < 32; sample += 1)
+                {
+                    const uint64_t a = tier1_emit_test_random(&random);
+                    const uint64_t b = tier1_emit_test_random(&random) | 1;
+                    tier1_emit_test_expect(test, tier1_emit_test_call(executable, a, b) == a + b, "native lifetime fixture returns a + b");
+                }
+                if (executable != MAP_FAILED)
+                {
+                    munmap(executable, bytes);
+                }
+                free(offsets);
             }
-            arena_pop_to(&test->output, 0);
-            arena_pop_to(&test->input, 0);
         }
+        arena_pop_to(&test->output, 0);
+        arena_pop_to(&test->input, 0);
     }
 }
 
@@ -1268,56 +1425,52 @@ static void tier1_emit_test_lifetimes(Tier1EmitTest* test)
 static void tier1_emit_test_object_overflow(Tier1EmitTest* test)
 {
     const IrSizes sizes = { .instruction_count = 15, .block_count = 1, .constant_count = 1, .slot_count = 2, .parameter_count = 2 };
-    for (uint32_t vector = 0; vector < 2; vector += 1)
+    IrFunction function;
+    const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+    tier1_emit_test_expect(test, created, "create overflowing displacement IR");
+    if (created)
     {
-        IrFunction function;
-        const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
-        tier1_emit_test_expect(test, created, "create overflowing displacement IR");
-        if (created)
-        {
-            function.result_type = IR_I64;
-            function.parameter_types[0] = IR_I64;
-            function.parameter_types[1] = IR_I64;
-            function.block_offsets[1] = 15;
-            function.slots[0] = (IrSlot){ .size = 8, .alignment = 8, .type = IR_I64, .flags = BUSTER_IR_SLOT_ADDRESS_TAKEN };
-            function.slots[1] = (IrSlot){ .size = 8, .alignment = 8, .type = IR_I64, .flags = BUSTER_IR_SLOT_ADDRESS_TAKEN };
-            function.constants[0].low = UINT64_C(0x7fffffff);
-            tier1_emit_test_node(&function, 0, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 1, IR_PARAM, IR_I64, 1, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 2, IR_STACK_ADDR, IR_PTR, 0, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 3, IR_PTRTOINT, IR_I64, 2, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 4, IR_CONST, IR_I64, 0, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 5, IR_ADD, IR_I64, 3, 4);
-            tier1_emit_test_node(&function, 6, IR_INTTOPTR, IR_PTR, 5, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 7, IR_LOAD, IR_I64, 6, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 8, IR_STACK_ADDR, IR_PTR, 1, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 9, IR_PTRTOINT, IR_I64, 8, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 10, IR_ADD, IR_I64, 9, 4);
-            tier1_emit_test_node(&function, 11, IR_INTTOPTR, IR_PTR, 10, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 12, IR_LOAD, IR_I64, 11, BUSTER_IR_NONE);
-            tier1_emit_test_node(&function, 13, IR_ADD, IR_I64, 7, 12);
-            tier1_emit_test_node(&function, 14, IR_RET, IR_VOID, 13, BUSTER_IR_NONE);
-        }
-        Tier1SelectPlan plan;
-        uint32_t node = BUSTER_IR_NONE;
-        const Tier1SelectError selected = created ? tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &node) : TIER1_SELECT_ERROR_INVALID;
-        tier1_emit_test_expect(test, selected == TIER1_SELECT_OK, "select overflowing displacement IR");
-        if (created && selected == TIER1_SELECT_OK)
-        {
-            const Tier1EmitOptions options = {
-                .certify = true,
-                .register_mask = tier1_liveness_register_mask(),
-                .frame_flags = BUSTER_TIER1_FRAME_NO_RED_ZONE,
-                .vector = vector != 0,
-                .rematerialize = true,
-            };
-            Tier1EmitResult emitted;
-            const Tier1EmitError error = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node);
-            tier1_emit_test_expect(test, error == TIER1_EMIT_FRAME, "a displacement past 32 bits refuses emission");
-        }
-        arena_pop_to(&test->output, 0);
-        arena_pop_to(&test->input, 0);
+        function.result_type = IR_I64;
+        function.parameter_types[0] = IR_I64;
+        function.parameter_types[1] = IR_I64;
+        function.block_offsets[1] = 15;
+        function.slots[0] = (IrSlot){ .size = 8, .alignment = 8, .type = IR_I64, .flags = BUSTER_IR_SLOT_ADDRESS_TAKEN };
+        function.slots[1] = (IrSlot){ .size = 8, .alignment = 8, .type = IR_I64, .flags = BUSTER_IR_SLOT_ADDRESS_TAKEN };
+        function.constants[0].low = UINT64_C(0x7fffffff);
+        tier1_emit_test_node(&function, 0, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 1, IR_PARAM, IR_I64, 1, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 2, IR_STACK_ADDR, IR_PTR, 0, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 3, IR_PTRTOINT, IR_I64, 2, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 4, IR_CONST, IR_I64, 0, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 5, IR_ADD, IR_I64, 3, 4);
+        tier1_emit_test_node(&function, 6, IR_INTTOPTR, IR_PTR, 5, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 7, IR_LOAD, IR_I64, 6, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 8, IR_STACK_ADDR, IR_PTR, 1, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 9, IR_PTRTOINT, IR_I64, 8, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 10, IR_ADD, IR_I64, 9, 4);
+        tier1_emit_test_node(&function, 11, IR_INTTOPTR, IR_PTR, 10, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 12, IR_LOAD, IR_I64, 11, BUSTER_IR_NONE);
+        tier1_emit_test_node(&function, 13, IR_ADD, IR_I64, 7, 12);
+        tier1_emit_test_node(&function, 14, IR_RET, IR_VOID, 13, BUSTER_IR_NONE);
     }
+    Tier1SelectPlan plan;
+    uint32_t node = BUSTER_IR_NONE;
+    const Tier1SelectError selected = created ? tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &node) : TIER1_SELECT_ERROR_INVALID;
+    tier1_emit_test_expect(test, selected == TIER1_SELECT_OK, "select overflowing displacement IR");
+    if (created && selected == TIER1_SELECT_OK)
+    {
+        const Tier1EmitOptions options = {
+            .certify = true,
+            .register_mask = tier1_liveness_register_mask(),
+            .frame_flags = BUSTER_TIER1_FRAME_NO_RED_ZONE,
+            .rematerialize = true,
+        };
+        Tier1EmitResult emitted;
+        const Tier1EmitError error = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node);
+        tier1_emit_test_expect(test, error == TIER1_EMIT_FRAME, "a displacement past 32 bits refuses emission");
+    }
+    arena_pop_to(&test->output, 0);
+    arena_pop_to(&test->input, 0);
 }
 
 // #989's review: a node's sequence at its room and past it, in a consumer. `node` takes no-ops before its records
@@ -1382,7 +1535,7 @@ static uint32_t tier1_emit_test_overlong_node(Tier1EmitTest* test, Tier1SelectPl
 // #989's review: both consumers refuse a node's sequence past its room. The straight-line consumer on the pressure
 // fixture and the CFG consumer on s = a + b, then s < b (unsigned) ? s ^ a : s - b, whose branch's comparison is its
 // sequence's conditional jump's (its comparison, the jump and the jump to the other block: three records): every node
-// that writes records, by both paths.
+// that writes records.
 static void tier1_emit_test_overlong(Tier1EmitTest* test)
 {
     test->terms = 3;
@@ -1423,7 +1576,7 @@ static void tier1_emit_test_overlong(Tier1EmitTest* test)
             }
         }
         tier1_emit_test_expect(test, ready, "overlong fixture is valid IR");
-        for (uint32_t vector = 0; ready && vector < 2; vector += 1)
+        if (ready)
         {
             IrDominance dominance;
             const bool dominated = branching == 0 || tier1_terminal_dominance(test, &function, &dominance);
@@ -1431,9 +1584,21 @@ static void tier1_emit_test_overlong(Tier1EmitTest* test)
             uint32_t node = BUSTER_IR_NONE;
             const bool planned = dominated && tier1_select_plan(&function, branching != 0 ? &dominance : 0, &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
             tier1_emit_test_expect(test, planned, "overlong fixture selects");
-            const Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .vector = vector != 0, .certify = true };
+            const Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .certify = true };
             Tier1EmitResult base;
             const bool based = planned && tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &base, &node) == TIER1_EMIT_OK && base.general == (branching != 0);
+            if (based)
+            {
+                const uint64_t mark = test->output.length;
+                IrCfg cfg = { 0 };
+                Tier1EmitResult retained = { 0 };
+                const bool emitted = ir_verify_cfg(&function, &test->input, &test->scratch, &cfg).error == IR_OK &&
+                                     tier1_emit_function_cfg(&plan, &cfg, &options, test->allowed, &test->output, &test->scratch, &retained, &node) == TIER1_EMIT_OK;
+                tier1_emit_test_expect(test, emitted && retained.general == base.general && retained.code.count == base.code.count &&
+                                      memcmp(retained.code.records, base.code.records, (size_t)base.code.count * sizeof(*base.code.records)) == 0,
+                                      "emission with the verified CFG matches rebuilding every instruction record");
+                arena_pop_to(&test->output, mark);
+            }
             tier1_emit_test_expect(test, based, "overlong fixture emits through its consumer");
             uint32_t swept = 0;
             for (uint32_t n = 0; based && n < function.instruction_count; n += 1)
@@ -1489,7 +1654,9 @@ static int run_tier1_emit_tests(int argc, char** argv)
             tier1_emit_test_failures(&test);
             tier1_emit_test_objects(&test);
             tier1_emit_test_lifetimes(&test);
+            tier1_emit_test_many_lifetimes(&test);
             tier1_emit_test_object_overflow(&test);
+            tier1_emit_test_capacity(&test);
             tier1_emit_test_saves_rows(&test);
             tier1_emit_test_calls_before(&test);
             tier1_call_tests(&test);
@@ -1500,10 +1667,14 @@ static int run_tier1_emit_tests(int argc, char** argv)
             tier1_variadic_tests(&test);
             tier1_dropped_tests(&test);
             tier1_ties_tests(&test);
+            tier1_extension_tests(&test);
             tier1_sequences_tests(&test);
             tier1_code_certificate_tests(&test);
+            tier1_asm_result_tests(&test);
             tier1_stack_tests(&test);
             tier1_float_tests(&test);
+            tier1_packed_memory_tests(&test);
+            tier1_float_row_load_tests(&test);
             tier1_induction_tests(&test);
             tier1_storage_tests(&test);
             tier1_storage_phi_tests(&test);
@@ -1514,9 +1685,15 @@ static int run_tier1_emit_tests(int argc, char** argv)
             tier1_storage_midpoint_tests(&test);
             tier1_storage_parameter_tests(&test);
             tier1_branch_layout_tests(&test);
+            tier1_float_select_tests(&test);
+            tier1_float_compare_load_tests(&test);
             tier1_address_sink_tests(&test);
             tier1_hot_recipes_tests(&test);
+            tier1_frame_recipe_tests(&test);
             tier1_symbol_fold_tests(&test);
+            tier1_vex_tests(&test);
+            tier1_upper_vectors_tests(&test);
+            tier1_upper_certificate_tests(&test);
             tier1_emit_test_overlong(&test);
             printf("tier1 fragment emission: %" PRIu64 " checks, %" PRIu64 " failures; stores=%" PRIu64 " reloads=%" PRIu64 " rematerializations=%" PRIu64 "\n", test.checks, test.failures, test.stores, test.loads, test.copies);
             arena_release(&test.input);

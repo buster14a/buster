@@ -127,7 +127,7 @@ struct OptionTestCase
 
 #define BUSTER_OPTION_TEST_USAGE_E "usage: compiler -E/-M/-MM "
 #define BUSTER_OPTION_TEST_USAGE_CHECK "usage: compiler [check] "
-#define BUSTER_OPTION_TEST_TIER1_PASSES "error: --tier1-passes= takes a comma-separated list of +NAME and -NAME, NAME being sccp, dce, cfg, merge, licm, sroa, vectorize, unroll, vectors, gvn, inline or all\n"
+#define BUSTER_OPTION_TEST_TIER1_PASSES "error: --tier1-passes= takes a comma-separated list of +NAME and -NAME, NAME being sccp, dce, cfg, merge, licm, sroa, memory, vectorize, unroll, vectors, tables, storemotion, gvn, inline or all\n"
 
 static const OptionTestCase option_test_cases[] = {
     // Joined and separate values, each family's order.
@@ -214,14 +214,22 @@ static const OptionTestCase option_test_cases[] = {
     { { "-E", "-P", "m.c", "-gstabs+" }, 1, NULL, NULL, "error: unsupported option '-gstabs+'\n", NULL, NULL },
     { { "-E", "-P", "m.c", "-mbuster-unknown" }, 1, NULL, NULL, "error: unknown or unsupported option '-mbuster-unknown' for x86-64 Linux\n", NULL, NULL },
     { { "-E", "-P", "m.c", "--buster-unknown" }, 1, NULL, NULL, "unknown argument: --buster-unknown\n", NULL, NULL },
+    { { "-E", "-P", "m.c", "--scalar" }, 1, NULL, NULL, "unknown argument: --scalar\n", NULL, NULL },
+    { { "-E", "-P", "m.c", "-MT", "--scalar" }, 0, "X Y FROM_INC\n", NULL, "", NULL, NULL },
     { { "-E", "-P", "m.c", "-fpreprocessed" }, 1, NULL, NULL, "error: unsupported option '-fpreprocessed' (already-preprocessed input is not read that way)\n", NULL, NULL },
-    { { "-E", "-P", "m.c", "-C" }, 1, NULL, NULL, "error: unsupported option '-C' (preprocessing output mode is not implemented)\n", NULL, NULL },
-    { { "-E", "-P", "m.c", "-CC" }, 1, NULL, NULL, "error: unsupported option '-CC' (preprocessing output mode is not implemented)\n", NULL, NULL },
-    { { "-E", "-P", "m.c", "-dD" }, 1, NULL, NULL, "error: unsupported option '-dD' (preprocessing output mode is not implemented)\n", NULL, NULL },
-    { { "-E", "-P", "m.c", "-dI" }, 1, NULL, NULL, "error: unsupported option '-dI' (preprocessing output mode is not implemented)\n", NULL, NULL },
-    { { "-E", "-P", "m.c", "-dN" }, 1, NULL, NULL, "error: unsupported option '-dN' (preprocessing output mode is not implemented)\n", NULL, NULL },
-    { { "-fsyntax-only", "empty.c", "-C" }, 1, NULL, NULL, "error: unsupported option '-C' (preprocessing output mode is not implemented)\n", NULL, NULL },
-    { { "-c", "empty.c", "-dI" }, 1, NULL, NULL, "error: unsupported option '-dI' (preprocessing output mode is not implemented)\n", NULL, NULL },
+    // -E's output modes (#1380): comments, the directives among the tokens, and -dN, which clang's driver reports unused.
+    { { "-E", "-P", "m.c", "-C" }, 0, "X Y FROM_INC\n", NULL, "", NULL, NULL },
+    { { "-E", "-P", "m.c", "-CC" }, 0, "X Y FROM_INC\n", NULL, "", NULL, NULL },
+    { { "-E", "-P", "m.c", "-dD", "-undef" }, 0, "#define __STDC__ 1\n", NULL, "", NULL, NULL },
+    { { "-E", "-P", "inc.c", "-Iinc", "-isystem", "sys", "-iquote", "quote", "-idirafter", "after", "-dI" }, 0, "#include \"h.h\" /* clang -E -dI */\n", NULL, "", NULL, NULL },
+    { { "-E", "-P", "m.c", "-dD", "-dM" }, 0, NULL, "FROM_INC", "", NULL, NULL },
+    { { "-E", "-P", "m.c", "-dN" }, 0, "X Y FROM_INC\n", NULL, "warning: argument unused during compilation: '-dN'\n", NULL, NULL },
+    { { "-E", "-P", "m.c", "-dN", "-w" }, 0, "X Y FROM_INC\n", NULL, "", NULL, NULL },
+    { { "-E", "-P", "m.c", "-dN", "-Wno-unused-command-line-argument" }, 0, "X Y FROM_INC\n", NULL, "", NULL, NULL },
+    { { "-E", "-P", "m.c", "-dN", "-Werror" }, 1, NULL, NULL, "error: argument unused during compilation: '-dN'\n", NULL, NULL },
+    { { "-fsyntax-only", "empty.c", "-C" }, 1, NULL, NULL, "error: invalid argument '-C' only allowed with '-E'\n", NULL, NULL },
+    { { "-M", "m.c", "-CC" }, 1, NULL, NULL, "error: invalid argument '-CC' only allowed with '-E'\n", NULL, NULL },
+    { { "-fsyntax-only", "empty.c", "-dI", "-dD" }, 0, NULL, NULL, "", NULL, NULL },
     { { "-E", "-P", "m.c", "-MT", "-C" }, 0, "X Y FROM_INC\n", NULL, "", NULL, NULL },
     { { "-E", "-P", "-x", "c", "--", "-C" }, 0, "AFTER_OPTIONS\n", NULL, "", NULL, NULL },
     { { "-E", "-P", "m.c", "-Cextra" }, 1, NULL, NULL, "unknown argument: -Cextra\n", NULL, NULL },
@@ -264,12 +272,14 @@ static const OptionTestCase option_test_cases[] = {
     { { "-fsyntax-only", "empty.c", "-mpascal-strings" }, 1, NULL, NULL, "error: unsupported code generation option '-mpascal-strings'\n", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-mno-red-zone" }, 1, NULL, NULL, "error: unsupported code generation option '-mno-red-zone'\n", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-fstack-protector-strong", "-fno-stack-protector" }, 0, NULL, NULL, "", NULL, NULL },
-    { { "-c", "empty.c", "-o", "out.o", "-fstack-protector-strong" }, 1, NULL, NULL, "error: unsupported code generation option '-fstack-protector-strong'\n", NULL, NULL },
+    { { "-c", "empty.c", "-o", "out.o", "-fstack-protector-strong" }, 0, NULL, NULL, "", NULL, NULL },
+    { { "-c", "empty.c", "-o", "out.o", "-fstack-protector-explicit" }, 1, NULL, NULL, "error: unsupported code generation option '-fstack-protector-explicit'\n", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-fno-builtin-memcpy" }, 0, NULL, NULL, "", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-fno-builtin-" }, 1, NULL, NULL, "error: unsupported code generation option '-fno-builtin-'\n", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-ftrivial-auto-var-init=uninitialized" }, 0, NULL, NULL, "", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-ftrivial-auto-var-init=zero" }, 1, NULL, NULL, "error: unsupported code generation option '-ftrivial-auto-var-init=zero'\n", NULL, NULL },
-    { { "-c", "empty.c", "-o", "out.o", "-fvisibility=hidden" }, 1, NULL, NULL, "error: unsupported code generation option '-fvisibility=hidden'\n", NULL, NULL },
+    { { "-c", "empty.c", "-o", "out.o", "-fvisibility=hidden" }, 0, NULL, NULL, "", NULL, NULL },
+    { { "-c", "empty.c", "-o", "out.o", "-ffunction-sections" }, 1, NULL, NULL, "error: unsupported code generation option '-ffunction-sections'\n", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-fvisibility" }, 1, NULL, NULL, "error: unsupported code generation option '-fvisibility'\n", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-fshort-enums" }, 1, NULL, NULL, "error: unsupported option '-fshort-enums' (the checker does not implement its ABI layout)\n", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-fpack-struct=x" }, 1, NULL, NULL, "error: unsupported option '-fpack-struct=x' (the checker does not implement its ABI layout)\n", NULL, NULL },

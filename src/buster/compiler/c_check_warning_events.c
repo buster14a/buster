@@ -259,6 +259,67 @@ enum
     // Zero-size records and constant arrays (#2409), both ignored by default. Only the array warning is pedantic's.
     CHECK_WARNING_ID_CXX_ZERO_SIZE_RECORD = 164,
     CHECK_WARNING_ID_ZERO_LENGTH_ARRAY = 165,
+    // clang's CFG builder's observer (#2990, AnalysisBasedWarnings' LogicalErrorHandler, c_check_program_cfg.c): an
+    // equality of a bitwise operator with a literal it can't give and a `|` of a nonzero literal
+    // (-Wtautological-bitwise-compare), a logical operator of two comparisons of one operand that is always one value
+    // (-Wtautological-overlap-compare) and of a value and its negation (-Wtautological-negation-compare). All three are
+    // -Wtautological-compare's, so -Wmost's and -Wall's, off by default.
+    CHECK_WARNING_ID_TAUTOLOGICAL_BITWISE_COMPARE = 166,
+    CHECK_WARNING_ID_TAUTOLOGICAL_OVERLAP_COMPARE = 167,
+    CHECK_WARNING_ID_TAUTOLOGICAL_NEGATION_COMPARE = 168,
+    // An integer logical operator with a non-boolean constant right operand (#2900), on by default, no parent group.
+    CHECK_WARNING_ID_CONSTANT_LOGICAL_OPERAND = 169,
+    // A floating value converted implicitly to a floating type of lower rank (#1875, clang's CheckImplicitConversion and
+    // AnalyzeCompoundAssignment): "implicit conversion loses floating-point precision", and a compound assignment's
+    // computation stored back, -Wimplicit-float-conversion's, off by default, under -Wconversion. (-Wliteral-range's
+    // floating comparison with a literal its other operand's type can't hold is CHECK_WARNING_ID_LITERAL_RANGE's.)
+    CHECK_WARNING_ID_IMPLICIT_FLOAT_CONVERSION = 170,
+    // A character literal added to a character pointer (#2406, clang's diagnoseStringPlusChar): on by default,
+    // independently of -Wstring-plus-int, which can also diagnose the same addition.
+    CHECK_WARNING_ID_STRING_PLUS_CHAR = 171,
+    // A cleanup function's pointer parameter more aligned than its variable's type (#1844, clang's CheckArgAlignment in
+    // handleCleanupAttr): -Walign-mismatch, on by default.
+    CHECK_WARNING_ID_ALIGN_MISMATCH = 172,
+    // An integer converted implicitly to a real floating type whose significand its likely range is wider than (#3339,
+    // clang's CheckImplicitConversion with TryGetExprRange's approximate range): "implicit conversion from 'int' to 'float'
+    // may lose precision", -Wimplicit-int-float-conversion's, off by default, under -Wimplicit-float-conversion; and an
+    // integer constant expression that changes value there, "implicit conversion from 'int' to 'float' changes value from
+    // 16777217 to 16777216", -Wimplicit-const-int-float-conversion's, on by default, under it in turn.
+    CHECK_WARNING_ID_IMPLICIT_INT_FLOAT_CONVERSION = 173,
+    CHECK_WARNING_ID_IMPLICIT_CONST_INT_FLOAT_CONVERSION = 174,
+    // A floating value converted implicitly to a floating type of a higher rank (#3339, CheckImplicitConversion's
+    // warn_impcast_double_promotion): "implicit conversion increases floating-point precision", every implicit conversion
+    // (the usual arithmetic conversions' operands and the default argument promotions too), off by default, in no group but
+    // -Weverything.
+    CHECK_WARNING_ID_DOUBLE_PROMOTION = 175,
+    // A call of an absolute value function (abs to llabs, fabsf to fabsl, cabsf to cabsl, a library builtin's or its
+    // __builtin_ spelling) whose argument it doesn't suit (#2914, clang's CheckAbsoluteValueFunction): -Wabsolute-value,
+    // on by default.
+    CHECK_WARNING_ID_ABSOLUTE_VALUE = 176,
+    // A C-style cast to a pointer from an integer type narrower than it, that is no integer constant expression (#2914,
+    // clang's checkIntToPointerCast), on by default: -Wint-to-pointer-cast's, with -Wint-to-void-pointer-cast's to a
+    // pointer to void under it.
+    CHECK_WARNING_ID_INT_TO_POINTER_CAST = 177,
+    CHECK_WARNING_ID_INT_TO_VOID_POINTER_CAST = 178,
+    // Common expression and library-call warnings (#1394).
+    CHECK_WARNING_ID_TAUTOLOGICAL_SELF_COMPARE,
+    CHECK_WARNING_ID_POINTER_BOOL_CONVERSION,
+    CHECK_WARNING_ID_TAUTOLOGICAL_POINTER_COMPARE,
+    CHECK_WARNING_ID_STRING_COMPARE,
+    CHECK_WARNING_ID_NONNULL,
+    CHECK_WARNING_ID_FORTIFY_SOURCE,
+    CHECK_WARNING_ID_SIZEOF_POINTER_MEMACCESS,
+    CHECK_WARNING_ID_PARENTHESES_EQUALITY,
+    CHECK_WARNING_ID_SWITCH_BOOL,
+    CHECK_WARNING_ID_CHAR_SUBSCRIPTS,
+    CHECK_WARNING_ID_SIZEOF_ARRAY_ARGUMENT,
+    CHECK_WARNING_ID_FORMAT_SIGNEDNESS,
+    CHECK_WARNING_ID_FORMAT_NONLITERAL,
+    CHECK_WARNING_ID_FORMAT_ZERO_LENGTH,
+    CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE,
+    // A file-scope definition with external linkage and no preceding non-defining declaration (#2222).
+    CHECK_WARNING_ID_MISSING_VARIABLE_DECLARATIONS,
+    CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -518,6 +579,16 @@ typedef enum CheckWarningEventKind
     // payload.data and token its left operand's low and high 32 bits, payload.name that operand's typedef spelling (0 for
     // none). check_common_shift_sign_overflow reports it as the graph's shifts.
     CHECK_WARNING_EVENT_SHIFT_SIGN,
+    // No message: a floating comparison the constant reader's `==` or `!=` makes with a literal its other operand's type
+    // can't hold exactly (#1875, -Wliteral-range), an array bound's, an enumerator value's or a bit-field width's, which no
+    // graph node holds. token the operator, payload.first_type that type. check_common_float_comparisons reports it as the
+    // graph's comparisons.
+    CHECK_WARNING_EVENT_FLOAT_COMPARE,
+    // No message: a full conditional's boolean conversion from the constant/type reader (#2899). token is the
+    // conditional's `:`, for ownership and graph deduplication; completion is its construction's end. payload.token
+    // is the warning's location and payload.data its BUSTER_CHECK_BOOL_* fact. A floating fact also keeps its source
+    // type in first_type and its positive literal's token in name; no evaluator scratch or private type escapes.
+    CHECK_WARNING_EVENT_BOOL_CONVERSION,
     // target_clones' versions (#1838, c_check_target_versions.c), each at its string literal's quote plus its offset in
     // the trimmed string (BUSTER_CHECK_TARGET_CLONES_CPU's payload): -Wignored-attributes' unsupported one,
     // -Wfunction-multiversion's duplicate one, and -Wtarget-clones-mixed-specifiers' at the first string.
@@ -569,6 +640,8 @@ typedef enum CheckWarningEventKind
     // An object's acting tentative definition, an array of unknown bound at the unit's end (#2238): "tentative array
     // definition assumed to have one element", at its name.
     CHECK_WARNING_EVENT_TENTATIVE_ARRAY,
+    // A file-scope variable definition without an earlier extern declaration (#2222); payload.name is its identifier.
+    CHECK_WARNING_EVENT_MISSING_VARIABLE_DECLARATIONS,
     // swift_newtype's and swift_wrapper's argument other than `struct` or `enum` (#1447, check_input_swift_newtype_parse),
     // at it: "'X' attribute argument not supported: 'Y'", Y the token's identifier or keyword as written (payload.token),
     // or "(null)" for another token, as clang streams the token's IdentifierInfo.
@@ -577,6 +650,11 @@ typedef enum CheckWarningEventKind
     // to smaller integer type T from P", payload.first_type the operand's type after decay and payload.name its typedef's
     // spelling, payload.second_type the cast's type and payload.data its.
     CHECK_WARNING_EVENT_POINTER_TO_INT_CAST,
+    // A plain char subscript, except a nonnegative integer constant expression (#1394).
+    CHECK_WARNING_EVENT_CHAR_SUBSCRIPT,
+    // sizeof of an adjusted array parameter (#1394): first_type the adjusted pointer, second_type its original array,
+    // payload.token the parameter declaration and payload.data its original type spelling.
+    CHECK_WARNING_EVENT_SIZEOF_ARRAY_ARGUMENT,
     // A default-initialized const object (#2168): payload.first_type its type, payload.data its typedef or typeof
     // specifier's spelling (check_input_specifier_spelling); its ID chooses the words.
     CHECK_WARNING_EVENT_DEFAULT_CONST_INIT,
@@ -616,6 +694,24 @@ typedef enum CheckWarningEventKind
     // An enum's fixed underlying type in a declaration with a declarator (#2213), at its `:`: its description's words.
     CHECK_WARNING_EVENT_ELABORATED_ENUM_BASE,
     CHECK_WARNING_EVENT_UNDERLYING_ATOMIC_QUALIFIER,
+    CHECK_WARNING_EVENT_NON_PROTOTYPE_REDECLARATION,
+    // payload.data is 0 for &&, 1 for ||. The source adapter retains the operator's construction boundary.
+    CHECK_WARNING_EVENT_CONSTANT_LOGICAL_OPERAND,
+    // payload.data the argument's alignment's log2 in its low byte and the parameter's above it; payload.name the cleanup
+    // function's name.
+    CHECK_WARNING_EVENT_ALIGN_MISMATCH,
+    // An absolute value function's call its argument doesn't suit (#2914, check_warning_graph_absolute), at the call's
+    // first token: payload.data its form and functions (BUSTER_CHECK_ABSOLUTE_*), first_type the argument's type before its
+    // conversion (payload.name its typedef's spelling) and second_type the parameter's.
+    CHECK_WARNING_EVENT_ABSOLUTE_VALUE,
+    // A cast to a pointer from a narrower integer (#2914, check_warning_graph_int_pointer_cast), at the cast's `(`: "cast to
+    // T from smaller integer type S", payload.second_type the cast's type (its value type, unqualified) and payload.data its
+    // typedef's spelling, payload.first_type the operand's type after its lvalue conversion and payload.name its spelling.
+    CHECK_WARNING_EVENT_INT_TO_POINTER_CAST,
+    // A braced initializer's pointer conversion (#3563). first_type is the destination, second_type the source
+    // before decay, data its graph node, token the initializer's first token, detail the selected member (or 0).
+    CHECK_WARNING_EVENT_INITIALIZER_POINTER,
+    CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 
@@ -657,6 +753,15 @@ typedef enum CheckWarningEventKind
 #define BUSTER_CHECK_UNUSED_INEQUALITY 3u
 #define BUSTER_CHECK_UNUSED_RELATIONAL 4u
 
+// CHECK_WARNING_EVENT_BOOL_CONVERSION's retained fact (payload.data). Floating facts preserve the written literal
+// and its one unary sign; only the cold diagnostic consumer reads that literal again for its displayed value.
+#define BUSTER_CHECK_BOOL_SHIFT_FALSE 1u
+#define BUSTER_CHECK_BOOL_SHIFT_TRUE 2u
+#define BUSTER_CHECK_BOOL_SHIFT_SIGNED 3u
+#define BUSTER_CHECK_BOOL_CONDITIONAL_TRUE 4u
+#define BUSTER_CHECK_BOOL_FLOAT_POSITIVE 5u
+#define BUSTER_CHECK_BOOL_FLOAT_NEGATIVE 6u
+
 // CHECK_WARNING_EVENT_TRANSPARENT_UNION's case, in its data's low byte (its bits above it), and its note's.
 #define BUSTER_CHECK_TRANSPARENT_INCOMPLETE 1u
 #define BUSTER_CHECK_TRANSPARENT_EMPTY 2u
@@ -664,6 +769,14 @@ typedef enum CheckWarningEventKind
 #define BUSTER_CHECK_TRANSPARENT_VECTOR 4u
 #define BUSTER_CHECK_TRANSPARENT_SIZE 5u
 #define BUSTER_CHECK_TRANSPARENT_ALIGNMENT 6u
+
+typedef enum CheckNonPrototypeMessage
+{
+    CHECK_NON_PROTOTYPE_PREVIOUS,
+    CHECK_NON_PROTOTYPE_SUBSEQUENT,
+    CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION,
+    CHECK_NON_PROTOTYPE_HAS_PARAMETERS,
+} CheckNonPrototypeMessage;
 
 typedef enum CheckWarningNoteKind
 {
@@ -685,15 +798,31 @@ typedef enum CheckWarningNoteKind
     CHECK_WARNING_NOTE_PREVIOUS_ATTRIBUTE,
     // "'f' declared here" (clang's note_entity_declared_at), payload.name the entity's name.
     CHECK_WARNING_NOTE_DECLARED_HERE,
+    // "declared here", without an entity name, for an array parameter's original declaration (#1394).
+    CHECK_WARNING_NOTE_PARAMETER_DECLARED_HERE,
     // "from 'diagnose_if' attribute on 'f':" (#1447), payload.name the function's name.
     CHECK_WARNING_NOTE_DIAGNOSE_IF,
     // "attribute 'packed' here" (#1447, CHECK_WARNING_EVENT_ODR_ATTRIBUTE's), payload.name the attribute's name.
     CHECK_WARNING_NOTE_ATTRIBUTE_HERE,
     // "member 'm' declared 'const' here" (#2168), payload.name the member's name.
     CHECK_WARNING_NOTE_CONST_MEMBER,
+    // Suggest internal linkage at the definition's written type specifier (#2222).
+    CHECK_WARNING_NOTE_DECLARE_STATIC,
     // "use '=' to turn this equality comparison into an assignment" (payload.data BUSTER_CHECK_UNUSED_EQUALITY), or "use '|='
     // to turn this inequality comparison into an or-assignment" (BUSTER_CHECK_UNUSED_INEQUALITY).
     CHECK_WARNING_NOTE_COMPARISON_ASSIGNMENT,
+    CHECK_WARNING_NOTE_CONFLICTING_PROTOTYPE,
+    CHECK_WARNING_NOTE_LOGICAL_BITWISE,
+    CHECK_WARNING_NOTE_LOGICAL_REMOVE_CONSTANT,
+    // -Wabsolute-value's notes (#2914, payload.data a BUSTER_CHECK_ABSOLUTE_* function and its builtin bit): "remove the
+    // call to 'F' since unsigned values cannot be negative"; "use function 'F' instead"; and "include the header <H> or
+    // explicitly provide a declaration for 'F'", which the renderer gives only where no declaration of F precedes the call
+    // (check_driver_absolute_declared, as clang's emitReplacement looks it up), and where one that isn't the library's
+    // function does, neither of the last two.
+    CHECK_WARNING_NOTE_ABSOLUTE_REMOVE,
+    CHECK_WARNING_NOTE_ABSOLUTE_REPLACE,
+    CHECK_WARNING_NOTE_ABSOLUTE_HEADER,
+    CHECK_WARNING_NOTE_LOGICAL_OP_PARENTHESES,
     CHECK_WARNING_NOTE_KIND_COUNT,
 } CheckWarningNoteKind;
 
@@ -781,6 +910,10 @@ struct CheckWarningEvent
     // Optional order inside a completed construct, independent of its source location and publication boundary.
     uint64_t suborder;
     CheckWarningPayload payload;
+    // Optional highlighted source range, in translation-unit parser [begin, end) coordinates. end == 0 means none.
+    // Kept where an event's diagnostic token is not its expression root (a nonliteral null conversion's, #2376).
+    uint32_t range_begin;
+    uint32_t range_end;
     uint32_t note_first;
     uint32_t note_count;
 };

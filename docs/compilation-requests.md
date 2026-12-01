@@ -20,11 +20,13 @@ extends the existing contracts (`PPOptions`, `CheckProgramOptions`,
 
 - `check_request_scan` reads the command-line options that no `PPOptions`
   field decides: code generation the driver doesn't implement (`-pg`,
-  `--coverage`, the stack protector's options, `-fcf-protection`, ...) and the
+  `--coverage`, `-fstack-protector-explicit`, ...) and the
   ABI layouts the checker doesn't implement (`-fshort-enums`,
   `-fpack-struct`). Each family's option decides as clang's driver takes it:
-  the first code generation option, and the last stack protector,
-  `-fcf-protection`, `-f[no-]short-enums` and packing option. Its answer says
+  the first code generation option, and the last `-f[no-]short-enums` and
+  packing option. The stack protector's options and `-fcf-protection`'s,
+  which the code has (#3558, #3570), go on to `pp_parse_options`, the last of
+  each deciding. Its answer says
   whether the argument goes on to `pp_parse_options`. The driver's argument
   loop calls it, and so does every other client.
 - `check_request_refusal` says what the request asks for that the driver
@@ -34,11 +36,18 @@ extends the existing contracts (`PPOptions`, `CheckProgramOptions`,
   protected or internal default visibility, `-ffunction-sections` and
   `-fdata-sections`; `-fcommon` is implemented, #147), then, when the request emits code, instrumentation (#1112: a sanitizer, coverage or
   OpenMP, from the resolved predefines, which a later `-fno-` option may
-  have cancelled) and position-independent code (#811), a layout, then a
+  have cancelled), a layout, then a
   language or target the checker doesn't take
-  (`check_input_target_supported`). `check_request_describe` writes the
-  driver's message for the refusal. The driver prints it after `error: `, and
-  the other clients print it in their own reports.
+  (`check_input_target_supported`). What the request makes of its code is
+  its `CheckRequestCode`: none (`-E`, `-fsyntax-only`), an object another
+  link may take (`-c`, and the clients that compile as `-c` does) or a
+  link's. Every one takes `-fPIC` and `-fpic` (#2101): their code is
+  position-independent code where the client's output may go into a shared
+  library (`-c`'s, `-S`'s, `-shared`'s and the source clients', which set
+  `CheckProgramOptions.pic`), and a link's executable's is `-fPIE`'s.
+  `check_request_describe` writes the driver's message for the refusal. The
+  driver prints it after `error: `, and the other clients print it in their
+  own reports.
 - `check_request_read` (a client's arguments, file included) and
   `check_request_parse` (options, then one file) are how a client reads its
   request: scanned, parsed and refused or accepted as a whole. A request that
@@ -91,7 +100,7 @@ in the preparation is timed. The clients time what follows it: the emission,
 its lanes, the lowering ways and the IR's passes.
 `benchmark-checker-source` and `benchmark-checker-deferred`, which only check,
 read their options through `check_request_read` and `check_request_parse`
-with `emits` false, as the driver's `-fsyntax-only` reads them.
+with `CHECK_REQUEST_CODE_NONE`, as the driver's `-fsyntax-only` reads them.
 
 ### Explicit overrides
 

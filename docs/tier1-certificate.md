@@ -209,6 +209,9 @@ incarnation, a strict subset of the fast checker's surviving-base cases.
   - **Block entries.** Each block's certificate is where the allocation keeps
     each value its intervals carry into the block, at
     `tier1_cfg_entry_location`. A value recomputed there gets a recipe fact.
+    Each slot the allocation asserts current at the block's start
+    (`Tier1CfgAllocation.current_slots`, #2553), whose stores its edges leave
+    out, is one more fact, which every edge into the block must prove.
   - **Shape.** Every column is in range, intervals and fragments are in order,
     and each edge's placement agrees with its moves and degrees (an edge its
     consumer copies along, `Tier1CfgInput.edge_copies`, is placed without
@@ -527,8 +530,9 @@ computes from the registers it is given: `tier1_emit_cfg_kernel`,
 `tier1_select_fixed`, and a machine row's template, the front end's records
 that `tier0_operation_valid` admits, by the roles they name), the ABI's
 argument registers and its records of by-value aggregates, the
-rematerialization recipes, the frame's displacements from its base register,
-the CFG and its phis, and `x86_semantics.c`'s effects of each record.
+rematerialization recipes and `tier1_rematerialize`'s copy of each, the frame's
+displacements from its base register, the CFG and its phis, and
+`x86_semantics.c`'s effects of each record.
 
 **Untrusted:** the allocation, every emitted record, and the emitter's
 account of them: each record's origin (`Tier1Origin`, marked by
@@ -567,7 +571,16 @@ The decoding:
   which name registers below 16 alone: a vector's `vmovdqa` and `vmovdqu` of 16
   and 32 bytes, and a carrier's VEX `vmovq` and `vinsertps`. A recomputation is a constant's edit only where
   `tier1_rematerialize` writes exactly that record, with its reference, for the
-  value its origin names.
+  value its origin names. A frame address at the frame base register itself is
+  that register's 64-bit copy (`mov r64, rsp` where rsp is the base, `mov r64,
+  rbp` where rbp is, #3149), which is tried as a recomputation first
+  (`tier1_cert_emitted_recomputed`); only otherwise is it a move, of a register
+  no value is in, which the check then refuses. The recipes are trusted, and so
+  is `tier1_rematerialize`'s copy of one: the check proves that the record is
+  the copy that function writes, as the emitter does, not what it computes.
+  `test-tier1-allocation` checks that: every frame base's copy into every
+  register at displacements 0, 8, -32 and 128 against the encoder's lea, and
+  rsp's copies at 0 and -32 run natively.
 - **Nodes.** Each node's records are regenerated from the allocation's
   registers at its use phase and must equal the emitted ones byte for byte. They
   are one instruction: its operands read where the allocation has them, every
@@ -578,7 +591,12 @@ The decoding:
   (`tier1_cert_emitted_unchanged`, #2963). A general register the records
   give back is not killed: one holding its own value at the run's end, followed
   through their 64-bit `mov`s between general registers (the compare-exchange's
-  save of rax in the scratch register and its restore, #1059). A call's sequence is checked
+  save of rax in the scratch register and its restore, #1059). A gather or scatter's
+  `kmovw` save and restore similarly preserve the mask's low two bytes (#2808).
+  The decoder follows their provenance through the general register, invalidating
+  it on intervening writes. The restored mask's upper six bytes remain clobbered:
+  a byte or word mask survives, while a wider live mask still fails the proof.
+  This preservation does not apply to an asm body or a call. A call's sequence is checked
   against the IR (its target's reference, `al`, its result's extension), its
   arguments read in their ABI registers and outgoing slots (a value passed
   twice at each of its locations), then every register the SysV ABI lets the
@@ -607,7 +625,21 @@ The decoding:
   but those, since the front end placed no record of the stack's or control's
   in a body. The saves and reloads of the values live across it in those
   registers are moves, decoded as any: one left out loses its value and is
-  refused.
+  refused. Scalar results (#2144) are then defined in the registers declared by
+  the body's result masks. The certificate rebuilds the secondary projection
+  lists from the IR, independently of the emitter, and defines each at the
+  producer's body boundary. Their captures and later uses must follow from the
+  decoded moves; a projection's later IR position does not read a register or
+  define the value again. The mixed result pressure fixtures corrupt each
+  initial output store's source register and require refusal.
+  The same capture checks cover an asm goto's eax exit number. Its typed dispatch uses ordinary IR branches.
+- **Opaque assembled asm** (#2351, `IrAsmBody.opaque`) reports
+  `TIER1_CERT_EMITTED_OPAQUE`, printed as `opaque-asm`, and counts as
+  `code_uncertified`. The reserved records are placeholders for bytes that
+  final emission will align and splice into the function; certifying those
+  NOPs would not certify the actual template. The emitted-code certificate records an unsupported shape. The allocation certificate still runs, and record-only bodies
+  retain the checks above. A function whose body restores an explicit rsp
+  input can also have the existing dynamic-frame limitation independently.
 - **Machine rows** (`TIER1_RULE_ROW`, #1284). The emitter publishes the
   placement it gave each row (`Tier1RowPlacement`: each role's register, and
   the opmask registers the row names by number, renamed). The certificate
@@ -643,12 +675,20 @@ The decoding:
   cover, is left uncertified (`TIER1_CERT_EMITTED_VECTOR`).
 - **By-value aggregates** (#789, #1284). A parameter's copy at entry, from its
   registers and incoming slots (a SPLIT location's, a STACK one's high or low
-  eightbyte alone); a call's argument copies into staging slots below rsp or
+  eightbyte alone, a PAYLOAD one's slot whole through the vector scratch
+  register, #2798); a call's argument copies into staging slots below rsp or
   the reserved frame object when they exceed the red zone's capacity (#1450),
-  zmm16 and on for 64-byte parts, stack slots or the outgoing area whole; its
+  zmm16 and on for zmm parts, stack slots or the outgoing area whole; its
   parts' loads, the hidden pointer's `lea`, the result parts' stores; and the
   function's own result, staged then loaded or copied through the hidden
-  pointer, are regenerated as the emitter writes them and compared. Each part
+  pointer, are regenerated as the emitter writes them and compared. A record's
+  payload no register is as wide as (#2798) is a value of its register's
+  width; its loads and stores in pieces (`tier0_payload_load`,
+  `tier0_payload_store`) are one instruction, the selection's sequence. A
+  call's result parts' stores must also write inside the call's result object,
+  by the IR's size of it (`tier1_cert_emitted_inside`), whatever sequence the
+  selection gives a part: a payload's register stored whole would run past the
+  record. Each part
   is a value of the certificate, defined where its copy puts it and read where
   it is consumed: a part loaded from the wrong slot, or a copy's address
   overwritten before its last piece, fails.
@@ -671,12 +711,15 @@ The decoding:
   from its slot) is the instruction that reads those bytes and defines the
   parameter, so an extension left out, or made a wider move or load, leaves the
   parameter undefined and its uses fail.
-- **Carried call-save rows (#1270).** `tier1_emit_cfg_records` carries rows only
-  from a block's single predecessor earlier in layout (`only < b`); joins and
-  backward-layout edges reset them. No load is owed at entry. The private rows
-  are disjoint from allocation spill/edge-move slots; fixed-register sequences
-  still invalidate rows they overwrite. A row's SSA name dominates the
-  predecessor and cannot be redefined in its sole successor.
+- **Carried call-save rows (#1270, #2610).** `tier1_emit_cfg_records` carries
+  rows from a block's single predecessor earlier in layout (`only < b`), and
+  at a join whose predecessors all come earlier the owner each leaves in every
+  row (`tier1_emit_cfg_join_rows`); a backward-layout edge resets them. No load
+  is owed at entry. The private rows are disjoint from allocation
+  spill/edge-move slots; fixed-register sequences still invalidate rows they
+  overwrite. A row's SSA name dominates the predecessor and cannot be
+  redefined in its sole successor; a join drops the rows of the values it
+  defines.
 
   With `Tier1EmitOptions.certify` and a nonempty general call-save mask,
   `Tier1EmitResult.entry_rows` retains `cfg_input.block_count * 16` contiguous
@@ -709,7 +752,11 @@ The decoding:
   the decoding asserts each one's slot as one more fact at the value's width.
   Like the entry rows, these are untrusted: the edge from the run's previous
   block must prove each from its records. `tests/driver/tier1_patterns.c`'s
-  `patterns_sector` is the shape.
+  `patterns_sector` is the shape. Since #2553 the list also has the slots the
+  allocation finds current at a block's start on every path
+  (`tier1_cfg_current_slots`), for each such value held in a register or as
+  its recipe there, at blocks of any number of predecessors: every edge into
+  the block proves each.
 - **The frame protocol.** The prologue and each epilogue are decoded record by
   record by rsp's offset from its value at entry, each record exactly its form's
   (`push`, the frame pointer's `mov`, `sub`; `add`, the reset from rbp, `pop`),

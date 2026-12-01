@@ -2,8 +2,9 @@
 
 `c_lowering.c` supplies the emission planner for #129, part of parser tracker
 #126. It consumes resolved definitions and references, finds the definitions
-reachable from the unit's roots, and returns them in source order. It has a
-vector path and an independent scalar worklist. Neither path recurses.
+reachable from the unit's roots, and returns them in source order, by one
+vector path that never recurses. (Its independent scalar worklist went with
+#2924; the tests' oracle and Clang's symbols check it.)
 
 This is a graph consumer. On the source path, `check_program_select`
 (`c_check_program_select.c`) gives it the checked program's definitions, roots
@@ -73,14 +74,14 @@ producer can release its input columns after success. Failure preserves both
 the arena length and the previous result.
 
 For a nonempty input, the prepared `CLowering` owns a flags column,
-`definition_count + 1` adjacency offsets, retained targets, a queue, a scalar
-visited column, the reached bitset
+`definition_count + 1` adjacency offsets, retained targets, a queue, the
+reached bitset
 and selected IDs. An empty plan has null buffers, including adjacency offsets.
 Each solver reuses these buffers without allocating. The bitset has
 `ceil(definition_count / 64)` words, with high unused bits zero;
 only the first `selected_count` output IDs are valid. A workspace belongs to
 one worker and must outlive every consumer of its selected IDs. The reported
-`workspace_bytes` includes both paths' reusable storage and alignment;
+`workspace_bytes` includes the reusable storage and alignment;
 `scratch_bytes` identifies its mutable traversal/output portion. These are
 allocated capacities, not a count of bytes touched by every invocation.
 
@@ -88,8 +89,7 @@ allocated capacities, not a count of bytes touched by every invocation.
 target membership checks and compacts the final selection in source order.
 Sparse bitset writes serialize conflicts so duplicate targets cannot lose a
 bit. A long dependency chain does not cause a full-edge scan at every round.
-`c_lowering_scalar` uses an independent byte-visited worklist and supplies the
-exact reference result. A select-all diagnostic path includes every eligible
+A select-all diagnostic path includes every eligible
 local definition; it still excludes inline-only definitions.
 
 ## Validation and measurement
@@ -105,12 +105,11 @@ including an intrinsic-shaped small live set, broad fanout, chains and cycles.
 Run each build, test and measurement through the shared 9700X lock; pin timings
 to CPU 2. Selection-only measurements reuse the prepared graph; the complete
 planner measurement additionally charges graph preparation and first touches.
-Conditioned runs use a separate prepared plan immediately before a vector
-sample, either running the scalar path or warming the vector path explicitly.
+Conditioned runs warm the vector path on a separate prepared plan immediately
+before a sample.
 
 Options are `--shape all|intrinsic|fanout|chain|cycle|duplicates|large`,
-`--definitions N`, `--only vector|scalar|prepare` and either `--before-vector MS`
-or `--after-scalar MS`.
+`--definitions N`, `--only vector|prepare` and `--before-vector MS`.
 Each path has one warm-up and 21 samples. `prepare` means arena reservation,
 first touches, validation, copying, adjacency preparation and vector selection;
 result verification and arena teardown are excluded. Nanoseconds time the
@@ -118,10 +117,8 @@ operation, while the perf cycles/instructions also include the two clock reads.
 Unavailable or multiplexed counters are reported as unavailable. Every measured
 result is compared to a separate oracle outside the timed interval.
 The default samples are unconditioned single selections; the checks between
-samples do not establish sustained vector execution. Use separate processes
-with `--before-vector 100` and `--after-scalar 100` for the two conditioned
-states. There is no prepare-plus-scalar timing path, so the prepare result does
-not establish a whole-planner improvement over scalar selection.
+samples do not establish sustained vector execution; `--before-vector 100`
+in a separate process gives the conditioned state.
 
 These measurements describe the planner, not backend lowering or a complete
 compiler. The source path below compares emitted symbols on the fixtures and
@@ -234,6 +231,38 @@ definition. Its flags and edges:
   keep normal dispatch. Complete retained blocks keep their scope exits;
   terminal breaks use the ordinary cleanup, VLA-restore and lifetime machinery.
   Dropped regions and block-scope statics introduce no selection roots.
+
+  Ordinary `if` and `switch` conditions, the left operand of `&&` and `||`,
+  and the condition of `?:` can also read a completed nonvolatile const
+  integer initializer (#2987). The value may come from a file- or block-scope
+  object, a record member or an in-bounds array element. Emission follows
+  integer promotions and short-circuit evaluation, so `off && f()` drops the
+  call when `off` is zero. Reference selection and target-feature checking use
+  the same decision. A runtime read, an inactive union member or a label that
+  can enter the skipped code keeps the ordinary control flow. The regression
+  in `tests/checker/const-selection.c` compares emitted symbols and executable
+  results with Clang.
+- **Statements no control reaches (#2987):** a block's statements are walked
+  in source order (`c_check_program_reach.c`). One that follows a `return`,
+  `break`, `continue`, `goto` or `__builtin_unreachable()`, and that holds no
+  label and no `case` of a switch outside it, is left out with the same
+  dropped ranges. An `if` whose arms both end that way ends the same way,
+  including a constant `if (1)` folded onto a `return`. A `while` whose
+  condition is constantly true, and a `for (;;)` that no `break` of its own
+  leaves, does too, so `for (;;) {}` drops the statement after it. A `for`
+  that has a condition does not: clang still branches to its exit, including
+  `for (; 1;)`. `__builtin_trap()` does not, and neither does the statement
+  after a `do`: clang -O0 still names a function only that statement calls. A
+  `switch` jumps to a case, so a statement before its first case is left out,
+  and a body no case or label can enter is left out whole. An automatic local
+  that dropped statement declares still has a place when a statement that is
+  emitted names it: a later case, or a label after a `goto`. Clang allocates
+  that local and does not emit its initializer. A local nothing emitted names
+  stays dropped, so its cleanup is not run. A block-scope static the dropped
+  statement declares is still emitted: clang emits that declaration with no
+  insertion point, and its initializer with it. What only the dropped
+  statement reaches is not selected and is not checked for target features. A
+  cleanup whose declaration was dropped does not run.
 - **Bound sections (#1122):** a `__start_NAME`/`__stop_NAME` reference names a
   section, not a member, so no edge reaches the members nothing else does — a
   static registry entry first — but GNU ld's bounds still cover them. After
@@ -262,8 +291,11 @@ module), so that tools and the comparisons below read them alike.
 ## Straight-line expression templates (#624)
 
 `c_check_program_batch.c` handles reached operation fragments before the general
-task loop expands them. The original
-scalar expression expansion remains the oracle (`--scalar`). Since #1048 no
+task loop expands them. The general expansion, which the source rows' lowering
+(`-g`'s) takes alone, remains the oracle: `test-checker` compares the functions
+of every program fixture it lowers by the two lowerings, and
+`test-lowering-templates` those of c-testsuite's programs, `sqlite3.c` and the
+compiler's `main.c`. Since #1048 no
 compile takes the fragments (`CheckLowerWriter.fragments`, which only their
 test sets): on the 9700X they cost `sqlite3.c`'s statements more than they
 saved ("The vector path's fast paths" below), and none takes the leaf path
@@ -748,8 +780,9 @@ or its update's destination, is `_Atomic` only where the type table has an
 `_Atomic` kind (an aligned typedef's base is a type of the table too), so a
 unit without one reads no node's type, and a unit with one takes the rules
 for every node. A vector builtin's node takes the rules for its lane calls.
-The loop is the scalar twin (`check_lower_node_counts_scalar`, which
-`--scalar` takes), and `test-checker` compares the two on every boundary
+The loop over every node by the rules (`check_lower_node_counts_scalar`) is
+the fallback for a stream whose columns the typed pass can't read, and
+`test-checker` compares the two on every boundary
 fixture of its program tests, among them a vector's libm builtins, an
 `_Atomic` global (the rules) and the atomic builtins on plain objects (the
 masks, whose fixture's table the test requires to have no `_Atomic` kind).
@@ -774,8 +807,8 @@ kind and branched on it, a branch whose outcome follows the branches' places
 among the entries: 4.7 M instructions over `sqlite3.c`'s 407,396 entries.
 `check_lower_resolve_labels` compares the kinds 64 at a time, and only the
 branches among them take their targets, in entry order, up to the first label
-without an entry, as its scalar twin (`check_lower_resolve_labels_scalar`)
-does. `test-checker` compares the two on random kinds at a page's end,
+without an entry. `test-checker` compares it with that definition on random
+kinds at a page's end,
 across the masks' tails, with labels that all have entries and with some that
 don't.
 
@@ -1012,8 +1045,8 @@ way (every variant's object was the base's):
   (a class from I8 to F64 and none of the facts whose rules go elsewhere,
   `check_lower_plain_scalar`), none a transparent union's, with such a
   result or void, now passes those checks and records its arguments by their
-  packed classes and facts alone, on the vector path, which has the table;
-  the scalar path keeps the helpers.
+  packed classes and facts alone, in any lowering with the table (all but
+  the source rows'); the source rows' lowering keeps the helpers.
 - **Compact locals.** Each body's locals were a list linked through every
   token (`local_first`, `local_next`), which the body's walks followed a
   dependent load at a time, twice. They are now a slice of one array in
@@ -1075,9 +1108,8 @@ on the base without the fragments (every variant's object was the base's):
   with the runtime functions the unit spells in a pass of its own over the
   declaring tokens (`check_lower_declared_runtimes`). The vector path now
   matches them in the locals' first pass over the same tokens
-  (`check_lower_declared_runtime`, the per-token test both use), which loads
-  the same columns; the scalar path keeps its pass over every token, its
-  twin.
+  (`check_lower_declared_runtime`, the per-token test), which loads the same
+  columns. (The scalar path's pass over every token went with #2924.)
 
 Every round of the two together was below every round of the base: `lower`
 0.29 ms lower.
@@ -1536,14 +1568,13 @@ lowering already writes for scalars or ordinary vectors.
   element, converted to the element's type first (a `bool` vector's elements all
   its truth). A constant the checker folds is an integer's bits (a cast of an
   integer constant), stored into the object.
-- **Element-wise conversions, shuffles and reductions**: `__builtin_convertvector`
-  and the implicit conversion of an extended integer vector to a `bool` vector
-  of as many elements (clang's `icmp ne 0`, which the checker now accepts as
-  clang does; an explicit cast stays an error) convert element by element as C
-  converts a scalar (`check_lower_transport_convert`), and
-  `__builtin_shufflevector` gathers elements by its constant indices, either way
-  from or into an ordinary vector through a temporary, and into a `bool` vector a
-  byte of bits at a time (`check_lower_transport_gather`). The integer
+- **Element-wise conversions, shuffles and reductions.** `check_lower_transport_convert` uses
+  the wider element to choose how many lanes fit in a register on both sides of `__builtin_convertvector`.
+  Each complete piece with a supported `check_vector_convert_shape_row` runs as one row. The tail and
+  unsupported shapes use scalar conversions. Implicit conversion of an extended integer vector to a
+  packed `bool` vector gathers each element's truth a byte of bits at a time, as in clang's `icmp ne 0`.
+  Clang rejects an explicit cast. `__builtin_shufflevector` gathers elements by its constant indices
+  (`check_lower_transport_gather`). For either builtin an ordinary vector goes through a temporary. The integer
   reductions (`add`, `mul`, `and`, `or`, `xor`, `max`, `min`) fold the elements
   first to last in their promoted type, a maximum or minimum by a mask without a
   branch; a `bool` vector's sum is an exclusive or and its product a
@@ -1604,10 +1635,7 @@ pieces into one by the operation's row first (`check_lower_transport_reduce`;
 an integer's fold doesn't depend on the elements' order) and then that piece's
 elements and those past the pieces. The rest run element by element, as clang's
 code does for the C library's calls, in-order sums, deposits and shuffles, and
-where no row takes the operation; a conversion between transport vectors still
-converts element by element, as an element-sized scalar conversion each, where
-clang's code converts pieces (a piece's conversion row is a type's, which a
-piece's shape would need: #2815). A shuffle's indices are read as its elements are
+where no row takes the operation. A shuffle's indices are read as its elements are
 gathered (`check_lower_transport_index`), so no array of them bounds the
 elements.
 
@@ -1692,8 +1720,8 @@ none of its subset's programs makes a name twice in clang's objects.
 - **`main.c`**, the compiler's own unit, with `build.sh`'s flags for a plain
   `-march=znver5` build, whatever the run's host, sanitizer and fuzzing: every
   correctness run compiles it by `-c` and by `--lower-all`, each with
-  `--verify`, the scalar path's `--lower-all` object byte for byte the vector
-  path's, and compares its checking, by both paths, and its `-c` object with
+  `--verify`, lowers its selection by the general expansion and by the fast
+  paths with the templates (`test-lowering-templates`), and compares its checking, by both paths, and its `-c` object with
   clang's (`test-checker-corpus --symbols-minimum 1`). The TSan and MSan rows
   run the compiles in a separate step after the suite, and leave out only the
   checking comparison, whose unit (4,864,411 tokens on 2026-11-10, with
@@ -1717,7 +1745,7 @@ checked program, never from a name, and fails on any other:
 | --- | --- | --- |
 | folded | ours only: an object that a selected body reads, a const and not volatile scalar with an initializer | Reads its value as a constant (`CodeGenFunction::tryEmitAsConstant`), so nothing needs the object. musl's `math` constants (`pS0`, `pio2_hi`) and Lua's `HOOKKEY` and `CLIBS`. |
 | unselected | clang only: a definition the selection reaches when it also counts the operands that a constant condition never evaluates (`CheckProgramOptions.unselected_operands`) | Emits a `?:` in a branch's condition as branches without folding a constant condition (`CodeGenFunction::EmitBranchOnBoolExpr`), so the dead arm's calls stay. musl's `isnan` and `signbit` call `__FLOAT_BITS` in the dead arm for a `double`. |
-| inlined | ours only: a local function whose definition has `always_inline` | Inlines it at its calls at -O0 too (its always-inliner) and emits none of a local function it inlined everywhere, as SQLite's `SQLITE_INLINE` `allocateSpace` is. Tier 0 splices such calls too (#1398) and leaves out a callee it spliced at every call (step 3); the object still defines one whose call it keeps (a cycle's, one the splice refuses: two returns, a result in memory), and every one under `--tier0-no-inline`. |
+| inlined | ours only: a local function whose definition has `always_inline` | Inlines it at its calls at -O0 too (its always-inliner) and emits none of a local function it inlined everywhere, as SQLite's `SQLITE_INLINE` `allocateSpace` is. Tier 0 splices such calls too (#1398) and leaves out a callee it spliced at every call (step 3); the object still defines one whose call it keeps (a cycle's, one the splice refuses: two returns, a result in memory), and every one under `--tier0-no-inline`. An inline-only one of one statement (glibc's `__fortify_function` wrappers) is expanded at its calls by the lowering itself, with its callers' object sizes ([#2983](c-builtins-fortify.md#the-wrappers-bounds-2983)). |
 
 Until #1108 there was a fourth, dropped: a definition only ours had, which
 clang's model left out because only a constant `if`'s dead arm reached it
@@ -1911,8 +1939,8 @@ ablation with main's file takes it back).
 The lowering visits the tokens that declare or start an initializer, which
 `check_program_declaring` gives 16 at a time with a register compress; the
 selection counts and numbers its needed objects 64 at a time
-(`check_program_needed_count`, `check_program_needed_number`); each has an exact
-scalar twin, which `test-checker` compares at `PROT_NONE` pages. The lowering's
+(`check_program_needed_count`, `check_program_needed_number`); `test-checker`
+compares each with its definition at `PROT_NONE` pages. The lowering's
 ABI table has rows for its type table's types alone (`abi_initialize_types`):
 the lowering makes no type, and classifies only the types it has rows for. The
 selection now reads the static declaration keys retained by `check_data_prepare`

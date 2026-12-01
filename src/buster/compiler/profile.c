@@ -679,8 +679,67 @@ struct ProfileLoop
     uint64_t first;
     uint64_t last;
     uint64_t samples;
-    bool reported;
 };
+
+static bool profile_loop_before(const ProfileLoop* loops, uint64_t a, uint64_t b)
+{
+    const uint64_t a_samples = loops[a].samples;
+    const uint64_t b_samples = loops[b].samples;
+    bool before = a_samples > b_samples;
+    if (a_samples == b_samples)
+    {
+        const uint64_t a_span = loops[a].last - loops[a].first;
+        const uint64_t b_span = loops[b].last - loops[b].first;
+        before = a_span < b_span || (a_span == b_span && a < b);
+    }
+    return before;
+}
+
+// Place a loop in a heap whose root is the worst retained rank. Both child subtrees are already heaps.
+static void profile_loop_sift(const ProfileLoop* loops, uint64_t* order, uint64_t count, uint64_t root, uint64_t loop)
+{
+    while (root < count / 2)
+    {
+        uint64_t child = 2 * root + 1;
+        if (child + 1 < count && profile_loop_before(loops, order[child], order[child + 1]))
+        {
+            child += 1;
+        }
+        if (!profile_loop_before(loops, loop, order[child]))
+        {
+            break;
+        }
+        order[root] = order[child];
+        root = child;
+    }
+    order[root] = loop;
+}
+
+// Keep the best count discovery indices (0 < count <= total), then extract the worst to the end until sorted.
+static void profile_rank_loops(const ProfileLoop* loops, uint64_t total, uint64_t* order, uint64_t count)
+{
+    for (uint64_t i = 0; i < count; i += 1)
+    {
+        order[i] = i;
+    }
+    for (uint64_t i = count / 2; i != 0; i -= 1)
+    {
+        profile_loop_sift(loops, order, count, i - 1, order[i - 1]);
+    }
+    for (uint64_t i = count; i < total; i += 1)
+    {
+        if (profile_loop_before(loops, i, order[0]))
+        {
+            profile_loop_sift(loops, order, count, 0, i);
+        }
+    }
+    for (uint64_t end = count; end > 1; end -= 1)
+    {
+        const uint64_t last = order[end - 1];
+        order[end - 1] = order[0];
+        profile_loop_sift(loops, order, end - 1, 0, last);
+    }
+}
 
 static void profile_print_loop(ProfileReport* report, const ProfileDisassembly* disassembly, const ProfileLoop* loop, uint64_t total)
 {
@@ -837,18 +896,16 @@ static bool profile_hot_loops(Arena* arena, ProfileReport* report, String8 funct
                 profile_print(report, ", %llu samples named %.*s outside its copies", (unsigned long long)outside, (int)function.length, function.pointer);
             }
             profile_print(report, "\nloops by samples:\n");
-            // The top loop_count, by selection: each round takes the most sampled loop not reported yet.
-            for (uint64_t round = 0; round < loop_count && round < loop_total; round += 1)
+            // Every loop has consumed its prefix sums. Reuse that column for the requested discovery indices.
+            const uint64_t ranked = loop_count < loop_total ? loop_count : loop_total;
+            uint64_t* order = prefix;
+            if (ranked != 0)
             {
-                uint64_t best = loop_total;
-                for (uint64_t l = 0; l < loop_total; l += 1)
+                profile_rank_loops(loops, loop_total, order, ranked);
+                for (uint64_t i = 0; i < ranked; i += 1)
                 {
-                    const bool better = best == loop_total || loops[l].samples > loops[best].samples ||
-                                        (loops[l].samples == loops[best].samples && loops[l].last - loops[l].first < loops[best].last - loops[best].first);
-                    best = !loops[l].reported && better ? l : best;
+                    profile_print_loop(report, &disassembly, &loops[order[i]], total);
                 }
-                loops[best].reported = true;
-                profile_print_loop(report, &disassembly, &loops[best], total);
             }
 
             // Enclosing loops tie with the hot loop, so the one to read is the smallest with at least half the samples.
@@ -2177,22 +2234,7 @@ static bool profile_start_trace(Arena* arena, ProfileReport* report, char** comm
     return result && !report->full;
 }
 
-// The tree that run `position` of a round runs (#1311): round r takes row r of a Williams design, a Latin square
-// whose rows each run every tree once, and over its period every tree runs at every place and directly after every
-// other tree equally often. A rotation ran the trees in one cyclic order from different starts, so each tree followed
-// the same one in every round, and a process starts on the caches and branch predictors the one before it left. The
-// first row is 0, 1, n - 1, 2, n - 2, ..., whose steps from one place to the next are each of 1 to n - 1 once; row r
-// adds r to each, modulo n. With an even count the n rows are the period, each tree following each other once; with
-// an odd count the n rows and then each of them reversed, 2n rows, each following each other twice. Two trees still
-// alternate, and three take the rotation's first three rounds.
-static uint64_t profile_ab_tree(uint64_t round, uint64_t position, uint64_t tree_count)
-{
-    const uint64_t period = tree_count % 2 == 0 ? tree_count : 2 * tree_count;
-    const uint64_t row = round % period;
-    const uint64_t place = row < tree_count ? position : tree_count - 1 - position;
-    const uint64_t first = place == 0 ? 0 : place % 2 == 1 ? (place + 1) / 2 : tree_count - place / 2;
-    return (first + row) % tree_count;
-}
+#include "profile_order.h"
 
 typedef struct ProfileAb ProfileAb;
 struct ProfileAb
@@ -2857,6 +2899,10 @@ static uint64_t profile_time_runs(Arena* arena, const ProfileTimeRuns* t)
                 profile_time_print_unit(t->output, t, slot);
                 dprintf(t->output, ": FAILED (status %d)\n", exited ? WEXITSTATUS(one.status) : -1);
             }
+        }
+        if (warmup && run + 1 == t->warmups && failures == 0)
+        {
+            dprintf(t->output, "time-runs: completed warmups: rounds=%llu slots=%llu\n", (unsigned long long)(run + 1), (unsigned long long)slot_count);
         }
     }
     bool counted = true;

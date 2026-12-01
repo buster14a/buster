@@ -14,7 +14,10 @@
 // frozen digest of their run (with and without the shapes). --tier0-inline-shapes splices callees with several returns or
 // a result in memory too, as -c's option does (#1398 step 5). The driver fixture (test-checker-driver) runs the programs.
 // Before the files, the splice's fills and the unit stage's scan for the candidates whose address code takes are checked
-// against their definitions on random columns (tier0_inline_test_fills, tier0_inline_test_addressed).
+// against their definitions on random columns (tier0_inline_test_fills, tier0_inline_test_addressed). Loop-home
+// regressions compare the speculative allocation with emitted homes (tier0_inline_homes_test.c, #2841).
+
+#include <stddef.h>
 
 typedef struct Tier0InlineTestTally Tier0InlineTestTally;
 struct Tier0InlineTestTally
@@ -30,11 +33,11 @@ struct Tier0InlineTestTally
     uint64_t digest;
 };
 
-// The driver fixture's spliced streams' digests at x86-64-v4, without and with --tier0-inline-shapes. Frozen on the tree
-// where the splice's vector path and its scalar twin still gave the same bytes in every column (#2924); a change to the
-// splice, to the lowering that feeds it or to the fixture moves them, and a run reports its own.
-#define BUSTER_TIER0_INLINE_TEST_DIGEST UINT64_C(0xb4a261ea907626a8)
-#define BUSTER_TIER0_INLINE_TEST_SHAPES_DIGEST UINT64_C(0xdff8badce317e533)
+// The driver fixture's spliced streams at x86-64-v4, without and with --tier0-inline-shapes. Both splice ping into
+// pong and its outside caller. The driver also checks the resulting symbols and runs each build against clang -O0.
+// With shapes, sgn's returns splice, while the home check keeps sum_to and widen outlined in scalars (#2841).
+#define BUSTER_TIER0_INLINE_TEST_DIGEST UINT64_C(0x7bbcb0712d3152a4)
+#define BUSTER_TIER0_INLINE_TEST_SHAPES_DIGEST UINT64_C(0x4a950a7e02bea723)
 
 static void tier0_inline_test_expect(Tier0InlineTestTally* tally, bool condition, const char* file, uint32_t body, const char* message)
 {
@@ -45,6 +48,8 @@ static void tier0_inline_test_expect(Tier0InlineTestTally* tally, bool condition
         fprintf(stderr, "test-tier0-inline: %s: body %u: %s\n", file, body, message);
     }
 }
+
+#include "buster/compiler/tier0_inline_homes_test.c"
 
 // Whether `a` and `b` are the same bytes for `count` elements of `size`, either both absent.
 static uint64_t tier0_inline_test_fold(uint64_t digest, const void* bytes, uint64_t size)
@@ -94,7 +99,12 @@ static uint64_t tier0_inline_test_fold_function(uint64_t digest, const Tier0Func
     digest = tier0_inline_test_fold(digest, a->argument_locations, (uint64_t)a->argument_count * sizeof(AbiLocation));
     digest = tier0_inline_test_fold(digest, a->argument_classes, a->argument_count);
     digest = tier0_inline_test_fold(digest, a->argument_sizes, (uint64_t)a->argument_count * sizeof(uint32_t));
-    digest = tier0_inline_test_fold(digest, a->operations, (uint64_t)a->operation_count * sizeof(Tier0Operation));
+    // The frozen corpus predates asm-result projection rows (#2144). Keep its serialization to the original
+    // operation fields, without the new byte or trailing padding. The splice and validation still use complete rows.
+    for (uint32_t row = 0; row < a->operation_count; row += 1)
+    {
+        digest = tier0_inline_test_fold(digest, &a->operations[row], offsetof(Tier0Operation, asm_result));
+    }
     digest = tier0_inline_test_fold(digest, a->x87_constants, 2 * (uint64_t)a->x87_constant_count * sizeof(uint64_t));
     digest = tier0_inline_test_fold(digest, a->vector_constants, 8 * (uint64_t)a->vector_constant_count * sizeof(uint64_t));
     digest = tier0_inline_test_fold(digest, a->vector_constant_bytes, a->vector_constant_count);
@@ -121,7 +131,7 @@ static bool tier0_inline_test_file(Tier0InlineTestTally* tally, const char* file
     const uint32_t count = program->body_count;
     const uint32_t symbol_count = accessed && count != 0 ? code.lowered.functions[0].symbol_count : 0;
     CheckTier1Inline table = { 0 };
-    const bool callees = accessed && count != 0 && check_tier1_inline_table(program, &code.lowered, symbol_count, false, false, &work, &table);
+    const bool callees = accessed && count != 0 && check_tier1_inline_table(program, &code.lowered, symbol_count, false, false, &work, NULL, &table);
     if (callees)
     {
         memset(table.ready, 1, count);
@@ -418,6 +428,7 @@ static int run_tier0_inline_tests(int count, char** arguments)
     {
         tier0_inline_test_fills(&tally);
         tier0_inline_test_addressed(&tally);
+        tier0_inline_test_homes(&tally);
     }
     for (uint32_t f = 0; valid && f < file_count; f += 1)
     {

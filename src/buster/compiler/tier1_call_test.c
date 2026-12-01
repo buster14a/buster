@@ -68,8 +68,10 @@ struct Tier1CallFixture
     // Two calls through the first two parameters (with `indirect`), past which the last three live (tier1_call_run_fixture).
     bool run;
     // Two calls in two blocks, a value live past both (tier1_call_carry_fixture): the second's block's one predecessor
-    // first in layout (TIER1_CALL_CARRY), a join, or a later predecessor.
+    // first in layout (TIER1_CALL_CARRY), a join, or a later predecessor; and whether the emission carries the rows and
+    // owed loads along edges (#2610, Tier1EmitOptions.carry).
     uint32_t carry;
+    bool carried_rows;
     // A multi-block fixture's dominator tree, by preorder (IrDominance's enter and leave), which selection needs for a
     // value read outside its block; `dominated` says the fixture has one.
     uint32_t dominance_enter[3];
@@ -589,9 +591,13 @@ static bool tier1_call_run_fixture(Tier1EmitTest* test, Tier1CallFixture* fixtur
 // - TIER1_CALL_CARRY: B is P's one successor and P is B's one predecessor, before it in layout. P's row still holds the
 //   fourth parameter, so B's call stores nothing. Its certificate proves both register and carried row (#1270).
 // - TIER1_CALL_CARRY_JOIN: P branches on the first result to B or to an empty block C that jumps to B, so B has two
-//   predecessors.
+//   predecessors, both before it, which leave the same row: B's call stores nothing either (#2610), and its
+//   certificate proves the row on both edges.
 // - TIER1_CALL_CARRY_LATER: the entry, with the first call, jumps to P, the last block, which jumps back to B, between
-//   them. B's one predecessor comes after it in layout.
+//   them. B's one predecessor comes after it in layout, unwritten where B is: B's call stores again.
+// With the rows and owed loads carried along edges (#2610, Tier1EmitOptions.carry), the loads stay owed into B where
+// every way there leaves them so, and whatever B's entry, its call stores nothing again: the row holds the fourth
+// parameter on every path into it, which the carried rows' problem finds past a later predecessor too.
 static bool tier1_call_carry_fixture(Tier1EmitTest* test, Tier1CallFixture* fixture, uint32_t carry)
 {
     const uint32_t count = carry == TIER1_CALL_CARRY ? 9 : carry == TIER1_CALL_CARRY_JOIN ? 12 : 10;
@@ -1150,7 +1156,61 @@ static uint32_t tier1_call_record(const Tier1EmitResult* emitted, uint32_t k)
     return found;
 }
 
-static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixture, bool vector, bool rematerialize, uint32_t frame_flags)
+// #2646: whether the CFG consumer's input names, at each call, the register each register argument is read in (the
+// argument registers by the arguments' places, an xmm one's number in the vector class), a use of the argument's value
+// at the call's input position, where the allocation takes it as its hint (Tier1CfgInput.use_registers); and whether the
+// straight-line consumer's allocation input hints that register to each argument's interval that ends at the call
+// (Tier1AllocationInput.register_hints), the first argument's of a value passed twice.
+static bool tier1_call_use_registers(Tier1EmitTest* test, const Tier1SelectPlan* plan, const Tier1EmitResult* emitted)
+{
+    const IrFunction* function = plan->function;
+    const Tier1CfgInput* input = &emitted->cfg_input;
+    const Tier1AllocationInput* straight = &emitted->prepared.allocation;
+    const bool general = emitted->general;
+    const uint32_t base = general ? 2 * (input->block_count - function->block_count) : 0;
+    bool named = !general || input->use_registers != 0;
+    for (uint32_t node = 0; named && node < function->instruction_count; node += 1)
+    {
+        const bool call = tier1_select_function_call(function, node);
+        const IrCall* called = call ? &function->calls[function->b[node]] : 0;
+        Tier1SelectPlaces places = { 0 };
+        for (uint32_t argument = 0; named && call && argument < called->argument_count; argument += 1)
+        {
+            const Tier1SelectPlace place = tier1_select_argument_place(function, called, argument, &places);
+            const bool registered = place.kind == BUSTER_TIER1_PLACE_GENERAL || place.kind == BUSTER_TIER1_PLACE_VECTOR;
+            const uint8_t expected = place.kind == BUSTER_TIER1_PLACE_GENERAL ? tier1_select_parameter_registers[place.index] : place.index;
+            const uint32_t value = plan->effective_use_values[plan->effective_use_offsets[node] + argument];
+            bool found = !registered;
+            if (general)
+            {
+                const uint32_t v = emitted->node_values[value];
+                found = found || v == BUSTER_TIER1_CFG_NONE;
+                for (uint32_t u = v != BUSTER_TIER1_CFG_NONE ? input->use_offsets[v] : 0; !found && u < input->use_offsets[v + 1]; u += 1)
+                {
+                    found = input->use_positions[u] == base + 2 * node && input->use_registers[u] == expected;
+                    test->general_hints += found;
+                }
+            }
+            else
+            {
+                bool earlier = false;
+                for (uint32_t k = 0; k < argument; k += 1)
+                {
+                    earlier |= plan->effective_use_values[plan->effective_use_offsets[node] + k] == value;
+                }
+                const uint32_t interval = emitted->prepared.value_intervals[value];
+                const bool ends = interval < straight->count && straight->values[interval] == value && straight->ends[interval] == 2 * node + 1;
+                const bool hinted = straight->register_hints != 0 && straight->register_hints[interval] == expected;
+                test->straight_hints += registered && !earlier && ends && hinted;
+                found = found || earlier || !ends || hinted;
+            }
+            named = found;
+        }
+    }
+    return named;
+}
+
+static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixture, bool rematerialize, uint32_t frame_flags)
 {
     test->terms = fixture->terms;
     test->width = fixture->width;
@@ -1174,8 +1234,8 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
             .certify = true,
             .register_mask = fixture->void_return ? 0 : fixture->narrow_return ? 1u << X86_REGISTER_RAX : tier1_liveness_register_mask(),
             .frame_flags = frame_flags,
-            .vector = vector,
             .rematerialize = rematerialize,
+            .carry = fixture->carried_rows,
         };
         Tier1EmitResult emitted;
         const uint64_t scratch_mark = test->scratch.length;
@@ -1183,7 +1243,7 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
         tier1_emit_test_expect(test, error == TIER1_EMIT_OK, "direct-call liveness/allocation/frame emission succeeds");
         if (error != TIER1_EMIT_OK && test->failures < 20)
         {
-            fprintf(stderr, "  call emission error=%u node=%u arguments=%u permutation=%u memory=%u vector=%u remat=%u\n", error, node, fixture->arguments, fixture->permutation, fixture->memory, vector, rematerialize);
+            fprintf(stderr, "  call emission error=%u node=%u arguments=%u permutation=%u memory=%u remat=%u\n", error, node, fixture->arguments, fixture->permutation, fixture->memory, rematerialize);
         }
         tier1_emit_test_expect(test, test->scratch.length == scratch_mark, "direct-call emission restores scratch");
         if (error == TIER1_EMIT_OK)
@@ -1194,6 +1254,7 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
             Tier1CfgCheck check;
             const bool verified = emitted.general ? tier1_cfg_verify(&emitted.cfg_input, &emitted.cfg, &test->scratch, &check) : tier1_allocation_verify(&emitted.prepared.allocation, &emitted.allocation);
             tier1_emit_test_expect(test, verified, "direct-call allocation passes independent interference verification");
+            tier1_emit_test_expect(test, tier1_call_use_registers(test, &plan, &emitted), "a call's register arguments' uses name the registers it reads them in (#2646)");
             tier1_emit_test_expect(test, tier1_emit_test_saves_loaded(&emitted), "every value a call stores is loaded back before the code leaves its straight-line run");
             tier1_emit_test_expect(test, tier1_emit_test_general_rows_used(&emitted), "a call-save row is a register some call stores, and no other register has one (#177)");
             // A call past which no value lives (the pointer's, the empty one's) takes no call-save row, where every
@@ -1230,18 +1291,19 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
             {
                 // The values that live past both calls are stored at the first (some are, in their incoming caller-saved
                 // registers), and the second stores none of them where its code has the first's rows: the run's one
-                // block. In another block, the carry's, the second call stores again (#1116, #939). Each store is loaded
-                // back.
+                // block, a block whose predecessors all come first (#1270, #2610), and with the carried rows any block
+                // (#2610). Past a later predecessor the second call stores again without them (#1116, #939). Each store
+                // is loaded back.
                 const uint32_t first = tier1_call_record(&emitted, 0);
                 const uint32_t second = tier1_call_record(&emitted, 1);
                 const uint32_t before = tier1_emit_test_save_stores(&emitted, 0, first);
                 const uint32_t between = tier1_emit_test_save_stores(&emitted, first, second);
-                const bool carried = fixture->run || fixture->carry == TIER1_CALL_CARRY;
+                const bool carried = fixture->run || fixture->carried_rows || fixture->carry == TIER1_CALL_CARRY || fixture->carry == TIER1_CALL_CARRY_JOIN;
                 tier1_emit_test_expect(test, emitted.general && second < emitted.code.count && before != 0 && (carried ? between == 0 : between != 0),
-                                       "a call doesn't store again a row its block stored its value into, and stores in another block");
+                                       "a call doesn't store again a row every path into its block stored its value into, and stores past a later block");
                 if (test->failures < 20 && !(second < emitted.code.count && before != 0 && (carried ? between == 0 : between != 0)))
                 {
-                    fprintf(stderr, "  run=%u carry=%u: stores before the first call %u, between the calls %u\n", fixture->run, fixture->carry, before, between);
+                    fprintf(stderr, "  run=%u carry=%u carried=%u: stores before the first call %u, between the calls %u\n", fixture->run, fixture->carry, fixture->carried_rows, before, between);
                 }
             }
             else if (fixture->callee_values != 0)
@@ -1364,7 +1426,6 @@ static void tier1_call_failures(Tier1EmitTest* test)
         const Tier1EmitOptions options = {
             .certify = true,
             .register_mask = tier1_liveness_register_mask(),
-            .vector = true,
         };
         Tier1EmitResult success;
         ready = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &success, &node) == TIER1_EMIT_OK;
@@ -1439,7 +1500,7 @@ static void tier1_call_failures(Tier1EmitTest* test)
             ready = ir_verify(&function, &test->scratch, 0).error == IR_OK;
             tier1_emit_test_expect(test, ready, "unsupported-call fixture is valid semantic IR");
         }
-        for (uint32_t vector = 0; ready && vector < 2; vector += 1)
+        if (ready)
         {
             Tier1SelectPlan rejected;
             Tier1SelectPlan before;
@@ -1478,13 +1539,10 @@ static void tier1_call_cases(Tier1EmitTest* test)
                 fixture.variadic = variadic != 0;
                 const bool ready = tier1_call_fixture(test, &fixture);
                 tier1_emit_test_expect(test, ready, "construct direct-call shuffle and pressure fixture");
-                for (uint32_t vector = 0; ready && vector < 2; vector += 1)
+                for (uint32_t rematerialize = 0; ready && rematerialize < 2; rematerialize += 1)
                 {
-                    for (uint32_t rematerialize = 0; rematerialize < 2; rematerialize += 1)
-                    {
-                        const uint32_t flags = shape % 3 == 0 ? 0 : shape % 3 == 1 ? BUSTER_TIER1_FRAME_KEEP_POINTER : BUSTER_TIER1_FRAME_NO_RED_ZONE | BUSTER_TIER1_FRAME_PROBE_STACK;
-                        tier1_call_compile(test, &fixture, vector != 0, rematerialize != 0, flags);
-                    }
+                    const uint32_t flags = shape % 3 == 0 ? 0 : shape % 3 == 1 ? BUSTER_TIER1_FRAME_KEEP_POINTER : BUSTER_TIER1_FRAME_NO_RED_ZONE | BUSTER_TIER1_FRAME_PROBE_STACK;
+                    tier1_call_compile(test, &fixture, rematerialize != 0, flags);
                 }
                 arena_pop_to(&test->input, 0);
             }
@@ -1495,12 +1553,9 @@ static void tier1_call_cases(Tier1EmitTest* test)
         Tier1CallFixture fixture = {0};
         const bool ready = shape == 0 ? tier1_call_memory_fixture(test, &fixture) : tier1_call_small_fixture(test, &fixture, shape == 1, shape == 3);
         tier1_emit_test_expect(test, ready, "construct helper-signature, pointer and empty-call fixture");
-        for (uint32_t vector = 0; ready && vector < 2; vector += 1)
+        for (uint32_t frame = 0; ready && frame < 2; frame += 1)
         {
-            for (uint32_t frame = 0; frame < 2; frame += 1)
-            {
-                tier1_call_compile(test, &fixture, vector != 0, true, frame ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0);
-            }
+            tier1_call_compile(test, &fixture, true, frame ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0);
         }
         arena_pop_to(&test->input, 0);
     }
@@ -1520,15 +1575,16 @@ static void tier1_call_cases(Tier1EmitTest* test)
                            shape < 10 ? tier1_call_return_fixture(test, &fixture) : shape < 12 ? tier1_call_fixed_fixture(test, &fixture) :
                            shape == 12 ? tier1_call_run_fixture(test, &fixture) : shape < 16 ? tier1_call_carry_fixture(test, &fixture, shape - 12) : tier1_call_callee_fixture(test, &fixture, shape == 16 ? 6 : 5);
         tier1_emit_test_expect(test, ready, "construct genuine mixed-width cycle, dirty narrow return or narrow parameter fixture");
-        for (uint32_t vector = 0; ready && vector < 2; vector += 1)
+        // The carries with and without the rows carried along edges (#2610).
+        for (uint32_t variant = 0; ready && variant < (fixture.carry != 0 ? 4u : 2u); variant += 1)
         {
-            for (uint32_t frame = 0; frame < 2; frame += 1)
-            {
-                tier1_call_compile(test, &fixture, vector != 0, true, frame ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0);
-            }
+            fixture.carried_rows = variant >= 2;
+            tier1_call_compile(test, &fixture, true, (variant & 1) != 0 ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0);
         }
         arena_pop_to(&test->input, 0);
     }
+    // Both consumers' hints were checked where a call reads an argument in a register (#2646).
+    tier1_emit_test_expect(test, test->general_hints != 0 && test->straight_hints != 0, "the call fixtures check both consumers' argument register hints");
     tier1_call_failures(test);
     tier1_call_probe_tests(test);
 }

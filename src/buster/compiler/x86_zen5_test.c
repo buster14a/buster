@@ -1,18 +1,19 @@
 // Copyright (c) 2026 David Gonzalez Martin
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// test-x86-zen5 and benchmark-x86-zen5 (#181): exact scalar/vector lookups over every byte ID, length and guarded tail;
+// test-x86-zen5 and benchmark-x86-zen5 (#181): lookups against the column's own entries over every byte ID, length and
+// guarded tail, with nothing written past the count;
 // each record's operand kind (zero idioms, LEA's shapes, memory with and without an index) and what doesn't change it
 // (immediates, decorations, segment overrides, fixups); the table's completeness (every case accounts for every
 // column); and the harness: every case's fixtures resolve to the case, validate, encode alike by both encoders, and run
 // where the host's target allows them. These tests check no timing: measure-x86-zen5 --check reproduces the table.
 
 // Every byte ID of every column, every count through 256, with synthetic distinct entries in all 256 slots so that a
-// swapped bank or lane shows; then tails that end at a guard page.
+// swapped bank or lane shows, each output the column's entry for its ID (the definition) and every slot past the count
+// left as it was; then tails that end at a guard page.
 static bool x86_zen5_test_lookup(void)
 {
     uint8_t ids[256];
-    uint16_t scalar[256];
     uint16_t vector[256];
     static uint16_t saved[X86_COST_COLUMN_COUNT][BUSTER_X86_COST_CAPACITY];
     memcpy(saved, x86_zen5_columns, sizeof(saved));
@@ -32,14 +33,11 @@ static bool x86_zen5_test_lookup(void)
     {
         for (uint32_t count = 0; count <= 256; count += 1)
         {
-            memset(scalar, 0x5a, sizeof(scalar));
             memset(vector, 0x5a, sizeof(vector));
-            x86_zen5_lookup_scalar(ids, count, (X86CostColumn)column, scalar);
             x86_zen5_lookup(ids, count, (X86CostColumn)column, vector);
-            valid &= memcmp(scalar, vector, sizeof(scalar)) == 0;
-            for (uint32_t i = 0; i < count; i += 1)
+            for (uint32_t i = 0; i < 256; i += 1)
             {
-                valid &= vector[i] == x86_zen5_columns[column][ids[i]];
+                valid &= vector[i] == (i < count ? x86_zen5_columns[column][ids[i]] : 0x5a5a);
             }
         }
     }
@@ -58,9 +56,11 @@ static bool x86_zen5_test_lookup(void)
                 uint8_t* source = input + 2 * page - count;
                 uint16_t* destination = (uint16_t*)(output + 2 * page - count * 2);
                 memcpy(source, ids, count);
-                x86_zen5_lookup_scalar(source, count, (X86CostColumn)column, scalar);
                 x86_zen5_lookup(source, count, (X86CostColumn)column, destination);
-                valid &= memcmp(scalar, destination, count * 2) == 0;
+                for (uint32_t i = 0; i < count; i += 1)
+                {
+                    valid &= destination[i] == x86_zen5_columns[column][ids[i]];
+                }
             }
         }
     }
@@ -126,7 +126,7 @@ static bool x86_zen5_test_cases(void)
     lea.displacement = -8;
     valid &= x86_zen5_test_kind(lea, X86_FORM_LEA_R64_M, X86_COST_LEA_THREE, "lea [base + index * 4 + disp]");
     lea.mode = BUSTER_X86_MEMORY_INDEX(2);
-    valid &= x86_zen5_test_expect(x86_zen5_id(&lea) == 0, "lea [index * 4 + disp] has no row");
+    valid &= x86_zen5_test_kind(lea, X86_FORM_LEA_R64_M, X86_COST_LEA_INDEX_DISP, "lea [index * 4 + disp]");
     // Memory kinds; what doesn't change a case.
     X86Instruction load = { .form = X86_FORM_MOV_R64_RM64, .reg = 0, .rm = X86_REGISTER_RSP, .mode = BUSTER_X86_MEMORY_BASE, .displacement = 24 };
     valid &= x86_zen5_test_kind(load, X86_FORM_MOV_R64_RM64, X86_COST_MEMORY, "a load from [rsp + disp]");
@@ -183,6 +183,105 @@ static bool x86_zen5_test_cases(void)
     valid &= x86_zen5_number("10000000", 1, BUSTER_X86_COST_MAX_ITERATIONS, &parsed) && parsed == 10000000;
     valid &= !x86_zen5_number("10000001", 1, BUSTER_X86_COST_MAX_ITERATIONS, &parsed);
     printf("Zen 5 operand kinds: %u cases in %u IDs, %s\n", X86_COST_CASE_COUNT - 1, x86_zen5_id_count - 1, valid ? "pass" : "FAIL");
+    return valid;
+}
+
+// The packed FMA and integer/float fixtures (#2806), including forms still awaiting measured rows: their exact
+// target records, complete dependency chains, and quiet execution at every rounding, FTZ and DAZ setting. A converted
+// nonzero result reinterpreted as the next source would otherwise round or become subnormal in a conversion chain.
+static bool x86_zen5_test_packed_numeric(void)
+{
+    static const struct
+    {
+        uint16_t form;
+        const char* name;
+    } forms[] = {
+#define BUSTER_X86_ZEN5_PACKED_TEST(name) { X86_FORM_##name, #name }
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PS_X_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PS_Y_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PS_X_X_XM128_EVEX),
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PS_Y_Y_YM256_EVEX),
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PS_Z_Z_ZM512),
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PD_X_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PD_Y_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PD_X_X_XM128_EVEX),
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PD_Y_Y_YM256_EVEX),
+        BUSTER_X86_ZEN5_PACKED_TEST(VFMADD213PD_Z_Z_ZM512),
+        BUSTER_X86_ZEN5_PACKED_TEST(CVTDQ2PS_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTDQ2PS_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTDQ2PS_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTDQ2PS_X_XM128_EVEX),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTDQ2PS_Y_YM256_EVEX),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTDQ2PS_Z_ZM512),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTUDQ2PS_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTUDQ2PS_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTUDQ2PS_Z_ZM512),
+        BUSTER_X86_ZEN5_PACKED_TEST(CVTTPS2DQ_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPS2DQ_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPS2DQ_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPS2DQ_X_XM128_EVEX),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPS2DQ_Y_YM256_EVEX),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPS2DQ_Z_ZM512),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPS2UDQ_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPS2UDQ_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPS2UDQ_Z_ZM512),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTQQ2PD_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTQQ2PD_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTQQ2PD_Z_ZM512),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTUQQ2PD_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTUQQ2PD_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTUQQ2PD_Z_ZM512),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPD2QQ_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPD2QQ_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPD2QQ_Z_ZM512),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPD2UQQ_X_XM128),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPD2UQQ_Y_YM256),
+        BUSTER_X86_ZEN5_PACKED_TEST(VCVTTPD2UQQ_Z_ZM512),
+#undef BUSTER_X86_ZEN5_PACKED_TEST
+    };
+    static X86CostHost host;
+    x86_zen5_host(&host);
+    bool valid = true;
+    uint32_t built = 0;
+    uint32_t ran = 0;
+    for (uint32_t f = 0; valid && f < BUSTER_ARRAY_LENGTH(forms); f += 1)
+    {
+        X86CostShape shape;
+        x86_zen5_shape(forms[f].form, X86_COST_REGISTER, &shape);
+        valid = (shape.experiments & (1u << X86_COST_CHAIN_RM)) != 0;
+        x86_zen5_fill(&shape);
+        for (uint32_t e = 0; valid && e < X86_COST_EXPERIMENT_COUNT; e += 1)
+        {
+            if (shape.experiments & (1u << e))
+            {
+                X86CostProgram program = { 0 };
+                valid = x86_zen5_program_targets(&shape, (X86CostExperiment)e) && x86_zen5_program(&shape, (X86CostExperiment)e, X86_COST_REFERENCE_NONE, &host, &program);
+                valid &= program.helper_count == 0 && program.body_count == BUSTER_X86_COST_BLOCK * (e >= X86_COST_MIX_FIRST ? 2u : 1u);
+                built += valid;
+                for (uint32_t mode = 0; valid && program.runnable && mode < 16; mode += 1)
+                {
+                    const uint32_t control = 0x1f80 | (mode & 3) << 13 | ((mode >> 2) & 1) << 15 | ((mode >> 3) & 1) << 6;
+                    uint32_t saved = 0;
+                    uint32_t status = 0;
+                    __asm__ volatile("stmxcsr %0\n\tldmxcsr %1" : "=m"(saved) : "m"(control) : "memory");
+                    x86_zen5_execute(&program, 2);
+                    __asm__ volatile("stmxcsr %0\n\tldmxcsr %1" : "=m"(status) : "m"(saved) : "memory");
+                    valid = status == control;
+                    ran += 1;
+                    if (!valid)
+                    {
+                        printf("  failed quiet fixture %s experiment %s mode %u: MXCSR %08x\n", forms[f].name, x86_zen5_experiment_names[e], mode, status);
+                    }
+                }
+                x86_zen5_release(&program, 1);
+                if (!valid)
+                {
+                    printf("  failed packed fixture %s experiment %s\n", forms[f].name, x86_zen5_experiment_names[e]);
+                }
+            }
+        }
+    }
+    printf("Zen 5 packed numeric fixtures: %u programs built, %u quiet runs over 16 MXCSR modes: %s\n", built, ran, valid ? "pass" : "FAIL");
     return valid;
 }
 
@@ -279,6 +378,7 @@ static int run_x86_zen5_tests(void)
     bool valid = x86_encoder_initialize() && x86_semantics_initialize() && x86_zen5_initialize();
     valid &= x86_zen5_test_lookup();
     valid &= x86_zen5_test_cases();
+    valid &= x86_zen5_test_packed_numeric();
     valid &= x86_zen5_test_programs();
     valid &= x86_zen5_test_table();
     return valid ? 0 : 1;
@@ -291,103 +391,95 @@ static uint64_t x86_zen5_nanoseconds(void)
     return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
+static volatile uint64_t x86_zen5_benchmark_sink;
+
+// --after-scalar: scalar work, an FNV-1a hash of the IDs, one dependent multiply a byte, for at least `milliseconds`,
+// untimed, before each sample: the state a compiler's vector phases run in after lighter ones (#199; dataflow_benchmark.c's
+// conditioning). Before #2924 this ran the lookup's scalar twin.
+static void x86_zen5_benchmark_after_scalar(const uint8_t* ids, uint64_t count, uint64_t milliseconds)
+{
+    const uint64_t until = x86_zen5_nanoseconds() + milliseconds * 1000000;
+    uint64_t hash = 0xcbf29ce484222325ull;
+    while (x86_zen5_nanoseconds() < until)
+    {
+        for (uint64_t i = 0; i < count; i += 1)
+        {
+            hash = (hash ^ ids[i]) * 0x100000001b3ull;
+        }
+        x86_zen5_benchmark_sink = hash;
+    }
+}
+
 static int run_x86_zen5_benchmark(int argc, char** argv)
 {
     enum { count = 65536, repeats = 1024, passes = 21 };
     static uint8_t ids[count];
-    static uint16_t scalar[count];
     static uint16_t vector[count];
-    uint64_t times[2][passes];
-    uint64_t core_cycles[2][passes];
+    uint64_t times[passes];
+    uint64_t core_cycles[passes];
     X86CostCounters counters = { .fd = { -1, -1, -1, -1, -1 } };
     bool valid = x86_zen5_initialize();
     uint64_t conditioning = 0;
-    int only = -1;
     for (int i = 0; valid && i < argc; i += 1)
     {
         if (strcmp(argv[i], "--after-scalar") == 0 && i + 1 < argc)
         {
             valid = x86_zen5_number(argv[++i], 1, 1000, &conditioning);
         }
-        else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc)
-        {
-            i += 1;
-            only = strcmp(argv[i], "scalar") == 0 ? 0 : strcmp(argv[i], "vector") == 0 ? 1 : -1;
-            valid = only >= 0;
-        }
         else
         {
             valid = false;
         }
     }
-    // IDs over every row, as a selection's records would carry them.
+    // IDs over every row, as a selection's records would carry them; each output the column's entry for its ID.
     for (uint32_t i = 0; i < count; i += 1)
     {
         ids[i] = (uint8_t)((i * 37u + i / 17) % x86_zen5_id_count);
     }
-    x86_zen5_lookup_scalar(ids, count, X86_COST_THROUGHPUT, scalar);
     x86_zen5_lookup(ids, count, X86_COST_THROUGHPUT, vector);
-    valid &= memcmp(scalar, vector, sizeof(scalar)) == 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        valid &= vector[i] == x86_zen5_columns[X86_COST_THROUGHPUT][ids[i]];
+    }
     if (valid)
     {
         valid = x86_zen5_counters(&counters);
         for (uint32_t pass = 0; valid && pass < passes; pass += 1)
         {
-            for (uint32_t j = 0; valid && j < 2; j += 1)
+            x86_zen5_benchmark_after_scalar(ids, count, conditioning);
+            valid = ioctl(counters.fd[0], PERF_EVENT_IOC_RESET, PERF_IOC_FLAG_GROUP) == 0;
+            valid &= ioctl(counters.fd[0], PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP) == 0;
+            const uint64_t start = x86_zen5_nanoseconds();
+            for (uint32_t repeat = 0; repeat < repeats; repeat += 1)
             {
-                const uint32_t implementation = (pass + j) & 1;
-                if (only >= 0 && implementation != (uint32_t)only)
-                {
-                    continue;
-                }
-                const uint64_t until = x86_zen5_nanoseconds() + conditioning * 1000000;
-                while (x86_zen5_nanoseconds() < until)
-                {
-                    x86_zen5_lookup_scalar(ids, count, X86_COST_THROUGHPUT, scalar);
-                    __asm__ volatile("" : : "m"(scalar) : "memory");
-                }
-                valid = ioctl(counters.fd[0], PERF_EVENT_IOC_RESET, PERF_IOC_FLAG_GROUP) == 0;
-                valid &= ioctl(counters.fd[0], PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP) == 0;
-                const uint64_t start = x86_zen5_nanoseconds();
-                for (uint32_t repeat = 0; repeat < repeats; repeat += 1)
-                {
-                    if (implementation == 0)
-                    {
-                        x86_zen5_lookup_scalar(ids, count, X86_COST_THROUGHPUT, scalar);
-                    }
-                    else
-                    {
-                        x86_zen5_lookup(ids, count, X86_COST_THROUGHPUT, vector);
-                    }
-                    __asm__ volatile("" : : "m"(scalar), "m"(vector) : "memory");
-                }
-                times[implementation][pass] = x86_zen5_nanoseconds() - start;
-                X86CostSample sample = { 0 };
-                valid &= ioctl(counters.fd[0], PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP) == 0;
-                valid &= read(counters.fd[0], &sample, sizeof(sample)) == sizeof(sample);
-                valid &= sample.count == BUSTER_X86_COST_COUNTERS && sample.running != 0 && sample.enabled == sample.running && sample.values[0] != 0;
-                core_cycles[implementation][pass] = sample.values[0];
+                x86_zen5_lookup(ids, count, X86_COST_THROUGHPUT, vector);
+                __asm__ volatile("" : : "m"(vector) : "memory");
             }
+            times[pass] = x86_zen5_nanoseconds() - start;
+            X86CostSample sample = { 0 };
+            valid &= ioctl(counters.fd[0], PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP) == 0;
+            valid &= read(counters.fd[0], &sample, sizeof(sample)) == sizeof(sample);
+            valid &= sample.count == BUSTER_X86_COST_COUNTERS && sample.running != 0 && sample.enabled == sample.running && sample.values[0] != 0;
+            core_cycles[pass] = sample.values[0];
         }
-        for (uint32_t implementation = 0; valid && implementation < 2; implementation += 1)
+        if (valid)
         {
-            if (only >= 0 && implementation != (uint32_t)only)
-            {
-                continue;
-            }
-            const uint64_t median = x86_zen5_median(times[implementation], passes);
-            const uint64_t cycles = x86_zen5_median(core_cycles[implementation], passes);
+            const uint64_t median = x86_zen5_median(times, passes);
+            const uint64_t cycles = x86_zen5_median(core_cycles, passes);
             const double denominator = (double)count * repeats;
-            printf("Zen 5 %s lookup: %.4f ns/ID [%.4f, %.4f], %.4f cycles/ID, %u passes, after-scalar %lu ms; excludes record-to-ID resolution\n",
-                   implementation == 0 ? "scalar" : "AVX-512", median / denominator, times[implementation][0] / denominator,
-                   times[implementation][passes - 1] / denominator, cycles / denominator, passes, conditioning);
+            printf("Zen 5 AVX-512 lookup: %.4f ns/ID [%.4f, %.4f], %.4f cycles/ID, %u passes, after-scalar %lu ms; excludes record-to-ID resolution\n",
+                   median / denominator, times[0] / denominator, times[passes - 1] / denominator, cycles / denominator, passes, conditioning);
         }
-        valid &= memcmp(scalar, vector, sizeof(scalar)) == 0;
+        // The timed runs' output, checked again.
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            valid &= vector[i] == x86_zen5_columns[X86_COST_THROUGHPUT][ids[i]];
+        }
     }
     x86_zen5_counters_close(&counters);
     if (!valid)
     {
-        fprintf(stderr, "benchmark-x86-zen5 failed: check options, lookup agreement and perf counters\n");
+        fprintf(stderr, "benchmark-x86-zen5 failed: check options, the lookup against its column and perf counters\n");
     }
     return valid ? 0 : 1;
 }

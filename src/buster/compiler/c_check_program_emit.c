@@ -35,15 +35,24 @@ struct CheckProgramBinding
 {
     const Runtime* runtime;
     Bind* bind;
-    BindPath path;
     Arena* arena;
     // The static data the caller publishes after the code (check_data_prepare's objects): binding takes their symbols,
     // as the bodies' and the helpers', for the program's definitions before their atoms join.
     const CheckDataObject* data_objects;
     uint32_t data_count;
+    // Whether the runtime's atoms' bytes are borrowed rather than copied (bind_begin_borrowed): the driver's, which
+    // binds once against the runtime it opened and writes the executable staged (ExecutableOptions.stage).
+    bool borrow;
     // When bind_begin fails about a name (Bind.name), its bytes, since a failed emission rolls its link back.
     char failed_name[256];
 };
+
+// bind_begin, or bind_begin_borrowed for a binding that borrows the runtime's bytes.
+static bool check_program_bind_begin(CheckProgramBinding* binding, Link* link, Arena* bytes, uint32_t unit_base)
+{
+    return binding->borrow ? bind_begin_borrowed(binding->bind, link, binding->runtime, bytes, unit_base, binding->arena) :
+                             bind_begin(binding->bind, link, binding->runtime, bytes, unit_base, binding->arena);
+}
 
 // A file-scope assembly label that names a C definition of the unit (#1848, check_program_emit_asm_symbols): clang's
 // assembler reports "symbol 'NAME' is already defined" without a source location as the module's definition is
@@ -62,6 +71,9 @@ struct CheckProgramCode
 {
     Link link;
     CheckProgramLowered lowered;
+    // Position-independent code (#2101, CheckProgram.pic), whose object's unwind tables refer to their functions through
+    // their sections' symbols (ObjectOptions.local_unwind).
+    bool pic;
     AtomId* function_atoms;
     // #619: the file-scope assembly's atoms (check_program_asm_plan_file's, which check_program_emit_asm_unit publishes),
     // in the link before the functions', and each one's section, which -c's object gives it (check_program_sections).
@@ -91,6 +103,10 @@ struct CheckProgramCode
     // numeric labels and what asm_object_options marked (ObjectOptions.temporary_symbols).
     SymbolId* unit_temporary;
     uint32_t unit_temporary_count;
+    // Asm-owned symbols left without definitions. After the static data and aliases
+    // publish, check_program_sections leaves only actually referenced ones named for binding.
+    SymbolId* asm_undefined_symbols;
+    uint32_t asm_undefined_count;
     // The unit program symbols whose `.size` a template set, indexed by SymbolId: the values, and which ones. The
     // definitions' atoms exist only after the static data is published, so check_program_sections applies them.
     uint64_t* asm_sizes;
@@ -116,6 +132,11 @@ struct CheckProgramCode
     String8* patchable_sections;
     SymbolId patchable_symbol_base;
     uint32_t patchable_count;
+    // -fcf-protection's note (#3570, check_program_emit_property): an object's atom of read-only bytes, one
+    // NT_GNU_PROPERTY_TYPE_0 note whose GNU_PROPERTY_X86_FEATURE_1_AND says the code's IBT and SHSTK, which
+    // check_program_sections puts in .note.gnu.property (SHT_NOTE, SHF_ALLOC), as clang's object has it; 0 for none: a
+    // unit without the option, and an executable's link, whose linker writes no such note.
+    AtomId property_atom;
     CheckProgramStatus status;
     Tier0Error backend_error;
     CheckTier1Outcome tier1_failure;
@@ -142,6 +163,12 @@ struct CheckProgramCode
     // symbol in the high half and the one its fixups take in the low; null in a unit without them, the usual one.
     uint64_t* label_forwards;
     uint32_t label_forward_count;
+    // With CheckProgramLanes.assembly (-S, #1362): each TEXT atom's records as the emission encoded them, indexed by
+    // AtomId (assembly_code_count entries), in the emission's output arena; source assembly, TLS helpers and multiversion
+    // resolvers retain their records and byte offsets too. Null without -S.
+    AssemblyCode* assembly_code;
+    uint32_t assembly_code_count;
+    AtomId assembly_cfi_atom;
 };
 
 #include "c_check_program_cpu_dispatch.c"
@@ -291,23 +318,72 @@ static bool check_program_emit_makes_name(const CheckInput* input, uint32_t decl
            (renamed.length == 0 && check_sparse_get(input->declaration_bodies, declaration) != BUSTER_CHECK_NONE && check_input_linkage(input->declaration_bits, declaration) == 0);
 }
 
-// Adds `spelling`, the name the source gives a symbol, to the link's names, and to the names a made one must not be if
-// it could be one: its NameId, or 0 when the link has no room. Every made name has a '.', which no identifier has, so
-// only an asm label with one can be a made name, and only it goes in the table (#442: most units' given names are
-// identifiers, whose probes the table then doesn't pay for).
-static NameId check_program_emit_given_name(Link* link, CheckProgramNames* names, const uint8_t* spelling, uint32_t length, bool label)
+// The symbols' passes over their declarations (check_program_emit_timed's names and symbols) read columns at each
+// symbol's declaration, a token anywhere in the unit's, and through them the declaration's body's sparse block and its
+// identifier's spelling: each pass prefetches a symbol's declaration 16 symbols ahead, its columns 8 ahead, and the
+// loads they lead to 4 ahead, so that several symbols' misses are in flight at once (#3393).
+#define BUSTER_CHECK_EMIT_SYMBOL_AHEAD 4u
+static void check_program_emit_prefetch_symbol(const CheckProgram* program, const Parser* parser, const InternTable* identifiers, uint32_t s)
 {
-    const uint64_t hash = link_hash(spelling, length);
-    uint32_t slot = 0;
-    const bool dotted = label && memchr(spelling, '.', length) != 0;
-    const bool taken = dotted && check_program_emit_taken(link, names, spelling, length, hash, &slot);
-    const NameId result = link_add_name_hashed(link, spelling, length, hash);
-    if (dotted && !taken && result != 0)
+    const CheckInput* input = program->input;
+    const uint32_t far = s + 4 * BUSTER_CHECK_EMIT_SYMBOL_AHEAD;
+    const uint32_t middle = s + 2 * BUSTER_CHECK_EMIT_SYMBOL_AHEAD;
+    const uint32_t near = s + BUSTER_CHECK_EMIT_SYMBOL_AHEAD;
+    if (far < program->symbol_count)
     {
-        names->taken[slot] = result;
+        __builtin_prefetch(program->object_declarations + program->symbol_objects[far]);
     }
-    return result;
+    const uint32_t declaration = middle < program->symbol_count ? program->object_declarations[program->symbol_objects[middle]] : BUSTER_CHECK_NONE;
+    if (declaration != BUSTER_CHECK_NONE)
+    {
+        __builtin_prefetch(input->declaration_bits + declaration);
+        __builtin_prefetch(input->declaration_kinds + declaration);
+        __builtin_prefetch(parser != NULL ? (const void*)(parser->tokens.names + declaration) : (const void*)(input->declaration_bits + declaration));
+        __builtin_prefetch(input->declaration_bodies.directory + (declaration >> BUSTER_CHECK_SPARSE_SHIFT));
+        if (input->function_flags != NULL)
+        {
+            __builtin_prefetch(input->function_flags + declaration);
+        }
+    }
+    const uint32_t close = near < program->symbol_count ? program->object_declarations[program->symbol_objects[near]] : BUSTER_CHECK_NONE;
+    if (close != BUSTER_CHECK_NONE)
+    {
+        const uint32_t block = input->declaration_bodies.directory[close >> BUSTER_CHECK_SPARSE_SHIFT] & ~BUSTER_CHECK_SPARSE_CLAIMED;
+        __builtin_prefetch(input->declaration_bodies.blocks + ((uint64_t)block << BUSTER_CHECK_SPARSE_SHIFT) + (close & (BUSTER_CHECK_SPARSE_TOKENS - 1)));
+        if (parser != NULL)
+        {
+            __builtin_prefetch(identifiers->spans + parser->tokens.names[close]);
+        }
+    }
 }
+
+// The decimal digits of `number` at `at`, as "%u" writes them: how many (#3393: the symbols' names of the literals,
+// tables and cases, thousands in a unit, took snprintf's hundred cycles each).
+static uint32_t check_program_emit_decimal(char* at, uint32_t number)
+{
+    char reversed[10];
+    uint32_t count = 0;
+    uint32_t rest = number;
+    do
+    {
+        reversed[count] = (char)('0' + rest % 10);
+        rest /= 10;
+        count += 1;
+    } while (rest != 0);
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        at[i] = reversed[count - 1 - i];
+    }
+    return count;
+}
+
+// `prefix` (a literal's `length` bytes) and `number`'s digits in `spelling`: its length.
+static uint32_t check_program_emit_numbered(char* spelling, const char* prefix, uint32_t length, uint32_t number)
+{
+    memcpy(spelling, prefix, length);
+    return length + check_program_emit_decimal(spelling + length, number);
+}
+#define BUSTER_CHECK_EMIT_NUMBERED(spelling, prefix, number) check_program_emit_numbered((spelling), (prefix), (uint32_t)sizeof(prefix) - 1, (number))
 
 // Adds `base`, or the first of its ".N" spellings no name of `names` has, to the link's names: its NameId, or 0 when the
 // link or scratch has no room.
@@ -418,6 +494,8 @@ struct CheckEmitShare
     uint32_t done;
     uint32_t complete;
     struct CheckEmitRun* run;
+    // After code emission the same idle workers can take a unit's independent debug parts (#2540). Null for code.
+    CheckDebugWork* debug;
     const uint32_t* order;
     // The halves of its parts that the epoch's takers run (CheckEmitHalf): both, or with inlining (#1282) the lowering in
     // one epoch and the code in the next.
@@ -491,10 +569,13 @@ struct CheckEmitGrowth
 // output and the steps' scratch, reserved at the
 // lane's first body and emptied for each, and the forms the lane's last target allows (X86_FORM_COUNT entries). Every
 // lane reserves the first BUSTER_CHECK_TIER1_STEPS_ALWAYS steps; the others are the optional passes' outputs, reserved
-// only where an option runs the pass: step 7 #866's solver's (--tier1-gvn), 8 SROA's, 9 LICM's, 10 the loop vectorizer's
-// and 11 the unroller's (--tier1-passes=). #2781's passes on vector and mask values take steps 7 and 9 too, reserved at
-// the lane's first function that has such values (check_tier1_lane_reserve), so that a unit without any maps neither.
-#define BUSTER_CHECK_TIER1_STEPS 12
+// only where the pass runs: step 7 #866's solver's (--tier1-gvn), 8 SROA's, 9 LICM's, 10 the loop vectorizer's (on by
+// default) and 11 the unroller's (--tier1-passes=). #2781's passes on vector and mask values take steps 7 and 9 too, reserved at
+// the lane's first function that has such values (check_tier1_lane_reserve), so that a unit without any maps neither;
+// and step 12 is loop store motion's (#3309), reserved at the lane's first function that names a listed symbol. LICM's
+// pressure policy (HOIST, #2719) takes step 9 too, reserved at the lane's first function its screen finds a loop without
+// a call in, and step 13 is the value numbering's on promoted SSA under the same policy (--tier1-passes=+numbering).
+#define BUSTER_CHECK_TIER1_STEPS 14
 #define BUSTER_CHECK_TIER1_STEPS_ALWAYS 7
 // --tier1-schedule's variants (#172): none, each block's records after allocation (c_check_tier1_schedule.c), or each
 // block's IR instructions before selection and allocation (tier1_schedule_ir.c).
@@ -502,20 +583,21 @@ struct CheckEmitGrowth
 #define BUSTER_CHECK_TIER1_SCHEDULE_POST 1
 #define BUSTER_CHECK_TIER1_SCHEDULE_PRE 2
 // --tier1-passes= (#139): the passes of Tier 1's pipeline whose default the option turns over, a bit each, so that 0 is
-// the default pipeline, which runs SCCP, dead-code removal, CFG cleanup and its merges, and neither LICM, SROA nor value
-// numbering with memory (#2718: the 9700X measured no run time it gains for its compile time) on every function. SCCP's,
+// the default pipeline, which runs SCCP, dead-code removal, CFG cleanup and its merges, and neither LICM, SROA, value
+// numbering with memory (#2718: the 9700X measured no run time it gains for its compile time) nor loop store motion
+// (#3309) on every function. SCCP's,
 // dead-code removal's, CFG cleanup's and the merges' bits are ir_optimize.c's BUSTER_IR_OPTIMIZE_SCCP, DCE, CFG and MERGE;
 // value numbering with memory's maps to its BUSTER_IR_OPTIMIZE_MEMORY. #866's solver and the inlining keep their own
 // options (--tier1-gvn, --tier1-no-inline), which the option's list sets too. VECTORS (#2781, on by default) is the
 // solver and LICM on vector and mask values alone, in the functions that have such values and where the option doesn't
-// run the pass on every value.
+// run the pass on every value; HOIST (#2719, on by default) is LICM under its pressure policy in the other functions.
 #define BUSTER_CHECK_TIER1_PASS_SCCP 1u
 #define BUSTER_CHECK_TIER1_PASS_DCE 2u
 #define BUSTER_CHECK_TIER1_PASS_CFG 4u
 #define BUSTER_CHECK_TIER1_PASS_LICM 8u
 #define BUSTER_CHECK_TIER1_PASS_SROA 16u
 #define BUSTER_CHECK_TIER1_PASS_MERGE 32u
-// The loop vectorizer (#2743, ir_vectorize_loops.c), a measurement option.
+// The loop vectorizer (#2743, ir_vectorize_loops.c), on by default (docs/tier1-loop-vectorization.md's "By default").
 #define BUSTER_CHECK_TIER1_PASS_VECTORIZE 64u
 // #2755's loop unroller (ir_optimize_unroll.c), off by default.
 #define BUSTER_CHECK_TIER1_PASS_UNROLL 128u
@@ -523,16 +605,45 @@ struct CheckEmitGrowth
 // Value numbering with memory (#2718, ir_optimize_memory.c), off by default; past the driver's own bits
 // (c_checker_driver.c's BUSTER_CHECK_DRIVER_PASS_GVN and INLINE).
 #define BUSTER_CHECK_TIER1_PASS_MEMORY 2048u
-#define BUSTER_CHECK_TIER1_PASSES_DEFAULT (BUSTER_CHECK_TIER1_PASS_SCCP | BUSTER_CHECK_TIER1_PASS_DCE | BUSTER_CHECK_TIER1_PASS_CFG | BUSTER_CHECK_TIER1_PASS_MERGE | BUSTER_CHECK_TIER1_PASS_VECTORS)
+// #3298's switches whose arms only give constants, as loads of their jump tables' values (ir_switch_table.c), on by
+// default.
+#define BUSTER_CHECK_TIER1_PASS_TABLES 4096u
+// LICM under #2719's pressure policy (ir_optimize_licm.c's IrLicmOptions.pressure), on by default: in a function without
+// vector or mask values (VECTORS' policy takes those) where its screen (ir_licm_pressure_screen) finds a loop that may
+// hold no call, and where LICM doesn't run on every value. On the 9700X it takes 2.3% of the loop kernels' cycles (6.4%
+// before the loop vectorizer was on by default) and changes speedtest1's and Lua's by no more than code placement's
+// noise (Lua's by +0.38% over 8 link orders), for 1.9% of sqlite3.c's --tier1 compile: the bar the owner set for its
+// default on #2719 (docs/ir-loop-motion.md's "On by default").
+#define BUSTER_CHECK_TIER1_PASS_HOIST 16384u
+// #866's solver under #2719's pressure policy (ir_optimize_gvn.c's IrGvnOptions.pressure), on promoted SSA after
+// if-conversion and before LICM, off by default: on the 9700X it takes none of speedtest1's or Lua's cycles beyond code
+// placement's, for 11.1% to 11.4% more of sqlite3.c's --tier1 compile than the default.
+#define BUSTER_CHECK_TIER1_PASS_NUMBERING 32768u
+// #2610's call-save rows and owed loads carried along edges (tier1_emit_cfg_carry, Tier1EmitOptions.carry), off by
+// default: on the 9700X it takes 0.71% of speedtest1's instructions and 0.5% to 1.8% of Lua's scripts' but none of their
+// cycles beyond code placement's, for 0.44% more of sqlite3.c's --tier1 compile's instructions (docs/tier1-allocation.md).
+#define BUSTER_CHECK_TIER1_PASS_CARRY 65536u
+#define BUSTER_CHECK_TIER1_PASSES_DEFAULT                                                                                                                              \
+    (BUSTER_CHECK_TIER1_PASS_SCCP | BUSTER_CHECK_TIER1_PASS_DCE | BUSTER_CHECK_TIER1_PASS_CFG | BUSTER_CHECK_TIER1_PASS_MERGE | BUSTER_CHECK_TIER1_PASS_VECTORS | \
+     BUSTER_CHECK_TIER1_PASS_TABLES | BUSTER_CHECK_TIER1_PASS_VECTORIZE | BUSTER_CHECK_TIER1_PASS_HOIST)
+// Loop store motion (#3309, ir_store_motion.c): a loop's globals read from registers, before promotion; off by default
+// (docs/tier1-store-motion.md's MEASUREMENTS: of speedtest1's and Lua's code it changes one start-up loop, sqlite3.c's
+// memsys5Init, and it costs a --tier1 compile of sqlite3.c 0.27% more instructions).
+#define BUSTER_CHECK_TIER1_PASS_STORE_MOTION 8192u
 #define BUSTER_CHECK_TIER1_PASSES_ALL                                                                                                                                  \
-    (BUSTER_CHECK_TIER1_PASSES_DEFAULT | BUSTER_CHECK_TIER1_PASS_LICM | BUSTER_CHECK_TIER1_PASS_SROA | BUSTER_CHECK_TIER1_PASS_VECTORIZE | BUSTER_CHECK_TIER1_PASS_UNROLL | \
-     BUSTER_CHECK_TIER1_PASS_MEMORY)
+    (BUSTER_CHECK_TIER1_PASSES_DEFAULT | BUSTER_CHECK_TIER1_PASS_LICM | BUSTER_CHECK_TIER1_PASS_SROA | BUSTER_CHECK_TIER1_PASS_UNROLL | \
+     BUSTER_CHECK_TIER1_PASS_MEMORY | BUSTER_CHECK_TIER1_PASS_STORE_MOTION | BUSTER_CHECK_TIER1_PASS_HOIST | BUSTER_CHECK_TIER1_PASS_NUMBERING |       \
+     BUSTER_CHECK_TIER1_PASS_CARRY)
 // The loop vectorizer's counts (--tier1-report), IrVectorizeResult's: the innermost loops examined, those vectorized,
 // by their widest vector (16, 32 and 64 bytes), their reductions and run-time overlap tests, then the refused loops by
 // IrVectorizeRefusal.
 #define BUSTER_CHECK_TIER1_VECTORIZE_COUNTS 15
 // The unroller's outcomes, IrUnrollRefusal's (the unrolled loops', then each refusal's), which --tier1-report prints.
 #define BUSTER_CHECK_TIER1_UNROLL_OUTCOMES 15
+// Loop store motion's counts (#3309, --tier1-report), IrStoreMotionResult's: the loops by IrStoreMotionOutcome, their
+// stored keys by IrStoreMotionKeyRefusal, then the loads that read a slot, the stores a slot takes and the
+// instructions added, then the moved keys by IrStoreMotionSink (#3346) and the sunk keys' write-backs.
+#define BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS 22
 
 typedef struct CheckTier1Lane CheckTier1Lane;
 struct CheckTier1Lane
@@ -543,6 +654,14 @@ struct CheckTier1Lane
     uint8_t* allowed;
     // The vector operations the target selects, for the loop vectorizer (ir_vectorize_target.c), in `forms` with `allowed`.
     struct IrVectorizeTarget* vectorize;
+    // The C loop vectorizer's source qualifier guard (#2805), indexed by body, including inline callees. Loop store
+    // motion's too (#3309): a body with a volatile expression keeps every access.
+    const uint8_t* vectorize_volatile;
+    uint32_t emitting_body;
+    // Loop store motion's symbols (#3309, IrStoreMotionOptions.symbol_bytes): by SymbolId, the bytes of the unit's own
+    // distinct objects (check_program_store_motion_symbols), null where the pass is off.
+    const uint32_t* symbol_bytes;
+    uint32_t symbol_bytes_count;
     X86Target target;
     bool reserved;
     // Which optional steps are among the reserved ones: bit k for step BUSTER_CHECK_TIER1_STEPS_ALWAYS + k.
@@ -557,7 +676,12 @@ struct CheckTier1Lane
     uint8_t schedule;
     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139), which the emission sets for each body: its own
     // pipeline and the summaries it builds for the unit's callers (c_check_tier1_inline.c) run the same passes.
-    uint16_t passes;
+    uint32_t passes;
+    // Whether an optional pass needs the source locals' storage identity before promotion.
+    bool preserve_local_storage;
+    // The lowering whose jump tables the emitting body's switches load (#3298, check_tier1_switch_tables), which the
+    // emission sets; null for none.
+    const CheckProgramLowered* lowered;
 };
 
 // A body's CheckTier1Inline.held byte (#2541 step 2): one the unit stage may hold back, and one whose code waits for the
@@ -659,6 +783,8 @@ struct CheckTier1Counts
     uint32_t gvn_removed;
     // The loads value numbering with memory forwarded (#2718).
     uint32_t loads_forwarded;
+    // The switches whose dispatch loads its jump table's values (#3298).
+    uint32_t value_tables;
     // --tier1-passes=+unroll's (#2755): each loop's outcome, the copies the unrolled ones hold, the reductions they split
     // and the instructions they added.
     uint16_t unroll_outcomes[BUSTER_CHECK_TIER1_UNROLL_OUTCOMES];
@@ -667,6 +793,8 @@ struct CheckTier1Counts
     uint32_t unroll_added;
     // The loop vectorizer's (BUSTER_CHECK_TIER1_VECTORIZE_COUNTS).
     uint32_t vectorize[BUSTER_CHECK_TIER1_VECTORIZE_COUNTS];
+    // Loop store motion's (BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS).
+    uint32_t store_motion[BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS];
 };
 
 #define BUSTER_CHECK_TIER1_OPERATIONS 256
@@ -713,11 +841,13 @@ struct CheckTier1Report
     uint64_t sroa_split;
     uint64_t gvn_removed;
     uint64_t loads_forwarded;
+    uint64_t value_tables;
     uint64_t unroll_outcomes[BUSTER_CHECK_TIER1_UNROLL_OUTCOMES];
     uint64_t unroll_copies;
     uint64_t unroll_reductions;
     uint64_t unroll_added;
     uint64_t vectorize[BUSTER_CHECK_TIER1_VECTORIZE_COUNTS];
+    uint64_t store_motion[BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS];
     // The functions the inlining left without code (#2541 step 2, CheckProgramCode.dead_functions).
     uint64_t dead_functions;
 };
@@ -988,7 +1118,7 @@ struct CheckProgramLanes
     // --tier1-schedule's variant (BUSTER_CHECK_TIER1_SCHEDULE_*, #172's measurement): none by default.
     uint8_t tier1_schedule;
     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139's measurement): 0, the default pipeline, by default.
-    uint16_t tier1_passes;
+    uint32_t tier1_passes;
     CheckTier1Report tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;
@@ -999,23 +1129,29 @@ struct CheckProgramLanes
     CheckHelperReport helper_report;
     // --helper-forms' families (CheckProgramOptions.helper_forms): each one's operations take their helpers.
     uint32_t helper_forms;
-    // How many of the lanes' arenas, from lane 0's, an emission may have reserved (check_program_lanes_use): the ones
-    // check_program_lanes_release releases. Reading the others' would touch every page of the 98 KB they take, which a
-    // driver keeps in .bss so that a compile touches only those it uses (#652).
-    uint32_t arenas_used;
-    CheckProgramLaneArenas arenas[BUSTER_CHECK_EMIT_MAX_LANES];
     // --deferred-lowering (a test option, #2536's step 2.2c.3): a lowering that reads none of the controls' totals
     // (CheckLowerShared.deferred), on one lane, without --tier1: the objects are the same. A test's first room for its
     // writer's calls and arguments, which each part's fit grows (CheckLowerShared.deferred_call_room): 0 for the bound.
     bool deferred_lowering;
     uint32_t deferred_call_room;
+    // -S (#1362): the emission keeps each TEXT atom's records, sized and encoded, with its branch columns, for the
+    // assembly sink (CheckProgramCode.assembly_code), and runs its bodies in one window, whose records it keeps whole.
+    bool assembly;
     // A caller's bodies' loop (#2536's step 2.2c.4, part 2): run by each part's lowering on one lane, before it lowers, and
     // whole before the lanes or a lowering that reads the controls' totals. None (no `run`) without --windowed-loop.
     CheckEmitLoop loop;
+    // How many of the lanes' arenas, from lane 0's, an emission may have reserved (check_program_lanes_use): the ones
+    // check_program_lanes_release releases. Keep their large array after every control field (#2886), so the driver
+    // needs only the first page until an emission uses an arena. Reading unused arenas would touch their pages, which
+    // the driver keeps in .bss so a compile touches only those it uses (#652).
+    uint32_t arenas_used;
+    CheckProgramLaneArenas arenas[BUSTER_CHECK_EMIT_MAX_LANES];
 };
 
+_Static_assert(offsetof(CheckProgramLanes, arenas) <= BUSTER_ARENA_PAGE_BYTES, "the driver's lane controls fit in its first page");
+
 // Whether --tier1's tables are built (check_program_emit_timed), once per process.
-static bool check_tier1_ready = false;
+static BUSTER_START_DATA bool check_tier1_ready = false;
 
 // Defined in c_check_tier1.c, after Tier 1's modules: a body's code by Tier 1's pipeline on `lane`'s arenas, from its
 // typed stream `function` whose result has the typed class `result_class` (check_program_result_class), its records,
@@ -1029,9 +1165,117 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
                                              CheckTier1Counts* counts, const CheckTier1Fault* fault);
 // Releases a lane's arenas for the pipeline.
 static void check_tier1_lane_release(CheckTier1Lane* lane);
-// Defined in c_check_tier1_inline.c (#1282): the unit's inline callees by symbol, in `arena`, or false for none.
+// The unit's attributed declarations (#3393): each token that has attributes and whose declaration is itself, in token
+// order, found 16 tokens at a time (check_input_attributed_next), with what one pass over its records gives the
+// emission's two readers of them, a byte each: check_tier1_inline_marks' marks (BUSTER_CHECK_ATTRIBUTED_INTERPOSABLE and
+// _ROOTED, its BUSTER_CHECK_TIER1_INLINE_*), and BUSTER_CHECK_ATTRIBUTED_SYMBOL where the symbols' attribute pass
+// (check_program_emit_timed's) reads the declaration: an alignment, or a record of a kind it reads, not ignored. The two
+// passes walked the attributes each, a third of a millisecond together on sqlite3.c; now one does. A record's bits are a
+// table's by its kind.
+typedef struct CheckProgramAttributed CheckProgramAttributed;
+struct CheckProgramAttributed
+{
+    uint32_t* tokens;
+    uint8_t* bits;
+    uint32_t count;
+};
+#define BUSTER_CHECK_ATTRIBUTED_INTERPOSABLE 1u
+#define BUSTER_CHECK_ATTRIBUTED_ROOTED 2u
+#define BUSTER_CHECK_ATTRIBUTED_SYMBOL 4u
+#define BUSTER_CHECK_ATTRIBUTED_MARKS (BUSTER_CHECK_ATTRIBUTED_INTERPOSABLE | BUSTER_CHECK_ATTRIBUTED_ROOTED)
+static const uint8_t check_program_attributed_kinds[CHECK_ATTRIBUTE_ADDRESS_SPACE + 1] = {
+    [CHECK_ATTRIBUTE_WEAK] = BUSTER_CHECK_ATTRIBUTED_INTERPOSABLE | BUSTER_CHECK_ATTRIBUTED_ROOTED | BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_SELECTANY] = BUSTER_CHECK_ATTRIBUTED_INTERPOSABLE | BUSTER_CHECK_ATTRIBUTED_ROOTED | BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_USED] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_CONSTRUCTOR] = BUSTER_CHECK_ATTRIBUTED_ROOTED | BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_DESTRUCTOR] = BUSTER_CHECK_ATTRIBUTED_ROOTED | BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_INTERRUPT] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_TARGET_CLONES] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_CPU_SPECIFIC] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_CPU_DISPATCH] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_ALIAS] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_IFUNC] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_WEAKREF] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_RETAIN] = BUSTER_CHECK_ATTRIBUTED_ROOTED | BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_PATCHABLE_FUNCTION_ENTRY] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_NAKED] = BUSTER_CHECK_ATTRIBUTED_ROOTED,
+    [CHECK_ATTRIBUTE_ASM_LABEL] = BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_WEAK_IMPORT] = BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_COMMON] = BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_SECTION] = BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_NOCOMMON] = BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+    [CHECK_ATTRIBUTE_LOADER_UNINITIALIZED] = BUSTER_CHECK_ATTRIBUTED_SYMBOL,
+};
+
+// The attributed declarations of `input` (CheckProgramAttributed), in `arena`: false without room. Three passes, as the
+// records are a chain of loads each that misses (the column's value, the attributes, their records: 2,577 declarations
+// took 215 cycles each on sqlite3.c as one loop): the declaring tokens of each 16 with attributes, compressed from a
+// compare of their declarations with themselves; then each one's attributes, prefetched as they are found; then their
+// records' bits, each declaration's records prefetched 8 ahead.
+#define BUSTER_CHECK_ATTRIBUTED_AHEAD 8u
+static bool check_program_attributed(const CheckInput* input, Arena* arena, CheckProgramAttributed* result)
+{
+    const uint32_t tokens = input->token_count;
+    *result = (CheckProgramAttributed){
+        .tokens = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)tokens + 16),
+    };
+    const uint32_t* declarations = input->declarations;
+    const CheckSparseWide attributes = input->attributes;
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    // The slots with attributes (one for each 16 tokens at most), the values of each prefetched, and its declarations.
+    uint32_t* listed = result->tokens != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)tokens / BUSTER_CHECK_SPARSE_TOKENS + 2) : 0;
+    const uint32_t slots = listed != 0 ? check_sparse_wide_slots(attributes, tokens, listed) : 0;
+    for (uint32_t k = 0; k < slots; k += 1)
+    {
+        __builtin_prefetch(declarations + ((uint64_t)listed[k] << BUSTER_CHECK_SPARSE_SHIFT));
+    }
+    uint32_t count = 0;
+    for (uint32_t k = 0; k < slots; k += 1)
+    {
+        const uint32_t first = listed[k] << BUSTER_CHECK_SPARSE_SHIFT;
+        const __mmask16 attributed = (__mmask16)check_input_attributed_group(attributes, first, tokens);
+        const __m512i group = _mm512_add_epi32(lanes, _mm512_set1_epi32((int)first));
+        const __mmask16 declaring = _mm512_mask_cmpeq_epi32_mask(attributed, _mm512_maskz_loadu_epi32(attributed, declarations + first), group);
+        _mm512_mask_compressstoreu_epi32(result->tokens + count, declaring, group);
+        count += (uint32_t)__builtin_popcount(declaring);
+    }
+    result->bits = listed != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 16) : 0;
+    const CheckInputAttributes** records = result->bits != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, const CheckInputAttributes*, (uint64_t)count + BUSTER_CHECK_ATTRIBUTED_AHEAD) : 0;
+    const bool valid = records != 0;
+    for (uint32_t d = 0; valid && d < count; d += 1)
+    {
+        records[d] = check_input_attributes_at(input, result->tokens[d]);
+        __builtin_prefetch(records[d]);
+    }
+    for (uint32_t d = count; valid && d < count + BUSTER_CHECK_ATTRIBUTED_AHEAD; d += 1)
+    {
+        records[d] = NULL;
+    }
+    for (uint32_t d = 0; valid && d < count; d += 1)
+    {
+        const CheckInputAttributes* ahead = records[d + BUSTER_CHECK_ATTRIBUTED_AHEAD];
+        if (ahead != NULL)
+        {
+            __builtin_prefetch(ahead->records);
+        }
+        const CheckInputAttributes* listed = records[d];
+        uint32_t bits = listed != 0 && listed->alignment_log2 != 0 ? BUSTER_CHECK_ATTRIBUTED_SYMBOL : 0;
+        for (uint32_t i = 0; listed != 0 && i < listed->count; i += 1)
+        {
+            const CheckInputAttribute* attribute = &listed->records[i];
+            const uint32_t kind = (uint32_t)attribute->kind;
+            bits |= attribute->ignored || kind > CHECK_ATTRIBUTE_ADDRESS_SPACE ? 0 : check_program_attributed_kinds[kind];
+        }
+        result->bits[d] = (uint8_t)bits;
+    }
+    result->count = valid ? count : 0;
+    return valid;
+}
+
+// Defined in c_check_tier1_inline.c (#1282): the unit's inline callees by symbol, in `arena`, or false for none. Its marks
+// are `attributed`'s, or with none its own pass's (check_program_attributed).
 static bool check_tier1_inline_table(const CheckProgram* program, const CheckProgramLowered* lowered, uint32_t symbol_count, bool tier1, bool scalar, Arena* arena,
-                                     CheckTier1Inline* table);
+                                     const CheckProgramAttributed* attributed, CheckTier1Inline* table);
 static void check_tier1_inline_release(CheckTier1Inline* table);
 // Defined in c_check_tier1_inline.c (#2541 step 2): one body's entries that take a candidate's address, marked in `addressed`
 // (test-tier0-inline checks it against its definition).
@@ -1148,6 +1392,10 @@ struct CheckEmitBody
     uint32_t* fixup_ends;
     uint32_t* label_offsets;
     uint32_t* asm_offsets;
+    // With -S and placed byte templates, the final record boundaries and spans survive the lane's scratch rewind.
+    uint32_t* assembly_offsets;
+    AssemblyRawSpan* assembly_spans;
+    uint32_t assembly_span_count;
     uint32_t* row_offsets;
     uint32_t* row_tokens;
     uint32_t row_count;
@@ -1163,9 +1411,14 @@ struct CheckEmitBody
     // Only a failed frame verification retains its verdict, until the calling thread reports it in source order.
     const EmittedVerdict* frame_verdict;
     // patchable_function_entry's NOPs (#1447, check_program_emit_patchable): `sled` bytes at the start of `bytes`, `prefix`
-    // of them before the function's symbol; 0 for a function without them, the usual one.
+    // of them before the function's symbol; 0 for a function without them, the usual one. Indirect branch tracking's
+    // endbr64 at the symbol (#3570, CheckEmitRun.entry_marks) is among them: `endbr` its 4 bytes, or 0.
     uint32_t sled;
     uint32_t prefix;
+    uint32_t endbr;
+    // Alignment required by a byte template placed in this function, in addition to the function's own.
+    uint8_t asm_alignment;
+    uint32_t inline_unit_count;
 };
 
 // A part's steps (CheckLowerPart, the lowering's), and its first body whose backend failed (either tier) and whose code
@@ -1200,6 +1453,10 @@ struct CheckEmitLane
     CheckTier1Lane* tier1;
     // With Tier 0's inlining (CheckEmitRun.tier0_inline), its cache of expanded callees; null without.
     CheckTier0InlineLane* tier0_inline;
+    // The Tier 0 code of the body it is emitting, whose frame check_program_emit_code describes at its final offsets
+    // where EmittedCode.frame_direct says so: where its batch left it or the body's own copy, read in place (#2874);
+    // null for a body Tier 0 didn't compile.
+    const Tier0Code* frame_code;
     bool prepared;
     bool ready;
 };
@@ -1212,6 +1469,9 @@ struct CheckEmitRun
 {
     const CheckProgram* program;
     const Parser* parser;
+    // Indirect branch tracking's entries (#3570, check_program_branch_entries): per body, whether its function's code
+    // starts with an endbr64 (check_program_emit_code); null without -fcf-protection=branch or =full.
+    const uint8_t* entry_marks;
     const CheckLowerShared* shared;
     CheckProgramLowered* lowered;
     CheckProgramLanes* lanes;
@@ -1237,6 +1497,9 @@ struct CheckEmitRun
     // With --tier1, each body's complete outcome and its published code's counts (zero on refusal).
     CheckTier1Outcome* tier1_outcomes;
     CheckTier1Counts* tier1_counts;
+    const uint8_t* vectorize_volatile;
+    // Loop store motion's symbols (#3309, check_program_store_motion_symbols), `access_count` of them, or null.
+    const uint32_t* symbol_bytes;
     uint64_t* costs;
     uint64_t* boundaries;
     uint32_t* orders[BUSTER_CHECK_EMIT_MAX_LANES];
@@ -1307,10 +1570,7 @@ static __attribute__((noinline)) bool check_program_emit_body_rows(CheckEmitBody
     const uint32_t closing = parser->tree.parents[program->bodies[b].opening];
     const uint32_t* records = code->source_records;
     const uint32_t* origins = code->source_origins;
-    body->row_count = BUSTER_SCALAR_PATH(scalar) ? check_debug_rows_scalar(records, origins, tokens, code->source_count, offsets, length, declaration, closing,
-                                                       body->row_offsets, body->row_tokens) :
-                               check_debug_rows(records, origins, tokens, code->source_count, offsets, length, declaration, closing, body->row_offsets,
-                                                body->row_tokens);
+    body->row_count = check_debug_rows(records, origins, tokens, code->source_count, offsets, length, declaration, closing, body->row_offsets, body->row_tokens);
     body->body_offset = offsets[records[0]];
     EmissionSourceEvent* events = BUSTER_ARENA_PUSH_ARRAY(scratch, EmissionSourceEvent, (uint64_t)code->source_count + 1);
     EmissionSourceRow* resolved = BUSTER_ARENA_PUSH_ARRAY(scratch, EmissionSourceRow, (uint64_t)code->source_count + 1);
@@ -1331,16 +1591,18 @@ static __attribute__((noinline)) bool check_program_emit_body_rows(CheckEmitBody
 #endif
 // A function's unwind descriptor, `frame`, from its emitted code's frame events after branch sizing (`offsets`, which
 // gets the length at the record count): resolved through the final layout (emitted_unwind) into `rows` (frame_count
-// room, which the tables read once the lanes are done). With `verify`, the events are proved against the records and
-// their control flow too (emitted_verify_frames: but an assembly template's code, the user's, a function an asm
-// statement's template returns from, and a rule a form
-// x86_semantics.c doesn't cover leaves unproven), and where Tier 0's fixed-frame analyzer takes the records
-// (unwind_tier0, which reads them alone), its frame must be the same CFI. Code past 2 GB is unsupported, not an
-// internal error; no room is a resource failure,
-// which the lanes retry on one. Returns the status of a failure (CHECK_PROGRAM_OK for none) and its reason. Where
-// provided, failed receives a rejected verifier verdict for the calling thread's diagnostic, never printed on a lane.
-static CheckProgramStatus check_program_emit_frame_checked(const EmittedCode* code, uint32_t* offsets, int64_t length, bool verify, bool scalar, EmissionFrameRow* rows,
-                                                           Arena* scratch, UnwindFunction* frame, const char** reason, EmittedVerdict* failed)
+// room, which the tables read once the lanes are done); or, for a Tier 0 frame of the fixed shape alone
+// (EmittedCode.frame_direct, which has no events), from the frame Tier 0 published, `direct`, at the final offsets
+// (unwind_tier0_frame_tails, which checks each of its prologue's and epilogue's records). With `verify`, the events are
+// proved against the records and their control flow too (emitted_verify_frames: but an assembly template's code, the
+// user's, a function an asm statement's template returns from, and a rule a form x86_semantics.c doesn't cover leaves
+// unproven), and where Tier 0's fixed-frame analyzer takes the records (unwind_tier0, which reads them alone), its frame
+// must be the same CFI, a direct frame's too. Code past 2 GB is unsupported, not an internal error; no room is a
+// resource failure, which the lanes retry on one. Returns the status of a failure (CHECK_PROGRAM_OK for none) and its
+// reason. Where provided, failed receives a rejected verifier verdict for the calling thread's diagnostic, never
+// printed on a lane.
+static CheckProgramStatus check_program_emit_frame_checked(const EmittedCode* code, const Tier0Code* direct, uint32_t* offsets, int64_t length, bool verify, bool scalar,
+                                                           EmissionFrameRow* rows, Arena* scratch, UnwindFunction* frame, const char** reason, EmittedVerdict* failed)
 {
     if (failed != NULL)
     {
@@ -1357,11 +1619,11 @@ static CheckProgramStatus check_program_emit_frame_checked(const EmittedCode* co
     if (status == CHECK_PROGRAM_OK)
     {
         offsets[code->count] = (uint32_t)length;
-        const UnwindError error = emitted_unwind(code, offsets, (uint32_t)length, scalar, rows, frame);
+        const UnwindError error = direct != NULL ? unwind_tier0_frame_tails(direct, offsets, (uint32_t)length, frame, 0) : emitted_unwind(code, offsets, (uint32_t)length, scalar, rows, frame);
         status = error == UNWIND_OK ? status : CHECK_PROGRAM_BACKEND;
-        *reason = error == UNWIND_OK ? 0 : "internal compiler error: a function's frame events don't resolve to an unwind table";
+        *reason = error == UNWIND_OK ? 0 : direct != NULL ? mismatch : "internal compiler error: a function's frame events don't resolve to an unwind table";
     }
-    if (status == CHECK_PROGRAM_OK && verify && !code->assembly)
+    if (status == CHECK_PROGRAM_OK && verify && !code->assembly && direct == NULL)
     {
         // A frame the verifier can't prove past a form x86_semantics.c doesn't cover (an x86 builtin's leaf of one)
         // stands, as Tier 0's analyzer below leaves it.
@@ -1399,7 +1661,7 @@ static CheckProgramStatus check_program_emit_frame_checked(const EmittedCode* co
 static __attribute__((unused)) CheckProgramStatus check_program_emit_frame(const EmittedCode* code, uint32_t* offsets, int64_t length, bool verify, bool scalar,
                                                                            EmissionFrameRow* rows, Arena* scratch, UnwindFunction* frame, const char** reason)
 {
-    return check_program_emit_frame_checked(code, offsets, length, verify, scalar, rows, scratch, frame, reason, NULL);
+    return check_program_emit_frame_checked(code, NULL, offsets, length, verify, scalar, rows, scratch, frame, reason, NULL);
 }
 #if !defined(BUSTER_UNIT) || BUSTER_SOURCE_CONSUMER
 // A bounded diagnostic for the selected failure only, after the lanes have joined. Numeric form and raw operand
@@ -1488,18 +1750,21 @@ static void check_program_emit_nops(uint8_t* bytes, uint32_t count)
 // Body `b`'s patchable_function_entry NOPs (#1447, check_program_patchable), once its code is encoded at `bytes`
 // (`length` of them, with `sled` bytes of room after them): the code moved past the sled, whose first `prefix` bytes are
 // one-byte NOPs before the function's symbol, as LLVM's emitNops writes them, and the rest the longest NOPs at its entry,
-// before its prologue (check_program_emit_nops). What refers into the code moves with it: its fixups' fields, its labels
+// before its prologue (check_program_emit_nops), after its endbr64 where indirect branch tracking marks it (#3570,
+// `endbr` its 4 bytes, else 0), which LLVM's entry has first. What refers into the code moves with it: its fixups' fields, its labels
 // and its templates' (from the atom's start, by the sled); its source rows and value spans (from the symbol, by the entry's
 // NOPs, the declaration's row at 0 left there, so that its line covers them) and its unwind descriptor's transitions and size,
 // whose entry rules (a row at 0) hold through the NOPs, as clang's FDE starts at the symbol. Out of line and cold: a unit
 // without the attribute or -fpatchable-function-entry never reaches it.
 static __attribute__((noinline, cold)) void check_program_emit_patchable(CheckEmitRun* run, CheckEmitBody* body, const EmittedCode* code, uint32_t b, uint8_t* bytes,
-                                                                        uint32_t length, uint32_t sled, uint32_t prefix, EmissionFrameRow* frame_rows)
+                                                                        uint32_t length, uint32_t sled, uint32_t prefix, uint32_t endbr, EmissionFrameRow* frame_rows)
 {
+    static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
     const uint32_t entry = sled - prefix;
     memmove(bytes + sled, bytes, length);
     memset(bytes, 0x90, prefix);
-    check_program_emit_nops(bytes + prefix, entry);
+    memcpy(bytes + prefix, endbr64, endbr);
+    check_program_emit_nops(bytes + prefix + endbr, entry - endbr);
     const uint64_t marked = check_program_emit_marked(code);
     for (uint64_t k = 0; k < marked; k += 1)
     {
@@ -1559,6 +1824,7 @@ static __attribute__((noinline, cold)) void check_program_emit_patchable(CheckEm
     }
     body->sled = sled;
     body->prefix = prefix;
+    body->endbr = endbr;
 }
 
 // Resolve optional optimized locations after branch sizing, then group by stable source local in one count/place/fill
@@ -1698,6 +1964,273 @@ static uint32_t check_program_emit_inline_of(const EmittedCode* code, uint32_t o
     return found;
 }
 
+// Indirect branch tracking's entries (#3570, -fcf-protection=branch and =full): per body, whether its function starts
+// with an endbr64, as LLVM's X86IndirectBranchTracking gives one to a function that an indirect call may reach: one of
+// external linkage, and one of internal linkage whose address the unit takes (Function::hasAddressTaken: a use that
+// isn't a direct call's callee). Taken here, over the whole unit before any body's code: a VALUE node of the graph
+// outside the callee of a direct call, which the lowering calls directly (check_lower_call_body's `direct`: a callee
+// whose value is its function's address, constant, without side effects), whose every VALUE node is that call's; an
+// alias's, ifunc's or weakref's target and base; and a function whose declarations have used, constructor, destructor,
+// interrupt, cpu_specific or retain, which a table of the object or the loader refers to. A reference the unit never
+// emits (a sizeof's operand, an arm clang leaves out) takes it too: an endbr64 more than clang's, never one fewer. The
+// graph's operators are compared 16 a vector, CALL's and VALUE's, and only the nodes found are read; a CALL's callee is
+// walked, at most BUSTER_CHECK_BRANCH_CALLEE nodes, past which its VALUE nodes count as taken. Every body's is marked
+// where the unit's references aren't all in its graph or columns: --node-bodies' taken bodies, a deferred lowering's
+// loop, and an overloaded function's address (#147), which names no one function here. Null for no room.
+#define BUSTER_CHECK_BRANCH_CALLEE 64u
+static __attribute__((noinline, cold)) uint8_t* check_program_branch_entries(const CheckProgram* program, bool deferred, Arena* output, Arena* scratch)
+{
+    const CheckInput* input = program->input;
+    const CheckGraph* graph = &input->graph;
+    const CheckStream* stream = program->stream;
+    const uint32_t count = program->body_count;
+    const uint32_t nodes = graph->count;
+    uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, (uint64_t)count + 1);
+    const uint64_t mark = scratch->length;
+    uint8_t* taken = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->object_count + 1);
+    uint8_t* direct = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)nodes + 16);
+    uint32_t stack[BUSTER_CHECK_BRANCH_CALLEE];
+    // (`#pragma weak A = T` makes T an alias's base, #1849, which these columns don't name.)
+    bool all = input->node_bodies || deferred || stream == NULL;
+    for (uint32_t i = 0; input->symbol_pragmas != NULL && i < input->symbol_pragmas->count; i += 1)
+    {
+        all |= input->symbol_pragmas->records[i].alias_target != BUSTER_CHECK_NONE;
+    }
+    const bool room = marks != 0 && taken != 0 && direct != 0;
+    if (room)
+    {
+        memset(taken, 0, (uint64_t)program->object_count + 1);
+        memset(direct, 0, (uint64_t)nodes + 16);
+    }
+    // The direct calls' callees, their VALUE nodes marked `direct`.
+    for (uint32_t first = 0; room && !all && first < nodes; first += 16)
+    {
+        const __mmask16 lanes = nodes - first >= 16 ? (__mmask16)0xffff : (__mmask16)_bzhi_u32(0xffff, nodes - first);
+        const __m512i ops = _mm512_maskz_loadu_epi32(lanes, graph->ops + first);
+        uint32_t calls = (uint32_t)_mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CALL));
+        while (calls != 0)
+        {
+            const uint32_t node = first + (uint32_t)__builtin_ctz(calls);
+            calls &= calls - 1;
+            const uint32_t callee = graph->operand0[node];
+            CheckValue value = callee < nodes && callee < stream->count ? check_stream_value(stream, callee) : (CheckValue){ 0 };
+            const uint32_t overload = check_program_builtin_index(stream->overloads, stream->overload_count, sizeof(CheckOverloadEffect), node);
+            value.constant_kind = overload != BUSTER_CHECK_NONE ? (uint8_t)CHECK_CONSTANT_ADDRESS : value.constant_kind;
+            value.object = overload != BUSTER_CHECK_NONE ? stream->overloads[overload].selected.object : value.object;
+            value.category = overload != BUSTER_CHECK_NONE ? (uint8_t)CHECK_FUNCTION : value.category;
+            value.flags = overload != BUSTER_CHECK_NONE ? 0 : value.flags;
+            value.offset = overload != BUSTER_CHECK_NONE ? 0 : value.offset;
+            // (A callee that is a function's own designator is called directly whatever its stream's value: a body the
+            // selection leaves out may have none.)
+            const CheckValue designator = callee < nodes && graph->ops[callee] == CHECK_OP_VALUE ? check_graph_leaf_value(graph, callee) : (CheckValue){ 0 };
+            const bool named = designator.category == CHECK_FUNCTION && designator.overload_head == 0 && designator.object != 0;
+            const bool called = named || (callee < nodes && value.category != CHECK_LVALUE && value.constant_kind == CHECK_CONSTANT_ADDRESS && value.object != 0 &&
+                                          value.offset == 0 && value.object < program->object_count && program->object_symbols[value.object] != 0 &&
+                                          (value.flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0);
+            uint32_t depth = 0;
+            stack[depth] = callee;
+            depth += called ? 1 : 0;
+            while (depth != 0)
+            {
+                const uint32_t at = stack[--depth];
+                direct[at] = 1;
+                const uint32_t operands[3] = { graph->operand0[at], graph->operand1[at], graph->operand2[at] };
+                for (uint32_t k = 0; graph->ops[at] != CHECK_OP_VALUE && k < 3; k += 1)
+                {
+                    const bool push = operands[k] < nodes && depth < BUSTER_CHECK_BRANCH_CALLEE;
+                    stack[depth] = operands[k];
+                    depth += push ? 1 : 0;
+                }
+            }
+        }
+    }
+    // Every other VALUE node's object is taken: an overloaded one's names none, which takes every body's.
+    for (uint32_t first = 0; room && !all && first < nodes; first += 16)
+    {
+        const __mmask16 lanes = nodes - first >= 16 ? (__mmask16)0xffff : (__mmask16)_bzhi_u32(0xffff, nodes - first);
+        const __m512i ops = _mm512_maskz_loadu_epi32(lanes, graph->ops + first);
+        const __mmask16 called = _mm_test_epi8_mask(_mm_loadu_si128((const __m128i*)(direct + first)), _mm_set1_epi8(1));
+        uint32_t values = (uint32_t)(_mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_VALUE)) & (__mmask16)~called);
+        while (values != 0)
+        {
+            const uint32_t node = first + (uint32_t)__builtin_ctz(values);
+            values &= values - 1;
+            const CheckValue leaf = check_graph_leaf_value(graph, node);
+            all |= leaf.overload_head != 0;
+            taken[leaf.object < program->object_count ? leaf.object : 0] = 1;
+        }
+    }
+    // The attributes' roots, and the aliases' targets and bases.
+    CheckProgramAttributed attributed = { 0 };
+    const bool listed = room && !all && check_program_attributed(input, scratch, &attributed);
+    all |= room && !listed;
+    for (uint32_t d = 0; listed && d < attributed.count; d += 1)
+    {
+        const uint32_t token = attributed.tokens[d];
+        const CheckInputAttributes* attributes = check_input_attributes_at(input, token);
+        const uint32_t object = input->objects[token] < program->object_count ? input->objects[token] : 0;
+        for (uint32_t i = 0; attributes != NULL && i < attributes->count; i += 1)
+        {
+            const CheckInputAttribute* attribute = attributes->records + i;
+            const CheckInputAttributeKind kind = attribute->kind;
+            const bool rooted = kind == CHECK_ATTRIBUTE_USED || kind == CHECK_ATTRIBUTE_CONSTRUCTOR || kind == CHECK_ATTRIBUTE_DESTRUCTOR || kind == CHECK_ATTRIBUTE_INTERRUPT ||
+                                kind == CHECK_ATTRIBUTE_CPU_SPECIFIC || kind == CHECK_ATTRIBUTE_RETAIN;
+            taken[object] |= rooted && !attribute->ignored ? 1 : 0;
+        }
+    }
+    for (uint32_t a = 0; room && a < program->alias_count; a += 1)
+    {
+        const CheckProgramAlias* alias = program->aliases + a;
+        taken[alias->target_object < program->object_count ? alias->target_object : 0] = 1;
+        taken[alias->aliasee < program->object_count ? alias->aliasee : 0] = 1;
+        taken[alias->base < program->object_count ? alias->base : 0] = 1;
+    }
+    for (uint32_t b = 0; room && b < count; b += 1)
+    {
+        const CheckProgramBody* body = program->bodies + b;
+        const bool external = check_input_linkage(input->declaration_bits, body->declaration) == 2;
+        marks[b] = all || external || (body->object < program->object_count && taken[body->object] != 0) ? 1 : 0;
+    }
+    arena_pop_to(scratch, mark);
+    return room ? marks : 0;
+}
+
+typedef struct CheckAsmSpan CheckAsmSpan;
+struct CheckAsmSpan
+{
+    const CheckProgramAsm* plan;
+    uint32_t record;
+    uint32_t begin;
+    uint32_t end;
+};
+
+static int check_program_asm_span_order(const void* left, const void* right)
+{
+    const CheckAsmSpan* a = left;
+    const CheckAsmSpan* b = right;
+    return a->record != b->record ? (a->record > b->record) - (a->record < b->record) : (a->end > b->end) - (a->end < b->end);
+}
+
+// Branch sizing sees each assembled span's maximum padding, so every chosen short branch remains in range when
+// the unused padding is removed. Keep those opcode lengths, compact the bytes and record boundaries once, then
+// rewrite the ordinary branches and fixup ends. The raw unit's own branches were sized by the assembler. This runs
+// before source/frame metadata consumes the offsets, including for a template ending in an alignment directive.
+static int64_t check_program_emit_asm_bytes(const CheckProgramAsms* asms, const EmittedCode* code, CheckEmitBody* body, uint8_t* bytes, uint32_t* offsets,
+                                           uint32_t length, uint32_t sled, Arena* scratch, CheckProgramStatus* failure)
+{
+    uint32_t count = 0;
+    for (uint32_t k = 0; k < code->asm_label_count; k += 1)
+    {
+        const uint32_t name = code->asm_label_names[k];
+        const uint32_t plan = name - asms->name_count;
+        count += code->asm_label_records[k] != UINT32_MAX && name >= asms->name_count && plan < asms->plan_count && asms->plans[plan].inline_unit;
+    }
+    CheckAsmSpan* spans = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckAsmSpan, count) : NULL;
+    body->inline_unit_count = count;
+    bool valid = count == 0 || spans != NULL;
+    *failure = valid ? *failure : CHECK_PROGRAM_RESOURCE;
+    uint32_t at = 0;
+    for (uint32_t k = 0; valid && k < code->asm_label_count; k += 1)
+    {
+        const uint32_t name = code->asm_label_names[k];
+        const uint32_t p = name - asms->name_count;
+        const CheckProgramAsm* plan = name >= asms->name_count && p < asms->plan_count && asms->plans[p].inline_unit ? asms->plans + p : NULL;
+        if (plan != NULL && code->asm_label_records[k] != UINT32_MAX)
+        {
+            const uint32_t record = code->asm_label_records[k];
+            valid = record <= code->count && plan->inline_unit_size <= code->count - record;
+            if (valid)
+            {
+                const uint32_t begin = offsets[record];
+                const uint32_t end = offsets[record + plan->inline_unit_size];
+                valid = end >= begin && end - begin == plan->inline_unit_size;
+                spans[at++] = (CheckAsmSpan){ .plan = plan, .record = record, .begin = begin, .end = end };
+            }
+        }
+    }
+    if (valid && count > 1)
+    {
+        qsort(spans, count, sizeof(CheckAsmSpan), check_program_asm_span_order);
+    }
+    uint32_t read = 0;
+    uint32_t written = 0;
+    uint32_t record = 0;
+    uint32_t removed = 0;
+    for (uint32_t k = 0; valid && k < count; k += 1)
+    {
+        const CheckAsmSpan span = spans[k];
+        if (body->assembly_spans != NULL && span.plan->inline_unit_size != 0)
+        {
+            body->assembly_spans[body->assembly_span_count++] = (AssemblyRawSpan){ .first = span.record, .count = span.plan->inline_unit_size };
+        }
+        const AsmResult* unit = &span.plan->unit;
+        const uint32_t size = (uint32_t)unit->link.atoms.size[unit->entry_atom];
+        const uint8_t alignment = unit->link.atoms.alignment_log2[unit->entry_atom];
+        valid = span.begin >= read && span.end <= length && span.record >= record && alignment < 32;
+        if (valid)
+        {
+            const uint32_t plain = span.begin - read;
+            memmove(bytes + written, bytes + read, plain);
+            written += plain;
+            const uint32_t padding = (0u - written - sled) & ((UINT32_C(1) << alignment) - 1);
+            const uint32_t used = padding + size;
+            valid = used <= span.plan->inline_unit_size;
+            if (valid)
+            {
+                check_program_emit_nops(bytes + written, padding);
+                if (size != 0)
+                {
+                    memcpy(bytes + written + padding, unit->link.atoms.bytes[unit->entry_atom], size);
+                }
+                for (; record < span.record; record += 1)
+                {
+                    offsets[record] -= removed;
+                }
+                for (uint32_t r = 0; r < span.plan->inline_unit_size; r += 1)
+                {
+                    offsets[record++] = written + (r < used ? r : used);
+                }
+                removed += span.plan->inline_unit_size - used;
+                written += used;
+                read = span.end;
+                body->asm_alignment = alignment > body->asm_alignment ? alignment : body->asm_alignment;
+            }
+        }
+    }
+    if (valid && count != 0)
+    {
+        memmove(bytes + written, bytes + read, length - read);
+        written += length - read;
+        for (; record <= code->count; record += 1)
+        {
+            offsets[record] -= removed;
+        }
+        for (uint32_t b = 0; valid && b < code->branch_count; b += 1)
+        {
+            const uint32_t branch = code->branches[b];
+            const uint32_t target = code->targets[b];
+            X86Instruction* instruction = code->records + branch;
+            instruction->displacement = (int32_t)((int64_t)offsets[target] - offsets[branch + 1]);
+            uint8_t encoded[BUSTER_X86_ENCODER_CAPACITY(1)];
+            const int64_t size = x86_encode(instruction, 1, encoded, sizeof(encoded), NULL, NULL);
+            valid = size > 0 && size == (int64_t)offsets[branch + 1] - offsets[branch];
+            if (valid)
+            {
+                memcpy(bytes + offsets[branch], encoded, (size_t)size);
+            }
+        }
+        uint32_t fixup = 0;
+        for (uint32_t r = 0; valid && r < code->count; r += 1)
+        {
+            if ((code->records[r].form & BUSTER_X86_FORM_FIXUP) != 0)
+            {
+                body->fixup_ends[fixup++] = offsets[r + 1];
+            }
+        }
+    }
+    return valid ? count != 0 ? (int64_t)written : (int64_t)length : -1;
+}
+
 static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint32_t b)
 {
     const CheckProgram* program = run->program;
@@ -1713,6 +2246,9 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
     // A naked function's templates' labels, or its asm bodies' (#1839, EmittedCode.asm_label_records): it has no body.
     const uint32_t asm_label_count = naked != 0 ? naked->label_count : code->asm_label_count;
     body->asm_offsets = asm_label_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, asm_label_count) : 0;
+    const bool assembly_offsets = run->lanes != NULL && run->lanes->assembly && code->asm_label_count != 0;
+    body->assembly_offsets = assembly_offsets ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)code->count + 1) : NULL;
+    body->assembly_spans = assembly_offsets ? BUSTER_ARENA_PUSH_ARRAY(scratch, AssemblyRawSpan, code->asm_label_count) : NULL;
     const uint64_t rows = run->sources ? (uint64_t)code->source_count + 2 + BUSTER_CHECK_DEBUG_SLACK : 0;
     body->row_offsets = run->sources ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, rows) : 0;
     body->row_tokens = run->sources ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, rows) : 0;
@@ -1737,12 +2273,15 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
     // them. A unit without the attribute or -fpatchable-function-entry reads two fields.
     const CheckProgramPatchable patchable = program->patchable_key_count != 0 || program->patchable_count != 0 ? check_program_patchable(program, b) :
                                                                                                                   (CheckProgramPatchable){ 0 };
-    const uint32_t sled = patchable.count;
+    // And indirect branch tracking's endbr64 at its entry (#3570, CheckEmitRun.entry_marks), before those NOPs.
+    const uint32_t endbr = run->entry_marks != NULL && run->entry_marks[b] != 0 ? 4 : 0;
+    const uint32_t sled = patchable.count + endbr;
     const uint64_t byte_capacity = BUSTER_X86_ENCODER_CAPACITY(code->count);
     const uint64_t before = bytes->length;
     uint8_t* encoded = arena_push(bytes, byte_capacity + sled, 16);
     bool valid = offsets != 0 && body->fixup_ends != 0 && encoded != 0 && (code->label_count == 0 || body->label_offsets != 0) &&
                  (asm_label_count == 0 || body->asm_offsets != 0) && (!run->sources || (body->row_offsets != 0 && body->row_tokens != 0 && body->debug_spans != NULL)) &&
+                 (!assembly_offsets || (body->assembly_offsets != NULL && body->assembly_spans != NULL)) &&
                  (!run->sources || code->local_range_count == 0 || (body->debug_locations != NULL && body->debug_location_first != NULL)) &&
                  (!run->unwind || code->frame_count == 0 || frame_rows != 0);
     body->status = valid ? CHECK_PROGRAM_OK : CHECK_PROGRAM_RESOURCE;
@@ -1763,9 +2302,18 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
         const BranchSizingCheck shape = branch_sizing_validate_branches(code->records, code->count, code->branches, code->targets, code->branch_count);
         const BranchSizing sizing = shape.error == BRANCH_SIZING_OK ? size_branches(code->records, code->count, code->branches, code->targets, code->branch_count, offsets) : (BranchSizing){ .error = shape.error };
         check_clock_lap(run->stage_clock, CHECK_STAGE_BRANCH_SIZING);
-        const int64_t length = sizing.error != BRANCH_SIZING_OK ? -1 : x86_encode(code->records, code->count, encoded, byte_capacity, 0, body->fixup_ends);
+        int64_t length = sizing.error != BRANCH_SIZING_OK ? -1 : x86_encode(code->records, code->count, encoded, byte_capacity, 0, body->fixup_ends);
+        if (length >= 0 && code->asm_label_count != 0)
+        {
+            offsets[code->count] = (uint32_t)length;
+            length = check_program_emit_asm_bytes(&run->lowered->asms, code, body, encoded, offsets, (uint32_t)length, sled, scratch, &failure);
+        }
         check_clock_lap(run->stage_clock, CHECK_STAGE_ENCODE);
         valid = length >= 0;
+        if (valid && body->assembly_offsets != NULL)
+        {
+            memcpy(body->assembly_offsets, offsets, ((uint64_t)code->count + 1) * sizeof(uint32_t));
+        }
         if (valid && run->sources)
         {
             // The rows' own failure: no room (a lane's, which the emission retries on one lane) or the protocol's refusal.
@@ -1816,11 +2364,13 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
         if (valid && run->unwind)
         {
             // Its frame events resolved after sizing (a naked function's code is its templates', which say nothing of
-            // its frame: no events, so its unwind entry, as clang's, has the call's rule alone, whatever they push). A
+            // its frame: no events, so its unwind entry, as clang's, has the call's rule alone, whatever they push), or
+            // a frame of the fixed shape alone (EmittedCode.frame_direct) described from the frame Tier 0 published. A
             // frame its producer couldn't describe is the compiler's own failure; and with --verify, so are events its
             // records don't establish.
             const char* reason = 0;
-            failure = check_program_emit_frame_checked(code, offsets, length, run->verify, run->scalar, frame_rows, scratch, &run->frames[b], &reason, &frame_verdict);
+            const Tier0Code* direct = code->frame_direct ? lane->frame_code : NULL;
+            failure = check_program_emit_frame_checked(code, direct, offsets, length, run->verify, run->scalar, frame_rows, scratch, &run->frames[b], &reason, &frame_verdict);
             valid = failure == CHECK_PROGRAM_OK;
             failure = valid ? CHECK_PROGRAM_BACKEND : failure;
             body->reason = valid ? body->reason : reason;
@@ -1844,10 +2394,19 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
             {
                 const uint32_t record = naked != 0 ? naked->labels[k].record : code->asm_label_records[k];
                 body->asm_offsets[k] = record < code->count ? offsets[record] : record == code->count ? (uint32_t)length : UINT32_MAX;
+                const uint32_t name = naked == NULL ? code->asm_label_names[k] : 0;
+                const uint32_t p = name - run->lowered->asms.name_count;
+                if (naked == NULL && name >= run->lowered->asms.name_count && p < run->lowered->asms.plan_count && run->lowered->asms.plans[p].inline_unit &&
+                    body->asm_offsets[k] != UINT32_MAX)
+                {
+                    const AsmResult* unit = &run->lowered->asms.plans[p].unit;
+                    const uint32_t mask = (UINT32_C(1) << unit->link.atoms.alignment_log2[unit->entry_atom]) - 1;
+                    body->asm_offsets[k] += (0u - body->asm_offsets[k] - sled) & mask;
+                }
             }
             if (sled != 0)
             {
-                check_program_emit_patchable(run, body, code, b, encoded, (uint32_t)length, sled, patchable.offset, frame_rows);
+                check_program_emit_patchable(run, body, code, b, encoded, (uint32_t)length, sled, patchable.offset, endbr, frame_rows);
             }
         }
         else
@@ -1876,6 +2435,126 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
     return valid;
 }
 
+// Indirect C accesses lose their volatile qualifier in the typed stream (docs/ir.md). Until the stream carries
+// per-access flags, the loop vectorizer can only widen reads in a body whose checked expressions are all clear.
+// Inspect the unit once. Only set bits need their source token mapped to a body. Qualifiers on a cast's result
+// matter at the dereference, just as they do on a parameter's pointee.
+static uint8_t* check_program_vectorize_volatile(const CheckProgram* program, Arena* arena)
+{
+    uint8_t* bodies = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, program->body_count);
+    const CheckStream* stream = program->stream;
+    if (bodies != NULL)
+    {
+        const bool known = stream != NULL && check_stream_has_values(stream) && check_program_bodies_ordered(program);
+        memset(bodies, known ? 0 : 1, program->body_count);
+        for (uint32_t first = 0; known && first < stream->count;)
+        {
+            const uint32_t count = stream->count - first < 16 ? stream->count - first : 16;
+            const __mmask16 active = (__mmask16)((1u << count) - 1);
+            __m512i types;
+            __m512i flags;
+            if (stream->dense_values == NULL)
+            {
+                types = _mm512_maskz_loadu_epi32(active, stream->value_types + first);
+                flags = _mm512_maskz_loadu_epi32(active, stream->value_flags + first);
+            }
+            else
+            {
+                const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+                const __m512i offsets = _mm512_mullo_epi32(lanes, _mm512_set1_epi32(sizeof(CheckValue)));
+                types = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, offsets, &stream->dense_values[first].type, 1);
+                flags = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, offsets, &stream->dense_values[first].flags, 1);
+            }
+            uint32_t volatile_nodes = _mm512_test_epi32_mask(types, _mm512_set1_epi32(BUSTER_TYPE_VOLATILE)) |
+                                      _mm512_test_epi32_mask(flags, _mm512_set1_epi32(BUSTER_CHECK_VOLATILE_PART));
+            for (; volatile_nodes != 0; volatile_nodes &= volatile_nodes - 1)
+            {
+                const uint32_t node = first + (uint32_t)__builtin_ctz(volatile_nodes);
+                const uint32_t body = check_program_token_body(program, program->input->graph.tokens[node]);
+                if (body != 0)
+                {
+                    bodies[body - 1] = 1;
+                }
+            }
+            first += count;
+        }
+    }
+    return bodies;
+}
+
+// Loop store motion's symbols (#3309, IrStoreMotionOptions.symbol_bytes): by SymbolId, the bytes of each object the unit
+// knows for a distinct one, and 0 for every other symbol; `count` entries, the access column's, in `arena`. A distinct
+// object is one whose bytes no other symbol names and no other module's definition replaces, so that a store through
+// another object's address can't write it and a load of its bytes can't fault:
+// - a named object (not a literal, a function or a label) that the unit defines or tentatively defines
+//   (check_program_object_access's `defined`) and reaches directly (`access`): not a thread-local, and not one another
+//   module may preempt in position-independent code;
+// - of a complete type that isn't volatile-qualified, whose size is its bytes;
+// - none of whose declarations has an attribute but those that leave its symbol and its storage's identity alone
+//   (aligned, alignas, unused, used, deprecated, nonstring, visibility, nocommon): weak, selectany, alias, weakref,
+//   section, common, an asm label and whatever isn't listed keep the object out.
+// And the unit names no symbol twice: it has no alias, ifunc or weakref, no `#pragma weak` or redefine_extname, no asm
+// statement (a template may define or `.set` a symbol), no section pragma, no -fcommon, and no object's declaration
+// with an asm label (`extern long y asm("x")` names `x`'s bytes); a unit with any of them lists nothing. The rule is
+// narrower than clang's, which takes any two global variables for distinct objects, declarations of another unit's
+// too: two of those may be one object's names (musl's weak_alias), which only their definitions' unit can see.
+// The attributed declarations are found 16 tokens at a time, as check_tier1_inline_marks finds them; with --tier1 every
+// body is read before the emission, so the columns are complete. Returns NULL without room; `*listed` is how many
+// symbols it lists.
+static uint32_t* check_program_store_motion_symbols(const CheckProgram* program, const uint8_t* access, const uint8_t* defined, uint32_t count, Arena* arena, uint32_t* listed)
+{
+    const CheckInput* input = program->input;
+    const TypeTable* types = program->types;
+    const uint32_t tokens = input->token_count;
+    uint32_t* bytes = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
+    uint8_t* attributed = bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)tokens + 1) : NULL;
+    const bool valid = bytes != NULL && attributed != NULL;
+    bool plain = valid && program->alias_count == 0 && program->weak_late_count == 0 && (input->symbol_pragmas == NULL || input->symbol_pragmas->count == 0) &&
+                 input->asm_count == 0 && input->sections == NULL && !input->common_tentatives;
+    *listed = 0;
+    if (valid)
+    {
+        memset(bytes, 0, (uint64_t)count * sizeof(uint32_t));
+        memset(attributed, 0, (uint64_t)tokens + 1);
+    }
+    const CheckSparseWide attributes = input->attributes;
+    for (uint32_t first = plain ? check_input_attributed_next(attributes, 0, tokens) : tokens; plain && first < tokens; first = check_input_attributed_next(attributes, first + 16, tokens))
+    {
+        for (uint32_t selected = check_input_attributed_group(attributes, first, tokens); selected != 0; selected &= selected - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctz(selected);
+            const bool declares = input->declarations[token] == token && input->declaration_kinds[token] == C_BINDING_OBJECT;
+            const CheckInputAttributes* records = declares ? check_input_attributes_at(input, token) : 0;
+            const uint32_t object = input->objects[token];
+            const bool variable = !check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_REGISTER);
+            for (uint32_t i = 0; records != 0 && i < records->count; i += 1)
+            {
+                const CheckInputAttribute* attribute = &records->records[i];
+                const CheckInputAttributeKind kind = attribute->kind;
+                const bool harmless = kind == CHECK_ATTRIBUTE_ALIGNED || kind == CHECK_ATTRIBUTE_ALIGNAS || kind == CHECK_ATTRIBUTE_UNUSED || kind == CHECK_ATTRIBUTE_USED ||
+                                      kind == CHECK_ATTRIBUTE_DEPRECATED || kind == CHECK_ATTRIBUTE_NONSTRING || kind == CHECK_ATTRIBUTE_VISIBILITY || kind == CHECK_ATTRIBUTE_NOCOMMON;
+                attributed[object <= tokens ? object : 0] |= attribute->ignored || harmless ? 0 : 1;
+                plain = plain && (attribute->ignored || kind != CHECK_ATTRIBUTE_ASM_LABEL || !variable);
+            }
+        }
+    }
+    for (uint32_t s = 0; plain && s < program->symbol_count && s + 1 < count; s += 1)
+    {
+        const uint32_t object = program->symbol_objects[s];
+        const uint32_t declaration = program->object_declarations[object];
+        const bool named = declaration != BUSTER_CHECK_NONE && declaration < tokens && !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND) &&
+                           input->declaration_kinds[declaration] == C_BINDING_OBJECT;
+        const bool own = named && object <= tokens && defined[object] != 0 && attributed[object] == 0 && access[s + 1] == BUSTER_TIER0_ACCESS_DIRECT &&
+                         !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL) && program->object_symbols[object] == s + 1;
+        const TypeId type = own ? input->declared_types[declaration] : 0;
+        const bool sized = own && type != 0 && type_is_complete(types, type) && (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) == 0;
+        const uint64_t size = sized ? type_size(types, type) : 0;
+        bytes[s + 1] = size < UINT32_MAX ? (uint32_t)size : UINT32_MAX;
+        *listed += size != 0;
+    }
+    return valid ? bytes : NULL;
+}
+
 // Body `b`'s code by Tier 1's pipeline (--tier1, check_tier1_compile) into run->codes[b], on its lane's arenas for it,
 // the code in its lane's scratch as Tier 0's is, with an explicit outcome and disposition. A naked
 // function's code is its templates'. Out of line, so that the plain emission carries none of it.
@@ -1892,6 +2571,11 @@ static __attribute__((noinline)) CheckTier1Outcome check_program_emit_tier1(Chec
     lane->tier1->summaries = run->tier1_inline != NULL && run->tier1_inline->arenas != NULL ? &run->tier1_inline->arenas[2 * (lane - run->lane_states)] : NULL;
     lane->tier1->schedule = run->lanes->tier1_schedule;
     lane->tier1->passes = run->lanes->tier1_passes;
+    lane->tier1->vectorize_volatile = run->vectorize_volatile;
+    lane->tier1->symbol_bytes = run->symbol_bytes;
+    lane->tier1->symbol_bytes_count = run->symbol_bytes != NULL ? run->access_count : 0;
+    lane->tier1->emitting_body = b;
+    lane->tier1->lowered = run->lowered;
     CheckTier1Outcome outcome = naked ? check_tier1_failure(CHECK_TIER1_NAKED, CHECK_TIER1_CAUSE_ADMISSION, BUSTER_CHECK_TIER1_NAKED, UINT32_MAX, 0) :
                                         check_tier1_compile(lane->tier1, function, check_program_result_class(function, program, b, false), target, run->scalar,
                                                             !run->lanes->tier1_no_rematerialize, run->lanes->tier1_gvn, run->verify, run->sources, lane->scratch,
@@ -1921,17 +2605,14 @@ static __attribute__((noinline)) CheckTier1Outcome check_program_emit_tier1(Chec
 #define BUSTER_CHECK_EMIT_SELECTANY 0x40u
 
 // The definitions of the unit's objects, an initializer's or a tentative one, for its symbols' commons: a pass over the
-// tokens that declare objects of static storage, few of a unit's, 64 at a time (check_program_object_access's scan; the
-// scalar path, `scalar`, takes every token), which only a unit with a common attribute, or compiled with -fcommon, pays
-// for.
-static void check_program_emit_commons(const CheckProgram* program, uint8_t* commons, bool scalar)
+// tokens that declare objects of static storage, few of a unit's, 64 at a time (check_program_object_access's scan),
+// which only a unit with a common attribute, or compiled with -fcommon, pays for.
+static void check_program_emit_commons(const CheckProgram* program, uint8_t* commons)
 {
-    (void)scalar;
     const CheckInput* input = program->input;
     for (uint32_t first = 0; first < input->token_count; first += 64)
     {
-        const uint64_t lanes = BUSTER_SCALAR_PATH(scalar) ? check_input_scan_all(first, input->token_count) :
-                                        check_input_scan_bit(input->declaration_bits, first, input->token_count, BUSTER_CHECK_BITS_STATIC);
+        const uint64_t lanes = check_input_scan_bit(input->declaration_bits, first, input->token_count, BUSTER_CHECK_BITS_STATIC);
         for (uint64_t selected = lanes; selected != 0; selected &= selected - 1)
         {
             const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
@@ -2018,99 +2699,192 @@ static void check_program_emit_lower_half(CheckEmitRun* run, CheckEmitLane* lane
     check_clock_lower(run->stage_clock, CHECK_CLOCK_LOWER_VALIDATE, part->lower.validate_ticks);
 }
 
+// A body between the steps of the code half (check_program_emit_code_half): its tier's outcome, and for one Tier 0
+// compiles the stream it compiles, the body's own or its splice's (`inlined`, #1398).
+typedef struct CheckEmitStep CheckEmitStep;
+struct CheckEmitStep
+{
+    const CheckProgramNaked* naked;
+    const Tier0Function* source;
+    Tier0Inlined inlined;
+    // Its place among the group's streams that Tier 0 compiles together (tier0_compile_batch), where it is one.
+    uint32_t slot;
+    bool unit_naked;
+    bool held;
+    bool tier1;
+    bool forbidden;
+    bool spliced;
+    bool batched;
+};
+
 // A lowered part's code on lane `lane`: each body's Tier 0 code, the lane's function access column given, and its code
-// after Tier 0 (check_program_emit_code) until one of them fails.
+// after Tier 0 (check_program_emit_code) until one of them fails. The bodies go a group at a time, in three steps (#2874):
+// each body's tier and the stream Tier 0 compiles for it, in order; Tier 0's code of the group's streams together, each
+// of its passes over every one of them before the next (tier0_compile_batch); then each body's code after Tier 0, in
+// order. With --tier1 a group is one body, so that a body's code is whole before the next one's tier
+// is decided, as it was. A group's later bodies are prepared, and compiled by Tier 0, before an earlier one's failure is
+// known: what they left is the failed part's, which a part that goes again makes anew.
 static void check_program_emit_code_half(CheckEmitRun* run, CheckEmitLane* lane, CheckEmitPart* part)
 {
     const uint32_t end = part->lower.end;
     part->tier0_failed = end;
     part->code_failed = end;
-    for (uint32_t b = part->lower.first; part->lower.stage == CHECK_LOWER_STAGE_NONE && part->tier0_failed == end && b < end; b += 1)
+    const uint32_t group = lane->tier1 != NULL ? 1 : BUSTER_TIER0_BATCH_JOBS;
+    uint32_t first = part->lower.first;
+    while (part->lower.stage == CHECK_LOWER_STAGE_NONE && part->tier0_failed == end && first < end)
     {
-        Tier0Function* function = &run->lowered->functions[b];
-        // A naked function's code is its templates' (check_program_asm_plan_naked), not its function's; one that takes
-        // directives is an assembled unit, which the merge publishes (check_program_emit_asm_unit).
-        const CheckProgramNaked* naked = run->lowered->asms.naked != 0 && run->lowered->asms.naked[b].planned ? run->lowered->asms.naked + b : 0;
-        // With --tier1, Tier 1's code where its pipeline takes the body (check_program_emit_tier1). A naked function
-        // whose templates take directives is an assembled unit, which remains an explicit admission refusal here.
-        const bool unit_naked = naked != 0 && naked->unit_assembled;
-        CheckTier1Outcome outcome = (CheckTier1Outcome){ 0 };
-        if (unit_naked)
+        CheckEmitStep steps[BUSTER_TIER0_BATCH_JOBS];
+        const Tier0Function* sources[BUSTER_TIER0_BATCH_JOBS];
+        Tier0Code compiled[BUSTER_TIER0_BATCH_JOBS];
+        uint32_t taken = 0;
+        uint32_t source_count = 0;
+        bool stopped = false;
+        while (!stopped && taken < group && first + taken < end)
         {
-            if (lane->tier1 != NULL)
+            const uint32_t b = first + taken;
+            CheckEmitStep* step = &steps[taken];
+            Tier0Function* function = &run->lowered->functions[b];
+            // A naked function's code is its templates' (check_program_asm_plan_naked), not its function's; one that takes
+            // directives is an assembled unit, which the merge publishes (check_program_emit_asm_unit).
+            const CheckProgramNaked* naked = run->lowered->asms.naked != 0 && run->lowered->asms.naked[b].planned ? run->lowered->asms.naked + b : 0;
+            // With --tier1, Tier 1's code where its pipeline takes the body (check_program_emit_tier1). A naked function
+            // whose templates take directives is an assembled unit, which remains an explicit admission refusal here.
+            const bool unit_naked = naked != 0 && naked->unit_assembled;
+            CheckTier1Outcome outcome = (CheckTier1Outcome){ 0 };
+            if (unit_naked)
             {
-                outcome = check_tier1_failure(CHECK_TIER1_NAKED, CHECK_TIER1_CAUSE_ADMISSION, BUSTER_CHECK_TIER1_NAKED, UINT32_MAX, 0);
-                outcome = check_tier1_policy(outcome, run->lanes->tier1_strict);
-                run->tier1_outcomes[b] = outcome;
-            }
-        }
-        else
-        {
-            outcome = lane->tier1 != NULL ? check_program_emit_tier1(run, lane, b, naked != 0) : (CheckTier1Outcome){ 0 };
-        }
-        // A candidate whose code waits for the last pass (#2541 step 2, check_tier1_inline_held; without --tier1, Tier 0's
-        // callee, #1398 step 3, check_tier0_inline_held): none yet, which the last pass makes where emitted code still
-        // refers to it, and the merge leaves out where none does.
-        if (outcome.held || (lane->tier1 == NULL && naked == 0 && run->tier0_inline != NULL && check_tier0_inline_held(run, b)))
-        {
-            run->codes[b] = (EmittedCode){ 0 };
-            run->bodies[b] = (CheckEmitBody){ .status = CHECK_PROGRAM_OK, .token = BUSTER_CHECK_NONE };
-            if (run->tier1_counts != NULL)
-            {
-                run->tier1_counts[b] = (CheckTier1Counts){ 0 };
-            }
-            continue;
-        }
-        const bool tier1 = outcome.category == CHECK_TIER1_SUCCESS;
-        const bool forbidden = outcome.fallback == CHECK_TIER1_FALLBACK_FORBIDDEN;
-        if (unit_naked)
-        {
-            if (!forbidden)
-            {
-                // Its code is its unit's entry atom, which the merge publishes; its length and start are known here for
-                // -g's rows, before the merge.
-                run->codes[b] = emitted_from_tier0(&naked->code, false, run->sources, true, lane->code);
-                CheckEmitBody* body = run->bodies + b;
-                *body = (CheckEmitBody){ .status = CHECK_PROGRAM_OK, .token = BUSTER_CHECK_NONE };
-                body->length = naked->unit.entry_atom != 0 ? naked->unit.link.atoms.size[naked->unit.entry_atom] : 0;
+                if (lane->tier1 != NULL)
+                {
+                    outcome = check_tier1_failure(CHECK_TIER1_NAKED, CHECK_TIER1_CAUSE_ADMISSION, BUSTER_CHECK_TIER1_NAKED, UINT32_MAX, 0);
+                    outcome = check_tier1_policy(outcome, run->lanes->tier1_strict);
+                    run->tier1_outcomes[b] = outcome;
+                }
             }
             else
             {
-                part->tier0_failed = b;
+                outcome = lane->tier1 != NULL ? check_program_emit_tier1(run, lane, b, naked != 0) : (CheckTier1Outcome){ 0 };
             }
-        }
-        else
-        {
-            if (!tier1 && !forbidden)
+            step->naked = naked;
+            step->unit_naked = unit_naked;
+            // A candidate whose code waits for the last pass (#2541 step 2, check_tier1_inline_held; without --tier1, Tier 0's
+            // callee, #1398 step 3, check_tier0_inline_held): none yet, which the last pass makes where emitted code still
+            // refers to it, and the merge leaves out where none does.
+            step->held = outcome.held || (lane->tier1 == NULL && naked == 0 && run->tier0_inline != NULL && check_tier0_inline_held(run, b));
+            step->tier1 = outcome.category == CHECK_TIER1_SUCCESS;
+            step->forbidden = outcome.fallback == CHECK_TIER1_FALLBACK_FORBIDDEN;
+            step->source = function;
+            step->spliced = false;
+            step->batched = false;
+            step->slot = 0;
+            if (!step->held && !unit_naked && !step->tier1 && !step->forbidden)
             {
-                // Tier 0's code as the emission takes it (emitted_from_tier0), with its frame's events where the tables
-                // are written: a naked function's templates have none.
                 // With Tier 0's inlining (#1398), the body's stream with its inline callees' calls spliced in, its code's
                 // entries and locals then put back in terms of its own (tier0_inline_code).
-                Tier0Inlined inlined;
-                const bool spliced = naked == 0 && lane->tier0_inline != NULL && check_tier0_inline_body(run, lane, b, lane->code, &inlined);
-                const Tier0Function* source = spliced ? &inlined.function : function;
-                Tier0Code compiled = naked != 0 ? naked->code : run->scalar ? tier0_compile_scalar(source, lane->code) : tier0_compile(source, lane->code);
-                if (spliced)
+                step->spliced = naked == 0 && lane->tier0_inline != NULL && check_tier0_inline_body(run, lane, b, lane->code, &step->inlined);
+                step->source = step->spliced ? &step->inlined.function : function;
+                step->batched = naked == 0;
+                if (step->batched)
                 {
-                    tier0_inline_code(&compiled, function, &inlined, lane->code);
+                    // Only the object pipeline places literal targets. Keep the published typed stream
+                    // usable by record-only consumers, including after an inline splice.
+                    if (step->source->x87_constant_count != 0)
+                    {
+                        if (!step->spliced)
+                        {
+                            step->inlined.function = *function;
+                        }
+                        step->inlined.function.pool_x87_constants = true;
+                        step->source = &step->inlined.function;
+                    }
+                    step->slot = source_count;
+                    sources[source_count] = step->source;
+                    source_count += 1;
                 }
-                // A body whose asm template returns (#1839) leaves its frame as its template does, which the verifier doesn't
-                // read, as it doesn't a naked function's; and so does one that moves a value into rsp (#1846, tier0_asm_stack).
-                run->codes[b] = emitted_from_tier0(&compiled, run->unwind && naked == 0, run->sources,
-                                                   naked != 0 || tier0_asm_leaves(source) || tier0_asm_stack(source),
-                                                   lane->code);
             }
-            check_clock_lap(run->stage_clock, CHECK_STAGE_TIER0);
-            if (forbidden || run->codes[b].error != TIER0_OK)
+            // A body the tier's policy forbids ends the part's code: none after it is prepared.
+            stopped = !step->held && step->forbidden;
+            taken += 1;
+        }
+        if (source_count != 0)
+        {
+            tier0_compile_batch(sources, source_count, lane->code, compiled);
+        }
+        check_clock_lap(run->stage_clock, CHECK_STAGE_TIER0);
+        for (uint32_t k = 0; k < taken && part->tier0_failed == end; k += 1)
+        {
+            const uint32_t b = first + k;
+            const CheckEmitStep* step = &steps[k];
+            const CheckProgramNaked* naked = step->naked;
+            if (step->held)
             {
-                part->tier0_failed = b;
+                run->codes[b] = (EmittedCode){ 0 };
+                run->bodies[b] = (CheckEmitBody){ .status = CHECK_PROGRAM_OK, .token = BUSTER_CHECK_NONE };
+                if (run->tier1_counts != NULL)
+                {
+                    run->tier1_counts[b] = (CheckTier1Counts){ 0 };
+                }
             }
-            else if (part->code_failed == end && !check_program_emit_code(run, lane, b))
+            else if (step->unit_naked)
             {
-                part->code_failed = b;
+                if (!step->forbidden)
+                {
+                    // Its code is its unit's entry atom, which the merge publishes; its length and start are known here for
+                    // -g's rows, before the merge.
+                    run->codes[b] = emitted_from_tier0(&naked->code, false, run->sources, true, lane->code);
+                    CheckEmitBody* body = run->bodies + b;
+                    *body = (CheckEmitBody){ .status = CHECK_PROGRAM_OK, .token = BUSTER_CHECK_NONE };
+                    body->length = naked->unit.entry_atom != 0 ? naked->unit.link.atoms.size[naked->unit.entry_atom] : 0;
+                }
+                else
+                {
+                    part->tier0_failed = b;
+                }
+            }
+            else
+            {
+                // The body's code where its batch left it, read in place; a naked function's templates' code is the
+                // body's own copy. Copied here and again to the lane, each copy's loads waited on the stores of the one
+                // before, which lay otherwise (#2874: 110 cycles a body on the 9700X).
+                Tier0Code own;
+                lane->frame_code = NULL;
+                if (!step->tier1 && !step->forbidden)
+                {
+                    // Tier 0's code as the emission takes it (emitted_from_tier0), with its frame's events where the tables
+                    // are written: a naked function's templates have none.
+                    const Tier0Function* function = &run->lowered->functions[b];
+                    const Tier0Function* source = step->source;
+                    Tier0Code* code = &compiled[step->slot];
+                    if (naked != 0)
+                    {
+                        own = naked->code;
+                        code = &own;
+                    }
+                    if (step->spliced)
+                    {
+                        tier0_inline_code(code, function, &step->inlined, lane->code);
+                    }
+                    // A body whose asm template returns (#1839) leaves its frame as its template does, which the verifier doesn't
+                    // read, as it doesn't a naked function's; and so does one that moves a value into rsp (#1846, tier0_asm_stack).
+                    // A frame of the fixed shape alone has no events: its descriptor is made from the frame at its final offsets
+                    // (check_program_emit_frame_checked).
+                    const bool direct = naked == 0 && emitted_tier0_frame_direct(code);
+                    run->codes[b] = emitted_from_tier0(code, run->unwind && naked == 0 && !direct, run->sources,
+                                                       naked != 0 || tier0_asm_leaves(source) || tier0_asm_stack(source), lane->code);
+                    run->codes[b].frame_direct = direct;
+                    lane->frame_code = code;
+                }
+                check_clock_lap(run->stage_clock, CHECK_STAGE_TIER0);
+                if (step->forbidden || run->codes[b].error != TIER0_OK)
+                {
+                    part->tier0_failed = b;
+                }
+                else if (part->code_failed == end && !check_program_emit_code(run, lane, b))
+                {
+                    part->code_failed = b;
+                }
             }
         }
+        first += taken;
     }
 }
 
@@ -2545,7 +3319,12 @@ static void check_program_emit_follow(LaneFlow* flow)
     void* argument = NULL;
     for (uint32_t round = lane_flow_next(flow, &argument); round != 0; round = lane_flow_next(flow, &argument))
     {
-        CheckEmitRun* run = check_deferred_follow(round, argument) ? NULL : argument;
+        const bool debug = round == BUSTER_CHECK_DEBUG_ROUND;
+        if (debug && argument != NULL)
+        {
+            check_debug_work_lane(argument);
+        }
+        CheckEmitRun* run = debug || check_deferred_follow(round, argument) ? NULL : argument;
         if (run != NULL && run->growth != NULL)
         {
             check_program_emit_admitted(run);
@@ -2891,20 +3670,30 @@ static bool check_program_share_take(CheckEmitShare* share, uint64_t* taken)
 // publish complete as soon as this one increments done, letting the owner reuse the run and its arenas.
 static void check_program_share_run(CheckEmitShare* share, uint64_t taken, uint32_t state)
 {
-    CheckEmitRun* run = share->run;
-    CheckEmitLane* lane = run->lane_states + state;
-    CheckEmitPart* part = run->parts + share->order[taken];
-    lane->ready = lane->prepared ? lane->ready : check_program_emit_lane_prepare(run, lane, state);
-    lane->prepared = true;
-    if (lane->ready)
+    uint32_t parts;
+    if (share->debug != NULL)
     {
-        check_program_emit_part(run, lane, part, (CheckEmitHalf)share->half);
+        CheckDebugWork* work = share->debug;
+        parts = work->count;
+        check_debug_work_part(work, (uint32_t)taken);
     }
     else
     {
-        check_program_emit_part_refused(part);
+        CheckEmitRun* run = share->run;
+        CheckEmitLane* lane = run->lane_states + state;
+        CheckEmitPart* part = run->parts + share->order[taken];
+        lane->ready = lane->prepared ? lane->ready : check_program_emit_lane_prepare(run, lane, state);
+        lane->prepared = true;
+        if (lane->ready)
+        {
+            check_program_emit_part(run, lane, part, (CheckEmitHalf)share->half);
+        }
+        else
+        {
+            check_program_emit_part_refused(part);
+        }
+        parts = run->part_count;
     }
-    const uint32_t parts = run->part_count;
     if (__atomic_add_fetch(&share->done, 1, __ATOMIC_ACQ_REL) == parts)
     {
         lane_publish(&share->complete, 2);
@@ -2935,6 +3724,7 @@ static void check_program_emit_shared(CheckEmitRun* run, CheckEmitBoard* board, 
     {
         const uint64_t epoch = (__atomic_load_n(&share->ticket, __ATOMIC_RELAXED) >> 32) + 1;
         share->run = run;
+        share->debug = NULL;
         share->order = run->orders[0];
         share->half = halves[h];
         __atomic_store_n(&share->done, 0, __ATOMIC_RELAXED);
@@ -2989,6 +3779,106 @@ static void check_program_emit_help(CheckEmitBoard* board, uint32_t index)
             lane_sleep(&board->generation, generation);
         }
     }
+}
+
+// Every debug part runs once, on the same workers that emitted the unit's code. A units board already owns its worker
+// budget, so a unit shares with those workers instead of starting a nested team. The share's epoch/complete handoff
+// protects the part storage until all helpers have stopped touching it, just as it protects code emission's arenas.
+static void check_debug_parallel_run(const CheckDebugParallel* parallel, CheckDebugWork* work)
+{
+    CheckProgramLanes* owner = parallel != NULL ? parallel->owner : NULL;
+    uint32_t lanes = parallel != NULL && parallel->lanes > 1 ? parallel->lanes : 1;
+    lanes = lanes < BUSTER_LANE_MAX_COUNT ? lanes : BUSTER_LANE_MAX_COUNT;
+    lanes = work->count < lanes ? work->count : lanes;
+    CheckEmitBoard* board = owner != NULL && owner->board != NULL && owner->board_lane < owner->board->lanes ? owner->board : NULL;
+    if (lanes > 1 && board != NULL)
+    {
+        CheckEmitShare* share = board->shares + owner->board_lane;
+        const uint64_t epoch = (__atomic_load_n(&share->ticket, __ATOMIC_RELAXED) >> 32) + 1;
+        share->run = NULL;
+        share->debug = work;
+        share->order = NULL;
+        __atomic_store_n(&share->done, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&share->complete, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&share->limit, epoch << 32 | work->count, __ATOMIC_RELEASE);
+        __atomic_store_n(&share->ticket, epoch << 32, __ATOMIC_RELEASE);
+        lane_advance(&board->generation);
+        uint64_t taken = 0;
+        while (check_program_share_take(share, &taken))
+        {
+            check_program_share_run(share, taken, 0);
+            if (owner->board_pause_microseconds != 0)
+            {
+                const struct timespec pause = { .tv_sec = 0, .tv_nsec = (long)owner->board_pause_microseconds * 1000 };
+                nanosleep(&pause, NULL);
+            }
+        }
+        lane_wait(&share->complete, 0);
+    }
+    else if (lanes > 1 && owner != NULL && owner->flow != NULL && lane_flow_lanes(owner->flow) > 1)
+    {
+        lane_flow_round_begin(owner->flow, BUSTER_CHECK_DEBUG_ROUND, work, lanes);
+        check_debug_work_lane(work);
+        lane_flow_round_end(owner->flow);
+    }
+    else if (lanes > 1 && (owner == NULL || owner->flow == NULL))
+    {
+        const bool started = lane_run(lanes, check_debug_work_lane, work, owner != NULL ? owner->cpus : NULL);
+        if (!started)
+        {
+            check_debug_work_lane(work);
+        }
+    }
+    else
+    {
+        check_debug_work_lane(work);
+    }
+}
+
+// The driver's debug build selects workers by the emission's existing body-token rule. A single-source flow leases
+// its extra workers through both debug rounds; a unit on the board uses only workers its enclosing units round has
+// already leased. Small inputs and unavailable workers run the original one-lane producer without partition storage.
+static bool check_program_debug_build(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
+                                      Arena* arena, Arena* scratch, CheckProgramLanes* lanes)
+{
+    const uint32_t bodies = program->body_count;
+    uint64_t total = 0;
+    uint64_t largest = 0;
+    for (uint32_t b = 0; lanes != NULL && lanes->lanes > 1 && b < bodies; b += 1)
+    {
+        const uint32_t opening = program->bodies[b].opening;
+        const uint64_t tokens = (uint64_t)parser->tree.parents[opening] - opening + 1;
+        total += tokens;
+        largest = tokens > largest ? tokens : largest;
+    }
+    const uint64_t paid = lanes != NULL && lanes->every_lane ? UINT64_MAX :
+                             1 + (total > 2 * largest ? total - 2 * largest : 0) / BUSTER_CHECK_EMIT_LANE_TOKENS;
+    uint32_t active = lanes != NULL && lanes->lanes > 1 ? lanes->lanes : 1;
+    active = active < BUSTER_LANE_MAX_COUNT ? active : BUSTER_LANE_MAX_COUNT;
+    const uint32_t body_limit = bodies != 0 ? bodies : 1;
+    active = body_limit < active ? body_limit : active;
+    active = paid < active ? (uint32_t)paid : active;
+    CheckEmitBoard* board = lanes != NULL && lanes->board != NULL && lanes->board_lane < lanes->board->lanes ? lanes->board : NULL;
+    if (active > 1 && board != NULL)
+    {
+        const uint32_t taking = __atomic_load_n(&board->taking, __ATOMIC_ACQUIRE);
+        const uint32_t available = taking < board->lanes ? 1 + board->lanes - taking : 1;
+        active = available < active ? available : active;
+    }
+    else if (active > 1 && lanes->flow != NULL)
+    {
+        const uint32_t started = lane_flow_lanes(lanes->flow);
+        active = started < active ? started : active;
+    }
+    WorkerBudgetLease lease = { .control = -1, .reply = -1, .child = -1 };
+    if (active > 1 && board == NULL && lanes->budget != NULL)
+    {
+        active = worker_budget_acquire(lanes->budget, active, &lease);
+    }
+    const CheckDebugParallel parallel = { .owner = lanes, .lanes = active };
+    const bool valid = check_debug_build_parallel(debug, program, rows, parser, pp, arena, scratch, &parallel);
+    const bool returned = worker_budget_release(&lease);
+    return valid && returned;
 }
 
 // The asm templates' names' symbols (CheckProgramAsms.names), into `symbols`, by name: another name's the program's
@@ -3054,7 +3944,7 @@ static bool check_program_emit_asm_symbols(const CheckProgram* program, const Pa
     {
         const uint32_t declaration = program->object_declarations[program->symbol_objects[s]];
         const String8 renamed = symbol_names[s + 1];
-        // The names the source gives (check_program_emit_given_name's): not a literal's, a compound literal's or a
+        // The names the source gives (check_program_emit_timed's given names): not a literal's, a compound literal's or a
         // block-scope static's, which the emission makes.
         const bool given = declaration != BUSTER_CHECK_NONE && !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND) &&
                            !(renamed.length == 0 && check_sparse_get(input->declaration_bodies, declaration) != BUSTER_CHECK_NONE && check_input_linkage(input->declaration_bits, declaration) == 0);
@@ -3169,6 +4059,22 @@ static uint64_t check_program_emit_marked(const EmittedCode* code)
     return marked;
 }
 
+// -fcf-protection's note (#3570, CheckProgramCode.property_atom): an atom of 32 read-only bytes, 8-byte aligned, one
+// note of the System V gABI's layout (namesz 4, descsz 16, type NT_GNU_PROPERTY_TYPE_0, name "GNU") whose one property,
+// GNU_PROPERTY_X86_FEATURE_1_AND, has the code's bits: IBT (1) where its indirect branches' targets are marked
+// (-fcf-protection=branch), SHSTK (2) where its returns keep the shadow stack's rules (=return, which every code of
+// Tier 0's and Tier 1's does: no return address is written but by a call), both for =full, padded to 8 bytes, as clang's
+// X86AsmPrinter writes it. A linker sets the output's feature where every input has it. Returns false for no room.
+static bool check_program_emit_property(CheckProgramCode* result, const CheckProgram* program, Arena* bytes)
+{
+    const uint32_t words[8] = { 4, 16, 5, 0x00554e47u, 0xc0000002u, 4, program->cf_protection, 0 };
+    uint8_t* note = arena_push(bytes, sizeof(words), 8);
+    const AtomId atom = note != 0 ? link_add_atom(&result->link, BUSTER_LINK_CLASS_RODATA, 3, sizeof(words), memcpy(note, words, sizeof(words)), 0) : 0;
+    result->property_atom = atom;
+    result->status = atom != 0 ? result->status : CHECK_PROGRAM_RESOURCE;
+    return atom != 0;
+}
+
 // Body `b`'s patchable_function_entry entry (#1447), its function's atom `function` published: its label
 // (CheckProgramCode.patchable_symbol_base's next) defined at the atom's start, where its NOP sled begins, and an 8-byte
 // atom of writable data, zero, whose absolute fixup (R_X86_64_64 in an object, a relative relocation in a PIE) points there,
@@ -3216,9 +4122,28 @@ static uint32_t check_program_emit_asm_name(const CheckProgramAsms* asms, String
 // atom and its section descriptor. False for an arena without room or an inconsistent unit.
 // With `omit_frames`, the unit's .eh_frame atom, its symbols and its fixups are left out: a naked function's frame rows
 // are the emission's unwind entry instead (#1848, CheckProgramNaked.frame_rows).
+typedef struct CheckAsmPlacedFixup CheckAsmPlacedFixup;
+struct CheckAsmPlacedFixup
+{
+    int64_t addend;
+    uint32_t offset;
+    SymbolId target;
+    uint8_t kind;
+};
+
+typedef struct CheckAsmPlacement CheckAsmPlacement;
+struct CheckAsmPlacement
+{
+    AtomId atom;
+    uint32_t offset;
+    CheckAsmPlacedFixup* fixups;
+    uint32_t count;
+    uint32_t capacity;
+};
+
 static bool check_program_emit_asm_unit(CheckProgramCode* result, const CheckProgramAsms* asms, const AsmResult* unit, const SymbolId* asm_symbols,
                                         SymbolId symbol, AtomId* atoms, ObjectAtomSection* sections, uint32_t* section_count, Arena* bytes, Arena* scratch,
-                                        AtomId* entry_atom, uint8_t** entry_bytes, uint64_t* entry_length, bool omit_frames)
+                                        AtomId* entry_atom, uint8_t** entry_bytes, uint64_t* entry_length, bool omit_frames, CheckAsmPlacement* placed)
 {
     const Link* source = &unit->link;
     const uint64_t mark = scratch->length;
@@ -3240,6 +4165,14 @@ static bool check_program_emit_asm_unit(CheckProgramCode* result, const CheckPro
         {
             continue;
         }
+        if (placed != NULL && a == unit->entry_atom)
+        {
+            mapped[a] = placed->atom;
+            valid = placed->atom != 0 && placed->atom < result->link.atoms.count &&
+                    placed->offset <= result->link.atoms.size[placed->atom] &&
+                    source->atoms.size[a] <= result->link.atoms.size[placed->atom] - placed->offset;
+            continue;
+        }
         const uint64_t size = source->atoms.size[a];
         const bool zero = link_class_is_zero_fill(class);
         uint8_t* copy = size != 0 && !zero ? arena_push(bytes, size, 16) : 0;
@@ -3250,6 +4183,17 @@ static bool check_program_emit_asm_unit(CheckProgramCode* result, const CheckPro
         }
         mapped[a] = valid ? link_add_atom(&result->link, class, source->atoms.alignment_log2[a], size, copy, 0) : 0;
         valid = mapped[a] != 0;
+        if (valid && result->assembly_code != NULL && a < unit->record_span_count)
+        {
+            const AsmRecordSpan* span = &unit->record_spans[a];
+            valid = mapped[a] < result->assembly_code_count;
+            if (valid)
+            {
+                result->assembly_code[mapped[a]].records = span->records;
+                result->assembly_code[mapped[a]].offsets = span->offsets;
+                result->assembly_code[mapped[a]].count = span->count;
+            }
+        }
         if (valid && atoms != 0 && sections != 0)
         {
             atoms[*section_count] = mapped[a];
@@ -3261,6 +4205,7 @@ static bool check_program_emit_asm_unit(CheckProgramCode* result, const CheckPro
     {
         const uint32_t atom = source->symbols.atom[s];
         const bool defined = atom != 0;
+        const uint64_t value = source->symbols.value[s] + (placed != NULL && atom == unit->entry_atom ? placed->offset : 0);
         if (defined && atom < source->atoms.count && mapped[atom] == 0)
         {
             // An omitted .eh_frame's own label.
@@ -3271,7 +4216,7 @@ static bool check_program_emit_asm_unit(CheckProgramCode* result, const CheckPro
         {
             // A numeric label or `.`: an unnamed local symbol, defined at its atom.
             symbols[s] = defined && atom < source->atoms.count ?
-                         link_add_symbol(&result->link, 0, mapped[atom], source->symbols.value[s], source->symbols.size[s],
+                         link_add_symbol(&result->link, 0, mapped[atom], value, source->symbols.size[s],
                                          BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_PROGRAM) :
                          0;
             valid = symbols[s] != 0;
@@ -3300,7 +4245,7 @@ static bool check_program_emit_asm_unit(CheckProgramCode* result, const CheckPro
             }
             else if (valid && defined)
             {
-                valid = atom < source->atoms.count && link_define_symbol(&result->link, symbols[s], mapped[atom], source->symbols.value[s], source->symbols.size[s]);
+                valid = atom < source->atoms.count && link_define_symbol(&result->link, symbols[s], mapped[atom], value, source->symbols.size[s]);
                 if (valid)
                 {
                     result->link.symbols.source[symbols[s]] = BUSTER_LINK_SOURCE_PROGRAM;
@@ -3320,15 +4265,31 @@ static bool check_program_emit_asm_unit(CheckProgramCode* result, const CheckPro
         {
             const FixupId fixup = begin + f;
             const SymbolId target = source->fixups.target[fixup] < source->symbols.count ? symbols[source->fixups.target[fixup]] : 0;
-            valid = target != 0 && link_add_fixup(&result->link, mapped[a], source->fixups.offset[fixup], source->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND,
-                                                   target, link_fixup_addend(source, fixup)) != 0;
+            if (placed != NULL && a == unit->entry_atom)
+            {
+                valid = target != 0 && placed->count < placed->capacity;
+                if (valid)
+                {
+                    placed->fixups[placed->count++] = (CheckAsmPlacedFixup){
+                        .addend = link_fixup_addend(source, fixup),
+                        .offset = placed->offset + source->fixups.offset[fixup],
+                        .target = target,
+                        .kind = source->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND,
+                    };
+                }
+            }
+            else
+            {
+                valid = target != 0 && link_add_fixup(&result->link, mapped[a], source->fixups.offset[fixup], source->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND,
+                                                       target, link_fixup_addend(source, fixup)) != 0;
+            }
         }
     }
     if (valid && unit->entry_atom != 0 && unit->entry_atom < source->atoms.count)
     {
         *entry_atom = mapped[unit->entry_atom];
-        *entry_bytes = result->link.atoms.bytes[*entry_atom];
-        *entry_length = result->link.atoms.size[*entry_atom];
+        *entry_bytes = placed != NULL ? result->link.atoms.bytes[*entry_atom] + placed->offset : result->link.atoms.bytes[*entry_atom];
+        *entry_length = placed != NULL ? source->atoms.size[unit->entry_atom] : result->link.atoms.size[*entry_atom];
     }
     valid = valid && *entry_atom != 0;
     if (valid && symbol != 0)
@@ -3338,6 +4299,81 @@ static bool check_program_emit_asm_unit(CheckProgramCode* result, const CheckPro
         {
             result->link.symbols.source[symbol] = BUSTER_LINK_SOURCE_PROGRAM;
         }
+    }
+    arena_pop_to(scratch, mark);
+    return valid;
+}
+
+static int check_program_asm_fixup_order(const void* left, const void* right)
+{
+    const CheckAsmPlacedFixup* a = left;
+    const CheckAsmPlacedFixup* b = right;
+    return (a->offset > b->offset) - (a->offset < b->offset);
+}
+
+// A function's ordinary fixups and the byte templates' fixups interleave. Hold the ordinary ones while the units'
+// side sections are published, then append the merged, offset-ordered function fixups as one contiguous atom range.
+// No other atom has been added since link_add_code_fixups wrote the ordinary range.
+static bool check_program_emit_asm_placed(CheckProgramCode* result, const CheckProgramAsms* asms, const EmittedCode* code, const CheckEmitBody* body,
+                                         const SymbolId* asm_symbols, AtomId atom, uint32_t wide_mark, Arena* bytes, Arena* scratch)
+{
+    const uint64_t mark = scratch->length;
+    Link* link = &result->link;
+    const uint32_t ordinary = link->atoms.fixup_count[atom];
+    const uint32_t begin = ordinary != 0 ? link->atoms.fixup_begin[atom] : link->fixups.count;
+    uint64_t capacity = ordinary;
+    for (uint32_t k = 0; k < code->asm_label_count; k += 1)
+    {
+        const uint32_t name = code->asm_label_names[k];
+        const uint32_t p = name - asms->name_count;
+        if (body->asm_offsets[k] != UINT32_MAX && name >= asms->name_count && p < asms->plan_count && asms->plans[p].inline_unit)
+        {
+            const AsmResult* unit = &asms->plans[p].unit;
+            capacity += unit->link.atoms.fixup_count[unit->entry_atom];
+        }
+    }
+    CheckAsmPlacedFixup* fixups = capacity != 0 && capacity <= UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckAsmPlacedFixup, capacity) : NULL;
+    bool valid = (capacity == 0 || fixups != NULL) && (uint64_t)begin + ordinary == link->fixups.count;
+    for (uint32_t f = 0; valid && f < ordinary; f += 1)
+    {
+        const uint32_t source = begin + f;
+        fixups[f] = (CheckAsmPlacedFixup){
+            .addend = link_fixup_addend(link, source),
+            .offset = link->fixups.offset[source],
+            .target = link->fixups.target[source],
+            .kind = link->fixups.kind[source] & BUSTER_LINK_FIXUP_KIND,
+        };
+    }
+    CheckAsmPlacement placed = { .atom = atom, .fixups = fixups, .count = ordinary, .capacity = (uint32_t)capacity };
+    if (valid)
+    {
+        link->fixups.count = begin;
+        link->fixups.wide_count = wide_mark;
+        link->atoms.fixup_count[atom] = 0;
+        link->atoms.fixup_begin[atom] = 0;
+    }
+    for (uint32_t k = 0; valid && k < code->asm_label_count; k += 1)
+    {
+        const uint32_t name = code->asm_label_names[k];
+        const uint32_t p = name - asms->name_count;
+        if (body->asm_offsets[k] != UINT32_MAX && name >= asms->name_count && p < asms->plan_count && asms->plans[p].inline_unit)
+        {
+            AtomId entry_atom = 0;
+            uint8_t* entry_bytes = NULL;
+            uint64_t entry_length = 0;
+            placed.offset = body->asm_offsets[k];
+            valid = check_program_emit_asm_unit(result, asms, &asms->plans[p].unit, asm_symbols, 0, result->unit_atoms, result->unit_sections,
+                                                &result->unit_atom_count, bytes, scratch, &entry_atom, &entry_bytes, &entry_length, false, &placed);
+        }
+    }
+    if (valid && placed.count > 1)
+    {
+        qsort(fixups, placed.count, sizeof(CheckAsmPlacedFixup), check_program_asm_fixup_order);
+    }
+    for (uint32_t f = 0; valid && f < placed.count; f += 1)
+    {
+        const CheckAsmPlacedFixup fixup = fixups[f];
+        valid = link_add_fixup(link, atom, fixup.offset, fixup.kind, fixup.target, fixup.addend) != 0;
     }
     arena_pop_to(scratch, mark);
     return valid;
@@ -3506,18 +4542,12 @@ static UnwindError check_asm_unit_frame(uint32_t saved, uint32_t frame, uint32_t
     return UNWIND_ERROR_INVALID;
 }
 
-// The objects the unit defines, a byte per object in `defined` (1 where it does), and how Tier 0 reaches each of the
-// program's symbols, `access` 1 to symbol_count (Tier0Function.symbol_access): a symbol this unit doesn't define may be a
-// shared library's, which the direct path, without copy relocations, reaches only through its GOT slot (an executable's
-// writer relaxes the load where the symbol is in the image), and a thread-local is the image's by local-exec, or
-// another's by initial-exec. The unit defines its bodies' functions, the objects it defines or tentatively defines (as
-// check_data_prepare selects them), its aliases and ifuncs (#147), its literals and whatever has no external linkage
-// but a weakref's own symbol, a weak reference to another's name (check_program_alias_external). The emission's column
-// (check_program_emit_lanes) and check_program_access's share it. The objects it defines are found among the tokens
-// that define or tentatively define, few of a unit's (#592), 64 at a time (the scalar path, `scalar`, takes every token).
-static void check_program_object_access(const CheckProgram* program, uint8_t* access, uint8_t* defined, bool scalar)
+// The objects the unit defines, a byte per symbol's object in `defined` (1 where it does): its bodies' functions, the
+// objects it defines or tentatively defines (as check_data_prepare selects them), its aliases and ifuncs (#147) and its
+// multiversioning's dispatchers and resolved groups (#1447, #1838). The objects it defines are found among the tokens that
+// define or tentatively define, few of a unit's (#592), 64 at a time.
+static void check_program_defined_objects(const CheckProgram* program, uint8_t* defined)
 {
-    (void)scalar;
     const CheckInput* input = program->input;
     // Only symbols' objects are consumed below or by the linker's external-name collection.
     for (uint32_t s = 0; s < program->symbol_count; s += 1)
@@ -3528,18 +4558,29 @@ static void check_program_object_access(const CheckProgram* program, uint8_t* ac
     {
         defined[program->bodies[b].object] = 1;
     }
+    // The static objects' defining declarations: of each 64 tokens, those with the static bit and a definition's or a
+    // tentative one's, an object's, by two masked byte loads and compares; then of the few found, by 16, those that declare
+    // themselves (#3393).
+    const __m512i lanes16 = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     for (uint32_t first = 0; first < input->token_count; first += 64)
     {
-        const uint64_t lanes = BUSTER_SCALAR_PATH(scalar) ? check_input_scan_all(first, input->token_count) :
-                                        check_input_scan_bit(input->declaration_bits, first, input->token_count, BUSTER_CHECK_BITS_STATIC);
-        for (uint64_t selected = lanes; selected != 0; selected &= selected - 1)
+        const __mmask64 present = _bzhi_u64(~0ull, input->token_count - first < 64 ? input->token_count - first : 64);
+        const __m512i bits = _mm512_maskz_loadu_epi8(present, input->declaration_bits + first);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(present, input->declaration_kinds + first);
+        const __mmask64 statics = _mm512_mask_test_epi8_mask(present, bits, _mm512_set1_epi8((char)BUSTER_CHECK_BITS_STATIC));
+        const __mmask64 defining = _mm512_mask_test_epi8_mask(statics, bits, _mm512_set1_epi8((char)(BUSTER_CHECK_BITS_DEFINED | BUSTER_CHECK_BITS_TENTATIVE)));
+        const uint64_t candidates = _mm512_mask_cmpeq_epi8_mask(defining, kinds, _mm512_set1_epi8((char)C_BINDING_OBJECT));
+        for (uint32_t part = 0; candidates != 0 && part < 64; part += 16)
         {
-            const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
-            const uint32_t object = input->objects[token];
-            if (check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_STATIC) && input->declarations[token] == token && object < program->object_count && input->declaration_kinds[token] == C_BINDING_OBJECT &&
-                (check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_DEFINED) || check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_TENTATIVE)))
+            const __mmask16 lanes = (__mmask16)(candidates >> part);
+            const uint32_t base = first + part;
+            const __m512i tokens = _mm512_add_epi32(lanes16, _mm512_set1_epi32((int)base));
+            const __mmask16 own = _mm512_mask_cmpeq_epi32_mask(lanes, _mm512_maskz_loadu_epi32(lanes, input->declarations + base), tokens);
+            const __m512i objects = _mm512_maskz_loadu_epi32(own, input->objects + base);
+            const __mmask16 found = _mm512_mask_cmplt_epu32_mask(own, objects, _mm512_set1_epi32((int)program->object_count));
+            for (uint32_t selected = found; selected != 0; selected &= selected - 1)
             {
-                defined[object] = 1;
+                defined[input->objects[base + (uint32_t)__builtin_ctz(selected)]] = 1;
             }
         }
     }
@@ -3563,8 +4604,21 @@ static void check_program_object_access(const CheckProgram* program, uint8_t* ac
         defined[group->body] |= group->body != 0 && defined[group->clones];
         defined[group->clones] = group->clones != 0 ? group->resolved : defined[group->clones];
     }
+}
+
+// The objects the unit defines (check_program_defined_objects, in `defined`) and how Tier 0 reaches each of the
+// program's symbols, `access` 1 to symbol_count (Tier0Function.symbol_access): a symbol this unit doesn't define may be a
+// shared library's, which the direct path, without copy relocations, reaches only through its GOT slot (an executable's
+// writer relaxes the load where the symbol is in the image), and a thread-local is the image's by local-exec, or
+// another's by initial-exec. The unit's own are what it defines, its literals and whatever has no external linkage but a
+// weakref's own symbol, a weak reference to another's name (check_program_alias_external). The emission's column
+// (check_program_emit_lanes) and check_program_access's share it.
+static void check_program_object_access(const CheckProgram* program, uint8_t* access, uint8_t* defined)
+{
+    check_program_defined_objects(program, defined);
     for (uint32_t s = 0; s < program->symbol_count; s += 1)
     {
+        check_program_emit_prefetch_symbol(program, NULL, NULL, s);
         const uint32_t object = program->symbol_objects[s];
         const uint32_t declaration = program->object_declarations[object];
         const bool literal = declaration == BUSTER_CHECK_NONE || check_input_bit(program->input->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND);
@@ -3573,10 +4627,183 @@ static void check_program_object_access(const CheckProgram* program, uint8_t* ac
         const bool internal = !literal && !defined[object] && check_input_linkage(program->input->declaration_bits, declaration) != 2;
         const bool external = internal && program->alias_count != 0 &&
                               (check_program_alias_external(program, object) || check_program_alias_weak_target(program, object));
-        const bool own = literal || defined[object] || (check_input_linkage(program->input->declaration_bits, declaration) != 2 && !external);
+        // A strong hidden or protected reference in the private-extern visibility table resolves in this linkage unit.
+        // A weak reference carries the weak bit and keeps its GOT access.
+        const uint8_t reference = program->private_reference_visibility != NULL ? program->private_reference_visibility[object] : 0;
+        const bool local = reference == (BUSTER_LINK_SYMBOL_HIDDEN >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) + 1 ||
+                           reference == (BUSTER_LINK_SYMBOL_PROTECTED >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) + 1;
+        const bool own = literal || defined[object] || local || (check_input_linkage(program->input->declaration_bits, declaration) != 2 && !external);
         const bool thread_local = !literal && check_input_bit(program->input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
-        access[s + 1] = thread_local ? (own ? BUSTER_TIER0_ACCESS_LOCAL_EXEC : BUSTER_TIER0_ACCESS_INITIAL_EXEC) : own ? BUSTER_TIER0_ACCESS_DIRECT : BUSTER_TIER0_ACCESS_GOT;
+        // In position-independent code (#2101), a definition another module may preempt is reached as one the unit
+        // doesn't define (check_program_preemptible), and a thread-local never by local-exec, which no shared library
+        // has: the lowering makes its accesses general- or local-dynamic (check_lower_tls), and initial-exec is what
+        // any it left would take.
+        const bool reached = own && !(program->pic && check_program_preemptible(program, object, defined[object] != 0));
+        const uint8_t exec = reached && !program->pic ? BUSTER_TIER0_ACCESS_LOCAL_EXEC : BUSTER_TIER0_ACCESS_INITIAL_EXEC;
+        access[s + 1] = thread_local ? exec : reached ? BUSTER_TIER0_ACCESS_DIRECT : BUSTER_TIER0_ACCESS_GOT;
     }
+}
+
+// Position-independent code's thread-locals' accessors (#2101, check_lower_tls): each thread-local a live body reaches
+// (`codes`' references of CheckLowerShared.provisional_tls + s, but a dead body's or a naked function's, whose references
+// are its templates' names) gets one, a local function of the unit, `symbols[s]` its symbol, made in symbol order after
+// the link's, with a name a source can't spell; `symbols` is null where none is reached. Returns false for a failed
+// allocation or symbol.
+static bool check_program_emit_tls_symbols(Link* link, const CheckProgram* program, const CheckLowerShared* shared, const EmittedCode* codes, uint32_t count,
+                                           const uint8_t* dead, const CheckProgramAsms* asms, bool binding, Arena* scratch, SymbolId** symbols)
+{
+    SymbolId* made = BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, (uint64_t)program->symbol_count + 1);
+    bool valid = made != NULL;
+    bool reached = false;
+    if (valid)
+    {
+        memset(made, 0, ((uint64_t)program->symbol_count + 1) * sizeof(SymbolId));
+    }
+    for (uint32_t b = 0; valid && b < count; b += 1)
+    {
+        const bool skipped = (dead != NULL && dead[b] != 0) || (asms->naked != 0 && asms->naked[b].planned);
+        for (uint32_t i = 0; !skipped && i < codes[b].reference_count; i += 1)
+        {
+            const uint64_t variable = (uint64_t)codes[b].references[i].target - shared->provisional_tls;
+            if (variable <= program->symbol_count && shared->tls_models[variable] != 0)
+            {
+                made[variable] = 1;
+                reached = true;
+            }
+        }
+    }
+    uint32_t index = 0;
+    for (uint32_t v = 1; valid && reached && v <= program->symbol_count; v += 1)
+    {
+        if (made[v] != 0)
+        {
+            char spelling[48];
+            const uint32_t length = BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_tls_", index);
+            const NameId name = link_add_name(link, (const uint8_t*)spelling, (uint32_t)length);
+            const SymbolId symbol = name != 0 ? link_add_symbol(link, name, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_FUNCTION,
+                                                                 binding ? BUSTER_LINK_SOURCE_PROGRAM : BUSTER_LINK_SOURCE_NONE) : 0;
+            valid = symbol != 0;
+            made[v] = symbol;
+            index += 1;
+        }
+    }
+    *symbols = valid && reached ? made : NULL;
+    return valid;
+}
+
+// The accessors' code (#2101): each reached thread-local's (`symbols`, check_program_emit_tls_symbols) as clang's -fPIC
+// sequence of its model (CheckLowerShared.tls_models), in a function of its own that returns the thread-local's address
+// in rax, which check_lower_tls's call takes:
+//
+//     sub rsp, 8                                ; the stack aligned for the call
+//   general-dynamic, one another module may preempt:
+//     data16 lea rdi, [rip + x@tlsgd]           ; TLSGD
+//     data16 data16 rex.W call __tls_get_addr   ; PLT32
+//   local-dynamic, the unit's own:
+//     lea rdi, [rip + x@tlsld]                  ; TLSLD
+//     call __tls_get_addr                       ; PLT32
+//     lea rax, [rax + x@dtpoff]                 ; DTPOFF32
+//     add rsp, 8
+//     ret
+//
+// The 16 and 12 bytes of each access are the ones every linker relaxes whole (executable_relax_tls), so that an
+// executable linked from these objects reaches the thread-local by initial- or local-exec. `tls_get_addr` is the
+// runtime function's symbol (CHECK_LOWER_RUNTIME_TLS_GET_ADDR). With `frames`, each accessor's unwind entry from it on,
+// in symbol order, and its symbol in `frame_symbols`: the CFA at rsp + 16 after the sub, at rsp + 8 again for the ret;
+// `*frame_count` how many. Returns false with `code`'s status and reason set.
+static bool check_program_emit_tls_atoms(CheckProgramCode* code, const CheckProgram* program, const uint8_t* models, const SymbolId* symbols, SymbolId tls_get_addr,
+                                         UnwindFunction* frames, SymbolId* frame_symbols, uint32_t* frame_count, Arena* bytes, Arena* output)
+{
+    static const uint8_t general[] = { 0x48, 0x83, 0xec, 0x08, 0x66, 0x48, 0x8d, 0x3d, 0, 0, 0, 0, 0x66, 0x66, 0x48, 0xe8, 0, 0, 0, 0, 0x48, 0x83, 0xc4, 0x08, 0xc3 };
+    static const uint8_t local[] = { 0x48, 0x83, 0xec, 0x08, 0x48, 0x8d, 0x3d, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x48, 0x8d, 0x80, 0, 0, 0, 0, 0x48, 0x83, 0xc4, 0x08, 0xc3 };
+    Link* link = &code->link;
+    bool valid = tls_get_addr != 0;
+    *frame_count = 0;
+    for (uint32_t v = 1; valid && v <= program->symbol_count; v += 1)
+    {
+        if (symbols[v] != 0)
+        {
+            const bool own = models[v] == BUSTER_CHECK_LOWER_TLS_LOCAL;
+            const uint32_t size = own ? (uint32_t)sizeof(local) : (uint32_t)sizeof(general);
+            uint8_t* text = arena_push(bytes, size, 16);
+            const AtomId atom = text != NULL ? link_add_atom(link, BUSTER_LINK_CLASS_TEXT, 4, size, memcpy(text, own ? local : general, size), 0) : 0;
+            valid = atom != 0 && link_add_fixup(link, atom, own ? 7 : 8, own ? BUSTER_LINK_FIXUP_TLSLD : BUSTER_LINK_FIXUP_TLSGD, v, -4) != 0 &&
+                    link_add_fixup(link, atom, own ? 12 : 16, BUSTER_LINK_FIXUP_CALL, tls_get_addr, -4) != 0 &&
+                    (!own || link_add_fixup(link, atom, 19, BUSTER_LINK_FIXUP_DTPOFF32, v, 0) != 0) && link_define_symbol(link, symbols[v], atom, 0, size);
+            if (valid)
+            {
+                link->symbols.source[symbols[v]] = BUSTER_LINK_SOURCE_PROGRAM;
+            }
+            if (valid && code->assembly_code != NULL)
+            {
+                // Keep the selected instructions for -S. The general-dynamic ABI's redundant data16/rex prefixes
+                // remain byte gaps between these records, so reassembly retains the exact 16-byte relaxation window.
+                const uint32_t count = own ? 6 : 5;
+                X86Instruction* records = BUSTER_ARENA_PUSH_ARRAY(output, X86Instruction, count);
+                uint32_t* offsets = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, count);
+                valid = records != NULL && offsets != NULL && atom < code->assembly_code_count;
+                if (valid)
+                {
+                    const X86Instruction add = {
+                        .form = X86_FORM_ADD_RM64_IMM8,
+                        .rm = X86_REGISTER_RSP,
+                        .immediate = 8,
+                    };
+                    const X86Instruction ret = {
+                        .form = X86_FORM_RET,
+                    };
+                    records[0] = (X86Instruction){
+                        .form = X86_FORM_SUB_RM64_IMM8,
+                        .rm = X86_REGISTER_RSP,
+                        .immediate = 8,
+                    };
+                    records[1] = (X86Instruction){
+                        .form = X86_FORM_LEA_R64_M | BUSTER_X86_FORM_FIXUP,
+                        .reg = X86_REGISTER_RDI,
+                        .mode = BUSTER_X86_MEMORY_RIP,
+                    };
+                    records[2] = (X86Instruction){
+                        .form = X86_FORM_CALL_REL32 | BUSTER_X86_FORM_FIXUP,
+                    };
+                    records[3] = own ? (X86Instruction){
+                        .form = X86_FORM_LEA_R64_M | BUSTER_X86_FORM_FIXUP,
+                        .reg = X86_REGISTER_RAX,
+                        .rm = X86_REGISTER_RAX,
+                        .mode = BUSTER_X86_MEMORY_BASE | BUSTER_X86_MODE_DISP32,
+                    } : add;
+                    records[4] = own ? add : ret;
+                    if (own)
+                    {
+                        records[5] = ret;
+                    }
+                    static const uint32_t general_offsets[] = { 0, 5, 15, 20, 24 };
+                    static const uint32_t local_offsets[] = { 0, 4, 11, 16, 23, 27 };
+                    memcpy(offsets, own ? local_offsets : general_offsets, count * sizeof(uint32_t));
+                    code->assembly_code[atom] = (AssemblyCode){
+                        .records = records,
+                        .offsets = offsets,
+                        .count = count,
+                    };
+                }
+            }
+            EmissionFrameRow* rows = valid && frames != NULL ? BUSTER_ARENA_PUSH_ARRAY(bytes, EmissionFrameRow, 2) : NULL;
+            valid = valid && (frames == NULL || rows != NULL);
+            if (valid && frames != NULL)
+            {
+                rows[0] = (EmissionFrameRow){ .offset = 4, .kind = EMISSION_FRAME_CFA_OFFSET, .value = 16 };
+                rows[1] = (EmissionFrameRow){ .offset = size - 1, .kind = EMISSION_FRAME_CFA_OFFSET, .value = 8 };
+                frames[*frame_count] = (UnwindFunction){ .size = size, .open = BUSTER_UNWIND_ROWS, .rows = rows, .row_count = 2 };
+                frame_symbols[*frame_count] = symbols[v];
+                *frame_count += 1;
+            }
+        }
+    }
+    if (!valid)
+    {
+        code->status = CHECK_PROGRAM_BACKEND;
+        code->reason = "a thread-local's general- or local-dynamic access couldn't be emitted";
+    }
+    return valid;
 }
 
 // How Tier 0 reaches each symbol of a lowered program, as check_lower_finish numbered them (Tier0Function.symbol_access):
@@ -3601,7 +4828,7 @@ static bool check_program_access(CheckProgramCode* code, const CheckProgram* pro
     if (valid)
     {
         memset(access, BUSTER_TIER0_ACCESS_DIRECT, access_count);
-        check_program_object_access(program, access, defined, false);
+        check_program_object_access(program, access, defined);
         for (uint32_t r = 0; r < lowered->runtime_symbol_count; r += 1)
         {
             const CheckLowerRuntime runtime = (CheckLowerRuntime)lowered->runtime_order[r];
@@ -3729,6 +4956,212 @@ static bool check_program_emit_literals(CheckEmitLiterals* literals, const Emitt
     return valid;
 }
 
+// Tier 0 numbers asm bodies in lowering order. Emit markers in final instruction order,
+// breaking ties at the same zero-width boundary by the source occurrence.
+static int check_program_marker_order(const void* left, const void* right)
+{
+    const AssemblyInline* a = left;
+    const AssemblyInline* b = right;
+    const uint64_t x = (uint64_t)a->offset << 32 | a->statement;
+    const uint64_t y = (uint64_t)b->offset << 32 | b->statement;
+    return (x > y) - (x < y);
+}
+
+// -S's copy of a body's records and branch columns (#1362), in `output`, which outlives the lanes' arenas the code is
+// in: what the assembly sink prints the body's atom from. Returns false if `output` can't hold them.
+static bool check_program_emit_keep_records(AssemblyCode* kept, const EmittedCode* code, uint32_t sled, uint32_t prefix, uint32_t endbr, Arena* output)
+{
+    const uint32_t count = code->count;
+    const uint32_t branch_count = code->branch_count;
+    X86Instruction* records = BUSTER_ARENA_PUSH_ARRAY(output, X86Instruction, count);
+    uint32_t* branches = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, branch_count);
+    uint32_t* targets = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, branch_count);
+    const bool valid = (count == 0 || records != NULL) && (branch_count == 0 || (branches != NULL && targets != NULL));
+    if (valid)
+    {
+        // (A code without records or branches may have null columns, which memcpy mustn't be given.)
+        if (count != 0)
+        {
+            memcpy(records, code->records, (uint64_t)count * sizeof(X86Instruction));
+        }
+        if (branch_count != 0)
+        {
+            memcpy(branches, code->branches, (uint64_t)branch_count * sizeof(uint32_t));
+            memcpy(targets, code->targets, (uint64_t)branch_count * sizeof(uint32_t));
+        }
+        *kept = (AssemblyCode){
+            .records = records,
+            .branches = branches,
+            .targets = targets,
+            .count = count,
+            .branch_count = branch_count,
+            .sled = sled,
+            .endbr = endbr != 0 ? prefix + 1 : 0,
+        };
+    }
+    return valid;
+}
+
+// A matched instruction whose bytes overlap a fixup needs instruction spelling in -S: ABS32S and GOT fields do not
+// have equivalent data directives. The atom's fixups are ordered and disjoint, so their ends admit a binary search.
+static bool check_program_emit_asm_instruction_fixed(const AsmResult* unit, const AsmFragment* fragment)
+{
+    const Link* link = &unit->link;
+    const uint32_t begin = link->atoms.fixup_begin[unit->entry_atom];
+    const uint32_t count = link->atoms.fixup_count[unit->entry_atom];
+    uint32_t first = 0;
+    uint32_t end = count;
+    while (first < end)
+    {
+        const uint32_t middle = first + (end - first) / 2;
+        const uint32_t fixup = begin + middle;
+        const uint32_t offset = link->fixups.offset[fixup];
+        const uint32_t width = link_fixup_kinds[link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND].width;
+        if ((uint64_t)offset + width <= fragment->offset)
+        {
+            first = middle + 1;
+        }
+        else
+        {
+            end = middle;
+        }
+    }
+    return first < count && link->fixups.offset[begin + first] < (uint64_t)fragment->offset + fragment->size;
+}
+
+static int check_program_emit_asm_instruction_order(const void* left, const void* right)
+{
+    const AssemblyRawInstruction* a = left;
+    const AssemblyRawInstruction* b = right;
+    return (a->offset > b->offset) - (a->offset < b->offset);
+}
+
+// A placed byte template replaces its placeholder records in -S too. Ordinary records retain their symbolic
+// spelling; raw spans retain their actual bytes and the matched instructions whose fields need symbolic spelling.
+static bool check_program_emit_keep_spans(AssemblyCode* kept, const EmittedCode* code, const CheckEmitBody* body, const CheckProgramAsms* asms, Arena* output)
+{
+    uint32_t* offsets = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)code->count + 1);
+    AssemblyRawSpan* spans = body->assembly_span_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, AssemblyRawSpan, body->assembly_span_count) : NULL;
+    bool valid = offsets != NULL && body->assembly_offsets != NULL && (body->assembly_span_count == 0 || spans != NULL);
+    if (valid)
+    {
+        memcpy(offsets, body->assembly_offsets, ((uint64_t)code->count + 1) * sizeof(uint32_t));
+        if (body->assembly_span_count != 0)
+        {
+            memcpy(spans, body->assembly_spans, (uint64_t)body->assembly_span_count * sizeof(AssemblyRawSpan));
+        }
+    }
+    for (uint32_t s = 0; valid && s < body->assembly_span_count; s += 1)
+    {
+        const AsmResult* unit = NULL;
+        uint32_t base = 0;
+        for (uint32_t k = 0; unit == NULL && k < code->asm_label_count; k += 1)
+        {
+            const uint32_t name = code->asm_label_names[k];
+            const uint32_t p = name - asms->name_count;
+            const CheckProgramAsm* plan = name >= asms->name_count && p < asms->plan_count ? asms->plans + p : NULL;
+            if (plan != NULL && plan->inline_unit && plan->inline_unit_size == spans[s].count && code->asm_label_records[k] == spans[s].first)
+            {
+                unit = &plan->unit;
+                base = body->asm_offsets[k];
+            }
+        }
+        valid = unit != NULL && base != UINT32_MAX && (unit->instructions == 0 || (unit->template_instructions != NULL && unit->template_fragments != NULL));
+        uint32_t count = 0;
+        for (uint32_t pass = 0; valid && pass < 2; pass += 1)
+        {
+            AssemblyRawInstruction* instructions = pass != 0 && count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, AssemblyRawInstruction, count) : NULL;
+            valid = pass == 0 || count == 0 || instructions != NULL;
+            uint32_t at = 0;
+            for (uint32_t i = 0; valid && i < unit->instructions; i += 1)
+            {
+                const AsmInstruction* instruction = unit->template_instructions + i;
+                const AsmFragment* fragment = unit->template_fragments + instruction->fragment;
+                if (fragment->section == BUSTER_LINK_CLASS_TEXT && check_program_emit_asm_instruction_fixed(unit, fragment))
+                {
+                    valid = (uint64_t)base + fragment->offset + fragment->size <= body->length;
+                    if (valid && pass != 0)
+                    {
+                        instructions[at] = (AssemblyRawInstruction){
+                            .record = instruction->record,
+                            .offset = base + fragment->offset,
+                            .size = fragment->size,
+                            .address32 = instruction->address32,
+                        };
+                    }
+                    at += valid;
+                }
+            }
+            if (pass == 0)
+            {
+                count = at;
+            }
+            else if (valid)
+            {
+                if (count > 1)
+                {
+                    qsort(instructions, count, sizeof(AssemblyRawInstruction), check_program_emit_asm_instruction_order);
+                }
+                spans[s].instructions = instructions;
+                spans[s].instruction_count = count;
+            }
+        }
+    }
+    if (valid)
+    {
+        kept->offsets = offsets;
+        kept->raw_spans = spans;
+        kept->raw_span_count = body->assembly_span_count;
+    }
+    return valid;
+}
+
+// The legacy multiversion resolvers emit selected machine bytes directly. Recover only their bounded instruction
+// records before object construction; symbols and fixups still come from the emission's Link, never a disassembly
+// of an object. Ordinary C, inline assembly and TLS retain their original selected records instead.
+static bool check_program_emit_keep_resolvers(CheckProgramCode* code, AtomId first, Arena* output, Arena* scratch)
+{
+    const uint64_t mark = scratch->length;
+    const uint32_t end = code->link.atoms.count;
+    bool valid = first == end || x86_disassembler_initialize();
+    for (AtomId atom = first; valid && atom < end; atom += 1)
+    {
+        if (code->link.atoms.class[atom] == BUSTER_LINK_CLASS_TEXT)
+        {
+            const uint64_t size = code->link.atoms.size[atom];
+            X86Decoded* decoded = size <= UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(scratch, X86Decoded, size) : NULL;
+            const X86DecodeResult result = decoded != NULL ? x86_disassemble(code->link.atoms.bytes[atom], size, decoded, size) :
+                                                           (X86DecodeResult){ .status = X86_DECODE_OUTPUT_FULL };
+            valid = result.status == X86_DECODE_OK && result.consumed == size && atom < code->assembly_code_count;
+            X86Instruction* records = valid ? BUSTER_ARENA_PUSH_ARRAY(output, X86Instruction, result.count) : NULL;
+            uint32_t* offsets = valid ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, result.count) : NULL;
+            valid = valid && records != NULL && offsets != NULL;
+            for (uint32_t r = 0; valid && r < result.count; r += 1)
+            {
+                valid = decoded[r].address32 == 0;
+                records[r] = decoded[r].instruction;
+                offsets[r] = decoded[r].offset;
+            }
+            if (valid)
+            {
+                code->assembly_code[atom] = (AssemblyCode){
+                    .records = records,
+                    .offsets = offsets,
+                    .count = (uint32_t)result.count,
+                };
+            }
+            arena_pop_to(scratch, mark);
+        }
+    }
+    if (!valid)
+    {
+        code->status = CHECK_PROGRAM_BACKEND;
+        code->reason = "a multiversion resolver's assembly records couldn't be retained";
+    }
+    arena_pop_to(scratch, mark);
+    return valid;
+}
+
 // With `verify`, every function's records must pass x86_validate before they are sized and encoded (the tests', and
 // #145's c-testsuite harness's, check of Tier 0's output), or the emission fails with CHECK_PROGRAM_BACKEND; without
 // it, only their branch columns are checked (branch_sizing_validate_branches), which sizing needs inside each
@@ -3759,7 +5192,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
 {
     (void)scalar;
 
-    *result = (CheckProgramCode){ .token = BUSTER_CHECK_NONE };
+    *result = (CheckProgramCode){ .token = BUSTER_CHECK_NONE, .pic = program->pic };
     const bool timing = lanes != NULL && lanes->timing;
     const uint64_t started = timing ? check_program_lanes_now() : 0;
     const uint64_t mark = output->length;
@@ -3812,15 +5245,17 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     // check_program_object_access gives them. The helpers are the unit's, and the C runtime's errno function isn't;
     // libgcc's functions are linked into the image. The runtime's functions have their provisional symbols while the
     // bodies compile (check_lower_runtime), each its own, and the jump tables theirs after them
-    // (CheckLowerShared.provisional_tables), the unit's own: direct.
-    const uint32_t access_count = valid ? shared.provisional_tables + (deferred ? shared.deferred_tables->capacity : result->lowered.table_count) : 0;
+    // (CheckLowerShared.provisional_tables), the unit's own: direct; and in position-independent code the thread-locals'
+    // accessors' after them (CheckLowerShared.provisional_tls, #2101), the unit's own too.
+    const uint32_t table_symbols = valid ? shared.provisional_tables + (deferred ? shared.deferred_tables->capacity : result->lowered.table_count) : 0;
+    const uint32_t access_count = valid && shared.tls_models != NULL ? shared.provisional_tls + program->symbol_count + 1 : table_symbols;
     uint8_t* access = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, access_count) : 0;
     uint8_t* defined = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->object_count + 1) : 0;
     valid = valid && access != 0 && defined != 0;
     if (valid)
     {
         memset(access, BUSTER_TIER0_ACCESS_DIRECT, access_count);
-        check_program_object_access(program, access, defined, BUSTER_SCALAR_PATH(scalar));
+        check_program_object_access(program, access, defined);
         access[shared.provisional_runtimes + CHECK_LOWER_RUNTIME_ERRNO] = BUSTER_TIER0_ACCESS_GOT;
         access[shared.provisional_runtimes + CHECK_LOWER_RUNTIME_MEMCPY] = BUSTER_TIER0_ACCESS_GOT;
     }
@@ -3844,9 +5279,11 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     arena_pop_to(reserved, 0);
     Arena* columns = column_bytes != 0 && reserved->base != 0 ? reserved : scratch;
     // The lanes' run: the bodies' codes and code, their frames, and the parts' cut by the bodies' tokens.
-    // (And the resolvers' of multiversioning by target strings, #1838, after them.)
+    // (And the resolvers' of multiversioning by target strings, #1838, after them, and room for the thread-locals'
+    // accessors' of position-independent code, #2101, after those.)
     const uint32_t target_frames = unwind && program->target_group_count != 0 ? check_program_target_frames(program) : 0;
-    const uint64_t frames = unwind ? (uint64_t)count + (valid ? result->lowered.helpers.count : 0) + target_frames : 0;
+    const uint32_t tls_frames = unwind && valid ? shared.tls_count : 0;
+    const uint64_t frames = unwind ? (uint64_t)count + (valid ? result->lowered.helpers.count : 0) + target_frames + tls_frames : 0;
     CheckEmitRun run = {
         .program = program,
         .parser = parser,
@@ -3876,9 +5313,20 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     const bool tier1 = valid && count != 0 && lanes != NULL && lanes->tier1;
     run.tier1_outcomes = tier1 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckTier1Outcome, count) : 0;
     run.tier1_counts = tier1 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckTier1Counts, count) : 0;
+    const bool vectorize = tier1 && (lanes->tier1_passes & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0;
+    // Loop store motion (#3309): the unit's distinct objects, and the bodies with a volatile expression, which keep
+    // every access (the typed stream's indirect accesses have no flag for it, #2805). A unit that lists no symbol
+    // runs none of the pass.
+    uint32_t motion_listed = 0;
+    const bool motion = tier1 && ((BUSTER_CHECK_TIER1_PASSES_DEFAULT ^ lanes->tier1_passes) & BUSTER_CHECK_TIER1_PASS_STORE_MOTION) != 0;
+    const uint32_t* motion_symbols = motion ? check_program_store_motion_symbols(program, access, defined, access_count, scratch, &motion_listed) : NULL;
+    valid = valid && (!motion || motion_symbols != NULL);
+    run.symbol_bytes = motion_listed != 0 ? motion_symbols : NULL;
+    const bool guarded = vectorize || run.symbol_bytes != NULL;
+    run.vectorize_volatile = guarded ? check_program_vectorize_volatile(program, scratch) : NULL;
     // The windows (#2536), where the bodies are compiled alone: the plain emission's, since --tier1's inlining and
     // --helper-report read the bodies' streams after every body's code.
-    run.window_tokens = lanes != NULL && !tier1 && !lanes->helper_reporting ? lanes->window_tokens : 0;
+    run.window_tokens = lanes != NULL && !tier1 && !lanes->helper_reporting && !lanes->assembly ? lanes->window_tokens : 0;
     run.poison_windows = lanes != NULL && lanes->poison_windows;
     run.squeeze_window = lanes != NULL ? lanes->squeeze_window : 0;
     if (run.tier1_outcomes != 0)
@@ -3895,12 +5343,33 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     {
         memset(run.bodies, 0, (uint64_t)count * sizeof(CheckEmitBody));
     }
+    // Indirect branch tracking's entries (#3570), from the whole unit's references before any body's code. Multiversioned
+    // functions' resolvers, which the loader calls through their IFUNCs, are byte templates without an endbr64 yet.
+    const bool tracking = valid && count != 0 && (program->cf_protection & BUSTER_PREDEFINES_CF_BRANCH) != 0;
+    if (tracking && (program->cpu_group_count != 0 || program->target_group_count != 0))
+    {
+        result->status = CHECK_PROGRAM_UNSUPPORTED;
+        result->reason = "multiversioned functions (target, target_clones, cpu_dispatch) with -fcf-protection=branch or =full (their resolvers' endbr64)";
+        result->token = program->cpu_group_count != 0 ? program->cpu_groups[0].first : program->target_groups[0].first;
+        valid = false;
+    }
+    run.entry_marks = tracking && valid ? check_program_branch_entries(program, loop != NULL, output, scratch) : NULL;
+    if (tracking && valid && run.entry_marks == NULL)
+    {
+        result->status = CHECK_PROGRAM_RESOURCE;
+        valid = false;
+    }
     // The unit's inline callees (#1282, #1398), unless --tier1-no-inline and --tier0-no-inline keep every call: Tier 1's
     // with --tier1, and Tier 0's for the bodies it compiles. A unit without them runs one epoch.
     CheckTier1Inline tier1_inline = { 0 };
+    // The attributed declarations (check_program_attributed), which the table's marks and the symbols' attributes read:
+    // listed here once the input's columns are complete, as they are unless a deferred lowering's parts run the
+    // caller's loop (CheckProgramLanes.loop), after which the symbols' pass lists them itself.
+    CheckProgramAttributed attributed = { 0 };
+    const bool attributes_listed = valid && loop == NULL && check_program_attributed(program->input, scratch, &attributed);
     const bool tier1_inlines = tier1 && run.tier1_outcomes != 0 && !lanes->tier1_no_inline;
     const bool tier0_inlines = valid && (lanes == NULL || !lanes->tier0_no_inline);
-    if ((tier1_inlines || tier0_inlines) && check_tier1_inline_table(program, &result->lowered, access_count, tier1_inlines, run.scalar, scratch, &tier1_inline))
+    if ((tier1_inlines || tier0_inlines) && check_tier1_inline_table(program, &result->lowered, access_count, tier1_inlines, run.scalar, scratch, attributes_listed ? &attributed : NULL, &tier1_inline))
     {
         run.inline_table = &tier1_inline;
         run.tier1_inline = tier1_inlines ? &tier1_inline : NULL;
@@ -3922,7 +5391,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         result->status = check_tier1_ready ? result->status : CHECK_PROGRAM_BACKEND;
     }
     valid = valid && (count == 0 || (run.codes != 0 && run.bodies != 0)) && (frames == 0 || run.frames != 0) && run.costs != 0 &&
-            (!tier1 || (run.tier1_outcomes != 0 && run.tier1_counts != 0 && check_tier1_ready));
+            (!tier1 || (run.tier1_outcomes != 0 && run.tier1_counts != 0 && check_tier1_ready)) && (!guarded || run.vectorize_volatile != NULL);
     uint64_t total = 0;
     uint64_t largest = 0;
     for (uint32_t b = 0; valid && b < count; b += 1)
@@ -4201,8 +5670,9 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     // The declaring tokens, for the attributes' passes (one vector pass: cheaper than holding them through the
     // bodies' compiles), pushed last and given back after them.
     const uint64_t attributes_mark = scratch->length;
-    uint32_t* declared = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)program->input->token_count + 16) : 0;
-    valid = valid && alignments != 0 && symbol_names != 0 && declared != 0 && (count == 0 || result->function_atoms != 0);
+    CheckProgramAttributed late = { 0 };
+    const CheckProgramAttributed* listed = attributes_listed ? &attributed : valid && check_program_attributed(program->input, scratch, &late) ? &late : NULL;
+    valid = valid && alignments != 0 && symbol_names != 0 && listed != NULL && (count == 0 || result->function_atoms != 0);
     if (valid)
     {
         memset(alignments, 0, (uint64_t)program->symbol_count + 1);
@@ -4211,25 +5681,9 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         memset(retained, 0, (uint64_t)program->symbol_count + 1);
         memset(commons, 0, (uint64_t)program->symbol_count + 1);
         memset(structors, 0, 2 * ((uint64_t)program->symbol_count + 1) * sizeof(uint32_t));
-        // Find the tokens with attributes first, 16 at a time, then keep the declaring tokens. This avoids reading every
-        // declaration's attributes and keeps parameters' retain obligations as well as static declarations'. The input's
-        // columns are complete here, after the bodies' lanes, and the scan writes `declared` alone.
-        uint32_t attributed = 0;
+        // The attributed declarations (check_program_attributed), which keeps parameters' retain obligations as well as
+        // static declarations'; the ones whose records or alignment the pass reads.
         const CheckInput* input = program->input;
-        const uint32_t tokens = input->token_count;
-        const uint32_t* declarations = input->declarations;
-        const CheckSparseWide attributes = input->attributes;
-        for (uint32_t first = check_input_attributed_next(attributes, 0, tokens, scalar); first < tokens; first = check_input_attributed_next(attributes, first + 16, tokens, scalar))
-        {
-            for (uint32_t selected = check_input_attributed_group(attributes, first, tokens, scalar); selected != 0; selected &= selected - 1)
-            {
-                const uint32_t token = first + (uint32_t)__builtin_ctz(selected);
-                if (declarations[token] == token)
-                {
-                    declared[attributed++] = token;
-                }
-            }
-        }
         // The first emitted variable under active #pragma clang section object settings, or BUSTER_CHECK_NONE (#619).
         // Static objects are conservative candidates under any active object setting; section-kind selection belongs
         // with actual section emission, so the refusal must not claim that this object would use the named section. A
@@ -4242,12 +5696,12 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             const uint32_t object = token < program->input->token_count ? program->input->objects[token] : 0;
             placed = object != 0 && object < program->object_count && program->object_symbols[object] != 0 ? token : placed;
         }
-        for (uint32_t d = 0; valid && d < attributed && declared[d] <= placed; d += 1)
+        for (uint32_t d = 0; valid && d < listed->count && listed->tokens[d] <= placed; d += 1)
         {
-            const uint32_t token = declared[d];
+            const uint32_t token = listed->tokens[d];
             const CheckInputAttributes* attributes = check_input_attributes_at(program->input, token);
             const uint32_t object = program->input->objects[token];
-            if (object != 0 && object < program->object_count)
+            if (object != 0 && object < program->object_count && (listed->bits[d] & BUSTER_CHECK_ATTRIBUTED_SYMBOL) != 0)
             {
                 // The object's own symbol: a referenced weakref's is its target's (#147), which its attributes don't touch.
                 const SymbolId taken = program->object_symbols[object];
@@ -4422,7 +5876,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     common |= program->input->common_tentatives;
     if (valid && common)
     {
-        check_program_emit_commons(program, commons, BUSTER_SCALAR_PATH(scalar));
+        check_program_emit_commons(program, commons);
     }
     // A loader_uninitialized variable of external linkage that common or -fcommon (without nocommon or a section) would
     // make common is a weak definition, as clang's code has it (#147).
@@ -4486,7 +5940,6 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         .identifiers = identifiers,
         .types = program->types,
         .output = scratch,
-        .scalar = scalar,
     };
     Scratch mangle_scratch = { 0 };
     for (uint32_t i = 0; valid && i < program->input->graph.overload_candidate_count; i += 1)
@@ -4843,15 +6296,21 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     {
         cpu_symbols += program->input->symbol_pragmas->records[i].alias_target != BUSTER_CHECK_NONE ? 1u : 0u;
     }
+    // And the thread-locals' accessors of position-independent code (#2101, check_program_emit_tls_atoms): an atom, a
+    // symbol and its name and up to three fixups each.
+    const uint64_t tls_room = valid ? shared.tls_count : 0;
+    // And -fcf-protection's note (#3570, check_program_emit_property), an atom.
+    const uint64_t property_room = program->cf_protection != 0 ? 1 : 0;
     const uint64_t atom_count = (uint64_t)data_capacity.atoms + count + helpers->count + pools->count + runtime.atoms + (frames != 0 ? 1 : 0) +
-                                (valid ? result->lowered.table_count : 0) + file_atoms + structor_count + unit_atoms + patched + cpu_atoms + literal_room;
+                                (valid ? result->lowered.table_count : 0) + file_atoms + structor_count + unit_atoms + patched + cpu_atoms + literal_room + tls_room +
+                                property_room;
     const uint64_t fixup_count = (uint64_t)data_capacity.fixups + references + runtime.fixups + frames + table_entries + structor_count + unit_fixups + patched +
-                                 cpu_fixups;
+                                 cpu_fixups + 3 * tls_room;
     const uint64_t wide_count = (uint64_t)data_capacity.wide_addends + references + runtime.wide_addends + unit_wide;
     const uint64_t symbol_count = (uint64_t)program->symbol_count + helpers->count + pools->count + result->lowered.runtime_symbol_count + switch_symbols + asm_own + runtime.symbols +
-                                  unit_symbols + patched + cpu_symbols + literal_room;
+                                  unit_symbols + patched + cpu_symbols + literal_room + tls_room;
     const uint64_t name_count = (uint64_t)program->symbol_count + helpers->count + pools->count + result->lowered.runtime_symbol_count + switch_symbols + asm_own + runtime.names +
-                                unit_names + patched + cpu_symbols + literal_room;
+                                unit_names + patched + cpu_symbols + literal_room + tls_room;
     // A unit with literals keeps every symbol below their provisional targets (BUSTER_EMITTED_LITERAL), so that a target
     // past it is a literal's however the runtime functions' and jump tables' references were renamed.
     valid = valid && (literal_room == 0 || symbol_count < BUSTER_EMITTED_LITERAL);
@@ -4869,45 +6328,78 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     // A block-scope static's declaration is in a body (declaration_bodies) and has no linkage; a block-scope extern or
     // function declaration has linkage, and its symbol is the file-scope entity's.
     const CheckInput* input = program->input;
-    // Only a unit that makes a name, which most don't, needs the table of the names a made one must not be, and the
-    // source's names in it first; the others add their names as they come.
+    // The names the source gives, one pass over the symbols (#3393): each symbol of a
+    // declaration whose name the compiler doesn't make, its asm label or else its identifier, listed in symbol order and
+    // hashed eight at a time (link_hash_names). Only a unit that makes a name, which most don't, needs the table of the
+    // names a made one must not be, and the source's names in it first, all added at once (link_add_names); the others
+    // add their names as they come, each with its hash.
+    const uint32_t named_symbols = program->symbol_count;
+    const uint8_t** spellings = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, (uint64_t)named_symbols + 1) : 0;
+    uint32_t* spelling_lengths = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)named_symbols + 1) : 0;
+    uint64_t* spelling_hashes = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)named_symbols + 1) : 0;
+    // Each symbol's given name's place in the list, or UINT32_MAX for none.
+    uint32_t* given_places = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)named_symbols + 1) : 0;
+    valid = valid && spellings != 0 && spelling_lengths != 0 && spelling_hashes != 0 && given_places != 0;
     bool makes = false;
-    for (uint32_t s = 0; valid && s < program->symbol_count; s += 1)
+    uint32_t given_count = 0;
+    for (uint32_t s = 0; valid && s < named_symbols; s += 1)
     {
+        check_program_emit_prefetch_symbol(program, parser, identifiers, s);
         const uint32_t declaration = program->object_declarations[program->symbol_objects[s]];
-        makes |= declaration != BUSTER_CHECK_NONE && check_program_emit_makes_name(input, declaration, symbol_names[s + 1]);
+        const String8 renamed = symbol_names[s + 1];
+        const bool named = declaration != BUSTER_CHECK_NONE;
+        const bool made = named && check_program_emit_makes_name(input, declaration, renamed);
+        const bool listed_name = named && !made;
+        const uint32_t identifier = named ? parser->tokens.names[declaration] : 0;
+        makes |= made;
+        given_places[s] = listed_name ? given_count : UINT32_MAX;
+        if (listed_name)
+        {
+            spellings[given_count] = renamed.length != 0 ? (const uint8_t*)renamed.pointer : intern_bytes(identifiers, identifier);
+            __builtin_prefetch(spellings[given_count]);
+            spelling_lengths[given_count] = renamed.length != 0 ? (uint32_t)renamed.length : intern_length(identifiers, identifier);
+            given_count += 1;
+        }
+    }
+    if (valid)
+    {
+        link_hash_names(spellings, spelling_lengths, given_count, spelling_hashes);
     }
     uint32_t slots = 2;
-    while (makes && slots <= (uint64_t)program->symbol_count * 2 && slots < (UINT32_C(1) << 31))
+    while (makes && slots <= (uint64_t)named_symbols * 2 && slots < (UINT32_C(1) << 31))
     {
         slots *= 2;
     }
     CheckProgramNames names = { .mask = slots - 1 };
     names.taken = valid && makes ? BUSTER_ARENA_PUSH_ARRAY(scratch, NameId, slots) : 0;
-    NameId* given = valid && makes ? BUSTER_ARENA_PUSH_ARRAY(scratch, NameId, program->symbol_count) : 0;
+    NameId* given = valid && makes ? BUSTER_ARENA_PUSH_ARRAY(scratch, NameId, named_symbols) : 0;
     valid = valid && (!makes || (names.taken != 0 && given != 0));
     if (names.taken != 0)
     {
         memset(names.taken, 0, (uint64_t)slots * sizeof(NameId));
     }
-    // The names the source gives come first, so that no made name is one of them.
-    for (uint32_t s = 0; valid && makes && s < program->symbol_count; s += 1)
+    // The names the source gives come first, so that no made name is one of them. Every made name has a '.', which no
+    // identifier has, so only an asm label with one can be a made name, and only it goes in the table, in symbol order
+    // (#442: most units' given names are identifiers, whose probes the table then doesn't pay for).
+    const NameId given_first = result->link.names.count;
+    const uint32_t given_added = valid && makes ? link_add_names(&result->link, spellings, spelling_lengths, spelling_hashes, given_count) : 0;
+    valid = valid && (!makes || given_added == given_count);
+    for (uint32_t s = 0; valid && makes && s < named_symbols; s += 1)
     {
-        const uint32_t declaration = program->object_declarations[program->symbol_objects[s]];
-        const String8 renamed = symbol_names[s + 1];
-        const bool made = declaration != BUSTER_CHECK_NONE && check_program_emit_makes_name(input, declaration, renamed);
-        given[s] = 0;
-        if (declaration != BUSTER_CHECK_NONE && !made)
+        const uint32_t place = given_places[s];
+        const NameId name = place != UINT32_MAX ? given_first + place : 0;
+        given[s] = name;
+        uint32_t slot = 0;
+        const uint32_t length = name != 0 ? spelling_lengths[place] : 0;
+        const bool dotted = name != 0 && symbol_names[s + 1].length != 0 && memchr(spellings[place], '.', length) != 0;
+        if (dotted && !check_program_emit_taken(&result->link, &names, spellings[place], length, spelling_hashes[place], &slot))
         {
-            const uint32_t identifier = parser->tokens.names[declaration];
-            given[s] = renamed.length != 0 ? check_program_emit_given_name(&result->link, &names, (const uint8_t*)renamed.pointer, (uint32_t)renamed.length, true) :
-                                             check_program_emit_given_name(&result->link, &names, intern_bytes(identifiers, identifier),
-                                                                           intern_length(identifiers, identifier), false);
-            valid = given[s] != 0;
+            names.taken[slot] = name;
         }
     }
     for (uint32_t s = 0; valid && s < program->symbol_count; s += 1)
     {
+        check_program_emit_prefetch_symbol(program, parser, identifiers, s);
         const uint32_t object = program->symbol_objects[s];
         const uint32_t declaration = program->object_declarations[object];
         NameId name = 0;
@@ -4970,8 +6462,8 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             }
             else
             {
-                name = renamed.length != 0 ? link_add_name(&result->link, (const uint8_t*)renamed.pointer, (uint32_t)renamed.length) :
-                                             link_add_name(&result->link, intern_bytes(identifiers, identifier), intern_length(identifiers, identifier));
+                const uint32_t place = given_places[s];
+                name = link_add_name_hashed(&result->link, spellings[place], spelling_lengths[place], spelling_hashes[place]);
             }
             const uint8_t kind = program->input->declaration_kinds[declaration] == C_BINDING_FUNCTION ? BUSTER_LINK_SYMBOL_FUNCTION :
                                  check_input_bit(program->input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL) ? BUSTER_LINK_SYMBOL_TLS : BUSTER_LINK_SYMBOL_OBJECT;
@@ -4982,9 +6474,12 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             flags = kind | ((check_input_linkage(program->input->declaration_bits, declaration) != 2 || private_size_wrapper) && !weak[s + 1] ? BUSTER_LINK_SYMBOL_LOCAL :
                             weak[s + 1]                                      ? BUSTER_LINK_SYMBOL_WEAK :
                                                                                BUSTER_LINK_SYMBOL_GLOBAL);
-            if (check_input_linkage(program->input->declaration_bits, declaration) == 2 && program->input->object_visibility != NULL && program->input->object_visibility[object] != 0)
+            // Its visibility (check_program_visibility): the one its attributes or pragmas give it, else -fvisibility='s
+            // for a global or weak symbol of the unit's definition (#3576), whose local ones (a private size wrapper's)
+            // keep the default, as clang's do.
+            if (check_input_linkage(program->input->declaration_bits, declaration) == 2)
             {
-                flags |= (uint8_t)((program->input->object_visibility[object] - 1) << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT);
+                flags |= check_program_visibility(program, object, defined[object] != 0 && (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL);
             }
             // An alias's symbol (#147) has its entry's type with its own binding and visibility; an ifunc's is global
             // whatever its declaration's linkage or weak attribute, as clang gives every ifunc external linkage; and a
@@ -5019,7 +6514,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             // builtin of a name points to (__builtin_FILE's and its kin's, #148), which clang makes a private constant as
             // it makes a literal's.
             char spelling[48];
-            const int length = snprintf(spelling, sizeof(spelling), ".Lbuster_string_%u", parse_origin(parser, object - 1) + 1);
+            const uint32_t length = BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_string_", parse_origin(parser, object - 1) + 1);
             name = link_add_name(&result->link, (const uint8_t*)spelling, (uint32_t)length);
         }
         else if (program->cfstring_class_own && object == program->cfstring_class)
@@ -5036,7 +6531,8 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             // clang's .L_unnamed_cfstring_ and its characters' constant are.
             char spelling[48];
             const bool record = parser->tree.roles[object - 1] == PARSE_ROLE_CLOSE_CALL;
-            const int length = snprintf(spelling, sizeof(spelling), record ? ".Lbuster_cfstring_%u" : ".Lbuster_string_%u", parse_origin(parser, object - 1) + 1);
+            const uint32_t length = record ? BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_cfstring_", parse_origin(parser, object - 1) + 1) :
+                                            BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_string_", parse_origin(parser, object - 1) + 1);
             name = link_add_name(&result->link, (const uint8_t*)spelling, (uint32_t)length);
         }
         else if (object == 0)
@@ -5070,7 +6566,9 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         const CheckProgramHelper* helper = helpers->items + h;
         char spelling[64];
         // An asm statement's helper is named after its statement (c_check_program_asm.c), a builtin's after its builtin.
+        // Atomic segment specializations have distinct names too, so -S can spell every helper's own local label.
         const int length = helper->assembly != 0 ? snprintf(spelling, sizeof(spelling), ".Lbuster_asm_%u", helper->assembly - 1) :
+                           helper->segments != 0 ? snprintf(spelling, sizeof(spelling), ".Lbuster_builtin_%u_%u_s%u", helper->id, helper->bytes, helper->segments) :
                                                    snprintf(spelling, sizeof(spelling), ".Lbuster_builtin_%u_%u", helper->id, helper->bytes);
         const NameId name = link_add_name(&result->link, (const uint8_t*)spelling, (uint32_t)length);
         valid = name != 0 && link_add_symbol(&result->link, name, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_FUNCTION,
@@ -5080,7 +6578,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     for (uint32_t p = 0; valid && p < pools->count; p += 1)
     {
         char spelling[48];
-        const int length = snprintf(spelling, sizeof(spelling), ".Lbuster_initializer_%u", p);
+        const uint32_t length = BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_initializer_", p);
         const NameId name = link_add_name(&result->link, (const uint8_t*)spelling, (uint32_t)length);
         valid = name != 0 && link_add_symbol(&result->link, name, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_OBJECT,
                                             BUSTER_LINK_SOURCE_NONE) == pools->symbol_base + p;
@@ -5106,7 +6604,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     {
         const bool table = k < result->lowered.table_count;
         char spelling[48];
-        const int length = snprintf(spelling, sizeof(spelling), table ? ".Lbuster_switch_%u" : ".Lbuster_case_%u", table ? k : k - result->lowered.table_count);
+        const uint32_t length = table ? BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_switch_", k) : BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_case_", k - result->lowered.table_count);
         const NameId name = link_add_name(&result->link, (const uint8_t*)spelling, (uint32_t)length);
         const uint8_t flags = BUSTER_LINK_SYMBOL_LOCAL | (table ? BUSTER_LINK_SYMBOL_OBJECT : BUSTER_LINK_SYMBOL_NOTYPE);
         valid = name != 0 && link_add_symbol(&result->link, name, 0, 0, 0, flags, BUSTER_LINK_SOURCE_NONE) == result->lowered.case_symbol_base + k;
@@ -5173,7 +6671,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     for (uint32_t k = 0; valid && k < patched; k += 1)
     {
         char spelling[48];
-        const int length = snprintf(spelling, sizeof(spelling), ".Lbuster_patchable_%u", k);
+        const uint32_t length = BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_patchable_", k);
         const NameId name = link_add_name(&result->link, (const uint8_t*)spelling, (uint32_t)length);
         valid = name != 0 && link_add_symbol(&result->link, name, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE,
                                             binding != NULL ? BUSTER_LINK_SOURCE_PROGRAM : BUSTER_LINK_SOURCE_NONE) == result->patchable_symbol_base + k;
@@ -5211,11 +6709,16 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     for (uint32_t u = 0; valid && u < literals.count; u += 1)
     {
         char spelling[48];
-        const int length = snprintf(spelling, sizeof(spelling), ".Lbuster_literal_%u", u);
+        const uint32_t length = BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_literal_", u);
         const NameId name = link_add_name(&result->link, (const uint8_t*)spelling, (uint32_t)length);
         valid = name != 0 && link_add_symbol(&result->link, name, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE,
                                             binding != NULL ? BUSTER_LINK_SOURCE_PROGRAM : BUSTER_LINK_SOURCE_NONE) == literals.symbol_base + u;
     }
+    // The thread-locals' accessors of position-independent code that the live bodies call (#2101), each a local function's
+    // symbol, as the literals' are.
+    SymbolId* tls_symbols = NULL;
+    valid = valid && (shared.tls_models == NULL ||
+                      check_program_emit_tls_symbols(&result->link, program, &shared, run.codes, count, dead, asms, binding != NULL, scratch, &tls_symbols));
     // Every symbol of the program's exists: an executable's runtime joins now, before the program's atoms, with the
     // symbols this emission and the static data will define marked as the program's definitions (bind.c).
     for (uint32_t b = 0; valid && binding != NULL && b < count + helpers->count + binding->data_count; b += 1)
@@ -5251,7 +6754,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     {
         result->link.symbols.source[result->lowered.case_symbol_base + t] = BUSTER_LINK_SOURCE_PROGRAM;
     }
-    if (valid && binding != NULL && !bind_begin(binding->bind, &result->link, binding->runtime, binding->path, bytes, 1, binding->arena))
+    if (valid && binding != NULL && !check_program_bind_begin(binding, &result->link, bytes, 1))
     {
         const NameId name = binding->bind->name;
         if (name != 0 && name < result->link.names.count)
@@ -5293,6 +6796,19 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         {
             const uint64_t table = (uint64_t)code->references[i].target - shared.provisional_tables;
             code->references[i].target = table < result->lowered.table_count ? result->lowered.case_symbol_base + (SymbolId)table : code->references[i].target;
+        }
+    }
+    // Then every reference of a thread-local's accessor's provisional symbol takes the accessor's (#2101,
+    // check_program_emit_tls_symbols): the runtime functions' and the tables' final symbols are all below the accessors'
+    // provisional ones, and the literals' tags above.
+    for (uint32_t b = 0; valid && tls_symbols != NULL && b < count; b += 1)
+    {
+        const EmittedCode* code = run.codes + b;
+        const bool naked = asms->naked != 0 && asms->naked[b].planned;
+        for (uint32_t i = 0; !naked && i < code->reference_count; i += 1)
+        {
+            const uint64_t variable = (uint64_t)code->references[i].target - shared.provisional_tls;
+            code->references[i].target = variable <= program->symbol_count && tls_symbols[variable] != 0 ? tls_symbols[variable] : code->references[i].target;
         }
     }
     // Every reference of an asm template's (an asm helper's or a naked function's) takes its name's symbol: its target is
@@ -5343,6 +6859,19 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     result->unit_temporary_count = 0;
     valid = valid && (sectioned_atoms == 0 || (result->unit_atoms != 0 && result->unit_sections != 0)) &&
             (unit_symbols == 0 || result->unit_temporary != 0);
+    // -S's records, by atom, including the full assembler's code/data fragments published before ordinary bodies.
+    const bool keep_records = valid && lanes != NULL && lanes->assembly;
+    result->assembly_code_count = keep_records ? result->link.atoms.capacity : 0;
+    result->assembly_code = keep_records ? BUSTER_ARENA_PUSH_ARRAY(output, AssemblyCode, result->assembly_code_count) : NULL;
+    if (keep_records && result->assembly_code == NULL)
+    {
+        result->status = CHECK_PROGRAM_RESOURCE;
+        valid = false;
+    }
+    else if (keep_records)
+    {
+        memset(result->assembly_code, 0, (uint64_t)result->assembly_code_count * sizeof(AssemblyCode));
+    }
     // The file-scope assembly's atoms, symbols and fixups (check_program_asm_plan_file), before the functions', as clang's
     // assembly output has a module's asm first: each atom in its section in -c's object (CheckProgramCode.asm_sections).
     result->asm_atoms = valid && file_atoms != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, AtomId, file_atoms) : 0;
@@ -5355,7 +6884,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         uint8_t* entry_bytes = 0;
         uint64_t entry_length = 0;
         valid = check_program_emit_asm_unit(result, asms, file_unit, asm_symbols, 0, result->asm_atoms, result->asm_sections, &result->asm_atom_count, bytes,
-                                            scratch, &entry_atom, &entry_bytes, &entry_length, false);
+                                            scratch, &entry_atom, &entry_bytes, &entry_length, false, NULL);
         valid = valid && check_program_emit_asm_groups(result, asms, file_unit, asm_symbols, output);
         // Its atoms' bytes are the only room it takes that the link's capacity doesn't count, as the file-scope assembly's
         // copy did before (#619): a failure is the bytes arena's.
@@ -5365,13 +6894,13 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     for (uint32_t s = 0; valid && asms->plans != 0 && s < asms->plan_count; s += 1)
     {
         const CheckProgramAsm* plan = asms->plans + s;
-        if (plan->unit_assembled && plan->helper == BUSTER_CHECK_NONE)
+        if (plan->unit_assembled && !plan->inline_unit && plan->helper == BUSTER_CHECK_NONE)
         {
             AtomId entry_atom = 0;
             uint8_t* entry_bytes = 0;
             uint64_t entry_length = 0;
             valid = check_program_emit_asm_unit(result, asms, &plan->unit, asm_symbols, 0, result->unit_atoms, result->unit_sections, &result->unit_atom_count,
-                                                bytes, scratch, &entry_atom, &entry_bytes, &entry_length, false);
+                                                bytes, scratch, &entry_atom, &entry_bytes, &entry_length, false, NULL);
             if (!valid)
             {
                 result->status = CHECK_PROGRAM_BACKEND;
@@ -5422,14 +6951,27 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             const char* reason = NULL;
             // (A naked function whose assembly takes directives has no NOP sled of patchable_function_entry's yet, #1447.)
             const bool patchable = source_body && patched != 0 && check_program_patchable(program, b).count != 0;
+            // (Nor an endbr64 of indirect branch tracking's, #3570.)
+            const bool tracked = source_body && run.entry_marks != NULL && run.entry_marks[b] != 0;
             // A naked function's own CFI (#1848): its rows are its unwind entry's, its unit's .eh_frame left out.
             const CheckProgramNaked* framed = source_body && asms->naked != 0 && asms->naked[b].framed ? asms->naked + b : NULL;
             const bool naked_frames = framed != NULL;
-            valid = symbol != 0 && !patchable &&
+            valid = symbol != 0 && !patchable && !tracked &&
                     check_program_emit_asm_unit(result, asms, unit, asm_symbols, symbol, result->unit_atoms, result->unit_sections,
-                                                &result->unit_atom_count, bytes, scratch, &entry_atom, &entry_bytes, &entry_length, naked_frames);
+                                                &result->unit_atom_count, bytes, scratch, &entry_atom, &entry_bytes, &entry_length, naked_frames, NULL);
+            if (valid && keep_records && unit_plan != NULL && unit_plan->presentation != NULL)
+            {
+                valid = entry_atom < result->assembly_code_count;
+                if (valid)
+                {
+                    result->assembly_code[entry_atom].templates = unit_plan->presentation;
+                    result->assembly_code[entry_atom].template_count = 1;
+                }
+            }
             reason = patchable ? "patchable_function_entry on a naked function whose assembly takes directives" :
-                     valid ? NULL : "an inline assembly unit could not be published";
+                     tracked   ? "a naked function whose assembly takes directives, with -fcf-protection=branch or =full (its endbr64)" :
+                     valid     ? NULL :
+                                 "an inline assembly unit could not be published";
             if (valid)
             {
                 body->bytes = entry_bytes;
@@ -5469,7 +7011,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             }
             else
             {
-                result->status = patchable ? CHECK_PROGRAM_UNSUPPORTED : CHECK_PROGRAM_BACKEND;
+                result->status = patchable || tracked ? CHECK_PROGRAM_UNSUPPORTED : CHECK_PROGRAM_BACKEND;
                 result->reason = reason != NULL ? reason : "an inline assembly unit could not be published";
                 result->token = source_body ? program->bodies[b].declaration : BUSTER_CHECK_NONE;
                 valid = false;
@@ -5513,7 +7055,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
                 if (encodes && unwind)
                 {
                     const char* reason = 0;
-                    failure = check_program_emit_frame_checked(code, offsets, length, verify, BUSTER_SCALAR_PATH(scalar), helper_rows, scratch, &run.frames[b], &reason, &helper_verdict);
+                    failure = check_program_emit_frame_checked(code, NULL, offsets, length, verify, BUSTER_SCALAR_PATH(scalar), helper_rows, scratch, &run.frames[b], &reason, &helper_verdict);
                     body->frame_verdict = helper_verdict.error != EMITTED_VERIFY_OK ? &helper_verdict : NULL;
                     encodes = failure == CHECK_PROGRAM_OK;
                     failure = encodes ? CHECK_PROGRAM_BACKEND : failure;
@@ -5547,15 +7089,33 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         {
             // A function with patchable_function_entry's NOPs (#1447, CheckEmitBody.sled) has its symbol after the first
             // `prefix` of them, which the atom's alignment comes before, as clang's: its entry's label is the atom's start.
-            const AtomId atom = link_add_atom(&result->link, BUSTER_LINK_CLASS_TEXT, alignment, body->length, body->bytes, 0);
+            const uint8_t aligned = body->asm_alignment > alignment ? body->asm_alignment : alignment;
+            const AtomId atom = link_add_atom(&result->link, BUSTER_LINK_CLASS_TEXT, aligned, body->length, body->bytes, 0);
             // A window's body keeps only its marked records (check_program_emit_window_keep).
             const uint32_t record_count = body->windowed ? body->kept_records : code->count;
+            const uint32_t wide_mark = result->link.fixups.wide_count;
             valid = atom != 0 && symbol != 0 && link_define_symbol(&result->link, symbol, atom, body->prefix, body->length - body->prefix) &&
                     link_add_code_fixups(&result->link, atom, code->records, record_count, body->fixup_ends,
                                          assembly ? check_program_emit_marked(code) : code->reference_count, code->references, code->reference_count);
-            if (valid && source_body && body->sled != 0)
+            if (valid && source_body && body->inline_unit_count != 0)
+            {
+                valid = check_program_emit_asm_placed(result, asms, code, body, asm_symbols, atom, wide_mark, bytes, scratch);
+            }
+            if (valid && source_body && body->sled != body->endbr)
             {
                 valid = check_program_emit_patchable_entry(result, program, b, atom, bytes);
+            }
+            // -S prints the sled's bytes before the body's instruction records. Record-based inline helpers and naked
+            // bodies use the same sized records and symbolic references as ordinary generated code.
+            if (valid && keep_records && !body->windowed && atom < result->assembly_code_count)
+            {
+                valid = check_program_emit_keep_records(&result->assembly_code[atom], code, body->sled, body->prefix, body->endbr, output);
+                result->status = valid ? result->status : CHECK_PROGRAM_RESOURCE;
+            }
+            if (valid && keep_records && source_body && body->inline_unit_count != 0 && atom < result->assembly_code_count)
+            {
+                valid = check_program_emit_keep_spans(&result->assembly_code[atom], code, body, asms, output);
+                result->status = valid ? result->status : CHECK_PROGRAM_RESOURCE;
             }
             // The labels its templates define, each at its record's offset (its lane's, for a naked function): the
             // program's definitions.
@@ -5577,12 +7137,43 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             for (uint32_t k = 0; valid && source_body && !assembly && k < code->asm_label_count; k += 1)
             {
                 const uint32_t name = code->asm_label_names[k];
+                const uint32_t p = name - asms->name_count;
+                if (keep_records && name >= asms->name_count && p < asms->plan_count && asms->plans[p].presentation != NULL)
+                {
+                    // A dead body has no record. Its text is absent just as its instructions are.
+                    if (body->asm_offsets[k] != UINT32_MAX)
+                    {
+                        AssemblyCode* kept = result->assembly_code + atom;
+                        if (kept->templates == NULL)
+                        {
+                            kept->templates = BUSTER_ARENA_PUSH_ARRAY(output, AssemblyInline, code->asm_label_count);
+                        }
+                        valid = kept->templates != NULL;
+                        if (valid)
+                        {
+                            AssemblyInline piece = *asms->plans[p].presentation;
+                            piece.offset = body->asm_offsets[k];
+                            kept->templates[kept->template_count++] = piece;
+                        }
+                    }
+                    continue;
+                }
+                if (name >= asms->name_count && p < asms->plan_count && asms->plans[p].inline_unit)
+                {
+                    // The unit's own symbols were published at this private placement anchor above.
+                    continue;
+                }
                 const SymbolId label = name < asms->name_count ? asm_symbols[name] : 0;
                 valid = label != 0 && body->asm_offsets[k] != UINT32_MAX && link_define_symbol(&result->link, label, atom, body->asm_offsets[k], 0);
                 if (valid)
                 {
                     result->link.symbols.source[label] = BUSTER_LINK_SOURCE_PROGRAM;
                 }
+            }
+            if (valid && keep_records && result->assembly_code[atom].template_count > 1)
+            {
+                AssemblyCode* kept = result->assembly_code + atom;
+                qsort(kept->templates, kept->template_count, sizeof(AssemblyInline), check_program_marker_order);
             }
             // Each label at its resolved offset, after branch sizing, including an absent label's entry placeholder.
             for (uint32_t k = 0; valid && source_body && k < code->label_count; k += 1)
@@ -5624,13 +7215,24 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         }
     }
     // cpu_dispatch's resolvers, and cpu_specific's versions' other names at their code (#1447).
+    const AtomId resolver_first = result->link.atoms.count;
     valid = valid && (program->cpu_group_count == 0 || check_program_cpu_atoms(result, program, bytes));
     // Multiversioning by target strings' resolvers, and target_clones' other names at their bodies (#1838).
-    const uint64_t target_first = frames - target_frames;
+    const uint64_t target_first = frames - tls_frames - target_frames;
     SymbolId* target_frame_symbols = valid && target_frames != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, target_frames) : 0;
     valid = valid && (target_frames == 0 || target_frame_symbols != 0);
     valid = valid && (program->target_group_count == 0 ||
                       check_program_target_atoms(result, program, target_frames != 0 ? run.frames + target_first : NULL, target_frame_symbols, bytes));
+    valid = valid && (!keep_records || check_program_emit_keep_resolvers(result, resolver_first, output, scratch));
+    // The thread-locals' accessors of position-independent code (#2101), with their frames in the room after the
+    // resolvers'.
+    const uint64_t tls_first = frames - tls_frames;
+    SymbolId* tls_frame_symbols = valid && tls_frames != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, tls_frames) : 0;
+    valid = valid && (tls_frames == 0 || tls_frame_symbols != 0);
+    uint32_t tls_frame_count = 0;
+    valid = valid && (tls_symbols == NULL ||
+                      check_program_emit_tls_atoms(result, program, shared.tls_models, tls_symbols, result->lowered.runtime_symbols[CHECK_LOWER_RUNTIME_TLS_GET_ADDR],
+                                                   tls_frames != 0 ? run.frames + tls_first : NULL, tls_frame_symbols, &tls_frame_count, bytes, output));
     check_clock_mark(stage_clock, CHECK_STAGE_CODE_ATOMS);
     // The unwind tables, after the last function: measured, then written into the byte arena, one CIE and an FDE per
     // function after it, as one EH_FRAME atom whose FDEs' initial locations refer to their functions.
@@ -5642,30 +7244,65 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         uint32_t kept = 0;
         for (uint32_t f = 0; valid && f < frames; f += 1)
         {
-            if (f >= count || dead == NULL || dead[f] == 0)
+            // (And the room of an accessor no live body reached, #2101.)
+            if ((f >= count || dead == NULL || dead[f] == 0) && (f < tls_first || f - tls_first < tls_frame_count))
             {
                 frame_symbols[kept] = f < count ? check_program_body_symbol(program, f) : f < target_first ? helpers->items[f - count].symbol :
-                                      target_frame_symbols[f - target_first];
+                                      f < tls_first ? target_frame_symbols[f - target_first] : tls_frame_symbols[f - tls_first];
                 run.frames[kept] = run.frames[f];
                 kept += 1;
             }
         }
+        // (No frame is kept where the only ones are the room of accessors no body reached, #2101: no table then.)
         UnwindOutput tables = { .location_capacity = kept, .shared = true };
-        valid = valid && unwind_write(run.frames, kept, &tables, BUSTER_SCALAR_PATH(scalar)) == UNWIND_ERROR_CAPACITY;
-        uint32_t* locations = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, kept) : 0;
-        uint8_t* table_bytes = valid ? arena_push(bytes, tables.size, 8) : 0;
+        valid = valid && (kept == 0 || unwind_write(run.frames, kept, &tables) == UNWIND_ERROR_CAPACITY);
+        uint32_t* locations = valid && kept != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, kept) : 0;
+        uint8_t* table_bytes = valid && kept != 0 ? arena_push(bytes, tables.size, 8) : 0;
         tables.bytes = table_bytes;
         tables.capacity = tables.size;
         tables.locations = locations;
-        valid = locations != 0 && table_bytes != 0 && unwind_write(run.frames, kept, &tables, BUSTER_SCALAR_PATH(scalar)) == UNWIND_OK;
-        const AtomId atom = valid ? link_add_atom(&result->link, BUSTER_LINK_CLASS_EH_FRAME, 3, tables.size, table_bytes, 0) : 0;
-        valid = atom != 0;
+        valid = valid && (kept == 0 || (locations != 0 && table_bytes != 0 && unwind_write(run.frames, kept, &tables) == UNWIND_OK));
+        const AtomId atom = valid && kept != 0 ? link_add_atom(&result->link, BUSTER_LINK_CLASS_EH_FRAME, 3, tables.size, table_bytes, 0) : 0;
+        valid = valid && (kept == 0 || atom != 0);
         for (uint32_t f = 0; valid && f < kept; f += 1)
         {
             valid = link_add_fixup(&result->link, atom, locations[f], BUSTER_LINK_FIXUP_PC32, frame_symbols[f], 0) != 0;
+            if (valid && keep_records)
+            {
+                const SymbolId symbol = frame_symbols[f];
+                const AtomId body_atom = result->link.symbols.atom[symbol];
+                const UnwindFunction* function = &run.frames[f];
+                const bool program_rows = function->open == BUSTER_UNWIND_ROWS;
+                const uint32_t row_count = program_rows ? function->row_count : unwind_function_rows(function, NULL, 0);
+                EmissionFrameRow* rows = row_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, EmissionFrameRow, row_count) : NULL;
+                valid = body_atom != 0 && body_atom < result->assembly_code_count && (row_count == 0 || rows != NULL);
+                if (valid)
+                {
+                    if (program_rows && row_count != 0)
+                    {
+                        memcpy(rows, function->rows, (uint64_t)row_count * sizeof(*rows));
+                    }
+                    else if (!program_rows)
+                    {
+                        valid = unwind_function_rows(function, rows, row_count) == row_count;
+                    }
+                    AssemblyCode* code = &result->assembly_code[body_atom];
+                    code->frame_rows = rows;
+                    code->frame_count = row_count;
+                    code->frame_offset = (uint32_t)result->link.symbols.value[symbol];
+                    code->frame_size = function->size;
+                    code->frame_enabled = true;
+                }
+            }
         }
+        result->assembly_cfi_atom = valid && keep_records ? atom : 0;
     }
     check_clock_mark(stage_clock, CHECK_STAGE_UNWIND);
+    // -fcf-protection's note (#3570), in an object's link alone: an executable's linker (bind.c, import.c) writes none.
+    if (valid && program->cf_protection != 0 && binding == NULL && !kept)
+    {
+        valid = check_program_emit_property(result, program, bytes);
+    }
     // Each jump table, in .rodata: an entry per value, its label's offset from the table, which a PC32 fixup gives
     // (S + A - P, P the entry's place, A its offset in the table), as clang's .long .LBB - .LJTI entries are.
     for (uint32_t t = 0; valid && t < result->lowered.table_count; t += 1)
@@ -5682,7 +7319,18 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         const SymbolId symbol = result->lowered.case_symbol_base + t;
         const SymbolId labels_base = result->lowered.case_symbol_base + result->lowered.table_count;
         valid = atom != 0 && link_define_symbol(&result->link, symbol, atom, 0, size);
-        for (uint32_t i = 0; valid && i < table->count; i += 1)
+        // A table whose switch's arms only give constants (#3298): its function's code loads the values themselves.
+        const EmittedCode* owner = table->function < count ? run.codes + table->function : NULL;
+        const int32_t* values = NULL;
+        for (uint32_t k = 0; owner != NULL && k < owner->value_table_count; k += 1)
+        {
+            values = owner->value_tables[k].table == t ? owner->value_tables[k].values : values;
+        }
+        if (valid && values != NULL)
+        {
+            memcpy(data, values, size);
+        }
+        for (uint32_t i = 0; valid && values == NULL && i < table->count; i += 1)
         {
             valid = link_add_fixup(&result->link, atom, i * 4, BUSTER_LINK_FIXUP_PC32, labels_base + table->entries[i], (int64_t)i * 4) != 0;
         }
@@ -5732,7 +7380,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
                 }
             }
         }
-        const uint64_t* sorted = valid ? c_bindings_sort(order, sorting, structor_count, !BUSTER_SCALAR_PATH(scalar), UINT32_MAX) : 0;
+        const uint64_t* sorted = valid ? c_bindings_sort(order, sorting, structor_count, UINT32_MAX) : 0;
         for (uint32_t e = 0; valid && e < structor_count; e += 1)
         {
             const uint32_t k = (uint32_t)(sorted[e] >> 48);
@@ -5743,6 +7391,34 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
                                                        (uint8_t*)memset(data, 0, 8), 0) : 0;
             valid = atom != 0 && link_add_fixup(&result->link, atom, 0, BUSTER_LINK_FIXUP_ABS64, symbol, 0) != 0 &&
                     (priority == 65535 || link_add_priority(&result->link, atom, priority));
+        }
+    }
+    // Every live asm unit has published its labels. Definitions and references removed with their statements or
+    // functions leave undefined names; check_program_sections drops those no live fixup needs. Only asm-owned names
+    // change: C data, aliases and `.comm` overrides may still await publication. Weak declarations keep their names.
+    for (uint32_t n = 0; valid && n < asms->name_count; n += 1)
+    {
+        const CheckAsmName* name = asms->names + n;
+        const SymbolId symbol = asm_symbols[n];
+        const bool owned = symbol >= asm_first || (asm_defines != 0 && symbol != 0 && symbol <= program->symbol_count && asm_defines[symbol] == n + 1);
+        const bool reference = symbol >= asm_first && !name->label && name->referenced && result->link.symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE &&
+                               (result->link.symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_WEAK;
+        if (symbol != 0 && result->link.symbols.atom[symbol] == 0 && ((name->label && owned) || reference))
+        {
+            if (result->asm_undefined_symbols == NULL)
+            {
+                result->asm_undefined_symbols = BUSTER_ARENA_PUSH_ARRAY(output, SymbolId, asms->name_count);
+                valid = result->asm_undefined_symbols != NULL;
+            }
+            if (valid)
+            {
+                result->asm_undefined_symbols[result->asm_undefined_count++] = symbol;
+                result->link.symbols.source[symbol] = BUSTER_LINK_SOURCE_NONE;
+                if ((result->link.symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL)
+                {
+                    result->link.symbols.flags[symbol] = (uint8_t)((result->link.symbols.flags[symbol] & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_GLOBAL);
+                }
+            }
         }
     }
     // A template's `.size` on one of the unit's program symbols, which check_program_sections applies once the static
@@ -5863,6 +7539,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         lanes->tier1_report.sroa_split += compiled ? counts->sroa_split : 0;
         lanes->tier1_report.gvn_removed += compiled ? counts->gvn_removed : 0;
         lanes->tier1_report.loads_forwarded += compiled ? counts->loads_forwarded : 0;
+        lanes->tier1_report.value_tables += compiled ? counts->value_tables : 0;
         for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_UNROLL_OUTCOMES; k += 1)
         {
             lanes->tier1_report.unroll_outcomes[k] += compiled ? counts->unroll_outcomes[k] : 0;
@@ -5873,6 +7550,10 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_VECTORIZE_COUNTS; k += 1)
         {
             lanes->tier1_report.vectorize[k] += compiled ? counts->vectorize[k] : 0;
+        }
+        for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS; k += 1)
+        {
+            lanes->tier1_report.store_motion[k] += compiled ? counts->store_motion[k] : 0;
         }
     }
     if (!valid)
@@ -6026,15 +7707,39 @@ static bool check_program_define_pragma_aliases(CheckProgramCode* code, const Ch
     for (uint32_t i = 0; valid && history != NULL && i < history->count; i += 1)
     {
         const CheckInputSymbolPragma* record = history->records + i;
-        const uint32_t object = record->alias_target < input->token_count ? input->objects[record->alias_target] : 0;
+        bool first = record->alias_target < input->token_count;
+        const uint32_t point = record->token > record->alias_declaration ? record->token : record->alias_declaration;
+        // A second clone encounters an already-defined alias and contributes no symbol. A forward directive's
+        // clone is created only when its target appears, so directive order alone cannot choose the winner.
+        for (uint32_t j = 0; first && j < history->count; j += 1)
+        {
+            const CheckInputSymbolPragma* previous = history->records + j;
+            const uint32_t before = previous->token > previous->alias_declaration ? previous->token : previous->alias_declaration;
+            const bool materialized = previous->alias_target < input->token_count || previous->declaration < input->token_count;
+            const bool earlier = before < point || (before == point && j < i);
+            first = !(previous->kind == CHECK_SYMBOL_PRAGMA_ALIAS && previous->name == record->name && materialized && earlier);
+        }
+        const uint32_t object = first ? input->objects[record->alias_target] : 0;
         const SymbolId taken = object != 0 && object < program->object_count ? program->object_symbols[object] : 0;
         const SymbolId base = taken != 0 && program->symbol_objects[taken - 1] == object ? taken : 0;
         const AtomId atom = base != 0 && base < link->symbols.count ? link->symbols.atom[base] : 0;
+        // A clone cannot be placed at a common symbol's linker-owned storage, just as an explicit alias cannot.
+        // Refuse before publication even when this unit has no atom for that common definition.
+        if (record->alias_target != BUSTER_CHECK_NONE && base != 0 && base < link->symbols.count &&
+            (link->symbols.flags[base] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_COMMON)
+        {
+            code->status = CHECK_PROGRAM_UNSUPPORTED;
+            code->reason = "an alias of a common symbol, which clang's assembler refuses";
+            code->token = record->token;
+            valid = false;
+        }
         // A unit of several (#777) without T's definition leaves the alias to the unit with it.
-        if (record->alias_target != BUSTER_CHECK_NONE && identifiers != NULL && atom != 0)
+        if (valid && record->alias_target != BUSTER_CHECK_NONE && identifiers != NULL && atom != 0)
         {
             const NameId name = link_add_name(link, intern_bytes(identifiers, record->name), intern_length(identifiers, record->name));
-            const uint8_t flags = (uint8_t)((link->symbols.flags[base] & BUSTER_LINK_SYMBOL_TYPE) | BUSTER_LINK_SYMBOL_WEAK);
+            // A definition of the unit's, of -fvisibility='s visibility (#3576) as clang gives it, whatever its target's or
+            // the visibility pragmas'.
+            const uint8_t flags = (uint8_t)((link->symbols.flags[base] & BUSTER_LINK_SYMBOL_TYPE) | BUSTER_LINK_SYMBOL_WEAK | program->visibility);
             const SymbolId symbol = name != 0 ? link_add_symbol(link, name, atom, link->symbols.value[base], link->symbols.size[base], flags, BUSTER_LINK_SOURCE_PROGRAM) : 0;
             valid = symbol != 0;
             if (!valid)
@@ -6072,7 +7777,7 @@ static bool check_program_sections(CheckProgramCode* code, const CheckProgram* p
     *table = 0;
     bool valid = true;
     if (placements != 0 || code->asm_atom_count != 0 || link->priorities.count > 1 || code->retained_count != 0 || code->unit_atom_count != 0 ||
-        program->cfstring_count != 0 || code->selectany_count != 0 || code->patchable_count != 0)
+        program->cfstring_count != 0 || code->selectany_count != 0 || code->patchable_count != 0 || code->property_atom != 0)
     {
         uint32_t refused = BUSTER_CHECK_NONE;
         const char* reason = NULL;
@@ -6119,6 +7824,14 @@ static bool check_program_sections(CheckProgramCode* code, const CheckProgram* p
                 descriptors[atom] = (ObjectAtomSection){ .name = name, .type = SHT_PROGBITS, .flags = SHF_ALLOC | SHF_WRITE | SHF_LINK_ORDER,
                                                          .link = code->patchable_functions[k] };
                 valid = valid && link_set_atom_section(link, atom, name);
+            }
+            // -fcf-protection's note (#3570, check_program_emit_property), as clang's object has it.
+            if (code->property_atom != 0)
+            {
+                static const char property_section[] = ".note.gnu.property";
+                const String8 name = { .pointer = (char*)property_section, .length = sizeof(property_section) - 1 };
+                descriptors[code->property_atom] = (ObjectAtomSection){ .name = name, .type = SHT_NOTE, .flags = SHF_ALLOC };
+                valid = valid && link_set_atom_section(link, code->property_atom, name);
             }
             *table = descriptors;
         }
@@ -6347,6 +8060,26 @@ static bool check_program_sections(CheckProgramCode* code, const CheckProgram* p
     valid = valid && check_program_define_aliases(code, program) && check_program_define_pragma_aliases(code, program);
     // Every atom exists: the forwarded references take their symbols (#2204).
     check_program_label_forward_fixups(code);
+    // Binding visits every named undefined symbol, and executable emission resolves every slot. An asm name with no
+    // live code or data reference leaves an unnamed weak slot, as a forwarded label does, which objects omit and
+    // executables resolve to nothing. A referenced one keeps its name and binding for the ordinary diagnostic.
+    for (uint32_t k = 0; valid && k < code->asm_undefined_count; k += 1)
+    {
+        const SymbolId symbol = code->asm_undefined_symbols[k];
+        bool referenced = link->symbols.atom[symbol] != 0;
+        for (FixupId f = 1; !referenced && f < link->fixups.count; f += 1)
+        {
+            referenced = link->fixups.target[f] == symbol;
+        }
+        if (!referenced)
+        {
+            link->symbols.name[symbol] = 0;
+            link->symbols.value[symbol] = 0;
+            link->symbols.size[symbol] = 0;
+            link->symbols.flags[symbol] = BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_NOTYPE;
+            link->symbols.source[symbol] = BUSTER_LINK_SOURCE_NONE;
+        }
+    }
     // A symbol of internal linkage that no definition emitted is still an undefined reference: clang writes it as a
     // global undefined symbol (GNU ld and lld report it, and an executable link fails), never as an undefined local,
     // which an ELF object can't hold. The definitions' and aliases' symbols above have their sources set.

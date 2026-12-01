@@ -123,7 +123,7 @@ static bool node_machine_testable(const NodeMachine* machine, TypeId type)
 
 // Whether the tasks put conditional or logical operator record `r`'s conversion into its arms
 // (check_lower_conditional_target, #2678): its context a value's and its conversion to its target one that writes entries
-// (node_machine_convert's), to an integer or _Bool that folds (check_lower_conditional_sinks), and `constant` (a logical
+// (node_machine_convert's), to an integer, _Bool or exact floating value that folds (check_lower_conditional_sinks), and `constant` (a logical
 // operator's 0 or 1) or one of a conditional's arms `b` and `c` it evaluates (UINT32_MAX for one it doesn't) an integer
 // constant (check_lower_integer_constant). X writes a record's conversion once, after its row, so C leaves such a record
 // to the tasks. Out of line, as only these ask.
@@ -138,23 +138,27 @@ static __attribute__((noinline)) bool node_machine_sinks(const NodeMachine* mach
         const uint8_t to_facts = node_machine_facts(machine, to);
         const uint8_t source = node_machine_record_class(machine, r);
         const uint8_t target = (to_facts & BUSTER_CHECK_LOWER_TYPE_AGGREGATE) != 0 ? BUSTER_TYPED_CLASS_U64 : node_machine_class(machine, to);
-        // node_machine_convert's (check_lower_conversion_empty's) empty conversion, which no task converts by.
-        const bool empty = source == target && source < BUSTER_TYPED_CLASSES &&
-                           ((from_facts ^ to_facts) & (BUSTER_CHECK_LOWER_TYPE_AGGREGATE | BUSTER_CHECK_LOWER_TYPE_BIT_INT)) == 0 &&
-                           ((from_facts | to_facts) & BUSTER_CHECK_LOWER_TYPE_COMPLEX) == 0 &&
-                           (to_facts & (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_BIT_INT)) == 0;
+        const bool empty = check_lower_conversion_empty_by_class(source, from_facts, target, to_facts);
+        const bool bounded = constant || check_lower_conditional_exact(source, target);
+        bool exact = true;
         for (uint32_t k = 0; k < 2; k += 1)
         {
             const uint32_t arm = k == 0 ? b : c;
             if (arm != UINT32_MAX)
             {
-                constant |= check_lower_integer_constant(node_machine_record_class(machine, arm), node_machine_record_facts(machine, arm),
-                                                         node_machine_record_constant_kind(machine, arm), node_machine_record_fault(machine, arm),
-                                                         node_machine_record_flags(machine, arm), node_machine_record_category(machine, arm),
-                                                         node_machine_record_op(machine, arm));
+                const uint8_t arm_class = node_machine_record_class(machine, arm);
+                const uint8_t arm_facts = node_machine_record_facts(machine, arm);
+                bool folds = check_lower_integer_constant(arm_class, arm_facts, node_machine_record_constant_kind(machine, arm), node_machine_record_fault(machine, arm),
+                                                         node_machine_record_flags(machine, arm), node_machine_record_category(machine, arm), node_machine_record_op(machine, arm));
+                constant |= folds;
+                if (!bounded && folds)
+                {
+                    folds = check_lower_conditional_constant(arm_class, arm_facts, source, from_facts, target, to_facts, node_machine_record_integer(machine, arm));
+                }
+                exact &= folds;
             }
         }
-        sinks = !empty && constant && check_lower_conditional_sinks(source, from_facts, target, to_facts);
+        sinks = !empty && constant && (bounded || exact) && check_lower_conditional_sinks(source, from_facts, target, to_facts);
     }
     return sinks;
 }
@@ -421,6 +425,13 @@ static __attribute__((noinline)) bool node_machine_update_plan(const NodeMachine
     // Operand 1's type, which check_lower_count reads for a shift's count, is of such a class too.
     takes = takes && (increment || pointer || (node_machine_scalar_class((uint8_t)right_word) && ((right_word >> 8) & excluded) == 0));
     takes = takes && check_lower_segment_override(types, stored) == 0;
+    // A volatile destination's update (#3310): the lowering reads and stores it through its address, each with its mark;
+    // but a local's by name, as any local's.
+    takes = takes && !(machine->marks && check_lower_volatile(stored_class, stored) && !local);
+    // A float's or a double's compound sum, where the unit's target fuses one with a product (NodeMachine.fuses): the
+    // lowering's may be the fused operation's, which no plan here is.
+    takes = takes && !(machine->fuses && (op == CHECK_OP_ADD_ASSIGN || op == CHECK_OP_SUBTRACT_ASSIGN) &&
+                       (calculated_class == BUSTER_TYPED_CLASS_F32 || calculated_class == BUSTER_TYPED_CLASS_F64));
     const uint64_t stride = takes && pointer ? check_action_pointer_stride(types, stored) : 0;
     takes = takes && (!pointer || stride != 0);
     const uint8_t computing = check_lower_computed(calculated_class);
@@ -523,6 +534,13 @@ static inline __attribute__((always_inline)) CheckLowerTemplate node_machine_cla
     else if (!address && category == CHECK_LVALUE && (facts & BUSTER_CHECK_LOWER_TYPE_ATOMIC) != 0)
     {
     }
+    else if (machine->marks && !address && category == CHECK_LVALUE && check_lower_volatile(class, node_machine_record_type(machine, r)) &&
+             !(op == CHECK_OP_VALUE && known && node_machine_local(machine, known_object)))
+    {
+        // A volatile lvalue's read (#3310), whose access the lowering's tasks mark (check_lower_access): no template of
+        // the lowering's has it, and no row of X's its mark. (A local's by name is the tasks' LOCAL, with no mark: the
+        // row below's.)
+    }
     else if (constant_kind != CHECK_CONSTANT_NONE && op != CHECK_OP_INITIALIZE && node_machine_record_fault(machine, r) == CHECK_FAULT_NONE &&
              (node_machine_record_flags(machine, r) & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0 &&
              ((category == CHECK_RVALUE && !address) || ((address || address_value) && constant_kind == CHECK_CONSTANT_ADDRESS)))
@@ -591,8 +609,10 @@ static inline __attribute__((always_inline)) CheckLowerTemplate node_machine_cla
                     kind = CHECK_LOWER_TEMPLATE_POINTER;
                     node_machine_use_two(use, a, false, type_a, b, false, BUSTER_TYPE_LONG);
                 }
+                // (A float's or a double's sum has no template where the unit's target fuses one with a product: the
+                // lowering's may be the fused operation's, NodeMachine.fuses.)
                 else if (op != CHECK_OP_SUBSCRIPT && plain && !vector_element && !left_pointer && !right_pointer && node_machine_scalar_class((uint8_t)word_a) &&
-                         node_machine_scalar_class((uint8_t)word_b))
+                         node_machine_scalar_class((uint8_t)word_b) && !(machine->fuses && (class == BUSTER_TYPED_CLASS_F32 || class == BUSTER_TYPED_CLASS_F64)))
                 {
                     kind = CHECK_LOWER_TEMPLATE_BINARY;
                     node_machine_use_two(use, a, false, type_a, b, false, type_b);
@@ -623,12 +643,16 @@ static inline __attribute__((always_inline)) CheckLowerTemplate node_machine_cla
             {
                 const uint32_t destination_facts = a < r ? node_machine_facts(machine, node_machine_record_type(machine, a)) : 0;
                 const bool bit_field = op == CHECK_OP_ASSIGN && a < r && (node_machine_record_flags(machine, a) & BUSTER_CHECK_BIT_FIELD) != 0;
-                if (plain && (destination_facts & BUSTER_CHECK_LOWER_TYPE_ATOMIC) == 0 && !bit_field)
+                const TypeId type = node_machine_record_type(machine, r);
+                const uint32_t target = op == CHECK_OP_INITIALIZE ? object :
+                                        a < r && node_machine_record_op(machine, a) == CHECK_OP_VALUE ? node_machine_record_object(machine, a) : 0;
+                const bool named = target != 0 && target < machine->object_count;
+                // A volatile destination's store (#3310) is the tasks', which mark it; but a local's by name, their
+                // STORE_LOCAL with no mark.
+                const bool marked = machine->marks && op == CHECK_OP_ASSIGN && a < r && check_lower_volatile(class, node_machine_record_type(machine, a)) &&
+                                    !(named && node_machine_local(machine, target));
+                if (plain && (destination_facts & BUSTER_CHECK_LOWER_TYPE_ATOMIC) == 0 && !bit_field && !marked)
                 {
-                    const TypeId type = node_machine_record_type(machine, r);
-                    const uint32_t target = op == CHECK_OP_INITIALIZE ? object :
-                                            a < r && node_machine_record_op(machine, a) == CHECK_OP_VALUE ? node_machine_record_object(machine, a) : 0;
-                    const bool named = target != 0 && target < machine->object_count;
                     if (named)
                     {
                         kind = node_machine_local(machine, target) ? CHECK_LOWER_TEMPLATE_STORE_LOCAL : CHECK_LOWER_TEMPLATE_STORE_GLOBAL;

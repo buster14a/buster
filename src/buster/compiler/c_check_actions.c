@@ -70,6 +70,8 @@ typedef enum CheckFault
 #define BUSTER_CHECK_FP_ENVIRONMENT 0x800u
 #define BUSTER_CHECK_VECTOR_ELEMENT 0x1000u
 #define BUSTER_CHECK_VECTOR_DUPLICATE 0x2000u
+// A GNU constant that a strict fold fails on: a division's overflow, or a comma's discarded left operand that folded
+// undefined behavior (#2264, check_action_comma_provenance). An array bound or an `aligned` argument is no constant.
 #define BUSTER_CHECK_GNU_DIVISION 0x4000u
 // A floating value converted to an integer type outside its range, which clang's folding saturates (a NaN to 0): a GNU
 // constant where an integer constant expression is required, and a static initializer's value, but no array bound's.
@@ -80,6 +82,8 @@ typedef enum CheckFault
 // Source provenance, not constant-expression eligibility: numeric zero literals survive only transparent
 // parentheses/selections. A character, enum, object read, cast or computed zero does not acquire this proof.
 #define BUSTER_CHECK_LITERAL_ZERO 0x20000u
+// A SELECT node's member where `__extension__` made it (CHECK_OP_SELECT, #1844).
+#define BUSTER_CHECK_SELECT_EXTENSION 1u
 // A value an assignment, a compound assignment or an increment gives, or one computed from such a value: clang's evaluator
 // fails on it, as it may modify no object whose lifetime began before the evaluation, even past side effects (an
 // alignment builtin's `(s = 3)` is no constant to it). In a constant evaluation, a comma's left operand, whose value is
@@ -100,6 +104,13 @@ typedef enum CheckFault
 // The address of an object or function that is not weak. It is never null, at any byte displacement. A weak
 // declaration or `#pragma weak` can be a null pointer, so those addresses do not carry this flag.
 #define BUSTER_CHECK_NONNULL_ADDRESS 0x800000u
+// This evaluation performed an operation that only GNU required-constant folding accepts: integer overflow, an
+// invalid shift, or an out-of-range floating conversion. A later read of the completed object's stored value starts
+// a new evaluation and drops this proof. Construction-time warnings can require a defined constant evaluation
+// without changing the GNU initializer/ICE rules or their existing provenance flags.
+#define BUSTER_CHECK_INVALID_CONSTANT 0x2000000u
+// A layout query whose type was recovered after a record declaration error.
+#define BUSTER_CHECK_INVALID_RECORD_LAYOUT 0x4000000u
 
 // -std=gnu*. GNU's extensions themselves (void * arithmetic, sizeof(void), a void conditional arm) apply in every
 // language mode, as clang's Sema has them; GNU_CONSTANT, folding beyond ICEs, is every mode's too (c_check_constant.c).
@@ -243,7 +254,8 @@ typedef enum CheckOp
     CHECK_OP_BIT_AND_ASSIGN,
     CHECK_OP_BIT_OR_ASSIGN,
     CHECK_OP_BIT_XOR_ASSIGN,
-    // Static selection (_Generic and __builtin_choose_expr) preserves the chosen expression without conversion.
+    // Static selection (_Generic and __builtin_choose_expr) preserves the chosen expression without conversion; so does
+    // `__extension__`, whose node's member is BUSTER_CHECK_SELECT_EXTENSION.
     CHECK_OP_SELECT,
     // Builtin graph actions use member as CBuiltinId and are dispatched after the shared builtin module is included.
     CHECK_OP_BUILTIN_UNARY,
@@ -305,6 +317,7 @@ typedef enum CheckDiagnostic
     // attributed type ...", at the member's expression, or at an assignment to it "cannot assign to 'B::p' ...", worded
     // with its two notes by c_check_semantic_diagnostic.c (check_graph_counted_uses).
     CHECK_DIAG_COUNTED_INCOMPLETE,
+    CHECK_DIAG_RECOVERED_MEMBER,
 } CheckDiagnostic;
 
 #define BUSTER_CHECK_CONVERT_LVALUE 0x01u
@@ -361,6 +374,7 @@ struct CheckConversion
 
 typedef struct CheckAction CheckAction;
 typedef struct CheckVectorMember CheckVectorMember;
+typedef struct CheckVectorCall CheckVectorCall;
 struct CheckConstValues;
 
 // What an action read of its source position (#1050): each tag whose completion it asked about, with the answer (bit i of
@@ -387,12 +401,19 @@ struct CheckAction
     // IdentId for MEMBER/ARROW; opaque node identity for a newly produced evaluation fault.
     uint32_t member;
     uint32_t node;
+    // Zero selects the direct, nullable vector_member. Otherwise vector_members borrows this many sorted records,
+    // kept live and unchanged through the action/batch; only an extended-vector arrow searches them (#2278).
+    uint32_t vector_member_count;
     const CheckValue* arguments;
     uint32_t argument_count;
     // Optional argument-conversion output with argument_count writable records. Required for CALL with arguments.
     CheckConversion* argument_conversions;
     CheckContext context;
-    const CheckVectorMember* vector_member;
+    union
+    {
+        const CheckVectorMember* vector_member;
+        const CheckVectorCall* vector_members;
+    };
     // Optional: where the action records the answers it read of the source position, which only the checker's memoized
     // transitions ask for (c_check_transitions.c). Null records nothing.
     CheckActionGuards* guards;
@@ -532,6 +553,10 @@ static uint32_t check_wide_count(uint32_t width);
 static uint64_t* check_wide_allocate(uint32_t count);
 static void check_wide_publish(CheckValue* value, const uint64_t* limbs);
 static const uint64_t* check_wide_limbs(const CheckValue* value, uint32_t count);
+// Complex integer constants of elements past 64 bits (#2219, c_check_complex.c): their parts' limbs.
+static bool check_complex_wide_element(const TypeTable* table, TypeId element, uint32_t* width, bool* sign);
+static bool check_complex_wide_truth(const CheckValue* value, uint32_t width, bool* truth);
+static void check_complex_wide_publish(CheckValue* value, uint64_t* const parts[2]);
 
 static bool check_action_is_integer(const TypeTable* table, TypeId type)
 {
@@ -609,11 +634,22 @@ static bool check_action_truth(const TypeTable* table, const CheckValue* value, 
     else if (value->constant_kind == CHECK_CONSTANT_COMPLEX)
     {
         const TypeId element = type_element(table, type_strip_aligned(table, value->type));
-        // A _Complex __float128's parts are its bits (check_quad_complex_set): true where either is no zero.
+        // A _Complex __float128's parts are its bits (check_quad_complex_set): true where either is no zero. An integer
+        // element past 64 bits's are limbs (#2219).
         const bool quad = type_unqualified(type_strip_aligned(table, element)) == BUSTER_TYPE_FLOAT128;
-        *truth = check_action_is_integer(table, element) ? value->integer != 0 :
-                 quad ? ((value->integer | check_quad_complex_imaginary(value)) & ~BUSTER_CHECK_QUAD_SIGN) != 0 :
-                        value->floating != 0 || value->imaginary != 0;
+        uint32_t width = 0;
+        bool sign = false;
+        const bool integer = check_action_is_integer(table, element);
+        if (__builtin_expect(integer && check_complex_wide_element(table, element, &width, &sign), 0))
+        {
+            known &= check_complex_wide_truth(value, width, truth);
+        }
+        else
+        {
+            *truth = integer ? value->integer != 0 :
+                     quad ? ((value->integer | check_quad_complex_imaginary(value)) & ~BUSTER_CHECK_QUAD_SIGN) != 0 :
+                            value->floating != 0 || value->imaginary != 0;
+        }
     }
     else if (value->constant_kind == CHECK_CONSTANT_ADDRESS)
     {
@@ -622,8 +658,12 @@ static bool check_action_truth(const TypeTable* table, const CheckValue* value, 
         // (_Bool)((char*)&s + (1ul << 63)) to 1. The flag stays on the lvalue too, but a failed value load must not
         // become "true" just because the object exists. A weak symbol is not a constant.
         const bool nonnull = (value->flags & BUSTER_CHECK_NONNULL_ADDRESS) != 0 && value->category != CHECK_LVALUE;
+        // An lvalue's truth is its value's, which the program loads: no address says it, an absolute one's no more
+        // than an object's (#3028: `if (*(int*)4096)` was true for its address). An array's lvalue is no load, and
+        // its truth is its address's.
+        const bool loaded = value->category == CHECK_LVALUE && !type_kind_is_array(type_kind(table, type_strip_aligned(table, value->type)));
         *truth = nonnull || value->offset != 0;
-        known &= value->object == 0 || nonnull;
+        known &= !loaded && (value->object == 0 || nonnull);
     }
     else
     {
@@ -853,6 +893,7 @@ static __attribute__((noinline)) bool check_action_convert_half(const TypeTable*
         const unsigned __int128 bits = value->integer & mask;
         const bool negative = source_signed && (bits >> (source_width - 1)) != 0;
         value->floating = check_action_half_value(half, check_action_half_round(half, negative, negative ? (0 - bits) & mask : bits, 0));
+        value->integer = 0;
         value->constant_kind = CHECK_CONSTANT_FLOATING;
     }
     else if (floating)
@@ -881,13 +922,15 @@ static __attribute__((noinline)) void check_action_convert_quad_integer(CheckVal
         const bool negative = (value->integer & BUSTER_CHECK_QUAD_SIGN) != 0;
         value->integer = nan ? 0 : negative ? (is_signed ? high_bit : 0) : (is_signed ? high_bit - 1 : check_action_mask(width));
         value->flags &= ~(BUSTER_CHECK_ICE | BUSTER_CHECK_GNU_ICE_FORM);
-        value->flags |= BUSTER_CHECK_GNU_CONSTANT | BUSTER_CHECK_GNU_FLOAT_RANGE;
+        value->flags |= BUSTER_CHECK_GNU_CONSTANT | BUSTER_CHECK_GNU_FLOAT_RANGE | BUSTER_CHECK_INVALID_CONSTANT;
     }
     else
     {
         value->integer = input < 0 ? (unsigned __int128)(__int128)input : (unsigned __int128)input;
         value->integer &= check_action_mask(width);
     }
+    value->floating_storage[0] = 0;
+    value->floating_storage[1] = 0;
     value->constant_kind = CHECK_CONSTANT_INTEGER;
 }
 
@@ -945,6 +988,8 @@ static void check_action_convert_plain(const TypeTable* table, CheckValue* value
         const long double limit = (long double)high_bit * (target_signed ? 1.0L : 2.0L);
         const long double minimum = target_signed ? -limit : 0;
         const long double input = value->floating;
+        value->floating_storage[0] = 0;
+        value->floating_storage[1] = 0;
         // For 128-bit signed values the host x87 cannot distinguish minimum - 1 from minimum.
         const bool lower = target_signed && target_width == 128 ? input >= minimum : input > minimum - 1;
         if (!__builtin_isfinite(input) || !lower || input >= limit)
@@ -954,7 +999,7 @@ static void check_action_convert_plain(const TypeTable* table, CheckValue* value
             value->integer = __builtin_isnan(input) ? 0 : input < 0 ? (target_signed ? high_bit : 0) : (target_signed ? high_bit - 1 : check_action_mask(target_width));
             value->constant_kind = CHECK_CONSTANT_INTEGER;
             value->flags &= ~(BUSTER_CHECK_ICE | BUSTER_CHECK_GNU_ICE_FORM);
-            value->flags |= BUSTER_CHECK_GNU_CONSTANT | BUSTER_CHECK_GNU_FLOAT_RANGE;
+            value->flags |= BUSTER_CHECK_GNU_CONSTANT | BUSTER_CHECK_GNU_FLOAT_RANGE | BUSTER_CHECK_INVALID_CONSTANT;
         }
         else
         {
@@ -969,6 +1014,7 @@ static void check_action_convert_plain(const TypeTable* table, CheckValue* value
         if (value->object == 0 && pointer)
         {
             value->integer = (unsigned __int128)(uint64_t)value->offset & check_action_mask(target_width);
+            value->offset = 0;
             value->constant_kind = CHECK_CONSTANT_INTEGER;
         }
         else if (target_width != 64 || (!pointer && (!source_integer || source_width != 64)) || (value->flags & BUSTER_CHECK_STATIC_OBJECT) == 0)
@@ -1044,6 +1090,7 @@ static void check_action_convert_plain(const TypeTable* table, CheckValue* value
                     number = (long double)magnitude;
                 }
                 number = negative ? -number : number;
+                value->integer = 0;
             }
             const TypeId to = type_unqualified(type_strip_aligned(table, destination));
             number = check_action_convert_nan(type_unqualified(type_strip_aligned(table, source)), to, number);
@@ -1056,6 +1103,15 @@ static void check_action_convert_plain(const TypeTable* table, CheckValue* value
         value->constant_kind = CHECK_CONSTANT_ADDRESS;
         value->object = 0;
         value->offset = 0;
+        value->integer = 0;
+    }
+    else if (target_kind == BUSTER_TYPE_KIND_NULLPTR && value->constant_kind != CHECK_CONSTANT_NONE && check_action_null(table, value, BUSTER_CHECK_EXTENSION_GNU_CONSTANT))
+    {
+        // A null pointer constant made a nullptr_t (#2914): the constant `nullptr` is (c_check_literals.c).
+        value->constant_kind = CHECK_CONSTANT_ADDRESS;
+        value->object = 0;
+        value->offset = 0;
+        value->integer = 0;
     }
     else if (target_kind == BUSTER_TYPE_KIND_POINTER && source_integer && value->constant_kind == CHECK_CONSTANT_INTEGER)
     {
@@ -1070,6 +1126,7 @@ static void check_action_convert_plain(const TypeTable* table, CheckValue* value
         value->constant_kind = CHECK_CONSTANT_ADDRESS;
         value->object = 0;
         value->offset = (int64_t)(uint64_t)bits;
+        value->integer = 0;
     }
     else if (target_kind == BUSTER_TYPE_KIND_POINTER && value->constant_kind == CHECK_CONSTANT_ADDRESS)
     {
@@ -1389,7 +1446,10 @@ static inline __attribute__((always_inline)) bool check_action_pointer_assignabl
     const uint32_t from_word = type_object_qualifiers(table, from);
     const uint32_t extended = __builtin_expect(to_word != from_word, 0) ?
                               check_action_extended_pointees(table, to, from, to_word, from_word, strict, action, result, &warning) : CHECK_EXTENDED_SAME;
-    if (extended == CHECK_EXTENDED_REFUSED)
+    // A pointer to a function that returns doesn't convert to one to a noreturn function: clang's IsFunctionConversion,
+    // which drops noreturn alone, refuses it in C (`np = rp`, -Wincompatible-function-pointer-types, #1844).
+    const bool noreturn_added = tk == BUSTER_TYPE_KIND_FUNCTION && fk == BUSTER_TYPE_KIND_FUNCTION && type_callee_noreturn(table, to) && !type_callee_noreturn(table, from);
+    if (extended == CHECK_EXTENDED_REFUSED || noreturn_added)
     {
     }
     else if (extended == CHECK_EXTENDED_ACCEPTED)
@@ -1524,7 +1584,7 @@ static uint32_t check_action_fold_integer_result(CheckIntegerFold fold, CheckVal
     {
         const bool ice_form = (value->flags & (BUSTER_CHECK_ICE | BUSTER_CHECK_GNU_ICE_FORM)) != 0;
         value->flags &= ~BUSTER_CHECK_ICE;
-        value->flags |= BUSTER_CHECK_GNU_CONSTANT | (ice_form ? BUSTER_CHECK_GNU_ICE_FORM : 0);
+        value->flags |= BUSTER_CHECK_GNU_CONSTANT | BUSTER_CHECK_INVALID_CONSTANT | (ice_form ? BUSTER_CHECK_GNU_ICE_FORM : 0);
         value->flags |= fold.op == CHECK_OP_DIVIDE || fold.op == CHECK_OP_REMAINDER ? BUSTER_CHECK_GNU_DIVISION : 0;
         value->constant_kind = CHECK_CONSTANT_INTEGER;
         value->integer = extension.integer;
@@ -2113,6 +2173,19 @@ static TypeId check_action_pointer_common(TypeTable* table, const CheckValue* le
             }
         }
     }
+    // A conditional call only has the type contract if both alternatives have it. A null
+    // pointer constant takes the other operand's type unchanged.
+    if (common != 0 && action->op == CHECK_OP_CONDITIONAL && lp && rp && type_callee_noreturn(table, common) &&
+        !check_action_null(table, left, action->context.extensions) && !check_action_null(table, right, action->context.extensions) &&
+        !(type_callee_noreturn(table, left->type) && type_callee_noreturn(table, right->type)))
+    {
+        const TypeId function = type_function_set_noreturn(table, type_element(table, common), false);
+        common = function != 0 ? type_pointer(table, function) : 0;
+        if (common == 0)
+        {
+            check_action_diagnose(result, CHECK_DIAG_RESOURCE, 0);
+        }
+    }
     return common;
 }
 
@@ -2361,6 +2434,63 @@ static void check_action_pointer_arithmetic(TypeTable* table, const CheckAction*
     }
 }
 
+// Distinct source objects compare unequal at interior addresses. Either may be one-past unless the other
+// address is its object's beginning. String literals can share storage with each other.
+static bool check_action_separate_objects(const TypeTable* table, const CheckContext* context, const CheckValue* left, const CheckValue* right)
+{
+    const CheckConstValues* values = context->const_values;
+    bool separate = values != NULL;
+    const CheckConstPart* strings[2] = { NULL, NULL };
+    const CheckValue* operands[2] = { left, right };
+    for (uint32_t i = 0; separate && i < 2; i += 1)
+    {
+        const CheckValue* address = operands[i];
+        const uint32_t id = address->object;
+        const bool declared = id != 0 && id <= values->declarations.count && values->declarations.objects[id - 1] == id;
+        // A declared object has a type even without an initializer. A string literal's completed array is
+        // registered with its storage size. A label or other synthetic base has neither proof.
+        TypeId type = declared ? values->declarations.types[id - 1] : 0;
+        if (!declared)
+        {
+            const CheckConstValues* owner = NULL;
+            const CheckConstObject* literal = check_const_find(values, id, context->source_position, &owner);
+            if (literal != NULL && literal->part_count == 1 && literal->part_first < owner->part_count && owner->parts != NULL)
+            {
+                const CheckConstPart* bytes = owner->parts + literal->part_first;
+                if (bytes->kind == CHECK_CONST_BYTES && bytes->bytes != NULL && bytes->bit_offset == 0 &&
+                    bytes->byte_count == literal->byte_size && bytes->bit_count == bytes->byte_count * 8)
+                {
+                    strings[i] = bytes;
+                    type = literal->type;
+                }
+            }
+        }
+        separate = type_is_valid(table, type);
+        if (separate)
+        {
+            const uint8_t kind = check_action_kind(table, type);
+            const uint64_t size = declared ? type_size(table, type) : strings[i]->byte_count;
+            const uint64_t offset = (uint64_t)address->offset;
+            separate = declared && kind == BUSTER_TYPE_KIND_FUNCTION ? offset == 0 :
+                       (declared || type_kind_is_array(kind)) && check_context_source_complete(table, type, context) &&
+                       size != 0 && (offset < size || (offset == size && operands[1 - i]->offset != 0));
+        }
+    }
+    if (separate && strings[0] != NULL && strings[1] != NULL)
+    {
+        // Equal pointers would align the bytes before and after each offset. A mismatch in their overlap
+        // disproves equality even with literal pooling; a matching overlap leaves the linker's choice open.
+        const uint64_t a = (uint64_t)left->offset;
+        const uint64_t b = (uint64_t)right->offset;
+        const uint64_t before = a < b ? a : b;
+        const uint64_t a_tail = strings[0]->byte_count - a;
+        const uint64_t b_tail = strings[1]->byte_count - b;
+        const uint64_t after = a_tail < b_tail ? a_tail : b_tail;
+        separate = memcmp(strings[0]->bytes + (a - before), strings[1]->bytes + (b - before), before + after) != 0;
+    }
+    return separate;
+}
+
 // Comparisons as clang's CheckCompareOperands has them in C, in every language mode: two pointers always compare,
 // with a warning for incompatible pointees (but for void and any pointee under equality), the right converted to the
 // left's type (the left to the right's when only the left is a null pointer constant). A pointer and an integer
@@ -2420,7 +2550,7 @@ static void check_action_pointer_compare(TypeTable* table, const CheckAction* ac
         result->value.type = BUSTER_TYPE_INT;
         check_action_inherit(&result->value, &left);
         check_action_inherit(&result->value, &right);
-        // Different objects can have equal one-past/beginning addresses. Leave their comparison to emitted code.
+        // Addresses with the same base compare by their displacements.
         if (left.constant_kind == CHECK_CONSTANT_ADDRESS && right.constant_kind == CHECK_CONSTANT_ADDRESS && left.object == right.object && (equality || left.object != 0) && result->value.fault == CHECK_FAULT_NONE)
         {
             bool answer = false;
@@ -2436,6 +2566,19 @@ static void check_action_pointer_compare(TypeTable* table, const CheckAction* ac
             }
             result->value.constant_kind = CHECK_CONSTANT_INTEGER;
             result->value.integer = answer;
+        }
+        else if (equality && action->context.constant_evaluated && left.constant_kind == CHECK_CONSTANT_ADDRESS &&
+                 right.constant_kind == CHECK_CONSTANT_ADDRESS && result->value.fault == CHECK_FAULT_NONE)
+        {
+            const bool left_nonnull = left.object != 0 && (left.flags & BUSTER_CHECK_NONNULL_ADDRESS) != 0;
+            const bool right_nonnull = right.object != 0 && (right.flags & BUSTER_CHECK_NONNULL_ADDRESS) != 0;
+            const bool against_null = (left_nonnull && right.object == 0 && right.offset == 0) ||
+                                      (right_nonnull && left.object == 0 && left.offset == 0);
+            if (against_null || (left_nonnull && right_nonnull && check_action_separate_objects(table, &action->context, &left, &right)))
+            {
+                result->value.constant_kind = CHECK_CONSTANT_INTEGER;
+                result->value.integer = action->op == CHECK_OP_NOT_EQUAL;
+            }
         }
     }
 }
@@ -2561,6 +2704,11 @@ static inline __attribute__((always_inline)) void check_action_member(TypeTable*
         if (member == 0)
         {
             check_action_diagnose(result, CHECK_DIAG_MEMBER, 0);
+        }
+        else if (__builtin_expect((table->members.flags[member] & BUSTER_TYPE_MEMBER_INVALID) != 0, 0))
+        {
+            // The declaration already supplied the error. Poison uses without another diagnostic.
+            check_action_diagnose(result, CHECK_DIAG_RECOVERED_MEMBER, 0);
         }
         else
         {
@@ -2901,7 +3049,8 @@ static inline __attribute__((always_inline)) void check_action_cast(TypeTable* t
     const uint8_t input_kind = check_action_kind(table, source.type);
     const bool target_pointer = target_kind == BUSTER_TYPE_KIND_POINTER;
     const bool source_pointer = input_kind == BUSTER_TYPE_KIND_POINTER;
-    const bool pointer_float = (target_pointer && !check_action_is_integer(table, source.type) && !source_pointer && input_kind != BUSTER_TYPE_KIND_NULLPTR) || (source_pointer && !target_pointer && !check_action_is_integer(table, target));
+    const bool pointer_float = (target_pointer && !check_action_is_integer(table, source.type) && !source_pointer && input_kind != BUSTER_TYPE_KIND_NULLPTR) ||
+                              (source_pointer && !target_pointer && target_kind != BUSTER_TYPE_KIND_NULLPTR && !check_action_is_integer(table, target));
     const bool scalar = check_action_is_scalar(table, target) && check_action_is_scalar(table, source.type) && !pointer_float;
     const bool record = (target_kind == BUSTER_TYPE_KIND_STRUCT || target_kind == BUSTER_TYPE_KIND_UNION) &&
                         target_kind == input_kind && check_action_compatible_at(table, target, type_unqualified(source.type), action, result);
@@ -2929,7 +3078,9 @@ static inline __attribute__((always_inline)) void check_action_cast(TypeTable* t
     {
         check_action_diagnose(result, CHECK_DIAG_INCOMPATIBLE, 0);
     }
-    else if (target_kind == BUSTER_TYPE_KIND_NULLPTR && input_kind != BUSTER_TYPE_KIND_NULLPTR)
+    // A cast to nullptr_t takes a nullptr_t or a null pointer constant (C23 6.5.4p4, clang's CheckCStyleCast):
+    // `(nullptr_t)0` and `(nullptr_t)(void *)0` are valid, `(nullptr_t)(int *)0` isn't (#2914).
+    else if (target_kind == BUSTER_TYPE_KIND_NULLPTR && input_kind != BUSTER_TYPE_KIND_NULLPTR && !check_action_null(table, &source, action->context.extensions))
     {
         check_action_diagnose(result, CHECK_DIAG_INCOMPATIBLE, 0);
     }
@@ -2941,7 +3092,12 @@ static inline __attribute__((always_inline)) void check_action_cast(TypeTable* t
     {
         const bool ice = check_action_is_integer(table, target) && ((source.flags & BUSTER_CHECK_ICE) != 0 || (source.flags & BUSTER_CHECK_FLOAT_LITERAL) != 0);
         const bool gnu_ice = check_action_is_integer(table, target) && (source.flags & BUSTER_CHECK_GNU_ICE_FORM) != 0;
-        const bool null = target_pointer && check_action_kind(table, type_element(table, target)) == BUSTER_TYPE_KIND_VOID && check_action_null(table, &source, action->context.extensions);
+        // A null pointer constant's cast to `void *` is one, as clang's isNullPointerConstant reads one: of an integer
+        // operand to void with no qualifiers (#1844: `(const void *)0`, `(void *)(void *)0` and `(void *)nullptr` are
+        // none, so a conditional of a function pointer and one of them is a `void *`).
+        const TypeId pointee = target_pointer ? type_element(table, target) : 0;
+        const bool null = target_pointer && pointee == BUSTER_TYPE_VOID && check_action_is_integer(table, type_conversion_operand(table, source.type)) &&
+                          check_action_null(table, &source, action->context.extensions);
         // A cast to void discards its operand: whether clang's evaluator evaluates it, before the conversion makes it void.
         // A constant evaluation's alone (BUSTER_CHECK_DISCARDED_UNEVALUABLE).
         const bool discarded = target_kind != BUSTER_TYPE_KIND_VOID || !action->context.constant_evaluated || check_action_discard_evaluable(table, &source);
@@ -3359,7 +3515,12 @@ static inline __attribute__((always_inline)) void check_action_compute(TypeTable
         switch (action->op)
         {
             case CHECK_OP_VALUE:
-            case CHECK_OP_SELECT: result->value = action->operands[0]; break;
+            case CHECK_OP_SELECT:
+                result->value = action->operands[0];
+                // `__extension__`'s value is no null pointer constant of a cast to `void *` (clang's isNullPointerConstant
+                // doesn't look through it), nor a literal zero (#1844).
+                result->value.flags &= action->member == BUSTER_CHECK_SELECT_EXTENSION ? ~(uint32_t)(BUSTER_CHECK_NULL_POINTER | BUSTER_CHECK_LITERAL_ZERO) : UINT32_MAX;
+                break;
             case CHECK_OP_VLA_BOUND:
             case CHECK_OP_VLA_EXTENT:
             case CHECK_OP_SIZEOF_VLA: check_action_vla(table, action, result); break;

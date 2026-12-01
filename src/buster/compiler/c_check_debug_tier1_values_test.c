@@ -83,7 +83,7 @@ static void check_debug_tier1_values_locations(CheckDebugTestTally* tally)
         CheckProgramLowered lowered = { 0 };
         CheckEmitRun run = { .program = &program, .lowered = &lowered, .sources = true };
         const EmittedCode code = { 0 };
-        check_program_emit_patchable(&run, &body, &code, 0, bytes, sizeof(original), 8, prefix, NULL);
+        check_program_emit_patchable(&run, &body, &code, 0, bytes, sizeof(original), 8, prefix, 0, NULL);
         const uint32_t entry = 8 - prefix;
         check_debug_test_expect(tally, memcmp(bytes + 8, original, sizeof(original)) == 0 && body.sled == 8 && body.prefix == prefix &&
                                       body.body_offset == entry && locations[0].begin == entry && locations[0].end == 4 + entry &&
@@ -988,6 +988,82 @@ static void check_debug_tier1_inline_test(CheckDebugTestTally* tally, const char
     check_debug_tier1_inline_break(tally, linked, directory, 2, arena);
 }
 
+// #2542: the inline-instance fixture with its callees defined after their callers (declared before them), so that each
+// instance's DW_AT_abstract_origin, and its parameters' and locals', names an abstract instance the writer reaches only
+// after the instance: written as an index and patched once every DIE is (check_debug_value_origins). Its DWARF verifies,
+// and gdb shows the expanded frames at their calls' lines and their values, as the fixture written in order's.
+static const char check_debug_tier1_forward_source[] =
+    "#line 1 \"dbg_tier1_forward.c\"\n"
+    "int printf(const char *, ...);\n"
+    "volatile int t1i_sink;\n"
+    "static int t1i_twice(int x);\n"
+    "static int t1i_square(int x);\n"
+    "__attribute__((noinline)) void t1i_mark(int y)\n"
+    "{\n"
+    "    t1i_sink = y;\n"
+    "}\n"
+    "int main(void)\n"
+    "{\n"
+    "    int total = 0;\n"
+    "    for (int i = 0; i < 3; i += 1)\n"
+    "    {\n"
+    "        total += t1i_twice(i);\n"
+    "    }\n"
+    "    printf(\"T1I %d\\n\", total);\n"
+    "    return total != 25;\n"
+    "}\n"
+    "static int t1i_twice(int x)\n"
+    "{\n"
+    "    return t1i_square(x) + t1i_square(x + 1);\n"
+    "}\n"
+    "static int t1i_square(int x)\n"
+    "{\n"
+    "    int y = x * x;\n"
+    "    t1i_mark(y);\n"
+    "    return y + 1;\n"
+    "}\n";
+
+static void check_debug_tier1_forward_test(CheckDebugTestTally* tally, const char* directory, Arena* arena)
+{
+    char source[PATH_MAX];
+    char script[PATH_MAX];
+    char program[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/dbg_tier1_forward.c", directory);
+    snprintf(script, sizeof(script), "%s/dbg_tier1_forward.gdb", directory);
+    snprintf(program, sizeof(program), "%s/dbg_t1_forward", directory);
+    const bool written = foreign_test_write(source, check_debug_tier1_forward_source, sizeof(check_debug_tier1_forward_source) - 1) &&
+                         foreign_test_write(script, check_debug_tier1_inline_script, sizeof(check_debug_tier1_inline_script) - 1);
+    check_debug_test_expect(tally, written, "write the Tier 1 forward inline-instance fixture and its debugger script", directory);
+    static const CheckDebugTier1ValuesVariant variant = { .name = "default" };
+    const bool built = written && check_debug_tier1_values_compile(tally, source, NULL, program, &variant, "1", true, false, arena);
+    char report[PATH_MAX + 24];
+    char errors[PATH_MAX + 24];
+    snprintf(report, sizeof(report), "%s.t1-verify", program);
+    snprintf(errors, sizeof(errors), "%s.t1-errors", program);
+    char* verify[] = { (char*)"llvm-dwarfdump", (char*)"--verify", program, NULL };
+    const bool verified = built && object_test_run(verify, report, errors) == 0;
+    const String8 verification = verified ? foreign_test_read(arena, report) : (String8){ 0 };
+    check_debug_test_expect(tally, verification.pointer != NULL && strstr(verification.pointer, "No errors.") != NULL,
+                            "the forward inline instances' DWARF passes llvm-dwarfdump --verify", report);
+    snprintf(report, sizeof(report), "%s.t1-run", program);
+    char* run[] = { program, NULL };
+    const bool ran = built && object_test_run(run, report, errors) == 0;
+    const String8 output = ran ? foreign_test_read(arena, report) : (String8){ 0 };
+    check_debug_test_expect(tally, output.pointer != NULL && strstr(output.pointer, "T1I 25\n") != NULL, "the forward inline-instance fixture runs as written", report);
+    snprintf(report, sizeof(report), "%s.t1-gdb", program);
+    char* gdb[] = { (char*)"gdb", (char*)"-nx", (char*)"-batch", (char*)"-directory", (char*)directory, (char*)"-x", script, program, NULL };
+    const bool inspected = built && object_test_run(gdb, report, errors) == 0;
+    const String8 transcript = inspected ? foreign_test_read(arena, report) : (String8){ 0 };
+    const bool done = transcript.pointer != NULL && strstr(transcript.pointer, "GDB-T1I-DONE\n") != NULL;
+    check_debug_test_expect(tally, done && check_debug_tier1_inline_frame_in(transcript.pointer, 0, "t1i_mark", "dbg_tier1_forward.c", 7) &&
+                                  check_debug_tier1_inline_frame_in(transcript.pointer, 1, "t1i_square", "dbg_tier1_forward.c", 26) &&
+                                  check_debug_tier1_inline_frame_in(transcript.pointer, 2, "t1i_twice", "dbg_tier1_forward.c", 21) &&
+                                  check_debug_tier1_inline_frame_in(transcript.pointer, 3, "main", "dbg_tier1_forward.c", 14),
+                            "gdb shows the expanded callees defined after their callers at their calls' lines", report);
+    check_debug_test_expect(tally, done && check_debug_tier1_inline_values(transcript.pointer), "gdb shows the forward expanded callees' parameters' values", report);
+    check_debug_test_expect(tally, done && check_debug_tier1_inline_locals(transcript.pointer), "gdb shows a forward expanded callee's local's values", report);
+}
+
 // #2541: expanded callees from another file than the function's. A header's two static callees, the inner expanded into
 // the outer there and both into the main file's functions: their code's rows are the header's lines, and an instance's
 // DW_AT_call_file is its call's file, the main file's or the header's. gdb, stopped in the noinline function the inner
@@ -1228,5 +1304,44 @@ static void check_debug_tier1_loop_test(CheckDebugTestTally* tally, const char* 
     if (joined)
     {
         check_debug_tier1_loop_read(tally, linked, script, directory, arena);
+    }
+}
+
+// Floating parameters swapped through a register (#2830): at a target with AVX, Tier 1's copies are the VEX twins of its
+// legacy `movaps` (tier1_emit_vex), and each parameter's location must still follow its copy into xmm15 or xmm0, as at
+// x86-64. Each object compiled strictly with --verify, so the code's certificate reads the twins too; each parameter's
+// list then has its two ranges, four DW_OP_regx in all, one of them xmm15.
+static void check_debug_tier1_vex_test(CheckDebugTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char source_text[] = "void use(double, double);\nvoid f(double a, double b)\n{\n    use(b, a);\n}\n";
+    static const char* const targets[] = { "-march=x86-64", "-march=x86-64-v3", "-march=znver5" };
+    char source[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/dbg_t1v.c", directory);
+    const bool written = foreign_test_write(source, source_text, sizeof(source_text) - 1);
+    check_debug_test_expect(tally, written, "write the Tier 1 VEX parameter fixture", directory);
+    for (uint32_t t = 0; written && t < BUSTER_ARRAY_LENGTH(targets); t += 1)
+    {
+        char object[PATH_MAX];
+        char report[PATH_MAX + 24];
+        char errors[PATH_MAX + 24];
+        snprintf(object, sizeof(object), "%s/dbg_t1v_%u.o", directory, t);
+        snprintf(report, sizeof(report), "%s.info", object);
+        snprintf(errors, sizeof(errors), "%s.err", object);
+        char* compile[] = { (char*)"/proc/self/exe", (char*)"--tier1", (char*)"--tier1-strict", (char*)"--verify", (char*)targets[t], (char*)"-g", (char*)"-c",
+                            (char*)"-o", object, source, NULL };
+        const bool compiled = object_test_run(compile, "/dev/null", errors) == 0;
+        check_debug_test_expect(tally, compiled, "the VEX parameter fixture compiles strictly through Tier 1 with --verify", targets[t]);
+        char* dump[] = { (char*)"llvm-dwarfdump", (char*)"--debug-info", object, NULL };
+        const bool dumped = compiled && object_test_run(dump, report, errors) == 0;
+        const String8 info = dumped ? foreign_test_read(arena, report) : (String8){ 0 };
+        uint32_t ranges = 0;
+        const char* cursor = info.pointer;
+        while (cursor != NULL && (cursor = strstr(cursor, ": DW_OP_regx XMM")) != NULL)
+        {
+            ranges += 1;
+            cursor += 1;
+        }
+        check_debug_test_expect(tally, info.pointer != NULL && ranges == 4 && strstr(info.pointer, "DW_OP_regx XMM15") != NULL,
+                                "each swapped floating parameter's location follows its copy, VEX twin or legacy", targets[t]);
     }
 }

@@ -38,7 +38,8 @@
 //     the arenas it releases for its next reservations, which take them zero-filled, their committed prefixes still
 //     writable unless commit charge is bounded, and their mappings perhaps larger than the capacity asked for.
 //     arena_reserve_tables lays out tables of fixed sizes that are reserved and released together in one arena, each
-//     in the pages an arena of its own would have.
+//     in the pages an arena of its own would have. arena_reserve_warm gives an arena whose pages are a file's, which
+//     the next process finds as this one left them (warm arenas, #2850).
 //   - The thread context: thread_context, which holds the thread's lane and its scratch arenas, and scratch_begin and
 //     scratch_end.
 //   - Lanes: Lane, LaneGroup, LaneSession, lane_index, lane_count, lane_sync, lane_broadcast, lane_from_task_index,
@@ -78,12 +79,17 @@
 #include <signal.h>
 #include <unistd.h>
 #include <time.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/auxv.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 #include <sys/utsname.h>
+#include <sys/uio.h>
 #include <elf.h>
 #include <linux/futex.h>
 
@@ -126,6 +132,17 @@ static bool arena_test_reservation_allowed(uint64_t bytes);
 // The user address space of x86-64's 4-level paging.
 #define BUSTER_ARENA_MAX_CAPACITY (1ull << 47)
 
+// The small zero-initialized state every compile reads or writes (#2886), together in one base page instead of
+// beside the tests' and benchmarks' large .bss arrays. The static lld link places this subsection after .bss, still
+// between __bss_start and _end, so arena_static_base_pages advises it too. Each object starts on a cache line: the
+// atomics that workers update (arena_regions, arena_medium_splits and arena_warm) share no line with another object.
+// Only the driver and checker units' production state belongs here, not standalone modules' or tests' other copies.
+#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC && defined(BUSTER_UNIT) && (BUSTER_UNIT == BUSTER_UNIT_DRIVER || BUSTER_UNIT == BUSTER_UNIT_CHECKER)
+#define BUSTER_START_DATA __attribute__((section(".bss.buster_start"), aligned(64)))
+#else
+#define BUSTER_START_DATA
+#endif
+
 typedef struct Arena Arena;
 struct Arena
 {
@@ -155,6 +172,9 @@ struct Arena
     // Whether the arena grows its mapping in place as its pushes reach past it (#1118: arena_reserve_growing), in a slot of
     // the address space that is its own: then its mapping_bytes are all writable but its first page, and equal committed.
     bool grows;
+    // For a warm arena (arena_reserve_warm), its slot's number and one; 0 for any other. Its bytes are never promised
+    // zero (arena_untouched), its pages are its file's to keep (arena_discard, arena_clear), and it is never pooled.
+    uint8_t warm;
     // The requested ceiling can exceed capacity after a constrained-address-space reservation.
     uint64_t requested_capacity;
     // For an owned mapping, the capacity it was laid out for, at least capacity (0 for borrowed storage, including
@@ -216,10 +236,15 @@ static _Thread_local uint64_t arena_small_floor;
 // allocation, alignment and page advice, and keeping its committed prefix writable avoids repeating its commits (#1128):
 // each of those calls takes the address space's lock for writing, which the other lanes' reservations, commits and
 // faults wait for. Release frees the pages with MADV_DONTNEED, which takes the lock only for reading, so that reuse finds
-// them zero. Where commit charge is bounded (arena_commit_unbounded), release reprotects the prefix first, returning its
-// charge, and reuse starts inaccessible. A reservation takes the arena of the smallest mapping that holds its capacity
-// with the same base pages and page layout, the latest released of those; a full pool evicts its oldest arena.
+// them zero: those of the writable prefix of the mapping alone, where that is all that can hold any (#3070,
+// arena_pool_writable). Where commit charge is bounded (arena_commit_unbounded), release reprotects the prefix first,
+// returning its charge, frees the whole mapping's pages, and reuse starts inaccessible. A reservation takes the arena of
+// the smallest mapping that holds its capacity with the same base pages and page layout, the latest released of those; a
+// full pool evicts its oldest arena.
 #define BUSTER_ARENA_POOL_SLOTS 256
+#define BUSTER_ARENA_DISCARD_RANGES 16
+// Linux imports at most MAX_RW_COUNT bytes from an iovec on this 4 KiB-page host.
+#define BUSTER_ARENA_DISCARD_BYTES ((uint64_t)INT_MAX & ~(BUSTER_ARENA_PAGE_BYTES - 1))
 typedef struct ArenaPool ArenaPool;
 struct ArenaPool
 {
@@ -229,7 +254,20 @@ struct ArenaPool
     // prefixes writable.
     bool limits;
     bool keeps_commits;
+    // /proc/self/maps, which the pool's releases ask where their arenas' writable prefixes end (arena_pool_writable),
+    // opened at the first such release (`opened`): -1 where it can't be or the kernel has no PROCMAP_QUERY, and then each
+    // release frees its whole mapping's pages, as before. Closed by arena_pool_release.
+    bool opened;
+    int maps;
     uint64_t address_share;
+    // During unit teardown the next pending slots past count belong to the pool, but are not yet zero.
+    // Their ranges are flushed before any slot is taken, evicted, or the lane gives back its memory.
+    bool batching;
+    bool tried_pidfd;
+    int pidfd;
+    uint32_t pending;
+    uint64_t pending_bytes;
+    struct iovec ranges[BUSTER_ARENA_DISCARD_RANGES];
     // The releases so far, and the one that put each arena here.
     uint64_t clock;
     uint64_t released[BUSTER_ARENA_POOL_SLOTS];
@@ -247,6 +285,9 @@ static _Thread_local ArenaPool* arena_pool;
 #endif
 // Unmaps the arenas `pool` holds, and leaves it empty.
 static __attribute__((unused)) void arena_pool_release(ArenaPool* pool);
+// Unmaps the arenas `pool` holds that it took in at or before its release clock (ArenaPool.clock) read `clock`, and keeps
+// the later ones (#2658).
+static __attribute__((unused)) void arena_pool_trim(ArenaPool* pool, uint64_t clock);
 // The process's pages (#1109), set once at its start, before any arena is reserved: on a virtual machine (CPUID's
 // hypervisor bit), transparent huge pages off for the whole process (PR_SET_THP_DISABLE, which MADV_HUGEPAGE doesn't
 // override, and which the processes it starts inherit), so that the arenas take base pages. `setting`,
@@ -262,9 +303,36 @@ static __attribute__((unused)) void arena_page_policy(const char* setting);
 #if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
 extern bool arena_pages_busy;
 #elif defined(BUSTER_UNIT)
-bool arena_pages_busy;
+BUSTER_START_DATA bool arena_pages_busy;
 #else
 static bool arena_pages_busy;
+#endif
+// Whether the arenas take the kernel's medium pages (#2536): on a busy host that gives them (arena_medium_offered), the
+// pages of 64 KB where an idle host's arenas take huge pages, and base pages where those take base pages. The arenas are
+// then advised as on an idle host, and the first page of each 2 MB of their huge pages is advised a base page as its
+// commit reaches it (arena_medium_split), so that no mapping covers a whole 2 MB and the kernel's largest page there
+// is the next size it has: a fault takes 16 pages where a busy host's base pages took one, each cleared as it is first
+// written still, and none of 2 MB that the other cores' traffic evicts before the arena writes it. An arena of tables
+// stays base pages, as on a busy host: its tables are committed whole. --time-stages reports `medium`.
+// arena_page_policy sets it once, before the process starts any thread; main.c's units share it.
+#if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
+extern bool arena_pages_medium;
+#elif defined(BUSTER_UNIT)
+BUSTER_START_DATA bool arena_pages_medium;
+#else
+static bool arena_pages_medium;
+#endif
+// The most 2 MB of its arenas a process keeps out of huge pages so (16 GB), and how many it has: each leaves two
+// mappings where there was one, and a process may have vm.max_map_count of them (65,530 unless the host raised it),
+// past which the kernel refuses a commit. Past this budget an arena's further bytes take 2 MB pages, as an idle
+// host's. Counted as they are made and never given back, so a process that reuses its arenas reaches it early.
+#define BUSTER_ARENA_MEDIUM_SPLITS 8192u
+#if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
+extern uint32_t arena_medium_splits;
+#elif defined(BUSTER_UNIT)
+BUSTER_START_DATA uint32_t arena_medium_splits;
+#else
+static uint32_t arena_medium_splits;
 #endif
 // Whether the exit helper may ask the kernel for huge pages of the executable's own pages (#2873, lane_exit_probe):
 // transparent huge pages are on for the whole process (not PR_SET_THP_DISABLE: a virtual machine, BUSTER_HUGE_PAGES=0,
@@ -274,7 +342,7 @@ static bool arena_pages_busy;
 #if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
 extern bool arena_executable_huge_pages;
 #elif defined(BUSTER_UNIT)
-bool arena_executable_huge_pages;
+BUSTER_START_DATA bool arena_executable_huge_pages;
 #else
 static bool arena_executable_huge_pages;
 #endif
@@ -288,7 +356,7 @@ static bool arena_executable_huge_pages;
 #if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
 extern bool arena_stack_base_pages;
 #elif defined(BUSTER_UNIT)
-bool arena_stack_base_pages;
+BUSTER_START_DATA bool arena_stack_base_pages;
 #else
 static bool arena_stack_base_pages;
 #endif
@@ -310,6 +378,18 @@ static __attribute__((unused)) void* arena_push_array(Arena* arena, uint64_t cou
 #define BUSTER_ARENA_PUSH_ARRAY(arena, Type, count) ((Type*)arena_push_array((arena), (count), sizeof(Type), _Alignof(Type)))
 // Frees what was pushed since the arena's length was `length`. Its pages stay committed for the next pushes.
 static __attribute__((unused)) void arena_pop_to(Arena* arena, uint64_t length);
+// The most bytes arena_clear clears in place: past them, the whole pages of a longer stretch go back to the kernel.
+#define BUSTER_ARENA_CLEAR_BYTES (1ull << 20)
+// Makes `size` writable bytes of an arena's own mapping zero again, as a push expects of bytes no push took: cleared in
+// place, and past BUSTER_ARENA_CLEAR_BYTES of them their whole pages given back to the kernel (MADV_DONTNEED), which maps
+// them zero where they are next touched. For memory its owner keeps from one use to the next and knows the written
+// extent of (#3070: a units lane's preprocessor): clearing what one use wrote costs its bytes, where the pool's discard
+// of an arena costs a walk of its mapping and a fault for every page the next use touches (arena_release).
+static __attribute__((unused)) void arena_clear(uint8_t* bytes, uint64_t size);
+// Sets the arena's length to `length`, at most its peak, and leaves every byte past it zero (arena_clear of those up to
+// the peak, which becomes `length`), so that the arena's next pushes find what a fresh arena's do. Only for the arena's
+// owner, and only where no copy of the arena pushed past its peak, which a push through a copy doesn't move.
+static __attribute__((unused)) void arena_rewind(Arena* arena, uint64_t length);
 // Sets every byte pushes have taken (to the arena's peak) to `value`, and empties the arena: a test's way to make what
 // reuses the arena find no byte it didn't write as a fresh arena's zero (#152's --poison-arenas).
 static __attribute__((unused)) void arena_poison(Arena* arena, uint8_t value);
@@ -335,6 +415,102 @@ static __attribute__((unused)) void arena_discard_huge(Arena* arena);
 // length if that is further: for an arena whose next users push about `kept` bytes into it again, which they then find
 // resident rather than fault in again, cleared (#628: the C driver's scratch after the reader).
 static __attribute__((unused)) void arena_discard_past(Arena* arena, uint64_t kept, bool whole);
+// Warm arenas (#2850): arenas whose pages outlive the process. The kernel clears every page a process touches for the
+// first time, which is the first cost of a large unit's compile (sqlite3.c's writes 250 MB so); a file of a tmpfs
+// keeps its pages when the process that wrote them has gone, and the next process maps them as they are. On the 9700X,
+// 256 MB touched for the first time took 11.4 ms in fresh huge pages and 0.68 ms in a file of a tmpfs mounted
+// `huge=always`, which a previous process had written. A warm arena's memory is a part of such a file, mapped shared:
+//   - arena_warm_begin names the directory. The process claims the first file of it, `buster-arena-N` from N = 0, that
+//     no other process holds (a lock that doesn't wait: flock), up to BUSTER_ARENA_WARM_FILES of them, so that compiles
+//     that run at once take a file each and one that runs alone finds the file the last one left. A file is taken only
+//     if it is the user's own, closed to others, and a tmpfs's that gives it huge pages (mounted `huge=always`, which
+//     its block size says): a disk's file system would write the pages back, and a file's base pages cost more to map
+//     than the process's own huge pages cost to clear (BUSTER_ARENA_WARM_BASE_PAGES takes one all the same, for tests
+//     on a host without such a mount). Where none can be claimed, a warm reservation is an ordinary one. The claim is
+//     the command's that made it: arena_warm_end gives it up once the command's warm arenas are released, for a
+//     process that runs another command after it, and a process that a claimant forked takes none of the claimant's
+//     file, whose pages the two would share.
+//   - arena_reserve_warm maps its `slot` of the file, BUSTER_ARENA_WARM_SLOT_BYTES of file offsets that are its own,
+//     at an address congruent with its offset in the file by a huge page, which the kernel maps a file's huge pages at.
+//     The caller gives each of its arenas a slot, the same in every process, so that an arena finds the pages that
+//     arena's last use left.
+//   - What a warm arena holds past its length is what an earlier process wrote, never promised zero: arena_untouched is
+//     false of it, and what pushes into it clears for itself what it reads before it writes. The compiler's output
+//     depends on none of those bytes; BUSTER_ARENA_WARM_FILL has BUSTER_ARENA_WARM_PATTERN written over each warm
+//     arena's memory as it is committed, with or without a directory, for tests to find a byte that is read so.
+//   - A commit allocates its pages in the file first (fallocate, which finds those a previous process left and takes
+//     the others from the file system), and grows by a quarter where an ordinary arena's quadruples
+//     (BUSTER_ARENA_WARM_GROWTH), since what it allocates stays in the file. A file system without room refuses the
+//     allocation, where a first touch of an unallocated page would kill the process (SIGBUS): the arena's memory past
+//     what the file holds of it is then the process's own, as an ordinary arena's, for the rest of its use.
+//   - Release unmaps the arena, whose pages stay in the file; its discards (arena_discard) do nothing, and arena_clear
+//     clears its bytes in place. The file only grows, to the most its slots' arenas have committed, which is more than
+//     they wrote (sqlite3.c's command's arena and its output's commit 432 MB and write 130): the mount's size is what
+//     bounds the pool, and removing the files frees it.
+#define BUSTER_ARENA_WARM_SLOTS 8
+#define BUSTER_ARENA_WARM_SLOT_BYTES (1ull << 40)
+#define BUSTER_ARENA_WARM_FILES 64
+#define BUSTER_ARENA_WARM_GROWTH 4
+#define BUSTER_ARENA_WARM_PATTERN 0xa5
+// arena_warm_begin's flags.
+#define BUSTER_ARENA_WARM_FILL 1u
+#define BUSTER_ARENA_WARM_BASE_PAGES 2u
+// TMPFS_MAGIC (linux/magic.h).
+#define BUSTER_ARENA_WARM_TMPFS 0x01021994
+typedef struct ArenaWarmSlot ArenaWarmSlot;
+struct ArenaWarmSlot
+{
+    // The mapping of the slot's arena, null while the slot is free, and where its start is in the file.
+    uint8_t* mapping;
+    uint64_t bytes;
+    uint64_t place;
+    // How far from the mapping's start its pages are allocated in the file, and how far its commits were filled
+    // (BUSTER_ARENA_WARM_FILL): the slot's, not the arena's, so that a commit through a copy of the arena counts.
+    uint64_t allocated;
+    uint64_t filled;
+    // Whether its memory past `allocated` is the process's own: without a file, or once the file's file system refused
+    // an allocation.
+    bool own;
+};
+typedef struct ArenaWarm ArenaWarm;
+struct ArenaWarm
+{
+    // 0 before arena_warm_begin, 1 while it runs, then 2 where warm reservations are served (a file is claimed, or
+    // the fill asked for) or 3 where they are ordinary ones.
+    uint32_t state;
+    // The slots that hold an arena, a bit each.
+    uint32_t taken;
+    // The claimed file, or -1, and the process that claimed it: one it forked has the descriptor and not the claim.
+    int file;
+    pid_t pid;
+    bool fill;
+    ArenaWarmSlot slots[BUSTER_ARENA_WARM_SLOTS];
+};
+// The process's warm arenas. main.c's units share it, as an arena that one unit's code reserves is another's to commit
+// and release.
+#if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
+extern ArenaWarm arena_warm;
+#elif defined(BUSTER_UNIT)
+BUSTER_START_DATA ArenaWarm arena_warm;
+#else
+static ArenaWarm arena_warm;
+#endif
+// Claims a file of `directory` for the process's warm arenas, if it is not null, and has their commits filled with
+// BUSTER_ARENA_WARM_FILL among `flags`. Returns whether this call began the process's warm arenas, which a call with
+// neither a directory nor the fill doesn't, nor one while an earlier call's stand: the caller it returns true to ends
+// them with arena_warm_end.
+static __attribute__((unused)) bool arena_warm_begin(const char* directory, uint32_t flags);
+// Ends what arena_warm_begin began, once the warm arenas reserved since are released (while one isn't, it does nothing):
+// the claimed file is closed, which frees it for another process, and the next arena_warm_begin begins anew.
+static __attribute__((unused)) void arena_warm_end(void);
+// arena_reserve whose memory is `slot`'s part of the process's claimed file, below BUSTER_ARENA_WARM_SLOTS; or an
+// ordinary arena where no file is claimed and no fill asked for, the slot holds an arena already, or the capacity is one
+// the address space cuts short or the base pages hold whole.
+static __attribute__((unused)) Arena arena_reserve_warm(uint64_t capacity, uint32_t slot);
+// Gives up the lock on the claimed file, whose pages the process's warm arenas no longer write: for a process to call
+// once its work is done, where its address space outlives it (lane_exit_helper_start), so that the next process finds
+// the file free.
+static __attribute__((unused)) void arena_warm_unlock(void);
 // Keeps the executable's .bss in base pages (#652), for a compile's commands to call first: it is 220 MB of statics, the
 // tests' and benchmarks' arrays among them, of which a compile writes 11 pages whatever its size (an empty file's -c as
 // sqlite3.c's: the C driver's state, the parser's tables), in three 2 MB stretches. With transparent huge pages `always`,
@@ -405,7 +581,7 @@ struct ArenaLimits
 #if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
 extern ArenaLimits arena_limits;
 #elif defined(BUSTER_UNIT)
-ArenaLimits arena_limits;
+BUSTER_START_DATA ArenaLimits arena_limits;
 #else
 static ArenaLimits arena_limits;
 #endif
@@ -500,7 +676,7 @@ struct ArenaRegions
 #if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
 extern ArenaRegions arena_regions;
 #elif defined(BUSTER_UNIT)
-ArenaRegions arena_regions;
+BUSTER_START_DATA ArenaRegions arena_regions;
 #else
 static ArenaRegions arena_regions;
 #endif
@@ -599,11 +775,83 @@ static __attribute__((unused)) void arena_report_failure(FILE* stream, const cha
             (unsigned long long)(failure.bytes != 0 ? failure.bytes : requested), strerror(failure.error != 0 ? failure.error : ENOMEM), limit);
 }
 
+// Finish the pending suffix. The kernel may stop within a range. Repeat that entire discard and each
+// subsequent one while the pool still owns them. Only a completely reset mapping becomes reusable.
+static void arena_pool_finish_discards(ArenaPool* pool, uint64_t advised)
+{
+    const uint32_t first = pool->count;
+    for (uint32_t i = 0; i < pool->pending; i += 1)
+    {
+        const struct iovec range = pool->ranges[i];
+        const bool done = advised >= range.iov_len;
+        advised = done ? advised - range.iov_len : 0;
+        const Arena* arena = &pool->arenas[first + i];
+        if (done || madvise(range.iov_base, range.iov_len, MADV_DONTNEED) == 0)
+        {
+            if (pool->count != first + i)
+            {
+                pool->arenas[pool->count] = *arena;
+                pool->released[pool->count] = pool->released[first + i];
+            }
+            pool->count += 1;
+        }
+        else
+        {
+            munmap(arena->base - arena->mapping_offset, arena->mapping_bytes);
+        }
+    }
+    pool->pending = 0;
+    pool->pending_bytes = 0;
+}
+
+// A seccomp filter may terminate the process for either optional syscall. Read the current thread's
+// mode before trying them. If procfs cannot confirm that it is unfiltered, use ordinary madvise.
+static int arena_pool_open_pidfd(void)
+{
+    const int file = open("/proc/thread-self/status", O_RDONLY | O_CLOEXEC);
+    char status[4096];
+    const ssize_t size = file >= 0 ? read(file, status, sizeof(status) - 1) : -1;
+    if (file >= 0)
+    {
+        close(file);
+    }
+    status[size > 0 ? size : 0] = 0;
+    return strstr(status, "\nSeccomp:\t0\n") != 0 ? (int)syscall(SYS_pidfd_open, getpid(), 0) : -1;
+}
+
+static void arena_pool_flush(ArenaPool* pool)
+{
+    if (pool != 0 && pool->pending != 0)
+    {
+        long advised = 0;
+        if (pool->pending > 1)
+        {
+            if (!pool->tried_pidfd)
+            {
+                pool->pidfd = arena_pool_open_pidfd();
+                pool->tried_pidfd = true;
+            }
+            if (pool->pidfd >= 0)
+            {
+                advised = syscall(SYS_process_madvise, pool->pidfd, pool->ranges, pool->pending, MADV_DONTNEED, 0);
+                // Linux before 6.13 does not accept this advice for self. A sandbox can deny the call too.
+                if (advised < 0 && (errno == EINVAL || errno == ENOSYS || errno == EPERM || errno == EACCES || errno == EOPNOTSUPP))
+                {
+                    close(pool->pidfd);
+                    pool->pidfd = -1;
+                }
+            }
+        }
+        arena_pool_finish_discards(pool, advised > 0 ? (uint64_t)advised : 0);
+    }
+}
+
 // The pooled arena a reservation of `capacity` bytes, `small` of them base pages, takes, or BUSTER_ARENA_POOL_SLOTS for
 // none: of those with the same base pages and page layout, huge pages past `small` or none, the same tables' layout
 // (Arena.layout) and room for the capacity, the smallest, released last.
-static uint32_t arena_pool_choose(const ArenaPool* pool, uint64_t capacity, uint64_t small, uint64_t layout)
+static uint32_t arena_pool_choose(ArenaPool* pool, uint64_t capacity, uint64_t small, uint64_t layout)
 {
+    arena_pool_flush(pool);
     const uint32_t count = pool != 0 ? pool->count : 0;
     const bool huge = capacity > small;
     uint32_t slot = BUSTER_ARENA_POOL_SLOTS;
@@ -617,6 +865,103 @@ static uint32_t arena_pool_choose(const ArenaPool* pool, uint64_t capacity, uint
         slot = match && better ? i : slot;
     }
     return slot;
+}
+
+// For an owner that runs one command line after another with the pool (main_source_command_pooled, #2658): each run's
+// end keeps the arenas that run released and unmaps those it left in the pool unused, so that the pool holds no more
+// address space than one run's arenas. Most reserve 64 GiB; under TSan a process maps about 200 such reservations
+// (12.75 TiB) before the address space refuses one, and a pool that kept every size it had seen, up to its 256 slots,
+// left a run's type table no room (merge-queue candidate 46327855035's driver part 6 of 16).
+static void arena_pool_trim(ArenaPool* pool, uint64_t clock)
+{
+    arena_pool_flush(pool);
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < pool->count; i += 1)
+    {
+        if (pool->released[i] > clock)
+        {
+            pool->arenas[kept] = pool->arenas[i];
+            pool->released[kept] = pool->released[i];
+            kept += 1;
+        }
+        else
+        {
+            munmap(pool->arenas[i].base - pool->arenas[i].mapping_offset, pool->arenas[i].mapping_bytes);
+        }
+    }
+    pool->count = kept;
+}
+
+// PROCMAP_QUERY (Linux 6.11), which the C library's headers may not name: the ioctl of /proc/PID/maps that answers the
+// mapping (VMA) that covers an address, or the next one, of those with the flags asked, from the kernel's tree of
+// mappings rather than their page tables, and its argument (struct procmap_query).
+#define BUSTER_PROCMAP_QUERY UINT64_C(0xc0686611)
+#define BUSTER_PROCMAP_QUERY_WRITABLE UINT64_C(0x02)
+#define BUSTER_PROCMAP_QUERY_COVERING_OR_NEXT UINT64_C(0x10)
+typedef struct ProcmapQuery ProcmapQuery;
+struct ProcmapQuery
+{
+    uint64_t size;
+    uint64_t query_flags;
+    uint64_t query_address;
+    uint64_t start;
+    uint64_t end;
+    uint64_t flags;
+    uint64_t page_size;
+    uint64_t offset;
+    uint64_t inode;
+    uint32_t device_major;
+    uint32_t device_minor;
+    uint32_t name_size;
+    uint32_t build_id_size;
+    uint64_t name_address;
+    uint64_t build_id_address;
+};
+_Static_assert(sizeof(ProcmapQuery) == 104, "PROCMAP_QUERY's argument is the kernel's");
+
+// The bytes of the mapping of `bytes` at `mapping` that can hold a page, from its start (#3070): `committed`, which the
+// arena committed, or past it the end of the last writable mapping (VMA) the kernel has that starts within it, where a
+// copy of the arena committed further; `bytes` where the kernel can't say. Where commit isn't charged a pooled arena's
+// pages are in the prefix of its mapping that it or a copy of it committed, which only grows (arena_commit; a release
+// that failed to reprotect never pools its arena), so a release frees that prefix alone. A release of the whole mapping,
+// up to 64 GB, made the kernel walk the page tables of each gigabyte of it that had been touched a 2 MB entry at a time
+// (unmap_page_range, a fifth of an empty unit's cycles in one command on the 9700X: about 5,500 ticks a release, where
+// 16 MB take 2,400 and this query 340). The query is from the arena's commit on, so one answers where no copy committed
+// past it, and a kernel without it fails every query of the pool's.
+static uint64_t arena_pool_writable(ArenaPool* pool, uint8_t* mapping, uint64_t bytes, uint64_t committed)
+{
+    if (!pool->opened)
+    {
+        pool->maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+        pool->opened = true;
+    }
+    const uint64_t start = (uint64_t)(uintptr_t)mapping;
+    const uint64_t end = start + bytes;
+    uint64_t result = committed < bytes ? committed : bytes;
+    uint64_t at = start + result;
+    bool valid = pool->maps >= 0;
+    while (valid && at < end)
+    {
+        ProcmapQuery query = {
+            .size = sizeof(query),
+            .query_flags = BUSTER_PROCMAP_QUERY_WRITABLE | BUSTER_PROCMAP_QUERY_COVERING_OR_NEXT,
+            .query_address = at,
+        };
+        const bool answered = ioctl(pool->maps, BUSTER_PROCMAP_QUERY, &query) == 0;
+        const int error = answered ? 0 : errno;
+        // No writable mapping at or past `at` (ENOENT) ends the walk, as one past the arena's mapping does.
+        valid = (answered && query.end > at && query.end > query.start) || error == ENOENT;
+        const bool inside = answered && valid && query.start < end;
+        result = inside ? (query.end < end ? query.end : end) - start : result;
+        at = inside ? query.end : end;
+        // A kernel without the query refuses it as an ioctl it doesn't know: no later release of the pool's asks again.
+        if (error == ENOTTY || error == EINVAL)
+        {
+            close(pool->maps);
+            pool->maps = -1;
+        }
+    }
+    return valid ? result : bytes;
 }
 
 // Takes the arena in `slot` out of the pool, with the reservation's capacity, as a fresh arena's would be, whatever its
@@ -787,6 +1132,23 @@ static Arena arena_reserve_growing(uint64_t capacity, uint64_t requested, uint64
     return result;
 }
 
+// Keeps the huge-advised bytes [from, to) of `mapping` out of 2 MB pages (arena_pages_medium): the first page of each
+// 2 MB that starts in them, from a huge-page boundary, is advised a base page. The kernel takes a 2 MB page only where
+// one mapping covers all of it, and the advice splits the mapping there, so the largest page it gives the rest is the
+// next size the host has enabled. Within the process's budget of them (BUSTER_ARENA_MEDIUM_SPLITS), which any thread
+// may draw on.
+static void arena_medium_split(uint8_t* mapping, uint64_t from, uint64_t to)
+{
+    uintptr_t at = ((uintptr_t)mapping + from + BUSTER_ARENA_HUGE_PAGE_BYTES - 1) & ~(uintptr_t)(BUSTER_ARENA_HUGE_PAGE_BYTES - 1);
+    const uintptr_t end = (uintptr_t)mapping + to;
+    while (at < end && __atomic_load_n(&arena_medium_splits, __ATOMIC_RELAXED) < BUSTER_ARENA_MEDIUM_SPLITS)
+    {
+        __atomic_fetch_add(&arena_medium_splits, 1, __ATOMIC_RELAXED);
+        madvise((void*)at, BUSTER_ARENA_PAGE_BYTES, MADV_NOHUGEPAGE);
+        at += BUSTER_ARENA_HUGE_PAGE_BYTES;
+    }
+}
+
 // Maps [from, to) of a growing arena's mapping, writable, in place, with the page advice its reservation would give
 // those bytes (arena_reserve_policy, arena_commit): huge past its base pages, unless the host is busy, and base pages
 // below them where those are 2 MB or more.
@@ -819,6 +1181,10 @@ static bool arena_extend(Arena* arena, uint8_t* mapping, uint64_t from, uint64_t
             const uint64_t begin = from > small_end ? from : small_end;
             madvise(mapping + begin, to - begin, MADV_HUGEPAGE);
             arena->huge = true;
+            if (arena_pages_medium)
+            {
+                arena_medium_split(mapping, begin, to);
+            }
         }
         __atomic_store_n(&arena_slots.bytes[arena_slot_of(mapping)], to, __ATOMIC_RELEASE);
     }
@@ -1094,7 +1460,7 @@ static Arena arena_reserve_tables(ArenaTable* tables, uint32_t count)
             {
                 madvise(mapping + offset, bytes, MADV_NOHUGEPAGE);
             }
-            for (uint32_t i = 0; !arena_pages_busy && i < count; i += 1)
+            for (uint32_t i = 0; !arena_pages_busy && !arena_pages_medium && i < count; i += 1)
             {
                 if (ends[i] > smalls[i])
                 {
@@ -1202,6 +1568,69 @@ static bool arena_host_busy(void)
     return result;
 }
 
+// The medium page a busy host's arenas take, in kB: the size whose knob arena_medium_offered reads. On the 9700X, eight
+// compiles of sqlite3.c at once spend 229 M kernel cycles each with base pages, 192 M with pages of 64 KB and 196 M with
+// 128 KB, but 246 M and 240 M with 16 and 32 KB, which fault less and cost more (#2536's record,
+// all-core-tiles-2536-2026-11-23).
+#define BUSTER_ARENA_MEDIUM_PAGE_KB 64
+
+// Whether `length` bytes of a transparent huge page knob's text ("always inherit [madvise] never") select `word`.
+static bool arena_knob_selects(const char* text, uint64_t length, const char* word)
+{
+    const uint64_t size = strlen(word);
+    bool result = false;
+    for (uint64_t i = 0; !result && i + size + 2 <= length; i += 1)
+    {
+        result = text[i] == '[' && memcmp(text + i + 1, word, size) == 0 && text[i + 1 + size] == ']';
+    }
+    return result;
+}
+
+// Whether the host gives a mapping advised huge pages, where no page of 2 MB fits, pages of BUSTER_ARENA_MEDIUM_PAGE_KB
+// (Linux 6.8's sizes between a base page and 2 MB): its knob for that size,
+// /sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled, says `always` or `madvise`, or `inherit` where the knob
+// for every size (enabled) doesn't say `never`. A kernel without the knob gives none. BUSTER_TEST_MEDIUM_PAGES ("1" or
+// "0") decides instead, for tests. Read only on a busy host, a file or two.
+static bool arena_medium_offered(void)
+{
+    const char* forced = getenv("BUSTER_TEST_MEDIUM_PAGES");
+    bool result = forced != 0 && strcmp(forced, "1") == 0;
+    if (forced == 0)
+    {
+        char text[64];
+        char path[96];
+        snprintf(path, sizeof(path), "/sys/kernel/mm/transparent_hugepage/hugepages-%ukB/enabled", (unsigned)BUSTER_ARENA_MEDIUM_PAGE_KB);
+        int file = open(path, O_RDONLY | O_CLOEXEC);
+        ssize_t length = file >= 0 ? read(file, text, sizeof(text)) : -1;
+        if (file >= 0)
+        {
+            close(file);
+        }
+        const uint64_t size = length > 0 ? (uint64_t)length : 0;
+        result = arena_knob_selects(text, size, "always") || arena_knob_selects(text, size, "madvise");
+        if (arena_knob_selects(text, size, "inherit"))
+        {
+            file = open("/sys/kernel/mm/transparent_hugepage/enabled", O_RDONLY | O_CLOEXEC);
+            length = file >= 0 ? read(file, text, sizeof(text)) : -1;
+            if (file >= 0)
+            {
+                close(file);
+            }
+            const uint64_t every = length > 0 ? (uint64_t)length : 0;
+            result = arena_knob_selects(text, every, "always") || arena_knob_selects(text, every, "madvise");
+        }
+    }
+    return result;
+}
+
+// A busy host's arenas take medium pages where the host gives them (`offered`), and base pages elsewhere; an idle
+// host's, neither.
+static void arena_pages_choose(bool busy, bool offered)
+{
+    arena_pages_medium = busy && offered;
+    arena_pages_busy = busy && !offered;
+}
+
 // Whether `release`, the kernel's (uname's), is Linux 6.7 or later, whose MAP_STACK maps a region VM_NOHUGEPAGE: its
 // major and minor numbers, compared in order. A release that doesn't start with them is taken for an older kernel.
 static bool arena_kernel_maps_stack_base_pages(const char* release)
@@ -1244,7 +1673,8 @@ static void arena_page_policy(const char* setting)
     const bool on = setting != 0 && strcmp(setting, "1") == 0;
     // Asked only where neither the setting nor the machine decides: off as the process was started.
     const bool inherited = !off && !on && !virtual_machine && prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) != 0;
-    arena_pages_busy = !off && !on && !virtual_machine && !inherited && arena_host_busy();
+    const bool busy = !off && !on && !virtual_machine && !inherited && arena_host_busy();
+    arena_pages_choose(busy, busy && arena_medium_offered());
     arena_executable_huge_pages = recent && !off && !(virtual_machine && !on) && !inherited;
     if (off || (virtual_machine && !on))
     {
@@ -1287,6 +1717,14 @@ static void arena_release(Arena* arena)
         munmap(mapping, slot_bytes > arena->mapping_bytes ? slot_bytes : arena->mapping_bytes);
         __atomic_store_n(&arena_slots.bytes[slot], 0, __ATOMIC_RELEASE);
     }
+    else if (arena->base != 0 && arena->warm != 0)
+    {
+        // Unmapped, its pages left in the file, and its slot freed for the process's next reservation of it.
+        ArenaWarmSlot* slot = arena_warm.slots + (arena->warm - 1);
+        munmap(arena->base - arena->mapping_offset, arena->mapping_bytes);
+        __atomic_store_n(&slot->mapping, 0, __ATOMIC_RELEASE);
+        __atomic_fetch_and(&arena_warm.taken, ~(1u << (arena->warm - 1)), __ATOMIC_RELEASE);
+    }
     else if (arena->base != 0 && arena->mapping_bytes != 0)
     {
         ArenaPool* pool = arena_pool;
@@ -1302,12 +1740,39 @@ static void arena_release(Arena* arena)
         }
         const bool protected = pool != 0 && !arena->unaccounted &&
                                (arena->committed == committed || mprotect(mapping + begin, arena->committed - begin, PROT_NONE) == 0);
-        const bool pooled = protected && madvise(mapping, bytes, MADV_DONTNEED) == 0;
+        // Where the prefix stays writable, its pages alone (#3070), and elsewhere the whole mapping's.
+        uint64_t extent = bytes;
+        if (protected && pool->keeps_commits)
+        {
+            // A full reservation, in particular a group of fixed tables, cannot be pushed further by a copy.
+            extent = arena->committed >= arena->mapping_offset + arena->reserved ? arena->committed :
+                     arena_pool_writable(pool, mapping, bytes, arena->committed);
+        }
+        // Bytes before begin have never been writable. Even an arena with no pushes can have a nonzero guard.
+        const uint64_t length = extent > begin ? extent - begin : 0;
+        const bool batchable = protected && pool->batching && pool->keeps_commits && (!pool->tried_pidfd || pool->pidfd >= 0) &&
+                               length != 0 && length <= BUSTER_ARENA_DISCARD_BYTES;
+        // A direct release or eviction must preserve release order. A large range takes one ordinary madvise.
+        if (pool != 0 && pool->pending != 0 && (!batchable || pool->count + pool->pending == BUSTER_ARENA_POOL_SLOTS ||
+            pool->pending == BUSTER_ARENA_DISCARD_RANGES || length > BUSTER_ARENA_DISCARD_BYTES - pool->pending_bytes))
+        {
+            arena_pool_flush(pool);
+        }
+        const bool queued = batchable && pool->count < BUSTER_ARENA_POOL_SLOTS && (!pool->tried_pidfd || pool->pidfd >= 0);
+        const bool pooled = protected && (queued || length == 0 || madvise(mapping + begin, length, MADV_DONTNEED) == 0);
         if (pooled)
         {
             // A free slot, or else the one whose arena was released longest ago, which is unmapped.
-            uint32_t slot = pool->count;
-            if (pool->count == BUSTER_ARENA_POOL_SLOTS)
+            uint32_t slot = pool->count + pool->pending;
+            if (queued)
+            {
+                pool->ranges[pool->pending++] = (struct iovec){
+                    .iov_base = mapping + begin,
+                    .iov_len = length,
+                };
+                pool->pending_bytes += length;
+            }
+            else if (pool->count == BUSTER_ARENA_POOL_SLOTS)
             {
                 slot = 0;
                 for (uint32_t i = 1; i < pool->count; i += 1)
@@ -1336,7 +1801,7 @@ static void arena_release(Arena* arena)
                 .layout = arena->layout,
             };
         }
-        else if (!arena_release_keeps(arena, mapping))
+        else if (pool != 0 || !arena_release_keeps(arena, mapping))
         {
             munmap(mapping, bytes);
         }
@@ -1346,12 +1811,25 @@ static void arena_release(Arena* arena)
 
 static void arena_pool_release(ArenaPool* pool)
 {
-    for (uint32_t i = 0; i < pool->count; i += 1)
+    for (uint32_t i = 0; i < pool->count + pool->pending; i += 1)
     {
         munmap(pool->arenas[i].base - pool->arenas[i].mapping_offset, pool->arenas[i].mapping_bytes);
     }
+    if (pool->opened && pool->maps >= 0)
+    {
+        close(pool->maps);
+    }
+    if (pool->tried_pidfd && pool->pidfd >= 0)
+    {
+        close(pool->pidfd);
+    }
+    pool->tried_pidfd = false;
+    pool->batching = false;
+    pool->pending = 0;
+    pool->pending_bytes = 0;
     pool->count = 0;
     pool->limits = false;
+    pool->opened = false;
 }
 
 // Undoes a commit attempt that may have applied to a leading part of [committed, target) before refusing across a
@@ -1388,6 +1866,223 @@ static void arena_unaccounted(Arena* arena, uint64_t at)
     arena->capacity = room < arena->capacity ? room : arena->capacity;
 }
 
+// Whether `bytes` are in a warm arena's mapping.
+static bool arena_warm_holds(const uint8_t* bytes)
+{
+    bool result = false;
+    for (uint32_t taken = __atomic_load_n(&arena_warm.taken, __ATOMIC_ACQUIRE); taken != 0; taken &= taken - 1)
+    {
+        const ArenaWarmSlot* slot = arena_warm.slots + __builtin_ctz(taken);
+        const uintptr_t mapping = (uintptr_t)__atomic_load_n(&slot->mapping, __ATOMIC_ACQUIRE);
+        result |= mapping != 0 && (uintptr_t)bytes - mapping < slot->bytes;
+    }
+    return result;
+}
+
+static bool arena_warm_begin(const char* directory, uint32_t flags)
+{
+    bool result = false;
+    const bool fill = (flags & BUSTER_ARENA_WARM_FILL) != 0;
+    // The block size a file must state: a huge page's on a tmpfs that gives the file huge pages.
+    const uint64_t block = (flags & BUSTER_ARENA_WARM_BASE_PAGES) != 0 ? BUSTER_ARENA_PAGE_BYTES : BUSTER_ARENA_HUGE_PAGE_BYTES;
+    uint32_t state = 0;
+    if ((directory != 0 || fill) && __atomic_compare_exchange_n(&arena_warm.state, &state, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+    {
+        const off_t size = (off_t)(BUSTER_ARENA_WARM_SLOTS * BUSTER_ARENA_WARM_SLOT_BYTES);
+        int file = -1;
+        // A file another process holds is passed over. One that can't be taken for another reason ends the search: the
+        // directory's others would be refused for it too.
+        bool held = true;
+        for (uint32_t i = 0; directory != 0 && file < 0 && held && i < BUSTER_ARENA_WARM_FILES; i += 1)
+        {
+            char path[PATH_MAX];
+            const int length = snprintf(path, sizeof(path), "%s/buster-arena-%u", directory, i);
+            const int opened = length > 0 && (size_t)length < sizeof(path) ? open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600) : -1;
+            const bool locked = opened >= 0 && flock(opened, LOCK_EX | LOCK_NB) == 0;
+            held = opened >= 0 && !locked && errno == EWOULDBLOCK;
+            struct stat status;
+            struct statfs system;
+            const bool own = locked && fstat(opened, &status) == 0 && S_ISREG(status.st_mode) && status.st_uid == geteuid() && (status.st_mode & 077) == 0 &&
+                             (uint64_t)status.st_blksize >= block && fstatfs(opened, &system) == 0 && (uint64_t)system.f_type == BUSTER_ARENA_WARM_TMPFS;
+            // Every slot's offsets are in the file, which holds only the pages that are written.
+            const bool sized = own && (status.st_size == size || ftruncate(opened, size) == 0);
+            if (sized)
+            {
+                file = opened;
+            }
+            else if (opened >= 0)
+            {
+                close(opened);
+            }
+        }
+        arena_warm.file = file;
+        arena_warm.pid = getpid();
+        arena_warm.fill = fill;
+        __atomic_store_n(&arena_warm.state, file >= 0 || fill ? 2 : 3, __ATOMIC_RELEASE);
+        result = true;
+    }
+    return result;
+}
+
+static void arena_warm_end(void)
+{
+    uint32_t state = __atomic_load_n(&arena_warm.state, __ATOMIC_ACQUIRE);
+    if ((state == 2 || state == 3) && __atomic_load_n(&arena_warm.taken, __ATOMIC_ACQUIRE) == 0 &&
+        __atomic_compare_exchange_n(&arena_warm.state, &state, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+    {
+        if (arena_warm.file >= 0)
+        {
+            close(arena_warm.file);
+        }
+        arena_warm.file = -1;
+        __atomic_store_n(&arena_warm.state, 0, __ATOMIC_RELEASE);
+    }
+}
+
+static void arena_warm_unlock(void)
+{
+    if (__atomic_load_n(&arena_warm.state, __ATOMIC_ACQUIRE) == 2 && arena_warm.file >= 0)
+    {
+        flock(arena_warm.file, LOCK_UN);
+    }
+}
+
+static Arena arena_reserve_warm(uint64_t capacity, uint32_t slot)
+{
+    Arena result = { 0 };
+    ArenaWarm* warm = &arena_warm;
+    // Not the file of a process that forked this one: its pages are that process's arenas' too.
+    const bool served = __atomic_load_n(&warm->state, __ATOMIC_ACQUIRE) == 2 && (warm->file < 0 || warm->pid == getpid()) && slot < BUSTER_ARENA_WARM_SLOTS &&
+                        capacity > BUSTER_ARENA_SMALL_BYTES && capacity <= arena_reservation_limit() &&
+                        capacity <= BUSTER_ARENA_WARM_SLOT_BYTES - BUSTER_ARENA_HUGE_PAGE_BYTES;
+    const uint32_t bit = served ? 1u << slot : 0;
+    const bool taken = served && (__atomic_fetch_or(&warm->taken, bit, __ATOMIC_ACQ_REL) & bit) == 0;
+    if (taken)
+    {
+        // Whole huge pages from a huge page's boundary, as the file's are from its slot's first offset: reserved with one
+        // to spare, cut to them, and then the file's in their place.
+        const uint64_t bytes = (capacity + BUSTER_ARENA_HUGE_PAGE_BYTES - 1) & ~(BUSTER_ARENA_HUGE_PAGE_BYTES - 1);
+        const uint64_t place = (uint64_t)slot * BUSTER_ARENA_WARM_SLOT_BYTES;
+        const bool own = warm->file < 0;
+        uint8_t* region = mmap(0, bytes + BUSTER_ARENA_HUGE_PAGE_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        uint8_t* mapping = MAP_FAILED;
+        if (region != MAP_FAILED)
+        {
+            mapping = (uint8_t*)(((uintptr_t)region + BUSTER_ARENA_HUGE_PAGE_BYTES - 1) & ~(uintptr_t)(BUSTER_ARENA_HUGE_PAGE_BYTES - 1));
+            const uint64_t before = (uint64_t)(mapping - region);
+            if (before != 0)
+            {
+                munmap(region, before);
+            }
+            munmap(mapping + bytes, BUSTER_ARENA_HUGE_PAGE_BYTES - before);
+            if (!own && mmap(mapping, bytes, PROT_NONE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, warm->file, (off_t)place) != mapping)
+            {
+                munmap(mapping, bytes);
+                mapping = MAP_FAILED;
+            }
+        }
+        if (mapping != MAP_FAILED)
+        {
+            // The file's pages are huge where its mount gives them, or gives them to a mapping that asks; the process's
+            // own follow its arenas' (arena_pages_busy, and arena_pages_medium's splits as they are committed).
+            if (!own || !arena_pages_busy)
+            {
+                madvise(mapping, bytes, MADV_HUGEPAGE);
+            }
+            warm->slots[slot] = (ArenaWarmSlot){
+                .bytes = bytes,
+                .place = place,
+                .own = own,
+            };
+            __atomic_store_n(&warm->slots[slot].mapping, mapping, __ATOMIC_RELEASE);
+            result = (Arena){
+                .base = mapping,
+                .capacity = capacity,
+                .small = BUSTER_ARENA_SMALL_BYTES,
+                .huge = true,
+                .mapping_bytes = bytes,
+                .warm = (uint8_t)(slot + 1),
+                .requested_capacity = capacity,
+                .reserved = capacity,
+            };
+        }
+        else
+        {
+            __atomic_fetch_and(&warm->taken, ~bit, __ATOMIC_RELEASE);
+        }
+    }
+    if (result.base == 0)
+    {
+        result = arena_reserve(capacity);
+    }
+    return result;
+}
+
+// A warm arena's commit (above): whole huge pages, a quarter more than are committed or what the push needs, allocated
+// in the file before they are made writable.
+static bool arena_warm_commit(Arena* arena, uint64_t end)
+{
+    ArenaWarm* warm = &arena_warm;
+    ArenaWarmSlot* slot = warm->slots + (arena->warm - 1);
+    uint8_t* mapping = arena->base - arena->mapping_offset;
+    const uint64_t offset = arena->mapping_offset;
+    const uint64_t committed = arena->committed;
+    const uint64_t used = committed > offset ? committed - offset : 0;
+    uint64_t grown = used + used / BUSTER_ARENA_WARM_GROWTH;
+    grown = grown > end ? grown : end;
+    uint64_t target = (offset + grown + BUSTER_ARENA_HUGE_PAGE_BYTES - 1) & ~(BUSTER_ARENA_HUGE_PAGE_BYTES - 1);
+    target = target < arena->mapping_bytes ? target : arena->mapping_bytes;
+    bool result = true;
+    if (!slot->own && target > slot->allocated)
+    {
+        // (The system call itself: its wrapper is declared only with _GNU_SOURCE.)
+        long refused = 0;
+        do
+        {
+            refused = syscall(SYS_fallocate, warm->file, 0, (off_t)(slot->place + slot->allocated), (off_t)(target - slot->allocated));
+        } while (refused != 0 && errno == EINTR);
+        if (refused == 0)
+        {
+            slot->allocated = target;
+        }
+        else
+        {
+            // The file system has no room for them: from what the file holds of the arena on, the process's own pages
+            // take the file's place. No push has been given a byte there, since every commit allocates first.
+            uint8_t* own = mapping + slot->allocated;
+            const uint64_t own_bytes = slot->bytes - slot->allocated;
+            slot->own = true;
+            result = mmap(own, own_bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == own;
+            if (result && !arena_pages_busy)
+            {
+                madvise(own, own_bytes, MADV_HUGEPAGE);
+            }
+        }
+    }
+    result = result && mprotect(mapping + committed, target - committed, PROT_READ | PROT_WRITE) == 0;
+    if (result)
+    {
+        arena->committed = target;
+        // The process's own memory, past what the file holds of the arena, takes an ordinary arena's pages: on a busy
+        // host that gives medium pages (#2536), none of 2 MB. The file's are the mount's.
+        if (slot->own && arena_pages_medium)
+        {
+            arena_medium_split(mapping, committed > slot->allocated ? committed : slot->allocated, target);
+        }
+        if (warm->fill && target > slot->filled)
+        {
+            memset(mapping + slot->filled, BUSTER_ARENA_WARM_PATTERN, target - slot->filled);
+            slot->filled = target;
+        }
+    }
+    else
+    {
+        arena_failure = (ArenaFailure){ .bytes = target - committed, .error = errno, .commit = true };
+        arena_commit_refused = true;
+    }
+    return result;
+}
+
 // The most of an arena's base pages that its first commit makes writable at once where commit charge is unbounded, and
 // the factor its later commits grow by there (arena_commit).
 #define BUSTER_ARENA_COMMIT_BYTES (16ull << 20)
@@ -1416,6 +2111,10 @@ static bool arena_commit(Arena* arena, uint64_t end)
     if (arena->grows && needed > committed)
     {
         result = arena_grow(arena, end);
+    }
+    else if (arena->warm != 0 && needed > committed)
+    {
+        result = arena_warm_commit(arena, end);
     }
     else if (arena->mapping_bytes != 0 && needed > committed)
     {
@@ -1466,6 +2165,10 @@ static bool arena_commit(Arena* arena, uint64_t end)
             {
                 madvise(mapping + small_end, arena->mapping_bytes - small_end, MADV_HUGEPAGE);
                 arena->huge = true;
+            }
+            if (arena_pages_medium && arena->capacity > arena->small && target > small_end)
+            {
+                arena_medium_split(mapping, committed > small_end ? committed : small_end, target);
             }
         }
         else
@@ -1526,16 +2229,46 @@ static void arena_pop_to(Arena* arena, uint64_t length)
     arena->length = length;
 }
 
+static void arena_clear(uint8_t* bytes, uint64_t size)
+{
+    const uint64_t kept = size < BUSTER_ARENA_CLEAR_BYTES ? size : BUSTER_ARENA_CLEAR_BYTES;
+    // The whole pages past the bytes cleared in place: given back, with the part of a page on each side of them cleared.
+    const uintptr_t begin = ((uintptr_t)bytes + kept + BUSTER_ARENA_PAGE_BYTES - 1) & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
+    const uintptr_t end = ((uintptr_t)bytes + size) & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
+    // A warm arena's pages are its file's, which the advice would leave as they are.
+    const bool discarded = size > kept && end > begin && !arena_warm_holds(bytes) && madvise((void*)begin, end - begin, MADV_DONTNEED) == 0;
+    if (discarded)
+    {
+        memset(bytes, 0, begin - (uintptr_t)bytes);
+        memset((void*)end, 0, (uintptr_t)bytes + size - end);
+    }
+    else
+    {
+        memset(bytes, 0, size);
+    }
+}
+
+static void arena_rewind(Arena* arena, uint64_t length)
+{
+    const uint64_t peak = arena->peak;
+    if (arena->base != 0 && peak > length)
+    {
+        arena_clear(arena->base + length, peak - length);
+    }
+    arena->length = length;
+    arena->peak = peak < length ? peak : length;
+}
+
 static bool arena_untouched(const Arena* arena)
 {
-    return arena->base != 0 && arena->mapping_bytes != 0 && !arena->unaccounted && arena->peak <= arena->length;
+    return arena->base != 0 && arena->mapping_bytes != 0 && !arena->unaccounted && arena->warm == 0 && arena->peak <= arena->length;
 }
 
 // The pages arena_discard gives back, past the length from the first huge page boundary past it: to the peak's page, or
 // with `whole` to the last huge page boundary at or below the peak (arena_discard_huge).
 static void arena_discard_to(Arena* arena, uint64_t from, bool whole)
 {
-    if (arena->base != 0 && arena->mapping_bytes != 0 && !arena->unaccounted)
+    if (arena->base != 0 && arena->mapping_bytes != 0 && !arena->unaccounted && arena->warm == 0)
     {
         const uintptr_t base = (uintptr_t)arena->base;
         const uint64_t kept = from > arena->length ? from : arena->length;
@@ -3588,7 +4321,7 @@ struct LaneExitCloneArguments
 
 // The helper's stack, which only it touches, and its caller's process ID, which the caller writes before it starts it.
 static _Alignas(64) uint8_t lane_exit_stack[4096];
-static pid_t lane_exit_caller;
+static BUSTER_START_DATA pid_t lane_exit_caller;
 
 // A raw system call of up to four arguments, the helper's only way into the kernel.
 static __attribute__((unused)) long lane_exit_syscall(long number, long first, long second, long third, long fourth)
@@ -3680,11 +4413,12 @@ struct LaneExitSegment
     uint64_t begin;
     uint64_t end;
 };
-// The segments the helper looks at (an executable has two, its read-only data and its code), the ranges of each it
-// counts (128 MB, a bit a range in a word), the regions a scan answers at once (they and the ranges' counts are on the
-// helper's stack, a page), the pages of 4 KB mapped in a range from which it is worth a huge page (four of the kernel's
-// fault-around windows, three faults saved a process), and how many processes go by for one that looks whatever its
-// probe says, as a power of two.
+// The segments the helper looks at (an executable has two, its read-only data and its code, and a third where the bake
+// sealed its tables and relocated read-only data, baked.c's bake_seal), the ranges of each it counts (128 MB, a bit a
+// range in a word), the regions a scan answers at once (they and the ranges' counts are on the helper's stack, a page),
+// the pages of 4 KB mapped in a range from which it is worth a huge page (four of the kernel's fault-around windows,
+// three faults saved a process), and how many processes go by for one that looks whatever its probe says, as a power of
+// two.
 #define BUSTER_LANE_EXIT_SEGMENTS 4
 #define BUSTER_LANE_EXIT_RANGES 64
 #define BUSTER_LANE_EXIT_REGIONS 64
@@ -3717,7 +4451,7 @@ struct LaneExitExecutable
     uint64_t probe;
     uint64_t placed_end;
 };
-static LaneExitExecutable lane_exit_executable;
+static BUSTER_START_DATA LaneExitExecutable lane_exit_executable;
 
 // The segments of the program headers `headers`, loaded `bias` bytes from their addresses, that the kernel can map by
 // huge pages: each that is loaded read-only (code, read-only data) as far from its place in the file as a multiple of
@@ -4055,6 +4789,8 @@ static void lane_exit_helper_start(void)
     if (wanted)
     {
         fflush(0);
+        // The helper shares the address space, in which a warm arena's mapping would hold its file's lock.
+        arena_warm_unlock();
         const bool closed = syscall(BUSTER_LANE_EXIT_SYS_CLOSE_RANGE, 0u, ~0u, 0u) == 0;
         lane_exit_caller = getpid();
         // What the helper looks at of the executable once this process has gone: nothing, where a huge page maps its code.

@@ -3,18 +3,19 @@
 `src/buster/compiler/c_parser.c` parses one translation unit (#127): the
 preprocessor's token stream (`c_preprocessor.c`) to a tree, with diagnostics for
 what C's grammar rejects. It is the design spike #186 chose, built in full: the
-spike's kernels in AVX-512 with their scalar twins, the scalar parser as the
-fallback, oracle and home of the diagnostics, and a pass of checks the spike
-didn't have, which lets the vector path take only code the scalar parser would
-accept with the same tree. `compiler file.c` runs the preprocessor and the
-parser; nothing is written yet.
+spike's kernels in AVX-512, the scalar parser as the fallback and home of the
+diagnostics, and a pass of checks the spike didn't have, which lets the vector
+path take only code the scalar parser would accept with the same tree.
+`compiler file.c` runs the preprocessor and the parser; nothing is written yet.
 
-The default uses the vector path only on hosts with the full vector instruction
-set. Other host builds and `--scalar` use the scalar parser directly, without
-the vector protocol's workspaces or fallback pass (#1369). The kernel twins
-remain test and benchmark entry points. A vector fallback that requests a
-whole-unit retry still resets the typedef meanings before the scalar parse;
-a directly selected scalar parse prepares them only once.
+The vector path is the only one (#2924): the kernels' scalar twins, the
+whole-unit scalar mode and the scalar arms of the input's conversion, the
+keyword pass and the scope numbers are gone, and `--scalar` no longer changes
+the parse. What stays scalar is the vector path's own fallbacks (K2's per-block
+loop, K4 past its 16-bit keys, K5's statement stack, K6's block range) and the
+scalar parser, which takes what K6 flags and a unit with an error. A fallback
+that requests a whole-unit retry resets the typedef meanings before the scalar
+parse.
 
 Salter's [operator fragments](c-parser-fragments.md), the alternative output
 that #104–#107 measured end to end against the postorder, read beside the
@@ -33,7 +34,7 @@ they accept as clang does, and agree with clang on 22,200 mutations of them.
 
 ## What it reads and what it gives
 
-The input (`parse_tokens_from_output`, with a scalar twin) is the
+The input (`parse_tokens_from_output`) is the
 preprocessor's output, its keywords already resolved by language mode. The
 parser's kinds (`ParseKind`, 83) keep the lexer's punctuators and merge the
 rest by what the grammar needs: any number, any character constant, any string
@@ -271,16 +272,26 @@ assertion, at file scope and in a block, are its statement's markers
 (`parse_scalar_extension_assertion`), specifiers of no declaration to the
 checker (`check_input_extension_assertion`).
 
-It is the fallback for what the vector path flags, the oracle every kernel is
-tested against, and the parser of a unit with errors: the vector path sends the
-whole unit to it when the fallback finds one, so that its diagnostics are the
-scalar parser's alone. `--scalar` (with the preprocessor's scalar twins) runs
-it alone.
+Within a record, a leading `__extension__` instead begins declaration
+specifiers. A following `_Static_assert` therefore reports the missing type,
+missing member name and missing semicolon, in that order (#2409), and retains
+the rejected record's recovery boundary. The semicolon points before the
+assertion even though it is reported last. Macro expansion and argument
+origins follow each diagnostic's source range. Original runtime fixtures
+`tests/driver/assert_member_extension*.c`, run by
+`test-checker-driver --assert-diagnostics-only`, compare the complete errors
+and notes with Clang, including repeated markers, subsequent declarations,
+error limits and accepted file/block controls.
+
+It is the fallback for what the vector path flags and the parser of a unit with
+errors: the vector path sends the whole unit to it when the fallback finds one,
+so that its diagnostics are the scalar parser's alone. Until #2924 it was also
+the oracle every kernel was tested against, and `--scalar` ran it alone.
 
 ## The vector path
 
-`parse_vector` runs these passes over the unit's tokens, each in AVX-512 with
-an exact scalar twin (the twins together are `parse_twins`):
+`parse_vector` runs these passes over the unit's tokens, each in AVX-512, with
+the scalar fallbacks named below:
 
 1. **K1, brackets.** Kinds to +1, -1 or 0 with `vpermi2b`, a prefix sum in byte
    lanes, and each closer's opener by a nearest-smaller search within a block
@@ -310,7 +321,8 @@ an exact scalar twin (the twins together are `parse_twins`):
 6. **K5, statements.** The owners from a compress and an expand of the
    statement events' positions, the blocks' owners from a stack without
    branches, and else, do and while from a sparse loop. A unit it can't decide
-   alone (a `do` without its `while`) goes to its twin, the statement stack.
+   alone (a `do` without its `while`) goes to the statement stack, a token at a
+   time (`parse_statements`).
 7. **K6, the checks** (below).
 8. **The fallback** (below).
 
@@ -343,7 +355,7 @@ K6 also records the group each opener opens and each closer closes
 (`ParseKernels.check_groups`). K2's rules can't tell a declarator's parameter
 list from a call's arguments, as both follow an operand, so the vector path
 marks both a call's; after K6, a call's parentheses in a parameter list's group
-become a function's (`parse_function_role`, and in AVX-512 a block at a time in
+become a function's (`parse_function_roles_block_avx512`, a block at a time in
 the loop that counts the flagged tokens), as the scalar parser marks them
 (#1968). The checker reads that role, `check_driver_in_parameters` among others.
 
@@ -358,17 +370,17 @@ only the tokens clang allows there; nothing postfix follows `&&label`; and a `*`
 outside declarators is followed by an operand. A token that fails is flagged,
 with the reasons, which `test-parser --explain` tallies.
 
-The twin (`parse_check_scalar`) keeps a frame per node depth. The AVX-512
-kernel (`parse_check_avx512`) works in blocks of 64 tokens whose depths span at
+The block fallback (`parse_check_range`) keeps a frame per node depth. The
+AVX-512 kernel (`parse_check_avx512`) works in blocks of 64 tokens whose depths span at
 most 63, with a byte key per token: 4 times its depth above the block's lowest,
 plus a rank (0 for an item's start, 1 for an `=`, `,` or bit-field `:`, 2
 otherwise). One table of window minima serves
 three nearest-smaller searches: the enclosing opener, the item's start and the
 part's start. Group types come from a fixed point started from an expression
 guess, in at most 16 rounds; a block that needs more, or spans more depths,
-goes to the twin, and the twin's frames carry from block to block. The check
-tables are built from the twin's own functions (`parse_check_vector_init`), so
-the two can't disagree on a rule.
+goes to the block fallback, and its frames carry from block to block. The check
+tables are built from the block fallback's own functions
+(`parse_check_vector_init`), so the two can't disagree on a rule.
 
 The class refinement now groups virtual kinds with identical results for all
 seven refining roles. There are 28 distinct eight-byte rows (slot zero is
@@ -424,45 +436,130 @@ benchmark's counts; `test-parser --explain` says why for each):
 | libc corpus (733 files) | 142 | 7,827 | 0.20% | asm statements; `__restrict` in glibc's parameters' array declarators; block-scope typedef names (musl's string functions); definitions whose declarator has a group (`signal`'s kind) |
 | `main.c` | 47 | 22,088 | 1.29% | asm statements (clang's intrinsics headers, the compiler's own); `_Alignas(64)` before a typedef name; `__restrict` in glibc's `spawn.h`; a block's variable named `va_list` |
 
+## Tiles (#2536)
+
+`parse_vector_tiles` (`ParseOptions.tile_tokens`, the C driver's
+`--parse-tile=N`) runs the same kernels and the same fallback over the unit a
+**tile** at a time: a run of top-level declarations of about N tokens, each
+tile through every kernel before the next tile's first. It is the first piece
+of [the all-core path](all-core-path.md)'s chain from the front. The driver's
+default is 4,096 tokens (`BUSTER_PARSE_TILE_TOKENS`); `N = 0` parses the unit
+as one, the twin.
+
+- **Why.** A kernel passes over the unit and leaves arrays as long as the unit
+  for the kernels after it: 88 bytes a token, 63 MB for `sqlite3.c`. Alone,
+  the third-level cache gives most of that back; beside seven other compiles
+  each pass comes from DRAM again, and the parse costs 3.3 times its
+  one-worker time. A tile's arrays stay in the second-level cache from one
+  kernel to the next. On the 9700X, `sqlite3.c`'s parse beside seven other
+  compiles takes 8.7 ms by tiles of 4,096 tokens and 22.0 ms as one unit
+  (+5.3% for the compile), and a compile alone takes the same time either way
+  ([the design's "The parser by tiles"](all-core-path.md#the-parser-by-tiles)).
+- **A tile is a unit to every kernel.** The columns' entries around it hold
+  what a unit's padding holds while its kernels run (the tokens' kinds, names
+  and flags, and the tree's roles and depths, 128 entries on each side, saved
+  and put back), and its parents are counted from its first token until the
+  tile is done, then from the unit's. The unit's columns are the output: the
+  tokens' and the tree's are written in place, a tile at a time.
+- **The workspace.** The kernels' arrays by token and the buffers are reserved
+  for the longest tile so far (`BUSTER_PARSE_TILE_ROOM` tokens at least) and
+  written again by every tile; nothing in them outlives a tile. Only the
+  arrays by name do: the type names.
+- **Type names from tile to tile.** A top-level declaration parses alone as it
+  does in its unit, given the type names declared before it: the fallback
+  already relies on that (`parse_fallback_item`). After a tile, each name it
+  declared a type's at file scope is marked as clang's predeclared ones are
+  (a type's name from the next tile's first token), and its meaning for the
+  scalar parser is a typedef's; a block's is ordinary again. At the unit's end
+  the meanings are what the unit's own parse leaves: a predeclared type's name
+  a type's and every other ordinary, but ordinary for each name declared before
+  the last declaration the fallback took. A refused tile's fallback leaves the
+  predeclared names its tile declared ordinary, with no record of them, so the
+  unit parsed as one after it starts from every predeclared name a type's
+  again, as its first parse would.
+- **Where a tile ends** (`parse_tile_end`): after the first top-level
+  declaration that ends N tokens or more past the tile's start. From the
+  kinds alone, 64 tokens a step: the brackets' depth is a prefix sum in byte
+  lanes, and only the tokens at depth 0 are read one at a time (a `;`, an
+  opener, a closer). A declaration ends at a `;` outside every bracket, except
+  between an old-style definition's parameters and its body, or at the `}` of
+  a function's body where a declaration can start after it. A body's brace is
+  one after a declarator's parameters, past any attributes' groups; a tag's
+  body after its attributes isn't, nor is a compound literal's, by what
+  follows its closer.
+- **A wrong end is refused, not parsed.** A tile that ends inside a declaration
+  holds a declaration cut short, which the kernels' checks or the scalar parser
+  refuse; so does a tile with an error. The unit is then parsed as one by
+  `parse_vector`, with the unit's arrays, as if no tile had been tried
+  (`ParseStatistics.tiles_refused`). So `parse_tile_end` decides how often
+  tiles serve, never the tree. A function that returns a pointer to an array
+  (`int (*f(void))[3] { ... }`) ends no tile. An old-style definition with
+  declared parameters sends its unit to the scalar parser whole, as one unit
+  and so from its tile: such a unit's tiles are refused there, and the tiles
+  before it were parsed for nothing.
+- **The checks.** `test-parser` parses every unit it checks by tiles of a
+  token (every top-level declaration a tile) and of 64 too, and compares the
+  tokens, the outcome, the diagnostics and the tree with the unit's parse as
+  one; `parse_test_tiles` gives `parse_tile_end` units by their top-level
+  declarations (old-style definitions, attributes before a brace, compound
+  literals, brackets deeper than a block, type names hidden and declared
+  again, a predeclared type's name declared in a tile that is refused) and
+  requires each tile's end where they end; the names' meanings each parse
+  leaves are compared too. `test-checker-driver` compares objects, stderr and
+  statuses by `--parse-tile=1`, `16` and `4096` with `--parse-tile=0`.
+
 ## The postorder and the tree's columns
 
-`parse_tree_columns` (#186, #544) derives from the parents, in three passes
-without a branch on the tree, everything the checker's reader reads of the tree
-but the parents and the roles:
+`parse_tree_columns` derives the postorder, its inverse, source subtree ends,
+first children and next siblings from the ordered parent forest. A subtree is
+a contiguous source interval. Complete trees occupy the same interval in either
+order, so the builder finishes groups of trees while their columns are in cache.
+After about 2,048 tokens it looks for a root and checks the following token's
+ancestors. A root with children on its right stays with those children. The
+probe has a fixed depth limit and an inconclusive probe leaves the tree intact.
 
-- each token's last child, forward (each parent's last write);
-- backward, each token's next sibling and its parent's first child (each token
-  pushes itself on its parent's list, which leaves the first child at the
-  head), each token's subtree end (its last child's, where that child comes
-  after it, else its own), and how many subtrees end at each token;
-- forward, the exclusive prefix sum of those counts, `C(v)`, and each token's
-  postorder position, `C(v) + end(v) - v`, which places it in the postorder.
+The backward pass builds sibling links 16 children at a time. A conflict mask
+identifies the next child with the same parent within a block. The first child
+seen in a later block supplies the link that crosses a block boundary. While
+linking, the builder records only children that are both last and to their
+parent's right. These edges are disjoint paths. Processing the saved children
+in descending order propagates each completed end to its parent and increments
+the count at that end. A node with no such edge keeps its own end.
 
-With `ParseOptions.sizes` the last pass also takes each token's subtree start
-from its first child before it and writes the position's size,
-`end(v) - start(v) + 1`. `parse_tree_links` is the twin: the checker's reader's
-derivation before this change (each token's children linked from the last, then
-its position and its parent's end from a postorder in order).
+For token `v`, let `C(v)` count the subtrees that end before `v`. Its postorder
+position is `C(v) + end(v) - v`. The builder accumulates end counts in the
+positions output, then computes their exclusive prefix sum in groups of 16.
+A masked scatter publishes the inverse permutation. With `ParseOptions.sizes`,
+a forward pass visits the compact list of parents whose first child precedes
+them and copies each earlier child's start. The size at the postorder position is
+`end(v) - start(v) + 1`. An unwritten interval of the postorder holds the
+starts. When only the current interval fits, its inverse is published after
+its sizes. The builder reserves no per-token temporary arrays.
+
+`parse_tree_links` derives positions, ends and links from a supplied postorder.
 `parse_postorder` is the walk the spike measured the passes against (each token
 with no child after it, then the climb through the ancestors it ends): it
 mispredicts where the tree is irregular, as on `sqlite3.c`, and costs less where
 its branches predict, as on libc ("Measurements"). `test-parser` checks the
-columns of both paths' parses and of the twin against a depth-first walk of its
-own, and the benchmark times the four.
+parse's columns and `parse_tree_links`' against a depth-first walk of its own,
+and the benchmark times the four.
 
-Where the columns are made. Before, the parser derived its postorder and the
-subtree sizes in five passes (`parse_postorder_sorted`), and the checker's reader
-then derived the links, the ends and the positions again, in two passes and three
-fills; nothing read the sizes. Now a parse that isn't `tree_only` publishes the
-columns and the reader reads them as they are, and the C driver parses
-`tree_only`: the reader derives the columns once, with `parse_tree_columns`
-(with `--scalar`, the walk and `parse_tree_links`), into its own scratch, whose
-pages the parse's temporaries already touched, so that no column of the parser's
-is faulted in for them. The prefix and repair views (`c_check_prefix.c`,
-`c_check_repair.c`) bring their own postorder, and the reader derives the rest
-from it with the twin.
+The ordinary driver requests `tree_only` parsing. Its checker constructs the
+columns once in scratch previously used by the parser. When the parser publishes
+a traversal, the checker borrows it. The prefix and repair views bring their own
+postorder and the checker derives the remaining columns with `parse_tree_links`.
+An attested declaration without a cached traversal uses the same bounded-range
+builder as a parser tile.
 
-Why scalar. The passes are a scatter's loads and stores: per token, two of the
+On the 9700X, constructing the six columns for frozen SQLite took 1.898 ns per
+token, down from 2.068, and eliminated 8,593,644 bytes of checker scratch.
+The ordinary one-lane compile measured 113.317 ms against 113.380 ms, within
+the variation across nine paired rounds. For the frozen compiler translation
+unit the scratch saving was 29,202,804 bytes and sized traversal time was flat.
+The companion record includes the commands, individual samples and object
+hashes. [9700X measurements](https://github.com/buster14a/buster-performance/tree/3802e6b7939295ced4a6510566708065409dab14/docs/measurements/tree-columns-2850-2026-11-24)
+
+In the earlier whole-unit implementation, two of the
 backward pass's loads and a read-modify-write land at the token's parent, its
 last child and its subtree's end, and each forward pass makes a store at its
 parent or its position. On Zen 5 a zmm `vpgatherdd` takes about 12.6 cycles for
@@ -490,8 +587,8 @@ comes from its own forward pass; the one-pass version leaves each end at its
 parent through a store whose address is a select of loaded values. On the
 laptop's Zen 4 the variants rank otherwise and vary more from process to process
 (the old passes took 43 TSC ticks a token there, the others 17 to 28), so the
-9700X decides. The forward pass in AVX-512 saved nothing: its scatter of the
-postorder costs what the scalar pass does.
+9700X decides. In that whole-unit implementation the AVX-512 forward pass
+took the same time as the scalar pass.
 
 ## The driver
 
@@ -581,12 +678,15 @@ arguments and the usual per-run lock.
 
 ## Correctness
 
-`test-parser` (AGENTS.md, "Parser tests") compares the two paths on every unit
-it reads, the tree's invariants and postorder, and each kernel with its twin,
-on snippets checked against clang, generated inputs, the driver's cases and
-failures, corpora, and mutations of them checked against clang.
+`test-parser` (AGENTS.md, "Parser tests") checks every unit it reads: the tree's
+invariants and postorder, the kernels' own checks, and on the generated batches
+the frozen digests of the vector path's outputs, recorded where it and every
+kernel agreed with the scalar parser and the kernels' twins before #2924 deleted
+them; on snippets checked against clang, generated inputs, the driver's cases
+and failures, corpora, and mutations of them checked against clang.
 
-On the 9700X, at `d59d035`, with `--clang`:
+Before #2924, `test-parser` compared the two paths on every unit and each kernel
+with its twin. On the 9700X, at `d59d035`, with `--clang`:
 
 - the tests without files: the 202 snippets (404 since #1127), the four fixtures (six since), 2,000 random
   streams, the snippets at every block alignment (12,928 inputs), nine kinds of
@@ -787,8 +887,8 @@ them; 3,869,223 tokens), and `main.c` with clang's predefines for
   two passes more, the first children forward and the starts. Without sizes the
   walk costs 5.3 on libc and 11.5 on `main.c`, where its branches predict well,
   and 15.0 on `sqlite3.c`, where it mispredicts 0.44 branches a token.
-- The kernels' twins are tests only: they cost 2.2 to 2.5 times the scalar
-  parser.
+- The kernels' twins were tests only: they cost 2.2 to 2.5 times the scalar
+  parser (#2924 deleted them).
 
 Stage by stage, in cycles a token, with the spike's third follow-up's for the
 kernels it had:
@@ -1014,14 +1114,14 @@ consumption after integration.
 Disposition: keep full postorder for actual checking, retain the already
 measured elimination for the diagnostics-only driver. The driver comparison
 above is complete fresh-process syntax checking; parser-kernel results are not
-that measurement. `test-parser --clang` checks kernel twins, independent
-postorder, alignments/depth/recovery and tree-only equivalence. [#126](https://github.com/buster14a/buster/issues/126)/[#128](https://github.com/buster14a/buster/issues/128)/[#133](https://github.com/buster14a/buster/issues/133)
+that measurement. `test-parser --clang` checks the kernels' own checks and
+frozen digests (the twins until #2924), independent postorder, alignments/depth/recovery and tree-only equivalence. [#126](https://github.com/buster14a/buster/issues/126)/[#128](https://github.com/buster14a/buster/issues/128)/[#133](https://github.com/buster14a/buster/issues/133)
 retain corpus and source-checker acceptance, including memory and fallback
 costs over real units, rather than assuming a fast kernel satisfies the handoff.
 ## Consumer contract for the preprocessing-to-parser handoff (#335)
 
 The retained boundary is `pp_run_main` → `pp_resolve_keywords` →
-`parse_translation_unit` → `parse_tokens_from_output` (or the scalar twins).
+`parse_translation_unit` → `parse_tokens_from_output`.
 The [preprocessor](../src/buster/compiler/c_preprocessor.c) owns `PPTokens`:
 u8 kinds/flags, u32 values/source locations, a logical `count` and a writable
 `capacity`. Values have kind-dependent meaning; identifiers and keywords keep

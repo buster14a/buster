@@ -3,15 +3,15 @@
 //
 // Source rows for compiled C code's DWARF (#395): where each typed entry's code starts, after branch sizing, and the
 // presumed line of its source token, which debug.c writes as each function's line program. Three passes, each a vector
-// path with an exact twin, which --scalar takes:
+// path; the first two leave what it can't take to an exact path:
 //
-// 1. Raw rows, in check_program_emit (check_debug_rows, twin check_debug_rows_scalar): entry e's first record's offset
+// 1. Raw rows, in check_program_emit (check_debug_rows; check_debug_rows_scalar for an origin column): entry e's first record's offset
 //    (Tier0Code.entry_records, through branch sizing's offsets) and its token (CheckProgramLowered.entry_tokens), kept
 //    where entry e + 1's offset differs: an entry fused into its consumer starts no code of its own, so the last entry at
 //    an offset is the one whose code starts there. Before them a row at offset 0 with the declaration's token, the
 //    prologue's, unless the first entry's code starts there; after them the epilogue's, with the closing brace's. 16
 //    entries at a time: a gather of their offsets, the next entry's by a lane shift, a compare and a compress.
-// 2. Lines, in the driver (check_debug_lines, twin check_debug_line_scalar): a row's token's presumed file and line as a
+// 2. Lines, in the driver (check_debug_lines; check_debug_line_scalar for the rows its span can't take): a row's token's presumed file and line as a
 //    debugger shows its code: where its outermost macro expansion was invoked, or where it was written, after #line, as
 //    the diagnostics place it (check_lazy_expansion_location, pp_line_of and the range's #line in force, which
 //    pp_presumed scans for and check_debug_source indexes by range). A function's rows come from the tokens between its
@@ -20,7 +20,7 @@
 //    its history run, its macro chain and its line by searches 16 rows at a time over just the function's runs and
 //    lines. The rest (a file the body includes, a #line inside it, a chain longer than BUSTER_CHECK_DEBUG_WALK) take the
 //    exact path, row by row.
-// 3. The rows kept (check_debug_keep, twin check_debug_keep_scalar): those in the function's file (debug.c's line
+// 3. The rows kept (check_debug_keep): those in the function's file (debug.c's line
 //    sequence has one) whose line differs from the kept row before's, and the row where the body starts, whatever its
 //    line, which the unit marks (DebugFunction.prologue_end) for a debugger's breakpoint on the function.
 //
@@ -254,18 +254,16 @@ static bool check_debug_rows_protocol(const uint32_t* entry_records, const uint3
         .source_count = event_count,
         .origin_count = BUSTER_EMISSION_NO_ORIGIN,
     };
-    EmissionMetadataPlan plan;
-    EmissionCheck check = emission_metadata_plan(&metadata, &layout, scalar, &plan);
-    bool valid = check.error == EMISSION_OK && plan.source_count == event_count && plan.frame_count == 0;
+    // This producer already owns space for every event. Resolution checks the layout and events before writing.
+    const EmissionStorage storage = {
+        .sources = resolved,
+        .source_capacity = event_count,
+    };
+    EmissionResolved result;
+    const EmissionCheck check = emission_metadata_resolve(&metadata, &layout, &storage, scalar, &result);
+    bool valid = check.error == EMISSION_OK && result.source_count == event_count && result.frame_count == 0;
     if (valid)
     {
-        const EmissionStorage storage = {
-            .sources = resolved,
-            .source_capacity = event_count,
-        };
-        EmissionResolved result;
-        check = emission_metadata_resolve(&metadata, &layout, &storage, scalar, &result);
-        valid = check.error == EMISSION_OK && result.source_count == event_count;
         // The declaration is dropped by the raw rows when the first entry starts at zero; the protocol keeps both
         // anchors, so the comparison starts after the declaration in that case.
         uint32_t expected = 0;
@@ -295,47 +293,6 @@ static bool check_debug_rows_protocol(const uint32_t* entry_records, const uint3
     return valid;
 }
 
-// The history runs that start at or before output token `output`: pp_history_at's search, whose origin is the last one's.
-static uint32_t check_debug_runs_at_most(const Preprocessor* pp, uint32_t output)
-{
-    uint32_t low = 0;
-    uint32_t high = pp->history_run_count;
-    while (low < high)
-    {
-        const uint32_t middle = low + (high - low) / 2;
-        if (pp->history_runs[middle].token <= output)
-        {
-            low = middle + 1;
-        }
-        else
-        {
-            high = middle;
-        }
-    }
-    return low;
-}
-
-// The line of offset `offset` in a file whose line starts are `lines` (`count` of them, the first 0): the line starts at
-// or before it, as pp_line_of counts them.
-static uint32_t check_debug_line_at(const uint32_t* lines, uint32_t count, uint32_t offset)
-{
-    uint32_t low = 1;
-    uint32_t high = count;
-    while (low < high)
-    {
-        const uint32_t middle = low + (high - low) / 2;
-        if (lines[middle] <= offset)
-        {
-            low = middle + 1;
-        }
-        else
-        {
-            high = middle;
-        }
-    }
-    return low;
-}
-
 // A file key's name: a PPFile's path, or a #line's.
 static String8 check_debug_file_name(const Preprocessor* pp, uint32_t key)
 {
@@ -360,6 +317,11 @@ struct CheckDebugSource
     uint32_t* directives;
     uint32_t* file_keys;
     uint32_t* directive_keys;
+    // The history runs' index, as the files' line index (pp_line_index): for each 64 output tokens, a bit at each run's
+    // first and how many runs start before them. Null where two runs start at one token, whose rows then take the exact
+    // path.
+    uint64_t* run_bits;
+    uint32_t* runs_before;
 };
 
 // The key of name `name` (check_debug_source's table of `capacity` slots, a power of two, of keys or
@@ -439,6 +401,30 @@ static bool check_debug_source(CheckDebugSource* source, Preprocessor* pp, const
     {
         source->first[pp->range_count] = count;
     }
+    // The runs' index, where the runs start at increasing tokens; one past the last output token's block has room for
+    // a run at the output's end.
+    const uint32_t blocks = pp->output.count / 64 + 1;
+    uint64_t* bits = valid ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, blocks) : NULL;
+    uint32_t* before = bits != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, blocks) : NULL;
+    bool increasing = before != NULL;
+    if (increasing)
+    {
+        memset(bits, 0, (uint64_t)blocks * sizeof(uint64_t));
+    }
+    for (uint32_t run = 0; increasing && run < pp->history_run_count; run += 1)
+    {
+        const uint32_t token = pp->history_runs[run].token;
+        increasing = run == 0 || pp->history_runs[run - 1].token < token;
+        bits[token < pp->output.count ? token / 64 : blocks - 1] |= token < pp->output.count ? 1ull << (token % 64) : 0;
+    }
+    uint32_t started = 0;
+    for (uint32_t block = 0; increasing && block < blocks; block += 1)
+    {
+        before[block] = started;
+        started += (uint32_t)__builtin_popcountll(bits[block]);
+    }
+    source->run_bits = increasing ? bits : NULL;
+    source->runs_before = increasing ? before : NULL;
     return valid;
 }
 
@@ -472,15 +458,18 @@ static void check_debug_line_scalar(const CheckDebugSource* source, uint32_t tok
 {
     Preprocessor* pp = source->pp;
     const Parser* parser = source->parser;
-    const uint32_t output = token < parser->tokens.count ? parser->tokens.sources[token] : BUSTER_PP_NONE;
+    const uint32_t output = token < parser->tokens.count ? parse_source_index(&parser->tokens, token) : BUSTER_PP_NONE;
     const uint32_t location = output < pp->output.count ? check_lazy_expansion_location(pp, output, pp_history_at(pp, output)) : 0;
     const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
     *key = BUSTER_CHECK_DEBUG_NO_FILE;
     *line = 0;
     if (range != BUSTER_PP_NONE && pp->ranges[range].file != BUSTER_PP_NONE)
     {
-        pp_diagnostic_lines(pp, range);
-        uint32_t presumed = pp_line_of(pp, range, location, 0);
+        PPFileData* data = &pp->datas[pp->files[pp->ranges[range].file].data];
+        pp_line_index(pp, data);
+        // The line as pp_line_of counts it, from the line index where there is room for one.
+        uint32_t presumed = data->line_end_bits != 0 ? pp_line_indexed(data, location - pp->ranges[range].base < data->length ? location - pp->ranges[range].base : data->length) :
+                                                       pp_line_of(pp, range, location, 0);
         uint32_t file = source->file_keys[pp->ranges[range].file];
         // The range's last #line at or before the place.
         const uint32_t before = check_debug_directive(source, range, location);
@@ -497,23 +486,19 @@ static void check_debug_line_scalar(const CheckDebugSource* source, uint32_t tok
 
 // The vector path's bounds for one function's rows (check_debug_lines). Its rows' tokens are among those from its
 // declaration to its closing brace, whose output tokens are `first_output` and `last_output` and whose places, `begin`
-// and `end`, are in one file's range (`base`, its file's line starts `lines`), with no #line between them. A row whose
-// output token and place are between those then has its history run in [first_run, end_run) (the runs before
-// first_run start at or before first_output, and the one at end_run after last_output), its line in [first_line,
-// end_line), and the #line's `delta` and the file `key` of every such row.
+// and `end`, are in one file's range (`base`, its file's line index `line_end_bits` and `line_ends_before`), with no
+// #line between them. A row whose output token and place are between those then has the #line's `delta` and the file
+// `key` of every such row.
 typedef struct CheckDebugSpan CheckDebugSpan;
 struct CheckDebugSpan
 {
     uint32_t first_output;
     uint32_t last_output;
-    uint32_t first_run;
-    uint32_t end_run;
     uint32_t begin;
     uint32_t end;
     uint32_t base;
-    const uint32_t* lines;
-    uint32_t first_line;
-    uint32_t end_line;
+    const uint64_t* line_end_bits;
+    const uint32_t* line_ends_before;
     uint32_t delta;
     uint32_t key;
 };
@@ -524,9 +509,9 @@ static bool check_debug_span(const CheckDebugSource* source, uint32_t declaratio
 {
     Preprocessor* pp = source->pp;
     const Parser* parser = source->parser;
-    bool valid = declaration < parser->tokens.count && closing < parser->tokens.count;
-    const uint32_t first = valid ? parser->tokens.sources[declaration] : 0;
-    const uint32_t last = valid ? parser->tokens.sources[closing] : 0;
+    bool valid = declaration < parser->tokens.count && closing < parser->tokens.count && source->run_bits != NULL;
+    const uint32_t first = valid ? parse_source_index(&parser->tokens, declaration) : 0;
+    const uint32_t last = valid ? parse_source_index(&parser->tokens, closing) : 0;
     valid = valid && first <= last && last < pp->output.count;
     const uint32_t begin = valid ? check_lazy_expansion_location(pp, first, pp_history_at(pp, first)) : 0;
     const uint32_t end = valid ? check_lazy_expansion_location(pp, last, pp_history_at(pp, last)) : 0;
@@ -534,10 +519,10 @@ static bool check_debug_span(const CheckDebugSource* source, uint32_t declaratio
     valid = range != BUSTER_PP_NONE && pp_find_range(pp, end) == range && pp->ranges[range].file != BUSTER_PP_NONE;
     if (valid)
     {
-        pp_diagnostic_lines(pp, range);
         const PPRange* record = &pp->ranges[range];
-        const PPFileData* data = &pp->datas[pp->files[record->file].data];
-        valid = data->diagnostic_lines != 0 && end - record->base < data->length;
+        PPFileData* data = &pp->datas[pp->files[record->file].data];
+        pp_line_index(pp, data);
+        valid = data->line_end_bits != 0 && end - record->base < data->length;
         // The #line in force at the declaration, which must still be in force at the closing brace.
         const uint32_t before = check_debug_directive(source, range, begin);
         const uint32_t applies = before != 0 ? source->directives[source->first[range] + before - 1] : BUSTER_PP_NONE;
@@ -548,14 +533,11 @@ static bool check_debug_span(const CheckDebugSource* source, uint32_t declaratio
             *span = (CheckDebugSpan){
                 .first_output = first,
                 .last_output = last,
-                .first_run = check_debug_runs_at_most(pp, first),
-                .end_run = check_debug_runs_at_most(pp, last),
                 .begin = begin,
                 .end = end,
                 .base = record->base,
-                .lines = data->diagnostic_lines,
-                .first_line = check_debug_line_at(data->diagnostic_lines, data->diagnostic_line_count, begin - record->base),
-                .end_line = check_debug_line_at(data->diagnostic_lines, data->diagnostic_line_count, end - record->base),
+                .line_end_bits = data->line_end_bits,
+                .line_ends_before = data->line_ends_before,
                 .delta = applies != BUSTER_PP_NONE ? (uint32_t)pp->line_directives[applies].delta : 0,
                 .key = named ? source->directive_keys[applies] : source->file_keys[record->file],
             };
@@ -564,15 +546,33 @@ static bool check_debug_span(const CheckDebugSource* source, uint32_t declaratio
     return valid;
 }
 
+// For each lane of `active`, how many of an index's marks (a bit per position, 64 positions a block, and the marks before
+// each block) come before position `at` and its first `below` bits in its block: the marks before its block and those
+// among them; 0 in the other lanes. `below` is at most 64.
+static __m512i check_debug_indexed_count(const uint64_t* bits, const uint32_t* before, __m512i at, __m512i below, __mmask16 active)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i block = _mm512_srli_epi32(at, 6);
+    const __m512i prior = _mm512_mask_i32gather_epi32(zero, active, block, before, 4);
+    const __m512i ones = _mm512_set1_epi64(-1);
+    const __m512i low_bits = _mm512_mask_i32gather_epi64(zero, (__mmask8)active, _mm512_castsi512_si256(block), bits, 8);
+    const __m512i high_bits = _mm512_mask_i32gather_epi64(zero, (__mmask8)(active >> 8), _mm512_extracti64x4_epi64(block, 1), bits, 8);
+    // Each lane's bits below its count: the shift of all ones by 64 is 0, which keeps them all.
+    const __m512i low_kept = _mm512_andnot_si512(_mm512_sllv_epi64(ones, _mm512_cvtepu32_epi64(_mm512_castsi512_si256(below))), low_bits);
+    const __m512i high_kept = _mm512_andnot_si512(_mm512_sllv_epi64(ones, _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(below, 1))), high_bits);
+    const __m512i counts = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(_mm512_popcnt_epi64(low_kept))), _mm512_cvtepi64_epi32(_mm512_popcnt_epi64(high_kept)), 1);
+    return _mm512_maskz_add_epi32(active, prior, counts);
+}
+
 // The file keys and lines of `count` rows' tokens of the function whose declaration and closing brace are `declaration`
-// and `closing`: the rows inside its span 16 at a time, the rest (and every row, `exact`) by check_debug_line_scalar.
+// and `closing`: the rows inside its span 16 at a time, the rest by check_debug_line_scalar.
 static void check_debug_lines(const CheckDebugSource* source, uint32_t declaration, uint32_t closing, const uint32_t* tokens, uint32_t count, uint32_t* keys,
-                              uint32_t* lines, bool exact)
+                              uint32_t* lines)
 {
     const Preprocessor* pp = source->pp;
     const Parser* parser = source->parser;
     CheckDebugSpan span = { 0 };
-    const bool spanned = !exact && check_debug_span(source, declaration, closing, &span);
+    const bool spanned = check_debug_span(source, declaration, closing, &span);
     const __m512i zero = _mm512_setzero_si512();
     const __m512i one = _mm512_set1_epi32(1);
     for (uint32_t i = 0; i < count; i += spanned ? 16 : 1)
@@ -587,22 +587,11 @@ static void check_debug_lines(const CheckDebugSource* source, uint32_t declarati
             const __mmask16 valid = (__mmask16)_bzhi_u32(0xffff, take);
             const __m512i token = _mm512_maskz_loadu_epi32(valid, tokens + i);
             const __mmask16 known = _mm512_mask_cmplt_epu32_mask(valid, token, _mm512_set1_epi32((int)parser->tokens.count));
-            const __m512i output = _mm512_mask_i32gather_epi32(zero, known, token, parser->tokens.sources, 4);
+            const __m512i output = parse_source_gather(&parser->tokens, token, known);
             __mmask16 inside = _mm512_mask_cmpge_epu32_mask(known, output, _mm512_set1_epi32((int)span.first_output)) &
                                _mm512_cmple_epu32_mask(output, _mm512_set1_epi32((int)span.last_output));
-            // The history run: the runs at or before the output token, within the function's.
-            __m512i low = _mm512_set1_epi32((int)span.first_run);
-            __m512i high = _mm512_set1_epi32((int)span.end_run);
-            __mmask16 active = _mm512_mask_cmplt_epu32_mask(inside, low, high);
-            while (active != 0)
-            {
-                const __m512i middle = _mm512_add_epi32(low, _mm512_srli_epi32(_mm512_sub_epi32(high, low), 1));
-                const __m512i start = _mm512_mask_i32gather_epi32(zero, active, _mm512_slli_epi32(middle, 1), pp->history_runs, 4);
-                const __mmask16 after = _mm512_mask_cmple_epu32_mask(active, start, output);
-                low = _mm512_mask_add_epi32(low, after, middle, one);
-                high = _mm512_mask_mov_epi32(high, active & ~after, middle);
-                active = _mm512_mask_cmplt_epu32_mask(inside, low, high);
-            }
+            // The history run: the runs at or before the output token, by the runs' index (through the token itself).
+            const __m512i low = check_debug_indexed_count(source->run_bits, source->runs_before, output, _mm512_add_epi32(_mm512_and_si512(output, _mm512_set1_epi32(63)), one), inside);
             const __mmask16 run = _mm512_mask_cmpneq_epu32_mask(inside, low, zero);
             __m512i origin = _mm512_mask_i32gather_epi32(zero, run, _mm512_sub_epi32(_mm512_slli_epi32(low, 1), one), pp->history_runs, 4);
             __m512i location = _mm512_mask_i32gather_epi32(zero, inside, output, pp->output.locations, 4);
@@ -638,21 +627,10 @@ static void check_debug_lines(const CheckDebugSource* source, uint32_t declarati
             }
             const __mmask16 fast = (inside & ~walking) & _mm512_cmpge_epu32_mask(location, _mm512_set1_epi32((int)span.begin)) &
                                    _mm512_cmple_epu32_mask(location, _mm512_set1_epi32((int)span.end));
-            // The line: the function's line starts at or before the place's offset in its file.
+            // The line: 1 and the file's line ends before the place's offset in it, by its line index.
             const __m512i offset = _mm512_sub_epi32(location, _mm512_set1_epi32((int)span.base));
-            low = _mm512_set1_epi32((int)span.first_line);
-            high = _mm512_set1_epi32((int)span.end_line);
-            active = _mm512_mask_cmplt_epu32_mask(fast, low, high);
-            while (active != 0)
-            {
-                const __m512i middle = _mm512_add_epi32(low, _mm512_srli_epi32(_mm512_sub_epi32(high, low), 1));
-                const __m512i start = _mm512_mask_i32gather_epi32(zero, active, middle, span.lines, 4);
-                const __mmask16 after = _mm512_mask_cmple_epu32_mask(active, start, offset);
-                low = _mm512_mask_add_epi32(low, after, middle, one);
-                high = _mm512_mask_mov_epi32(high, active & ~after, middle);
-                active = _mm512_mask_cmplt_epu32_mask(fast, low, high);
-            }
-            _mm512_mask_storeu_epi32(lines + i, fast, _mm512_add_epi32(low, _mm512_set1_epi32((int)span.delta)));
+            const __m512i line = check_debug_indexed_count(span.line_end_bits, span.line_ends_before, offset, _mm512_and_si512(offset, _mm512_set1_epi32(63)), fast);
+            _mm512_mask_storeu_epi32(lines + i, fast, _mm512_add_epi32(_mm512_add_epi32(line, one), _mm512_set1_epi32((int)span.delta)));
             _mm512_mask_storeu_epi32(keys + i, fast, _mm512_set1_epi32((int)span.key));
             for (uint32_t rest = valid & ~fast; rest != 0; rest &= rest - 1)
             {
@@ -667,28 +645,8 @@ static void check_debug_lines(const CheckDebugSource* source, uint32_t declarati
 // (debug.c's limit) and whose file or line differs from the kept row before's, or that is at `body`, the body's start,
 // into kept_offsets, kept_lines and kept_keys (room for `count`, and the slack). Returns how many. A row in another file
 // than its function's is an expanded callee's (#2541), or a body's across an #include or a named #line.
-static uint32_t check_debug_keep_scalar(const uint32_t* offsets, const uint32_t* keys, const uint32_t* lines, uint32_t count, uint32_t body,
-                                        uint32_t* kept_offsets, uint32_t* kept_lines, uint32_t* kept_keys)
-{
-    uint32_t kept = 0;
-    uint32_t previous = UINT32_MAX;
-    uint32_t previous_key = BUSTER_CHECK_DEBUG_NO_FILE;
-    for (uint32_t i = 0; i < count; i += 1)
-    {
-        const bool keep = keys[i] != BUSTER_CHECK_DEBUG_NO_FILE && lines[i] <= INT32_MAX && (lines[i] != previous || keys[i] != previous_key || offsets[i] == body);
-        kept_offsets[kept] = offsets[i];
-        kept_lines[kept] = lines[i];
-        kept_keys[kept] = keys[i];
-        previous = keep ? lines[i] : previous;
-        previous_key = keep ? keys[i] : previous_key;
-        kept += keep ? 1 : 0;
-    }
-    return kept;
-}
-
-// The same, 16 rows at a time: the rows in a file compressed together, each kept where its file or line differs from
-// the one before it there (the block before's last for the first) or it is at the body's start, then compressed again.
-// check_debug_keep_scalar's twin.
+// 16 rows at a time: the rows in a file compressed together, each kept where its file or line differs from the one
+// before it there (the block before's last for the first) or it is at the body's start, then compressed again.
 static uint32_t check_debug_keep(const uint32_t* offsets, const uint32_t* keys, const uint32_t* lines, uint32_t count, uint32_t body, uint32_t* kept_offsets,
                                  uint32_t* kept_lines, uint32_t* kept_keys)
 {
@@ -744,9 +702,112 @@ struct CheckDebug
     ObjectDebug object;
     // The rows each pass made and kept, for the tests and the benchmark.
     uint32_t raw_rows;
+    // Successfully joined parallel partitions, zero for the serial invocation or a retry. Tests must distinguish
+    // a correct join from a silently refused parallel attempt followed by a successful serial build.
+    uint32_t line_parts;
+    uint32_t value_parts;
 };
 
+// The driver's emission workers also take debug work (#2540). A work item's mutable storage belongs to its part,
+// not the thread that takes it: a session round and an idle units-board worker may execute the same part. The caller
+// joins every part before publishing file numbers, section offsets or borrowed storage. Isolated callers may omit
+// owner and use lane_run; the driver passes the already granted lane count and keeps its worker lease through the join.
+typedef struct CheckDebugParallel CheckDebugParallel;
+struct CheckDebugParallel
+{
+    struct CheckProgramLanes* owner;
+    uint32_t lanes;
+};
+
+#define BUSTER_CHECK_DEBUG_LINES 1u
+#define BUSTER_CHECK_DEBUG_VALUES 2u
+#define BUSTER_CHECK_DEBUG_ROUND 8u
+
+typedef struct CheckDebugWork CheckDebugWork;
+struct CheckDebugWork
+{
+    uint64_t ticket;
+    uint32_t count;
+    uint32_t kind;
+    void* context;
+};
+
+static void check_debug_parallel_run(const CheckDebugParallel* parallel, CheckDebugWork* work);
+
 #include "c_check_debug_values.c"
+
+typedef struct CheckDebugLines CheckDebugLines;
+struct CheckDebugLines
+{
+    const CheckDebugSource* source;
+    const CheckProgram* program;
+    const CheckProgramRows* rows;
+    uint32_t* keys;
+    uint32_t* lines;
+    uint32_t* offsets;
+    uint32_t* counts;
+};
+
+// A body's raw rows occupy their own slice with a vector of slack. check_debug_keep can compact its keys and lines
+// in place: it loads the whole current chunk before storing, and never writes past that chunk except into this body's
+// slack. No worker touches another body's rows, including a dead or empty body. The caller later packs the slices and
+// assigns file numbers in exactly the original declaration, inline-call, kept-row order.
+static void check_debug_lines_part(void* context, uint32_t body_index)
+{
+    CheckDebugLines* run = context;
+    const CheckProgramRows* rows = run->rows;
+    const CheckProgramBody body = run->program->bodies[body_index];
+    const uint32_t first = rows->first[body_index];
+    const uint64_t at = first + (uint64_t)body_index * BUSTER_CHECK_DEBUG_SLACK;
+    const uint32_t closing = run->source->parser->tree.parents[body.opening];
+    const uint32_t count = rows->dead == NULL || rows->dead[body_index] == 0 ? rows->counts[body_index] : 0;
+    check_debug_lines(run->source, body.declaration, closing, rows->tokens + first, count, run->keys + at, run->lines + at);
+    run->counts[body_index] = check_debug_keep(rows->offsets + first, run->keys + at, run->lines + at, count, rows->bodies[body_index],
+                                               run->offsets + at, run->lines + at, run->keys + at);
+}
+
+// Lazy file indexes allocate from the preprocessor's shared arena. Finish those writes before a row worker can enter
+// check_debug_span or the exact lookup; with every loaded data record indexed, both paths only read the preprocessor.
+// The file table also retains failed include-search probes, whose data index is BUSTER_PP_NONE. Walking the data table
+// avoids those probes and indexes aliased paths only once. If an index cannot be made, the original one-lane producer
+// retains its allocation-free diagnostic fallback.
+static bool check_debug_lines_ready(Preprocessor* pp)
+{
+    bool ready = true;
+    for (uint32_t d = 0; ready && d < pp->data_count; d += 1)
+    {
+        PPFileData* data = pp->datas + d;
+        pp_line_index(pp, data);
+        ready = data->line_end_bits != NULL;
+    }
+    return ready;
+}
+
+static void check_debug_work_part(CheckDebugWork* work, uint32_t part)
+{
+    if (work->kind == BUSTER_CHECK_DEBUG_LINES)
+    {
+        check_debug_lines_part(work->context, part);
+    }
+    else
+    {
+        assert(work->kind == BUSTER_CHECK_DEBUG_VALUES);
+        check_debug_values_part(work->context, part);
+    }
+}
+
+// An independent ticket is also used by isolated callers: if lane_run starts no workers, or reports a pinning failure
+// after doing the work, the caller drains only unclaimed items. A partially executed round is never replayed.
+static void check_debug_work_lane(void* argument)
+{
+    CheckDebugWork* work = argument;
+    const uint32_t count = work->count;
+    for (uint64_t part = __atomic_fetch_add(&work->ticket, 1, __ATOMIC_RELAXED); part < count;
+         part = __atomic_fetch_add(&work->ticket, 1, __ATOMIC_RELAXED))
+    {
+        check_debug_work_part(work, (uint32_t)part);
+    }
+}
 
 // The unit's file of a key (check_debug_source's, one per name): the one it has, or a new one (`files`, room for every
 // key: the preprocessor's files and #lines, and one more), which PPFile keys remember in `by_file` and #line keys in
@@ -767,15 +828,17 @@ static uint32_t check_debug_file(const Preprocessor* pp, uint32_t key, String8* 
 // the rows it keeps (check_debug_keep) and its declaration's line, in the file of its declaration; its sections and their
 // attachments written into `arena`, which must last through executable_write or object_build. False when memory runs out
 // or debug.c refuses the unit (a name or a file debug.c can't write).
-static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
-                              bool exact, Arena* arena, Arena* scratch)
+static bool check_debug_build_run(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
+                                  Arena* arena, Arena* scratch, const CheckDebugParallel* parallel)
 {
     *debug = (CheckDebug){ .raw_rows = rows->count };
     const uint64_t mark = arena->length;
     const uint64_t temporary = scratch->length;
     const uint32_t count = program->body_count;
-    uint32_t* keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
-    uint32_t* lines = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
+    const bool multiple = parallel != NULL && parallel->lanes > 1 && count > 1;
+    const uint64_t row_room = (uint64_t)rows->count + (uint64_t)BUSTER_CHECK_DEBUG_SLACK * (multiple ? count : 1);
+    uint32_t* keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, row_room);
+    uint32_t* lines = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, row_room);
     uint32_t* by_file = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)pp->file_count + 1);
     uint32_t* by_directive = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)pp->line_directive_count + 1);
     String8* files = BUSTER_ARENA_PUSH_ARRAY(arena, String8, (uint64_t)pp->file_count + pp->line_directive_count + 1);
@@ -785,17 +848,27 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
     // The unit's functions, the bodies with code: the same arrays without a dead body.
     DebugFunction* live_functions = dead != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, DebugFunction, (uint64_t)count + 1) : functions;
     SymbolId* live_symbols = dead != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)count + 1) : symbols;
-    uint32_t* kept_offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
+    uint32_t* kept_offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, row_room);
     uint32_t* kept_lines = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
     // Each kept row's file key (check_debug_keep's), then its file in the unit (DebugUnit.row_files).
-    uint32_t* kept_keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
+    uint32_t* kept_keys = multiple ? keys : BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
     uint32_t* kept_files = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
+    uint32_t* kept_counts = multiple ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
     char* directory = BUSTER_ARENA_PUSH_ARRAY(arena, char, PATH_MAX);
     CheckDebugSource source;
     bool valid = keys != 0 && lines != 0 && by_file != 0 && by_directive != 0 && files != 0 && functions != 0 && symbols != 0 && live_functions != 0 &&
                  live_symbols != 0 && kept_offsets != 0 && kept_lines != 0 && kept_keys != 0 && kept_files != 0 && directory != 0 && getcwd(directory, PATH_MAX) != 0 && pp->main_file < pp->file_count && check_debug_source(&source, pp, parser, scratch);
     uint32_t file_count = 0;
     uint32_t kept = 0;
+    const bool parallel_lines = valid && multiple && kept_counts != NULL && check_debug_lines_ready(pp);
+    if (parallel_lines)
+    {
+        CheckDebugLines run = { .source = &source, .program = program, .rows = rows, .keys = keys, .lines = lines,
+                               .offsets = kept_offsets, .counts = kept_counts };
+        CheckDebugWork work = { .count = count, .kind = BUSTER_CHECK_DEBUG_LINES, .context = &run };
+        check_debug_parallel_run(parallel, &work);
+        debug->line_parts = count;
+    }
     if (valid)
     {
         memset(by_file, 0xff, ((uint64_t)pp->file_count + 1) * sizeof(uint32_t));
@@ -811,7 +884,10 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
         // A dead body (CheckProgramRows.dead) has no rows; its name, file and line are its abstract instance's.
         const bool code = dead == NULL || dead[b] == 0;
         const uint32_t raw_count = code ? rows->counts[b] : 0;
-        check_debug_lines(&source, body->declaration, closing, rows->tokens + first, raw_count, keys + first, lines + first, exact);
+        if (!parallel_lines)
+        {
+            check_debug_lines(&source, body->declaration, closing, rows->tokens + first, raw_count, keys + first, lines + first);
+        }
         uint32_t key = BUSTER_CHECK_DEBUG_NO_FILE;
         uint32_t line = 0;
         check_debug_line_scalar(&source, body->declaration, &key, &line);
@@ -831,13 +907,19 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
             instance->call_line = instance->described ? call_line : 0;
         }
         const uint32_t start = rows->bodies[b];
-        const uint32_t row_count = exact ? check_debug_keep_scalar(rows->offsets + first, keys + first, lines + first, raw_count, start, kept_offsets + kept, kept_lines + kept,
-                                                                   kept_keys + kept) :
-                                           check_debug_keep(rows->offsets + first, keys + first, lines + first, raw_count, start, kept_offsets + kept, kept_lines + kept,
-                                                            kept_keys + kept);
-        for (uint32_t r = kept; r < kept + row_count; r += 1)
+        const uint64_t part_first = first + (uint64_t)b * BUSTER_CHECK_DEBUG_SLACK;
+        const uint32_t row_count = parallel_lines ? kept_counts[b] :
+                                    check_debug_keep(rows->offsets + first, keys + first, lines + first, raw_count, start, kept_offsets + kept, kept_lines + kept,
+                                                        kept_keys + kept);
+        if (parallel_lines)
         {
-            kept_files[r] = check_debug_file(pp, kept_keys[r], files, &file_count, by_file, by_directive);
+            memmove(kept_offsets + kept, kept_offsets + part_first, (uint64_t)row_count * sizeof(uint32_t));
+            memcpy(kept_lines + kept, lines + part_first, (uint64_t)row_count * sizeof(uint32_t));
+        }
+        const uint32_t* row_keys = parallel_lines ? keys + part_first : kept_keys + kept;
+        for (uint32_t r = 0; r < row_count; r += 1)
+        {
+            kept_files[kept + r] = check_debug_file(pp, row_keys[r], files, &file_count, by_file, by_directive);
         }
         // The body's row: the first kept, or the second after the prologue's.
         uint32_t prologue_end = 0;
@@ -885,7 +967,7 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
     debug->output = (DebugOutput){ .line_addresses = addresses, .address_capacity = live };
     // The unit and its borrowed slices stay unchanged across allocation: validate and size once, then emit once.
     DebugPlan plan;
-    valid = valid && addresses != 0 && fields != 0 && debug_prepare(&debug->unit, debug->output.bases, &plan, exact) == DEBUG_OK;
+    valid = valid && addresses != 0 && fields != 0 && debug_prepare(&debug->unit, debug->output.bases, &plan) == DEBUG_OK;
     for (uint32_t section = 0; valid && section < BUSTER_DEBUG_SECTIONS; section += 1)
     {
         DebugSection* written = &debug->output.sections[section];
@@ -917,7 +999,7 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
             debug->attach.sections[section] = (String8){ .pointer = (char*)debug->output.sections[section].bytes, .length = debug->output.sections[section].size };
             debug->object.sections[section] = debug->attach.sections[section];
         }
-        valid = check_debug_values(debug, program, rows, parser, arena, scratch);
+        valid = check_debug_values(debug, program, rows, parser, arena, scratch, parallel);
     }
     if (!valid)
     {
@@ -926,4 +1008,24 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
     }
     arena_pop_to(scratch, temporary);
     return valid;
+}
+
+// Parallel scratch is optional: after all workers join, a refusal rolls the whole build back before the original
+// one-lane invocation decides whether the caller's arenas have room. Neither attempt publishes partial attachments.
+static bool check_debug_build_parallel(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
+                                       Arena* arena, Arena* scratch, const CheckDebugParallel* parallel)
+{
+    bool valid = check_debug_build_run(debug, program, rows, parser, pp, arena, scratch, parallel);
+    if (!valid && parallel != NULL && parallel->lanes > 1)
+    {
+        valid = check_debug_build_run(debug, program, rows, parser, pp, arena, scratch, NULL);
+    }
+    return valid;
+}
+
+// Standalone tests and benchmarks exercise the same producer without scheduling or partition joins.
+static __attribute__((unused)) bool check_debug_build(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
+                                                      Arena* arena, Arena* scratch)
+{
+    return check_debug_build_run(debug, program, rows, parser, pp, arena, scratch, NULL);
 }

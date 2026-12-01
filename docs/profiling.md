@@ -75,8 +75,8 @@ The noise sets which comparison to use.
   faults, then each list's medians:
 
   ```sh
-  ./build/compiler ab --rounds 5 --cpu 2 --lock ~/buster-fast-bench/exclusive.sh ../mine \
-      -- time-runs --runs 21 --list parse -fsyntax-only file.c --list parse -fsyntax-only --scalar file.c
+  ./build/compiler ab --rounds 5 --cpu 2 --lock ~/buster-fast-bench/exclusive.sh ../main ../mine \
+      -- time-runs --runs 21 --list parse -fsyntax-only file.c
   ./build/compiler ab --rounds 5 --cpu 2 --lock ~/buster-fast-bench/exclusive.sh ../main ../mine \
       -- time-runs --runs 21 --after-scalar 200 --list -fsyntax-only file.c
   ```
@@ -191,6 +191,22 @@ The noise sets which comparison to use.
   Time the reference twice in the same rounds, rotate the order so that each takes each place equally, and read a change
   against the reference's own difference.
 
+## Executable-copy controls (#2942)
+
+A tight range from repeated runs of one executable file does not bound the difference between builds. In
+[#2967](https://github.com/buster14a/buster/issues/2967), the same bytes stayed slow through a hard link, ran normally
+from fresh copies, and ran normally from the original inode after its page-cache contents were evicted and read
+back. That establishes a file-state effect for that workload; it does not identify the resource behind
+[#2942](https://github.com/buster14a/buster/issues/2942)'s musl results.
+
+For PR tables, compare settings on the same executable copy when possible. For separate builds, use independent
+fresh copy sets, interleave the builds, include a matched A/A control, and retain the copy and outer-run identities.
+`time-runs --copies N` makes N copies per executable **per invocation**, then reuses them across its inner rounds;
+outer `ab` runs make new sets. Inner repeats and the pairwise combinations of a fixed set do not add independent
+copies. A result unresolved by those controls is inconclusive; the historical 0.8% difference is not a universal
+tolerance. [Executable-copy controls](executable-copy-controls.md) gives the evidence, event caveats and remaining
+musl experiment, including the distinction between whole-CPU and per-task counts.
+
 ## Counting in the process
 
 The benchmarks read hardware counters around what they time with `perf_event_open`, and `rdpmc` from the event page
@@ -207,6 +223,15 @@ AMD's raw configurations put the event's low byte in bits 0–7, the unit mask i
 | `de_no_dispatch_per_slot.backend_stalls` | `0x100001ea0` |
 | `ex_ret_brn`, `ex_ret_brn_misp`, `ex_ret_brn_tkn` | `0xc2`, `0xc3`, `0xc4` |
 | PMCx1A0 umask 0x08, read as the dispatch slots the power cap takes (inferred, #199) | `0x1000008a0` |
+
+**Check generic cache-event mappings.** Upstream Linux
+[v6.18](https://github.com/torvalds/linux/blob/v6.18/arch/x86/events/amd/core.c) maps
+`L1-icache-load-misses` on Family 17h and later to legacy event `0x81`, not to Zen 5's named instruction-cache tag
+event. [AMD's kernel discussion](https://lists.openwall.net/linux-kernel/2025/05/21/232) reports incorrect counts from
+that legacy event. Record the running kernel's mapping and the selected raw events; a generic alias's delta alone
+does not establish an equal change in actual L1 instruction-cache misses. Requests to L2, line fills and op-cache
+misses count different things. The [event audit](executable-copy-controls.md#counter-semantics) lists their encodings
+and the limits of the historical evidence.
 
 Zen 5 has 8 dispatch slots per cycle (Zen 4 has 6). `perf stat -e de_dispatch_stall_cycle_dynamic_tokens_part1.fp_sch_rsrc_stall`
 counts cycles the FP scheduler was full, and `..._part2.retq` cycles the reorder buffer was: these told the encoder's

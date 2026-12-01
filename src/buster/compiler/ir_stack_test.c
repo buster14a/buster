@@ -77,12 +77,11 @@ static void ir_stack_test_consumers(IrLowerTestTally* tally, const IrFunction* f
             switch (pass)
             {
             case 0:
-                check = scalar ? ssa_ir_promote_scalar(function, output, scratch, &transformed) : ssa_ir_promote(function, output, scratch, &transformed);
+                check = ssa_ir_promote(function, output, scratch, &transformed);
                 break;
             case 1:
             {
                 IrOptimizeOptions options = ir_optimize_options();
-                options.path = scalar != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
                 IrOptimizeResult result = { 0 };
                 check = ir_optimize(function, output, scratch, options, &result);
                 transformed = result.function;
@@ -91,7 +90,7 @@ static void ir_stack_test_consumers(IrLowerTestTally* tally, const IrFunction* f
             case 2:
             {
                 IrGvnOptions options = ir_gvn_options();
-                options.scalar = scalar != 0;
+                options.complete = scalar != 0;
                 IrGvnResult result = { 0 };
                 check = ir_optimize_gvn(function, output, scratch, options, &result);
                 transformed = result.function;
@@ -99,16 +98,14 @@ static void ir_stack_test_consumers(IrLowerTestTally* tally, const IrFunction* f
             }
             case 3:
             {
-                IrLicmOptions options = ir_licm_options();
-                options.scalar = scalar != 0;
                 IrLicmResult result = { 0 };
-                check = ir_optimize_licm(function, output, scratch, options, &result);
+                check = ir_optimize_licm(function, output, scratch, ir_licm_options(), &result);
                 transformed = result.function;
                 break;
             }
             case 4:
             {
-                const IrSroaOptions options = { .scalar = scalar != 0 };
+                const IrSroaOptions options = { 0 };
                 IrSroaResult result = { 0 };
                 check = ir_optimize_sroa(function, output, scratch, options, &result);
                 transformed = result.function;
@@ -204,26 +201,28 @@ static void ir_stack_test_memory(IrLowerTestTally* tally)
 
 static void ir_stack_test_chain(IrLowerTestTally* tally, const IrFunction* function, uint64_t argument, uint64_t expected, Arena* scratch, Arena* execution)
 {
-    Arena storage[2] = { arena_reserve(8ull << 20), arena_reserve(8ull << 20) };
+    // Each pass's result goes after the earlier ones, which stay until the chain ends: a result may be its input or
+    // borrow its tables (LICM's, #2831, as threading's and if-conversion's do), so no earlier result is released while
+    // a later one is read.
+    Arena storage = arena_reserve(40ull << 20);
     for (uint32_t scalar = 0; scalar < 2; scalar += 1)
     {
         IrFunction current = *function;
-        bool ok = storage[0].base != 0 && storage[1].base != 0;
+        bool ok = storage.base != 0;
+        arena_pop_to(&storage, 0);
         for (uint32_t pass = 0; ok && pass < 5; pass += 1)
         {
-            Arena* output = &storage[pass % 2];
-            arena_pop_to(output, 0);
+            Arena* output = &storage;
             IrFunction next = { 0 };
             IrCheck check = { 0 };
             switch (pass)
             {
             case 0:
-                check = scalar ? ssa_ir_promote_scalar(&current, output, scratch, &next) : ssa_ir_promote(&current, output, scratch, &next);
+                check = ssa_ir_promote(&current, output, scratch, &next);
                 break;
             case 1:
             {
                 IrOptimizeOptions options = ir_optimize_options();
-                options.path = scalar != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
                 IrOptimizeResult result = { 0 };
                 check = ir_optimize(&current, output, scratch, options, &result);
                 next = result.function;
@@ -232,7 +231,7 @@ static void ir_stack_test_chain(IrLowerTestTally* tally, const IrFunction* funct
             case 2:
             {
                 IrGvnOptions options = ir_gvn_options();
-                options.scalar = scalar != 0;
+                options.complete = scalar != 0;
                 IrGvnResult result = { 0 };
                 check = ir_optimize_gvn(&current, output, scratch, options, &result);
                 next = result.function;
@@ -240,16 +239,14 @@ static void ir_stack_test_chain(IrLowerTestTally* tally, const IrFunction* funct
             }
             case 3:
             {
-                IrLicmOptions options = ir_licm_options();
-                options.scalar = scalar != 0;
                 IrLicmResult result = { 0 };
-                check = ir_optimize_licm(&current, output, scratch, options, &result);
+                check = ir_optimize_licm(&current, output, scratch, ir_licm_options(), &result);
                 next = result.function;
                 break;
             }
             case 4:
             {
-                const IrSroaOptions options = { .scalar = scalar != 0 };
+                const IrSroaOptions options = { 0 };
                 IrSroaResult result = { 0 };
                 check = ir_optimize_sroa(&current, output, scratch, options, &result);
                 next = result.function;
@@ -265,8 +262,7 @@ static void ir_stack_test_chain(IrLowerTestTally* tally, const IrFunction* funct
             }
         }
     }
-    arena_release(&storage[0]);
-    arena_release(&storage[1]);
+    arena_release(&storage);
 }
 
 static const char ir_stack_test_loop[] =

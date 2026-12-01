@@ -43,13 +43,14 @@
 // space: each inclusion of a file gets a range of its own, as do the scratch spellings that pasting and stringizing
 // make (PPRange), so that any token's spelling is the bytes from its location to its end.
 //
-// The vectorized kernels, each with a scalar twin that PPOptions.scalar selects (test-preprocessor compares them):
-// the directive scan (pp_scan_directives_vector) and the conditionals' pairing (pp_pair_conditionals_vector), the file
-// and buffer runs (pp_copy_file_run_vector, pp_copy_buffer_run_vector), the argument scan (pp_collect_arguments) and
-// the copies of whole token ranges (pp_append_file_tokens, pp_append_stack_tokens: a function-like macro's arguments,
-// a body's runs of tokens, an object-like macro's body), identifier pastes interned without lexing (pp_paste), line
-// counts (pp_count_lines), the keyword pass over the output (pp_resolve_keywords_range) and -E's printer
-// (pp_print_vector). docs/c-preprocessor.md ("Data-parallel design, piece by piece") has each one's 9700X comparison.
+// The vectorized kernels, each its piece's one implementation (#2924; test-preprocessor checks their outputs against
+// tests/preprocessor-kernels/digests.tsv, recorded where their scalar twins agreed, and against clang's): the directive
+// scan (pp_scan_directives_vector) and the conditionals' pairing (pp_pair_conditionals), the file and buffer
+// runs (pp_copy_file_run_vector, pp_copy_buffer_run_vector), the argument scan (pp_collect_arguments) and the copies of
+// whole token ranges (pp_append_file_tokens, pp_append_stack_tokens: a function-like macro's arguments, a body's runs
+// of tokens, an object-like macro's body), identifier pastes interned without lexing (pp_paste), line counts
+// (pp_count_lines), the keyword pass over the output (pp_resolve_keywords_range) and -E's printer (pp_print). Only
+// docs/c-preprocessor.md ("Data-parallel design, piece by piece") has each one's 9700X comparison.
 //
 // main.c includes this file after c_lexer.c, lane.c, c_intern.c and c_refine.c; every function is static, but for the
 // entry points that take BUSTER_PREPROCESSOR_ENTRY, which main.c's units compile in one unit alone. Shared state,
@@ -279,6 +280,29 @@ struct PPDriverInput
     bool explicit_language;
 };
 
+// Immutable for the duration of a multi-unit command. Each unit owns its directory entries in its file cache.
+typedef struct PPSearchDirectories PPSearchDirectories;
+struct PPSearchDirectories
+{
+    // The search directories: quoted ones first, then -I, then the system ones.
+    char** directories;
+    uint32_t* directory_lengths;
+    uint8_t* directory_system;
+    uint32_t directory_count;
+    uint32_t angled_first; // The first directory <...> searches.
+    // With --buster-headers: clang's resource directory, right after buster's (`buster_directory`, its path, as
+    // pp_add_directory copied it), which supplies only the names buster's doesn't have (pp_find_include); otherwise
+    // BUSTER_PP_NONE.
+    uint32_t fallback_directory;
+    const char* buster_directory;
+    uint32_t buster_directory_length;
+    uint32_t requested; // Before deduplication, for a unit whose compact capacity might be smaller.
+    bool missing_headers;
+};
+
+// A units lane's root image (below, after Preprocessor): what PPOptions.root names.
+typedef struct PPRoot PPRoot;
+
 typedef struct PPOptions PPOptions;
 struct PPOptions
 {
@@ -289,6 +313,7 @@ struct PPOptions
     // Named non-regular inputs, read once the same way. A replay and a second pass see these bytes, not the stream.
     PPStreamInput* streams;
     uint32_t stream_count;
+    const char* probed_input; // The primary path already classified by driver_cache_streams for this unit.
     bool explicit_language;
     // A .i input is already preprocessed. Tokens copied to the output are not expanded again; directives still run.
     bool preprocessed;
@@ -303,6 +328,7 @@ struct PPOptions
     // The file cache to read files through, made with file_cache_initialize for the same language mode and intern
     // table; or null, for a cache of the translation unit's own.
     FileCache* files;
+    const PPSearchDirectories* search;
     CLanguage language;
     // The generated code's instruction set (x86_target.c), from -march and the -m flags (predefines_target): for the
     // assembler's forms and __has_builtin's target builtins.
@@ -317,7 +343,7 @@ struct PPOptions
     // The target's and the other options' predefined macros (c_predefines.c): -march, the -m feature flags, -O, -f...,
     // -g. All zero is clang's defaults with no option.
     PredefinesOptions predefines;
-    // The scalar twins of the vectorized kernels, for test-preprocessor's differential checks.
+    // The compile driver includes its scalar option in the prepared request's identity.
     bool scalar;
     bool no_standard_includes;
     // In-memory consumers can refuse every external include/embed lookup,
@@ -362,10 +388,17 @@ struct PPOptions
     // the coded walk's classes reach. Off in every compile; benchmark-checker-bindings sets it for runs of its own,
     // apart from its samples.
     bool expression_timing;
+    // The command driver sets this on an unmeasured compile. Direct checker tests and benchmarks collect the walk's counters.
+    bool skip_expression_profile;
     // After the coded walk, number its tokens again as the graph by passes would (CheckInput.expression_numbering_*,
     // #1038's stages 2 and 4), timed and checked against the walk's graph. benchmark-checker-bindings sets it with
     // expression_timing.
     bool expression_numbering;
+    // --node-window takes eligible full expressions before the coded walk.
+    bool node_window;
+    // --node-window-assignments also considers discarded local assignments.
+    bool node_window_assignments;
+    bool node_window_constants;
     // The node machine's front in the shadow (c_check_node_machine_front.c, #2524): its records made beside the coded
     // walk's nodes and compared with them (CheckInput.node_front). 1: after the walk acted at a chunk; 2: before it, where
     // the machine would run; with 4, the lean front; with 8, its arrays touched beforehand (BUSTER_NODE_FRONT_*). Off in
@@ -375,7 +408,12 @@ struct PPOptions
     // c_check_node_machine_reader.c): 1, the census's set and silence tests after T; 2, T's rows and rules checked against
     // the action there. Off in every compile; measure-node-machine --shadow sets it for --front-tests and, with --verify,
     // for the check.
-    uint16_t node_reader;
+    uint32_t node_reader;
+    // --node-bodies under a test's switch (BUSTER_TEST_NODE_BODIES=N:K): of the bodies the producer takes, the compile
+    // takes those whose place among them, modulo `node_bodies_modulus`, is `node_bodies_residue`; every one where the
+    // modulus is 0.
+    uint32_t node_bodies_modulus;
+    uint32_t node_bodies_residue;
     // Keep where the expansions that can start a line start in the output (PPExpansionStart), which -E's line markers
     // need to place them: the printer can't print markers for a run without them.
     bool expansion_starts;
@@ -392,6 +430,15 @@ struct PPOptions
     bool quiet;
     // -Wsystem-headers overrides location-based suppression of ordinary preprocessing warnings.
     bool system_header_warnings;
+    // An artifact command consumes binding-derived unused declarations only through their diagnostic policy.
+    bool published_unused_only;
+    // Ordinary native output may carry an implicit discard on the expression that produces its value.
+    bool statement_controls;
+    // The C driver is emitting code. Report incomplete libc fortification once for this unit.
+    bool diagnose_fortify;
+    // The same path for a reader whose output is not a compile's fresh one (measure-node-machine --shadow
+    // --statement-controls: the shadow's pipeline reads a unit as -c does). No compile sets it.
+    bool statement_controls_anywhere;
     // Ordered semantic warning options; a valued option's operand is never captured as diagnostic policy. The
     // arena owns the pointer slice; argument strings have the same borrowed lifetime as -D/-I option strings.
     const char* const* semantic_warning_options;
@@ -405,7 +452,17 @@ struct PPOptions
     bool suppress_warnings;
     // The default-on negative-to-unsigned #if warning has no individual Clang warning group.
     bool negative_conversion_error;
+    // -fno-caret-diagnostics: no "N warnings generated." line, which clang prints with carets alone.
     bool no_diagnostic_summary;
+    // Clang's caret display (#2376, pp_diagnostic_snippet): under each located diagnostic, its source line with a gutter
+    // of line numbers (unless no_line_numbers: -fno-diagnostics-show-line-numbers) and a caret under its column.
+    // pp_parse_options turns it on, as clang's driver has it, and -fno-caret-diagnostics off; zero, the API's default
+    // that tests and benchmarks take, leaves it off. caret_lines is -fcaret-diagnostics-max-lines=N's N where
+    // caret_lines_given, else clang's 16: the gutter's width allows for that many lines after the first.
+    bool carets;
+    bool no_line_numbers;
+    bool caret_lines_given;
+    uint32_t caret_lines;
     // -dM: -E prints the macros defined at the end (pp_print_macros) instead of the tokens.
     bool dump_macros;
     // -H (#1380): each header the unit enters, as clang prints it (pp_show_include). It records the history as the
@@ -437,18 +494,44 @@ struct PPOptions
     // The bytes of the windows a large file is lexed and refined in (pp_prepare_windows): 0 for BUSTER_PP_WINDOW_BYTES.
     // Tests make them small, so that small files take the windows too.
     uint32_t window_bytes;
+    // How many -dN options the command line has: clang's driver takes them and reports each as unused (#1380). It and
+    // the output modes' flags below fill what were holes and padding, so that the other fields keep their places, which
+    // -E's default runs read (#2925).
+    uint32_t unused_dn_count;
     // Null means stderr. Tests use a memory stream for the same renderer as the command line.
     FILE* diagnostics;
     // Source checking collects complete groups before applying the publication budget in expansion order. Other
     // consumers keep immediate publication. Storage is taken only when a visible diagnostic is collected.
     bool collect_diagnostics;
+    // A semantic consumer recovers disallowed UCNs inside names and numbers. -E and raw clients retain raw tokens.
+    bool recover_identifier_ucns;
+    // -dD and -dI (#1380): -E also prints each #define and #undef where it runs, and each #include-like directive before
+    // what it includes, as clang's printer's callbacks do (PPOutputEvent). -dM overrides them, as it does in clang.
+    bool dump_defines;
+    bool dump_includes;
+    // -C and -CC (#1380), -E's alone: the files' comments are tokens (C_TOKEN_UNKNOWN tokens whose first byte is '/',
+    // pp_comment_token) outside the directives' lines, as clang's lexer returns them; -CC keeps them in #define's
+    // replacement lists and in macros' arguments too, which -C drops (PPOptions.keep_macro_comments implies
+    // keep_comments).
+    bool keep_comments;
+    bool keep_macro_comments;
+    // The root image the unit starts from and gives its state back to (#3070, PPRoot), or null: a units lane's, for its
+    // units in turn. Every preprocessor started with one root has the same options but `diagnostics`, `probed_input`
+    // and `preprocessed` (which the root compares), and the root's intern table and file cache: the root doesn't compare
+    // the others. At the end, so that the other fields keep their places (#2925).
+    PPRoot* root;
 };
 
-// Is '$' punctuation with these options (PPDollars)? The lexer takes it into identifiers and pp-numbers, and
-// pp_split_dollars splits it out of them where it isn't.
+// Is '$' punctuation with these options (PPDollars)?
 static bool pp_dollar_punctuation(const PPOptions* options)
 {
     return options->dollars == PP_DOLLARS_PUNCTUATION || (options->dollars == PP_DOLLARS_MODE && options->assembly);
+}
+
+// PPPrepare.comments with these options: 2 for -CC, 1 for -C, else 0.
+static uint8_t pp_comment_mode(const PPOptions* options)
+{
+    return options->keep_macro_comments ? 2 : options->keep_comments ? 1 : 0;
 }
 
 // The lexer's flags for raw string literals with these options (PPRawStrings): C_TOKENIZER_RAW_STRINGS for their R and
@@ -483,6 +566,9 @@ struct PPTokens
 
 typedef struct Preprocessor Preprocessor;
 
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_prepare_search(PPSearchDirectories* search, Arena* arena, const PPOptions* options);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_build_predefines(const PPOptions* options, Arena* arena, char** out_buffer, uint32_t* out_length, uint32_t* flt_eval_method);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_predefines_eval_method(const PPOptions* options);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_initialize(Preprocessor* pp, const PPOptions* options, InternTable* table);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_run(Preprocessor* pp, const char* main_path);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_run_source(Preprocessor* pp, const char* name, const uint8_t* bytes, uint32_t length);
@@ -569,6 +655,9 @@ typedef struct PPFileData PPFileData;
 // clang's error at its backslash (pp_diagnose_ucn), "character 'c' cannot be specified by a universal character name",
 // "universal character name refers to a control character" or "invalid universal character".
 #define BUSTER_PP_UCN_ERROR 0x86
+// A well-formed UCN retained inside a semantic file token, but not a permitted identifier continuation (#1447).
+// This is suppressed in skipped groups and never collected for raw or directive tokens.
+#define BUSTER_PP_IDENTIFIER_UCN_ERROR 0x87
 // The bytes of a bad name pp_diagnose_named_ucn's error prints, at most.
 #define BUSTER_PP_NAMED_UCN_NAME_BYTES 1024
 
@@ -638,6 +727,8 @@ struct PPFileData
     // file drops. Reading it in an active group reports it; a skipped group suppresses it, as clang's lexer does.
     uint32_t unterminated_comment;
     bool unterminated_comment_starts_line;
+    // Its comments are tokens (PPPrepare.comments, -C and -CC): its include guard counts them as nothing (pp_find_guard).
+    bool comments;
     // A place whose line is known, from which pp_line_of counts lines forward: the preprocessor asks about later places
     // as it goes (__LINE__, diagnostics), so each file's lines are counted about once.
     uint32_t line_cursor;
@@ -649,6 +740,10 @@ struct PPFileData
     // Built on the first diagnostic in this file, then shared by all of its inclusions.
     uint32_t* diagnostic_lines;
     uint32_t diagnostic_line_count;
+    // The line index (pp_line_index, -g's rows): for each 64 bytes, a bit at each line end among them, as pp_count_lines
+    // counts them, and how many line ends come before them; length / 64 + 1 of each. Null until made.
+    uint64_t* line_end_bits;
+    uint32_t* line_ends_before;
 };
 
 // A path to a file, as found: what __FILE__, line markers and the quoted includes it holds go by.
@@ -662,7 +757,8 @@ struct PPFile
     uint32_t data;
     // Why it has no data: an errno value, or -1 for a file that is neither regular nor a directory (0 when it has data).
     int error;
-    // BUSTER_PP_USER_FILE, BUSTER_PP_SYSTEM_FILE or BUSTER_PP_EXTERN_C_FILE: how its inclusions start.
+    // BUSTER_PP_USER_FILE, BUSTER_PP_SYSTEM_FILE or BUSTER_PP_EXTERN_C_FILE: the latest directory lookup's level,
+    // or a later system_header pragma. Absolute lookups retain it; each entered range snapshots its own level.
     uint8_t system;
 };
 
@@ -797,16 +893,18 @@ struct FileCacheArenas
 };
 
 // How files are prepared: the lexer's and refinement's flags (trigraphs, and raw strings: pp_raw_strings), the literal
-// prefixes the language mode splits (pp_split_kinds), whether '$' is punctuation (pp_dollar_punctuation), whether by the
-// vectorized kernels or by their scalar twins, which prepare the same records, and the bytes of the windows a large file
-// is lexed and refined in (pp_prepare_windows; 0 for BUSTER_PP_WINDOW_BYTES).
+// prefixes the language mode splits (pp_split_kinds), whether '$' is punctuation (pp_dollar_punctuation), and the bytes
+// of the windows a large file is lexed and refined in (pp_prepare_windows; 0 for BUSTER_PP_WINDOW_BYTES).
 typedef struct PPPrepare PPPrepare;
 struct PPPrepare
 {
     uint32_t refine_flags;
     uint64_t split_kinds;
     bool dollar_punctuation;
-    bool vectorized;
+    // -C's and -CC's comments as tokens (PPOptions.keep_comments): 0 none, 1 outside the directives' lines (-C), 2 in
+    // #define's replacement lists too (-CC). Files prepared so are prepared whole by the scalar lexer
+    // (C_TOKENIZER_KEEP_COMMENTS), as for C_TOKENIZER_NO_DOLLARS (pp_drop_directive_comments).
+    uint8_t comments;
     uint32_t window_bytes;
 };
 
@@ -891,6 +989,47 @@ struct PPIncludeExit
     uint32_t token;
     uint32_t range;
     uint32_t location;
+};
+
+// What -dD and -dI print among the tokens (#1380): a #define, an #undef, or an #include-like directive.
+typedef enum PPOutputEventKind
+{
+    PP_OUTPUT_DEFINE,
+    PP_OUTPUT_UNDEF,
+    PP_OUTPUT_INCLUDE,
+} PPOutputEventKind;
+
+// A -dD or -dI directive, in the order the unit ran them, recorded only with those options (pp_output_event): clang's
+// printer prints it when its callback runs (MacroDefined, MacroUndefined, InclusionDirective), so before output token
+// `token`, and after the include exits recorded before it (`exits` of them, PPIncludeExit), on the line of `location`:
+// the macro's name, or the directive's '#'. `value` is the macro (a #define's record, which a later definition never
+// changes: pp_new_macro), the name (an #undef's IdentId), or the header name's length (its bytes at `name`, in the unit's
+// arena, as the directive gives it after any expansion). The printers' pp_print_events prints them.
+typedef struct PPOutputEvent PPOutputEvent;
+struct PPOutputEvent
+{
+    PPOutputEvent* next;
+    const uint8_t* name;
+    uint32_t token;
+    uint32_t exits;
+    uint32_t location;
+    uint32_t value;
+    uint8_t kind;
+    // An include's PP_DIRECTIVE_INCLUDE, PP_DIRECTIVE_INCLUDE_NEXT or PP_DIRECTIVE_IMPORT, and whether its name is <...>.
+    uint8_t directive;
+    bool angled;
+};
+
+// Changes to the two macro names clang uses for an uninitialized variable's suggested initializer, newest first.
+// A change precedes output token `token`. Only runs recording expansion history keep these cold records, in the
+// unit's arena; prepending never edits a prelude record retained by a reusable root image.
+typedef struct PPDiagnosticMacroEvent PPDiagnosticMacroEvent;
+struct PPDiagnosticMacroEvent
+{
+    const PPDiagnosticMacroEvent* previous;
+    uint32_t token;
+    IdentId name;
+    bool defined;
 };
 
 // A line note, from a #line or a #pragma GCC system_header: from `location` on in its range, lines are `delta` more
@@ -1008,6 +1147,10 @@ struct PPMacro
     uint8_t builtin;
     // Nonzero while its expansion is being rescanned.
     uint8_t disabled;
+    // -Wunused-macros (#2222, pp_unused_macro_track): 0, or clang's WarnIfUnused for a definition in the main file where
+    // the warning is given, its severity there plus 1 (BUSTER_PP_UNUSED_SEVERITY), and BUSTER_PP_UNUSED_USED once clang
+    // would have marked it used: expanded, or named by a #ifdef, #ifndef or a live `defined`.
+    uint8_t unused;
     uint16_t parameter_count; // With the variadic one.
     // A BUSTER_PP_MACRO_IN_ORDER macro's: how many parameters its arguments are expanded for, listed after its items.
     uint16_t order_count;
@@ -1398,6 +1541,7 @@ typedef enum PPGeneratedKind
     PP_GENERATED_PASTE,
     PP_GENERATED_STRING,
     PP_GENERATED_PRAGMA,
+    PP_GENERATED_HEADER,
 } PPGeneratedKind;
 
 typedef struct PPGenerated PPGenerated;
@@ -1406,6 +1550,8 @@ struct PPGenerated
     uint32_t expansion;
     uint32_t location;
     uint32_t anchor;
+    // A paste's last operand or a stringification's parameter in its replacement list; its first is anchor.
+    uint32_t end;
     uint32_t first;
     uint32_t count;
     PPGeneratedKind kind;
@@ -1451,11 +1597,55 @@ struct PPNested
 
 typedef struct PPDiagnosticRecord PPDiagnosticRecord;
 typedef struct PPDiagnosticSourceNote PPDiagnosticSourceNote;
+
+// A diagnostic's highlighted range (#2376), clang's token range: its first token's place and history, and its last
+// token's, which it ends `end_length` bytes after (that token's spelling's bytes in the source). A range of characters
+// has its first character's place as both, and its length. A pending range (Preprocessor.diagnostic_ranges) can name
+// output tokens instead (`pending`): PP_RANGE_TOKENS, `begin` and `end` the first and last; PP_RANGE_OFFSETS, `begin`
+// the token, `end` the offset in its spelling and `end_length` the characters. pp_diagnostic_resolve_ranges makes them
+// places once a diagnostic is accepted, so that a range of one that isn't asks for no history.
+typedef enum PPRangePending
+{
+    PP_RANGE_PLACES,
+    PP_RANGE_TOKENS,
+    PP_RANGE_OFFSETS,
+    PP_RANGE_INSERT_BEFORE,
+    PP_RANGE_INSERT_AFTER,
+} PPRangePending;
+
+typedef struct PPDiagnosticRange PPDiagnosticRange;
+struct PPDiagnosticRange
+{
+    uint32_t begin;
+    uint32_t begin_origin;
+    uint32_t end;
+    uint32_t end_origin;
+    uint32_t end_length;
+    uint32_t pending;
+};
+
+// The highlighted ranges a diagnostic keeps at most (clang's diagnostics give one to three).
+#define BUSTER_PP_DIAGNOSTIC_RANGES 4
+#define BUSTER_PP_DIAGNOSTIC_FIXITS 4
+
+// A replacement's removed character range and replacement text; an empty range inserts, empty text removes.
+// Pending token coordinates are resolved only on the accepted diagnostic path, just as highlighted ranges are.
+typedef struct PPDiagnosticFixIt PPDiagnosticFixIt;
+struct PPDiagnosticFixIt
+{
+    PPDiagnosticRange range;
+    const char* text;
+};
+
 struct PPDiagnosticSourceNote
 {
     uint32_t location;
     uint32_t origin;
     const char* message;
+    PPDiagnosticRange ranges[BUSTER_PP_DIAGNOSTIC_RANGES];
+    uint32_t range_count;
+    PPDiagnosticFixIt fixits[BUSTER_PP_DIAGNOSTIC_FIXITS];
+    uint32_t fixit_count;
 };
 
 struct PPDiagnosticRecord
@@ -1466,6 +1656,10 @@ struct PPDiagnosticRecord
     // Nonzero orders a completed construct's diagnostics before unsequenced ones at the same publication position.
     // Zero retains ordinary discovery order. Notes belong to the same record and follow its primary.
     uint64_t suborder;
+    // The output token it is at plus one, or zero for a diagnostic at a place of its own (pp_diagnose_output_location's):
+    // what orders a source-ordered record among the others at its position (pp_diagnostic_source_merge). A queued runtime
+    // warning's is where clang queues it instead (pp_diagnostic_queued, #2252).
+    uint32_t token;
     uint32_t location;
     uint32_t origin;
     uint32_t note_location;
@@ -1479,6 +1673,19 @@ struct PPDiagnosticRecord
     bool spans;
     // Whether its macro notes show the argument it came from (Preprocessor.diagnostic_arguments).
     bool arguments;
+    // Ordered among its position's other records by its token, not by discovery (pp_diagnostic_source_order, #2252).
+    bool source_ordered;
+    // The line notes its place is presumed under plus 1 (Preprocessor.presumed_note_limit), or 0 for all of them.
+    uint32_t line_notes;
+    // Its highlighted ranges (Preprocessor.diagnostic_ranges).
+    PPDiagnosticRange ranges[BUSTER_PP_DIAGNOSTIC_RANGES];
+    uint32_t range_count;
+    PPDiagnosticFixIt fixits[BUSTER_PP_DIAGNOSTIC_FIXITS];
+    uint32_t fixit_count;
+    PPDiagnosticRange note_ranges[BUSTER_PP_DIAGNOSTIC_RANGES];
+    uint32_t note_range_count;
+    PPDiagnosticFixIt note_fixits[BUSTER_PP_DIAGNOSTIC_FIXITS];
+    uint32_t note_fixit_count;
 };
 
 struct Preprocessor
@@ -1487,7 +1694,9 @@ struct Preprocessor
     uint32_t capacity_shift;
     PPOptions options;
     InternTable* table;
-    bool vectorized;
+    // -C without -CC (#1380): its files' comments are tokens, which a macro's arguments drop, as clang's
+    // ReadMacroCallArgumentList does; they are collected a token at a time (pp_collect_step) to drop them.
+    bool drop_argument_comments;
     uint32_t refine_flags;
     // The prefixed literals the language mode doesn't have, by kind (pp_split_kinds).
     uint64_t split_kinds;
@@ -1527,20 +1736,9 @@ struct Preprocessor
     uint32_t file_slot_mask;
     // The system calls this unit's path lookups made (none for a path the cache had looked up already).
     FileCacheCounts probes;
-    // The search directories: quoted ones first, then -I, then the system ones.
-    char** directories;
-    uint32_t* directory_lengths;
-    uint8_t* directory_system;
+    PPSearchDirectories search;
     // Each one's directory in the file cache (FileCacheDirectory), once a lookup has needed it.
     FileCacheDirectory** directory_entries;
-    uint32_t directory_count;
-    uint32_t angled_first; // The first directory <...> searches.
-    // With --buster-headers: clang's resource directory, right after buster's (`buster_directory`, its path, as
-    // pp_add_directory copied it), which supplies only the names buster's doesn't have (pp_find_include); otherwise
-    // BUSTER_PP_NONE.
-    uint32_t fallback_directory;
-    const char* buster_directory;
-    uint32_t buster_directory_length;
     // The location space.
     PPRange* ranges;
     uint32_t range_count;
@@ -1578,6 +1776,8 @@ struct Preprocessor
     // #embed's tokens that come before any other output start a line (pp_embed_line).
     uint32_t file_change_token;
     uint32_t file_change_location;
+    // How many include exits there are (#1380: -dD's and -dI's directives go after those recorded before them).
+    uint32_t include_exit_count;
     PPIncludeExit* include_exits;
     PPIncludeExit* last_include_exit;
     PPExpansion* history;
@@ -1628,6 +1828,21 @@ struct Preprocessor
     // The include location of the last diagnostic's file (pp_presumed_include), whose include stack a diagnostic prints
     // only when its own differs.
     uint32_t diagnostic_include_range;
+    // The last diagnostic's place and whether it was a note, as clang's DiagnosticRenderer keeps them (LastLoc and
+    // LastLevel): a diagnostic at the same place shows no source line again (pp_diagnostic_snippet, #2376). Zero is no place.
+    uint32_t diagnostic_caret_location;
+    bool diagnostic_caret_note;
+    // The highlighted ranges of the next diagnostic, which a caller sets around it (pp_diagnostic_range_tokens and
+    // pp_diagnostic_ranges_clear, as diagnostic_spans), and its collected record or its own rendering takes; and those of
+    // the diagnostic pp_render_diagnostic renders, which its primary's source lines mark (#2376).
+    PPDiagnosticRange diagnostic_ranges[BUSTER_PP_DIAGNOSTIC_RANGES];
+    uint32_t diagnostic_range_count;
+    const PPDiagnosticRange* render_ranges;
+    uint32_t render_range_count;
+    PPDiagnosticFixIt diagnostic_fixits[BUSTER_PP_DIAGNOSTIC_FIXITS];
+    uint32_t diagnostic_fixit_count;
+    const PPDiagnosticFixIt* render_fixits;
+    uint32_t render_fixit_count;
     uint32_t origin_peak[3];
     // The invocations in pp_finish_simple's invocation's arguments that it expands in place, as pp_argument_in_place
     // planned them, in the order pp_expand_argument_in_place takes them (nested_taken).
@@ -1658,6 +1873,8 @@ struct Preprocessor
     uint32_t template_count;
     // Changed by every change of a name's macro (pp_set_macro): the macros' table a template's names were found in.
     uint32_t macro_epoch;
+    // NULL and false's definition state by output position, for diagnostic initializer hints (#2376).
+    const PPDiagnosticMacroEvent* diagnostic_macro_events;
     // #pragma push_macro: a name and the macro it had, in order.
     IdentId* pushed_names;
     PPMacroId* pushed_macros;
@@ -1677,6 +1894,27 @@ struct Preprocessor
     // path that reaches a warning off by default at every directive (-Wreserved-macro-identifier's) tests its bit first.
     uint8_t warning_commands[32];
     uint32_t warnings_possible;
+    // A diagnostic given while `diagnostic_line_notes` is nonzero is rendered with its place presumed under the first
+    // diagnostic_line_notes - 1 line notes alone, those that clang, which prints it at once, had then (#2222: a line
+    // marker's -Wgnu-line-marker, given before its own note); PPDiagnosticRecord.line_notes keeps it, and rendering a
+    // record sets `presumed_note_limit` (pp_presumed, pp_line_note_at), 0 for all.
+    uint32_t diagnostic_line_notes;
+    uint32_t presumed_note_limit;
+    // -Wunused-macros (#2222): clang's WarnUnusedMacroLocs, a SmallDenseSet of the definitions' places that iterates in
+    // its buckets' order, which is the order the warnings left at the main file's end are given in (pp_unused_insert):
+    // `unused_buckets` keys (clang's raw source locations, empty as LLVM's) and each one's macro, and the entries.
+    // `unused_tracking` is set by the unit's first tracked definition: from then on
+    // each expansion marks its macro used (pp_macro_used). And the live `defined` operands of the #if line being
+    // read whose macros are tracked: their answers' indices in pp->captures, which the evaluation marks used where it
+    // reads them live (pp_defined_live).
+    uint32_t* unused_keys;
+    PPMacroId* unused_macros;
+    uint32_t unused_buckets;
+    uint32_t unused_entries;
+    bool unused_tracking;
+    uint32_t defined_use_count;
+    uint32_t defined_use_indices[64];
+    PPMacroId defined_use_macros[64];
     // Where the open #pragma clang assume_nonnull, arc_cf_code_audited and unsafe_buffer_usage regions begin, or 0.
     uint32_t region_locations[3];
     // #pragma GCC poison's names, by IdentId, and how many there are (pp_check_poison).
@@ -1751,6 +1989,10 @@ struct Preprocessor
     uint32_t diagnostic_run_first;
     bool diagnostic_collection_failed;
     bool diagnostic_source;
+    // An optional driver query of an unused macro must not diagnose its replacement list.
+    bool probing_fortify;
+    // Whether a collected record is source-ordered (pp_diagnostic_source_order): only then does publication merge them.
+    bool diagnostic_source_ordered;
     // Set by a caller around a literal's diagnostic at a character of its spelling (#1447): clang's StringLiteralParser and
     // CharLiteralParser diagnostics, whose macro notes show the macro argument the literal came from ("expanded from
     // macro 'M'" at the parameter), where other diagnostics' forwarding is silent (pp_render_diagnostic).
@@ -1767,7 +2009,134 @@ struct Preprocessor
     // The output kind of each identifier id below BUSTER_PP_KEYWORD_TABLE: its keyword's in this language mode, or an
     // identifier's.
     uint8_t keyword_kinds[BUSTER_PP_KEYWORD_TABLE] __attribute__((aligned(64)));
+    // -dD's and -dI's directives, in order (PPOutputEvent, #1380), at the end, where they move no field -E's default
+    // runs read (#2925).
+    PPOutputEvent* output_events;
+    PPOutputEvent* last_output_event;
+    // The root image the unit is bound to (#3070, PPRoot), or null: the one its options named, from its start until its
+    // release, which gives its arenas back to the root (pp_root_park). `root_resumed`: it started from the image, so its
+    // prelude's macros are defined already (pp_run_prelude). `root_unrestorable`: something left bytes in its arenas or
+    // tables that its counts don't cover (a copy of the preprocessor that may have pushed, check_repair_preprocessor), so
+    // its release drops the root instead. And the prelude's buffer for the command line's
+    // lines, which its -include lines are written in after them.
+    PPRoot* root;
+    char* command_line;
+    bool root_resumed;
+    bool root_unrestorable;
+    // The most items a macro's compile has written (pp_compile_macro), which can be past item_count.
+    uint32_t item_peak;
 };
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The root image (#3070; docs/translation-units.md, "The root image")
+//
+// A units lane compiles its units in turn with one intern table, one file cache and one set of options, and every one
+// of them started the same way: its preprocessor reserved nine arenas, made the predefines' text, lexed it, ran its 400
+// definitions and the command line's, and at its release gave the arenas' pages back to the kernel, its 9.6 GB of
+// tables among them, which the next unit faulted in again. On the 9700X that was most of an empty unit's cycles
+// (buster-performance's docs/measurements/root-image-3070-2026-11-23).
+//
+// With a root (PPOptions.root), the lane's first unit starts as before, and where its prelude has run the predefines
+// and the command line's -D and -U (pp_run_prelude), its preprocessor's state is captured (pp_root_capture): the
+// Preprocessor itself, the bytes its arenas hold, and each of its tables' entries. From then on the preprocessor's
+// arenas (BUSTER_PP_ROOT_ARENAS) and its arena of tables are the root's, not the unit's: a unit's release gives them back with the image's
+// state in them again (pp_root_park), and the next unit's start is a copy of the image (pp_root_resume), with its own
+// options, time and output. The image's pointers stay good because its memory stays where it was.
+//
+// What a release restores, by where a unit can have written:
+//   - an arena: its bytes up to the image's length are copied back, and those past it, up to its peak, are zero again
+//     (arena_rewind), as a fresh arena's are;
+//   - a table with a count (BUSTER_PP_ROOT_DENSE: the ranges, the files, the macros, ...): the image's entries are
+//     copied back and the unit's, up to its count, are zero again;
+//   - a stack (BUSTER_PP_ROOT_STACK: the contexts, the token stacks, ...): the image's entries are copied back, and what
+//     is past them stays, as in a units lane's own arenas: a stack's entry is written before it is read;
+//   - the tables by name (macro_of, is_macro): the image's, up to the ids the intern table had at the capture, are
+//     copied back, and past them the entry of each macro record the unit made is zero again; the poisoned names', of a
+//     unit that poisoned any, are cleared whole; and the cache records' data (record_data) are those of the image's files.
+//
+// A unit whose state can't be given back so (PPRoot's drop: `root_unrestorable`, a failed commit) releases its arenas
+// as before, and the next unit captures again. A prelude that reported anything, or left anything open, is never
+// captured: each unit then runs it, as before. The owner's `verify` (the driver's --poison-arenas) checks every byte of
+// the kept memory against the image after each release, and fills what a stack keeps past its count with a pattern.
+
+// How a release restores a table (above).
+#define BUSTER_PP_ROOT_DENSE 0
+#define BUSTER_PP_ROOT_STACK 1
+// The preprocessor's arenas a root keeps (the unit's, its three of columns, its two of scratch spellings and its
+// history's first tables') beside its arena of tables, and the most tables it lists.
+#define BUSTER_PP_ROOT_ARENAS 7
+#define BUSTER_PP_ROOT_TABLES 48
+// How many times a root is dropped before it stops capturing.
+#define BUSTER_PP_ROOT_DROPS 8
+
+typedef enum PPRootState
+{
+    // Nothing captured: the next unit bound to it captures at its prelude's end, or refuses it.
+    PP_ROOT_EMPTY,
+    PP_ROOT_CAPTURED,
+    // The prelude can't be captured for these options, or the root was dropped too often: units start as without one.
+    PP_ROOT_REFUSED,
+} PPRootState;
+
+// One of a preprocessor's tables, as pp_root_tables lists them: its entries' bytes, how many are written from its start
+// (a stack's: how many are in use), and how many it has room for.
+typedef struct PPRootTable PPRootTable;
+struct PPRootTable
+{
+    uint8_t* base;
+    uint64_t size;
+    uint64_t count;
+    uint64_t capacity;
+    uint8_t kind;
+};
+
+struct PPRoot
+{
+    uint8_t state;
+    // A unit is bound to it, from its start to its release: one at a time, so a second preprocessor started with the
+    // same options meanwhile (a diagnostic's replay of the unit) starts without it.
+    bool live;
+    // Its owner's (the driver's --poison-arenas): each release checks the kept memory against the image and fills the
+    // stacks past their counts with `poison`. The first difference found is described in `mismatch`, and counted.
+    bool verify;
+    uint8_t poison;
+    uint32_t drops;
+    uint32_t mismatches;
+    char mismatch[192];
+    // What it has done, for the tests and --time-stages.
+    uint64_t captures;
+    uint64_t resumes;
+    // The preprocessor it was captured from, the only one that resumes it (the image's pointers into the preprocessor
+    // itself are that one's), with its intern table, file cache, search directories, whether its input is preprocessed,
+    // and the shape of its reservations (lane.c's arena_compact and arena_commit_refused then).
+    Preprocessor* owner;
+    InternTable* table;
+    FileCache* files;
+    const PPSearchDirectories* search;
+    bool preprocessed;
+    bool compact;
+    // The image: the preprocessor after its prelude's macros, whose arenas (BUSTER_PP_ROOT_ARENAS and the tables') are
+    // the root's while no unit is bound; and in `storage`, after this record, the bytes each arena held, each table's
+    // entries, and macro_of's and is_macro's for the `ids` the intern table had.
+    Preprocessor image;
+    Arena storage;
+    const uint8_t* arena_bytes[BUSTER_PP_ROOT_ARENAS];
+    uint32_t table_count;
+    PPRootTable tables[BUSTER_PP_ROOT_TABLES];
+    const uint8_t* table_bytes[BUSTER_PP_ROOT_TABLES];
+    uint32_t ids;
+    const PPMacroId* macro_of;
+    const uint64_t* is_macro;
+};
+
+// A root, empty, in an arena of its own; null if it can't be reserved. Its owner gives it to its units' options, one unit
+// at a time, and releases it (pp_root_release) on the thread that ran them, once none is bound.
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) PPRoot* pp_root_make(void);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_root_release(PPRoot* root);
+// A bound unit's release (pp_release_unit): gives the root its arenas back, restored to the image, and returns true; or
+// returns false, with the unit unbound, where the root holds none of them (nothing captured, or dropped), which the
+// caller then releases.
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_root_park(Preprocessor* pp);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Token stacks
@@ -1801,11 +2170,20 @@ typedef enum PPSeverity
 typedef enum PPDiagnosticPhase
 {
     PP_DIAGNOSTIC_LEXICAL,
+    // A function's CFG observer's warnings (#2990, check_common_cfg_tautologies): clang builds the CFG at the body's end
+    // before it gives the body's queued runtime warnings.
+    PP_DIAGNOSTIC_CFG,
+    // An initializer list's walk's diagnostics (#2914, clang's InitListChecker: its subobjects' conversion errors, excess
+    // elements, overrides) precede the completed initializer's conversion warnings at the same declarator end.
+    PP_DIAGNOSTIC_INITIALIZER,
     PP_DIAGNOSTIC_DEFERRED,
     PP_DIAGNOSTIC_RETURN,
     // A declarator's completed type precedes declaration-attribute checks at the same parser boundary.
     PP_DIAGNOSTIC_TYPE,
     PP_DIAGNOSTIC_SEMANTIC,
+    // FinalizeDeclaration checks the completed variable after its initializer's diagnostics, before queued runtime
+    // warnings such as a shift count (#2222).
+    PP_DIAGNOSTIC_DECLARATION,
     // A file-scope declarator's queued runtime warnings (clang's DiagRuntimeBehavior outside a function): its shift
     // counts and constant conversions, after its literal conversions at the same declarator end.
     PP_DIAGNOSTIC_RUNTIME,
@@ -1817,6 +2195,11 @@ struct PPOutputDiagnosticNote
 {
     uint32_t token;
     const char* message;
+    PPDiagnosticRange ranges[BUSTER_PP_DIAGNOSTIC_RANGES];
+    uint32_t range_count;
+    PPDiagnosticFixIt fixits[BUSTER_PP_DIAGNOSTIC_FIXITS];
+    uint32_t fixit_count;
+    bool after_token;
 };
 
 // A note at a byte of a token's spelling (pp_diagnose_output_offset_notes).
@@ -1825,6 +2208,8 @@ struct PPOffsetNote
 {
     uint32_t offset;
     const char* message;
+    uint32_t length;
+    const char* replacement;
 };
 
 typedef struct PPDiagnosticNote PPDiagnosticNote;
@@ -1833,6 +2218,10 @@ struct PPDiagnosticNote
     uint32_t location;
     const char* message;
     IdentId macro;
+    PPDiagnosticRange ranges[BUSTER_PP_DIAGNOSTIC_RANGES];
+    uint32_t range_count;
+    PPDiagnosticFixIt fixits[BUSTER_PP_DIAGNOSTIC_FIXITS];
+    uint32_t fixit_count;
 };
 
 static uint32_t pp_find_range(const Preprocessor* pp, uint32_t location);
@@ -1852,9 +2241,22 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_summary(con
 BUSTER_PREPROCESSOR_ENTRY __attribute__((format(printf, 4, 5))) void pp_diagnose(Preprocessor* pp, PPSeverity severity, uint32_t location, const char* format, ...);
 
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_history_ensure(Preprocessor* pp);
+// Whether NULL or false was defined at output token `publication_token`, recording deferred history if necessary.
+// An explicitly history-free run cannot suggest a historical macro name and returns false.
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_diagnostic_macro_defined(Preprocessor* pp, const char* name, uint32_t publication_token);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_release_file_columns(Preprocessor* pp, bool poison);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_release_output(Preprocessor* pp, bool poison);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_output_ensure(Preprocessor* pp);
+// A diagnostic's highlighted ranges (#2376): output tokens [first, last], or characters at a file location, added before
+// the diagnostic and cleared after it (c_preprocessor_history_impl.c).
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_range_tokens(Preprocessor* pp, uint32_t first, uint32_t last);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_range_characters(Preprocessor* pp, uint32_t location, uint32_t length);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_range_offsets(Preprocessor* pp, uint32_t token, uint32_t offset, uint32_t length);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_ranges_clear(Preprocessor* pp);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_tokens(Preprocessor* pp, uint32_t first, uint32_t last, const char* text);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_insert(Preprocessor* pp, uint32_t token, bool after, const char* text);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_characters(Preprocessor* pp, uint32_t location, uint32_t length, const char* text);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixits_clear(Preprocessor* pp);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_location_in_main_file(const Preprocessor* pp, uint32_t location);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnose_empty_unit(Preprocessor* pp);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnose_eval_method_use(Preprocessor* pp, uint32_t use, uint32_t position, uint32_t pragma_source);
@@ -1955,20 +2357,10 @@ static uint32_t pp_clean_splices(const uint8_t* bytes, uint32_t length, bool tri
 // Whether `length` bytes may hold a line splice or, with `trigraphs`, a trigraph, so that pp_remove_splices_by cleans
 // them. A splice is a backslash, whitespace and a line break (get_char), so a backslash may start one only when a byte
 // up to ' ' follows it or it ends the bytes; a backslash before anything else, as an escape sequence's, may not, and
-// cleaning such bytes gives back the same bytes. The scalar twin of pp_splice_possible_vector, and its oracle.
-static bool pp_splice_possible_scalar(const uint8_t* bytes, uint32_t length, bool trigraphs)
-{
-    bool result = false;
-    for (uint32_t i = 0; !result && i < length; i += 1)
-    {
-        result = (bytes[i] == '\\' && (i + 1 == length || bytes[i + 1] <= ' ')) || (trigraphs && bytes[i] == '?');
-    }
-    return result;
-}
-
-// pp_splice_possible_scalar 64 bytes at a time, in masked loads that read no byte past `length`: a backslash's lane
-// shifted up one against the blanks (every byte up to ' '; the zeros past the bytes count, so a final backslash does),
-// a block's backslash in its last lane carried to the next block's first, or past the last block to its end.
+// cleaning such bytes gives back the same bytes. 64 bytes at a time, in masked loads that read no byte past `length`: a
+// backslash's lane shifted up one against the blanks (every byte up to ' '; the zeros past the bytes count, so a final
+// backslash does), a block's backslash in its last lane carried to the next block's first, or past the last block to
+// its end.
 static bool pp_splice_possible_vector(const uint8_t* bytes, uint32_t length, bool trigraphs)
 {
     const __mmask64 questions = trigraphs ? ~0ull : 0;
@@ -1989,16 +2381,16 @@ static bool pp_splice_possible_vector(const uint8_t* bytes, uint32_t length, boo
 // `length` bytes of source of a token of kind `kind`, without the line splices in them (and trigraphs, with
 // C_TOKENIZER_TRIGRAPHS in `refine_flags`): the bytes themselves if they have none, else a copy in `buffer`, which
 // needs room for `length` bytes. Bytes have none to remove when no backslash in them may start a splice nor, with
-// trigraphs, a '?' a trigraph (pp_splice_possible_vector, or its scalar twin with `scalar`). A raw string literal's
+// trigraphs, a '?' a trigraph (pp_splice_possible_vector). A raw string literal's
 // characters undo translation phases 1 and 2, as clang's getSpelling keeps them: a raw string literal keeps what
 // follows its opening quote as written, and so does an unknown token the lexer read as one (its delimiter invalid, or
 // unterminated) whose prefix and quote are as written, which clang reads byte by byte (a token that needs cleaning
 // anywhere, as one with a line splice in its prefix, clang cleans whole). Returns the length.
-static uint32_t pp_remove_splices_by(const uint8_t* bytes, uint32_t length, uint32_t refine_flags, uint8_t kind, bool scalar, uint8_t* buffer, const uint8_t** spelling)
+static uint32_t pp_remove_splices_by(const uint8_t* bytes, uint32_t length, uint32_t refine_flags, uint8_t kind, uint8_t* buffer, const uint8_t** spelling)
 {
     const bool trigraphs = (refine_flags & C_TOKENIZER_TRIGRAPHS) != 0;
     const bool string = pp_is_string_literal(kind);
-    bool cleaned = BUSTER_SCALAR_PATH(scalar) ? pp_splice_possible_scalar(bytes, length, trigraphs) : pp_splice_possible_vector(bytes, length, trigraphs);
+    bool cleaned = pp_splice_possible_vector(bytes, length, trigraphs);
     cleaned = cleaned && !(kind == C_TOKEN_UNKNOWN && pp_raw_string_start(bytes, length));
     uint32_t result = length;
     *spelling = bytes;
@@ -2010,23 +2402,34 @@ static uint32_t pp_remove_splices_by(const uint8_t* bytes, uint32_t length, uint
     return result;
 }
 
-// pp_remove_splices_by with the vectorized check.
 static uint32_t pp_remove_splices(const uint8_t* bytes, uint32_t length, uint32_t refine_flags, uint8_t kind, uint8_t* buffer, const uint8_t** spelling)
 {
-    return pp_remove_splices_by(bytes, length, refine_flags, kind, false, buffer, spelling);
+    return pp_remove_splices_by(bytes, length, refine_flags, kind, buffer, spelling);
 }
 
 // `length` bytes of a token of kind `kind` without the line splices in them (pp_remove_splices), unless they are a
 // clean scratch spelling (in its arena: pp_scratch_clean), which is final and is the bytes themselves.
+// Whether a token whose bytes are [bytes, bytes + length) is a comment (-C, -CC) spelled as written, splices and
+// trigraphs and all, as clang's lexer skips one without marking it for cleaning (Lexer::SkipBlockComment,
+// SkipLineComment), but where a splice splits its opener or, in a `//` one, escapes a newline (any line break in it is
+// one), which clang's lexer reads by getAndAdvanceChar, which marks it. Out of line, so that pp_without_splices, which
+// -E's default runs inline, only tests the option (#2925).
+static __attribute__((noinline, cold)) bool pp_comment_as_written(uint8_t kind, const uint8_t* bytes, uint32_t length)
+{
+    return kind == C_TOKEN_UNKNOWN && length >= 2 && bytes[0] == '/' &&
+           (bytes[1] == '*' || (bytes[1] == '/' && memchr(bytes, '\n', length) == 0 && memchr(bytes, '\r', length) == 0));
+}
+
 static uint32_t pp_without_splices(const Preprocessor* pp, uint8_t kind, const uint8_t* bytes, uint32_t length, uint8_t* buffer, const uint8_t** spelling)
 {
     const Arena* clean = &pp->scratch[1];
-    const bool final = bytes >= clean->base && bytes < clean->base + clean->capacity;
+    // A comment's spelling is as written (pp_comment_as_written); comments are tokens with -C and -CC alone.
+    const bool final = (bytes >= clean->base && bytes < clean->base + clean->capacity) || (BUSTER_UNLIKELY(pp->options.keep_comments) && pp_comment_as_written(kind, bytes, length));
     uint32_t result = length;
     *spelling = bytes;
     if (!final)
     {
-        result = pp_remove_splices_by(bytes, length, pp->refine_flags, kind, pp->options.scalar, buffer, spelling);
+        result = pp_remove_splices_by(bytes, length, pp->refine_flags, kind, buffer, spelling);
     }
     return result;
 }
@@ -2097,14 +2500,116 @@ static uint32_t pp_spelling(Preprocessor* pp, uint8_t kind, uint32_t value, uint
     return result;
 }
 
-// Recover a refined identifier's end, respecting the '$' boundary of pp_split_dollars where '$' is punctuation.
+// Recover a refined identifier's end, respecting the lexer’s identifier boundary where '$' is punctuation.
 static uint32_t pp_identifier_end(const Preprocessor* pp, const uint8_t* bytes, uint32_t length, uint32_t start)
 {
-    uint32_t result = refine_identifier_end(bytes, length, start, pp->refine_flags);
+    uint32_t result = refine_identifier_end(bytes, length, start, pp->refine_flags & ~C_TOKENIZER_RECOVER_IDENTIFIER_UCNS);
+    if ((pp->refine_flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0 && result < length && (bytes[result] == '\\' || bytes[result] == '?'))
+    {
+        // A raw identifier end stops before a recovered character. Only the sparse record of that exact character
+        // authorizes extending it: a directive or generated token retains its raw extent even in a semantic unit.
+        ScalarLexer lexer = { .source = bytes, .length = length, .trigraphs = (pp->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0 };
+        uint64_t size = 0;
+        uint64_t at = 0;
+        const bool candidate = get_char(&lexer, result, &size, &at) == '\\';
+        bool recovered = false;
+        for (uint32_t d = 0; candidate && !recovered && d < pp->data_count; d += 1)
+        {
+            const PPFileData* data = &pp->datas[d];
+            for (uint32_t e = 0; data->bytes == bytes && !recovered && e < data->raw_error_count; e += 1)
+            {
+                recovered = data->raw_errors[e].kind == BUSTER_PP_IDENTIFIER_UCN_ERROR && data->raw_errors[e].offset == at;
+            }
+        }
+        if (recovered)
+        {
+            lexer.recover_identifier_ucns = true;
+            result = (uint32_t)lex_identifier_continue(&lexer, result);
+        }
+    }
     if (pp_dollar_punctuation(&pp->options))
     {
         const uint8_t* dollar = memchr(bytes + start, '$', result - start);
         result = dollar != 0 ? (uint32_t)(dollar - bytes) : result;
+    }
+    return result;
+}
+
+// Past the comment that starts at byte `p` of a file, its delimiters read as the lexer reads them (get_char, so that a
+// line splice may split one: `*\` and a '/' on the next line close a block comment): past a block comment's "*/" (or at
+// the end of the file without one), or at a line comment's newline, which a splice doesn't end. `p` if no comment starts
+// there.
+static uint64_t pp_skip_comment(const ScalarLexer* lexer, uint64_t p)
+{
+    uint64_t size;
+    uint64_t at;
+    uint64_t result = p;
+    if (get_char(lexer, p, &size, &at) == '/')
+    {
+        uint64_t second;
+        const int32_t kind = get_char(lexer, p + size, &second, &at);
+        uint64_t q = p + size + second;
+        bool done = kind != '*' && kind != '/';
+        bool star = false;
+        while (!done)
+        {
+            uint64_t step;
+            const int32_t c = get_char(lexer, q, &step, &at);
+            done = c == BUSTER_LEX_END_OF_FILE || (kind == '*' ? star && c == '/' : c == '\n' || c == '\r');
+            star = c == '*';
+            q = kind == '/' && done ? at : q + step;
+        }
+        result = kind == '*' || kind == '/' ? q : p;
+    }
+    return result;
+}
+
+// The first place at or past byte `p` of a file that isn't a blank, a line splice or a comment, read as the lexer reads
+// them: where a token starts, a newline outside a comment, or the end of the file.
+static uint64_t pp_skip_blanks(const ScalarLexer* lexer, uint64_t p)
+{
+    uint64_t result = p;
+    bool done = false;
+    while (!done)
+    {
+        uint64_t size;
+        uint64_t at;
+        const int32_t c = get_char(lexer, result, &size, &at);
+        const uint64_t past = pp_skip_comment(lexer, result);
+        const bool blank = c == ' ' || c == '\t' || c == '\v' || c == '\f';
+        done = c == BUSTER_LEX_END_OF_FILE || (!blank && past == result);
+        result = done ? at : past != result ? past : result + size;
+    }
+    return result;
+}
+
+// Where clang reports what a #pragma's line lacks after output token `token` (#1970): the line's end (its eod), past the
+// token's spelling and the blanks, comments and line splices after it, at the newline or the end of the file. Only for a
+// token a directive's line spelled in a file, which no expansion made: 0 where the token's location is in no range.
+static __attribute__((unused)) uint32_t pp_output_line_end(const Preprocessor* pp, uint32_t token)
+{
+    const bool spelled = token < pp->output.count && pp->output.locations != 0;
+    const uint32_t location = spelled ? pp->output.locations[token] : 0;
+    const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
+    const PPRange* bytes = range != BUSTER_PP_NONE ? &pp->ranges[range] : 0;
+    uint32_t result = 0;
+    if (bytes != 0 && bytes->bytes != 0 && location - bytes->base < bytes->length)
+    {
+        const uint8_t kind = pp->output.kinds[token];
+        const bool named = kind == C_TOKEN_RAW_IDENTIFIER || (kind >= BUSTER_PP_KIND_KEYWORD && kind < BUSTER_PP_KIND_PRAGMA_END);
+        // An identifier's end read again from its bytes (a line splice or a UCN makes it longer than its name), another
+        // token's from its value.
+        const uint32_t start = location - bytes->base;
+        const uint32_t value = pp->output.values[token];
+        const uint32_t end = named ? pp_identifier_end(pp, bytes->bytes, bytes->length, start) :
+                             value > location && value - bytes->base <= bytes->length ? value - bytes->base : start;
+        const ScalarLexer lexer = {
+            .source = bytes->bytes,
+            .length = bytes->length,
+            .trigraphs = (pp->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0,
+            .cplusplus = false,
+        };
+        result = bytes->base + (uint32_t)pp_skip_blanks(&lexer, end);
     }
     return result;
 }
@@ -2170,116 +2675,26 @@ static uint8_t pp_directive_kind_of(IdentId name)
     return result;
 }
 
-// The directives of a file, 64 kinds at a time: each '#' that starts a line (one compare of the kinds with the hash
-// kind and the start-of-line bit), and the start-of-line bits, from which pp_finish_directives finds where each
-// directive's line ends. Writes the '#' tokens to `hashes` (if it isn't null) and returns how many there are.
-static uint32_t pp_scan_directives_scalar(const uint8_t* kinds, uint32_t count, uint32_t* hashes, uint64_t* lines);
-
-static uint32_t pp_scan_directives_vector(const uint8_t* kinds, uint32_t count, uint32_t* hashes, uint64_t* lines)
-{
-    uint32_t result = 0;
-    for (uint32_t i = 0; i < count; i += 64)
-    {
-        const __mmask64 valid = count - i >= 64 ? ~0ull : _bzhi_u64(~0ull, count - i);
-        const __m512i block = _mm512_maskz_loadu_epi8(valid, kinds + i);
-        lines[i / 64] = _mm512_movepi8_mask(block) & valid;
-        uint64_t directives = _mm512_mask_cmpeq_epi8_mask(valid, block, _mm512_set1_epi8((char)(C_TOKEN_HASH | BUSTER_C_TOKEN_START_OF_LINE)));
-        if (hashes != 0)
-        {
-            for (; directives != 0; directives &= directives - 1)
-            {
-                hashes[result] = i + (uint32_t)__builtin_ctzll(directives);
-                result += 1;
-            }
-        }
-        else
-        {
-            result += (uint32_t)__builtin_popcountll(directives);
-        }
-    }
-    return result;
-}
-
-// The same, a token at a time.
-static uint32_t pp_scan_directives_scalar(const uint8_t* kinds, uint32_t count, uint32_t* hashes, uint64_t* lines)
-{
-    uint32_t result = 0;
-    for (uint32_t i = 0; i < count; i += 1)
-    {
-        if (i % 64 == 0)
-        {
-            lines[i / 64] = 0;
-        }
-        lines[i / 64] |= (uint64_t)((kinds[i] & BUSTER_C_TOKEN_START_OF_LINE) != 0) << (i % 64);
-        if (kinds[i] == (C_TOKEN_HASH | BUSTER_C_TOKEN_START_OF_LINE))
-        {
-            if (hashes != 0)
-            {
-                hashes[result] = i;
-            }
-            result += 1;
-        }
-    }
-    return result;
-}
-
 // The first start of a line after token `after`, or `count`.
 static uint32_t pp_next_line(const uint64_t* lines, uint32_t count, uint32_t after)
 {
     uint32_t result = count;
-    uint32_t i = after + 1;
+    uint64_t i = (uint64_t)after + 1;
     bool found = false;
     while (!found && i < count)
     {
         const uint64_t bits = lines[i / 64] & ~_bzhi_u64(~0ull, i % 64);
         if (bits != 0)
         {
-            result = (i & ~63u) + (uint32_t)__builtin_ctzll(bits);
+            result = ((uint32_t)i & ~63u) + (uint32_t)__builtin_ctzll(bits);
             found = true;
         }
-        i = (i & ~63u) + 64;
+        i = (i & ~UINT64_C(63)) + 64;
     }
     return result < count ? result : count;
 }
 
-// Pairs a file's conditional directives with an explicit stack of the open groups' last directives: each points to the
-// next directive of its group (#elif, #else or #endif). An #elif, #else or #endif without an open group is left
-// unpaired (the directive reports it). The scalar kernels' pairing, and the oracle of pp_pair_conditionals_vector.
-static void pp_pair_conditionals_scalar(PPFileData* data, uint32_t* open)
-{
-    uint32_t open_count = 0;
-    for (uint32_t d = 0; d < data->directive_count; d += 1)
-    {
-        switch (data->directive_kind[d])
-        {
-            case PP_DIRECTIVE_IF:
-            case PP_DIRECTIVE_IFDEF:
-            case PP_DIRECTIVE_IFNDEF:
-                open[open_count] = d;
-                open_count += 1;
-                break;
-            case PP_DIRECTIVE_ELIF:
-            case PP_DIRECTIVE_ELIFDEF:
-            case PP_DIRECTIVE_ELIFNDEF:
-            case PP_DIRECTIVE_ELSE:
-                if (open_count != 0)
-                {
-                    data->directive_next[open[open_count - 1]] = d;
-                    open[open_count - 1] = d;
-                }
-                break;
-            case PP_DIRECTIVE_ENDIF:
-                if (open_count != 0)
-                {
-                    data->directive_next[open[open_count - 1]] = d;
-                    open_count -= 1;
-                }
-                break;
-        }
-    }
-}
-
-// The word indices 0 to 31, for pp_prefix_sum_words' permutes and pp_pair_conditionals_vector's lanes.
+// The word indices 0 to 31, for pp_prefix_sum_words' permutes.
 static const uint16_t pp_word_indices[32] __attribute__((aligned(64))) = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 };
 
 // The inclusive prefix sums of 32 16-bit words, wrapping: five steps of a permute that moves the words up by 1, 2, 4, 8
@@ -2295,204 +2710,218 @@ BUSTER_INLINE __m512i pp_prefix_sum_words(__m512i x)
     return x;
 }
 
-// The most groups pp_pair_conditionals_vector's 16-bit levels hold open.
-#define BUSTER_PP_PAIR_MAX_DEPTH 30000
+static const uint8_t pp_pair_directive_lanes[64] __attribute__((aligned(64))) = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+};
 
-// Pairs a file's conditional directives without a stack walk, as pp_pair_conditionals_scalar does. A conditional's
-// level is the number of groups open before it, less one for a continuation (#elif, #elifdef, #elifndef, #else,
-// #endif), so that a group's directives share their level, and the directive after d in d's group is the nearest
-// continuation after d at d's level or lower (nearest smaller-or-equal values). The conditionals are compressed out of
-// the directives 16 at a time (vpcompressd); then, 32 at a time in 16-bit lanes, their levels are an exclusive prefix
-// sum of +1 at an opener and -1 at an #endif (pp_prefix_sum_words), and each lane finds its answer by pointer jumping
-// (vpermw: one uop on Zen 5) from the next lane: a lane whose candidate is an opener or is deeper takes over the
-// candidate's own pointer, which in a balanced file never passes its answer, so that about five rounds settle 32 lanes.
-// Lanes still unanswered at a block's end are its open groups (as many as the nesting depth); each later block answers
-// them with one compare of its levels against each one's. Returns false, having paired nothing, for a file with a
-// continuation that has no open group (an #endif or #else too many), which the stack then pairs. Sets *notable if a
-// group has a directive after its #else or no #endif, for pp_note_directives.
-static bool pp_pair_conditionals_vector(PPFileData* data, uint32_t* scratch_indices, bool* notable)
+// Within a 64-directive packet each pending link is a bit at the directive's original position.
+// Only opens that survive the packet need an entry in the cross-packet stack.
+static uint32_t pp_pair_conditionals(PPFileData* data, uint32_t* open)
 {
-    const uint32_t count = data->directive_count;
-    Scratch scratch = scratch_begin(0);
-    // The conditionals: their directives, kinds and levels, with room for whole-vector stores past the last.
-    uint32_t* conditionals = scratch_indices;
-    uint8_t* kinds = arena_push(scratch.arena, (uint64_t)count + 64, 64);
-    int16_t* levels = arena_push_array(scratch.arena, (uint64_t)count + 32, sizeof(int16_t), 64);
-    uint32_t* answers = arena_push_array(scratch.arena, (uint64_t)count + 32, sizeof(uint32_t), 64);
-    uint32_t* carried = arena_push_array(scratch.arena, (uint64_t)count + 32, sizeof(uint32_t), 64);
-    bool result = kinds != 0 && levels != 0 && answers != 0 && carried != 0;
-    const __m512i lanes = _mm512_cvtepu16_epi32(_mm256_load_si256((const __m256i*)pp_word_indices));
-    uint32_t n = 0;
-    for (uint32_t d = 0; result && d < count; d += 16)
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    uint32_t depth = 0;
+    bool after_else = false;
+    for (uint64_t first = 0; first < data->directive_count; first += 64)
     {
-        const __mmask16 valid = (__mmask16)_bzhi_u32(~0u, count - d < 16 ? count - d : 16);
-        const __m512i kind = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(valid, data->directive_kind + d));
-        const __mmask16 conditional = _mm512_mask_cmple_epu32_mask(valid, _mm512_sub_epi32(kind, _mm512_set1_epi32(PP_DIRECTIVE_IF)),
-                                                                    _mm512_set1_epi32(PP_DIRECTIVE_ENDIF - PP_DIRECTIVE_IF));
-        _mm512_storeu_si512(conditionals + n, _mm512_maskz_compress_epi32(conditional, _mm512_add_epi32(lanes, _mm512_set1_epi32((int)d))));
-        _mm_storeu_si128((__m128i*)(kinds + n), _mm512_cvtepi32_epi8(_mm512_maskz_compress_epi32(conditional, kind)));
-        n += (uint32_t)__builtin_popcount(conditional);
-    }
-    // Levels, 32 conditionals at a time; a continuation without an open group fails the file.
-    int32_t depth = 0;
-    for (uint32_t b = 0; result && b < n; b += 32)
-    {
-        const __mmask32 valid = _bzhi_u32(~0u, n - b < 32 ? n - b : 32);
-        const __m512i kind = _mm512_cvtepu8_epi16(_mm256_maskz_loadu_epi8(valid, kinds + b));
-        const __mmask32 opens = _mm512_mask_cmple_epu16_mask(valid, _mm512_sub_epi16(kind, _mm512_set1_epi16(PP_DIRECTIVE_IF)),
-                                                              _mm512_set1_epi16(PP_DIRECTIVE_IFNDEF - PP_DIRECTIVE_IF));
-        const __mmask32 endifs = _mm512_mask_cmpeq_epi16_mask(valid, kind, _mm512_set1_epi16(PP_DIRECTIVE_ENDIF));
-        const __mmask32 continues = valid & ~opens;
-        const __m512i steps = _mm512_mask_mov_epi16(_mm512_maskz_mov_epi16(opens, _mm512_set1_epi16(1)), endifs, _mm512_set1_epi16(-1));
-        const __m512i before = _mm512_add_epi16(_mm512_sub_epi16(pp_prefix_sum_words(steps), steps), _mm512_set1_epi16((short)depth));
-        result = _mm512_mask_cmple_epi16_mask(continues, before, _mm512_setzero_si512()) == 0;
-        _mm512_storeu_si512(levels + b, _mm512_mask_sub_epi16(before, continues, before, _mm512_set1_epi16(1)));
-        depth += __builtin_popcount(opens) - __builtin_popcount(endifs);
-        result = result && depth <= BUSTER_PP_PAIR_MAX_DEPTH;
-    }
-    // Answers (indices of conditionals), 32 conditionals at a time.
-    uint32_t carried_count = 0;
-    const __m512i words = _mm512_load_si512(pp_word_indices);
-    for (uint32_t b = 0; result && b < n; b += 32)
-    {
-        const uint32_t available = n - b < 32 ? n - b : 32;
-        const __mmask32 valid = _bzhi_u32(~0u, available);
-        const __m512i kind = _mm512_cvtepu8_epi16(_mm256_maskz_loadu_epi8(valid, kinds + b));
-        const __mmask32 opens = _mm512_mask_cmple_epu16_mask(valid, _mm512_sub_epi16(kind, _mm512_set1_epi16(PP_DIRECTIVE_IF)),
-                                                              _mm512_set1_epi16(PP_DIRECTIVE_IFNDEF - PP_DIRECTIVE_IF));
-        const __mmask32 continues = valid & ~opens;
-        const __mmask32 endifs = _mm512_mask_cmpeq_epi16_mask(valid, kind, _mm512_set1_epi16(PP_DIRECTIVE_ENDIF));
-        const __m512i level = _mm512_maskz_loadu_epi16(valid, levels + b);
-        // The open groups of earlier blocks: each one's answer is this block's first continuation at its level or lower.
-        uint32_t kept = 0;
-        for (uint32_t c = 0; c < carried_count; c += 1)
+        const uint32_t left = (uint32_t)(data->directive_count - first);
+        const __mmask64 valid = _bzhi_u64(UINT64_MAX, left < 64 ? left : 64);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(valid, data->directive_kind + first);
+        const __m512i relative = _mm512_sub_epi8(kinds, _mm512_set1_epi8(PP_DIRECTIVE_IF));
+        uint64_t pending = _mm512_mask_cmple_epu8_mask(valid, relative, _mm512_set1_epi8(PP_DIRECTIVE_IFNDEF - PP_DIRECTIVE_IF));
+        if (pending == 0 && depth == 0)
         {
-            const uint32_t entry = carried[c];
-            const __mmask32 found = _mm512_mask_cmple_epi16_mask(continues, level, _mm512_set1_epi16(levels[entry]));
-            answers[entry] = found != 0 ? b + (uint32_t)__builtin_ctz(found) : BUSTER_PP_NONE;
-            carried[kept] = entry;
-            kept += found == 0;
+            continue;
         }
-        carried_count = kept;
-        // Pointer jumping from each lane's next lane; 32 is past the block.
-        const __m512i candidate = _mm512_maskz_mov_epi16(continues, _mm512_set1_epi16(1));
-        __m512i next = _mm512_add_epi16(words, _mm512_set1_epi16(1));
-        __mmask32 jump = 1;
-        for (uint32_t round = 0; jump != 0 && round < 32; round += 1)
+        const uint64_t ends = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PP_DIRECTIVE_ENDIF));
+        const uint64_t elses = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PP_DIRECTIVE_ELSE));
+        const __m512i from_elif = _mm512_sub_epi8(kinds, _mm512_set1_epi8(PP_DIRECTIVE_ELIF));
+        uint64_t continuations = _mm512_mask_cmple_epu8_mask(valid, from_elif, _mm512_set1_epi8(PP_DIRECTIVE_ENDIF - PP_DIRECTIVE_ELIF));
+        // An open group can carry a chain of middle directives across many packets. Link its
+        // first continuation here so the remaining local pairs use the same packed rank operation.
+        if (depth != 0 && continuations != 0)
         {
-            const __mmask32 inside = _mm512_cmplt_epu16_mask(next, _mm512_set1_epi16((short)available));
-            const __m512i next_level = _mm512_permutexvar_epi16(next, level);
-            const __m512i next_candidate = _mm512_permutexvar_epi16(next, candidate);
-            const __mmask32 good = inside & _mm512_test_epi16_mask(next_candidate, next_candidate) & _mm512_cmple_epi16_mask(next_level, level);
-            jump = valid & inside & ~good;
-            next = _mm512_mask_permutexvar_epi16(next, jump, next, next);
-        }
-        // Answered lanes; the others (not an #endif's, whose answer nothing reads) are open groups for the next blocks.
-        const __mmask32 answered = valid & _mm512_cmplt_epu16_mask(next, _mm512_set1_epi16((short)available));
-        const __m512i low = _mm512_add_epi32(_mm512_cvtepu16_epi32(_mm512_castsi512_si256(next)), _mm512_set1_epi32((int)b));
-        const __m512i high = _mm512_add_epi32(_mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(next, 1)), _mm512_set1_epi32((int)b));
-        const __m512i none = _mm512_set1_epi32((int)BUSTER_PP_NONE);
-        _mm512_storeu_si512(answers + b, _mm512_mask_mov_epi32(none, (__mmask16)answered, low));
-        _mm512_storeu_si512(answers + b + 16, _mm512_mask_mov_epi32(none, (__mmask16)(answered >> 16), high));
-        const __mmask32 open = valid & ~answered & ~endifs;
-        const __m512i entries = _mm512_add_epi32(lanes, _mm512_set1_epi32((int)b));
-        _mm512_storeu_si512(carried + carried_count, _mm512_maskz_compress_epi32((__mmask16)open, entries));
-        carried_count += (uint32_t)__builtin_popcount(open & 0xFFFF);
-        _mm512_storeu_si512(carried + carried_count, _mm512_maskz_compress_epi32((__mmask16)(open >> 16), _mm512_add_epi32(entries, _mm512_set1_epi32(16))));
-        carried_count += (uint32_t)__builtin_popcount(open >> 16);
-    }
-    // Each opener's, #elif's and #else's answer, as directives; an unanswered one is in a group without #endif.
-    bool found = false;
-    for (uint32_t i = 0; result && i < n; i += 1)
-    {
-        if (kinds[i] != PP_DIRECTIVE_ENDIF)
-        {
-            const uint32_t answer = answers[i];
-            data->directive_next[conditionals[i]] = answer != BUSTER_PP_NONE ? conditionals[answer] : BUSTER_PP_NONE;
-            found |= answer == BUSTER_PP_NONE || (kinds[i] == PP_DIRECTIVE_ELSE && kinds[answer] != PP_DIRECTIVE_ENDIF);
-        }
-    }
-    *notable = found;
-    scratch_end(scratch);
-    return result;
-}
-
-// The file's notes (BUSTER_PP_NOTE_*), with an explicit stack of the open groups and whether each has had its #else,
-// which pairs the directives as pp_pair_conditionals_scalar does: the scalar kernels' notes, and the vectorized
-// kernels' for a file whose pairing found a group with a directive after its #else or without its #endif, or that has
-// an #elifdef or #elifndef. Returns false if memory runs out.
-static bool pp_note_directives(Arena* arena, PPFileData* data)
-{
-    const uint32_t count = data->directive_count;
-    Scratch scratch = scratch_begin(0);
-    uint8_t* notes = arena_push(scratch.arena, (uint64_t)count + 1, 1);
-    uint32_t* open = arena_push_array(scratch.arena, (uint64_t)count + 1, sizeof(uint32_t), 4);
-    bool* seen_else = arena_push(scratch.arena, (uint64_t)count + 1, 1);
-    bool result = notes != 0 && open != 0 && seen_else != 0;
-    uint32_t open_count = 0;
-    for (uint32_t d = 0; result && d < count; d += 1)
-    {
-        const uint8_t kind = data->directive_kind[d];
-        uint8_t note = kind == PP_DIRECTIVE_ELIFDEF || kind == PP_DIRECTIVE_ELIFNDEF ? BUSTER_PP_NOTE_ELIFDEF : 0;
-        switch (kind)
-        {
-            case PP_DIRECTIVE_IF:
-            case PP_DIRECTIVE_IFDEF:
-            case PP_DIRECTIVE_IFNDEF:
-                open[open_count] = d;
-                seen_else[open_count] = false;
-                open_count += 1;
-                break;
-            case PP_DIRECTIVE_ELIF:
-            case PP_DIRECTIVE_ELIFDEF:
-            case PP_DIRECTIVE_ELIFNDEF:
-            case PP_DIRECTIVE_ELSE:
-                if (open_count != 0)
+            const uint64_t first_continuation = _blsi_u64(continuations);
+            if ((pending & (first_continuation - 1)) == 0)
+            {
+                const uint32_t d = (uint32_t)first + (uint32_t)__builtin_ctzll(first_continuation);
+                depth -= 1;
+                const uint32_t previous = open[depth];
+                data->directive_next[previous] = d;
+                if ((ends & first_continuation) == 0)
                 {
-                    note |= seen_else[open_count - 1] ? BUSTER_PP_NOTE_AFTER_ELSE : 0;
-                    seen_else[open_count - 1] |= kind == PP_DIRECTIVE_ELSE;
+                    after_else |= data->directive_kind[previous] == PP_DIRECTIVE_ELSE;
+                    pending |= first_continuation;
                 }
-                break;
-            case PP_DIRECTIVE_ENDIF:
-                open_count -= open_count != 0;
-                break;
+                continuations ^= first_continuation;
+            }
         }
-        notes[d] = note;
-    }
-    for (uint32_t i = 0; result && i < open_count; i += 1)
-    {
-        notes[open[i]] |= BUSTER_PP_NOTE_UNTERMINATED;
-    }
-    uint32_t note_count = 0;
-    for (uint32_t d = 0; result && d < count; d += 1)
-    {
-        note_count += notes[d] != 0;
-    }
-    data->note_directives = result ? arena_push_array(arena, (uint64_t)note_count + 1, sizeof(uint32_t), 4) : 0;
-    data->note_kinds = result ? arena_push(arena, (uint64_t)note_count + 1, 1) : 0;
-    result = data->note_directives != 0 && data->note_kinds != 0;
-    data->note_count = 0;
-    for (uint32_t d = 0; result && d < count; d += 1)
-    {
-        if (notes[d] != 0)
+        // A carry starts at an opener, stops at an endif, and propagates through every other byte.
+        // Its carry-in at a continuation means the preceding structural directive is a local opener.
+        // Every such continuation links to the immediately preceding conditional in source order.
+        const uint64_t carry = (pending + ~ends) ^ pending ^ ~ends;
+        const uint64_t local = continuations & carry;
+        if (local != 0)
         {
-            data->note_directives[data->note_count] = d;
-            data->note_kinds[data->note_count] = notes[d];
-            data->note_count += 1;
+            const uint64_t conditionals = pending | continuations;
+            // Consecutive ranks in the conditional mask are a direct writer and its successor.
+            const uint64_t writers = _pdep_u64(_pext_u64(local, conditionals) >> 1, conditionals);
+            const uint64_t middle = local & ~ends;
+            if (elses != 0)
+            {
+                const uint64_t middle_after_else = (_pext_u64(elses & writers, conditionals) << 1) & _pext_u64(middle, conditionals);
+                after_else |= middle_after_else != 0;
+            }
+            const __m512i positions = _mm512_load_si512(pp_pair_directive_lanes);
+            const __m512i packed = _mm512_maskz_compress_epi8(local, positions);
+            uint8_t destinations[64] __attribute__((aligned(64)));
+            _mm512_store_si512(destinations, _mm512_maskz_expand_epi8(writers, packed));
+            uint64_t marks = writers;
+            for (uint32_t part = 0; marks != 0; part += 16)
+            {
+                const __mmask16 write = (__mmask16)marks;
+                if (write != 0)
+                {
+                    const __m512i next = _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(destinations + part)));
+                    _mm512_mask_storeu_epi32(data->directive_next + first + part, write, _mm512_add_epi32(next, _mm512_set1_epi32((int32_t)first)));
+                }
+                marks >>= 16;
+            }
+            // A middle becomes the pending writer of its opener's group. Only writers without a local
+            // successor and continuations following a close or the packet boundary can still need work.
+            pending = (pending | middle) & ~writers;
+            continuations &= ~local;
+        }
+        while (continuations != 0)
+        {
+            const uint64_t bit = _blsi_u64(continuations);
+            continuations &= continuations - 1;
+            const uint64_t available = pending & (bit - 1);
+            const uint32_t d = (uint32_t)first + (uint32_t)__builtin_ctzll(bit);
+            uint32_t prior;
+            bool was_else;
+            if (available != 0)
+            {
+                const uint32_t lane = 63u - (uint32_t)__builtin_clzll(available);
+                const uint64_t matched = UINT64_C(1) << lane;
+                pending ^= matched;
+                prior = (uint32_t)first + lane;
+                was_else = (elses & matched) != 0;
+            }
+            else if (depth != 0)
+            {
+                depth -= 1;
+                prior = open[depth];
+                was_else = data->directive_kind[prior] == PP_DIRECTIVE_ELSE;
+            }
+            else
+            {
+                continue;
+            }
+            data->directive_next[prior] = d;
+            if ((ends & bit) == 0)
+            {
+                after_else |= was_else;
+                pending |= bit;
+            }
+        }
+        // No later directive can read the last packet's surviving writers.
+        if (first + 64 >= data->directive_count)
+        {
+            depth += (uint32_t)__builtin_popcountll(pending);
+            break;
+        }
+        for (uint32_t lane = 0; pending != 0; lane += 16)
+        {
+            const __mmask16 keep = (__mmask16)pending;
+            const __m512i ids = _mm512_add_epi32(lanes, _mm512_set1_epi32((int32_t)((uint32_t)first + lane)));
+            _mm512_mask_compressstoreu_epi32(open + depth, keep, ids);
+            depth += (uint32_t)__builtin_popcount(keep);
+            pending >>= 16;
         }
     }
-    scratch_end(scratch);
+    return (after_else ? BUSTER_PP_NOTE_AFTER_ELSE : 0) | (depth != 0 ? BUSTER_PP_NOTE_UNTERMINATED : 0);
+}
+
+// The pairing table links each group independently. An else reports every following middle
+// through the next else, which in turn covers the rest. A group without an endif reports its opener.
+static bool pp_note_directives(Arena* arena, PPFileData* data, uint32_t required, uint8_t* notes)
+{
+    uint32_t total = 0;
+    const uint32_t count = data->directive_count;
+    for (uint64_t first = 0; first < count; first += 64)
+    {
+        const __mmask64 valid = _bzhi_u64(UINT64_MAX, count - first < 64 ? (uint32_t)(count - first) : 64);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(valid, data->directive_kind + first);
+        const __mmask64 elifdef = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PP_DIRECTIVE_ELIFDEF)) |
+                                  _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PP_DIRECTIVE_ELIFNDEF));
+        total += (uint32_t)__builtin_popcountll(elifdef);
+        _mm512_mask_storeu_epi8(notes + first, valid, _mm512_maskz_set1_epi8(elifdef, BUSTER_PP_NOTE_ELIFDEF));
+    }
+    for (uint64_t first = 0; required != 0 && first < count; first += 64)
+    {
+        const __mmask64 valid = _bzhi_u64(UINT64_MAX, count - first < 64 ? (uint32_t)(count - first) : 64);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(valid, data->directive_kind + first);
+        uint64_t elses = (required & BUSTER_PP_NOTE_AFTER_ELSE) != 0 ? _mm512_mask_cmpeq_epi8_mask(valid, kinds, _mm512_set1_epi8(PP_DIRECTIVE_ELSE)) : 0;
+        while (elses != 0)
+        {
+            const uint32_t last_else = (uint32_t)first + (uint32_t)__builtin_ctzll(elses);
+            elses &= elses - 1;
+            for (uint32_t d = data->directive_next[last_else]; d != BUSTER_PP_NONE && data->directive_kind[d] != PP_DIRECTIVE_ENDIF; d = data->directive_next[d])
+            {
+                total += notes[d] == 0;
+                notes[d] |= BUSTER_PP_NOTE_AFTER_ELSE;
+                if (data->directive_kind[d] == PP_DIRECTIVE_ELSE)
+                {
+                    break;
+                }
+            }
+        }
+        const __m512i relative = _mm512_sub_epi8(kinds, _mm512_set1_epi8(PP_DIRECTIVE_IF));
+        uint64_t opens = (required & BUSTER_PP_NOTE_UNTERMINATED) != 0 ? _mm512_mask_cmple_epu8_mask(valid, relative, _mm512_set1_epi8(PP_DIRECTIVE_IFNDEF - PP_DIRECTIVE_IF)) : 0;
+        while (opens != 0)
+        {
+            const uint32_t opener = (uint32_t)first + (uint32_t)__builtin_ctzll(opens);
+            opens &= opens - 1;
+            uint32_t d = data->directive_next[opener];
+            while (d != BUSTER_PP_NONE && data->directive_kind[d] != PP_DIRECTIVE_ENDIF)
+            {
+                d = data->directive_next[d];
+            }
+            if (d == BUSTER_PP_NONE)
+            {
+                total += 1;
+                notes[opener] |= BUSTER_PP_NOTE_UNTERMINATED;
+            }
+        }
+    }
+    const uint64_t capacity = (uint64_t)total + 1;
+    data->note_directives = arena_push_array(arena, capacity, sizeof(uint32_t) + sizeof(uint8_t), _Alignof(uint32_t));
+    const bool result = data->note_directives != 0;
+    data->note_kinds = result ? (uint8_t*)(data->note_directives + capacity) : 0;
+    data->note_count = 0;
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for (uint64_t first = 0; result && data->note_count < total; first += 16)
+    {
+        const __mmask16 valid = (__mmask16)_bzhi_u32(UINT16_MAX, count - first < 16 ? (uint32_t)(count - first) : 16);
+        const __m128i flags = _mm_maskz_loadu_epi8(valid, notes + first);
+        const __mmask16 keep = _mm_test_epi8_mask(flags, flags);
+        _mm_mask_compressstoreu_epi8(data->note_kinds + data->note_count, keep, flags);
+        _mm512_mask_compressstoreu_epi32(data->note_directives + data->note_count, keep, _mm512_add_epi32(lanes, _mm512_set1_epi32((int32_t)first)));
+        data->note_count += (uint32_t)__builtin_popcount(keep);
+    }
     return result;
 }
 
-// Each directive's kind and line end, then the conditional groups' pairing (pp_pair_conditionals_vector, or
-// pp_pair_conditionals_scalar for the scalar kernels and for files the vectorized pairing leaves to it), then the
-// notes (pp_note_directives) where there can be any, in `arena` with the rest of the table.
-static bool pp_finish_directives(bool vectorized, Arena* arena, PPFileData* data, const uint64_t* lines)
+// Each directive's kind and line end, then the conditional groups' pairing (pp_pair_conditionals),
+// then the notes (pp_note_directives) where there can be any, in
+// `arena` with the rest of the table.
+static bool pp_finish_directives(Arena* arena, PPFileData* data, const uint64_t* lines)
 {
-    (void)vectorized;
-
-    bool elifdef = false;
+    _Static_assert(PP_DIRECTIVE_EMBED < 32, "directive kinds fit in one mask");
+    uint32_t kinds_seen = 0;
     for (uint32_t d = 0; d < data->directive_count; d += 1)
     {
         const uint32_t hash = data->directive_hash[d];
@@ -2506,21 +2935,62 @@ static bool pp_finish_directives(bool vectorized, Arena* arena, PPFileData* data
         data->directive_end[d] = end;
         data->directive_kind[d] = kind;
         data->directive_next[d] = BUSTER_PP_NONE;
-        elifdef |= kind == PP_DIRECTIVE_ELIFDEF || kind == PP_DIRECTIVE_ELIFNDEF;
+        kinds_seen |= UINT32_C(1) << kind;
     }
-    Scratch scratch = scratch_begin(0);
+    // Only conditionals can pair or acquire a skip-time note. Every link already has its absent value.
+    const uint32_t conditional_kinds = (UINT32_C(2) << PP_DIRECTIVE_ENDIF) - (UINT32_C(1) << PP_DIRECTIVE_IF);
+    if ((kinds_seen & conditional_kinds) == 0)
+    {
+        data->note_count = 0;
+        return true;
+    }
+    const bool elifdef = (kinds_seen & ((UINT32_C(1) << PP_DIRECTIVE_ELIFDEF) | (UINT32_C(1) << PP_DIRECTIVE_ELIFNDEF))) != 0;
+    Scratch scratch = scratch_begin(arena);
     uint32_t* indices = arena_push_array(scratch.arena, (uint64_t)data->directive_count + 32, sizeof(uint32_t), 64);
     bool result = indices != 0;
-    bool notable = true;
-    if (result && !(BUSTER_VECTOR_PATH(vectorized) && pp_pair_conditionals_vector(data, indices, &notable)))
+    data->note_count = 0;
+    if (result)
     {
-        pp_pair_conditionals_scalar(data, indices);
-        notable = true;
+        const uint32_t required = pp_pair_conditionals(data, indices);
+        if (required != 0 || elifdef)
+        {
+            // The pairing stack is dead. Its storage can hold a note byte for every directive.
+            result = pp_note_directives(arena, data, required, (uint8_t*)indices);
+        }
     }
     scratch_end(scratch);
-    data->note_count = 0;
-    result = result && (!(notable || elifdef) || pp_note_directives(arena, data));
     return result;
+}
+
+// Whether a lexed token is a comment: an unknown token that starts with '/' (a '/' alone is a slash). The lexer makes one of
+// an unterminated block comment, and with C_TOKENIZER_KEEP_COMMENTS (-C and -CC) of every comment.
+BUSTER_INLINE bool pp_comment_token(const uint8_t* bytes, uint8_t kind, uint32_t start)
+{
+    return (kind & 0x7F) == C_TOKEN_UNKNOWN && bytes[start] == '/';
+}
+
+// Whether a comment token's spelling, without its line splices, is a `//` comment's.
+BUSTER_INLINE bool pp_line_comment_spelling(const uint8_t* spelling, uint32_t length)
+{
+    return length >= 2 && spelling[0] == '/' && spelling[1] == '/';
+}
+
+// The comments among the tokens in [begin, end) of a file whose comments are tokens (-C, -CC: PPFileData.comments).
+static __attribute__((noinline, cold)) uint32_t pp_guard_comments(const PPFileData* data, uint32_t begin, uint32_t end)
+{
+    uint32_t result = 0;
+    for (uint32_t t = begin; t < end; t += 1)
+    {
+        result += pp_comment_token(data->bytes, data->kinds[t], data->starts[t]);
+    }
+    return result;
+}
+
+// The tokens in [begin, end) of a file that count for its include guard (pp_find_guard): all of them, but a file's
+// comments when they are tokens (-C, -CC: PPFileData.comments), which clang's multiple-include optimization doesn't count.
+static uint32_t pp_guard_tokens(const PPFileData* data, uint32_t begin, uint32_t end)
+{
+    return end - begin - (BUSTER_UNLIKELY(data->comments) ? pp_guard_comments(data, begin, end) : 0);
 }
 
 // The include guard of a prepared file, or 0, as clang's multiple-include optimization finds one: the file is null
@@ -2532,18 +3002,18 @@ static IdentId pp_find_guard(const PPFileData* data, uint32_t* opener)
     IdentId result = 0;
     const uint8_t* kinds = data->kinds;
     uint32_t first = 0;
-    while (first < data->directive_count && data->directive_kind[first] == PP_DIRECTIVE_NULL && data->directive_hash[first] == first)
+    while (first < data->directive_count && data->directive_kind[first] == PP_DIRECTIVE_NULL && pp_guard_tokens(data, 0, data->directive_hash[first]) == first)
     {
         first += 1;
     }
-    const uint32_t endif = first < data->directive_count && data->directive_hash[first] == first ? data->directive_next[first] : BUSTER_PP_NONE;
+    const uint32_t endif = first < data->directive_count && pp_guard_tokens(data, 0, data->directive_hash[first]) == first ? data->directive_next[first] : BUSTER_PP_NONE;
     bool closes = endif != BUSTER_PP_NONE && data->directive_kind[endif] == PP_DIRECTIVE_ENDIF;
     // Each null directive is one token, so only they follow the #endif's line when as many tokens as directives do.
     for (uint32_t d = endif + 1; closes && d < data->directive_count; d += 1)
     {
         closes = data->directive_kind[d] == PP_DIRECTIVE_NULL;
     }
-    closes = closes && data->directive_end[endif] + (data->directive_count - 1 - endif) == data->token_count;
+    closes = closes && pp_guard_tokens(data, data->directive_end[endif], data->token_count) == data->directive_count - 1 - endif;
     const uint32_t hash = closes ? data->directive_hash[first] : 0;
     const uint32_t end = closes ? data->directive_end[first] : 0;
     if (closes && data->directive_kind[first] == PP_DIRECTIVE_IFNDEF && hash + 2 < end && (kinds[hash + 2] & 0x7F) == C_TOKEN_RAW_IDENTIFIER)
@@ -2626,7 +3096,6 @@ static bool pp_splits_unknown(const uint8_t* bytes, uint32_t start, uint32_t end
 
 // How many of `count` tokens a mode splits (`split`, pp_split_kinds), 64 kinds at a time: the mask spread to a byte per
 // kind is a vpermi2b table, which reads only a kind's low 7 bits, so the start-of-line bit doesn't matter.
-static uint32_t pp_count_splits_scalar(const uint8_t* bytes, const uint8_t* kinds, const uint32_t* starts, const uint32_t* ends, uint32_t count, uint64_t split);
 
 static uint32_t pp_count_splits_vector(const uint8_t* bytes, const uint8_t* kinds, const uint32_t* starts, const uint32_t* ends, uint32_t count, uint64_t split)
 {
@@ -2645,17 +3114,6 @@ static uint32_t pp_count_splits_vector(const uint8_t* bytes, const uint8_t* kind
             const uint32_t t = i + (uint32_t)__builtin_ctzll(unknown);
             result += pp_splits_unknown(bytes, starts[t], ends[t], split);
         }
-    }
-    return result;
-}
-
-// pp_count_splits_vector's scalar twin.
-static uint32_t pp_count_splits_scalar(const uint8_t* bytes, const uint8_t* kinds, const uint32_t* starts, const uint32_t* ends, uint32_t count, uint64_t split)
-{
-    uint32_t result = 0;
-    for (uint32_t i = 0; i < count; i += 1)
-    {
-        result += pp_splits_kind(split, kinds[i]) || ((kinds[i] & 0x7F) == C_TOKEN_UNKNOWN && pp_splits_unknown(bytes, starts[i], ends[i], split));
     }
     return result;
 }
@@ -2702,227 +3160,122 @@ static uint32_t pp_split_prefixes(const uint8_t* bytes, uint8_t* kinds, uint32_t
     return count + splits;
 }
 
-// Does token `i` hold a '$' that the vectorized lexer took into it (an identifier or a pp-number)?
-static bool pp_holds_dollar(const uint8_t* bytes, const uint8_t* kinds, const uint32_t* starts, const uint32_t* ends, uint32_t i)
-{
-    const uint8_t kind = kinds[i] & 0x7F;
-    return (kind == C_TOKEN_RAW_IDENTIFIER || kind == C_TOKEN_NUMERIC_CONSTANT) && memchr(bytes + starts[i], '$', ends[i] - starts[i]) != 0;
-}
-
-// The last token of the run token `i` starts: the tokens after it with nothing between them but line splices.
-static uint32_t pp_run_end(uint32_t refine_flags, const uint8_t* bytes, uint32_t length, const uint32_t* starts, const uint32_t* ends, uint32_t count, uint32_t i)
-{
-    uint32_t result = i;
-    while (result + 1 < count && (ends[result] == starts[result + 1] || refine_gap_is_splices(bytes, length, ends[result], starts[result + 1], refine_flags)))
-    {
-        result += 1;
-    }
-    return result;
-}
-
-// C's GNU identifier grammar includes '$'. Assembly instead needs $MACRO to expand MACRO, and so does C with
-// -fno-dollars-in-identifiers (pp_dollar_punctuation): there '$' is punctuation, as C_TOKENIZER_NO_DOLLARS lexes it.
-// The vectorized lexer takes '$' into identifiers and pp-numbers, so each run of tokens with nothing but line splices
-// between them that holds such a token is lexed again that way: what follows a '$' can then join the tokens after it,
-// as in clang ($L"x" is $ and a wide string literal, x$1.5 is x, $ and 1.5). Whitespace bounds the runs, and both
-// lexings start and end tokens there alike, but for a literal a run's end cuts: a quote that C23's digit separators
-// free ($1'2' is $, 1'2 and an unterminated character constant that takes the rest of the line). A run that ends in
-// an unknown token of more than a '$' sends the whole file to C_TOKENIZER_NO_DOLLARS instead. Literals stay opaque.
-// Scratch columns leave the original columns intact on allocation failure. A run can lex into more tokens, at most one
-// per byte: the runs' bytes bound the columns. `bytes` are the whole file's, of `length` bytes.
-static int64_t pp_split_dollars(uint32_t refine_flags, const uint8_t* bytes, uint32_t length, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t count)
-{
-    // Most sources have no '$' at all, which one scan of their extent finds.
-    const bool dollars = count != 0 && memchr(bytes + starts[0], '$', ends[count - 1] - starts[0]) != 0;
-    uint64_t run_bytes = 0;
-    for (uint32_t i = 0; dollars && i < count; i += 1)
-    {
-        if (pp_holds_dollar(bytes, kinds, starts, ends, i))
-        {
-            const uint32_t last = pp_run_end(refine_flags, bytes, length, starts, ends, count, i);
-            run_bytes += ends[last] - starts[i];
-            i = last;
-        }
-    }
-    int64_t result = count;
-    if (run_bytes != 0)
-    {
-        Scratch scratch = scratch_begin(0);
-        const uint64_t capacity = (uint64_t)count + run_bytes + BUSTER_C_TOKENIZER_OUTPUT_SLACK;
-        uint8_t* split_kinds = arena_push(scratch.arena, capacity, 64);
-        uint32_t* split_starts = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
-        uint32_t* split_ends = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
-        result = split_kinds != 0 && split_starts != 0 && split_ends != 0 ? 0 : -1;
-        bool whole = false;
-        for (uint32_t i = 0; result >= 0 && !whole && i < count; i += 1)
-        {
-            if (pp_holds_dollar(bytes, kinds, starts, ends, i))
-            {
-                const uint32_t last = pp_run_end(refine_flags, bytes, length, starts, ends, count, i);
-                const uint32_t begin = starts[i];
-                const int64_t added = c_tokenize_scalar(bytes + begin, ends[last] - begin, split_kinds + result, split_starts + result, split_ends + result,
-                                                        refine_flags | C_TOKENIZER_NO_DOLLARS);
-                for (int64_t n = 0; n < added; n += 1)
-                {
-                    split_kinds[result + n] &= 0x7F;
-                    split_starts[result + n] += begin;
-                    split_ends[result + n] += begin;
-                }
-                if (added > 0)
-                {
-                    const int64_t final = result + added - 1;
-                    split_kinds[result] |= kinds[i] & BUSTER_C_TOKEN_START_OF_LINE;
-                    whole = split_kinds[final] == C_TOKEN_UNKNOWN && (split_ends[final] - split_starts[final] > 1 || bytes[split_starts[final]] != '$');
-                }
-                result = added >= 0 ? result + added : -1;
-                i = last;
-            }
-            else
-            {
-                split_kinds[result] = kinds[i];
-                split_starts[result] = starts[i];
-                split_ends[result] = ends[i];
-                result += 1;
-            }
-        }
-        if (result >= 0 && whole)
-        {
-            result = c_tokenize_scalar(bytes, length, kinds, starts, ends, refine_flags | C_TOKENIZER_NO_DOLLARS);
-        }
-        else if (result >= 0)
-        {
-            memcpy(kinds, split_kinds, result);
-            memcpy(starts, split_starts, (uint64_t)result * sizeof(uint32_t));
-            memcpy(ends, split_ends, (uint64_t)result * sizeof(uint32_t));
-        }
-        scratch_end(scratch);
-    }
-    return result;
-}
-
 // The lexer's flags for a mode: refinement's (trigraphs, digraphs and "//" comments), and C_TOKENIZER_NO_DOLLARS where '$'
 // is punctuation.
-static uint32_t pp_lex_flags(const PPPrepare* mode)
+static __attribute__((unused)) uint32_t pp_lex_flags(const PPPrepare* mode)
+{
+    // Scratch strings, pastes and header operands are raw lexer inputs, even when files feed a semantic consumer.
+    return (mode->refine_flags & ~C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) | (mode->dollar_punctuation ? C_TOKENIZER_NO_DOLLARS : 0);
+}
+
+// The lexer's flags for a mode's files: all of refinement's, identifier UCN recovery included, and
+// C_TOKENIZER_NO_DOLLARS where '$' is punctuation.
+static uint32_t pp_file_lex_flags(const PPPrepare* mode)
 {
     return mode->refine_flags | (mode->dollar_punctuation ? C_TOKENIZER_NO_DOLLARS : 0);
 }
 
-// Splits, among `count` freshly lexed tokens of `length` bytes, '$' out of the identifiers and pp-numbers that the
-// vectorized lexer gave it to, where it is punctuation (pp_split_dollars: the scalar lexer, pp_lex_flags, lexes it so
-// itself, so `vectorized` says which made them), then the prefixed literals that `mode`'s language doesn't have (a
-// scan of the kinds, and the rare split: pp_split_prefixes), the literals pp_split_dollars makes among them. Returns
-// the new count, or -1 on allocation failure.
-static int64_t pp_lex_for_mode(const PPPrepare* mode, const uint8_t* bytes, uint32_t length, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t count, bool vectorized)
+// Split prefixed literals that the language mode does not recognize.
+static uint32_t pp_lex_for_mode(const PPPrepare* mode, const uint8_t* bytes, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t count)
 {
-    (void)vectorized;
-
-    int64_t result = mode->dollar_punctuation && BUSTER_VECTOR_PATH(vectorized) ? pp_split_dollars(mode->refine_flags, bytes, length, kinds, starts, ends, count) : count;
-    if (result > 0 && mode->split_kinds != 0)
+    if (mode->split_kinds != 0)
     {
-        const uint32_t splits = BUSTER_VECTOR_PATH(vectorized) ? pp_count_splits_vector(bytes, kinds, starts, ends, (uint32_t)result, mode->split_kinds)
-                                          : pp_count_splits_scalar(bytes, kinds, starts, ends, (uint32_t)result, mode->split_kinds);
-        result = splits != 0 ? pp_split_prefixes(bytes, kinds, starts, ends, (uint32_t)result, splits, mode->split_kinds) : result;
+        const uint32_t splits = pp_count_splits_vector(bytes, kinds, starts, ends, count, mode->split_kinds);
+        if (splits != 0)
+        {
+            count = pp_split_prefixes(bytes, kinds, starts, ends, count, splits, mode->split_kinds);
+        }
     }
-    return result;
+    return count;
 }
 
 // Whether a lexed token is an unterminated block comment, which runs to the end of its text, so that only the last token
-// can be one: an unknown token that starts with '/' (a '/' alone is a slash). Clang's lexer makes no token of it.
+// can be one. Clang's lexer makes no token of it. Lexed without C_TOKENIZER_KEEP_COMMENTS, every comment token is one.
 BUSTER_INLINE bool pp_is_unterminated_comment(const uint8_t* bytes, uint8_t kind, uint32_t start)
 {
-    return (kind & 0x7F) == C_TOKEN_UNKNOWN && bytes[start] == '/';
+    return pp_comment_token(bytes, kind, start);
+}
+
+// Whether the comment token [start, end) of a text lexed with C_TOKENIZER_KEEP_COMMENTS is closed: a `//` comment, or a
+// block comment whose "*/" the lexer read (by get_char, so that a line splice or a trigraph may split it), which the
+// unterminated one, running to the text's end, lacks. Only a text's last token needs asking.
+static __attribute__((noinline, cold)) bool pp_comment_closed(const uint8_t* bytes, uint32_t start, uint32_t end, uint32_t refine_flags)
+{
+    const ScalarLexer lexer = {
+        .source = bytes,
+        .length = end,
+        .trigraphs = (refine_flags & C_TOKENIZER_TRIGRAPHS) != 0,
+    };
+    uint64_t size;
+    uint64_t at;
+    uint64_t p = start;
+    get_char(&lexer, p, &size, &at);
+    p += size;
+    const int32_t kind = get_char(&lexer, p, &size, &at);
+    p += size;
+    bool closed = kind == '/';
+    bool star = false;
+    bool done = closed;
+    while (!done)
+    {
+        const int32_t c = get_char(&lexer, p, &size, &at);
+        closed = star && c == '/';
+        done = closed || c == BUSTER_LEX_END_OF_FILE;
+        star = c == '*';
+        p += size;
+    }
+    return closed;
 }
 
 // The directive table's arrays for `count` directives, in `arena`. Returns false if memory runs out.
 static bool pp_directive_arrays(Arena* arena, PPFileData* data, uint32_t count)
 {
     data->directive_count = count;
-    data->directive_hash = arena_push_array(arena, count + 1, sizeof(uint32_t), 4);
-    data->directive_end = arena_push_array(arena, count + 1, sizeof(uint32_t), 4);
-    data->directive_kind = arena_push(arena, count + 1, 1);
-    data->directive_next = arena_push_array(arena, count + 1, sizeof(uint32_t), 4);
-    return data->directive_hash != 0 && data->directive_end != 0 && data->directive_kind != 0 && data->directive_next != 0;
+    const uint64_t slots = (uint64_t)count + 1;
+    const uint64_t kind_words = (slots + 3) / 4;
+    uint32_t* const columns = arena_push_array(arena, 3 * slots + kind_words, sizeof(uint32_t), _Alignof(uint32_t));
+    data->directive_hash = columns;
+    data->directive_end = columns != NULL ? columns + slots : NULL;
+    data->directive_kind = columns != NULL ? (uint8_t*)(columns + 2 * slots) : NULL;
+    data->directive_next = columns != NULL ? columns + 2 * slots + kind_words : NULL;
+    return columns != NULL;
 }
 
-// A file's directive table (#118) from its refined tokens, in `arena`, by the kernels `vectorized` picks: the
-// directives (pp_scan_directives_*), their kinds, line ends, pairing and notes (pp_finish_directives), and the include
-// guard. Returns false if memory runs out. benchmark-preprocessor --tables times it alone.
-static bool pp_directive_table(bool vectorized, Arena* arena, PPFileData* data)
-{
-    (void)vectorized;
-
-    Scratch scratch = scratch_begin(0);
-    uint64_t* lines = arena_push_array(scratch.arena, data->token_count / 64 + 1, sizeof(uint64_t), 64);
-    bool result = lines != 0;
-    if (result)
-    {
-        const uint32_t directive_count = BUSTER_VECTOR_PATH(vectorized) ? pp_scan_directives_vector(data->kinds, data->token_count, 0, lines)
-                                                    : pp_scan_directives_scalar(data->kinds, data->token_count, 0, lines);
-        result = pp_directive_arrays(arena, data, directive_count);
-    }
-    if (result)
-    {
-        if (BUSTER_VECTOR_PATH(vectorized))
-        {
-            pp_scan_directives_vector(data->kinds, data->token_count, data->directive_hash, lines);
-        }
-        else
-        {
-            pp_scan_directives_scalar(data->kinds, data->token_count, data->directive_hash, lines);
-        }
-        result = pp_finish_directives(BUSTER_VECTOR_PATH(vectorized), arena, data, lines);
-    }
-    scratch_end(scratch);
-    data->guard = result ? pp_find_guard(data, &data->guard_opener) : 0;
-    return result;
-}
-
-// pp_directive_table's scan for a file prepared a window at a time (pp_prepare_windows), for tokens [begin, end) as each
-// window's blocks are refined, while their kinds are in the caches: per 64 tokens, the word of the tokens that start a
-// line into `lines` (pp_scan_directives_vector's) and the word of the directives' '#' tokens into `directives`.
+// Scan refined tokens [begin, end), starting on a word boundary. Each 64 tokens produce one word of line starts
+// and one word of directives. Whole files and successive refinement windows use the same two columns.
 // Returns the directives found. Appending each directive's place to an array as the scan finds it, rather than taking
 // them out of the words at the end, made the directive tables of sqlite3.c and its headers take 0.01 ms more on the
 // 9700X (0.316-0.318 ms against 0.306-0.307).
 static uint32_t pp_scan_directives_window(const uint8_t* kinds, uint32_t begin, uint32_t end, uint64_t* lines, uint64_t* directives)
 {
-    uint32_t result = 0;
-    for (uint32_t i = begin; i < end; i += 64)
+    uint32_t count = 0;
+    uint64_t i = begin;
+    const __m512i hash = _mm512_set1_epi8((char)(C_TOKEN_HASH | BUSTER_C_TOKEN_START_OF_LINE));
+    for (; i + 64 <= end; i += 64)
     {
-        const __mmask64 valid = end - i >= 64 ? ~0ull : _bzhi_u64(~0ull, end - i);
-        const __m512i block = _mm512_maskz_loadu_epi8(valid, kinds + i);
-        const uint64_t word = _mm512_mask_cmpeq_epi8_mask(valid, block, _mm512_set1_epi8((char)(C_TOKEN_HASH | BUSTER_C_TOKEN_START_OF_LINE)));
-        lines[i / 64] = _mm512_movepi8_mask(block) & valid;
-        directives[i / 64] = word;
-        result += (uint32_t)__builtin_popcountll(word);
+        const __m512i data = _mm512_loadu_si512(kinds + i);
+        const uint64_t matches = _mm512_cmpeq_epi8_mask(data, hash);
+        lines[i / 64] = _mm512_movepi8_mask(data);
+        directives[i / 64] = matches;
+        count += (uint32_t)__builtin_popcountll(matches);
     }
-    return result;
+    if (i < end)
+    {
+        const __mmask64 active = _bzhi_u64(UINT64_MAX, end - i);
+        const __m512i data = _mm512_maskz_loadu_epi8(active, kinds + i);
+        const uint64_t matches = _mm512_cmpeq_epi8_mask(data, hash);
+        lines[i / 64] = _mm512_movepi8_mask(data);
+        directives[i / 64] = matches;
+        count += (uint32_t)__builtin_popcountll(matches);
+    }
+    return count;
 }
 // The windows' scans start at refinement's block boundaries, a word of 64 tokens apart.
 _Static_assert(BUSTER_REFINE_BLOCK_TOKENS % 64 == 0, "pp_scan_directives_window takes whole words of 64 tokens");
 
-// The places of the tokens whose bits are set in `words`, a word per 64 tokens, `word_count` of them (the directives'
-// '#' tokens that pp_scan_directives_window found), into `places` in order, a bit at a time: pp_directive_places' exact
-// twin. Returns how many.
-static uint32_t pp_directive_places_scalar(const uint64_t* words, uint32_t word_count, uint32_t* places)
-{
-    uint32_t count = 0;
-    for (uint32_t w = 0; w < word_count; w += 1)
-    {
-        for (uint64_t bits = words[w]; bits != 0; bits &= bits - 1)
-        {
-            places[count] = 64 * w + (uint32_t)__builtin_ctzll(bits);
-            count += 1;
-        }
-    }
-    return count;
-}
-
-// pp_directive_places_scalar eight words at a time: a group of no directive is skipped, and each word of the others has
-// the places of its set bits compressed out of a vector of 0 to 63 (vpcompressb), widened to dwords, offset by the
-// word's first token and stored under a mask of their count, without a branch on the word's bits, which a bit at a time
-// mispredicted: sqlite3.c's places took 45 us so on the 9700X (#451). The groups' branch keeps a file of few directives
-// in long lines from paying a word's compress for each 64 tokens. A word of more than 16 (16 directives in 64 tokens,
-// null ones) takes the bit-at-a-time loop for all of its places. Writes `places` only below the count it returns.
+// Collect the token indices of directives in order. Skip empty groups of eight words. For each remaining word, byte
+// compression packs its set-bit positions into register order. Widen and store up to sixteen positions at a time,
+// offset by the word's first token. Only the returned number of places needs storage.
 static uint32_t pp_directive_places(const uint64_t* words, uint32_t word_count, uint32_t* places)
 {
     const __m512i positions = _mm512_set_epi8(63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37,
@@ -2932,19 +3285,29 @@ static uint32_t pp_directive_places(const uint64_t* words, uint32_t word_count, 
     for (uint32_t group = 0; group < word_count; group += 8)
     {
         const uint32_t size = word_count - group < 8 ? word_count - group : 8;
-        const __m512i eight = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xFF, size), words + group);
-        for (uint32_t w = group; _mm512_test_epi64_mask(eight, eight) != 0 && w < group + size; w += 1)
+        const __m512i eight = size == 8 ? _mm512_loadu_si512(words + group) : _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xFF, size), words + group);
+        if (_mm512_test_epi64_mask(eight, eight) == 0)
         {
+            continue;
+        }
+        #pragma clang loop unroll_count(8)
+        for (uint32_t lane = 0; lane < size; lane += 1)
+        {
+            const uint32_t w = group + lane;
             const uint64_t bits = words[w];
             const uint32_t here = (uint32_t)__builtin_popcountll(bits);
-            const __m128i set = _mm512_castsi512_si128(_mm512_maskz_compress_epi8(bits, positions));
-            _mm512_mask_storeu_epi32(places + count, (__mmask16)_bzhi_u32(0xFFFF, here), _mm512_add_epi32(_mm512_cvtepu8_epi32(set), _mm512_set1_epi32((int)(64 * w))));
+            __m512i set = _mm512_maskz_compress_epi8(bits, positions);
+            const __m512i base = _mm512_set1_epi32((int)(64 * w));
+            const __m512i first = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(set));
+            _mm512_mask_storeu_epi32(places + count, (__mmask16)_bzhi_u32(0xFFFF, here), _mm512_add_epi32(base, first));
             if (BUSTER_UNLIKELY(here > 16))
             {
-                pp_directive_places_scalar(words + w, 1, places + count);
-                for (uint32_t i = 0; i < here; i += 1)
+                for (uint32_t offset = 16; offset < here; offset += 16)
                 {
-                    places[count + i] += 64 * w;
+                    set = _mm512_shuffle_i32x4(set, set, _MM_SHUFFLE(0, 3, 2, 1));
+                    const __m512i next = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(set));
+                    const __mmask16 valid = (__mmask16)_bzhi_u32(0xFFFF, here - offset);
+                    _mm512_mask_storeu_epi32(places + count + offset, valid, _mm512_add_epi32(base, next));
                 }
             }
             count += here;
@@ -2953,18 +3316,50 @@ static uint32_t pp_directive_places(const uint64_t* words, uint32_t word_count, 
     return count;
 }
 
-// pp_directive_table for a file prepared a window at a time, whose `count` directives pp_scan_directives_window found
-// in the words of `directives`, and its lines in those of `lines`: the directives' '#' tokens out of their words into
-// the table (pp_directive_places).
-static bool pp_directive_table_windowed(Arena* arena, PPFileData* data, const uint64_t* lines, const uint64_t* directives, uint32_t count)
+// Allocate the exact table and publish positions and conditional links from the scanned masks.
+static bool pp_publish_directives(Arena* arena, PPFileData* data, const uint64_t* lines, const uint64_t* directives, uint32_t count)
 {
     bool result = pp_directive_arrays(arena, data, count);
+    if (result && count != 0)
+    {
+        pp_directive_places(directives, (uint32_t)(((uint64_t)data->token_count + 63) / 64), data->directive_hash);
+    }
+    result = result && pp_finish_directives(arena, data, lines);
+    data->guard = result ? pp_find_guard(data, &data->guard_opener) : 0;
+    return result;
+}
+
+// A whole file retains its directive masks until the exact-sized table has been allocated.
+static bool pp_directive_table(Arena* arena, PPFileData* data)
+{
+    if (data->token_count == 0)
+    {
+        return pp_publish_directives(arena, data, NULL, NULL, 0);
+    }
+    uint64_t local[16];
+    const uint64_t words = ((uint64_t)data->token_count + 63) / 64;
+    uint64_t* lines = local;
+    Scratch scratch = {0};
+    if (words > BUSTER_ARRAY_LENGTH(local) / 2)
+    {
+        scratch = scratch_begin(0);
+        lines = arena_push_array(scratch.arena, words * 2, sizeof(uint64_t), 64);
+    }
+    bool result = lines != NULL;
     if (result)
     {
-        pp_directive_places(directives, (data->token_count + 63) / 64, data->directive_hash);
+        uint64_t* directives = lines + words;
+        const uint32_t count = pp_scan_directives_window(data->kinds, 0, data->token_count, lines, directives);
+        result = pp_publish_directives(arena, data, lines, directives, count);
     }
-    result = result && pp_finish_directives(true, arena, data, lines);
-    data->guard = result ? pp_find_guard(data, &data->guard_opener) : 0;
+    if (scratch.arena != NULL)
+    {
+        scratch_end(scratch);
+    }
+    if (!result)
+    {
+        data->guard = 0;
+    }
     return result;
 }
 
@@ -2980,8 +3375,8 @@ typedef enum PPPrepareStatus
     PP_PREPARE_NO_MEMORY,
 } PPPrepareStatus;
 
-// The UNKNOWN tokens among `count` kinds, where a raw string literal's error can be (raw strings on, or C++), by the
-// kernels `prepare` picks: 0 otherwise.
+// The UNKNOWN tokens among `count` kinds, where a raw string literal's error can be (raw strings on, or C++), 64 kinds at
+// a time: 0 otherwise.
 static uint32_t pp_count_raw_candidates(const PPPrepare* prepare, const uint8_t* kinds, uint64_t count)
 {
     uint32_t unknowns = 0;
@@ -2989,26 +3384,15 @@ static uint32_t pp_count_raw_candidates(const PPPrepare* prepare, const uint8_t*
     for (uint64_t t = 0; raw && t < count; t += 64)
     {
         const uint32_t chunk = count - t < 64 ? (uint32_t)(count - t) : 64;
-        if (BUSTER_VECTOR_PATH(prepare->vectorized))
-        {
-            const __mmask64 valid = _bzhi_u64(~0ull, chunk);
-            const __m512i chunk_kinds = _mm512_and_si512(_mm512_maskz_loadu_epi8(valid, kinds + t), _mm512_set1_epi8(0x7F));
-            unknowns += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(valid, chunk_kinds, _mm512_set1_epi8(C_TOKEN_UNKNOWN)));
-        }
-        else
-        {
-            for (uint32_t i = 0; i < chunk; i += 1)
-            {
-                unknowns += (kinds[t + i] & 0x7F) == C_TOKEN_UNKNOWN;
-            }
-        }
+        const __mmask64 valid = _bzhi_u64(~0ull, chunk);
+        const __m512i chunk_kinds = _mm512_and_si512(_mm512_maskz_loadu_epi8(valid, kinds + t), _mm512_set1_epi8(0x7F));
+        unknowns += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(valid, chunk_kinds, _mm512_set1_epi8(C_TOKEN_UNKNOWN)));
     }
     return unknowns;
 }
 
-// Keep only exceptional raw errors, never a per-token diagnostic column. Ordinary files allocate nothing. Both
-// preparation kernels use the same independent scalar delimiter check on the UNKNOWN candidates they produced, of which
-// the file has `unknowns` (pp_count_raw_candidates).
+// Keep only exceptional raw errors, never a per-token diagnostic column. Ordinary files allocate nothing. A scalar
+// delimiter check reads the UNKNOWN candidates, of which the file has `unknowns` (pp_count_raw_candidates).
 static bool pp_record_raw_errors(const PPPrepare* prepare, Arena* arena, PPFileData* data, uint32_t unknowns)
 {
     data->raw_error_count = 0;
@@ -3077,67 +3461,34 @@ BUSTER_INLINE void pp_named_ucn_keep(PPNamedUcnScan* scan, uint64_t b, uint64_t 
 // clang reads as no UCN is -Wunicode's too), by a line splice's backslash and a
 // blank or a line break, or with trigraphs by a '?' (a ??/ that splices the line). A named UCN's backslash is always one,
 // since its N follows it after any line splices; pp_named_ucn_at decides which of them are. No byte past `length` is
-// read: the loads are masked. The vector path and its scalar twin give the same bits.
-BUSTER_INLINE uint64_t pp_named_ucn_candidates(const uint8_t* bytes, uint64_t length, uint64_t b, uint64_t end, bool trigraphs, bool vectorized)
+// read: the loads are masked.
+BUSTER_INLINE uint64_t pp_named_ucn_candidates(const uint8_t* bytes, uint64_t length, uint64_t b, uint64_t end, bool trigraphs)
 {
-    (void)vectorized;
-
     const uint32_t count = end - b < 64 ? (uint32_t)(end - b) : 64;
     uint64_t result = 0;
-    if (BUSTER_VECTOR_PATH(vectorized))
+    // A whole block before the source's last two bytes loads plainly; the others, masked.
+    const bool whole = count == 64 && length - b >= 66;
+    const __m512i bytes_0 = whole ? _mm512_loadu_si512(bytes + b) : _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, count), bytes + b);
+    // With trigraphs, the '?' before each byte: the block's own, a lane up, and the byte before the block.
+    const __mmask64 question_before = trigraphs ? (_mm512_cmpeq_epi8_mask(bytes_0, _mm512_set1_epi8('?')) << 1) | (uint64_t)(b != 0 && bytes[b - 1] == '?') : 0;
+    const __mmask64 slash = _mm512_cmpeq_epi8_mask(bytes_0, _mm512_set1_epi8('\\')) | (_mm512_cmpeq_epi8_mask(bytes_0, _mm512_set1_epi8('/')) & question_before);
+    if (slash != 0)
     {
-        // A whole block before the source's last two bytes loads plainly; the others, masked.
-        const bool whole = count == 64 && length - b >= 66;
-        const __m512i bytes_0 = whole ? _mm512_loadu_si512(bytes + b) : _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, count), bytes + b);
-        // With trigraphs, the '?' before each byte: the block's own, a lane up, and the byte before the block.
-        const __mmask64 question_before = trigraphs ? (_mm512_cmpeq_epi8_mask(bytes_0, _mm512_set1_epi8('?')) << 1) | (uint64_t)(b != 0 && bytes[b - 1] == '?') : 0;
-        const __mmask64 slash = _mm512_cmpeq_epi8_mask(bytes_0, _mm512_set1_epi8('\\')) | (_mm512_cmpeq_epi8_mask(bytes_0, _mm512_set1_epi8('/')) & question_before);
-        if (slash != 0)
-        {
-            const __mmask64 next_valid = length > b + 1 ? _bzhi_u64(~0ull, length - (b + 1) < 64 ? (uint32_t)(length - (b + 1)) : 64) : 0;
-            const __mmask64 after_valid = length > b + 2 ? _bzhi_u64(~0ull, length - (b + 2) < 64 ? (uint32_t)(length - (b + 2)) : 64) : 0;
-            const __m512i bytes_1 = whole ? _mm512_loadu_si512(bytes + b + 1) : _mm512_maskz_loadu_epi8(next_valid, bytes + b + 1);
-            const __m512i bytes_2 = whole ? _mm512_loadu_si512(bytes + b + 2) : _mm512_maskz_loadu_epi8(after_valid, bytes + b + 2);
-            // A blank or a line break: ' ', or '\t' to '\r'.
-            const __mmask64 blank = _mm512_cmpeq_epi8_mask(bytes_2, _mm512_set1_epi8(' ')) |
-                                    _mm512_cmple_epu8_mask(_mm512_sub_epi8(bytes_2, _mm512_set1_epi8('\t')), _mm512_set1_epi8('\r' - '\t'));
-            // ('u' and 'U' are one compare of the byte with bit 5 set.)
-            const __mmask64 letter = _mm512_cmpeq_epi8_mask(bytes_1, _mm512_set1_epi8('N')) |
-                                     _mm512_cmpeq_epi8_mask(_mm512_or_si512(bytes_1, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('u'));
-            const __mmask64 next = letter | (_mm512_cmpeq_epi8_mask(bytes_1, _mm512_set1_epi8('\\')) & blank) |
-                                   (trigraphs ? _mm512_cmpeq_epi8_mask(bytes_1, _mm512_set1_epi8('?')) : 0);
-            result = slash & next;
-        }
-    }
-    else
-    {
-        for (uint32_t k = 0; k < count; k += 1)
-        {
-            const uint64_t i = b + k;
-            const uint8_t next = i + 1 < length ? bytes[i + 1] : 0;
-            const uint8_t after = i + 2 < length ? bytes[i + 2] : 0;
-            const bool slash = bytes[i] == '\\' || (trigraphs && bytes[i] == '/' && i != 0 && bytes[i - 1] == '?');
-            const bool blank = after == ' ' || (after >= '\t' && after <= '\r');
-            const bool candidate = slash && (next == 'N' || next == 'u' || next == 'U' || (next == '\\' && blank) || (trigraphs && next == '?'));
-            result |= (uint64_t)candidate << k;
-        }
+        const __mmask64 next_valid = length > b + 1 ? _bzhi_u64(~0ull, length - (b + 1) < 64 ? (uint32_t)(length - (b + 1)) : 64) : 0;
+        const __mmask64 after_valid = length > b + 2 ? _bzhi_u64(~0ull, length - (b + 2) < 64 ? (uint32_t)(length - (b + 2)) : 64) : 0;
+        const __m512i bytes_1 = whole ? _mm512_loadu_si512(bytes + b + 1) : _mm512_maskz_loadu_epi8(next_valid, bytes + b + 1);
+        const __m512i bytes_2 = whole ? _mm512_loadu_si512(bytes + b + 2) : _mm512_maskz_loadu_epi8(after_valid, bytes + b + 2);
+        // A blank or a line break: ' ', or '\t' to '\r'.
+        const __mmask64 blank = _mm512_cmpeq_epi8_mask(bytes_2, _mm512_set1_epi8(' ')) |
+                                _mm512_cmple_epu8_mask(_mm512_sub_epi8(bytes_2, _mm512_set1_epi8('\t')), _mm512_set1_epi8('\r' - '\t'));
+        // ('u' and 'U' are one compare of the byte with bit 5 set.)
+        const __mmask64 letter = _mm512_cmpeq_epi8_mask(bytes_1, _mm512_set1_epi8('N')) |
+                                 _mm512_cmpeq_epi8_mask(_mm512_or_si512(bytes_1, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('u'));
+        const __mmask64 next = letter | (_mm512_cmpeq_epi8_mask(bytes_1, _mm512_set1_epi8('\\')) & blank) |
+                               (trigraphs ? _mm512_cmpeq_epi8_mask(bytes_1, _mm512_set1_epi8('?')) : 0);
+        result = slash & next;
     }
     return result;
-}
-
-// Adds the candidates among bytes [begin, end) of a source of `length` bytes (pp_named_ucn_candidates) to `scan`, a byte at
-// a time: the scalar kernels' search, which the vector kernels' (pp_scan_named_ucn_chunks) must find the same named UCNs
-// as.
-static void pp_scan_named_ucns(const uint8_t* bytes, uint64_t length, uint64_t begin, uint64_t end, bool trigraphs, PPNamedUcnScan* scan)
-{
-    for (uint64_t b = begin; b < end; b += 64)
-    {
-        const uint64_t bits = pp_named_ucn_candidates(bytes, length, b, end, trigraphs, false);
-        if (BUSTER_UNLIKELY(bits != 0))
-        {
-            pp_named_ucn_keep(scan, b, bits);
-        }
-    }
 }
 
 // Adds the candidates (pp_named_ucn_candidates) of a source's 64-byte chunks that refinement marked as holding a backslash
@@ -3157,7 +3508,7 @@ static void pp_scan_named_ucn_chunks(const uint8_t* bytes, uint64_t length, cons
         for (uint64_t chunk_bits = read; chunk_bits != 0; chunk_bits &= chunk_bits - 1)
         {
             const uint64_t b = (word * 64 + (uint64_t)__builtin_ctzll(chunk_bits)) * 64;
-            const uint64_t bits = b < length ? pp_named_ucn_candidates(bytes, length, b, length - b < 64 ? length : b + 64, trigraphs, true) : 0;
+            const uint64_t bits = b < length ? pp_named_ucn_candidates(bytes, length, b, length - b < 64 ? length : b + 64, trigraphs) : 0;
             if (BUSTER_UNLIKELY(bits != 0))
             {
                 pp_named_ucn_keep(scan, b, bits);
@@ -3168,15 +3519,17 @@ static void pp_scan_named_ucn_chunks(const uint8_t* bytes, uint64_t length, cons
 
 // Is candidate byte `i` of a file (pp_named_ucn_candidates) the backslash (or the end of ??/) of a named UCN that starts
 // an identifier or an unknown token and that clang diagnoses there? Then `token` is that token, `position` the UCN's
-// first byte and `kind` the diagnostic's. clang reads one within a token (an identifier's or a pp-number's later
-// character) without a diagnostic (tryConsumeIdentifierUCN): its name exactly Unicode's and its character one the token
-// may have, or else the token ends before it and it starts the next. Where it starts a token, its name not exactly
+// first byte and `kind` the diagnostic's. A semantic input can retain a decoded non-whitespace UCN inside an identifier
+// or pp-number and diagnose its character (BUSTER_PP_IDENTIFIER_UCN_ERROR); raw inputs and directive lines split there.
+// Otherwise clang reads one within a token without a diagnostic: its name exactly Unicode's and its character one the
+// token may have, or else the token ends before it and it starts the next. Where it starts a token, its name not exactly
 // Unicode's or a character below U+00A0 (whatever its name loosely stands for) is an error (BUSTER_PP_NAMED_UCN_ERROR,
 // pp_diagnose_named_ucn); an exact name's, -pedantic's warning that it is clang's extension
 // (BUSTER_PP_NAMED_UCN_EXTENSION, #1447); and a `\N` clang reads as no UCN (no `{`, an empty name or no `}`), a -Wunicode
 // warning (#1447, BUSTER_PP_NAMED_UCN_INCOMPLETE and after). A UCN in a literal or a comment is in neither: #if words one
 // in a character constant when it reads it (pp_parse_ucn), and the checker one in a literal.
-static bool pp_named_ucn_at(uint32_t refine_flags, const PPFileData* data, uint64_t i, uint32_t* token, uint64_t* position, uint8_t* kind)
+static bool pp_named_ucn_at(uint32_t refine_flags, const PPFileData* data, uint64_t i, uint32_t* token, uint64_t* position, uint8_t* kind,
+                            uint32_t* identifier_token, uint32_t* identifier_end)
 {
     // As pp_file_lexer reads the file.
     const ScalarLexer lexer = {
@@ -3220,7 +3573,9 @@ static bool pp_named_ucn_at(uint32_t refine_flags, const PPFileData* data, uint6
                             empty ? BUSTER_PP_NAMED_UCN_EMPTY : BUSTER_PP_NAMED_UCN_UNTERMINATED;
     *kind = !result ? 0 : !named_letter ? (read ? (code_point == 0 ? BUSTER_PP_UCN_ERROR : 0) : numeric) : read && code_point == 0 ? BUSTER_PP_NAMED_UCN_ERROR : named ? BUSTER_PP_NAMED_UCN_EXTENSION :
             read ? 0 : !braced ? BUSTER_PP_NAMED_UCN_INCOMPLETE : empty ? BUSTER_PP_NAMED_UCN_EMPTY : BUSTER_PP_NAMED_UCN_UNTERMINATED;
-    result = *kind != 0;
+    const bool identifier_error = (refine_flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0 && read && code_point != 0 &&
+                                  !is_identifier_continue_code_point(code_point) && identifier_ucn_recovery_value(code_point);
+    result = *kind != 0 || identifier_error;
     // The token it may start: the last that starts at it or before it.
     uint32_t low = 0;
     uint32_t high = result ? data->token_count : 0;
@@ -3234,7 +3589,20 @@ static bool pp_named_ucn_at(uint32_t refine_flags, const PPFileData* data, uint6
     result = result && low != 0;
     const uint32_t t = low != 0 ? low - 1 : 0;
     const uint8_t token_kind = result ? data->kinds[t] & 0x7F : C_TOKEN_KIND_COUNT;
-    result = result && (token_kind == C_TOKEN_UNKNOWN || token_kind == C_TOKEN_RAW_IDENTIFIER) && data->starts[t] == start;
+    bool recovered = result && identifier_error && data->starts[t] < start &&
+                     (token_kind == C_TOKEN_RAW_IDENTIFIER || token_kind == C_TOKEN_NUMERIC_CONSTANT);
+    if (recovered && token_kind == C_TOKEN_RAW_IDENTIFIER && *identifier_token != t)
+    {
+        // Refinement replaced an identifier's end with its interned id. Bound the candidate by its complete spelling,
+        // once per identifier: a backslash in a later comment or whitespace belongs to no token, and a long rejected
+        // identifier may contain many UCNs. A directive's split identifier is bounded by the next token's start too.
+        *identifier_token = t;
+        *identifier_end = refine_identifier_end(data->bytes, data->length, data->starts[t], refine_flags);
+    }
+    const uint32_t token_end = recovered ? (token_kind == C_TOKEN_RAW_IDENTIFIER ? *identifier_end : data->values[t]) : 0;
+    recovered = recovered && start < token_end && (t + 1 == data->token_count || start < data->starts[t + 1]);
+    *kind = recovered ? BUSTER_PP_IDENTIFIER_UCN_ERROR : *kind;
+    result = recovered || (result && *kind != 0 && (token_kind == C_TOKEN_UNKNOWN || token_kind == C_TOKEN_RAW_IDENTIFIER) && data->starts[t] == start);
     *token = t;
     *position = start;
     return result;
@@ -3256,6 +3624,8 @@ static bool pp_record_named_ucns(const PPPrepare* prepare, Arena* arena, PPFileD
         result = errors != 0;
         const bool trigraphs = (prepare->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0;
         uint32_t named = 0;
+        uint32_t identifier_token = BUSTER_PP_NONE;
+        uint32_t identifier_end = 0;
         // The kept candidates' places, or past those, every block from the first candidate to the last again.
         const bool kept = scan->count <= BUSTER_PP_NAMED_UCN_KEPT;
         for (uint32_t k = 0; result && kept && k < scan->count; k += 1)
@@ -3263,7 +3633,7 @@ static bool pp_record_named_ucns(const PPPrepare* prepare, Arena* arena, PPFileD
             uint32_t token = 0;
             uint64_t position = 0;
             uint8_t kind = 0;
-            if (pp_named_ucn_at(prepare->refine_flags, data, scan->kept[k], &token, &position, &kind))
+            if (pp_named_ucn_at(prepare->refine_flags, data, scan->kept[k], &token, &position, &kind, &identifier_token, &identifier_end))
             {
                 errors[raw_count + named] = (PPRawError){ .token = token, .offset = (uint32_t)position, .kind = kind };
                 named += 1;
@@ -3271,12 +3641,13 @@ static bool pp_record_named_ucns(const PPPrepare* prepare, Arena* arena, PPFileD
         }
         for (uint64_t b = scan->first; result && !kept && b <= scan->last; b += 64)
         {
-            for (uint64_t bits = pp_named_ucn_candidates(data->bytes, data->length, b, scan->last + 1, trigraphs, BUSTER_VECTOR_PATH(prepare->vectorized)); bits != 0; bits &= bits - 1)
+            for (uint64_t bits = pp_named_ucn_candidates(data->bytes, data->length, b, scan->last + 1, trigraphs); bits != 0; bits &= bits - 1)
             {
                 uint32_t token = 0;
                 uint64_t position = 0;
                 uint8_t kind = 0;
-                if (named < scan->count && pp_named_ucn_at(prepare->refine_flags, data, b + (uint64_t)__builtin_ctzll(bits), &token, &position, &kind))
+                if (named < scan->count && pp_named_ucn_at(prepare->refine_flags, data, b + (uint64_t)__builtin_ctzll(bits), &token, &position, &kind,
+                                                         &identifier_token, &identifier_end))
                 {
                     errors[raw_count + named] = (PPRawError){ .token = token, .offset = (uint32_t)position, .kind = kind };
                     named += 1;
@@ -3308,6 +3679,74 @@ static bool pp_record_named_ucns(const PPPrepare* prepare, Arena* arena, PPFileD
     return result;
 }
 
+// -C and -CC (PPPrepare.comments): of the comments the lexer kept as tokens (C_TOKENIZER_KEEP_COMMENTS), drops those that a
+// directive's line holds, among `count` freshly lexed tokens, as clang's lexer keeps none while it reads a directive
+// (Preprocessor::HandleDirective), but with -CC those of a #define's replacement list: from the token after the macro's
+// name, or after its parameter list's ')' when a '(' follows the name with nothing but line splices between them, as
+// clang turns comments on again there (HandleDefineDirective, which reads the parameters past theirs). A directive's
+// line starts at a '#' that starts a logical line and ends before the next token that does (a comment that starts a line
+// ends it). A token after a dropped comment keeps its gap, which refinement reads as whitespace, as a comment is
+// elsewhere. A comment before a '#' on its line took the line's start, so that '#' starts no directive, as with clang's
+// -C. Returns the tokens kept, moved down in place. The scalar walk is -E's opt-in output mode's, never a compile's.
+static __attribute__((noinline, cold)) uint32_t pp_drop_directive_comments(const PPPrepare* prepare, const uint8_t* bytes, uint32_t length, uint8_t* kinds, uint32_t* starts, uint32_t* ends,
+                                                                               uint32_t count)
+{
+    // Where a token is: outside the directives' lines, a directive's name next (after its '#'), a macro's name next (after
+    // "define"), past that name, among the parameters, in the replacement list, or elsewhere in a directive's line.
+    enum
+    {
+        PP_COMMENTS_OUTSIDE,
+        PP_COMMENTS_DIRECTIVE_NAME,
+        PP_COMMENTS_MACRO_NAME,
+        PP_COMMENTS_AFTER_NAME,
+        PP_COMMENTS_PARAMETERS,
+        PP_COMMENTS_BODY,
+        PP_COMMENTS_DIRECTIVE,
+    };
+    // The place after a #define's parameters, or its name when it has none: -CC keeps the replacement list's comments.
+    const uint32_t list = prepare->comments == 2 ? PP_COMMENTS_BODY : PP_COMMENTS_DIRECTIVE;
+    uint32_t place = PP_COMMENTS_OUTSIDE;
+    uint32_t name_end = 0;
+    uint32_t kept = 0;
+    for (uint32_t t = 0; t < count; t += 1)
+    {
+        const uint8_t kind = kinds[t] & 0x7F;
+        const bool comment = kind == C_TOKEN_UNKNOWN && bytes[starts[t]] == '/';
+        const bool keep = !comment || place == PP_COMMENTS_OUTSIDE || place == PP_COMMENTS_BODY || (place == PP_COMMENTS_AFTER_NAME && list == PP_COMMENTS_BODY) ||
+                          (kinds[t] & BUSTER_C_TOKEN_START_OF_LINE) != 0;
+        if (kinds[t] & BUSTER_C_TOKEN_START_OF_LINE)
+        {
+            place = kind == C_TOKEN_HASH ? PP_COMMENTS_DIRECTIVE_NAME : PP_COMMENTS_OUTSIDE;
+        }
+        else if (place == PP_COMMENTS_DIRECTIVE_NAME && !comment)
+        {
+            // "define" as written, as a #define's name is.
+            const bool define = kind == C_TOKEN_RAW_IDENTIFIER && ends[t] - starts[t] == 6 && memcmp(bytes + starts[t], "define", 6) == 0;
+            place = define ? PP_COMMENTS_MACRO_NAME : PP_COMMENTS_DIRECTIVE;
+        }
+        else if (place == PP_COMMENTS_MACRO_NAME && !comment)
+        {
+            name_end = ends[t];
+            place = PP_COMMENTS_AFTER_NAME;
+        }
+        else if (place == PP_COMMENTS_AFTER_NAME)
+        {
+            // A '(' with nothing but line splices before it opens the parameters (pp_define's test of its leading space).
+            const bool function = kind == C_TOKEN_L_PAREN && (starts[t] == name_end || refine_gap_is_splices(bytes, length, name_end, starts[t], prepare->refine_flags));
+            place = function ? PP_COMMENTS_PARAMETERS : list;
+        }
+        else if (place == PP_COMMENTS_PARAMETERS && kind == C_TOKEN_R_PAREN)
+        {
+            place = list;
+        }
+        kinds[kept] = kinds[t];
+        starts[kept] = starts[t];
+        ends[kept] = ends[t];
+        kept += keep;
+    }
+    return kept;
+}
+
 // pp_prepare_into for the whole file at once: lexed, then refined, then indexed.
 static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* table, Arena* columns, Arena* arena, PPFileData* data, uint64_t* ticks)
 {
@@ -3321,12 +3760,12 @@ static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* t
     int64_t count = -1;
     if (pushed)
     {
-        // The scalar kernels lex '$' as punctuation themselves, the twin of the vectorized lexer and pp_split_dollars.
-        count = prepare->dollar_punctuation && !BUSTER_VECTOR_PATH(prepare->vectorized) ? c_tokenize_scalar(data->bytes, data->length, data->kinds, data->starts, data->values, pp_lex_flags(prepare))
-                                                                    : c_tokenize(data->bytes, data->length, data->kinds, data->starts, data->values, prepare->refine_flags);
+        // -C's comments are tokens (C_TOKENIZER_KEEP_COMMENTS), which only the scalar lexer makes: c_tokenize gives it the file.
+        const uint32_t kept = prepare->comments != 0 ? C_TOKENIZER_KEEP_COMMENTS : 0;
+        count = c_tokenize(data->bytes, data->length, data->kinds, data->starts, data->values, pp_file_lex_flags(prepare) | kept);
     }
     const bool lexed = count >= 0;
-    count = count > 0 ? pp_lex_for_mode(prepare, data->bytes, data->length, data->kinds, data->starts, data->values, (uint32_t)count, BUSTER_VECTOR_PATH(prepare->vectorized)) : count;
+    count = count > 0 ? pp_lex_for_mode(prepare, data->bytes, data->kinds, data->starts, data->values, (uint32_t)count) : count;
     if (ticks != 0)
     {
         const uint64_t now = __rdtsc();
@@ -3339,12 +3778,19 @@ static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* t
     }
     else
     {
-        // An unterminated block comment (pp_is_unterminated_comment), reported when this inclusion reads it.
-        if (count > 0 && pp_is_unterminated_comment(data->bytes, data->kinds[count - 1], data->starts[count - 1]))
+        // An unterminated block comment (pp_is_unterminated_comment), reported when this inclusion reads it. With -C, the
+        // last token is one if it is a comment the lexer didn't close (pp_comment_closed).
+        if (count > 0 && pp_is_unterminated_comment(data->bytes, data->kinds[count - 1], data->starts[count - 1]) &&
+            (prepare->comments == 0 || !pp_comment_closed(data->bytes, data->starts[count - 1], data->values[count - 1], prepare->refine_flags)))
         {
             data->unterminated_comment = data->starts[count - 1] + 1;
             data->unterminated_comment_starts_line = (data->kinds[count - 1] & BUSTER_C_TOKEN_START_OF_LINE) != 0;
             count -= 1;
+        }
+        if (prepare->comments != 0)
+        {
+            count = pp_drop_directive_comments(prepare, data->bytes, data->length, data->kinds, data->starts, data->values, (uint32_t)count);
+            data->comments = true;
         }
         data->token_count = (uint32_t)count;
         // Each column keeps what the file has, with the lexer's slack, and the next file's starts after it. The lexer
@@ -3359,11 +3805,11 @@ static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* t
         arena_pop_to(&columns[2], (uint64_t)((uint8_t*)data->values - columns[2].base) + kept * sizeof(uint32_t));
         data->space = arena_push_array(&columns[0], (uint64_t)count / 64 + 2, sizeof(uint64_t), 64);
         bool refined = data->space != 0 && pp_record_raw_errors(prepare, arena, data, pp_count_raw_candidates(prepare, data->kinds, data->token_count));
-        // The named UCNs' candidates: from the chunks with a backslash that refinement marks (pp_scan_named_ucn_chunks), or
-        // a byte at a time by the scalar kernels (pp_scan_named_ucns), while the bytes just lexed are in the caches.
+        // The named UCNs' candidates: from the chunks with a backslash that refinement marks (pp_scan_named_ucn_chunks),
+        // while the bytes just lexed are in the caches.
         const bool trigraphs = (prepare->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0;
         PPNamedUcnScan named = { 0 };
-        if (refined && prepare->vectorized)
+        if (refined)
         {
             Scratch scratch = scratch_begin(0);
             uint64_t* chunks = arena_push_array(scratch.arena, refine_progress_words(data->length), sizeof(uint64_t), 64);
@@ -3377,12 +3823,6 @@ static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* t
             }
             scratch_end(scratch);
         }
-        else if (refined)
-        {
-            refined = refine_tokens_scalar(table, data->bytes, data->length, data->kinds, data->starts, data->values, data->token_count, data->values,
-                                           data->space, prepare->refine_flags);
-            pp_scan_named_ucns(data->bytes, data->length, 0, data->length, trigraphs, &named);
-        }
         refined = refined && pp_record_named_ucns(prepare, arena, data, &named);
         if (ticks != 0)
         {
@@ -3390,7 +3830,7 @@ static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* t
             ticks[PP_PHASE_REFINE] += now - tick;
             tick = now;
         }
-        const bool indexed = refined && pp_directive_table(BUSTER_VECTOR_PATH(prepare->vectorized), arena, data);
+        const bool indexed = refined && pp_directive_table(arena, data);
         if (indexed)
         {
             data->prepared = true;
@@ -3586,7 +4026,7 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
         const uint64_t end = length - at <= size ? length : at + size;
         last = end == length;
         const uint64_t cut = last ? end : pp_window_cut(data->bytes, at, end, BUSTER_PP_WINDOW_TAIL_BYTES);
-        const int64_t lexed = cut > at ? c_tokenize_lines(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, prepare->refine_flags)
+        const int64_t lexed = cut > at ? c_tokenize_lines(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, pp_file_lex_flags(prepare))
                                        : 0;
         int64_t kept = last ? lexed : 0;
         for (int64_t i = lexed - 1; !last && kept == 0 && i > 0; i -= 1)
@@ -3604,7 +4044,7 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
         }
         else
         {
-            kept = pp_lex_for_mode(prepare, data->bytes, data->length, data->kinds + count, data->starts + count, data->values + count, (uint32_t)kept, true);
+            kept = pp_lex_for_mode(prepare, data->bytes, data->kinds + count, data->starts + count, data->values + count, (uint32_t)kept);
             result = kept < 0 ? PP_PREPARE_NO_MEMORY : PP_PREPARE_DONE;
             // An unterminated block comment (pp_is_unterminated_comment), reported when this inclusion reads it.
             if (last && kept > 0 && pp_is_unterminated_comment(data->bytes, data->kinds[count + kept - 1], data->starts[count + kept - 1]))
@@ -3687,7 +4127,7 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
     }
     if (result == PP_PREPARE_DONE)
     {
-        data->prepared = pp_directive_table_windowed(arena, data, directive_words, directive_words + word_room, directives);
+        data->prepared = pp_publish_directives(arena, data, directive_words, directive_words + word_room, directives);
         result = data->prepared ? PP_PREPARE_DONE : PP_PREPARE_NO_MEMORY;
         data->line_pages = pages;
     }
@@ -3707,8 +4147,8 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
 static PPPrepareStatus pp_prepare_into(const PPPrepare* prepare, InternTable* table, Arena* columns, Arena* arena, PPFileData* data, uint64_t* ticks)
 {
     const uint64_t window = prepare->window_bytes != 0 ? prepare->window_bytes : BUSTER_PP_WINDOW_BYTES;
-    const bool windows = prepare->vectorized && !prepare->dollar_punctuation && data->length >= 2 * window &&
-                         data->length <= UINT32_MAX - BUSTER_C_TOKENIZER_OUTPUT_SLACK && !c_tokenize_scalar_only(data->bytes, data->length, prepare->refine_flags);
+    const bool windows = prepare->comments == 0 && data->length >= 2 * window &&
+                         data->length <= UINT32_MAX - BUSTER_C_TOKENIZER_OUTPUT_SLACK && !c_tokenize_scalar_only(data->bytes, data->length, pp_file_lex_flags(prepare));
     return windows ? pp_prepare_windows(prepare, table, columns, arena, data, window, ticks) : pp_prepare_whole(prepare, table, columns, arena, data, ticks);
 }
 
@@ -3750,24 +4190,17 @@ static void pp_diagnostic_lines(Preprocessor* pp, uint32_t range)
         {
             uint32_t used = 1;
             lines[0] = 0;
-            for (uint32_t i = 0; i < data->length; i += BUSTER_VECTOR_PATH(pp->vectorized) ? 64 : 1)
+            for (uint32_t i = 0; i < data->length; i += 64)
             {
-                if (BUSTER_VECTOR_PATH(pp->vectorized))
+                const uint32_t remaining = data->length - i;
+                const __mmask64 valid = _bzhi_u64(~0ull, remaining < 64 ? remaining : 64);
+                const __m512i bytes = _mm512_maskz_loadu_epi8(valid, data->bytes + i);
+                const uint64_t nl = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\n'));
+                const uint64_t cr = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\r'));
+                const uint64_t next = remaining > 64 && data->bytes[i + 64] == '\n';
+                for (uint64_t bits = (nl | (cr & ~((nl >> 1) | (next << 63)))) & valid; bits != 0; bits &= bits - 1)
                 {
-                    const uint32_t remaining = data->length - i;
-                    const __mmask64 valid = _bzhi_u64(~0ull, remaining < 64 ? remaining : 64);
-                    const __m512i bytes = _mm512_maskz_loadu_epi8(valid, data->bytes + i);
-                    const uint64_t nl = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\n'));
-                    const uint64_t cr = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\r'));
-                    const uint64_t next = remaining > 64 && data->bytes[i + 64] == '\n';
-                    for (uint64_t bits = (nl | (cr & ~((nl >> 1) | (next << 63)))) & valid; bits != 0; bits &= bits - 1)
-                    {
-                        lines[used++] = i + (uint32_t)__builtin_ctzll(bits) + 1;
-                    }
-                }
-                else if (data->bytes[i] == '\n' || (data->bytes[i] == '\r' && (i + 1 == data->length || data->bytes[i + 1] != '\n')))
-                {
-                    lines[used++] = i + 1;
+                    lines[used++] = i + (uint32_t)__builtin_ctzll(bits) + 1;
                 }
             }
             data->diagnostic_lines = lines;
@@ -3775,6 +4208,43 @@ static void pp_diagnostic_lines(Preprocessor* pp, uint32_t range)
         }
         // Allocation failure keeps the existing cursor-based location lookup available.
     }
+}
+
+// The line index of `data` (PPFileData.line_end_bits and line_ends_before), in one pass over its bytes, 64 at a time;
+// an allocation failure leaves it null.
+static __attribute__((unused)) void pp_line_index(Preprocessor* pp, PPFileData* data)
+{
+    if (data->line_end_bits == 0)
+    {
+        const uint32_t blocks = data->length / 64 + 1;
+        uint64_t* bits = arena_push_array(&pp->arena, blocks, sizeof(uint64_t), 64);
+        uint32_t* before = bits != 0 ? arena_push_array(&pp->arena, blocks, sizeof(uint32_t), 64) : 0;
+        uint32_t count = 0;
+        for (uint32_t block = 0; before != 0 && block < blocks; block += 1)
+        {
+            const uint32_t i = block * 64;
+            const uint32_t remaining = data->length - i;
+            const __mmask64 valid = _bzhi_u64(~0ull, remaining < 64 ? remaining : 64);
+            const __m512i bytes = _mm512_maskz_loadu_epi8(valid, data->bytes + i);
+            const uint64_t nl = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\n'));
+            const uint64_t cr = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\r'));
+            const uint64_t next = remaining > 64 && data->bytes[i + 64] == '\n';
+            const uint64_t ends = (nl | (cr & ~((nl >> 1) | (next << 63)))) & valid;
+            bits[block] = ends;
+            before[block] = count;
+            count += (uint32_t)__builtin_popcountll(ends);
+        }
+        data->line_end_bits = before != 0 ? bits : 0;
+        data->line_ends_before = before;
+    }
+}
+
+// The line of byte `offset` (at most the file's length) of a file with a line index: 1 and the line ends before it, as
+// pp_line_of counts it.
+static __attribute__((unused)) uint32_t pp_line_indexed(const PPFileData* data, uint32_t offset)
+{
+    const uint32_t block = offset / 64;
+    return 1 + data->line_ends_before[block] + (uint32_t)__builtin_popcountll(_bzhi_u64(data->line_end_bits[block], offset % 64));
 }
 
 // The line of byte `offset` of a file with line pages (PPFileData.line_pages): its page's count, then the line ends from
@@ -4684,11 +5154,12 @@ static PPPrepare pp_prepare_options(const PPOptions* options)
 {
     return (PPPrepare){
         .refine_flags = (options->trigraphs ? C_TOKENIZER_TRIGRAPHS : 0) | pp_raw_strings(options) | c_language_lexer_flags(options->language) |
-                        (options->language.standard < 2023 ? C_TOKENIZER_NO_DIGIT_SEPARATORS : 0),
+                        (options->language.standard < 2023 ? C_TOKENIZER_NO_DIGIT_SEPARATORS : 0) |
+                        (options->recover_identifier_ucns && !options->assembly ? C_TOKENIZER_RECOVER_IDENTIFIER_UCNS : 0),
         .split_kinds = pp_split_kinds(options->language),
         .dollar_punctuation = pp_dollar_punctuation(options),
-        .vectorized = BUSTER_VECTOR_PATH(!options->scalar),
         .window_bytes = options->window_bytes,
+        .comments = pp_comment_mode(options),
     };
 }
 
@@ -4751,7 +5222,7 @@ static PPCandidate pp_include_candidate(const Preprocessor* pp, const uint8_t* n
     {
         const bool resumes = next && includer->present && includer_search != BUSTER_PP_NONE;
         const bool local = !resumes && !angled && includer->present;
-        const uint32_t start = resumes ? includer_search + 1 : angled ? pp->angled_first : 0;
+        const uint32_t start = resumes ? includer_search + 1 : angled ? pp->search.angled_first : 0;
         if (local && index == 0)
         {
             // The includer's directory: the directory part of its path as it was found, or "." for a path without one.
@@ -4771,18 +5242,18 @@ static PPCandidate pp_include_candidate(const Preprocessor* pp, const uint8_t* n
         else
         {
             const uint64_t i = (uint64_t)start + index - (local ? 1 : 0);
-            if (i < pp->directory_count)
+            if (i < pp->search.directory_count)
             {
-                const uint32_t directory_length = pp->directory_lengths[i];
+                const uint32_t directory_length = pp->search.directory_lengths[i];
                 *directory = (uint32_t)i;
                 result = PP_CANDIDATE_SKIP;
                 if ((uint64_t)directory_length + 1 + length < PATH_MAX)
                 {
-                    memcpy(path, pp->directories[i], directory_length);
+                    memcpy(path, pp->search.directories[i], directory_length);
                     path[directory_length] = '/';
                     memcpy(path + directory_length + 1, name, length);
                     *path_length = directory_length + 1 + length;
-                    *system = pp->directory_system[i];
+                    *system = pp->search.directory_system[i];
                     result = PP_CANDIDATE_PATH;
                 }
             }
@@ -4923,7 +5394,7 @@ BUSTER_INLINE bool pp_file_space(const PPFileData* data, uint32_t token)
 
 // A large definition's ordered validation and its # checks share this temporary name-to-ordinal index. First
 // expansion rebuilds it while retaining the parameter ids; later expansions use PPItems directly. Up to 16 names
-// fit inline and are compared in one vector (or by the scalar twin); further names use a half-full hash table,
+// fit inline and are compared in one vector (up to 4 a name at a time); further names use a half-full hash table,
 // grown geometrically even for invalid lists past the parameter limit, so the first diagnostic stays ordered.
 #define BUSTER_PP_SMALL_PARAMETERS 16
 
@@ -4935,7 +5406,6 @@ struct PPParameterIndex
     uint64_t* slots; // High half: IdentId; low half: ordinal + 1. Zero is empty.
     uint32_t capacity;
     uint32_t count;
-    bool vectorized;
     bool repeated; // The preceding large definition insertion found an earlier ordinal.
     Scratch scratch;
 };
@@ -5028,7 +5498,8 @@ static uint32_t pp_presumed(Preprocessor* pp, uint32_t location, const char** na
         const PPFile* file = &pp->files[pp->ranges[range].file];
         *name = file->path;
         *name_length = file->path_length;
-        for (uint32_t i = pp->line_directive_count; i > 0; i -= 1)
+        const uint32_t notes = pp->presumed_note_limit != 0 && pp->presumed_note_limit - 1 < pp->line_directive_count ? pp->presumed_note_limit - 1 : pp->line_directive_count;
+        for (uint32_t i = notes; i > 0; i -= 1)
         {
             const PPLineDirective* line = &pp->line_directives[i - 1];
             if (line->range == range && line->location <= location)
@@ -5726,34 +6197,45 @@ static const PPFeature pp_features_constexpr_builtin[] = {
 static const PPFeature pp_implemented_attribute[] = {
     { "alias", 1 },
     { "aligned", 1 },
+    { "always_inline", 1 },
     { "cleanup", 1 },
     { "common", 1 },
+    { "const", 1 },
     { "constructor", 1 },
     { "counted_by", 1 },
     { "counted_by_or_null", 1 },
+    { "deprecated", 1 },
     { "destructor", 1 },
     { "ext_vector_type", 1 },
     { "fallthrough", 1 },
+    { "format", 1 },
     { "gnu_inline", 1 },
     { "ifunc", 1 },
     { "mode", 1 },
     { "naked", 1 },
     { "nocommon", 1 },
+    { "noinline", 1 },
+    { "noreturn", 1 },
     { "overloadable", 1 },
     { "packed", 1 },
+    { "pure", 1 },
     { "retain", 1 },
     { "section", 1 },
     { "sized_by", 1 },
     { "sized_by_or_null", 1 },
     { "target", 1 },
     { "transparent_union", 1 },
+    { "unavailable", 1 },
+    { "unused", 1 },
     { "used", 1 },
     { "vector_size", 1 },
     { "visibility", 1 },
+    { "warn_unused_result", 1 },
     { "weak", 1 },
     { "weakref", 1 },
 };
 static const PPFeature pp_implemented_c_attribute[] = {
+    { "_Noreturn", 202202 },
     { "clang::counted_by", 1 },
     { "clang::counted_by_or_null", 1 },
     { "clang::ext_vector_type", 1 },
@@ -5764,30 +6246,42 @@ static const PPFeature pp_implemented_c_attribute[] = {
     { "fallthrough", 201910 },
     { "gnu::alias", 1 },
     { "gnu::aligned", 1 },
+    { "gnu::always_inline", 1 },
     { "gnu::cleanup", 1 },
     { "gnu::common", 1 },
+    { "gnu::const", 1 },
     { "gnu::constructor", 1 },
+    { "gnu::deprecated", 1 },
     { "gnu::destructor", 1 },
     { "gnu::fallthrough", 1 },
+    { "gnu::format", 1 },
     { "gnu::gnu_inline", 1 },
     { "gnu::ifunc", 1 },
     { "gnu::mode", 1 },
     { "gnu::naked", 1 },
     { "gnu::nocommon", 1 },
+    { "gnu::noinline", 1 },
+    { "gnu::noreturn", 1 },
     { "gnu::packed", 1 },
+    { "gnu::pure", 1 },
     { "gnu::retain", 1 },
     { "gnu::section", 1 },
     { "gnu::target", 1 },
     { "gnu::transparent_union", 1 },
+    { "gnu::unused", 1 },
     { "gnu::used", 1 },
     { "gnu::vector_size", 1 },
     { "gnu::visibility", 1 },
+    { "gnu::warn_unused_result", 1 },
     { "gnu::weak", 1 },
     { "gnu::weakref", 1 },
     { "maybe_unused", 202106 },
     { "nodiscard", 202003 },
+    { "noreturn", 202202 },
 };
 static const PPFeature pp_implemented_feature[] = {
+    { "attribute_deprecated_with_message", 1 },
+    { "attribute_unavailable_with_message", 1 },
     { "c_alignas", 1, 2011 },
     { "c_alignof", 1, 2011 },
     { "c_atomic", 1, 2011 },
@@ -6063,6 +6557,9 @@ BUSTER_PREPROCESSOR_ENTRY bool pp_initialize(Preprocessor* pp, const PPOptions* 
 
 static void pp_release_unit(Preprocessor* pp)
 {
+    // A unit bound to a root gives it the arenas the image is in (#3070), first, while its tables and counts say what it
+    // wrote; any other releases them, below.
+    const bool kept = pp->root != 0 && pp_root_park(pp);
     pp_tokens_release(&pp->output);
     pp_tokens_release(&pp->arguments);
     pp_tokens_release(&pp->captures);
@@ -6073,17 +6570,25 @@ static void pp_release_unit(Preprocessor* pp)
     {
         file_cache_release(pp->cache);
     }
-    arena_release(&pp->scratch[0]);
-    arena_release(&pp->scratch[1]);
-    arena_release(&pp->history_initial);
-    arena_release(&pp->arena);
-    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(pp->columns); i += 1)
-    {
-        arena_release(&pp->columns[i]);
-    }
-    for (uint32_t i = 0; i < pp->array_count; i += 1)
+    // The arrays reserved after the unit's tables, which a root doesn't keep.
+    for (uint32_t i = 1; i < pp->array_count; i += 1)
     {
         arena_release(&pp->arrays[i]);
+    }
+    if (!kept)
+    {
+        arena_release(&pp->history_initial);
+        arena_release(&pp->scratch[0]);
+        arena_release(&pp->scratch[1]);
+        arena_release(&pp->arena);
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(pp->columns); i += 1)
+        {
+            arena_release(&pp->columns[i]);
+        }
+        if (pp->array_count != 0)
+        {
+            arena_release(&pp->arrays[0]);
+        }
     }
     *pp = (Preprocessor){ 0 };
 }
@@ -6156,27 +6661,37 @@ BUSTER_PREPROCESSOR_ENTRY bool pp_run_input(Preprocessor* pp, const char* path);
 
 // Reads each non-regular input once into `arena` and records it on `options`. `-` is stdin and is left to
 // driver_read_stdin. A regular file, a directory, and a missing path are left for the file cache. A failed stream
-// read fails the command; driver_read_nonregular has already said why.
-static bool driver_cache_streams(Arena* arena, char** inputs, uint32_t count, PPOptions* options)
+// read fails the command; driver_read_nonregular has already said why. With the checker's positional kinds, only C
+// and preprocessed assembly are candidates, and the stat used to classify one also gives its unit scheduling size.
+static bool driver_cache_streams(Arena* arena, char** inputs, CheckDriverInput* kinds, uint32_t count, PPOptions* options)
 {
     bool result = true;
     options->streams = NULL;
     options->stream_count = 0;
-    if (count != 0)
-    {
-        options->streams = BUSTER_ARENA_PUSH_ARRAY(arena, PPStreamInput, count);
-        result = options->streams != NULL;
-    }
     for (uint32_t i = 0; result && i < count; i += 1)
     {
+        if (kinds != NULL && kinds[i].kind != CHECK_DRIVER_INPUT_C && kinds[i].kind != CHECK_DRIVER_INPUT_ASSEMBLY_CPP)
+        {
+            continue;
+        }
         bool seen = strcmp(inputs[i], "-") == 0;
         for (uint32_t earlier = 0; !seen && earlier < options->stream_count; earlier += 1)
         {
             seen = strcmp(options->streams[earlier].path, inputs[i]) == 0;
         }
         String8 bytes = { 0 };
-        const int kind = seen ? 0 : driver_read_nonregular(arena, inputs[i], &bytes);
-        result = kind >= 0;
+        uint64_t size = 0;
+        const int kind = seen ? 0 : driver_read_nonregular(arena, inputs[i], &bytes, &size);
+        if (kinds != NULL)
+        {
+            kinds[i].probed = !seen;
+            kinds[i].size = size;
+        }
+        if (kind > 0 && options->streams == NULL)
+        {
+            options->streams = BUSTER_ARENA_PUSH_ARRAY(arena, PPStreamInput, count);
+        }
+        result = kind >= 0 && (kind == 0 || options->streams != NULL);
         if (result && kind > 0)
         {
             options->streams[options->stream_count] = (PPStreamInput){
@@ -6482,20 +6997,13 @@ static __attribute__((unused)) void pp_system_levels(const Preprocessor* pp, uin
 // ---------------------------------------------------------------------------------------------------------------------
 // The output
 
-// The whole output's keywords by pp_resolve_keywords_range: the parser's handoff tests and benchmark (#335) time it and the
-// conversion after it against pp_resolve_keywords_scalar.
-
 // Can `c` go on an identifier or a pp-number? '$' can unless it is punctuation (pp_dollar_punctuation).
-static bool pp_word_character(uint8_t c, bool dollar_punctuation)
+static __attribute__((unused)) bool pp_word_character(uint8_t c, bool dollar_punctuation)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (c == '$' && !dollar_punctuation) || c >= 0x80 || c == '\\';
 }
 
-// Prints the output as `-E` does: tokens with a space where whitespace was before them (or where they would otherwise
-// lex as one), each line of the source on a line of its own, pragmas on lines of their own, and unless `-P`
-// (`markers` false) a line marker (`# 12 "file.h" 2`) wherever the output moves to another file or skips lines. A
-// token at a time through stdio: the scalar kernels' printer, and the oracle of pp_print_vector.
-// -E's line markers, kept the same way by both printers as clang's PrintPPOutputPPCallbacks keeps them: the include
+// -E's line markers, kept as clang's PrintPPOutputPPCallbacks keeps them: the include
 // stack's top (a range), and the presumed line, #line offset, name and system level of the output's current line. The
 // main file's range roots the stack, since clang includes its <built-in> buffer, and with it the forced includes, from
 // the main file. Per range, the latest of its line notes passed so far (`cursors`, BUSTER_PP_NONE before the first);
@@ -6511,6 +7019,8 @@ struct PPMarkers
     uint8_t system;
     bool keep_line;
     uint32_t root;
+    // The include exits printed so far, which -dD's and -dI's directives count (pp_print_events), in what was a hole.
+    uint32_t exits_printed;
     uint32_t* cursors;
     uint32_t expansion;
     uint32_t token;
@@ -6538,7 +7048,7 @@ struct PPPresumed
 // separator and the three digits of each byte in an 8-byte slot of their own, by one vpermb per 8 bytes from the digits
 // in 16-byte quarters (hundreds, tens, ones, separator); then the slots' nonzero bytes packed together by vpcompressb and
 // stored whole. Writes at most 5 bytes per byte, and stores up to 64 bytes past them (the output needs that slack).
-// Returns how many it wrote. pp_embed_text_scalar is its twin.
+// Returns how many it wrote.
 
 // The input bytes of an #embed the printers format at a time: their text fits in the printers' buffers with the vector
 // kernel's slack.
@@ -6552,7 +7062,7 @@ struct PPPresumed
 #define BUSTER_PP_DIRECTORY_SHIFT 8
 
 
-// The classes pp_print_vector's separation table reads, of a token's first character (the token after) and of a
+// The classes pp_print's separation table reads, of a token's first character (the token after) and of a
 // token's last one (the token before), by character for ASCII; every byte past 0x7F is a word character. After: other,
 // word, digit, '.', '\'', '"', '+' or '-', another character that joins punctuators. Before: other, word (digits too),
 // '.', a joining character, and (from the kind, not the character) a pp-number.
@@ -6577,8 +7087,7 @@ struct PPPrintLines
 // count of bytes, at most BUSTER_PP_PRINT_GAP (with line markers, a line start's breaks). A gap ends where its spelling
 // starts. Two 32-word prefix sums remove the dependence between successive stores. Inactive input lanes are never read
 // and only `count` offsets are written. The bounded batch needs at most 64 * (64 + 1 + 8) bytes, so its word sums
-// cannot overflow. Returns the batch's bytes, or zero when a spelling needs the general printer; the scalar printer
-// remains the independent output oracle.
+// cannot overflow. Returns the batch's bytes, or zero when a spelling needs the general printer.
 #define BUSTER_PP_PRINT_GAP 8
 
 // The most ranges pp_print_spellings places a chunk's tokens in. On an AVX-512 Xeon, chunks of 64 tokens in 8 ranges took
@@ -6587,7 +7096,7 @@ struct PPPrintLines
 #define BUSTER_PP_PRINT_RANGES 8
 
 
-// Prints the output as `-E` does: pp_print_vector, or pp_print_scalar for the scalar kernels.
+// Prints the output as `-E` does.
 BUSTER_PREPROCESSOR_ENTRY bool pp_print(Preprocessor* pp, FILE* stream, bool markers);
 
 // Orders two macro names as clang's -dM does: bytewise, a prefix first.
@@ -6597,6 +7106,90 @@ static int pp_compare_names(const Preprocessor* pp, IdentId a, IdentId b)
     const uint32_t b_length = intern_length(pp->table, b);
     const int compared = memcmp(intern_bytes(pp->table, a), intern_bytes(pp->table, b), a_length < b_length ? a_length : b_length);
     return compared != 0 ? compared : a_length < b_length ? -1 : a_length > b_length ? 1 : 0;
+}
+
+// The line breaks in an unknown token's spelling (\r\n and \n\r count as one), which clang's printer adds to its line
+// (HandleNewlinesInToken): an unknown token the lexer read as a raw string literal (its delimiter invalid) can have
+// some, and so can a comment that -C keeps (#1380). It counts no other token's, a raw string literal's among them.
+static __attribute__((noinline)) uint32_t pp_print_token_lines(const uint8_t* spelling, uint32_t length)
+{
+    uint32_t result = 0;
+    for (uint32_t i = 0; i < length; i += 1)
+    {
+        const bool line_break = spelling[i] == '\n' || spelling[i] == '\r';
+        result += line_break;
+        i += line_break && i + 1 < length && (spelling[i + 1] == '\n' || spelling[i + 1] == '\r') && spelling[i + 1] != spelling[i];
+    }
+    return result;
+}
+
+// One macro's definition as clang's PrintMacroDefinition prints it, for -dM's lines and -dD's directives, without a line
+// break: `#define NAME`, a function-like macro's parameters (`(a,b,...)`, GNU's `x...`), a space, and the replacement
+// list's tokens, each after a space where whitespace was before it. A token's spelling is clang's: an identifier's
+// interned name (UTF-8), or its spelling as written when that has a UCN, and any other token's bytes without their line
+// splices; a `//` comment that -CC keeps in the list is a block comment there, `/* x*/`, as clang's lexer makes it. Adds
+// the line breaks such a comment's spelling has to `*lines`. Returns false if memory runs out.
+static bool pp_print_macro_definition(Preprocessor* pp, IdentId name, const PPMacro* macro, Arena* arena, uint32_t* lines, FILE* stream)
+{
+    bool result = true;
+    const PPFileData* data = &pp->datas[macro->data];
+    fprintf(stream, "#define %.*s", (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
+    if (macro->flags & BUSTER_PP_MACRO_FUNCTION)
+    {
+        // The parameter list as written, without its spaces: names, commas and `...`, up to the ')'.
+        fputc('(', stream);
+        for (uint32_t t = macro->parameters_begin; t + 1 < macro->body_begin; t += 1)
+        {
+            const uint8_t kind = data->kinds[t] & 0x7F;
+            if (kind == C_TOKEN_RAW_IDENTIFIER)
+            {
+                fprintf(stream, "%.*s", (int)intern_length(pp->table, data->values[t]), intern_bytes(pp->table, data->values[t]));
+            }
+            else
+            {
+                fputs(kind == C_TOKEN_ELLIPSIS ? "..." : ",", stream);
+            }
+        }
+        fputc(')', stream);
+    }
+    if (macro->body_begin == macro->body_end || !pp_file_space(data, macro->body_begin))
+    {
+        fputc(' ', stream);
+    }
+    for (uint32_t t = macro->body_begin; result && t < macro->body_end; t += 1)
+    {
+        const uint8_t kind = data->kinds[t] & 0x7F;
+        const uint32_t location = macro->base + data->starts[t];
+        const uint32_t end = kind == C_TOKEN_RAW_IDENTIFIER ? location + pp_identifier_end(pp, data->bytes, data->length, data->starts[t]) - data->starts[t]
+                                                            : macro->base + data->values[t];
+        const uint64_t mark = arena->length;
+        uint8_t* buffer = arena_push(arena, (uint64_t)(end - location) + 24, 1);
+        result = buffer != 0;
+        const uint8_t* spelling = 0;
+        uint32_t length = 0;
+        if (result && kind == C_TOKEN_RAW_IDENTIFIER)
+        {
+            length = pp_identifier_as_written(pp, location, buffer, &spelling);
+            if (memchr(spelling, '\\', length) == 0)
+            {
+                length = pp_spelling(pp, kind, data->values[t], location, buffer, &spelling);
+            }
+        }
+        else if (result)
+        {
+            length = pp_spelling(pp, kind, macro->base + data->values[t], location, buffer, &spelling);
+        }
+        if (result)
+        {
+            // -CC's `// x` in a replacement list is clang's `/* x*/`.
+            const bool line_comment = kind == C_TOKEN_UNKNOWN && pp_line_comment_spelling(spelling, length);
+            fprintf(stream, "%s%s%.*s%s", pp_file_space(data, t) ? " " : "", line_comment ? "/*" : "", (int)(length - 2 * line_comment), spelling + 2 * line_comment,
+                    line_comment ? "*/" : "");
+            *lines += kind == C_TOKEN_UNKNOWN ? pp_print_token_lines(spelling, length) : 0;
+        }
+        arena_pop_to(arena, mark);
+    }
+    return result;
 }
 
 // -dM: every macro defined at the end of the translation unit but the builtins, as `clang -dM -E` prints them
@@ -6650,60 +7243,8 @@ static __attribute__((unused)) bool pp_print_macros(Preprocessor* pp, FILE* stre
     }
     for (uint32_t m = 0; result && m < count; m += 1)
     {
-        const PPMacro* macro = &pp->macros[pp->macro_of[names[m]]];
-        const PPFileData* data = &pp->datas[macro->data];
-        fprintf(stream, "#define %.*s", (int)intern_length(pp->table, names[m]), intern_bytes(pp->table, names[m]));
-        if (macro->flags & BUSTER_PP_MACRO_FUNCTION)
-        {
-            // The parameter list as written, without its spaces: names, commas and `...`, up to the ')'.
-            fputc('(', stream);
-            for (uint32_t t = macro->parameters_begin; t + 1 < macro->body_begin; t += 1)
-            {
-                const uint8_t kind = data->kinds[t] & 0x7F;
-                if (kind == C_TOKEN_RAW_IDENTIFIER)
-                {
-                    fprintf(stream, "%.*s", (int)intern_length(pp->table, data->values[t]), intern_bytes(pp->table, data->values[t]));
-                }
-                else
-                {
-                    fputs(kind == C_TOKEN_ELLIPSIS ? "..." : ",", stream);
-                }
-            }
-            fputc(')', stream);
-        }
-        if (macro->body_begin == macro->body_end || !pp_file_space(data, macro->body_begin))
-        {
-            fputc(' ', stream);
-        }
-        for (uint32_t t = macro->body_begin; result && t < macro->body_end; t += 1)
-        {
-            const uint8_t kind = data->kinds[t] & 0x7F;
-            const uint32_t location = macro->base + data->starts[t];
-            const uint32_t end = kind == C_TOKEN_RAW_IDENTIFIER ? location + refine_identifier_end(data->bytes, data->length, data->starts[t], pp->refine_flags) - data->starts[t]
-                                                                : macro->base + data->values[t];
-            const uint64_t mark = scratch.arena->length;
-            uint8_t* buffer = arena_push(scratch.arena, (uint64_t)(end - location) + 24, 1);
-            result = buffer != 0;
-            const uint8_t* spelling = 0;
-            uint32_t length = 0;
-            if (result && kind == C_TOKEN_RAW_IDENTIFIER)
-            {
-                length = pp_identifier_as_written(pp, location, buffer, &spelling);
-                if (memchr(spelling, '\\', length) == 0)
-                {
-                    length = pp_spelling(pp, kind, data->values[t], location, buffer, &spelling);
-                }
-            }
-            else if (result)
-            {
-                length = pp_spelling(pp, kind, macro->base + data->values[t], location, buffer, &spelling);
-            }
-            if (result)
-            {
-                fprintf(stream, "%s%.*s", pp_file_space(data, t) ? " " : "", (int)length, spelling);
-            }
-            arena_pop_to(scratch.arena, mark);
-        }
+        uint32_t lines = 0;
+        result = pp_print_macro_definition(pp, names[m], &pp->macros[pp->macro_of[names[m]]], scratch.arena, &lines, stream);
         fputc('\n', stream);
     }
     scratch_end(scratch);
@@ -6927,9 +7468,8 @@ static bool pp_own_option_with_value(const char* argument)
 
 // Clang's unsigned integral option grammar accepts decimal, leading-zero octal and 0x/0b/0o prefixes, but no sign.
 // Only the final command-line occurrence is passed here, including when an earlier value was malformed.
-static bool pp_parse_error_limit(const char* argument, uint32_t* output)
+static bool pp_parse_unsigned_value(const char* value, uint32_t* output)
 {
-    const char* value = argument + 14;
     const char* first = value;
     uint32_t base = *first == '0' ? 8 : 10;
     if (first[0] == '0' && (first[1] == 'x' || first[1] == 'X' || first[1] == 'b' || first[1] == 'B' || first[1] == 'o' || first[1] == 'O'))
@@ -6946,11 +7486,30 @@ static bool pp_parse_error_limit(const char* argument, uint32_t* output)
         valid = digit < base && limit <= (UINT32_MAX - digit) / base;
         limit = valid ? limit * base + digit : limit;
     }
+    *output = limit;
+    return valid;
+}
+
+static bool pp_parse_error_limit(const char* argument, uint32_t* output)
+{
+    const char* value = argument + 14;
+    const bool valid = pp_parse_unsigned_value(value, output);
     if (!valid)
     {
         fprintf(stderr, "error: invalid integral value '%s' in '-ferror-limit %s'\n", value, value);
     }
-    *output = limit;
+    return valid;
+}
+
+// -fcaret-diagnostics-max-lines=N's N, in the grammar above, which clang names its whole spelling's.
+static bool pp_parse_caret_lines(const char* argument, uint32_t* output)
+{
+    const char* value = argument + 30;
+    const bool valid = pp_parse_unsigned_value(value, output);
+    if (!valid)
+    {
+        fprintf(stderr, "error: invalid integral value '%s' in '%s'\n", value, argument);
+    }
     return valid;
 }
 
@@ -6968,7 +7527,7 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
     const char** includes = BUSTER_ARENA_PUSH_ARRAY(arena, const char*, (uint64_t)count + 1);
     const char** embeds = BUSTER_ARENA_PUSH_ARRAY(arena, const char*, (uint64_t)count + 1);
     const char** warnings = BUSTER_ARENA_PUSH_ARRAY(arena, const char*, (uint64_t)count + 1);
-    *options = (PPOptions){ .language = { .standard = 2017, .gnu = true }, .error_limit = BUSTER_PP_DEFAULT_ERROR_LIMIT };
+    *options = (PPOptions){ .language = { .standard = 2017, .gnu = true }, .error_limit = BUSTER_PP_DEFAULT_ERROR_LIMIT, .carets = true };
     *input = 0;
     *output = 0;
     *markers = true;
@@ -6990,6 +7549,11 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
     // The last -std= or -ansi, the only one clang's driver reads.
     const char* standard = 0;
     const char* error_limit = 0;
+    // -E, which -C and -CC need (clang's driver refuses them without it, even with -M), and the first of those two.
+    bool preprocess_only = false;
+    const char* comments = 0;
+    // The last -fcaret-diagnostics-max-lines=, the only one clang reads.
+    const char* caret_lines = 0;
     // The -f options that change clang's keywords, lexing or -E output (pp_settle_families reads them after the loop).
     PPFamilies families = { .charsets = { 0, 0 } };
     memset(families.last, -1, sizeof(families.last));
@@ -7076,7 +7640,7 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
         {
             options->verbose = true;
         }
-        else if (match.exact == C_OPTION_STATIC || match.exact == C_OPTION_STATIC_PIE || match.exact == C_OPTION_PIE)
+        else if (match.exact == C_OPTION_STATIC || match.exact == C_OPTION_STATIC_PIE || match.exact == C_OPTION_PIE || match.exact == C_OPTION_NO_PIE)
         {
             // Linker modes the C driver selects; preprocessing ignores them, as clang's driver does with -E and -M.
         }
@@ -7104,8 +7668,13 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
             fprintf(stderr, "error: malformed linker option '%s' (use '-Wl,OPTION')\n", argument);
             result = false;
         }
+        else if (inputs != NULL && match.exact == C_OPTION_S)
+        {
+            // The preprocessing driver stops before assembly, regardless of the order of the action options.
+        }
         else if (match.exact == C_OPTION_E || match.exact == C_OPTION_C || match.exact == C_OPTION_W || match.exact == C_OPTION_FHOSTED || match.exact == C_OPTION_PIPE)
         {
+            preprocess_only |= match.exact == C_OPTION_E;
             options->freestanding &= match.exact != C_OPTION_FHOSTED;
             options->suppress_warnings |= match.exact == C_OPTION_W;
         }
@@ -7125,6 +7694,15 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
         else if (match.exact == C_OPTION_FNO_CARET_DIAGNOSTICS || match.exact == C_OPTION_FCARET_DIAGNOSTICS)
         {
             options->no_diagnostic_summary = match.exact == C_OPTION_FNO_CARET_DIAGNOSTICS;
+            options->carets = match.exact == C_OPTION_FCARET_DIAGNOSTICS;
+        }
+        else if (match.exact == C_OPTION_FDIAGNOSTICS_SHOW_LINE_NUMBERS || match.exact == C_OPTION_FNO_DIAGNOSTICS_SHOW_LINE_NUMBERS)
+        {
+            options->no_line_numbers = match.exact == C_OPTION_FNO_DIAGNOSTICS_SHOW_LINE_NUMBERS;
+        }
+        else if (match.joined == C_OPTION_FCARET_DIAGNOSTICS_MAX_LINES_EQ)
+        {
+            caret_lines = argument;
         }
         else if (match.exact == C_OPTION_P)
         {
@@ -7143,11 +7721,21 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
         {
             options->dump_macros = true;
         }
-        else if (match.exact == C_OPTION_KEEP_COMMENTS || match.exact == C_OPTION_KEEP_MACRO_COMMENTS ||
-                 match.exact == C_OPTION_DD || match.exact == C_OPTION_DI || match.exact == C_OPTION_DN)
+        else if (match.exact == C_OPTION_KEEP_COMMENTS || match.exact == C_OPTION_KEEP_MACRO_COMMENTS)
         {
-            fprintf(stderr, "error: unsupported option '%s' (preprocessing output mode is not implemented)\n", argument);
-            result = false;
+            options->keep_comments = true;
+            options->keep_macro_comments |= match.exact == C_OPTION_KEEP_MACRO_COMMENTS;
+            comments = comments != 0 ? comments : argument;
+        }
+        else if (match.exact == C_OPTION_DD || match.exact == C_OPTION_DI)
+        {
+            options->dump_defines |= match.exact == C_OPTION_DD;
+            options->dump_includes |= match.exact == C_OPTION_DI;
+        }
+        else if (match.exact == C_OPTION_DN)
+        {
+            // clang's driver has no use for it and says so (pp_unused_arguments_diagnose), as the preprocessor runs.
+            options->unused_dn_count += 1;
         }
         else if (match.exact == C_OPTION_H)
         {
@@ -7195,7 +7783,7 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
         {
             options->undefine = true;
         }
-        else if (match.exact == C_OPTION_SCALAR)
+        else if (match.exact == C_OPTION_SCALAR && inputs == NULL)
         {
             options->scalar = true;
         }
@@ -7382,7 +7970,21 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
     options->dependencies.include_system = (dependency_modes & 3u) != 0 ? (dependency_modes & 2u) == 0 : (dependency_modes & 8u) == 0;
     options->suppress_warnings |= (dependency_modes & 3u) != 0;
     options->negative_conversion_error = warning_errors;
+    if (result && comments != 0 && !preprocess_only)
+    {
+        // As clang's driver refuses them: their comments are -E's output alone.
+        fprintf(stderr, "error: invalid argument '%s' only allowed with '-E'\n", comments);
+        result = false;
+    }
+    // -dM prints the macros alone: no comments, definitions or includes among tokens, as with clang.
+    options->keep_comments &= !options->dump_macros;
+    options->keep_macro_comments &= !options->dump_macros;
+    options->dump_defines &= !options->dump_macros;
+    options->dump_includes &= !options->dump_macros;
+    result = result && pp_warning_options_supported(options);
     result = result && (error_limit == 0 || pp_parse_error_limit(error_limit, &options->error_limit));
+    options->caret_lines_given = caret_lines != 0;
+    result = result && (caret_lines == 0 || pp_parse_caret_lines(caret_lines, &options->caret_lines));
     // -ansi is -std=c89 in C.
     const char* mode = standard == 0 ? 0 : standard[1] == 'a' ? "c89" : standard + 5;
     if (result && mode != 0 && !pp_parse_standard(mode, &options->language))
@@ -7498,14 +8100,14 @@ static __attribute__((unused)) int run_preprocessor_command_mode(int count, char
         parsed = driver_read_stdin(&arena, &options.stdin_source);
         options.stdin_ready = parsed;
     }
-    parsed = parsed && driver_cache_streams(&arena, paths, input_count, &options);
+    parsed = parsed && driver_cache_streams(&arena, paths, NULL, input_count, &options);
     if (arena.base == NULL || (!parsed && arena_failure.bytes != 0))
     {
         arena_report_failure(stderr, "preprocessing", BUSTER_PP_ARENA_BYTES);
     }
     else if (!parsed)
     {
-        fprintf(stderr, "usage: compiler -E/-M/-MM [-MD/-MMD] [-MF file] [-MT target] [-MQ target] [-MP] [-P] [-o file] [-x c] [-I dir] [-isystem dir] [-D name[=value]] [-U name] [-include file] [-dM] [-H] [options] file...\n");
+        fprintf(stderr, "usage: compiler -E/-M/-MM [-MD/-MMD] [-MF file] [-MT target] [-MQ target] [-MP] [-P] [-o file] [-x c] [-I dir] [-isystem dir] [-D name[=value]] [-U name] [-include file] [-dM] [-dD] [-dI] [-C|-CC] [-H] [options] file...\n");
     }
     else
     {
@@ -7637,6 +8239,7 @@ static __attribute__((unused)) void pp_implementation_interfaces(void)
     (void)&dependency_prepare;
     (void)&pp_feature;
     (void)&pp_warning_options_diagnose;
+    (void)&pp_unused_arguments_diagnose;
     (void)&pp_diagnostic_lines;
     (void)&pp_prepare_options;
     (void)&check_literal_diagnose;

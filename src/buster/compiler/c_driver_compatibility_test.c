@@ -330,6 +330,7 @@ static bool cc_compat_elf(CCCompatibilityTest* test, const char* name, uint16_t 
 }
 
 #include "c_driver_response_test.c"
+#include "c_driver_no_pie_test.c"
 
 static void cc_compat_cleanup(CCCompatibilityTest* test)
 {
@@ -426,7 +427,7 @@ static void cc_compat_forced_include_depth(CCCompatibilityTest* test)
     {
         for (uint32_t action = 0; action < 2; action += 1)
         {
-            for (uint32_t route = 0; route < 3; route += 1)
+            for (uint32_t route = 0; route < (action == 0 ? 3u : 2u); route += 1)
             {
                 const char* header = route == 0 ? headers[h].oracle : headers[h].raw;
                 const char* arguments[16] = { "-std=gnu17", action != 0 ? "-E" : "-fsyntax-only" };
@@ -467,7 +468,7 @@ static void cc_compat_forced_include_depth(CCCompatibilityTest* test)
 
 // -H (#1380) against clang's standard error, byte for byte: nested headers (one through a directory of its own), a
 // guarded one and a #pragma once one included twice (shown once each), an unguarded one twice (shown twice), and an
-// -include file whose own include clang doesn't show either; by -E, -fsyntax-only and -c, on both paths. A #warning in
+// -include file whose own include clang doesn't show either; by -E, and by -fsyntax-only and -c on both paths. A #warning in
 // a nested header must come between the header lines as clang's does by -E; the checker's driver collects the
 // preprocessor's diagnostics, so there the lines come first (pp_show_include), and only the lines are compared.
 static void cc_compat_show_includes(CCCompatibilityTest* test)
@@ -490,7 +491,7 @@ static void cc_compat_show_includes(CCCompatibilityTest* test)
     {
         for (uint32_t action = 0; action < 3; action += 1)
         {
-            for (uint32_t route = 0; route < 3; route += 1)
+            for (uint32_t route = 0; route < (action == 0 ? 2u : 3u); route += 1)
             {
                 const char* arguments[16] = { "-std=gnu17", "-H", actions[action][0] };
                 uint32_t used = 3;
@@ -608,22 +609,9 @@ static void cc_compat_preprocessor_languages(CCCompatibilityTest* test)
         CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, oracle_arguments);
         cc_compat_language_expect(test, cases[i].name, "Clang oracle", &oracle, cases[i].expected);
         cc_compat_release(&oracle);
-        for (uint32_t scalar = 0; scalar < 2; scalar += 1)
-        {
-            const char* arguments[18] = { 0 };
-            uint32_t count = 0;
-            if (scalar != 0)
-            {
-                arguments[count++] = "--scalar";
-            }
-            for (uint32_t a = 0; cases[i].arguments[a] != NULL; a += 1)
-            {
-                arguments[count++] = cases[i].arguments[a];
-            }
-            CCCompatibilityRun run = cc_compat_run(test, test->compiler, NULL, arguments);
-            cc_compat_language_expect(test, cases[i].name, scalar != 0 ? "Buster scalar kernel" : "Buster default kernel", &run, cases[i].expected);
-            cc_compat_release(&run);
-        }
+        CCCompatibilityRun run = cc_compat_run(test, test->compiler, NULL, cases[i].arguments);
+        cc_compat_language_expect(test, cases[i].name, "Buster", &run, cases[i].expected);
+        cc_compat_release(&run);
     }
     const bool kept = cc_compat_write(test, "raw-output.s", "previous output\n");
     const char* const raw_output[] = { "-E", "language.s", "-o", "raw-output.s", NULL };
@@ -902,6 +890,10 @@ static int driver_compatibility_tests(const char* compiler, const char* clang)
 #endif
         const char* const ep[] = { "-E", "-MD", "-P", "a.c", "-o", "out/a.i", NULL };
         cc_compat_oracle(&test, "-E -MD -o produces primary and side dependency", NULL, ep, "out/a.d");
+        const char* const preprocess_before_assembly[] = { "-E", "-S", "-P", "a.c", NULL };
+        cc_compat_oracle(&test, "-E -S preprocesses C and writes to stdout", NULL, preprocess_before_assembly, NULL);
+        const char* const assembly_before_preprocess[] = { "-S", "-P", "bad.c", "-E", NULL };
+        cc_compat_oracle(&test, "-S -E skips compilation even with a C syntax error", NULL, assembly_before_preprocess, NULL);
         const char* const mixed[] = { "-MD", "-M", "a.c", NULL };
         cc_compat_oracle(&test, "dependency side-effect precedence is independent of order", NULL, mixed, "a.d");
         const char* const mixed_system[] = { "-MM", "-M", "-MD", "-isystem", "sys", "system.c", NULL };
@@ -1095,12 +1087,13 @@ static int driver_compatibility_tests(const char* compiler, const char* clang)
         cc_compat_fifo_source(&test);
         cc_compat_pipe_source(&test);
         cc_compat_failed_output_kinds(&test);
-        const char* modes[] = { "-pie", "-static", "-static-pie" };
-        for (uint32_t m = 0; m < 3; m += 1)
+        const char* modes[] = { "-pie", "-static", "-static-pie", "-no-pie" };
+        for (uint32_t m = 0; m < 4; m += 1)
         {
             const char* args[] = { modes[m], "main.c", "-o", "program", NULL };
             CCCompatibilityRun linked = cc_compat_run(&test, test.compiler, NULL, args);
-            const bool elf = linked.status == 0 && cc_compat_elf(&test, "program", m == 1 ? ET_EXEC : ET_DYN, m == 0);
+            const bool position_dependent = m == 1 || m == 3;
+            const bool elf = linked.status == 0 && cc_compat_elf(&test, "program", position_dependent ? ET_EXEC : ET_DYN, m == 0 || m == 3);
             cc_compat_expect(&test, elf, modes[m]);
             if (!elf)
             {
@@ -1123,6 +1116,7 @@ static int driver_compatibility_tests(const char* compiler, const char* clang)
         priority = cc_compat_run(&test, test.compiler, NULL, static_pie_order);
         cc_compat_expect(&test, priority.status == 0 && cc_compat_elf(&test, "program", ET_DYN, false), "-static cannot downgrade a static PIE request");
         cc_compat_release(&priority);
+        cc_compat_no_pie(&test);
         // Feed an actually escaped target/prerequisite rule to GNU make, not just a string oracle.
         files = cc_compat_write(&test, "Makefile", "include space.d\nall: out\\ \\#$$.o\n\t@echo dependency-ready\n");
         const char* const make_rule[] = { "-M", "-MF", "space.d", "-MQ", "out #$.o", "-MP", "space.c", NULL };

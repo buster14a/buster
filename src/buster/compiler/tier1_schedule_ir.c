@@ -54,6 +54,7 @@ static const uint8_t tier1_schedule_ir_barriers[BUSTER_IR_OP_TABLE] = {
     [IR_PARAM] = 1,
     [IR_CALL] = 1,
     [IR_CALL_INDIRECT] = 1,
+    [IR_ASM_RESULT] = 1,
     [IR_ALLOCA] = 1,
     [IR_STACK_SAVE] = 1,
     [IR_STACK_RESTORE] = 1,
@@ -426,15 +427,11 @@ static bool tier1_schedule_ir_permute(IrFunction* f, uint32_t first, uint32_t en
     return ready;
 }
 
-// Schedules every block of `f` in place (see the file's comment), with scratch from `scratch`, popped before it
-// returns, and with `order` not null, stores the permutation there, order[new] = old, of instruction_count elements.
-// Returns IR_ERROR_MEMORY, f unchanged, when there's no room.
-static __attribute__((unused)) IrError tier1_schedule_ir_function(IrFunction* f, Arena* scratch, uint32_t* order, Tier1ScheduleIrStats* stats)
+// A load's uses anywhere in the function decide whether a segment may glue it to its consumer.
+static bool tier1_schedule_ir_prepare(const IrFunction* f, Arena* scratch, Tier1ScheduleIrWork* w)
 {
-    const uint64_t mark = scratch->length;
     const uint32_t n = f->instruction_count;
-    *stats = (Tier1ScheduleIrStats){ 0 };
-    Tier1ScheduleIrWork w = {
+    *w = (Tier1ScheduleIrWork){
         .uses = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)n + 1),
         .glued_to = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)n + 1),
         .glued_from = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)n + 1),
@@ -446,41 +443,73 @@ static __attribute__((unused)) IrError tier1_schedule_ir_function(IrFunction* f,
         .order = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)n + 1),
         .place = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)n + 1),
     };
-    bool ready = w.uses != 0 && w.glued_to != 0 && w.glued_from != 0 && w.pending != 0 && w.height != 0 && w.successor_offsets != 0 && w.successors != 0 &&
-                 w.heap != 0 && w.order != 0 && w.place != 0;
+    const bool ready = w->uses != 0 && w->glued_to != 0 && w->glued_from != 0 && w->pending != 0 && w->height != 0 && w->successor_offsets != 0 &&
+                       w->successors != 0 && w->heap != 0 && w->order != 0 && w->place != 0;
     if (ready)
     {
-        memset(w.uses, 0, (uint64_t)n * sizeof(uint32_t));
+        memset(w->uses, 0, (uint64_t)n * sizeof(uint32_t));
         for (uint32_t i = 0; i < n; i += 1)
         {
             const uint64_t count = ir_operand_count(f, i);
             for (uint32_t p = 0; p < count; p += 1)
             {
-                w.uses[ir_operand(f, i, p, 0).value] += 1;
+                w->uses[ir_operand(f, i, p, 0).value] += 1;
             }
-            w.order[i] = i;
+            w->order[i] = i;
         }
-        for (uint32_t b = 0; b < f->block_count; b += 1)
+    }
+    return ready;
+}
+
+// Schedules every block of `f` in place (see the file's comment), with scratch from `scratch`, popped before it
+// returns, and with `order` not null, stores the permutation there, order[new] = old, of instruction_count elements.
+// Returns IR_ERROR_MEMORY, f unchanged, when there's no room.
+static __attribute__((unused)) IrError tier1_schedule_ir_function(IrFunction* f, Arena* scratch, uint32_t* order, Tier1ScheduleIrStats* stats)
+{
+    const uint64_t mark = scratch->length;
+    const uint32_t n = f->instruction_count;
+    *stats = (Tier1ScheduleIrStats){ 0 };
+    Tier1ScheduleIrWork w;
+    bool ready = true;
+    for (uint32_t b = 0; ready && b < f->block_count; b += 1)
+    {
+        const uint32_t end = f->block_offsets[b + 1];
+        uint32_t first = f->block_offsets[b];
+        while (first < end)
         {
-            uint32_t first = f->block_offsets[b];
-            const uint32_t end = f->block_offsets[b + 1];
-            for (uint32_t i = first; i <= end; i += 1)
+            uint32_t limit = first;
+            while (limit < end && !tier1_schedule_ir_barrier(f, limit))
             {
-                const bool cut = i == end || tier1_schedule_ir_barrier(f, i);
-                if (cut && i - first >= 2)
-                {
-                    stats->segments += 1;
-                    stats->moved += tier1_schedule_ir_segment(f, &w, first, i, stats);
-                }
-                first = cut ? i + 1 : first;
+                limit += 1;
             }
+            if (limit - first >= 2)
+            {
+                if (stats->segments == 0 && !tier1_schedule_ir_prepare(f, scratch, &w))
+                {
+                    ready = false;
+                    break;
+                }
+                stats->segments += 1;
+                stats->moved += tier1_schedule_ir_segment(f, &w, first, limit, stats);
+            }
+            first = limit < end ? limit + 1 : end;
         }
     }
     // Each segment's operand edges are at most three an instruction, its memory edge one more: 4n bounds the lists.
     ready = ready && (stats->moved == 0 || tier1_schedule_ir_permute(f, 0, n, w.order, w.place, scratch));
-    if (ready && order != 0 && n != 0)
+    if (ready && order != NULL)
     {
-        memcpy(order, w.order, (uint64_t)n * sizeof(uint32_t));
+        if (stats->segments != 0)
+        {
+            memcpy(order, w.order, (uint64_t)n * sizeof(uint32_t));
+        }
+        else
+        {
+            for (uint32_t i = 0; i < n; i += 1)
+            {
+                order[i] = i;
+            }
+        }
     }
     arena_pop_to(scratch, mark);
     if (!ready)
@@ -594,6 +623,8 @@ struct Tier1SinkIrWork
     uint64_t* pure;
     uint64_t* barriers;
     uint64_t* phis;
+    // A bit per instruction: a value some phi takes.
+    uint64_t* passed;
     uint64_t* moved;
     Tier1SinkIrTree* trees;
     uint32_t capacity;
@@ -683,14 +714,22 @@ static uint64_t tier1_sink_ir_readers(const IrFunction* f, uint32_t from, uint32
 }
 
 // The value `v` comes from: through the set's operations of one value operand (and constants), at most
-// BUSTER_TIER1_SINK_FOLLOW of them, the first value that isn't one.
+// BUSTER_TIER1_SINK_FOLLOW of them, the first value that isn't one. An address with an index goes on through its base, and
+// comes from where that does where it is a dispatch's join, a phi of at least BUSTER_TIER1_SINK_JOINS values (#2553):
+// Lua's OP_JMP moves pc by its instruction's offset, `lea (%r15,%rax,4),%r15`, and that pc is still the dispatch's.
+// Otherwise the address is its own origin, as an address with an index always was: a loop's pointer advanced by a
+// variable amount stays its own, since through any base speedtest1's `zHdr` and `bufpt` sank and spilled other values.
 static uint32_t tier1_sink_ir_origin(const IrFunction* f, uint32_t v)
 {
     uint32_t value = v;
+    uint32_t indexed = BUSTER_IR_NONE;
     bool walking = true;
     for (uint32_t step = 0; walking && step < BUSTER_TIER1_SINK_FOLLOW; step += 1)
     {
-        const uint32_t mask = tier1_sink_ir_operations[f->op[value]] != 0 ? ir_value_mask(f, value) : 0;
+        const bool address = f->op[value] == IR_ADDRESS;
+        const uint32_t mask = tier1_sink_ir_operations[f->op[value]] == 0 ? 0 : address ? 1u : ir_value_mask(f, value);
+        const bool index = address && (ir_value_mask(f, value) & 2u) != 0 && f->op[f->b[value]] != IR_CONST && f->op[f->b[value]] != IR_UNDEF;
+        indexed = index && indexed == BUSTER_IR_NONE ? value : indexed;
         uint32_t operand = BUSTER_IR_NONE;
         uint32_t operands = 0;
         for (uint32_t p = 0; p < 3; p += 1)
@@ -703,7 +742,8 @@ static uint32_t tier1_sink_ir_origin(const IrFunction* f, uint32_t v)
         walking = operands == 1;
         value = walking ? operand : value;
     }
-    return value;
+    const bool dispatched = f->op[value] == IR_PHI && f->b[value] >= BUSTER_TIER1_SINK_JOINS;
+    return indexed != BUSTER_IR_NONE && !dispatched ? indexed : value;
 }
 
 // Whether phi `join` has, among its first BUSTER_TIER1_SINK_WINDOW incoming values, one that comes from `origin`
@@ -728,8 +768,15 @@ static bool tier1_sink_ir_joins(const IrFunction* f, uint32_t join, uint32_t ori
 //   dispatch's: Lua's `l_tforloop` joins OP_TFORCALL's `pc + 1` with the dispatch's pc, which OP_TFORCALL's own pc joins
 //   with OP_TFORPREP's jump (#2782). Two loops' phis sharing an initial value share no register: with any phi as the
 //   source, luaH_getshortstr ran 10 M more instructions on Lua's scripts.
-// The phi's register is then `a`'s.
-static bool tier1_sink_ir_family(const IrFunction* f, uint32_t a, uint32_t phi, uint32_t root)
+// The phi's register is then `a`'s. Or `a` comes from a load, no phi takes it or that load, and the phi is a dispatch's
+// join, of at least BUSTER_TIER1_SINK_JOINS values (#2553): no successor of `a` wants its register, and the dispatch's
+// handlers, which take the phi's values, set its register before such a block, which the allocator then gives `a`
+// through the expression's tie (tier1_cfg_ties). Lua's `startfunc`, laid out after the dispatch loop, loads pc from the
+// call's frame, so that its first fetch's pc + 4 took another register than pc's, and every call and return rotated pc,
+// base and i through the scratch register into the dispatch's places. A loop's phi of two values has no register yet
+// where such a load comes before it: speedtest1's sqlite3GenerateColumnNames doubled a count in place, and its loop
+// swapped the count at every exit.
+static bool tier1_sink_ir_family(const IrFunction* f, const Tier1SinkIrWork* w, uint32_t a, uint32_t phi, uint32_t root)
 {
     const uint32_t origin = tier1_sink_ir_origin(f, a);
     // Where the values `a`'s phi joins come from, where `a` comes from a phi.
@@ -739,7 +786,7 @@ static bool tier1_sink_ir_family(const IrFunction* f, uint32_t a, uint32_t phi, 
     {
         sources[p] = tier1_sink_ir_origin(f, f->extra[f->a[origin] + p * 2 + 1]);
     }
-    bool family = origin == phi;
+    bool family = origin == phi || (f->b[phi] >= BUSTER_TIER1_SINK_JOINS && f->op[origin] == IR_LOAD && !tier1_sink_ir_bit(w->passed, a) && !tier1_sink_ir_bit(w->passed, origin));
     for (uint32_t p = 0; !family && p < count; p += 1)
     {
         family = sources[p] == phi || (sources[p] != origin && f->op[sources[p]] == IR_PHI && tier1_sink_ir_joins(f, sources[p], phi));
@@ -801,7 +848,7 @@ static void tier1_sink_ir_candidate(const IrFunction* f, Tier1SinkIrWork* w, uin
     // `a` is of the phi's family (tier1_sink_ir_family): the register the expression's result wants is the phi's, which
     // `a` holds. Where another value wants `a`'s register more, as a list's `p = p->next` beside `pp = &p->next` does,
     // the expression keeps its place.
-    valid = valid && leaf != BUSTER_IR_NONE && tier1_sink_ir_family(f, leaf, phi, root);
+    valid = valid && leaf != BUSTER_IR_NONE && tier1_sink_ir_family(f, w, leaf, phi, root);
     // `a`'s readers after the root, and the readers of those of the set, as selection folds them into their consumers:
     // the last of them is the anchor.
     uint32_t members[BUSTER_TIER1_SINK_NODES];
@@ -875,15 +922,25 @@ static __attribute__((unused)) IrError tier1_schedule_ir_sink(IrFunction* f, Are
         .pure = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
         .barriers = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
         .phis = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
+        .passed = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
         .moved = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
         .capacity = n < BUSTER_TIER1_SINK_TREES ? n : BUSTER_TIER1_SINK_TREES,
     };
     w.trees = BUSTER_ARENA_PUSH_ARRAY(scratch, Tier1SinkIrTree, (uint64_t)w.capacity + 1);
-    bool ready = w.pure != 0 && w.barriers != 0 && w.phis != 0 && w.moved != 0 && w.trees != 0;
+    bool ready = w.pure != 0 && w.barriers != 0 && w.phis != 0 && w.passed != 0 && w.moved != 0 && w.trees != 0;
     if (ready && n != 0)
     {
         memset(w.moved, 0, words * sizeof(uint64_t));
         tier1_sink_ir_classify(f, w.pure, w.barriers, w.phis);
+        memset(w.passed, 0, words * sizeof(uint64_t));
+        for (uint32_t phi = tier1_sink_ir_next(w.phis, 0, n); phi < n; phi = tier1_sink_ir_next(w.phis, phi + 1, n))
+        {
+            for (uint32_t p = 0; p < f->b[phi]; p += 1)
+            {
+                const uint32_t value = f->extra[f->a[phi] + p * 2 + 1];
+                w.passed[value < n ? value / 64 : 0] |= value < n ? UINT64_C(1) << (value % 64) : 0;
+            }
+        }
         // Each phi's incoming values of the set, in place order: a value that already moved, as another phi's, stays.
         for (uint32_t phi = tier1_sink_ir_next(w.phis, 0, n); phi < n; phi = tier1_sink_ir_next(w.phis, phi + 1, n))
         {

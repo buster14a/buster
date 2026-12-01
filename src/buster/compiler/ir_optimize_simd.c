@@ -10,20 +10,20 @@
 // carries no FENV_ACCESS state, so a lane folds when its result is exact (every rounding agrees), no operand is
 // subnormal and the result isn't. A NaN operand decides its lane whatever the controls: x86's rule, the first
 // operand's quieted where both are NaNs; an invalid operation gives the default NaN. A comparison folds unless a
-// lane without a NaN has a subnormal operand. The rewrite keeps the original row for its flags and traps. Neither path
-// reads or writes the compiler's own MXCSR: the scalar twin is integer arithmetic, and the vector path rounds down and
-// up by embedded rounding with exceptions suppressed, refusing a zero that only the host's FTZ could have made.
+// lane without a NaN has a subnormal operand. The rewrite keeps the original row for its flags and traps. The folds never
+// read or write the compiler's own MXCSR: they are integer arithmetic, a lane at a time (#2924 removed their embedded-
+// rounding vector form with the optimizer's vector passes).
+// FMA and numeric conversions use the stricter exact-and-quiet rule: NaNs, subnormal operands, inexact results and
+// invalid conversions stay at run time. FMA forms its product and sum before the one representability check. Their
+// original rows remain roots like the other vector floating rows, even when a constant replaces their users.
 // Layout: ir_optimize_simd_effect, ir_optimize_simd_storage, ir_optimize_simd_value, ir_optimize_simd_meet,
 // ir_optimize_simd_float_encode, ir_optimize_simd_float_lane, ir_optimize_simd_float_compare,
-// ir_optimize_simd_float_vector, ir_optimize_simd_float, ir_optimize_simd_fold, ir_optimize_simd_transfer,
+// ir_optimize_simd_float, ir_optimize_simd_shift_bytes, ir_optimize_simd_shift, ir_optimize_simd_fold, ir_optimize_simd_transfer,
 // ir_optimize_simd_visit.
 
 static bool ir_optimize_simd_effect(const IrFunction* f, uint32_t i)
 {
-    const uint32_t op = f->op[i];
-    const bool result = f->flags[i] >= IR_SIMD_LANE_F32 &&
-                        (op == IR_VCMP || op == IR_FADD || op == IR_FSUB || op == IR_FMUL || op == IR_FDIV);
-    return result;
+    return f->flags[i] >= IR_SIMD_LANE_F32 && (ir_optimize_effects[f->op[i]] & IROPT_SIMD_EFFECT) != 0;
 }
 
 static bool ir_optimize_simd_storage(IrOptimizeWork* work)
@@ -115,7 +115,94 @@ static bool ir_optimize_simd_float_encode(uint64_t sign, unsigned __int128 m, in
     return result;
 }
 
-// One floating lane by integer arithmetic alone (the scalar twin and the vector path's oracle): whether every floating
+// The unrounded a*b+c of normal operands and signed zeros. The product has at most 106 significant bits. Remove
+// powers of two before aligning it with c, so exact cancellation can leave a result that no rounded multiply has.
+// If the higher exponent needs more than 127 bits, the lower, odd significand (at most 106 bits) cannot cancel its
+// high bits enough to fit f64's 53 bits. The two shifted magnitudes otherwise sum in 128 bits without overflow.
+static bool ir_optimize_simd_float_fma(uint64_t a, uint64_t b, uint64_t c, uint32_t width, uint64_t* value)
+{
+    const uint32_t precision = width == 32 ? 24 : 53;
+    const int32_t bias = width == 32 ? 127 : 1023;
+    const uint64_t sign = UINT64_C(1) << (width - 1);
+    const uint64_t fraction = (UINT64_C(1) << (precision - 1)) - 1;
+    const uint64_t exponent = (sign - 1) & ~fraction;
+    const uint64_t a_magnitude = a & ~sign;
+    const uint64_t b_magnitude = b & ~sign;
+    const uint64_t c_magnitude = c & ~sign;
+    const bool nan = a_magnitude > exponent || b_magnitude > exponent || c_magnitude > exponent;
+    const bool subnormal = (a_magnitude != 0 && (a & exponent) == 0) || (b_magnitude != 0 && (b & exponent) == 0) ||
+                           (c_magnitude != 0 && (c & exponent) == 0);
+    const bool product_infinite = a_magnitude == exponent || b_magnitude == exponent;
+    const bool product_zero = a_magnitude == 0 || b_magnitude == 0;
+    const bool c_infinite = c_magnitude == exponent;
+    const uint64_t product_sign = (a ^ b) & sign;
+    const uint64_t c_sign = c & sign;
+    bool result = !nan && !subnormal;
+    uint64_t bits = 0;
+    if (result && product_infinite)
+    {
+        result = !product_zero && !(c_infinite && product_sign != c_sign);
+        bits = product_sign | exponent;
+    }
+    else if (result && c_infinite)
+    {
+        bits = c;
+    }
+    else if (result && product_zero)
+    {
+        // Opposite signed zeros add to -0 only when rounding down.
+        result = c_magnitude != 0 || product_sign == c_sign;
+        bits = c;
+    }
+    else if (result)
+    {
+        const unsigned __int128 a_m = (a & fraction) | (fraction + 1);
+        const unsigned __int128 b_m = (b & fraction) | (fraction + 1);
+        const unsigned __int128 product = a_m * b_m;
+        const int32_t a_e = (int32_t)((a & exponent) >> (precision - 1)) - bias - (int32_t)(precision - 1);
+        const int32_t b_e = (int32_t)((b & exponent) >> (precision - 1)) - bias - (int32_t)(precision - 1);
+        if (c_magnitude == 0)
+        {
+            result = ir_optimize_simd_float_encode(product_sign, product, a_e + b_e, width, &bits);
+        }
+        else
+        {
+            const uint64_t product_low = (uint64_t)product;
+            const uint32_t product_trailing = product_low != 0 ? (uint32_t)__builtin_ctzll(product_low) : 64 + (uint32_t)__builtin_ctzll((uint64_t)(product >> 64));
+            const unsigned __int128 product_m = product >> product_trailing;
+            const int32_t product_e = a_e + b_e + (int32_t)product_trailing;
+            const uint64_t c_m = (c & fraction) | (fraction + 1);
+            const uint32_t c_trailing = (uint32_t)__builtin_ctzll(c_m);
+            const unsigned __int128 addend_m = c_m >> c_trailing;
+            const int32_t addend_e = (int32_t)((c & exponent) >> (precision - 1)) - bias - (int32_t)(precision - 1) + (int32_t)c_trailing;
+            const bool product_higher = product_e >= addend_e;
+            const uint32_t distance = (uint32_t)(product_higher ? product_e - addend_e : addend_e - product_e);
+            const unsigned __int128 higher = product_higher ? product_m : addend_m;
+            const unsigned __int128 lower = product_higher ? addend_m : product_m;
+            const uint64_t high = (uint64_t)(higher >> 64);
+            const uint32_t length = high != 0 ? 128 - (uint32_t)__builtin_clzll(high) : 64 - (uint32_t)__builtin_clzll((uint64_t)higher);
+            result = distance <= 127 - length;
+            if (result)
+            {
+                const unsigned __int128 shifted = higher << distance;
+                const bool same_sign = product_sign == c_sign;
+                const unsigned __int128 magnitude = same_sign ? shifted + lower : shifted >= lower ? shifted - lower : lower - shifted;
+                const uint64_t higher_sign = product_higher ? product_sign : c_sign;
+                const uint64_t lower_sign = product_higher ? c_sign : product_sign;
+                const uint64_t sum_sign = same_sign || shifted >= lower ? higher_sign : lower_sign;
+                // A nonzero cancellation is exact only if its surviving bits fit. Zero's sign depends on rounding.
+                result = magnitude != 0 && ir_optimize_simd_float_encode(sum_sign, magnitude, product_higher ? addend_e : product_e, width, &bits);
+            }
+        }
+    }
+    if (result)
+    {
+        *value = bits;
+    }
+    return result;
+}
+
+// One floating lane by integer arithmetic alone: whether every floating
 // environment gives it the same bits, and those bits. A normal operand is M·2^e with M of the format's precision.
 static bool ir_optimize_simd_float_lane(uint32_t op, uint64_t a, uint64_t b, uint32_t width, uint64_t* value)
 {
@@ -260,218 +347,85 @@ static bool ir_optimize_simd_float_compare(uint64_t a, uint64_t b, uint32_t widt
     return result;
 }
 
-// Every lane at once (`bits` / `width` of them; the rest of the 512 bits stay zero). The arithmetic rounds down and up
-// by embedded rounding, which ignores MXCSR's rounding control and, with exceptions suppressed, sets no flag and
-// traps on none; a lane is exact where the two agree. Comparisons are integer operations on the bits. The host's own FTZ and DAZ still apply: a subnormal operand's
-// lane is refused whatever DAZ made of it, and a zero is refused unless an operand makes it exact, since FTZ flushes
-// a tiny result in both directions alike. NaNs are rebuilt by x86's rule from the operands afterwards, so that the
-// host compiler's commuting an addition's or a multiplication's operands can't choose the other payload.
-static bool ir_optimize_simd_float_vector(uint32_t op, uint32_t width, uint32_t bits, uint32_t predicate, const IrSimdValue* left, const IrSimdValue* right, IrSimdValue* output)
-{
-    const __m512i a = _mm512_loadu_si512(left);
-    const __m512i b = _mm512_loadu_si512(right);
-    const __m512i sign = width == 32 ? _mm512_set1_epi32((int32_t)UINT32_C(0x80000000)) : _mm512_set1_epi64((int64_t)UINT64_C(0x8000000000000000));
-    // A magnitude above the exponent field's is a NaN.
-    const __m512i exponent = width == 32 ? _mm512_set1_epi32(0x7f800000) : _mm512_set1_epi64(INT64_C(0x7ff0000000000000));
-    const __m512i quiet = width == 32 ? _mm512_set1_epi32(0x00400000) : _mm512_set1_epi64(INT64_C(0x0008000000000000));
-    const __m512i a_magnitude = _mm512_andnot_si512(sign, a);
-    const __m512i b_magnitude = _mm512_andnot_si512(sign, b);
-    const __m512i a_exponent = _mm512_and_si512(a, exponent);
-    const __m512i b_exponent = _mm512_and_si512(b, exponent);
-    const __mmask16 valid = (__mmask16)((UINT32_C(1) << (bits / width)) - 1);
-    __mmask16 a_nan;
-    __mmask16 b_nan;
-    __mmask16 a_zero;
-    __mmask16 b_zero;
-    __mmask16 b_infinite;
-    __mmask16 subnormal;
-    if (width == 32)
-    {
-        a_nan = _mm512_cmpgt_epu32_mask(a_magnitude, exponent);
-        b_nan = _mm512_cmpgt_epu32_mask(b_magnitude, exponent);
-        a_zero = _mm512_testn_epi32_mask(a_magnitude, a_magnitude);
-        b_zero = _mm512_testn_epi32_mask(b_magnitude, b_magnitude);
-        b_infinite = _mm512_cmpeq_epi32_mask(b_magnitude, exponent);
-        subnormal = (_mm512_testn_epi32_mask(a_exponent, a_exponent) & (__mmask16)~a_zero) | (_mm512_testn_epi32_mask(b_exponent, b_exponent) & (__mmask16)~b_zero);
-    }
-    else
-    {
-        a_nan = _mm512_cmpgt_epu64_mask(a_magnitude, exponent);
-        b_nan = _mm512_cmpgt_epu64_mask(b_magnitude, exponent);
-        a_zero = _mm512_testn_epi64_mask(a_magnitude, a_magnitude);
-        b_zero = _mm512_testn_epi64_mask(b_magnitude, b_magnitude);
-        b_infinite = _mm512_cmpeq_epi64_mask(b_magnitude, exponent);
-        subnormal = (_mm512_testn_epi64_mask(a_exponent, a_exponent) & (__mmask8)~a_zero) | (_mm512_testn_epi64_mask(b_exponent, b_exponent) & (__mmask8)~b_zero);
-    }
-    const __mmask16 nan = a_nan | b_nan;
-    __mmask16 refused = subnormal & (__mmask16)~nan;
-    __m512i staged;
-    if (op == IR_VCMP)
-    {
-        // C's predicates from the bits, as ir_optimize_simd_float_compare orders them: Clang drops a comparison's
-        // suppressed exceptions, which would set the compiler's own invalid flag, and DAZ would read a subnormal as zero.
-        __mmask16 equal;
-        __mmask16 less;
-        __mmask16 greater;
-        if (width == 32)
-        {
-            const __m512i a_key = _mm512_xor_si512(a, _mm512_or_si512(_mm512_srai_epi32(a, 31), sign));
-            const __m512i b_key = _mm512_xor_si512(b, _mm512_or_si512(_mm512_srai_epi32(b, 31), sign));
-            const __m512i either = _mm512_andnot_si512(sign, _mm512_or_si512(a, b));
-            equal = _mm512_cmpeq_epi32_mask(a, b) | _mm512_testn_epi32_mask(either, either);
-            less = _mm512_cmplt_epu32_mask(a_key, b_key);
-            greater = _mm512_cmpgt_epu32_mask(a_key, b_key);
-        }
-        else
-        {
-            const __m512i a_key = _mm512_xor_si512(a, _mm512_or_si512(_mm512_srai_epi64(a, 63), sign));
-            const __m512i b_key = _mm512_xor_si512(b, _mm512_or_si512(_mm512_srai_epi64(b, 63), sign));
-            const __m512i either = _mm512_andnot_si512(sign, _mm512_or_si512(a, b));
-            equal = _mm512_cmpeq_epi64_mask(a, b) | _mm512_testn_epi64_mask(either, either);
-            less = _mm512_cmplt_epu64_mask(a_key, b_key);
-            greater = _mm512_cmpgt_epu64_mask(a_key, b_key);
-        }
-        const __mmask16 ordered = (__mmask16)~nan;
-        __mmask16 compared = 0;
-        switch (predicate)
-        {
-            case IR_EQ: compared = ordered & equal; break;
-            case IR_NE: compared = nan | (__mmask16)~equal; break;
-            case IR_LT: compared = ordered & (__mmask16)~equal & less; break;
-            case IR_LE: compared = ordered & (equal | less); break;
-            case IR_GT: compared = ordered & (__mmask16)~equal & greater; break;
-            case IR_GE: compared = ordered & (equal | greater); break;
-            default: refused = valid; break;
-        }
-        staged = _mm512_zextsi128_si512(_mm_cvtsi32_si128((int32_t)(compared & valid)));
-    }
-    else
-    {
-        __m512i down;
-        __m512i up;
-        if (width == 32)
-        {
-            const __m512 x = _mm512_castsi512_ps(a);
-            const __m512 y = _mm512_castsi512_ps(b);
-            if (op == IR_FADD)
-            {
-                down = _mm512_castps_si512(_mm512_maskz_add_round_ps(valid, x, y, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
-                up = _mm512_castps_si512(_mm512_maskz_add_round_ps(valid, x, y, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
-            }
-            else if (op == IR_FSUB)
-            {
-                down = _mm512_castps_si512(_mm512_maskz_sub_round_ps(valid, x, y, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
-                up = _mm512_castps_si512(_mm512_maskz_sub_round_ps(valid, x, y, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
-            }
-            else if (op == IR_FMUL)
-            {
-                down = _mm512_castps_si512(_mm512_maskz_mul_round_ps(valid, x, y, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
-                up = _mm512_castps_si512(_mm512_maskz_mul_round_ps(valid, x, y, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
-            }
-            else
-            {
-                down = _mm512_castps_si512(_mm512_maskz_div_round_ps(valid, x, y, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
-                up = _mm512_castps_si512(_mm512_maskz_div_round_ps(valid, x, y, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
-            }
-        }
-        else
-        {
-            const __m512d x = _mm512_castsi512_pd(a);
-            const __m512d y = _mm512_castsi512_pd(b);
-            const __mmask8 lanes = (__mmask8)valid;
-            if (op == IR_FADD)
-            {
-                down = _mm512_castpd_si512(_mm512_maskz_add_round_pd(lanes, x, y, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
-                up = _mm512_castpd_si512(_mm512_maskz_add_round_pd(lanes, x, y, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
-            }
-            else if (op == IR_FSUB)
-            {
-                down = _mm512_castpd_si512(_mm512_maskz_sub_round_pd(lanes, x, y, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
-                up = _mm512_castpd_si512(_mm512_maskz_sub_round_pd(lanes, x, y, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
-            }
-            else if (op == IR_FMUL)
-            {
-                down = _mm512_castpd_si512(_mm512_maskz_mul_round_pd(lanes, x, y, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
-                up = _mm512_castpd_si512(_mm512_maskz_mul_round_pd(lanes, x, y, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
-            }
-            else
-            {
-                down = _mm512_castpd_si512(_mm512_maskz_div_round_pd(lanes, x, y, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC));
-                up = _mm512_castpd_si512(_mm512_maskz_div_round_pd(lanes, x, y, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC));
-            }
-        }
-        const __m512i magnitude = _mm512_andnot_si512(sign, down);
-        const __m512i down_exponent = _mm512_and_si512(down, exponent);
-        // A zero is exact by an operand alone: a sum of two zeros, a product with one, 0/b or a/inf.
-        const __mmask16 exact_zero = a_zero | b_zero | (op == IR_FDIV ? b_infinite : 0);
-        __mmask16 inexact;
-        __mmask16 tiny;
-        if (width == 32)
-        {
-            inexact = _mm512_cmpneq_epi32_mask(down, up);
-            const __mmask16 zero = _mm512_testn_epi32_mask(magnitude, magnitude);
-            tiny = (_mm512_testn_epi32_mask(down_exponent, down_exponent) & (__mmask16)~zero) | (zero & (__mmask16)~exact_zero);
-        }
-        else
-        {
-            inexact = _mm512_cmpneq_epi64_mask(down, up);
-            const __mmask8 zero = _mm512_testn_epi64_mask(magnitude, magnitude);
-            tiny = (_mm512_testn_epi64_mask(down_exponent, down_exponent) & (__mmask8)~zero) | (zero & (__mmask8)~exact_zero);
-        }
-        refused |= (inexact | tiny) & (__mmask16)~nan;
-        const __m512i first = width == 32 ? _mm512_mask_blend_epi32(a_nan, b, a) : _mm512_mask_blend_epi64((__mmask8)a_nan, b, a);
-        const __m512i propagated = _mm512_or_si512(first, quiet);
-        staged = width == 32 ? _mm512_mask_mov_epi32(down, nan & valid, propagated) : _mm512_mask_mov_epi64(down, (__mmask8)(nan & valid), propagated);
-    }
-    const bool result = (refused & valid) == 0;
-    if (result)
-    {
-        _mm512_storeu_si512(output, staged);
-    }
-    return result;
-}
-
 // A floating operation's or comparison's lanes, or false where one of them depends on the floating environment.
-static bool ir_optimize_simd_float(uint32_t op, uint32_t width, uint32_t bits, uint32_t predicate, const IrSimdValue* left, const IrSimdValue* right, bool scalar, IrSimdValue* output)
+static bool ir_optimize_simd_float(uint32_t op, uint32_t width, uint32_t bits, uint32_t predicate, const IrSimdValue* left, const IrSimdValue* right, IrSimdValue* output)
 {
     bool result = true;
-    if (!scalar)
+    const uint64_t exponent = width == 32 ? UINT64_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
+    const uint64_t fraction = width == 32 ? UINT64_C(0x007fffff) : UINT64_C(0x000fffffffffffff);
+    IrSimdValue staged = { 0 };
+    for (uint32_t lane = 0; result && lane < bits / width; lane += 1)
     {
-        result = ir_optimize_simd_float_vector(op, width, bits, predicate, left, right, output);
+        const uint64_t a = ir_simd_lane_read(left, width, lane);
+        const uint64_t b = ir_simd_lane_read(right, width, lane);
+        if (op == IR_VCMP)
+        {
+            const bool a_nan = (a & exponent) == exponent && (a & fraction) != 0;
+            const bool b_nan = (b & exponent) == exponent && (b & fraction) != 0;
+            const bool subnormal = ((a & exponent) == 0 && (a & fraction) != 0) || ((b & exponent) == 0 && (b & fraction) != 0);
+            result = (a_nan || b_nan || !subnormal) && predicate <= IR_GE;
+            staged.words[0] |= (uint64_t)ir_optimize_simd_float_compare(a, b, width, predicate) << lane;
+        }
+        else
+        {
+            uint64_t value = 0;
+            result = ir_optimize_simd_float_lane(op, a, b, width, &value);
+            ir_simd_lane_write(&staged, width, lane, value);
+        }
     }
-    else
+    if (result)
     {
-        const uint64_t exponent = width == 32 ? UINT64_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
-        const uint64_t fraction = width == 32 ? UINT64_C(0x007fffff) : UINT64_C(0x000fffffffffffff);
-        IrSimdValue staged = { 0 };
-        for (uint32_t lane = 0; result && lane < bits / width; lane += 1)
-        {
-            const uint64_t a = ir_simd_lane_read(left, width, lane);
-            const uint64_t b = ir_simd_lane_read(right, width, lane);
-            if (op == IR_VCMP)
-            {
-                const bool a_nan = (a & exponent) == exponent && (a & fraction) != 0;
-                const bool b_nan = (b & exponent) == exponent && (b & fraction) != 0;
-                const bool subnormal = ((a & exponent) == 0 && (a & fraction) != 0) || ((b & exponent) == 0 && (b & fraction) != 0);
-                result = (a_nan || b_nan || !subnormal) && predicate <= IR_GE;
-                staged.words[0] |= (uint64_t)ir_optimize_simd_float_compare(a, b, width, predicate) << lane;
-            }
-            else
-            {
-                uint64_t value = 0;
-                result = ir_optimize_simd_float_lane(op, a, b, width, &value);
-                ir_simd_lane_write(&staged, width, lane, value);
-            }
-        }
-        if (result)
-        {
-            *output = staged;
-        }
+        *output = staged;
     }
     return result;
 }
 
-static bool ir_optimize_simd_fold(const IrFunction* f, uint32_t i, const IrSimdValue operands[3], bool scalar, IrSimdValue* output)
+static __m512i ir_optimize_simd_shift_bytes(uint32_t op, __m512i value, __m512i amount)
+{
+    const __m512i low_byte = _mm512_set1_epi16(0xff);
+    const __m512i low_amount = _mm512_and_si512(amount, low_byte);
+    const __m512i high_amount = _mm512_srli_epi16(amount, 8);
+    __m512i low;
+    __m512i high;
+    // Shift each byte in a word independently. Word shifts already give zero or sign fill for every large count.
+    if (op == IR_SHL)
+    {
+        low = _mm512_sllv_epi16(value, low_amount);
+        high = _mm512_sllv_epi16(_mm512_andnot_si512(low_byte, value), high_amount);
+    }
+    else if (op == IR_LSHR)
+    {
+        low = _mm512_srlv_epi16(_mm512_and_si512(value, low_byte), low_amount);
+        high = _mm512_slli_epi16(_mm512_srlv_epi16(_mm512_srli_epi16(value, 8), high_amount), 8);
+    }
+    else
+    {
+        low = _mm512_srav_epi16(_mm512_srai_epi16(_mm512_slli_epi16(value, 8), 8), low_amount);
+        high = _mm512_slli_epi16(_mm512_srav_epi16(_mm512_srai_epi16(value, 8), high_amount), 8);
+    }
+    return _mm512_mask_blend_epi8(UINT64_C(0xaaaaaaaaaaaaaaaa), low, high);
+}
+
+static __m512i ir_optimize_simd_shift(uint32_t op, uint32_t width, __m512i value, __m512i amount)
+{
+    __m512i shifted;
+    switch (width)
+    {
+        case 8: shifted = ir_optimize_simd_shift_bytes(op, value, amount); break;
+        case 16:
+            shifted = op == IR_SHL ? _mm512_sllv_epi16(value, amount) : op == IR_LSHR ? _mm512_srlv_epi16(value, amount) : _mm512_srav_epi16(value, amount);
+            break;
+        case 32:
+            shifted = op == IR_SHL ? _mm512_sllv_epi32(value, amount) : op == IR_LSHR ? _mm512_srlv_epi32(value, amount) : _mm512_srav_epi32(value, amount);
+            break;
+        default:
+            shifted = op == IR_SHL ? _mm512_sllv_epi64(value, amount) : op == IR_LSHR ? _mm512_srlv_epi64(value, amount) : _mm512_srav_epi64(value, amount);
+            break;
+    }
+    return shifted;
+}
+
+static bool ir_optimize_simd_fold(const IrFunction* f, uint32_t i, const IrSimdValue operands[3], IrSimdValue* output)
 {
     const uint32_t op = f->op[i];
     const uint32_t bits = ir_type_bits[f->type[op == IR_VCMP ? f->a[i] : i]];
@@ -480,7 +434,26 @@ static bool ir_optimize_simd_fold(const IrFunction* f, uint32_t i, const IrSimdV
     bool folded = true;
     if (f->flags[i] >= IR_SIMD_LANE_F32 && (op == IR_VCMP || op == IR_FADD || op == IR_FSUB || op == IR_FMUL || op == IR_FDIV))
     {
-        folded = ir_optimize_simd_float(op, width, bits, op == IR_VCMP ? f->c[i] : IR_EQ, operands, operands + 1, scalar, &staged);
+        folded = ir_optimize_simd_float(op, width, bits, op == IR_VCMP ? f->c[i] : IR_EQ, operands, operands + 1, &staged);
+    }
+    else if (op == IR_FMA || op == IR_SITOFP || op == IR_UITOFP || op == IR_FPTOSI || op == IR_FPTOUI)
+    {
+        for (uint32_t lane = 0; folded && lane < bits / width; lane += 1)
+        {
+            const uint64_t a = ir_simd_lane_read(operands, width, lane);
+            uint64_t value = 0;
+            if (op == IR_FMA)
+            {
+                const uint64_t b = ir_simd_lane_read(operands + 1, width, lane);
+                const uint64_t c = ir_simd_lane_read(operands + 2, width, lane);
+                folded = ir_optimize_simd_float_fma(a, b, c, width, &value);
+            }
+            else
+            {
+                folded = ir_optimize_float_conversion(op, width, width, a, &value);
+            }
+            ir_simd_lane_write(&staged, width, lane, value);
+        }
     }
     else if (op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_NOT)
     {
@@ -493,11 +466,27 @@ static bool ir_optimize_simd_fold(const IrFunction* f, uint32_t i, const IrSimdV
     }
     else if (op == IR_VSELECT)
     {
-        for (uint32_t lane = 0; lane < bits / width; lane += 1)
+        const uint64_t mask = operands[0].words[0];
+        const __mmask8 words = (1u << (bits / 64)) - 1u;
+        const __m512i on = _mm512_loadu_si512(operands[1].words);
+        const __m512i off = _mm512_loadu_si512(operands[2].words);
+        __m512i selected;
+        switch (width)
         {
-            const uint32_t selected = (operands[0].words[0] & (UINT64_C(1) << lane)) != 0 ? 1 : 2;
-            ir_simd_lane_write(&staged, width, lane, ir_simd_lane_read(operands + selected, width, lane));
+            case 8: selected = _mm512_mask_blend_epi8(mask, off, on); break;
+            case 16: selected = _mm512_mask_blend_epi16(mask, off, on); break;
+            case 32: selected = _mm512_mask_blend_epi32(mask, off, on); break;
+            default: selected = _mm512_mask_blend_epi64(mask, off, on); break;
         }
+        _mm512_storeu_si512(staged.words, _mm512_maskz_mov_epi64(words, selected));
+    }
+    else if (op == IR_SHL || op == IR_LSHR || op == IR_ASHR)
+    {
+        const __mmask8 words = (1u << (bits / 64)) - 1u;
+        const __m512i value = _mm512_loadu_si512(operands[0].words);
+        const __m512i amount = _mm512_loadu_si512(operands[1].words);
+        const __m512i shifted = ir_optimize_simd_shift(op, width, value, amount);
+        _mm512_storeu_si512(staged.words, _mm512_maskz_mov_epi64(words, shifted));
     }
     else
     {
@@ -530,23 +519,13 @@ static bool ir_optimize_simd_fold(const IrFunction* f, uint32_t i, const IrSimdV
             uint64_t left[BUSTER_IR_OPTIMIZE_BATCH];
             uint64_t right[BUSTER_IR_OPTIMIZE_BATCH];
             uint64_t values[BUSTER_IR_OPTIMIZE_BATCH] = { 0 };
-            uint16_t active = 0;
+            const uint16_t active = (1u << count) - 1u;
             for (uint32_t lane = 0; lane < count; lane += 1)
             {
                 operations[lane] = operation;
                 widths[lane] = width;
                 left[lane] = ir_simd_lane_read(operands + (swap ? 1 : 0), width, first + lane);
                 right[lane] = ir_simd_lane_read(operands + (swap ? 0 : 1), width, first + lane);
-                const bool shift = op == IR_SHL || op == IR_LSHR || op == IR_ASHR;
-                if (shift && right[lane] >= width)
-                {
-                    const bool negative = (left[lane] & (UINT64_C(1) << (width - 1))) != 0;
-                    values[lane] = op == IR_ASHR && negative ? UINT64_MAX >> (64 - width) : 0;
-                }
-                else
-                {
-                    active |= UINT32_C(1) << lane;
-                }
             }
             const IrOptimizeFoldBatch batch = {
                 .count = count,
@@ -556,7 +535,7 @@ static bool ir_optimize_simd_fold(const IrFunction* f, uint32_t i, const IrSimdV
                 .right = right,
                 .result = values,
             };
-            const uint16_t done = scalar ? ir_optimize_fold_scalar(batch, active) : ir_optimize_fold_vector(batch, active);
+            const uint16_t done = ir_optimize_fold_batch(batch, active);
             folded = done == active;
             for (uint32_t lane = 0; lane < count; lane += 1)
             {
@@ -777,7 +756,7 @@ static uint8_t ir_optimize_simd_transfer(const IrOptimizeWork* work, uint32_t i,
     }
     else if (op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_NOT ||
              op == IR_SHL || op == IR_LSHR || op == IR_ASHR || op == IR_FADD || op == IR_FSUB || op == IR_FMUL || op == IR_FDIV ||
-             op == IR_VCMP || op == IR_VSELECT)
+             op == IR_FMA || op == IR_SITOFP || op == IR_UITOFP || op == IR_FPTOSI || op == IR_FPTOUI || op == IR_VCMP || op == IR_VSELECT)
     {
         const uint32_t mask = ir_value_mask(f, i);
         const uint32_t ids[3] = { a, b, f->c[i] };
@@ -799,7 +778,7 @@ static uint8_t ir_optimize_simd_transfer(const IrOptimizeWork* work, uint32_t i,
         }
         if (!overdefined)
         {
-            result = unknown ? IROPT_UNKNOWN : ir_optimize_simd_fold(f, i, operands, work->scalar, value) ? IROPT_CONSTANT : IROPT_OVERDEFINED;
+            result = unknown ? IROPT_UNKNOWN : ir_optimize_simd_fold(f, i, operands, value) ? IROPT_CONSTANT : IROPT_OVERDEFINED;
         }
     }
     return result;

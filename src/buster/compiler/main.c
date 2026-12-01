@@ -194,6 +194,9 @@ int run_lane_benchmark(int argc, char** argv);
 int run_dataflow_benchmark(int argc, char** argv);
 // The tier-neutral emission metadata protocol's tests, for test-emission-metadata.
 int run_emission_metadata_tests(int argc, char** argv);
+// Fused AVX-512 direct-to-ELF64 C17 compiler (#2850).
+#include "buster/compiler/c_direct.h"
+#include "buster/compiler/c_tape.h"
 
 // Entry-rooted dominance, frontiers and natural loops over borrowed CFG columns.
 #if BUSTER_BACKEND_CONSUMER
@@ -454,6 +457,20 @@ int run_branch_sizing_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
 #include "buster/compiler/assembler_benchmark.c"
 #endif
+// The tier-neutral source and frame events and their resolution against a final layout (#1056), shared by assembly
+// presentation and the frame emitters below.
+#include "buster/compiler/emission_metadata.c"
+
+// The assembly sink (#1362): a unit of the link representation as GNU as's AT&T source, from the emission's symbolic view
+// (the link and each function's sized records), which -S writes (the emission keeps the records for it), and its
+// tests, for the test-assembly-output command, which take the assembler's matcher for their fixtures' records and its
+// tests' GNU as comparison.
+#if BUSTER_BACKEND_CONSUMER || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
+#include "buster/compiler/assembly_output.c"
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
+#include "buster/compiler/assembly_output_test.c"
+#endif
 
 #include "buster/compiler/x86_semantics_test.c"
 // The Zen 5 model's harness and tests (#181), whose fixtures come from the form table and the effects tables, and
@@ -504,8 +521,8 @@ int run_type_benchmark(int argc, char** argv);
 // their unit or in another, moved them by any number of bytes. In their section, only the checker's own code moves
 // them. Its tests and the builtins' actions, which the driver seldom runs, stay in .text.
 // BUSTER_CHECKER_OFFSET (0 unless BUSTER_BUILD_DEFINES sets it: a multiple of 16 below a page) starts the checker's
-// code that many bytes into its page, after int3 padding. Builds of one tree at several offsets sample where its hot
-// loops fall, which ./build.sh shifts can't: it moves units' .text, never this section (#1233, docs/profiling.md).
+// code that many bytes into its page, after int3 padding. Ordinary ./build.sh shifts moves units' .text;
+// shifts --checker-placements moves this section's checker unit at link time (#1312, docs/commands/build.md).
 #ifndef BUSTER_CHECKER_OFFSET
 #define BUSTER_CHECKER_OFFSET 0
 #endif
@@ -573,10 +590,6 @@ int run_builtin_benchmark(int argc, char** argv);
 #include "buster/compiler/calling_convention_test.c"
 #endif
 int run_calling_convention_benchmark(int argc, char** argv);
-
-// The tier-neutral source and frame events and their resolution against a final layout (#1056), which the frame
-// emitters below publish and the emission consumes.
-#include "buster/compiler/emission_metadata.c"
 
 // Frame storage, explicit prologue/epilogue planning and its native instruction consumer.
 #if BUSTER_BACKEND_CONSUMER
@@ -708,12 +721,17 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #include "buster/compiler/c_check_node_machine_lower.c"
 // T where it sits (step 2's first measure): the machine's state at reader time and T on the front's expressions there.
 #include "buster/compiler/c_check_node_machine_reader.c"
+#include "buster/compiler/c_check_node_machine_alone.c"
+#include "buster/compiler/c_check_node_bodies.c"
 // #2850's step 1: a leaf's and a lookup's record from one load each, in the shadow (measure-node-machine --shadow --facts).
 #include "buster/compiler/c_check_node_machine_facts.c"
 // #2850's step 2's second piece: what reads T's record, counted in the shadow (measure-node-machine --shadow --facts-reads).
 #include "buster/compiler/c_check_node_machine_reads.c"
 // #2850's step 2, C on the window: C's answers from the window's bytes, 64 records a step (--shadow --window-contexts).
+#include "buster/compiler/c_check_node_window_counter.c"
 #include "buster/compiler/c_check_node_machine_window.c"
+// #2850's step 2, X's rows on the window: the kinds and classes of X's entries from C's answers there (--shadow --window-rows).
+#include "buster/compiler/c_check_node_machine_rows.c"
 #endif
 // bake-tables (#590): the backend's tables written into this executable's own file, built, by build.sh, from this
 // unit, whose Tier 0 and unwind copies the C driver above uses (baked.h).
@@ -849,6 +867,7 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #endif
 #if BUSTER_BACKEND_CONSUMER
 #include "buster/compiler/ir.c"
+#include "buster/compiler/ir_copy_pair.c"
 #include "buster/compiler/ir_simd_typed.c"
 #include "buster/compiler/ir_lower.c"
 #include "buster/compiler/ssa_ir.c"
@@ -925,9 +944,8 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #endif
 // #2755: Tier 1's loop unroller, --tier1-passes=+unroll.
 #include "buster/compiler/ir_optimize_unroll.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#include "buster/compiler/ir_optimize_unroll_test.c"
-#endif
+// #3309: loop store motion, before promotion.
+#include "buster/compiler/ir_store_motion.c"
 #include "buster/compiler/ir_optimize_sroa.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
 #include "buster/compiler/ir_optimize_sroa_test.c"
@@ -944,6 +962,10 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #include "buster/compiler/ir_vectorize_loops.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
 #include "buster/compiler/ir_vectorize_loops_test.c"
+#include "buster/compiler/ir_optimize_unroll_test.c"
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+#include "buster/compiler/ir_store_motion_test.c"
 #endif
 // #866's GVN variants on real source's lowered IR are part of #131's IR benchmark, which needs GVN's definitions.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
@@ -1056,8 +1078,8 @@ int run_tier1_model_measure_tests(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/c_check_units_benchmark.c"
 #endif
-// measure-tier1-programs (#138, #1189): speedtest1 and Lua's scripts by both tiers, clang -O0 and -O2 and tcc, as whole
-// processes in a Williams design's order, against each other.
+// measure-tier1-programs (#138, #1189): speedtest1 and Lua's scripts by both tiers, clang -O0 and -O2 and tcc, their runs
+// and (--compiles) their builds' compiles timed as whole processes in a Williams design's order, against each other.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
 #include "buster/compiler/tier1_code_size.c"
 #include "buster/compiler/tier1_code_size_test.c"
@@ -1090,6 +1112,11 @@ int run_tier1_model_measure_tests(int argc, char** argv);
 #include "buster/compiler/parallel.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
 #include "buster/compiler/parallel_test.c"
+#endif
+
+// Clang's caret display compared whole with clang's (#2376), for the test-carets command.
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+#include "buster/compiler/c_caret_test.c"
 #endif
 
 // The c-testsuite harness (#145), for the test-c-testsuite command: each program compiled and linked by this
@@ -1125,6 +1152,8 @@ int main_preprocessor_command(int count, char** arguments);
 int run_source_check_command_reusable(int count, char** arguments);
 int main_preprocessor_command_reusable(int count, char** arguments);
 int main_source_command_reusable(int argc, char** argv);
+int main_source_command_pooled(int argc, char** argv);
+void main_source_command_pool_release(void);
 
 #if BUSTER_UNIT == BUSTER_UNIT_DRIVER
 #include "buster/compiler/c_driver_information.c"
@@ -1245,7 +1274,6 @@ static __attribute__((unused)) void main_backend_test_interfaces(void)
 // parsing the fixtures or emitting code; the executable unit still checks the real callers with unused warnings on.
 static __attribute__((unused)) void main_foreign_test_interfaces(void)
 {
-    (void)&inflate_adler32;
     (void)&foreign_unwind_dedup_section_offset;
 }
 #endif
@@ -1269,7 +1297,6 @@ static __attribute__((unused)) void main_driver_test_interfaces(void)
 
 static __attribute__((unused)) void main_x86_test_interfaces(void)
 {
-    (void)&x86_target_forms_scalar;
     (void)&branch_sizing_generate;
     (void)&branch_sizing_chain;
     (void)&x86_zen5_case_find;
@@ -1365,7 +1392,6 @@ static __attribute__((unused)) void main_checker_consumer_interfaces(void)
     (void)&asm_assemble_code;
     (void)&debug_finalize;
     (void)&x86_zen5_initialize;
-    (void)&x86_zen5_lookup_scalar;
     (void)&x86_zen5_lookup;
     (void)&c_environment_build;
     (void)&c_environment_lookup_batch;
@@ -1450,6 +1476,12 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) && argc >= 2 && strcmp(argv[1], "benchmark-assembler") == 0)
     {
         result = run_assembler_benchmark(argc - 2, argv + 2);
+    }
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) && argc >= 2 && strcmp(argv[1], "test-assembly-output") == 0)
+    {
+        result = run_assembly_output_tests(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_FRONTEND)
@@ -2385,6 +2417,10 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         result = run_ir_unroll_tests(argc - 1, argv + 1);
     }
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-ir-store-motion") == 0)
+    {
+        result = run_ir_store_motion_tests(argc - 1, argv + 1);
+    }
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-ir-sroa") == 0)
     {
         result = run_ir_sroa_tests(argc - 1, argv + 1);
@@ -2534,6 +2570,24 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-carets") == 0)
+    {
+        result = run_caret_tests(argc - 2, argv + 2);
+    }
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-direct") == 0)
+    {
+        result = run_c_direct_tests(argc - 2, argv + 2);
+    }
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-tape") == 0)
+    {
+        result = run_c_tape_tests(argc - 2, argv + 2);
+    }
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-c-testsuite") == 0)
     {
         result = run_c_testsuite_tests(argc - 2, argv + 2);
@@ -2590,6 +2644,35 @@ int main_source_command_reusable(int argc, char** argv)
     return result;
 }
 
+// The arenas of main_source_command_pooled's runs (#2658): a pool of the process's, which one thread at a time runs them
+// with, kept from one run to the next.
+static ArenaPool main_source_pool;
+
+// main_source_command_reusable for a caller that runs many command lines one after another in this process, one thread
+// at a time (#2658): test-checker-driver's in-process runs and test-direct --differential's workers. The runs share a
+// pool (lane.c's ArenaPool), the thread's while a run lasts, so that a run takes the arenas the runs before it released
+// rather than reserving its own and unmapping them at its end. A run reserved about 140 arenas, most of 64 GiB of
+// address space; under TSan and MSan each mmap and munmap also resets its range's shadow, whose pages the next run
+// faulted in again. A child forked during a run inherits the pool, as it inherits the run's arenas.
+int main_source_command_pooled(int argc, char** argv)
+{
+    ArenaPool* const caller_pool = arena_pool;
+    const uint64_t clock = main_source_pool.clock;
+    arena_pool = &main_source_pool;
+    const int result = main_source_command_reusable(argc, argv);
+    arena_pool = caller_pool;
+    // What the run released stays for the next; what it left unused goes, so that the pool holds one run's address
+    // space at most (arena_pool_trim: under TSan a process has room for about 200 reservations of 64 GiB).
+    arena_pool_trim(&main_source_pool, clock);
+    return result;
+}
+
+// Unmaps the arenas main_source_command_pooled's runs left in its pool, for a caller done with its runs.
+void main_source_command_pool_release(void)
+{
+    arena_pool_release(&main_source_pool);
+}
+
 #if BUSTER_FUZZ_AVAILABLE
 #include BUSTER_FUZZ_ENTRY
 extern int LLVMFuzzerRunDriver(int* argc, char*** argv, int (*callback)(const uint8_t*, size_t));
@@ -2611,6 +2694,23 @@ static bool main_source_first(const char* argument)
     return !name;
 }
 
+// The baked tables' pages made writable (#2886): the bake makes the segment that holds them read-only (baked.c's
+// bake_seal), which a compile only reads, as its initializers find them built. A test, a benchmark or a tool may build
+// them again, or put their state back to unbuilt, so every command but a compile's starts so: one mprotect, which a
+// file the bake didn't seal (or a link without the section) has nothing to change for.
+extern char __start_buster_baked[] __attribute__((weak));
+extern char __stop_buster_baked[] __attribute__((weak));
+
+static void main_baked_writable(void)
+{
+    const uintptr_t first = (uintptr_t)__start_buster_baked & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
+    const uintptr_t last = ((uintptr_t)__stop_buster_baked + BUSTER_ARENA_PAGE_BYTES - 1) & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
+    if (first != 0 && last > first)
+    {
+        mprotect((void*)first, last - first, PROT_READ | PROT_WRITE);
+    }
+}
+
 static int main_driver(int argc, char** argv)
 {
     // A source command's .bss in base pages (arena_static_base_pages) before the process touches any of it (#1444): with
@@ -2624,6 +2724,10 @@ static int main_driver(int argc, char** argv)
     if (source || compiles)
     {
         arena_static_base_pages();
+    }
+    else
+    {
+        main_baked_writable();
     }
     // Base pages on a virtual machine, or as BUSTER_HUGE_PAGES says (#1109), before any arena is reserved.
     arena_page_policy(getenv("BUSTER_HUGE_PAGES"));

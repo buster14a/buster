@@ -6,12 +6,13 @@
 // without replaying the grammar; ambiguous inputs retain the exact resolved-binding planner below. Both prove
 // which system static/inline bodies are unreachable from ordinary bodies and file-scope uses. Neither ever
 // substitutes its conservative checking-demand graph for the checked semantic references used for emission.
-// The shared #129 solver supplies independent scalar/vector traversals; INLINE_ONLY is deliberately absent here:
+// The shared #129 solver supplies the vector traversal (c_lowering_vector); INLINE_ONLY is deliberately absent here:
 // referencing an inline body demands semantic checking even when that body has no emitted definition.
 //
 // All token intervals retain their original identities and order. The selected reader visits the unit once in
 // that order, so later redeclarations, completions and pragmas cannot authorize an earlier selected body. It
-// checks every declaration/header, and skips only complete body intervals marked by deferred_tokens. A function
+// checks every declaration/header, and skips only complete body intervals marked by deferred_tokens, and the headers
+// before them the tree planner marks where nothing read names their definitions (#3307). A function
 // typedef that cannot be classified before type checking is retained conservatively. Assembly and attributes
 // with opaque symbol references also retain bodies; this adapter does not guess references from string spelling.
 //
@@ -31,6 +32,12 @@
 #define BUSTER_CHECK_LAZY_RETAIN UINT32_C(16)
 #define BUSTER_CHECK_LAZY_OPAQUE UINT32_C(32)
 #define BUSTER_CHECK_LAZY_TYPEDEF UINT32_C(64)
+// The name occurs at file scope outside its own definition's declarator: another declaration or a use (tree planner).
+#define BUSTER_CHECK_LAZY_NAMED UINT32_C(128)
+// A mask byte: 1 is a deferred body's token, 2 a token of a skipped definition's header, whose whole definition no read
+// token names (#3307): the reader jumps from it past the body, so its specifiers, declarator and attributes are not read.
+#define BUSTER_CHECK_LAZY_MASK_BODY UINT8_C(1)
+#define BUSTER_CHECK_LAZY_MASK_HEADER UINT8_C(2)
 
 typedef enum CheckLazyStatus
 {
@@ -60,6 +67,8 @@ struct CheckLazy
     uint32_t body_count;
     uint32_t selected_count;
     uint32_t deferred_count;
+    // Deferred definitions whose headers are skipped too (BUSTER_CHECK_LAZY_MASK_HEADER).
+    uint32_t skipped_count;
     uint32_t reference_count;
     uint32_t binding_event_count;
     uint32_t tree_tokens;
@@ -73,7 +82,8 @@ struct CheckLazy
 };
 
 // This checks shape, not eligibility. The producer owns system-header/root policy; the source consumer may use
-// this before copying a caller-supplied mask. Any nonzero run must include both braces of a complete function.
+// this before copying a caller-supplied mask. Any nonzero run must include both braces of a complete function, and may
+// start with a run of header bytes that ends at that body's opening.
 static bool check_lazy_mask_valid(const Parser* parser, const uint8_t* mask)
 {
     bool valid = parser != 0;
@@ -83,10 +93,15 @@ static bool check_lazy_mask_valid(const Parser* parser, const uint8_t* mask)
         valid = mask[count] == 0 && parser->tree.roles != 0 && parser->tree.parents != 0;
         for (uint32_t token = 0; valid && token < count; token += 1)
         {
-            if (mask[token] != 0)
+            while (valid && mask[token] == BUSTER_CHECK_LAZY_MASK_HEADER)
+            {
+                token += 1;
+                valid = token < count && (mask[token] == BUSTER_CHECK_LAZY_MASK_HEADER || mask[token] == BUSTER_CHECK_LAZY_MASK_BODY);
+            }
+            if (valid && mask[token] != 0)
             {
                 const uint32_t close = parser->tree.parents[token];
-                valid = mask[token] == 1 && parser->tree.roles[token] == PARSE_ROLE_OPEN_BODY && close > token && close < count &&
+                valid = mask[token] == BUSTER_CHECK_LAZY_MASK_BODY && parser->tree.roles[token] == PARSE_ROLE_OPEN_BODY && close > token && close < count &&
                         parser->tree.roles[close] == PARSE_ROLE_CLOSE_BODY;
                 for (uint32_t inside = token; valid && inside <= close; inside += 1)
                 {
@@ -129,6 +144,54 @@ static bool check_lazy_system(const Preprocessor* pp, uint32_t token)
         system = classification == BUSTER_PP_SYSTEM_FILE || classification == BUSTER_PP_EXTERN_C_FILE;
     }
     return system;
+}
+
+// The compile driver defers expansion history. Like pp_system_levels, a file token has its spelling's level,
+// and a macro token has the level of its invocation's output run. The planner only asks at a definition's
+// declarator, opening brace and header start. Find that run without constructing a token-wide level column.
+// The driver records history first if a system-level transition inside a macro made the runs inexact.
+static bool check_lazy_definition_system(const Preprocessor* pp, uint32_t token)
+{
+    bool system = false;
+    if (!pp->history_deferred)
+    {
+        system = check_lazy_system(pp, token);
+    }
+    else if (token < pp->output.count && !pp->system_runs_inexact)
+    {
+        uint8_t level = BUSTER_PP_USER_FILE;
+        if ((pp->output.flags[token] & BUSTER_PP_FROM_MACRO) == 0)
+        {
+            level = pp_system_level_at(pp, pp->output.locations[token]);
+        }
+        else
+        {
+            uint32_t low = 0;
+            uint32_t high = pp->system_run_count;
+            while (low < high)
+            {
+                const uint32_t middle = low + (high - low) / 2;
+                if (pp->system_runs[middle].token <= token)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+            level = low != 0 ? pp->system_runs[low - 1].level : BUSTER_PP_USER_FILE;
+        }
+        system = level != BUSTER_PP_USER_FILE;
+    }
+    return system;
+}
+
+// A deferred unit sets no_history during preprocessing. It can still supply exact system levels from its
+// runs or record its history on demand. An explicitly history-free unit must retain every body.
+static bool check_lazy_missing_history(const Preprocessor* pp)
+{
+    return pp->options.no_history && !pp->history_deferred && pp->history == NULL;
 }
 
 static bool check_lazy_name(const InternTable* names, IdentId id, const char* expected)
@@ -216,7 +279,7 @@ static bool check_lazy_replay(CheckLazy* result, const Parser* parser, const Pre
     Parser replay = valid ? *parser : (Parser){ 0 };
     replay.scratch = *scratch;
     valid = valid && parse_bindings_build(&bindings, &replay, output) && bindings.body_count == body_count &&
-            parse_bindings_resolve(&bindings, BUSTER_SCALAR_PATH(scalar), scratch);
+            parse_bindings_resolve(&bindings, scratch);
     uint32_t* owners = valid ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, slots) : 0;
     uint32_t* firsts = owners != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, slots) : 0;
     uint32_t* targets = firsts != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, names) : 0;
@@ -271,7 +334,7 @@ static bool check_lazy_replay(CheckLazy* result, const Parser* parser, const Pre
             {
                 const uint32_t name = parser->tokens.names[declaration];
                 row->flags = check_lazy_header(parser, pp, firsts[declaration], row->begin, &bindings);
-                const bool system = check_lazy_system(pp, parser->tokens.sources[declaration]) && check_lazy_system(pp, parser->tokens.sources[row->begin]);
+                const bool system = check_lazy_definition_system(pp, parse_source_index(&parser->tokens, declaration)) && check_lazy_definition_system(pp, parse_source_index(&parser->tokens, row->begin));
                 row->flags |= system ? BUSTER_CHECK_LAZY_SYSTEM : 0;
                 if (targets[name] != 0)
                 {
@@ -281,7 +344,7 @@ static bool check_lazy_replay(CheckLazy* result, const Parser* parser, const Pre
                 targets[name] = body + 1;
             }
         }
-        bool opaque = pp->options.no_history;
+        bool opaque = check_lazy_missing_history(pp);
         for (uint32_t token = 0; token < count; token += 1)
         {
             opaque |= parser->tokens.kinds[token] == PARSE_KIND_ASM;
@@ -351,7 +414,7 @@ static bool check_lazy_replay(CheckLazy* result, const Parser* parser, const Pre
             .reference_kind = kinds,
         };
         valid = valid && c_lowering_prepare(scratch, graph, &plan) == C_LOWERING_OK;
-        valid = valid && (BUSTER_SCALAR_PATH(scalar) ? c_lowering_scalar(&plan, C_LOWERING_REACHABLE) : c_lowering_vector(&plan, C_LOWERING_REACHABLE)) == C_LOWERING_OK;
+        valid = valid && c_lowering_vector(&plan, C_LOWERING_REACHABLE) == C_LOWERING_OK;
         if (valid)
         {
             for (uint32_t body = 0; body < body_count; body += 1)
@@ -389,7 +452,7 @@ static bool check_lazy_replay(CheckLazy* result, const Parser* parser, const Pre
 // Prove that policy before either planner tries to classify declarators: an asm label in an otherwise unusual
 // header must not force a whole-unit grammar replay just to select every body. This allocates nothing, and its
 // count is used only for opt-in reporting. The metadata-producing check_lazy_plan retains its complete contract.
-static bool check_lazy_eager(const Parser* parser, const Preprocessor* pp, bool scalar, uint32_t* selected)
+static bool check_lazy_eager(const Parser* parser, const Preprocessor* pp, uint32_t* selected)
 {
     const bool valid = parser != NULL && pp != NULL && pp->table != NULL && parser->errors == 0 && parser->fatal == PARSE_MESSAGE_NONE &&
                        parser->tree.roles != NULL && parser->tokens.kinds != NULL && parser->tokens.names != NULL;
@@ -399,57 +462,47 @@ static bool check_lazy_eager(const Parser* parser, const Preprocessor* pp, bool 
     const uint32_t* const names = valid ? parser->tokens.names : NULL;
     static const char* const spellings[] = { "alias", "__alias__", "ifunc", "__ifunc__", "cleanup", "__cleanup__" };
     IdentId opaque_names[BUSTER_ARRAY_LENGTH(spellings)] = { 0 };
-    bool opaque = valid && pp->options.no_history;
+    bool opaque = valid && check_lazy_missing_history(pp);
     for (uint32_t name = 0; valid && !opaque && name < BUSTER_ARRAY_LENGTH(spellings); name += 1)
     {
         opaque_names[name] = intern_find(pp->table, (const uint8_t*)spellings[name], (uint32_t)strlen(spellings[name]));
     }
     uint32_t bodies = 0;
-    for (uint64_t block = 0; block < count; block += 64)
+    for (uint64_t block = 0; block < count && (!opaque || selected != NULL); block += 64)
     {
         const uint32_t live = count - block < 64 ? (uint32_t)(count - block) : 64;
-        if (!scalar)
+        const __mmask64 active = live == 64 ? UINT64_MAX : (UINT64_C(1) << live) - 1;
+        if (selected != NULL)
         {
-            const __mmask64 active = live == 64 ? UINT64_MAX : (UINT64_C(1) << live) - 1;
             const __m512i role = _mm512_maskz_loadu_epi8(active, roles + block);
             bodies += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(active, role, _mm512_set1_epi8(PARSE_ROLE_OPEN_BODY)));
-            if (!opaque)
-            {
-                const __m512i kind = _mm512_maskz_loadu_epi8(active, kinds + block);
-                opaque = _mm512_mask_cmpeq_epi8_mask(active, kind, _mm512_set1_epi8(PARSE_KIND_ASM)) != 0;
-            }
-            for (uint32_t lane = 0; !opaque && lane < live; lane += 16)
-            {
-                const uint32_t remaining = live - lane;
-                const __mmask16 present = remaining < 16 ? (__mmask16)((1u << remaining) - 1) : (__mmask16)UINT16_MAX;
-                const __m512i ids = _mm512_maskz_loadu_epi32(present, names + block + lane);
-                for (uint32_t name = 0; !opaque && name < BUSTER_ARRAY_LENGTH(opaque_names); name += 1)
-                {
-                    opaque = opaque_names[name] != 0 && _mm512_mask_cmpeq_epi32_mask(present, ids, _mm512_set1_epi32((int32_t)opaque_names[name])) != 0;
-                }
-            }
         }
-        else
+        if (!opaque)
         {
-            for (uint32_t lane = 0; lane < live; lane += 1)
+            const __m512i kind = _mm512_maskz_loadu_epi8(active, kinds + block);
+            opaque = _mm512_mask_cmpeq_epi8_mask(active, kind, _mm512_set1_epi8(PARSE_KIND_ASM)) != 0;
+        }
+        for (uint32_t lane = 0; !opaque && lane < live; lane += 16)
+        {
+            const uint32_t remaining = live - lane;
+            const __mmask16 present = remaining < 16 ? (__mmask16)((1u << remaining) - 1) : (__mmask16)UINT16_MAX;
+            const __m512i ids = _mm512_maskz_loadu_epi32(present, names + block + lane);
+            for (uint32_t name = 0; !opaque && name < BUSTER_ARRAY_LENGTH(opaque_names); name += 1)
             {
-                const uint32_t token = (uint32_t)block + lane;
-                bodies += roles[token] == PARSE_ROLE_OPEN_BODY;
-                opaque |= kinds[token] == PARSE_KIND_ASM;
-                for (uint32_t name = 0; !opaque && name < BUSTER_ARRAY_LENGTH(opaque_names); name += 1)
-                {
-                    opaque = opaque_names[name] != 0 && names[token] == opaque_names[name];
-                }
+                opaque = opaque_names[name] != 0 && _mm512_mask_cmpeq_epi32_mask(present, ids, _mm512_set1_epi32((int32_t)opaque_names[name])) != 0;
             }
         }
     }
-    *selected = opaque ? bodies : 0;
+    if (selected != NULL)
+    {
+        *selected = opaque ? bodies : 0;
+    }
     return opaque;
 }
 
 static bool check_lazy_plan(CheckLazy* result, const Parser* parser, const Preprocessor* pp, Arena* output, Arena* scratch, bool scalar)
 {
-    const CheckLazyStatus status = check_lazy_tree_plan(result, parser, pp, output, scratch, scalar);
+    const CheckLazyStatus status = check_lazy_tree_plan(result, parser, pp, output, scratch);
     bool valid = status == CHECK_LAZY_OK;
     if (status == CHECK_LAZY_UNSUPPORTED)
     {

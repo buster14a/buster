@@ -189,6 +189,248 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "void after(int p, int q) { { int p = 2; } p + s.b; q + s.b; }\n"
         "void names(int p, int q) { { struct p *x; p: q + s.b; goto p; } q + s.b; }\n"
         "void local(int p, int q) { ({ __label__ p; p: q = p + s.b; }); q + s.b; }\n",
+        // A parameter's own declarator's error, which clang's ActOnParamDeclarator gives as it parses the list, before the
+        // body's scope opens (#1447): the body keeps its unused variables and its other warnings. A redefined parameter
+        // goes on without its name (-Wc23-extensions before C23) and its body reads the earlier one. Either makes its
+        // function invalid, none of whose parameters is unused, where a function pointer's parameter's leaves it valid.
+        "int g1(int a[3](void), int b) { int z1; return 0; }\n"
+        "int g2(struct T a[2]) { int z2; return 0; }\n"
+        "int g3(int f(void)[3]) { int z3; return 0; }\n"
+        "int g4(int a[1.5]) { int z4; return 0; }\n"
+        "int g5(int a[0x7fffffffffffffff]) { int z5; return 0; }\n"
+        "int g6(int a[3][-1]) { int z6; return 1 << 40; }\n"
+        "int g7(int (*fp)(int b[-1])) { int z7; return 0; }\n"
+        "int g8(int a, int a) { int z8; return a; }\n"
+        "int g9(int c, int d[-1]) { int z9; if (c = 1) return 2; return 0; }\n"
+        "int uses(void) { int w; return g8(1, 2) + g9(1, 0); }\n",
+        // A parameter of type void that a prototype can't have (#1447): named alone, beside others or `...`, and qualified
+        // alone without a name, each in clang's words and place. The first two are ints, the last no parameter, and the
+        // function stays valid, so calls are checked against that and a definition's parameters can be unused. The error
+        // counts in the body's scope, but in a parameter's own prototype; another body's error leaves these bodies read.
+        "struct S { int a; } v;\n"
+        "typedef void V;\n"
+        "int p1(void x);\n"
+        "int p2(const void);\n"
+        "int p3(int, void);\n"
+        "int p4(void, ...);\n"
+        "int p5(V x, int y);\n"
+        "int calls(void) { return p1(1, 2) + p2(3) + p3(1) + p1(1) + p3(1, 2) + v.b; }\n"
+        "int d1(void x) { int z1; return x << 40; }\n"
+        "int d2(void, int b) { int z2; return b; }\n"
+        "int d3(const void x) { int z3; int s = 2; return s << 41; }\n"
+        "int d4(int (*fp)(void x)) { int z4; return 0; }\n"
+        "int d5(int (*fp)(int, void)) { int z5; return fp(1, 2); }\n"
+        "int (*d6(void x))(int) { int z6; return 0; }\n"
+        // (After a later parameter's own declarator's error, which clang gives as it parses the list.)
+        "int d7(void, int a[-1]) { int z7; return 0; }\n",
+        // A definition's incomplete parameter (#1447): clang's CheckParmsForFunctionDef's "variable has incomplete type"
+        // as the body opens, after the list's -Wvisibility, its note at the tag's declaration (the list's own too), each
+        // parameter's error before its missing name's -Wc23-extensions; the parameter is invalid and its uses are no
+        // references, its function valid, so it can be unused. One the list completes isn't.
+        "struct W;\n"
+        "typedef struct W TW;\n"
+        "int q(struct W w, struct W) { return 0; }\n"
+        "int r(int, struct X) { return 0; }\n"
+        "int s(TW t, int y) { int z; return y << 40; }\n"
+        "int u(TW) { return 0; }\n"
+        "int v(struct Y *p, struct Y y) { return p != 0; }\n"
+        "int w(struct Z { int a; } *p, struct Z z) { return z.a + p->a; }\n"
+        "int x(struct T t) { return t.a; }\n"
+        "struct S { int a; } g;\n"
+        "int calls(void) { int unused; return g.b; }\n",
+        // A statement expression's earlier statements, where its value's error leaves its expression statement out (#1447):
+        // clang has built them and gives their warnings before the error, as the view keeps them whole; a declaration
+        // among them too, its unused local quiet, and a nested statement expression's.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "int f(int x, int y)\n"
+        "{\n"
+        "    x = ({ printf(\"%d\", 1.5); x = x; s.b; });\n"
+        "    y = ({ int t = 1; t = t; y = y; t + s.b; });\n"
+        "    x = ({ x; s.b; }) + (y = y);\n"
+        "    y = 1 + ({ int q = 2; ({ x = x; q + s.b; }); });\n"
+        "    y = ({ static int k; int unused2; k = k; s.b; });\n"
+        "    return x << 40;\n"
+        "}\n",
+        // Keep an earlier statement expression declaration's typedef and any narrower scope that shadows it.
+        // Preserve the diagnostic type and the redundant qualifier written on a typedef that already has it.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "typedef int T;\n"
+        "typedef const int CT;\n"
+        "T cell;\n"
+        "int aliases(T x, unsigned u)\n"
+        "{\n"
+        "    return ({ typedef T A; A t = printf(\"%d\", 1.5), v = x < u; t = t; v = v; s.b; });\n"
+        "}\n"
+        "int shadow(int x)\n"
+        "{\n"
+        "    return ({ typedef long T; T t = x; t = t; ({ typedef short T; T u = t; u = u; s.b; }); });\n"
+        "}\n"
+        "int qualifiers(void)\n"
+        "{\n"
+        "    return ({ const CT *p = &cell; p = p; s.b; });\n"
+        "}\n"
+        "int quiet(T x)\n"
+        "{\n"
+        "    return ({ T t = printf(\"%d\", x), unused; t = x; s.b; });\n"
+        "}\n",
+        // An inner use must keep its actual binding. A retained typedef can contain a complete compound expression.
+        // When a jump prevents keeping a typedef, its volatile object's assignment cannot bind to an older type.
+        "struct S { int a; } s;\n"
+        "typedef long T;\n"
+        "int compound_type(void)\n"
+        "{\n"
+        "    return ({ typedef __typeof__(({ (short)0; })) T; ({ T t = 1; t = t; s.b; }); });\n"
+        "}\n"
+        "int dropped_type(void)\n"
+        "{\n"
+        "    return ({ typedef __typeof__(*({ volatile short *p = 0; goto there; there: p; })) T;\n"
+        "              ({ T t = 1; t = t; s.b; }); });\n"
+        "}\n"
+        "int same_statement(void) { return ({ T a = 1, b = a; b = b; s.b; }); }\n",
+        // A target typedef has a checked type at its specifier and no source declaration of its own.
+        "struct S { int a; } s;\n"
+        "int f(void) { return ({ __int128_t t = 1; t = t; s.b; }); }\n",
+        // A statement expression that is a condition (#1447): its last statement's expression is replaced as a condition is,
+        // so its earlier statements, a declaration and a complete comparison's -Wsign-compare among them, keep their warnings.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "int f(int x, unsigned u)\n"
+        "{\n"
+        "    if (({ x = x; s.b; })) return 1;\n"
+        "    while ((({ printf(\"%d\", 1.5); x < u; s.b; }))) x = 0;\n"
+        "    switch (({ int t = 1; t = t; s.b; })) { case 1: break; }\n"
+        "    do { x = 1; } while (({ x = x; s.b; }));\n"
+        "    if (x = 3) x = 0;\n"
+        "    return x << 40;\n"
+        "}\n",
+        // The enclosing condition can be ill-typed after a statement expression fails. Retain complete
+        // earlier statements and their types without asking the other operator to accept the replacement.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "typedef long T;\n"
+        "int f(int x, unsigned u, int *p)\n"
+        "{\n"
+        "    if (p == ({ printf(\"%d\", 1.5); s.b; })) return 1;\n"
+        "    while (x && ({ x = x; x < u; s.b; })) x++;\n"
+        "    switch (({ x = x; s.b; }) | 1) { case 1: break; }\n"
+        "    do { x++; } while (!({ x = x; s.b; }));\n"
+        "    for (int i = 0; i && ({ x = x; s.b; }); ++i) {}\n"
+        "    if (({ T t = x; ({ typedef short T; T u = t; u = u; s.b; }); }) + 1) return 2;\n"
+        "    return x;\n"
+        "}\n",
+        // More than one failing expression can share a condition. The earlier independent member error
+        // leaves the later compound available. Valid formats and self-assignment of a volatile object stay quiet.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "int f(int x, int y)\n"
+        "{\n"
+        "    if (s.a1 || ({ x = x; s.b; })) return 1;\n"
+        "    if (({ x = x; s.b; }) + ({ y = y; s.c; })) return 2;\n"
+        "    if (x && ({ int t = printf(\"%d\", x); volatile int v = t; v = v; s.b; })) return 3;\n"
+        "    if (sizeof(({ x = x; s.b; })) + 1) return 4;\n"
+        "    if (s.b + 1) return 5;\n"
+        "    return x + y;\n"
+        "}\n",
+        // A left-out initializer's complete operands (#1447): an automatic arithmetic or enumeration object's, kept as
+        // `= ((void)(A), ..., -*__func__)`, a const one's and a for clause's too, and a statement expression's earlier
+        // expression statements. The warnings clang gives as a full expression completes (-Wsign-compare here) aren't a
+        // kept operand's, whose full expression held the error and never completes, nor a statement's kept operand's.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "enum E { A, B };\n"
+        "int f(int x, int y, unsigned u)\n"
+        "{\n"
+        "    int m = (y = y, s.b), n = (x = x, 2), o = 3;\n"
+        "    const int c = (printf(\"%d\", 1.5), s.b);\n"
+        "    for (int i = (x = x, s.b); i < 3; i++) { if (x = 1) x = 0; }\n"
+        "    double d = (printf(\"%s\", 1), s.b);\n"
+        "    enum E e = (x = x, s.b);\n"
+        "    long l = ({ y = y; s.b; });\n"
+        "    char ch = x = x + s.b;\n"
+        "    int q = (x < u, s.b);\n"
+        "    x = (x < u, s.b);\n"
+        "    return c + n + o + (x << 40);\n"
+        "}\n",
+        // A rejected automatic pointer initializer keeps each complete operand. The replacement accepts
+        // the declared function, qualified, atomic, address-space and variably modified pointer types.
+        // A correct format and an incomplete comparison leave no additional warnings.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; };\n"
+        "typedef int (*Callback)(int);\n"
+        "int *call(int, int, int, int);\n"
+        "int f(struct S s, int x, unsigned u, int n)\n"
+        "{\n"
+        "    Callback p = printf(\"%d\", 1.5) + s.b;\n"
+        "    int *const q = (s.b, printf(\"%s\", 1));\n"
+        "    _Atomic(int *) a = (printf(\"%d\", 2.5), s.b);\n"
+        "    int (*v)[n] = ((x = x), s.b);\n"
+        "    int __attribute__((address_space(1))) *space = (s.b, printf(\"%d\", 3.5));\n"
+        "    int *multi = ((printf(\"%d\", 4.5), s.b), (printf(\"%s\", 2), s.c), (int *)0);\n"
+        "    int *arguments = call(printf(\"%d\", 6.5), s.b, printf(\"%s\", 3), s.c);\n"
+        "    int *statement = ({ x = x; s.b; });\n"
+        "    int *comparison = (x < u, s.b);\n"
+        "    int *correct_format = (printf(\"%d\", x), s.b);\n"
+        "    for (int *first = (printf(\"%d\", 5.5), s.b), *second = &x; first != second; ++first) {}\n"
+        "    (void)a; (void)v; (void)space; (void)arguments; (void)statement;\n"
+        "    return p != 0 || q != multi || comparison != correct_format;\n"
+        "}\n"
+        "int valid(int *p) { int *const q = p; return q != 0; }\n",
+        // A bodyless unit retains recovery diagnostics for file-scope scalar initializers. An extern warning
+        // follows expression construction. An unresolved name suppresses it.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "static int scalar = (printf(\"%d\", 1.5), s.b);\n"
+        "extern int *external = (printf(\"%s\", 1), s.b);\n"
+        "static _Thread_local int *const local = (s.b, printf(\"%d\", 2.5));\n"
+        "extern int alias_error __attribute__((alias(\"s\"))) = (printf(\"%d\", 4.5), s.b);\n"
+        "extern int unresolved[] = { missing };\n"
+        "extern int valid = (1, 2);\n",
+        // The extra operand reading coexists with the original reading's recovery of later string literals.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "static int scalar = (printf(\"%d\", 1.5), s.b);\n"
+        "const char *str = \"\\x123\";\n"
+        "__attribute__((deprecated(\"\\e\"))) int y;\n"
+        "_Static_assert(1, \"\\q\");\n",
+        // At block scope the independent construction warnings survive. The incomplete comparison and the
+        // valid formats stay quiet, and the replacement is never planned as a static initializer.
+        // The file-scope control warns before its constant-initialization error.
+        "int printf(const char *, ...);\n"
+        "extern int nonconstant = (printf(\"%d\", 3.5), 1);\n"
+        "struct S { int a; };\n"
+        "int f(struct S s, int x, unsigned u)\n"
+        "{\n"
+        "    static int p = (printf(\"%d\", 1.5), s.b);\n"
+        "    static const int q = (s.b, printf(\"%s\", 1));\n"
+        "    static int *r = ((x = x), s.b);\n"
+        "    static _Thread_local int *const t = (printf(\"%d\", 2.5), s.b);\n"
+        "    static int comparison = (x < u, s.b);\n"
+        "    static _Thread_local int good_format = (printf(\"%d\", x), s.b);\n"
+        "    static int valid = 3;\n"
+        "    return p + q + comparison + good_format + valid + (r == t);\n"
+        "}\n",
+        // An array of unknown size whose initializer has an error (#1447) stays declared, of its incomplete type, as clang's
+        // does: the view keeps it `extern` without its initializer (a static one's storage replaced), so the bodies that use
+        // it keep their warnings, and a list's, whose size the first reading took from it, is no tentative definition.
+        "int y[] = undeclared;\n"
+        "int a[] = { undeclared2, 2 };\n"
+        "static int b[] = { undeclared3 };\n"
+        "const char *names[] = { \"x\", undeclared5 };\n"
+        "int f(int x)\n"
+        "{\n"
+        "    int unused;\n"
+        "    if (x = 1) return a[0] + b[0];\n"
+        "    return y[0] + (x << 40) + (names[0] != 0);\n"
+        "}\n"
+        "int g(int x)\n"
+        "{\n"
+        "    int d[] = { undeclared6 };\n"
+        "    static int e[] = undeclared7;\n"
+        "    int w;\n"
+        "    return d[0] + e[0] + (x << 41);\n"
+        "}\n",
     };
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const options[][2] = { { "-Wall", NULL }, { "-Wall", "-Wextra" } };

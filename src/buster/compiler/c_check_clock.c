@@ -215,9 +215,17 @@ struct CheckClock
     // command that never reached its flow).
     uint32_t lanes_asked;
     uint32_t lanes;
+    // The units whose expansion history a second preprocessing of the unit recorded (Preprocessor.history_replay,
+    // pp_history_ensure), which a unit that says nothing never needs (#2850): the report's `history-replays` line.
+    uint32_t history_replays;
     // Whether the process's arenas took base pages because the host was busy when it started (#672: lane.c's
     // arena_pages_busy), which the driver copies in; the report says `busy` for them.
     bool pages_busy;
+    // Whether they took medium pages there instead (#2536, arena_pages_medium); the report says `medium` for them.
+    bool pages_medium;
+    // How many of the command's arenas are warm (#2850: lane.c's arena_reserve_warm), which the driver copies in; the
+    // report's `warm-arenas` line.
+    uint32_t warm_arenas;
     // Within the reader's stage (`check-input`), the TSC's ticks of its expressions' walk (CheckInput.expression_ticks,
     // #1038), which the report gives on a `time-check` line; its parts' (CheckInput.expression_part_ticks, in
     // check_clock_walk_parts' order), each on a `time-check expressions.PART` line; and the minor faults and system
@@ -253,6 +261,11 @@ struct CheckClock
     // measure-compile divides each stage's cycles by (#146); `time-process tokens`. The calling thread's unit's; 0 for
     // several source files, whose units run on the lanes in one stage (c_checker_units.c).
     uint64_t tokens;
+    // The tiles the calling thread's units' parses took (ParseStatistics.tiles, --parse-tile=N), and how many of those
+    // units a tile sent to be parsed as one; `time-process parse-tiles` and `parse-tiles-refused`, for a unit parsed by
+    // tiles.
+    uint64_t parse_tiles;
+    uint32_t parse_tiles_refused;
 };
 
 // The expressions' walk's parts, as CheckInput.expression_part_ticks holds them (BUSTER_CHECK_EXPRESSION_PART_*).
@@ -275,6 +288,25 @@ static __attribute__((unused)) void check_clock_tokens(CheckClock* stage_clock, 
     if (stage_clock != NULL)
     {
         stage_clock->tokens += tokens;
+    }
+}
+
+// Adds a unit's parse's tiles to the report's (CheckClock.parse_tiles and parse_tiles_refused), with a clock.
+static __attribute__((unused)) void check_clock_parse_tiles(CheckClock* stage_clock, uint32_t tiles, bool refused)
+{
+    if (stage_clock != NULL)
+    {
+        stage_clock->parse_tiles += tiles;
+        stage_clock->parse_tiles_refused += refused ? 1 : 0;
+    }
+}
+
+// Counts a unit whose expansion history a second preprocessing recorded (CheckClock.history_replays), with a clock.
+static __attribute__((unused)) void check_clock_history(CheckClock* stage_clock, bool replayed)
+{
+    if (stage_clock != NULL)
+    {
+        stage_clock->history_replays += replayed ? 1u : 0u;
     }
 }
 
@@ -453,6 +485,12 @@ static void check_clock_report(const CheckClock* stage_clock, const uint64_t* pp
     }
     fprintf(stream, "time-process\ttsc-mhz\t%.1f\n", ticks_per_millisecond / 1e3);
     fprintf(stream, "time-process\ttokens\t%" PRIu64 "\n", stage_clock->tokens);
+    if (stage_clock->parse_tiles != 0)
+    {
+        fprintf(stream, "time-process\tparse-tiles\t%" PRIu64 "\n", stage_clock->parse_tiles);
+        fprintf(stream, "time-process\tparse-tiles-refused\t%u\n", stage_clock->parse_tiles_refused);
+    }
+    fprintf(stream, "time-process\thistory-replays\t%u\n", stage_clock->history_replays);
     if (stage_clock->lanes_asked != 0)
     {
         fprintf(stream, "time-process\tlanes-asked\t%u\n", stage_clock->lanes_asked);
@@ -461,7 +499,8 @@ static void check_clock_report(const CheckClock* stage_clock, const uint64_t* pp
     // Whether transparent huge pages were off for the process (#1109, arena_page_policy), off for its arenas alone because
     // the host was busy when it started (#672), or as the system has them.
     const bool pages_off = prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) == 1;
-    fprintf(stream, "time-process\thuge-pages\t%s\n", pages_off ? "off" : stage_clock->pages_busy ? "busy" : "system");
+    fprintf(stream, "time-process\thuge-pages\t%s\n", pages_off ? "off" : stage_clock->pages_medium ? "medium" : stage_clock->pages_busy ? "busy" : "system");
+    fprintf(stream, "time-process\twarm-arenas\t%u\n", stage_clock->warm_arenas);
     fprintf(stream, "time-process\tstage-system-source\tgetrusage-rusage-self-ru-stime\n");
     fprintf(stream, "time-process\tstage-system-boundary\tresource-marks\n");
     fprintf(stream, "time-process\tstage-system-status\t%s\n", stage_clock->usage_available ? "available" : "unavailable");

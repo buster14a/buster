@@ -15,15 +15,17 @@
 // - Trusted, as the source: the IR and its selection (each node's rule, and what its sequence computes from the
 //   registers it is given: tier1_emit_cfg_kernel, tier1_select_fixed, and a machine row's template, the front end's
 //   records that tier0_operation_valid admits, by the roles they name), the ABI's argument registers and its records of
-//   by-value aggregates, the rematerialization recipes, the frame's layout of the frame base register's offsets, the
-//   CFG with its phis, and x86 semantics' effects of each record (which registers and memory it writes).
+//   by-value aggregates, the rematerialization recipes and tier1_rematerialize's copy of each (a recomputation is checked
+//   to be that copy, not for what it computes), the frame's layout of the frame base register's offsets, the CFG with its
+//   phis, and x86 semantics' effects of each record (which registers and memory it writes).
 // - Untrusted: the allocation, every emitted record and the emitter's account of them: each record's origin
 //   (Tier1Origin), each block's and stub's first record, the references, and each machine row's placement
 //   (Tier1RowPlacement). An origin only says which decoding applies, and a placement only how to place a row's
 //   template; every record is decoded by its own bytes.
 // - A move's record (mov, movss, movsd, movaps, kmov, between registers and the frame base's displacements) is the edit
 //   its bytes say, at the width its form has; a recomputation is a constant's edit only where tier1_rematerialize writes
-//   exactly that record (and its reference) for the value its origin names. A node's records are one ORIGINAL: its
+//   exactly that record (and its reference) for the value its origin names, a 64-bit copy of the frame base register
+//   (a frame address at the base itself, #3149) tried as one before as a move. A node's records are one ORIGINAL: its
 //   operands read where the allocation has them at its use phase, every register and frame byte its records write
 //   killed, its definition where the allocation's interval starts. A call's sequence is checked against what the IR says
 //   it is (its target, al, the result's extension into its register), its arguments read in their ABI registers.
@@ -35,10 +37,10 @@
 //   ORIGINAL, as a node's; the operands' staging into their roles' registers, the result's move out and the borrowed
 //   opmask registers' saves and reloads around it are moves, decoded as any.
 // - An asm body (TIER1_RULE_ASM, #1839) is its records placed by the certificate (the operand block's addresses from the
-//   frame base register, by the layout) and compared, its own branches exactly the body's; one ORIGINAL that reads no
-//   value and kills every register the body touches (IrAsmBody.touched, .masks: the front end's account of the
-//   template, trusted as the IR) and the frame bytes its stores write. A record of a form the semantics' tables don't
-//   cover writes no register but those. The saves and reloads of the values live in those registers around it are moves.
+//   frame base register, by the layout) and compared, its own branches exactly the body's; one ORIGINAL that reads its
+//   register operands and kills every register the body touches (IrAsmBody.touched,
+//   .masks: the front end's account of the template, trusted as the IR) and the frame bytes its stores write. A form the
+//   semantics' tables don't cover writes no register but those. Declared results are defined at the body boundary. The saves, captures and reloads are moves.
 // - A by-value aggregate (#789): a parameter's copy at entry, a call's argument copies (into staging slots, zmm16 and on,
 //   stack slots or the outgoing area), its parts' loads, the hidden pointer, the result parts' stores and the function's
 //   own result are regenerated as the emitter writes them (tier1_emit_copy_bytes', tier1_emit_store_part's) and
@@ -73,6 +75,12 @@
 // allocation's own certificate (tier1_certificate_cfg.c) still covers them. Canonical 32-bit storage (a 4-byte value's upper half zero) is the selection's contract and isn't
 // checked: a 4-byte value is its low 4 bytes.
 //
+// Every record, emitted or regenerated, is read as its canonical form (x86_vex_canonical, #2830). At an AVX
+// target the final code holds the VEX twins of the selection's legacy SSE records (tier1_emit_vex), and each one is read
+// as its legacy record. A register location is always the register's low bytes, so the twin's zeroing of the bytes
+// above 127, which the legacy form keeps, is never what a read finds. A dirty function's vzeroupper (Tier1EmitResult.
+// zero_upper) is a call's record, regenerated, or its epilogue's first, where no result is wider than 16 bytes.
+//
 // Inputs are borrowed. The program is pushed onto `output`; `scratch` is restored. On failure both are restored.
 
 #include <stdbool.h>
@@ -95,6 +103,8 @@ typedef enum Tier1CertEmittedReason
     // implicitly (#1284: its one ORIGINAL wouldn't say when); a long double's (its x87 stack).
     TIER1_CERT_EMITTED_VECTOR,
     TIER1_CERT_EMITTED_X87,
+    // A reserved record span becomes assembled bytes after record certification (#2351).
+    TIER1_CERT_EMITTED_OPAQUE,
     // The code doesn't decode to its own certificate: a refusal.
     TIER1_CERT_EMITTED_ORIGIN,
     TIER1_CERT_EMITTED_DECODE,
@@ -125,6 +135,7 @@ static __attribute__((unused)) const char* tier1_cert_emitted_reason_name(Tier1C
         "probe",
         "vector",
         "x87",
+        "opaque-asm",
         "origin",
         "decode",
         "kernel",
@@ -170,9 +181,12 @@ struct Tier1CertEmittedStats
 #define BUSTER_CERT_EMITTED_VECTOR_UNIT 128u
 // A kernel's records past which the regeneration's room ends: a fixed rule's sequence, a call's and a node's.
 #define BUSTER_CERT_EMITTED_KERNEL (BUSTER_TIER1_SELECT_FIXED_RECORDS + BUSTER_TIER1_SELECT_RECORDS_PER_NODE + 8)
-// Source records per node at most: its uses' (up to 15 of a call's, in eights), its clobbers' (16 general, 16 xmm, 8
-// opmask registers and a frame range, in eights) and its definition's.
-#define BUSTER_CERT_EMITTED_NODE_SOURCES 10u
+// The records whose effects one call resolves where a check walks a record run of any length (#2924).
+#define BUSTER_CERT_EMITTED_EFFECTS 64u
+// Source records per node at most: its uses' (up to 15 of a call's, in eights), its clobbers' (16 general, 32 vector, 8
+// opmask registers and a frame range, in eights) and its definition's. The upper vector registers are caller-saved
+// too (#3625), so their clobbers need two more records than the former xmm0 to xmm15 bound.
+#define BUSTER_CERT_EMITTED_NODE_SOURCES 12u
 // A node's clobbers at most: its registers' (16 general, 32 vector and 8 opmask ones) and its frame bytes' locations of
 // 64 bytes each (tier1_cert_emitted_kills).
 #define BUSTER_CERT_EMITTED_REGISTER_CLOBBERS 56u
@@ -188,7 +202,8 @@ typedef enum Tier1CertEmittedStepKind
     // An argument's bytes [from, from + size) from its address into to_base + to: a part's staging slots or its stack slot, or
     // a whole aggregate's slots in the outgoing area (`chunks` values of 64 bytes, the last of what is left).
     TIER1_CERT_STEP_COPY,
-    // An argument's 64-byte part from its address into zmm16 and on (`reg`).
+    // An argument's part in a zmm register from its address into zmm16 and on (`reg`): a 64-byte one's whole, a record's
+    // payload of 40, 48 or 56 bytes in pieces (#2798, tier0_payload_load).
     TIER1_CERT_STEP_ZMM,
     // A part into its argument register (`reg`) from its staging slots or its zmm register: `record`.
     TIER1_CERT_STEP_LOAD,
@@ -197,9 +212,9 @@ typedef enum Tier1CertEmittedStepKind
     // A result part from its register (`reg`) into the result object, `to` from the frame base register.
     TIER1_CERT_STEP_STORE,
     // At entry: a parameter's part in its incoming slot into the scratch register (`record`; `to` the slot's offset from
-    // rsp at entry, by the ABI), then its store into the parameter's copy from its register (`reg`, the scratch register's
-    // for a slot's), `to` from the frame base register; and the hidden pointer's into its object, its own storage's
-    // (`record`).
+    // rsp at entry, by the ABI), or a PAYLOAD slot's (#2798) whole into the vector scratch register, then its store into
+    // the parameter's copy from its register (`reg`, the scratch register's for a slot's), `to` from the frame base
+    // register; and the hidden pointer's into its object, its own storage's (`record`).
     TIER1_CERT_STEP_SLOT,
     TIER1_CERT_STEP_PARAMETER,
     TIER1_CERT_STEP_POINTER,
@@ -221,12 +236,34 @@ struct Tier1CertEmittedStep
     uint8_t kind;
     uint8_t reg;
     uint8_t bytes;
-    // The part's value's width: a general register's 8, a vector register's part its bytes (8 for 8 or less), a result's
-    // 4 for a float's.
+    // The part's value's width: a general register's 8, a vector register's part its register's bytes (8 for 8 or less), a
+    // result's 4 for a float's, a PAYLOAD slot's its payload's in a call's slot (#2798) and its slot's at entry.
     uint8_t width;
     bool vector;
     // A COPY into a stack slot (a SPLIT location's, or a STACK one's eightbyte), which the call reads there.
     bool slot;
+    // A STORE's room: the bytes of the call's result object from `to` on, by the IR's size of it, inside which its records
+    // must write (#2798, tier1_cert_emitted_inside).
+    uint32_t room;
+};
+
+// The immediates' requests a check takes the emitted records' forms for until x86_choose_forms checks them, 32 at a
+// time (its batch), before any other refusal and at the end (tier1_cert_emitted_choices_check): a request alone would
+// pay a whole batch's work (#2924). Each entry is a request (row, value, context, destination), the record the code holds
+// for it, and the record a refusal of it names (the certificate's: the node's first, as an immediate compared at once
+// names); `canonical` compares as tier1_cert_emitted_exactly does, else byte by byte.
+#define BUSTER_CERT_EMITTED_CHOICES 32u
+typedef struct Tier1CertEmittedChoices Tier1CertEmittedChoices;
+struct Tier1CertEmittedChoices
+{
+    int64_t values[BUSTER_CERT_EMITTED_CHOICES];
+    X86Instruction records[BUSTER_CERT_EMITTED_CHOICES];
+    uint32_t at[BUSTER_CERT_EMITTED_CHOICES];
+    uint16_t rows[BUSTER_CERT_EMITTED_CHOICES];
+    uint16_t contexts[BUSTER_CERT_EMITTED_CHOICES];
+    uint8_t destinations[BUSTER_CERT_EMITTED_CHOICES];
+    uint32_t count;
+    bool canonical;
 };
 
 typedef struct Tier1CertEmittedBuild Tier1CertEmittedBuild;
@@ -234,6 +271,16 @@ struct Tier1CertEmittedBuild
 {
     const Tier1SelectPlan* plan;
     const Tier1EmitResult* emitted;
+    // The nodes' immediates' requests, checked a batch at a time (canonically).
+    Tier1CertEmittedChoices choices;
+    // x86_instructions_effects_opmasks derives these columns once from the canonical emitted records. Walks use the
+    // register writes and opmask reads/writes at the same index as the instruction they just checked.
+    const uint64_t* writes;
+    const uint16_t* opmasks;
+    // Rebuilt from the IR, independently of the emitter's lists: result projections are defined at their producer's
+    // body boundary, even when their own IR positions occur later in the block.
+    uint32_t* asm_result_heads;
+    uint32_t* asm_result_next;
     // Optional per-node scalar definition candidates. They are usable only after the complete decoded program
     // passes tier1_certificate_check; a kernel's matching bytes alone do not prove its operands' provenance.
     Tier1DebugDefinition* debug_definitions;
@@ -310,12 +357,19 @@ struct Tier1CertEmittedBuild
 static const uint8_t tier1_cert_emitted_callee[6] = { X86_REGISTER_RBX, X86_REGISTER_RBP, X86_REGISTER_R12, X86_REGISTER_R13, X86_REGISTER_R14, X86_REGISTER_R15 };
 #define BUSTER_CERT_EMITTED_PSEUDO 7u
 
+static bool tier1_cert_emitted_choices_check(Tier1CertEmittedChoices* choices, uint32_t* failed);
+
+// Records the first reason that stops the code's decoding. The requests still held come first: each was taken from a
+// kernel compared before this refusal, so a refused one is the earlier failure (KERNEL at its node's first record), as it
+// is where each request is checked at once.
 static bool tier1_cert_emitted_refuse(Tier1CertEmittedBuild* build, Tier1CertEmittedReason reason, uint32_t record)
 {
+    uint32_t failed = UINT32_MAX;
+    const bool held = build->stats->reason != TIER1_CERT_EMITTED_OK || build->choices.count == 0 || tier1_cert_emitted_choices_check(&build->choices, &failed);
     if (build->stats->reason == TIER1_CERT_EMITTED_OK)
     {
-        build->stats->reason = reason;
-        build->stats->record = record;
+        build->stats->reason = held ? reason : TIER1_CERT_EMITTED_KERNEL;
+        build->stats->record = held ? record : failed;
     }
     return false;
 }
@@ -343,12 +397,6 @@ static uint32_t tier1_cert_emitted_vector(const Tier1CertEmittedBuild* build, ui
 static uint32_t tier1_cert_emitted_mask(uint32_t reg, uint32_t width)
 {
     return BUSTER_CERT_EMITTED_MASK + 4 * (reg & 7) + (width == 1 ? 0 : width == 2 ? 1 : width == 4 ? 2 : 3);
-}
-
-// A whole vector register's location, which a write to it kills: zmm's 64 bytes in a wide function, else xmm's 16.
-static uint32_t tier1_cert_emitted_vector_whole(const Tier1CertEmittedBuild* build, uint32_t reg)
-{
-    return tier1_cert_emitted_vector(build, reg, build->wide ? 64 : 16);
 }
 
 // A value's width in its certificate: a general one's 8 bytes or 4 (every narrower one is in its 32-bit canonical form), a
@@ -483,6 +531,8 @@ static bool tier1_cert_emitted_frame_operand(const Tier1CertEmittedBuild* build,
     return record.mode == BUSTER_X86_MEMORY_BASE && tier1_cert_emitted_place(build, record.rm, record.displacement, at, entry);
 }
 
+static bool tier1_cert_emitted_exactly(X86Instruction record, X86Instruction expected);
+
 static bool tier1_cert_emitted_take_reference(Tier1CertEmittedBuild* build, uint32_t record, const LinkReference* expected)
 {
     const uint32_t index = build->references[record];
@@ -556,8 +606,45 @@ static const Tier1CertEmittedVectorMove* tier1_cert_emitted_vector_move(uint16_t
     return result;
 }
 
+// Record `r` as a recomputation into a general register: the copy tier1_rematerialize writes, into the register the
+// record writes, of the recipe of `node`'s value (its origin's), exactly the record, with its reference. A constant's
+// edit into *edit. A record that is no such copy changes nothing; one whose reference differs is refused.
+static bool tier1_cert_emitted_recomputed(Tier1CertEmittedBuild* build, uint32_t r, uint32_t node, Tier1CertInstruction* edit)
+{
+    const Tier1EmitResult* emitted = build->emitted;
+    const X86Instruction record = emitted->code.records[r];
+    const uint32_t value = node < build->plan->function->instruction_count ? emitted->node_values[node] : BUSTER_TIER1_CFG_NONE;
+    const bool recipe = value != BUSTER_TIER1_CFG_NONE && emitted->cfg_input.rematerializable != 0 && emitted->cfg_input.rematerializable[value] != 0 && emitted->cfg_input.classes[value] == BUSTER_TIER1_ALLOCATE_GPR;
+    const uint8_t candidates[2] = { record.reg, record.rm };
+    bool valid = false;
+    for (uint32_t k = 0; recipe && !valid && k < 2; k += 1)
+    {
+        Tier1Rematerialized copy = { 0 };
+        if (candidates[k] < 16 && tier1_rematerialize(&emitted->prepared.recipes, node, candidates[k], build->base, BUSTER_TIER1_EMIT_BOUNDARY_FLAGS, &copy) && tier1_cert_emitted_exactly(record, copy.instruction))
+        {
+            const LinkReference expected = {
+                .field = X86_FIXUP_DISPLACEMENT,
+                .kind = copy.got ? BUSTER_LINK_FIXUP_LOAD_GOT : BUSTER_LINK_FIXUP_PC32,
+                .target = copy.symbol,
+                .addend = copy.addend,
+            };
+            valid = tier1_cert_emitted_take_reference(build, r, copy.symbol != BUSTER_TIER1_REMAT_NO_SYMBOL ? &expected : 0);
+            *edit = (Tier1CertInstruction){
+                .immediate = value,
+                .a = tier1_cert_emitted_gpr(candidates[k], tier1_cert_emitted_width(emitted, value)),
+                .value = value,
+                .op = TIER1_CERT_CONSTANT,
+            };
+        }
+    }
+    return valid;
+}
+
 // Record `r`'s move, as an edit: its form's width, between its registers and frame bytes. A recomputation is decoded
-// where `node` (its origin's value) has a recipe whose copy is exactly the record.
+// where `node` (its origin's value) has a recipe whose copy is exactly the record (tier1_cert_emitted_recomputed): first
+// for a 64-bit copy of the frame base register, a frame address's at a zero displacement (`mov r64, base`, #3149), which
+// would otherwise decode as a move of the base register, a location no value of the certificate's is in; for any other
+// record after the moves.
 static bool tier1_cert_emitted_move(Tier1CertEmittedBuild* build, uint32_t r, uint32_t node, Tier1CertInstruction* edit)
 {
     const Tier1EmitResult* emitted = build->emitted;
@@ -627,8 +714,12 @@ static bool tier1_cert_emitted_move(Tier1CertEmittedBuild* build, uint32_t r, ui
     // A move's fields but its registers, its mode and a memory operand's displacement are zero (but a carrier's vinsertps'
     // immediate and vvvv, checked above).
     const bool exact = (insert || (record.immediate == 0 && record.vvvv == 0)) && record.index == 0 && record.decorations == 0 && (!direct || record.displacement == 0);
-    bool valid = a != BUSTER_CERT_NONE && b != BUSTER_CERT_NONE && exact;
-    if (valid)
+    const bool moved = a != BUSTER_CERT_NONE && b != BUSTER_CERT_NONE && exact;
+    // A copy of the frame base register is a recomputed frame address's where it is one (#3149).
+    const bool based = load64 && direct && record.rm == build->base;
+    const bool recomputed = based && tier1_cert_emitted_recomputed(build, r, node, edit);
+    bool valid = recomputed;
+    if (!recomputed && moved)
     {
         *edit = (Tier1CertInstruction){
             .a = a,
@@ -637,33 +728,9 @@ static bool tier1_cert_emitted_move(Tier1CertEmittedBuild* build, uint32_t r, ui
         };
         valid = tier1_cert_emitted_take_reference(build, r, 0);
     }
-    else
+    else if (!recomputed)
     {
-        // A recomputation into a general register: the recipe's copy of the value its origin names, into the register the
-        // record writes.
-        const uint32_t value = node < build->plan->function->instruction_count ? emitted->node_values[node] : BUSTER_TIER1_CFG_NONE;
-        const bool recipe = value != BUSTER_TIER1_CFG_NONE && emitted->cfg_input.rematerializable != 0 && emitted->cfg_input.rematerializable[value] != 0 && emitted->cfg_input.classes[value] == BUSTER_TIER1_ALLOCATE_GPR;
-        const uint8_t candidates[2] = { record.reg, record.rm };
-        for (uint32_t k = 0; recipe && !valid && k < 2; k += 1)
-        {
-            Tier1Rematerialized copy = { 0 };
-            if (candidates[k] < 16 && tier1_rematerialize(&emitted->prepared.recipes, node, candidates[k], build->base, BUSTER_TIER1_EMIT_BOUNDARY_FLAGS, &copy) && memcmp(&copy.instruction, &record, sizeof(record)) == 0)
-            {
-                const LinkReference expected = {
-                    .field = X86_FIXUP_DISPLACEMENT,
-                    .kind = copy.got ? BUSTER_LINK_FIXUP_LOAD_GOT : BUSTER_LINK_FIXUP_PC32,
-                    .target = copy.symbol,
-                    .addend = copy.addend,
-                };
-                valid = tier1_cert_emitted_take_reference(build, r, copy.symbol != BUSTER_TIER1_REMAT_NO_SYMBOL ? &expected : 0);
-                *edit = (Tier1CertInstruction){
-                    .immediate = value,
-                    .a = tier1_cert_emitted_gpr(candidates[k], tier1_cert_emitted_width(emitted, value)),
-                    .value = value,
-                    .op = TIER1_CERT_CONSTANT,
-                };
-            }
-        }
+        valid = tier1_cert_emitted_recomputed(build, r, node, edit);
         if (!valid && build->stats->reason == TIER1_CERT_EMITTED_OK)
         {
             tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_DECODE, r);
@@ -698,7 +765,8 @@ static uint32_t tier1_cert_emitted_definition(const Tier1EmitResult* emitted, ui
 }
 
 // A node's uses at most: a call's arguments and its callee, and its by-value aggregates' parts (#789): its register and
-// stack slots' parts and the hidden pointer (a whole aggregate's bytes are read by an ORIGINAL of their own,
+// stack slots' parts and the hidden pointer, or its destination's pointer value (#2820) in its place (a whole
+// aggregate's bytes are read by an ORIGINAL of their own,
 // tier1_cert_emitted_wholes); a return's protocol values and result parts.
 #define BUSTER_CERT_EMITTED_USES (BUSTER_TIER1_SELECT_MAX_ARGUMENTS + 2 + BUSTER_ABI_INTEGER_ARGUMENTS + BUSTER_ABI_VECTOR_ARGUMENTS + 1)
 
@@ -707,22 +775,24 @@ static uint32_t tier1_cert_emitted_definition(const Tier1EmitResult* emitted, ui
 typedef struct Tier1CertEmittedKernel Tier1CertEmittedKernel;
 struct Tier1CertEmittedKernel
 {
-    X86Instruction records[BUSTER_CERT_EMITTED_KERNEL];
     LinkReference reference;
     uint32_t count;
+    // The record whose immediate's form a request chooses (tier1_cert_emitted_choices), or UINT32_MAX: its request's row,
+    // value, context and destination.
+    uint32_t request;
+    int64_t request_value;
+    uint16_t request_row;
+    uint16_t request_context;
+    uint8_t request_destination;
     // The record that has `reference`, or UINT32_MAX.
     uint32_t referenced;
     // A conditional branch's condition's form (its comparison's jcc), else X86_FORM_NONE.
     uint16_t condition;
-    uint32_t uses[BUSTER_CERT_EMITTED_USES];
-    uint32_t use_locations[BUSTER_CERT_EMITTED_USES];
     uint32_t use_count;
     uint32_t definition;
     uint32_t definition_location;
     // A call's aggregate result's parts (#789, #1284), which it defines in their registers after it: up to a split
     // vector's four (#1624, tier1_select_result_parts).
-    uint32_t results[BUSTER_TIER1_SELECT_RESULT_PARTS];
-    uint32_t result_locations[BUSTER_TIER1_SELECT_RESULT_PARTS];
     uint32_t result_count;
     // A call's outgoing area's bytes from rsp, which its callee owns: killed after it.
     uint32_t outgoing;
@@ -731,7 +801,25 @@ struct Tier1CertEmittedKernel
     // An asm body's (#1839, TIER1_RULE_ASM): its records of forms x86 semantics doesn't cover write only memory, and every
     // register it touches (IrAsmBody.touched, .masks) is killed after it, as the front end's account of its template.
     const IrAsmBody* body;
+    // Counted scratch buffers: each producer writes the complete elements it publishes, and consumers read only the
+    // prefixes named by count, use_count and result_count. Keep them after the reset prefix so unused capacity is not
+    // cleared for every node, including the wide call-operand capacity that scalar kernels rarely need (#1337).
+    X86Instruction records[BUSTER_CERT_EMITTED_KERNEL];
+    uint32_t uses[BUSTER_CERT_EMITTED_USES];
+    uint32_t use_locations[BUSTER_CERT_EMITTED_USES];
+    uint32_t results[BUSTER_TIER1_SELECT_RESULT_PARTS];
+    uint32_t result_locations[BUSTER_TIER1_SELECT_RESULT_PARTS];
 };
+
+static void tier1_cert_emitted_kernel_reset(Tier1CertEmittedKernel* kernel)
+{
+    memset(kernel, 0, offsetof(Tier1CertEmittedKernel, records));
+    kernel->referenced = UINT32_MAX;
+    kernel->request = UINT32_MAX;
+    kernel->condition = X86_FORM_NONE;
+    kernel->definition = BUSTER_TIER1_CFG_NONE;
+    kernel->definition_location = BUSTER_CERT_NONE;
+}
 
 // A use of `value` at `location`: one for each distinct pair, so that a value read at two locations (a call's argument
 // passed twice, in two registers) is proved at both.
@@ -765,9 +853,8 @@ static bool tier1_cert_emitted_add_use(Tier1CertEmittedKernel* kernel, uint32_t 
 // selection's, trusted as a kernel's sequence is. A whole aggregate's bytes in the outgoing area are values of 64 bytes
 // each; a part's padding (an eightbyte's bytes past the aggregate's) is the callee's to ignore, as the ABI says.
 
-static bool tier1_cert_emitted_exactly(X86Instruction record, X86Instruction expected);
 static bool tier1_cert_emitted_original(Tier1CertEmittedBuild* build, uint32_t node, uint32_t kind, uint32_t chunk, Tier1CertSource** record, Tier1CertInstruction** instruction);
-static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t node, const Tier1CertEmittedKernel* kernel, const X86Instruction* records, uint32_t count);
+static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t node, const Tier1CertEmittedKernel* kernel, uint32_t first_record, uint32_t count);
 
 // Piece `k` of a copy of `size` bytes from `from_base` + `from` to `to_base` + `to` through general register `data`, its
 // read and its write, as tier1_emit_copy_bytes makes them; and how many pieces it makes.
@@ -813,19 +900,48 @@ static uint32_t tier1_cert_emitted_store_part(uint8_t reg, uint32_t bytes, uint8
 }
 
 // A call's aggregate result's object (#789): its into operand's frame object, at `*displacement` from the frame base
-// register.
-static bool tier1_cert_emitted_into(const Tier1CertEmittedBuild* build, uint32_t node, int32_t* displacement)
+// register, of `*bytes` (the IR's slot's size).
+static bool tier1_cert_emitted_into(const Tier1CertEmittedBuild* build, uint32_t node, int32_t* displacement, uint64_t* bytes)
 {
     const IrFunction* function = build->plan->function;
     const uint32_t into = function->c[node];
-    return into < function->instruction_count && function->op[into] == IR_STACK_ADDR && tier1_emit_cfg_object(function, build->emitted, function->a[into], displacement);
+    const bool found = into < function->instruction_count && function->op[into] == IR_STACK_ADDR && function->a[into] < function->slot_count &&
+                       tier1_emit_cfg_object(function, build->emitted, function->a[into], displacement);
+    *bytes = found ? function->slots[function->a[into]].size : 0;
+    return found;
+}
+
+// Whether records [0, count) write memory only through `base`, inside [to, to + room) (#2798): a call's result part's
+// stores stay in its result object, by the IR's size of it, whatever sequence the selection gives the part (a record's
+// payload in a register wider than it, whose whole store would run past the object).
+static bool tier1_cert_emitted_inside(const X86Instruction* records, uint32_t count, uint8_t base, int32_t to, uint32_t room)
+{
+    bool inside = true;
+    uint64_t reads[BUSTER_CERT_EMITTED_EFFECTS];
+    uint64_t writes[BUSTER_CERT_EMITTED_EFFECTS];
+    for (uint32_t k = 0; k < count; k += 1)
+    {
+        const uint32_t lane = k % BUSTER_CERT_EMITTED_EFFECTS;
+        if (lane == 0)
+        {
+            const uint32_t left = count - k;
+            x86_instructions_effects(records + k, left < BUSTER_CERT_EMITTED_EFFECTS ? left : BUSTER_CERT_EMITTED_EFFECTS, reads, writes);
+        }
+        const uint64_t written = writes[lane];
+        const X86FormDescription* description = x86_form_description(records[k].form & (BUSTER_X86_FORM_FIXUP - 1));
+        const int64_t at = records[k].displacement;
+        const int64_t end = at + (description->operand_bytes != 0 ? description->operand_bytes : BUSTER_CERT_MAX_WIDTH);
+        const bool store = (written & BUSTER_X86_RESOURCE_MEMORY) != 0;
+        inside = inside && (!store || (records[k].mode == BUSTER_X86_MEMORY_BASE && records[k].rm == base && at >= to && end <= (int64_t)to + room));
+    }
+    return inside;
 }
 
 // The width of a value of a vector register's part of `bytes`: the part's form's (tier1_select_part_form: movsd's 8 for
-// 8 or less), a result's 4 for a float's (movss's store).
+// 8 or less, a payload's its register's, #2798), a result's 4 for a float's (movss's store).
 static uint8_t tier1_cert_emitted_part_width(bool vector, uint32_t bytes, bool result)
 {
-    return (uint8_t)(!vector ? 8 : result && bytes == 4 ? 4 : bytes <= 8 ? 8 : bytes);
+    return (uint8_t)(!vector ? 8 : result && bytes == 4 ? 4 : bytes <= 8 ? 8 : tier1_select_part_width(bytes));
 }
 
 // Call node `node`'s steps (`*count` of them, into `steps`), in the CFG consumer's order: each by-value aggregate argument's
@@ -894,7 +1010,8 @@ static bool tier1_cert_emitted_call_steps(const Tier1CertEmittedBuild* build, ui
                 .kind = zmm ? TIER1_CERT_STEP_ZMM : TIER1_CERT_STEP_COPY,
                 .reg = (uint8_t)(zmm ? at : 0),
                 .bytes = part.bytes,
-                .width = zmm ? 64 : slot ? 8 : width,
+                // A stack slot's eightbyte, or a PAYLOAD slot's payload (#2798), its bytes.
+                .width = zmm ? 64 : slot ? (part.bytes > 8 ? part.bytes : 8) : width,
                 .vector = vector,
                 .slot = slot,
             };
@@ -928,11 +1045,14 @@ static bool tier1_cert_emitted_call_steps(const Tier1CertEmittedBuild* build, ui
         steps[valid ? n : 0] = loads[k];
         n += valid;
     }
+    // A destination that is a pointer value (#2820) is no step: the call reads it in rdi (tier1_cert_emitted_call).
     const bool hidden = abi != 0 && abi->result_size != 0 && abi->call.result.kind == BUSTER_ABI_RESULT_MEMORY;
     const bool returned = abi != 0 && abi->result_size != 0 && abi->call.result.kind == BUSTER_ABI_RESULT_REGISTERS;
+    const bool pointer = tier1_select_call_destination(function, node) != BUSTER_IR_NONE;
     int32_t into = 0;
-    valid = valid && ((!hidden && !returned) || tier1_cert_emitted_into(build, node, &into));
-    if (valid && hidden)
+    uint64_t into_bytes = 0;
+    valid = valid && ((!hidden && !returned) || (hidden && pointer) || tier1_cert_emitted_into(build, node, &into, &into_bytes));
+    if (valid && hidden && !pointer)
     {
         valid = n < BUSTER_CERT_EMITTED_STEPS;
         steps[valid ? n : 0] = (Tier1CertEmittedStep){
@@ -956,6 +1076,7 @@ static bool tier1_cert_emitted_call_steps(const Tier1CertEmittedBuild* build, ui
         steps[valid ? n : 0] = (Tier1CertEmittedStep){
             .pseudo = pseudo,
             .to = into + results[k].offset,
+            .room = into_bytes > results[k].offset ? (uint32_t)(into_bytes - results[k].offset < UINT32_MAX ? into_bytes - results[k].offset : UINT32_MAX) : 0,
             .kind = TIER1_CERT_STEP_STORE,
             .reg = (uint8_t)(results[k].reg & 0x1f),
             .bytes = results[k].bytes,
@@ -991,19 +1112,24 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
         for (uint32_t k = 0; valid && k < part_count; k += 1)
         {
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
-            const bool vector = !slot && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR;
-            const uint8_t reg = slot ? (uint8_t)BUSTER_TIER1_SELECT_SCRATCH : (uint8_t)(parts[k].reg & 0x1f);
+            // A PAYLOAD slot's payload (#2798): the slot whole, its register's width, through the vector scratch register.
+            const bool payload = slot && parts[k].bytes > 8;
+            const bool vector = payload || (!slot && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR);
+            const uint8_t reg = payload ? (uint8_t)BUSTER_TIER1_SELECT_FLOAT_SCRATCH : slot ? (uint8_t)BUSTER_TIER1_SELECT_SCRATCH : (uint8_t)(parts[k].reg & 0x1f);
+            const uint8_t width = tier1_cert_emitted_part_width(vector, parts[k].bytes, false);
             uint8_t base = X86_REGISTER_RSP;
             int32_t incoming = 0;
             valid = n + 2 <= capacity && (!slot || tier1_emit_cfg_incoming(emitted, record->location.stack_offset, &base, &incoming));
             if (valid && slot)
             {
                 steps[n++] = (Tier1CertEmittedStep){
-                    .record = { .displacement = incoming, .reg = BUSTER_TIER1_SELECT_SCRATCH, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_MOV_R64_RM64 },
+                    .record = { .displacement = incoming, .reg = reg, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = payload ? tier1_select_part_form(parts[k].bytes, true) : X86_FORM_MOV_R64_RM64 },
                     .pseudo = first + 2 * p + k,
                     .to = (int32_t)(8 + record->location.stack_offset),
                     .kind = TIER1_CERT_STEP_SLOT,
-                    .width = 8,
+                    .reg = reg,
+                    .width = width,
+                    .vector = vector,
                 };
             }
             if (valid)
@@ -1020,7 +1146,7 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
                     .kind = hidden ? TIER1_CERT_STEP_POINTER : TIER1_CERT_STEP_PARAMETER,
                     .reg = reg,
                     .bytes = parts[k].bytes,
-                    .width = tier1_cert_emitted_part_width(vector, parts[k].bytes, false),
+                    .width = width,
                     .vector = vector,
                     .slot = slot,
                 };
@@ -1125,7 +1251,7 @@ static bool tier1_cert_emitted_step(Tier1CertEmittedBuild* build, uint32_t node,
             valid = tier1_cert_emitted_exactly(records[at + 2 * k], read) && tier1_cert_emitted_exactly(records[at + 2 * k + 1], write);
             valid = valid && tier1_cert_emitted_take_reference(build, at + 2 * k, 0) && tier1_cert_emitted_take_reference(build, at + 2 * k + 1, 0);
         }
-        valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, records + at, 2 * pieces);
+        valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, at, 2 * pieces);
         at += valid ? 2 * pieces : 0;
         // The part's value where the copy put it; a whole aggregate's, 64 bytes at a time.
         for (uint32_t j = 0; valid && j < (step->chunks != 0 ? step->chunks : 1); j += 1)
@@ -1140,7 +1266,9 @@ static bool tier1_cert_emitted_step(Tier1CertEmittedBuild* build, uint32_t node,
     }
     else if (valid && step->kind == TIER1_CERT_STEP_ZMM)
     {
+        // A 64-byte part's load whole, or a record's payload's (#2798) in pieces that stay inside it.
         expected[expected_count++] = (X86Instruction){ .displacement = (int32_t)step->from, .reg = step->reg, .rm = source, .mode = BUSTER_X86_MEMORY_BASE, .form = tier1_select_part_form(64, true) };
+        expected_count = tier1_select_part_payload(step->bytes) ? tier0_payload_load(step->reg, step->bytes, source, (int32_t)step->from, expected) : expected_count;
         valid = tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8));
     }
     else if (valid && (step->kind == TIER1_CERT_STEP_LOAD || step->kind == TIER1_CERT_STEP_SLOT || step->kind == TIER1_CERT_STEP_POINTER))
@@ -1166,7 +1294,12 @@ static bool tier1_cert_emitted_step(Tier1CertEmittedBuild* build, uint32_t node,
         // A result part into the result object: a vector register's whole, or its float's or double's, by its width's
         // store; its other bytes through the scratch register; a general register's (tier1_emit_call's).
         const uint8_t base = build->base;
-        if (step->vector && (step->bytes == 4 || step->bytes == 8 || step->bytes >= 16))
+        if (step->vector && tier1_select_part_payload(step->bytes))
+        {
+            // A record's payload (#2798) in pieces that don't write past it, which lose the register's value.
+            expected_count = tier0_payload_store(step->reg, step->bytes, base, BUSTER_X86_MEMORY_BASE, step->to, expected);
+        }
+        else if (step->vector && (step->bytes == 4 || step->bytes == 8 || step->bytes >= 16))
         {
             const uint16_t form = step->bytes >= 16 ? tier1_select_part_form(step->bytes, false) : step->bytes == 8 ? X86_FORM_MOVSD_XM64_X : X86_FORM_MOVSS_XM32_X;
             expected[expected_count++] = (X86Instruction){ .displacement = step->to, .reg = step->reg, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = form };
@@ -1185,14 +1318,14 @@ static bool tier1_cert_emitted_step(Tier1CertEmittedBuild* build, uint32_t node,
             expected_count = parts;
         }
         const uint32_t location = step->vector ? tier1_cert_emitted_vector(build, step->reg, step->width) : tier1_cert_emitted_gpr(step->reg, 8);
-        valid = valid && tier1_cert_emitted_add_use(&kernel, step->pseudo, location);
+        valid = valid && tier1_cert_emitted_inside(expected, expected_count, base, step->to, step->room) && tier1_cert_emitted_add_use(&kernel, step->pseudo, location);
     }
     // An ORIGINAL of the expected records: its uses read, what they write killed; then the value it defines.
     for (uint32_t k = 0; valid && k < expected_count; k += 1)
     {
         valid = at + k < end && tier1_cert_emitted_exactly(records[at + k], expected[k]) && tier1_cert_emitted_take_reference(build, at + k, 0);
     }
-    valid = valid && (expected_count == 0 || tier1_cert_emitted_originals(build, node, &kernel, records + at, expected_count));
+    valid = valid && (expected_count == 0 || tier1_cert_emitted_originals(build, node, &kernel, at, expected_count));
     at += valid ? expected_count : 0;
     if (valid && step->kind == TIER1_CERT_STEP_ZMM)
     {
@@ -1251,7 +1384,7 @@ static bool tier1_cert_emitted_wholes(Tier1CertEmittedBuild* build, uint32_t nod
 // A call's expected sequence (tier1_emit_call's, for a call without aggregates or stack arguments): a variadic call's
 // al, the call, and its result into its register, extended to its canonical form; its register arguments read in their
 // ABI registers (a static chain's in r10, #148), an indirect call's callee in r10, or with a chain in rax
-// (tier1_select_callee_register).
+// (tier1_select_callee_register), and a destination that is a pointer value (#2820) in rdi.
 static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node, uint32_t destination, Tier1CertEmittedKernel* kernel)
 {
     const IrFunction* function = build->plan->function;
@@ -1259,8 +1392,9 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
     const IrCall* call = &function->calls[function->b[node]];
     const IrAbiCall* abi = call->abi != 0 ? &function->abi_calls[call->abi - 1] : 0;
     const bool indirect = function->op[node] == IR_CALL_INDIRECT;
+    const bool pointer = tier1_select_call_destination(function, node) != BUSTER_IR_NONE;
     const uint32_t offset = build->plan->effective_use_offsets[node];
-    bool valid = build->plan->effective_use_offsets[node + 1] - offset == call->argument_count + (indirect ? 1u : 0u);
+    bool valid = build->plan->effective_use_offsets[node + 1] - offset == call->argument_count + (indirect ? 1u : 0u) + (pointer ? 1u : 0u);
     Tier1SelectPlaces places = { 0 };
     uint32_t vectors = 0;
     for (uint32_t argument = 0; valid && argument < call->argument_count; argument += 1)
@@ -1306,6 +1440,11 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
         const uint32_t value = emitted->node_values[build->plan->effective_use_values[offset + call->argument_count]];
         valid = value != BUSTER_TIER1_CFG_NONE && tier1_cert_emitted_add_use(kernel, value, tier1_cert_emitted_register(build, value, tier1_select_callee_register(function, call)));
     }
+    if (valid && pointer)
+    {
+        const uint32_t value = emitted->node_values[build->plan->effective_use_values[offset + call->argument_count + (indirect ? 1u : 0u)]];
+        valid = value != BUSTER_TIER1_CFG_NONE && tier1_cert_emitted_add_use(kernel, value, tier1_cert_emitted_register(build, value, X86_REGISTER_RDI));
+    }
     const uint32_t vector_count = abi != 0 ? abi->call.vector_registers : vectors;
     kernel->outgoing = tier1_select_call_stack_bytes(function, call);
     kernel->call = true;
@@ -1313,6 +1452,12 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
     {
         kernel->records[kernel->count++] = vector_count == 0 ? (X86Instruction){ .form = X86_FORM_XOR_R32_RM32, .reg = X86_REGISTER_RAX, .rm = X86_REGISTER_RAX }
                                                              : (X86Instruction){ .form = X86_FORM_MOV_R32_IMM32, .rm = X86_REGISTER_RAX, .immediate = (int32_t)vector_count };
+    }
+    // A dirty function's vzeroupper (#2830, tier1_emit_call's): the arguments it reads are below bit 128, but where one is
+    // live in a ymm or zmm register, which then has none.
+    if (valid && emitted->zero_upper && !tier1_select_call_wide(function, call))
+    {
+        kernel->records[kernel->count++] = (X86Instruction){ .form = X86_FORM_VZEROUPPER };
     }
     if (valid && indirect)
     {
@@ -1372,14 +1517,11 @@ static bool tier1_cert_emitted_kernel(Tier1CertEmittedBuild* build, uint32_t nod
     const uint32_t value = emitted->node_values[node];
     const bool defines = function->type[node] != IR_VOID && value != BUSTER_TIER1_CFG_NONE;
     const uint32_t destination = defines ? tier1_cert_emitted_definition(emitted, node, use + 1) : UINT32_MAX;
-    *kernel = (Tier1CertEmittedKernel){
-        .referenced = UINT32_MAX,
-        .condition = X86_FORM_NONE,
-        .definition = defines ? value : BUSTER_TIER1_CFG_NONE,
-        .definition_location = defines && destination != UINT32_MAX ? tier1_cert_emitted_register(build, value, destination) : BUSTER_CERT_NONE,
-    };
+    tier1_cert_emitted_kernel_reset(kernel);
+    kernel->definition = defines ? value : BUSTER_TIER1_CFG_NONE;
+    kernel->definition_location = defines && destination != UINT32_MAX ? tier1_cert_emitted_register(build, value, destination) : BUSTER_CERT_NONE;
     bool valid = !defines || kernel->definition_location != BUSTER_CERT_NONE;
-    if (valid && (op == IR_CALL || op == IR_CALL_INDIRECT))
+    if (valid && tier1_select_function_call(function, node))
     {
         valid = tier1_cert_emitted_call(build, node, destination, kernel);
     }
@@ -1443,13 +1585,6 @@ static bool tier1_cert_emitted_kernel(Tier1CertEmittedBuild* build, uint32_t nod
             Tier1SelectRecords records = { 0 };
             bool referenced = false;
             valid = tier1_emit_cfg_kernel(plan, emitted, &holes, node, &records, &kernel->reference, &referenced) == TIER1_EMIT_OK;
-            // The immediate's form, as the function's batch chooses it: the scalar twin's choice is the batch's.
-            if (valid && records.requested)
-            {
-                uint16_t form = X86_FORM_NONE;
-                x86_choose_forms_scalar(&records.row, &records.value, &records.context, 1, &form);
-                records.records[records.request] = form != X86_FORM_NONE ? x86_choice_instruction(form, (X86Instruction){ .rm = records.destination }, records.value) : (X86Instruction){ 0 };
-            }
             uint32_t count = records.count;
             // A conditional branch with two successors keeps its comparison: its last two records are the consumer's own
             // jumps, the first of them its condition's.
@@ -1462,6 +1597,16 @@ static bool tier1_cert_emitted_kernel(Tier1CertEmittedBuild* build, uint32_t nod
             else if (op == IR_BR || ((op == IR_CBR || op == IR_BR_INDIRECT) && successors == 1))
             {
                 count = 0;
+            }
+            // The immediate's record, as the function's batch chooses its form: checked against the code's record a batch at
+            // a time (tier1_cert_emitted_choices), where it is compared.
+            if (valid && records.requested && records.request < count)
+            {
+                kernel->request = kernel->count + records.request;
+                kernel->request_row = records.row;
+                kernel->request_value = records.value;
+                kernel->request_context = records.context;
+                kernel->request_destination = records.destination;
             }
             for (uint32_t r = 0; valid && r < count; r += 1)
             {
@@ -1600,12 +1745,106 @@ static bool tier1_cert_emitted_unchanged(X86Instruction record)
     return x86_effects_immediate_kind(effects) == BUSTER_X86_IMMEDIATE_VALUE && ((zero && value == 0) || (operation == X86_OPERATION_AND && value == all));
 }
 
+// The written registers' whole locations in register order, each register's general, vector and opmask locations in
+// that order. `clobbers` has room for BUSTER_CERT_EMITTED_REGISTER_CLOBBERS entries; only the returned count is written.
+// The 56 candidates fit in one byte vector. Depositing the three write masks into their interleaved positions keeps the
+// certificate's order, while compression emits only selected locations. Narrow functions have no vector past xmm15;
+// their whole vector locations are two entries past the wide layout's, the 16-byte rather than 64-byte locations.
+static uint32_t tier1_cert_emitted_clobbers(bool wide, uint64_t writes, uint16_t masks, uint32_t* clobbers)
+{
+    _Static_assert(BUSTER_CERT_EMITTED_REGISTERS <= UINT8_MAX + 1u, "register locations fit in bytes");
+    _Static_assert(BUSTER_CERT_EMITTED_REGISTER_CLOBBERS >= 16u + 32u + 8u, "register clobbers have room for every class");
+    const uint64_t general_slots = UINT64_C(0x0000005555249249);
+    const uint64_t vector_slots = UINT64_C(0x00ffffaaaa492492);
+    const uint64_t mask_slots = UINT64_C(0x0000000000924924);
+    // Registers 0..7 have three candidates, 8..15 have two, and 16..31 have only a vector candidate. The last eight bytes
+    // pad the readable load and are never selected. rsp has a candidate here but cannot be a register clobber.
+    static const uint8_t whole[64] = {
+        BUSTER_CERT_EMITTED_GPR + 0,
+        BUSTER_CERT_EMITTED_VECTOR + 0,
+        BUSTER_CERT_EMITTED_MASK + 3,
+        BUSTER_CERT_EMITTED_GPR + 2,
+        BUSTER_CERT_EMITTED_VECTOR + 5,
+        BUSTER_CERT_EMITTED_MASK + 7,
+        BUSTER_CERT_EMITTED_GPR + 4,
+        BUSTER_CERT_EMITTED_VECTOR + 10,
+        BUSTER_CERT_EMITTED_MASK + 11,
+        BUSTER_CERT_EMITTED_GPR + 6,
+        BUSTER_CERT_EMITTED_VECTOR + 15,
+        BUSTER_CERT_EMITTED_MASK + 15,
+        BUSTER_CERT_EMITTED_GPR + 8,
+        BUSTER_CERT_EMITTED_VECTOR + 20,
+        BUSTER_CERT_EMITTED_MASK + 19,
+        BUSTER_CERT_EMITTED_GPR + 10,
+        BUSTER_CERT_EMITTED_VECTOR + 25,
+        BUSTER_CERT_EMITTED_MASK + 23,
+        BUSTER_CERT_EMITTED_GPR + 12,
+        BUSTER_CERT_EMITTED_VECTOR + 30,
+        BUSTER_CERT_EMITTED_MASK + 27,
+        BUSTER_CERT_EMITTED_GPR + 14,
+        BUSTER_CERT_EMITTED_VECTOR + 35,
+        BUSTER_CERT_EMITTED_MASK + 31,
+        BUSTER_CERT_EMITTED_GPR + 16,
+        BUSTER_CERT_EMITTED_VECTOR + 40,
+        BUSTER_CERT_EMITTED_GPR + 18,
+        BUSTER_CERT_EMITTED_VECTOR + 45,
+        BUSTER_CERT_EMITTED_GPR + 20,
+        BUSTER_CERT_EMITTED_VECTOR + 50,
+        BUSTER_CERT_EMITTED_GPR + 22,
+        BUSTER_CERT_EMITTED_VECTOR + 55,
+        BUSTER_CERT_EMITTED_GPR + 24,
+        BUSTER_CERT_EMITTED_VECTOR + 60,
+        BUSTER_CERT_EMITTED_GPR + 26,
+        BUSTER_CERT_EMITTED_VECTOR + 65,
+        BUSTER_CERT_EMITTED_GPR + 28,
+        BUSTER_CERT_EMITTED_VECTOR + 70,
+        BUSTER_CERT_EMITTED_GPR + 30,
+        BUSTER_CERT_EMITTED_VECTOR + 75,
+        BUSTER_CERT_EMITTED_VECTOR + 80,
+        BUSTER_CERT_EMITTED_VECTOR + 85,
+        BUSTER_CERT_EMITTED_VECTOR + 90,
+        BUSTER_CERT_EMITTED_VECTOR + 95,
+        BUSTER_CERT_EMITTED_VECTOR + 100,
+        BUSTER_CERT_EMITTED_VECTOR + 105,
+        BUSTER_CERT_EMITTED_VECTOR + 110,
+        BUSTER_CERT_EMITTED_VECTOR + 115,
+        BUSTER_CERT_EMITTED_VECTOR + 120,
+        BUSTER_CERT_EMITTED_VECTOR + 125,
+        BUSTER_CERT_EMITTED_VECTOR + 130,
+        BUSTER_CERT_EMITTED_VECTOR + 135,
+        BUSTER_CERT_EMITTED_VECTOR + 140,
+        BUSTER_CERT_EMITTED_VECTOR + 145,
+        BUSTER_CERT_EMITTED_VECTOR + 150,
+        BUSTER_CERT_EMITTED_VECTOR + 155,
+    };
+    const uint64_t general = writes & BUSTER_X86_RESOURCE_GPRS & ~BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RSP);
+    const uint64_t vectors = (writes >> BUSTER_X86_RESOURCE_VECTOR_SHIFT) & (wide ? UINT64_C(0xffffffff) : UINT64_C(0xffff));
+    const uint64_t selected = _pdep_u64(general, general_slots) | _pdep_u64(vectors, vector_slots) | _pdep_u64(masks >> 8, mask_slots);
+    const uint32_t count = (uint32_t)__builtin_popcountll(selected);
+    if (count != 0)
+    {
+        const __m512i locations = _mm512_loadu_si512(whole);
+        const __m512i adjusted = _mm512_mask_add_epi8(locations, (__mmask64)vector_slots, locations, _mm512_set1_epi8(wide ? 0 : 2));
+        __m512i compact = _mm512_maskz_compress_epi8((__mmask64)selected, adjusted);
+        for (uint32_t at = 0; at < count; at += 16)
+        {
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(UINT32_MAX, count - at);
+            const __m512i expanded = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(compact));
+            _mm512_mask_storeu_epi32(clobbers + at, lanes, expanded);
+            compact = _mm512_alignr_epi32(_mm512_setzero_si512(), compact, 4);
+        }
+    }
+    return count;
+}
+
 // Node `node`'s ORIGINALs, its records [first, first + count) its kernel's: its uses in eights, then every register and
 // frame range its records write, killed in eights, then its definition. A general register its records give back is not
 // killed: one that holds its own value at the run's end, followed through the records' full-width copies between general
 // registers (a compare-exchange's save of rax in the scratch register and its restore, tier1_select's
-// TIER1_RULE_ATOMIC_RMW); any other write leaves a register holding nothing known.
-static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t node, const Tier1CertEmittedKernel* kernel, const X86Instruction* records, uint32_t count)
+// TIER1_RULE_ATOMIC_RMW); any other write leaves a register holding nothing known. A gather or scatter saves its mask
+// through a general register by kmovw: track those low two bytes too. Its restore clears the mask's upper six bytes,
+// so they remain clobbered even where its incoming byte or word value survives (#2808).
+static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t node, const Tier1CertEmittedKernel* kernel, uint32_t first_record, uint32_t count)
 {
     uint64_t writes = 0;
     uint16_t masks = 0;
@@ -1615,18 +1854,24 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
     spans.count = 0;
     // Whose value at the run's start each general register holds, or UINT8_MAX for none known.
     uint8_t holds[16];
+    // The original mask whose low word each mask register or a general register's saved word holds.
+    uint8_t mask_holds[8];
+    uint8_t saved_masks[16];
     for (uint32_t reg = 0; reg < 16; reg += 1)
     {
         holds[reg] = (uint8_t)reg;
+        saved_masks[reg] = UINT8_MAX;
+    }
+    for (uint32_t reg = 0; reg < 8; reg += 1)
+    {
+        mask_holds[reg] = (uint8_t)reg;
     }
     bool valid = true;
-    for (uint32_t r = 0; valid && r < count; r += 1)
+    for (uint32_t r = first_record; valid && r - first_record < count; r += 1)
     {
-        uint64_t read = 0;
-        uint64_t written = 0;
-        uint16_t opmasks = 0;
-        const X86Instruction record = records[r];
-        x86_instruction_effects_opmasks_scalar(&record, &read, &written, &opmasks);
+        uint64_t written = build->writes[r];
+        uint16_t opmasks = build->opmasks[r];
+        const X86Instruction record = build->emitted->code.records[r];
         // An asm body's record of a form the semantics' tables don't cover (cpuid, the x87's, MMX's): its registers are
         // the body's touched ones, killed below, and of the rest it writes at most memory through its operand; the front
         // end placed no record of the stack's or control's in a body (check_asm_inline_touched).
@@ -1641,14 +1886,42 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
                            record.displacement == 0 && record.reg < 16 && record.rm < 16;
         const bool load = plain && record.form == X86_FORM_MOV_R64_RM64;
         const bool store = plain && record.form == X86_FORM_MOV_RM64_R64;
-        const uint8_t copied = load ? holds[record.rm] : store ? holds[record.reg] : UINT8_MAX;
-        for (uint32_t reg = 0; reg < 16; reg += 1)
+        // A single record cannot save and later restore a register. A plain self move is the only
+        // 64-bit copy that preserves its own destination. All other writes retain their normal clobbers.
+        if (count == 1)
         {
-            holds[reg] = (written & BUSTER_X86_RESOURCE_GPR(reg)) != 0 ? UINT8_MAX : holds[reg];
+            if ((load || store) && record.reg == record.rm)
+            {
+                writes &= ~BUSTER_X86_RESOURCE_GPR(record.reg);
+            }
         }
-        if (load || store)
+        else
         {
-            holds[load ? record.reg : record.rm] = copied;
+            const uint8_t copied = load ? holds[record.rm] : store ? holds[record.reg] : UINT8_MAX;
+            const bool mask_save = plain && record.form == X86_FORM_KMOVW_R32_K && record.rm < 8;
+            const bool mask_restore = plain && record.form == X86_FORM_KMOVW_K_R32 && record.reg < 8;
+            const uint8_t mask_copied = mask_save ? mask_holds[record.rm] : mask_restore ? saved_masks[record.rm] : UINT8_MAX;
+            for (uint32_t reg = 0; reg < 16; reg += 1)
+            {
+                holds[reg] = (written & BUSTER_X86_RESOURCE_GPR(reg)) != 0 ? UINT8_MAX : holds[reg];
+                saved_masks[reg] = (written & BUSTER_X86_RESOURCE_GPR(reg)) != 0 ? UINT8_MAX : saved_masks[reg];
+            }
+            for (uint32_t reg = 0; reg < 8; reg += 1)
+            {
+                mask_holds[reg] = ((opmasks >> 8 >> reg) & 1) != 0 ? UINT8_MAX : mask_holds[reg];
+            }
+            if (load || store)
+            {
+                holds[load ? record.reg : record.rm] = copied;
+            }
+            if (mask_save)
+            {
+                saved_masks[record.reg] = mask_copied;
+            }
+            if (mask_restore)
+            {
+                mask_holds[record.reg] = mask_copied;
+            }
         }
         // No record writes the frame base register but the prologue and the epilogues, nor rsp but a call's and a ret's
         // own push and pop.
@@ -1660,15 +1933,15 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
         // were (tier1_cert_emitted_unchanged); a write the semantics doesn't bound kills the 64 bytes from its operand on.
         int64_t at = 0;
         bool entry = false;
-        if ((written & BUSTER_X86_RESOURCE_MEMORY) != 0 && !tier1_cert_emitted_unchanged(record) && tier1_cert_emitted_frame_operand(build, records[r], &at, &entry))
+        if ((written & BUSTER_X86_RESOURCE_MEMORY) != 0 && !tier1_cert_emitted_unchanged(record) && tier1_cert_emitted_frame_operand(build, record, &at, &entry))
         {
-            const X86FormDescription* description = x86_form_description(records[r].form & (BUSTER_X86_FORM_FIXUP - 1));
+            const X86FormDescription* description = x86_form_description(record.form & (BUSTER_X86_FORM_FIXUP - 1));
             const int64_t end = at + (description->operand_bytes != 0 ? description->operand_bytes : BUSTER_CERT_MAX_WIDTH);
             // An asm body's stores past the spans' room widen the last one of their range (more killed, never less).
             valid = valid && (tier1_cert_emitted_span(&spans, at, end, entry) || (kernel->body != 0 && tier1_cert_emitted_widen(&spans, at, end, entry)));
         }
     }
-    for (uint32_t reg = 0; reg < 16; reg += 1)
+    for (uint32_t reg = 0; count > 1 && reg < 16; reg += 1)
     {
         writes &= holds[reg] == reg ? ~BUSTER_X86_RESOURCE_GPR(reg) : ~UINT64_C(0);
     }
@@ -1696,21 +1969,33 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
     }
     valid = valid && (kernel->outgoing == 0 || tier1_cert_emitted_span(&spans, 0, kernel->outgoing, false));
     valid = valid && tier1_cert_emitted_kills(build, &spans, clobbers, &clobber_count, BUSTER_ARRAY_LENGTH(clobbers) - BUSTER_CERT_EMITTED_REGISTER_CLOBBERS);
-    for (uint32_t reg = 0; valid && reg < 32; reg += 1)
+    if (valid)
     {
-        if (reg < 16 && reg != X86_REGISTER_RSP && (writes & BUSTER_X86_RESOURCE_GPR(reg)) != 0)
+        const uint32_t first = clobber_count;
+        clobber_count += tier1_cert_emitted_clobbers(build->wide, writes, masks, clobbers + clobber_count);
+        if (count > 1 && (masks >> 8) != 0 && kernel->body == 0 && !kernel->call)
         {
-            clobbers[clobber_count++] = tier1_cert_emitted_gpr(reg, 8);
-        }
-        // A vector register a wide function's layout has (zmm16 and on its own: a machine row's, a part's staging, #1284).
-        const uint32_t whole = tier1_cert_emitted_vector_whole(build, reg);
-        if (whole != BUSTER_CERT_NONE && (writes & BUSTER_X86_RESOURCE_VECTOR(reg)) != 0)
-        {
-            clobbers[clobber_count++] = whole;
-        }
-        if (reg < 8 && ((masks >> 8 >> reg) & 1) != 0)
-        {
-            clobbers[clobber_count++] = tier1_cert_emitted_mask(reg, 8);
+            // KMOVW preserves the saved low word and its existing tokens, while clearing the upper six bytes.
+            for (uint32_t i = first; valid && i < clobber_count; i += 1)
+            {
+                const uint32_t location = clobbers[i];
+                if (location >= BUSTER_CERT_EMITTED_MASK)
+                {
+                    const uint32_t reg = (location - BUSTER_CERT_EMITTED_MASK) / 4;
+                    if (mask_holds[reg] == reg)
+                    {
+                        valid = build->location_count < build->location_capacity;
+                        if (valid)
+                        {
+                            const Tier1CertLocation whole = build->locations[location];
+                            clobbers[i] = build->location_count++;
+                            build->locations[clobbers[i]] = (Tier1CertLocation){
+                                .unit = whole.unit + 2, .width = 2, .extent = 6, .class = TIER1_CERT_MASK, .reg = (uint8_t)reg,
+                            };
+                        }
+                    }
+                }
+            }
         }
     }
     Tier1CertSource* record = 0;
@@ -1804,7 +2089,7 @@ static bool tier1_cert_emitted_silent(const Tier1EmitResult* emitted, const Tier
     const uint32_t value = emitted->node_values[node];
     const bool selected = !plan->covered[node] && op != IR_PHI && !tier1_select_entry_parameter(function, node);
     const bool recomputed = value != BUSTER_TIER1_CFG_NONE && emitted->cfg_input.rematerializable != 0 && emitted->cfg_input.rematerializable[value] != 0;
-    return !selected || op == IR_BR || op == IR_CBR || op == IR_BR_INDIRECT || recomputed;
+    return !selected || op == IR_BR || op == IR_CBR || op == IR_BR_INDIRECT || op == IR_ASM_RESULT || recomputed;
 }
 
 static Tier1Origin tier1_cert_emitted_kind(uint32_t origin)
@@ -1812,7 +2097,8 @@ static Tier1Origin tier1_cert_emitted_kind(uint32_t origin)
     return (Tier1Origin)(origin >> BUSTER_TIER1_ORIGIN_SHIFT);
 }
 
-// Whether a by-value aggregate's parts at `location` of `size` bytes (#789) take a whole ymm or zmm register (#141).
+// Whether a by-value aggregate's parts at `location` of `size` bytes (#789) take a whole ymm or zmm register (#141): a
+// part's own, or a PAYLOAD slot's (#2798), which a parameter's copy moves through the vector scratch register.
 static bool tier1_cert_emitted_wide_parts(AbiLocation location, uint32_t size)
 {
     Tier1SelectPart parts[2];
@@ -1820,7 +2106,8 @@ static bool tier1_cert_emitted_wide_parts(AbiLocation location, uint32_t size)
     bool wide = false;
     for (uint32_t k = 0; k < count; k += 1)
     {
-        wide |= parts[k].reg != BUSTER_ABI_REGISTER_NONE && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR && parts[k].bytes > 16;
+        const bool vector = parts[k].reg == BUSTER_ABI_REGISTER_NONE ? parts[k].bytes > 8 : (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR;
+        wide |= vector && parts[k].bytes > 16;
     }
     return wide;
 }
@@ -1896,9 +2183,10 @@ static Tier1CertEmittedReason tier1_cert_emitted_supported(const Tier1SelectPlan
         reason = TIER1_CERT_EMITTED_ENTRY_LOOP;
     }
     // An asm body that moves a value into rsp (#1846, IrAsmBody.stack) leaves the frame to the program: a dynamic one.
+    // Opaque bodies reserve bytes replaced after this record-level proof, which cannot certify those bytes (#2351).
     for (uint32_t b = 0; reason == TIER1_CERT_EMITTED_OK && b < function->asm_body_count && function->asm_bodies != 0; b += 1)
     {
-        reason = function->asm_bodies[b].stack ? TIER1_CERT_EMITTED_DYNAMIC : reason;
+        reason = function->asm_bodies[b].opaque ? TIER1_CERT_EMITTED_OPAQUE : function->asm_bodies[b].stack ? TIER1_CERT_EMITTED_DYNAMIC : reason;
     }
     // A probe's loop in the prologue isn't decoded.
     for (uint32_t k = 0; reason == TIER1_CERT_EMITTED_OK && k < emitted->frame.prologue_count && k < BUSTER_TIER1_FRAME_STEP_CAPACITY; k += 1)
@@ -1950,13 +2238,10 @@ static Tier1CertEmittedReason tier1_cert_emitted_supported(const Tier1SelectPlan
     return reason;
 }
 
-// Whether `record` writes any flag, which a conditional jump after it would read instead of its condition's.
-static bool tier1_cert_emitted_writes_flags(const X86Instruction* record)
+// Whether record `r` writes any flag, which a conditional jump after it would read instead of its condition's.
+static bool tier1_cert_emitted_writes_flags(const Tier1CertEmittedBuild* build, uint32_t r)
 {
-    uint64_t read = 0;
-    uint64_t written = 0;
-    x86_instruction_effects_scalar(record, &read, &written);
-    return (written & BUSTER_X86_RESOURCE_FLAGS) != 0;
+    return (build->writes[r] & BUSTER_X86_RESOURCE_FLAGS) != 0;
 }
 
 // Block `b`'s tail, walked for its edge `e` (`outcome` the condition's value for a conditional branch's, its form
@@ -1989,7 +2274,7 @@ static bool tier1_cert_emitted_walk(Tier1CertEmittedBuild* build, uint32_t b, ui
         {
             // An edge's move that writes the flags (a zero's xor) leaves no condition for a conditional jump after it.
             valid = (origin & BUSTER_TIER1_ORIGIN_PAYLOAD) == e;
-            flags = flags && !tier1_cert_emitted_writes_flags(&emitted->code.records[pc]);
+            flags = flags && !tier1_cert_emitted_writes_flags(build, pc);
             *taken += 1;
             pc += 1;
         }
@@ -2012,9 +2297,47 @@ static bool tier1_cert_emitted_walk(Tier1CertEmittedBuild* build, uint32_t b, ui
 }
 
 // Whether `record` is exactly `expected`: a frame record's every field its decoding's, the rest zero.
+// Whether a record is exactly the one expected, as their canonical forms (x86_vex_canonical, #2830): a VEX twin of
+// a legacy SSE record is that record.
 static bool tier1_cert_emitted_exactly(X86Instruction record, X86Instruction expected)
 {
-    return memcmp(&record, &expected, sizeof(record)) == 0;
+    const X86Instruction a = x86_vex_canonical(record);
+    const X86Instruction b = x86_vex_canonical(expected);
+    return memcmp(&a, &b, sizeof(a)) == 0;
+}
+
+// The held requests' forms in one x86_choose_forms batch (a request alone takes the form it takes in any batch): each
+// held record must be its form's record (x86_choice_instruction) for the request's destination and value, and a request
+// with no form refuses. False with `failed` the first refused record's index; the buffer is emptied either way.
+static bool tier1_cert_emitted_choices_check(Tier1CertEmittedChoices* choices, uint32_t* failed)
+{
+    uint16_t forms[BUSTER_CERT_EMITTED_CHOICES] = { 0 };
+    x86_choose_forms(choices->rows, choices->values, choices->contexts, choices->count, forms);
+    bool valid = true;
+    for (uint32_t i = 0; valid && i < choices->count; i += 1)
+    {
+        const X86Instruction expected = x86_choice_instruction(forms[i], (X86Instruction){ .rm = choices->destinations[i] }, choices->values[i]);
+        const bool same = choices->canonical ? tier1_cert_emitted_exactly(choices->records[i], expected) : memcmp(&choices->records[i], &expected, sizeof(expected)) == 0;
+        valid = forms[i] != X86_FORM_NONE && same;
+        *failed = valid ? *failed : choices->at[i];
+    }
+    choices->count = 0;
+    return valid;
+}
+
+// Holds a request and the record `at` the code holds for it, checking the batch when it is full.
+static bool tier1_cert_emitted_choices_defer(Tier1CertEmittedChoices* choices, uint16_t row, int64_t value, uint16_t context, uint8_t destination, X86Instruction record,
+                                             uint32_t at, uint32_t* failed)
+{
+    const uint32_t i = choices->count;
+    choices->rows[i] = row;
+    choices->values[i] = value;
+    choices->contexts[i] = context;
+    choices->destinations[i] = destination;
+    choices->records[i] = record;
+    choices->at[i] = at;
+    choices->count = i + 1;
+    return choices->count < BUSTER_CERT_EMITTED_CHOICES || tier1_cert_emitted_choices_check(choices, failed);
 }
 
 // An immediate's form for the frame's add and sub: its imm8 one where the value fits it, else its imm32 one.
@@ -2181,6 +2504,12 @@ static bool tier1_cert_emitted_epilogue(Tier1CertEmittedBuild* build, uint32_t f
         else if (valid && frame_pointer != INT64_MIN && tier1_cert_emitted_exactly(record, (X86Instruction){ .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_RBP, .rm = X86_REGISTER_RSP }))
         {
             build->sp = frame_pointer;
+        }
+        else if (valid && record.form == X86_FORM_VZEROUPPER && r == first && emitted->zero_upper && !tier1_select_result_wide(build->plan->function) &&
+                 tier1_cert_emitted_exactly(record, (X86Instruction){ .form = X86_FORM_VZEROUPPER }))
+        {
+            // A dirty function's vzeroupper (#2830), first: no value lives past the ret above bit 128 of xmm0 to xmm15,
+            // where its result isn't a ymm or zmm register's, and it writes no general register, flag or memory.
         }
         else if (valid && known && record.form == X86_FORM_POP_R64 && record.rm < 16 && record.rm != X86_REGISTER_RSP && tier1_cert_emitted_exactly(record, (X86Instruction){ .form = X86_FORM_POP_R64, .rm = record.rm }))
         {
@@ -2387,7 +2716,10 @@ static bool tier1_cert_emitted_row_place(X86Instruction record, uint32_t r, cons
         const uint8_t reg = early ? placement->early : tier1_cert_emitted_row_register(role, classes[k], placement, &name);
         name = early ? 0 : name;
         const bool mask = classes[k] == BUSTER_X86_CLASS_OPMASK;
-        valid = reg != UINT8_MAX && name < BUSTER_CERT_EMITTED_ROLE_NAMES;
+        // Reject an unencodable role before its register can be reduced to a resource bit. Legacy/VEX forms and
+        // /is4 operands cannot name an upper vector register even when the output target also has AVX-512 (#3625).
+        const uint32_t registers = vector && description->family == BUSTER_X86_FAMILY_EVEX ? 32 : mask ? 8 : 16;
+        valid = reg < registers && name < BUSTER_CERT_EMITTED_ROLE_NAMES;
         *fields[k] = reg;
         *named |= valid ? UINT64_C(1) << name : 0;
         *explicit_registers |= valid && !mask ? (vector ? BUSTER_X86_RESOURCE_VECTOR(reg & 31) : BUSTER_X86_RESOURCE_GPR(reg & 15)) : 0;
@@ -2442,19 +2774,34 @@ static bool tier1_cert_emitted_row(Tier1CertEmittedBuild* build, uint32_t node, 
     uint64_t writes = 0;
     uint32_t mask_writes = 0;
     bool covered = true;
+    uint64_t explicit_registers[BUSTER_TIER0_OPERATION_RECORDS];
+    uint32_t explicit_masks[BUSTER_TIER0_OPERATION_RECORDS];
+    uint32_t placed_count = 0;
     for (uint32_t k = 0; valid && k < row->record_count; k += 1)
     {
-        uint64_t explicit_registers = 0;
-        uint32_t explicit_masks = 0;
-        valid = tier1_cert_emitted_row_place(row->records[k], k, placement, &placed[k], &named, &explicit_registers, &explicit_masks);
+        explicit_registers[k] = 0;
+        explicit_masks[k] = 0;
+        valid = tier1_cert_emitted_row_place(row->records[k], k, placement, &placed[k], &named, &explicit_registers[k], &explicit_masks[k]);
         valid = valid && tier1_cert_emitted_exactly(emitted->code.records[r + k], placed[k]) && x86_validate(&placed[k], 1) == 1 && tier1_cert_emitted_take_reference(build, r + k, 0);
-        uint64_t read = 0;
-        uint64_t written = 0;
-        uint16_t opmasks = 0;
-        x86_instruction_effects_opmasks_scalar(&placed[k], &read, &written, &opmasks);
+        placed_count = valid ? k + 1 : placed_count;
+    }
+    // The placed records' effects with their opmask registers, in one batch.
+    uint64_t reads[BUSTER_TIER0_OPERATION_RECORDS];
+    uint64_t writes_of[BUSTER_TIER0_OPERATION_RECORDS];
+    // Zeroed: MSan doesn't model the opmask column's down-converting masked store (vpmovqw) as writing it.
+    uint16_t opmasks_of[BUSTER_TIER0_OPERATION_RECORDS] = { 0 };
+    if (valid)
+    {
+        x86_instructions_effects_opmasks(placed, placed_count, reads, writes_of, opmasks_of);
+    }
+    for (uint32_t k = 0; valid && k < placed_count; k += 1)
+    {
+        const uint64_t read = reads[k];
+        const uint64_t written = writes_of[k];
+        const uint16_t opmasks = opmasks_of[k];
         covered = covered && x86_effects(placed[k].form)->operation != X86_OPERATION_NONE;
-        implicit |= (read | written) & (BUSTER_X86_RESOURCE_GPRS | BUSTER_X86_RESOURCE_VECTORS) & ~explicit_registers;
-        implicit_masks |= ((uint32_t)opmasks | (uint32_t)opmasks >> 8) & 0xffu & ~explicit_masks;
+        implicit |= (read | written) & (BUSTER_X86_RESOURCE_GPRS | BUSTER_X86_RESOURCE_VECTORS) & ~explicit_registers[k];
+        implicit_masks |= ((uint32_t)opmasks | (uint32_t)opmasks >> 8) & 0xffu & ~explicit_masks[k];
         writes |= written;
         mask_writes |= (uint32_t)opmasks >> 8;
     }
@@ -2643,7 +2990,7 @@ static bool tier1_cert_emitted_row(Tier1CertEmittedBuild* build, uint32_t node, 
             viewed = 1;
         }
     }
-    valid = valid && tier1_cert_emitted_originals(build, node, &kernel, placed, row->record_count);
+    valid = valid && tier1_cert_emitted_originals(build, node, &kernel, r, row->record_count);
     // The result's move and the borrowed registers' reloads.
     for (uint32_t at = r + (valid ? row->record_count + viewed : 0); valid && at < end; at += 1)
     {
@@ -2658,10 +3005,12 @@ static bool tier1_cert_emitted_row(Tier1CertEmittedBuild* build, uint32_t node, 
 // (BUSTER_TIER0_ASM_BLOCK) addressing the block's frame object from the frame base register, by the frame's layout; and
 // compares them with the emitted ones, which carry no reference. The body's own branches are exactly its branches, each
 // to its target's record (its end's for one to the body's end), and no other branch leaves its records. The records
-// are one ORIGINAL of no definition, whose uses are its register operands (#2144, IrAsmBody.locations), each read in its
-// own register, where the operands' moves before it left it: they read the block's memory too, which isn't a value the
+// are one ORIGINAL with no definition. Its register operands (#2144, IrAsmBody.locations) are read in their own
+// registers, where the preceding moves left them. The records also read the block's memory, which isn't a value the
 // allocation keeps, and kill every register the body touches (IrAsmBody.touched and .masks: callee-saved ones too, which
-// the prologue saved) and the frame bytes their stores write.
+// the prologue saved) and the frame bytes their stores write. Then the declared scalar results are defined in their
+// fixed registers, from which the following moves must prove their allocated homes. The projections are found from
+// the IR independently of the emitter's lists; their later IR positions emit no additional definitions.
 static bool tier1_cert_emitted_asm(Tier1CertEmittedBuild* build, uint32_t node, uint32_t r, uint32_t end)
 {
     const IrFunction* function = build->plan->function;
@@ -2708,8 +3057,19 @@ static bool tier1_cert_emitted_asm(Tier1CertEmittedBuild* build, uint32_t node, 
         valid = value != BUSTER_TIER1_CFG_NONE && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_register(build, value, where));
     }
     valid = valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r);
-    // The emitted records, each now its placement's.
-    return valid && tier1_cert_emitted_originals(build, node, &kernel, emitted->code.records + r, body->count);
+    // The emitted records, each now its placement's. Every result snapshot is defined in the declared fixed register
+    // after the body kills its touched registers and before any of the result transfers or restores are decoded.
+    valid = valid && tier1_cert_emitted_originals(build, node, &kernel, r, body->count);
+    for (uint32_t result = valid && body->result != 0 ? node : BUSTER_IR_NONE; valid && result != BUSTER_IR_NONE;
+         result = result == node ? build->asm_result_heads[node] : build->asm_result_next[result])
+    {
+        const uint32_t reg = result == node ? body->result - 1u : function->b[result];
+        const uint32_t value = emitted->node_values[result];
+        const uint32_t where = reg < 16 ? reg : 32 * BUSTER_TIER1_ALLOCATE_VECTOR + reg - 16;
+        const uint32_t location = value != BUSTER_TIER1_CFG_NONE ? tier1_cert_emitted_register(build, value, where) : BUSTER_CERT_NONE;
+        valid = value != BUSTER_TIER1_CFG_NONE && tier1_cert_emitted_define(build, result, value, location);
+    }
+    return valid;
 }
 
 // The function's own aggregate result's records [r, end) (#789, #1284; tier1_emit_cfg_aggregate_result's, before its
@@ -2753,40 +3113,54 @@ static bool tier1_cert_emitted_result(Tier1CertEmittedBuild* build, uint32_t nod
             .definition = BUSTER_TIER1_CFG_NONE,
             .definition_location = BUSTER_CERT_NONE,
         };
-        valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, records + at, 2 * pieces);
+        valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, at, 2 * pieces);
         valid = valid && tier1_cert_emitted_define(build, node, build->result_parts + k, tier1_cert_emitted_stack(build, staged, tier1_cert_emitted_part_width(vector, parts[k].bytes, false)));
         at += valid ? 2 * pieces : 0;
     }
-    for (uint32_t k = 0; valid && k < part_count; k += 1)
+    for (uint32_t ordered = 0; valid && ordered < part_count; ordered += 1)
     {
+        const uint32_t k = tier1_select_result_order(parts, part_count, source, ordered);
         const bool vector = (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR;
         const bool direct = tier1_select_part_direct(parts[k]);
-        const X86Instruction load = {
-            .displacement = direct ? parts[k].offset : tier1_emit_staging_part(tier1_select_result_slot(parts, k), parts[k].bytes),
-            .reg = (uint8_t)(parts[k].reg & 0x1f),
-            .rm = direct ? source : X86_REGISTER_RSP,
-            .mode = BUSTER_X86_MEMORY_BASE,
-            .form = vector ? tier1_select_part_form(parts[k].bytes, true) : X86_FORM_MOV_R64_RM64,
+        X86Instruction loads[3] = {
+            {
+                .displacement = direct ? parts[k].offset : tier1_emit_staging_part(tier1_select_result_slot(parts, k), parts[k].bytes),
+                .reg = (uint8_t)(parts[k].reg & 0x1f),
+                .rm = direct ? source : X86_REGISTER_RSP,
+                .mode = BUSTER_X86_MEMORY_BASE,
+                .form = vector ? tier1_select_part_form(parts[k].bytes, true) : X86_FORM_MOV_R64_RM64,
+            },
         };
-        valid = at < end && tier1_cert_emitted_exactly(records[at], load);
+        // A record's payload (#2798) in pieces that stay inside it.
+        const uint32_t load_count = vector && tier1_select_part_payload(parts[k].bytes) ? tier0_payload_load(loads[0].reg, parts[k].bytes, source, parts[k].offset, loads) : 1;
+        valid = end - at >= load_count;
+        for (uint32_t j = 0; valid && j < load_count; j += 1)
+        {
+            valid = tier1_cert_emitted_exactly(records[at + j], loads[j]);
+        }
         if (valid && direct)
         {
-            // A split vector's part (#1847): its load reads the result's bytes through the address and defines the part's
-            // value in its register, which the ret reads (tier1_cert_emitted_return).
+            // A split vector's part (#1847), a payload (#2798) or a whole eightbyte (#3299): its loads read the result's
+            // bytes through the address and define the part's value in its register, which the ret reads
+            // (tier1_cert_emitted_return).
             Tier1CertEmittedKernel kernel = {
                 .referenced = UINT32_MAX,
                 .definition = BUSTER_TIER1_CFG_NONE,
                 .definition_location = BUSTER_CERT_NONE,
             };
-            valid = tier1_cert_emitted_take_reference(build, at, 0) && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) &&
-                    tier1_cert_emitted_originals(build, node, &kernel, records + at, 1);
-            valid = valid && tier1_cert_emitted_define(build, node, build->result_parts + k, tier1_cert_emitted_vector(build, parts[k].reg & 0x1f, tier1_cert_emitted_part_width(true, parts[k].bytes, false)));
+            for (uint32_t j = 0; valid && j < load_count; j += 1)
+            {
+                valid = tier1_cert_emitted_take_reference(build, at + j, 0);
+            }
+            valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, at, load_count);
+            const uint32_t location = vector ? tier1_cert_emitted_vector(build, parts[k].reg & 0x1f, tier1_cert_emitted_part_width(true, parts[k].bytes, false)) : tier1_cert_emitted_gpr(parts[k].reg, 8);
+            valid = valid && tier1_cert_emitted_define(build, node, build->result_parts + k, location);
         }
         else if (valid)
         {
             valid = tier1_cert_emitted_append_move(build, at, BUSTER_IR_NONE, BUSTER_CERT_NONE);
         }
-        at += 1;
+        at += load_count;
     }
     int32_t hidden_offset = 0;
     valid = valid && (!hidden || tier1_emit_cfg_object(function, emitted, function->slot_count + function->parameter_count, &hidden_offset));
@@ -2813,7 +3187,7 @@ static bool tier1_cert_emitted_result(Tier1CertEmittedBuild* build, uint32_t nod
         };
         valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) &&
                 tier1_cert_emitted_add_use(&kernel, build->parameter_parts + 2 * function->parameter_count, tier1_cert_emitted_gpr(holder, 8)) &&
-                tier1_cert_emitted_originals(build, node, &kernel, records + at, 2 * pieces);
+                tier1_cert_emitted_originals(build, node, &kernel, at, 2 * pieces);
         at += valid ? 2 * pieces : 0;
         const X86Instruction move = tier1_emit_move(holder, X86_REGISTER_RAX, 8);
         valid = valid && (holder == X86_REGISTER_RAX || (at < end && tier1_cert_emitted_exactly(records[at], move) && tier1_cert_emitted_append_move(build, at, BUSTER_IR_NONE, tier1_cert_emitted_gpr(X86_REGISTER_RAX, 8))));
@@ -2841,7 +3215,7 @@ static bool tier1_cert_emitted_steps_begin(Tier1CertEmittedBuild* build, uint32_
 
 // A return's ret: rsp back at the return address, and an instruction that reads every callee-saved register's value at
 // entry in its register and the return address in its slot.
-static bool tier1_cert_emitted_return(Tier1CertEmittedBuild* build, uint32_t node, const X86Instruction* ret, uint32_t r)
+static bool tier1_cert_emitted_return(Tier1CertEmittedBuild* build, uint32_t node, uint32_t r)
 {
     Tier1CertEmittedKernel kernel = {
         .definition = BUSTER_TIER1_CFG_NONE,
@@ -2865,7 +3239,7 @@ static bool tier1_cert_emitted_return(Tier1CertEmittedBuild* build, uint32_t nod
     }
     const bool hidden = function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
     valid = valid && (!hidden || tier1_cert_emitted_add_use(&kernel, build->parameter_parts + 2 * function->parameter_count, tier1_cert_emitted_gpr(X86_REGISTER_RAX, 8)));
-    return valid && tier1_cert_emitted_originals(build, node, &kernel, ret, 1);
+    return valid && tier1_cert_emitted_originals(build, node, &kernel, r, 1);
 }
 
 // Save only a whole scalar result of a kernel whose concrete records were regenerated and compared. The caller
@@ -2936,12 +3310,12 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
         *next = end;
         return tier1_cert_emitted_asm(build, node, r, end);
     }
-    Tier1CertEmittedKernel kernel = { 0 };
+    Tier1CertEmittedKernel kernel;
+    tier1_cert_emitted_kernel_reset(&kernel);
     // A call's by-value aggregates' steps before it, all decoded (#789, #1284).
     bool valid = !calls || (tier1_cert_emitted_steps_begin(build, node) && (build->step_next == build->step_before || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r)));
     valid = valid && (tier1_cert_emitted_kernel(build, node, &kernel) || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r));
     build->step_next = calls ? build->step_before : build->step_next;
-    X86Instruction found[BUSTER_CERT_EMITTED_KERNEL];
     uint32_t found_count = 0;
     uint32_t at = r;
     bool epilogue = false;
@@ -2957,7 +3331,6 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
         if (here == origin)
         {
             valid = tier1_cert_emitted_take_reference(build, at, found_count == kernel.referenced ? &kernel.reference : 0);
-            found[found_count] = emitted->code.records[at];
             found_count += 1;
             at += 1;
             // After the epilogue, the ret ends the run.
@@ -2987,14 +3360,23 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
             more = false;
         }
     }
-    valid = valid && found_count == kernel.count && memcmp(found, kernel.records, (uint64_t)found_count * sizeof(X86Instruction)) == 0;
-    valid = valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r);
+    valid = valid && found_count == kernel.count;
+    uint32_t failed = r;
+    for (uint32_t k = 0; valid && k < found_count; k += 1)
+    {
+        // Only the ret can follow an intervening aggregate-result copy or epilogue.
+        const X86Instruction found = emitted->code.records[returns && k + 1 == found_count ? at - 1 : r + k];
+        valid = k == kernel.request ? tier1_cert_emitted_choices_defer(&build->choices, kernel.request_row, kernel.request_value, kernel.request_context,
+                                                                       kernel.request_destination, found, r, &failed)
+                                    : tier1_cert_emitted_exactly(found, kernel.records[k]);
+    }
+    valid = valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, failed);
     if (returns)
     {
         // A return: its records before its ret, then its epilogue (none where the frame has none), then the ret, which
         // gives back the callee-saved registers and returns.
         const uint32_t before = found_count - (found_count != 0);
-        valid = valid && found_count != 0 && tier1_cert_emitted_originals(build, node, &kernel, found, before);
+        valid = valid && found_count != 0 && tier1_cert_emitted_originals(build, node, &kernel, r, before);
         // An aggregate result (#789, #1284): from its address, the ret's operand, in its register.
         const bool aggregate = function->result_size != 0;
         const uint32_t address = build->plan->patterns[node].values[0];
@@ -3002,12 +3384,12 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
         valid = valid && (aggregate ? tier1_cert_emitted_result(build, node, address, source, result_first != UINT32_MAX ? result_first : at - 1, result_first != UINT32_MAX ? result_end : at - 1) : result_first == UINT32_MAX);
         valid = valid && (!epilogue || tier1_cert_emitted_epilogue(build, epilogue_first, epilogue_end));
         build->sp = epilogue ? build->sp : build->stack;
-        valid = valid && tier1_cert_emitted_return(build, node, &found[found_count - 1], at - 1);
+        valid = valid && tier1_cert_emitted_return(build, node, at - 1);
     }
     else
     {
         valid = valid && (!calls || tier1_cert_emitted_wholes(build, node));
-        valid = valid && tier1_cert_emitted_originals(build, node, &kernel, found, found_count);
+        valid = valid && tier1_cert_emitted_originals(build, node, &kernel, r, found_count);
         // A call's aggregate result parts, in their registers after it.
         for (uint32_t k = 0; valid && k < kernel.result_count; k += 1)
         {
@@ -3039,7 +3421,8 @@ static bool tier1_cert_emitted_flush(Tier1CertEmittedBuild* build, uint32_t* cur
         const bool body = !plan->covered[n] && plan->patterns[n].rule == TIER1_RULE_ASM;
         bool silent = row || body || tier1_cert_emitted_silent(build->emitted, plan, n);
         const bool branch = function->op[n] == IR_CBR && !plan->covered[n] && degree == 2;
-        Tier1CertEmittedKernel kernel = { 0 };
+        Tier1CertEmittedKernel kernel;
+        tier1_cert_emitted_kernel_reset(&kernel);
         if (!silent || branch)
         {
             valid = tier1_cert_emitted_kernel(build, n, &kernel) && kernel.count == 0;
@@ -3050,7 +3433,7 @@ static bool tier1_cert_emitted_flush(Tier1CertEmittedBuild* build, uint32_t* cur
             // no records, a copy that vanishes. Either claim is checked: a left-out value's uses need its recomputations,
             // and a vanished copy's operand must be in its register.
             const IrFunction* f = function;
-            const bool selected = !plan->covered[n] && f->op[n] != IR_PHI && !tier1_select_entry_parameter(f, n) && f->op[n] != IR_BR && f->op[n] != IR_CBR && f->op[n] != IR_BR_INDIRECT;
+            const bool selected = !plan->covered[n] && f->op[n] != IR_PHI && f->op[n] != IR_ASM_RESULT && !tier1_select_entry_parameter(f, n) && f->op[n] != IR_BR && f->op[n] != IR_CBR && f->op[n] != IR_BR_INDIRECT;
             const bool kept = selected && build->emitted->dropped[n] == 0;
             valid = row ? tier1_cert_emitted_row(build, n, record, record) : body ? tier1_cert_emitted_asm(build, n, record, record) : !kept || (tier1_cert_emitted_kernel(build, n, &kernel) && kernel.count == 0);
             silent = row || body || !kept;
@@ -3182,8 +3565,8 @@ static bool tier1_cert_emitted_entry(Tier1CertEmittedBuild* build, uint32_t r)
     return valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_DECODE, r);
 }
 
-static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, Arena* output, Arena* scratch,
-                                                            Tier1DebugDefinition* definitions, Tier1DebugPhi* phis, Tier1CertProgram* program, Tier1CertEmittedStats* stats)
+static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, Arena* output, Arena* scratch,
+                                                              Tier1DebugDefinition* definitions, Tier1DebugPhi* phis, Tier1CertProgram* program, Tier1CertEmittedStats* stats)
 {
     const uint64_t output_saved = output->length;
     const uint64_t scratch_saved = scratch->length;
@@ -3208,6 +3591,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
         .stats = &tally,
         .base = (uint8_t)emitted->frame.base_register,
         .base_position = 2 * added,
+        .choices = { .canonical = true },
     };
     for (uint32_t node = 0; definitions != NULL && node < count; node += 1)
     {
@@ -3222,6 +3606,36 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
     build.frame_unit = BUSTER_CERT_EMITTED_VECTOR_UNIT + (build.wide ? 32 * 64 : 16 * 16) + 8 * 8;
     tally.reason = emitted->origins != 0 && emitted->block_records != 0 && emitted->stub_records != 0 && emitted->dropped != 0 ? tier1_cert_emitted_supported(plan, emitted) : TIER1_CERT_EMITTED_ORIGIN;
     bool valid = tally.reason == TIER1_CERT_EMITTED_OK;
+    if (valid && function->asm_body_count != 0)
+    {
+        build.asm_result_heads = arena_push_array(scratch, (uint64_t)count + 1, 4, 4);
+        build.asm_result_next = arena_push_array(scratch, (uint64_t)count + 1, 4, 4);
+        valid = (build.asm_result_heads != 0 && build.asm_result_next != 0) || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_CAPACITY, UINT32_MAX);
+        if (valid)
+        {
+            memset(build.asm_result_heads, 0xff, ((uint64_t)count + 1) * 4);
+            memset(build.asm_result_next, 0xff, ((uint64_t)count + 1) * 4);
+            // Find the sparse projection rows 64 operation bytes at a time; only their parent links are scalar.
+            for (uint32_t first = 0; first < count; first += 64)
+            {
+                const uint32_t remaining = count - first;
+                const __mmask64 active = remaining >= 64 ? (__mmask64)-1 : ((__mmask64)1 << remaining) - 1;
+                const __m512i op = _mm512_maskz_loadu_epi8(active, function->op + first);
+                uint64_t pending = _mm512_mask_cmpeq_epi8_mask(active, op, _mm512_set1_epi8(IR_ASM_RESULT));
+                while (pending != 0)
+                {
+                    const uint32_t node = first + (uint32_t)__builtin_ctzll(pending);
+                    pending &= pending - 1;
+                    if (!plan->covered[node])
+                    {
+                        const uint32_t producer = function->a[node];
+                        build.asm_result_next[node] = build.asm_result_heads[producer];
+                        build.asm_result_heads[producer] = node;
+                    }
+                }
+            }
+        }
+    }
     // The blocks' records in layout order, every record of one.
     for (uint32_t b = 0; valid && b < blocks; b += 1)
     {
@@ -3229,6 +3643,19 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
     }
     valid = valid && emitted->block_records[blocks] == records;
     valid = valid || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_ORIGIN, UINT32_MAX);
+    // The records' write sets, in one call.
+    uint64_t* record_reads = valid ? arena_push_array(scratch, (uint64_t)records + 1, 8, 8) : 0;
+    uint64_t* record_writes = valid ? arena_push_array(scratch, (uint64_t)records + 1, 8, 8) : 0;
+    uint16_t* record_opmasks = valid ? arena_push_array(scratch, (uint64_t)records + 1, 2, 2) : 0;
+    valid = valid && ((record_reads != 0 && record_writes != 0 && record_opmasks != 0) || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_CAPACITY, UINT32_MAX));
+    if (valid)
+    {
+        // The opmask column's narrowing masked store is not modeled as an initialization by MSan.
+        memset(record_opmasks, 0, (size_t)records * sizeof(*record_opmasks));
+        x86_instructions_effects_opmasks(code->records, records, record_reads, record_writes, record_opmasks);
+        build.writes = record_writes;
+        build.opmasks = record_opmasks;
+    }
     // The prologue's frame: rsp after it, the frame base register's offset, the pushes' slots.
     uint32_t prologue_end = 0;
     valid = valid && tier1_cert_emitted_prologue(&build, &prologue_end);
@@ -3323,8 +3750,9 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
         }
     }
     // And the by-value aggregate parameters' parts in incoming slots (#1284: a SPLIT location's, a STACK one's high or low
-    // eightbyte alone), each by the ABI 8 past the return address and its location's offset, which the layout's offset
-    // its load uses must be, from the register it names, as a stack parameter's.
+    // eightbyte alone, a PAYLOAD one's payload in its slot's width, #2798), each by the ABI 8 past the return address and
+    // its location's offset, which the layout's offset its load uses must be, from the register it names, as a stack
+    // parameter's.
     for (uint32_t k = 0; valid && k < build.entry_count; k += 1)
     {
         const Tier1CertEmittedStep step = build.entry_steps[k];
@@ -3335,7 +3763,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
             const bool placed = tier1_cert_emitted_place(&build, step.record.rm, step.record.displacement, &at, &entry);
             const bool incoming = placed && (entry ? at : build.frame_base == INT64_MIN ? INT64_MIN : build.frame_base + at) == step.to;
             valid = incoming || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_FRAME, UINT32_MAX);
-            tier1_cert_emitted_range(&build, &range, true, step.to, (int64_t)step.to + BUSTER_ABI_SLOT_BYTES);
+            tier1_cert_emitted_range(&build, &range, true, step.to, (int64_t)step.to + step.width);
         }
     }
     // And the pushes' slots and the return address's, by their offsets from rsp at entry.
@@ -3666,7 +4094,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
     {
         const Tier1CertEmittedStep step = build.entry_steps[k];
         const bool registered = step.kind == TIER1_CERT_STEP_POINTER || (step.kind == TIER1_CERT_STEP_PARAMETER && !step.slot);
-        const uint32_t location = step.kind == TIER1_CERT_STEP_SLOT ? tier1_cert_emitted_memory(&build, step.record, 8)
+        const uint32_t location = step.kind == TIER1_CERT_STEP_SLOT ? tier1_cert_emitted_memory(&build, step.record, step.width)
                                   : registered && step.vector ? tier1_cert_emitted_vector(&build, step.reg, step.width)
                                   : registered ? tier1_cert_emitted_gpr(step.reg, 8)
                                                : BUSTER_CERT_NONE;
@@ -3724,6 +4152,9 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
                 }
             }
         }
+        // The owed loads' masks, in a local the facts' stores don't reload (#2610: only a function that carries a load
+        // has them).
+        const uint32_t* const entry_owed = emitted->entry_owed;
         for (uint32_t i = 0; valid && i < cfg->intervals.count; i += 1)
         {
             const uint32_t v = cfg->intervals.values[i];
@@ -3744,7 +4175,17 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
                         int32_t offset = 0;
                         uint32_t location = BUSTER_CERT_NONE;
                         valid = tier1_cfg_entry_location_oracle(cfg, v, entry, &where, &kind);
-                        if (valid && kind == BUSTER_TIER1_ALLOCATE_REGISTER)
+                        // A general register whose load is owed at the block's start (#2610, Tier1EmitResult.entry_owed):
+                        // its row holds the value there, and the register may not.
+                        const bool owed = entry_owed != 0 && valid && kind == BUSTER_TIER1_ALLOCATE_REGISTER && where < BUSTER_TIER1_EMIT_GENERAL_REGISTERS &&
+                                          input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && ((entry_owed[b] >> where) & 1) != 0;
+                        if (owed)
+                        {
+                            const X86Instruction save = tier1_emit_call_save(emitted, where, false);
+                            location = tier1_cert_emitted_frame(&build, save.displacement, tier1_cert_emitted_width(emitted, v));
+                            valid = location != BUSTER_CERT_NONE;
+                        }
+                        else if (valid && kind == BUSTER_TIER1_ALLOCATE_REGISTER)
                         {
                             location = tier1_cert_emitted_register(&build, v, where);
                             valid = location != BUSTER_CERT_NONE;
@@ -3880,9 +4321,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
             if (kind == TIER1_ORIGIN_FRAME && payload == 0)
             {
                 // The prologue: first in the entry block (tier1_cert_emitted_prologue), writing no parameter's register.
-                uint64_t read = 0;
-                uint64_t written = 0;
-                x86_instruction_effects_scalar(&code->records[r], &read, &written);
+                const uint64_t written = build.writes[r];
                 valid = (b == 0 && !body && r < prologue_end && (written & entry_registers) == 0) || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_FRAME, r);
                 valid = valid && tier1_cert_emitted_prologue_record(&build, r);
             }
@@ -3990,7 +4429,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
             bool writes = false;
             for (uint32_t k = from; valid && k <= r && k < tail; k += 1)
             {
-                writes = writes || tier1_cert_emitted_writes_flags(&code->records[k]);
+                writes = writes || tier1_cert_emitted_writes_flags(&build, k);
             }
             flags_node = writes ? (kind == TIER1_ORIGIN_NODE ? payload : UINT32_MAX) : flags_node;
             compared = compared || (kind == TIER1_ORIGIN_NODE && function->op[payload] == IR_CBR);
@@ -4066,6 +4505,11 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
             }
         }
     }
+    // The requests still held.
+    // A refusal checked them already; a walk stopped without one checks them here, so no held failure goes unreported.
+    uint32_t failed = UINT32_MAX;
+    const bool held = build.choices.count == 0 || tier1_cert_emitted_choices_check(&build.choices, &failed);
+    valid = (held || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_KERNEL, failed)) && valid;
     valid = valid && (build.location_count <= BUSTER_CERT_MAX_RECORDS || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_CAPACITY, UINT32_MAX));
     if (valid)
     {
@@ -4098,6 +4542,56 @@ static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectP
         *stats = tally;
     }
     return tally.reason;
+}
+
+// The code's certificate of `emitted`'s records as their canonical forms (x86_vex_canonical, #2830): a function's
+// VEX twins of legacy SSE records (tier1_emit_vex) decoded as those records, on a copy of them on `scratch`, which the
+// comparisons with the records the certificate regenerates read canonical too (tier1_cert_emitted_exactly). Sixteen
+// records a step find those of a form with a canonical entry (x86_vex_lookup); a function without any is read as
+// it is.
+static Tier1CertEmittedReason tier1_certificate_emitted_debug(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, Arena* output, Arena* scratch,
+                                                            Tier1DebugDefinition* definitions, Tier1DebugPhi* phis, Tier1CertProgram* program, Tier1CertEmittedStats* stats)
+{
+    const uint64_t scratch_saved = scratch->length;
+    const Tier1SelectCode* code = &emitted->code;
+    // Check the actual fields before canonicalization can discard an unused VEX operand, or a resource mask can
+    // reduce an illegal upper register to a low one. The certificate is independent of the emitter's check (#3625).
+    const uint32_t valid_records = (uint32_t)x86_validate(code->records, code->count);
+    const bool encodable = valid_records == code->count;
+    X86Instruction* canonical = 0;
+    bool room = true;
+    for (uint32_t first = 0; encodable && room && first < code->count; first += 16)
+    {
+        uint32_t found = x86_vex_lookup(code->records + first, code->count - first, x86_vex_legacy);
+        while (room && found != 0)
+        {
+            const uint32_t r = first + (uint32_t)__builtin_ctz(found);
+            found &= found - 1;
+            const X86Instruction record = x86_vex_canonical(code->records[r]);
+            if (canonical == 0 && memcmp(&record, &code->records[r], sizeof(record)) != 0)
+            {
+                canonical = arena_push(scratch, (uint64_t)code->count * sizeof(X86Instruction), 64);
+                room = canonical != 0;
+                if (room)
+                {
+                    memcpy(canonical, code->records, (uint64_t)code->count * sizeof(X86Instruction));
+                }
+            }
+            if (canonical != 0)
+            {
+                canonical[r] = record;
+            }
+        }
+    }
+    Tier1EmitResult view = *emitted;
+    view.code.records = canonical != 0 ? canonical : code->records;
+    const Tier1CertEmittedReason reason = !encodable ? TIER1_CERT_EMITTED_DECODE : room ? tier1_certificate_emitted_records(plan, &view, output, scratch, definitions, phis, program, stats) : TIER1_CERT_EMITTED_CAPACITY;
+    if (!encodable && stats != 0)
+    {
+        *stats = (Tier1CertEmittedStats){ .reason = reason, .record = valid_records, .records = code->count };
+    }
+    arena_pop_to(scratch, scratch_saved);
+    return reason;
 }
 
 static Tier1CertEmittedReason tier1_certificate_emitted(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, Arena* output, Arena* scratch,

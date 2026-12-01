@@ -62,10 +62,7 @@
 #define BUSTER_SNAPSHOT_TEST_CHILDREN 8
 // How long a child that opens the runtime may take before an alarm ends it.
 #define BUSTER_SNAPSHOT_TEST_SECONDS 30
-// The headers the invalid files' check changes and rehashes: the version, the magic, the header's size, a region
-// misaligned, one running past the end, one shorter than its column, the index's bits past 31, the names run past the
-// data, a region starting past the end, more crt objects' records than the table has, the members' names before the
-// crt objects' end, and the directory's end before its last region's.
+// Rehashed header corruption, independent of the damaged packet directory checks below.
 #define BUSTER_SNAPSHOT_TEST_HEADER_CHANGES 17
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -118,61 +115,56 @@ static bool snapshot_test_same_column(const void* a, const void* b, uint64_t byt
     return bytes == 0 || (a != 0 && b != 0 && memcmp(a, b, bytes) == 0);
 }
 
-// The link whose columns hold record `record` of a table whose crt objects' records end at `objects` (the first member's
-// record): a loaded runtime keeps the members' in Runtime.member_link (snapshot.c).
-static const Link* snapshot_test_record_link(const Runtime* runtime, uint32_t record, uint32_t objects)
-{
-    return runtime->snapshot != 0 && record >= objects ? &runtime->member_link : &runtime->link;
-}
-
-// Whether two runtimes' links have the same records, as bind_test_same_links compares two links, each record through the
-// link that holds it (snapshot_test_record_link), the names' and atoms' bytes through each runtime's accessors (a loaded
-// runtime's columns hold offsets).
+// Every piece's records, compared by meaning against the imported runtime. The loaded view preserves global ids but
+// its columns live in that piece's packet; compare the pointed-to bytes, not its encoded offsets.
 static bool snapshot_test_same_link(const Runtime* x, const Runtime* y)
 {
-    const ImportMark ox = runtime_object_records(x);
-    const ImportMark oy = runtime_object_records(y);
-    bool result = x->link.names.count == y->link.names.count && x->link.atoms.count == y->link.atoms.count && x->link.symbols.count == y->link.symbols.count &&
+    bool result = x->member_count == y->member_count && x->link.names.count == y->link.names.count && x->link.atoms.count == y->link.atoms.count && x->link.symbols.count == y->link.symbols.count &&
                   x->link.fixups.count == y->link.fixups.count && x->link.fixups.wide_count == y->link.fixups.wide_count &&
                   x->link.priorities.count == y->link.priorities.count;
-    for (NameId name = 1; result && name < x->link.names.count; name += 1)
+    for (uint32_t piece = 0; result && piece < RUNTIME_OBJECTS + x->member_count; piece += 1)
     {
-        const Link* a = snapshot_test_record_link(x, name, ox.names);
-        const Link* b = snapshot_test_record_link(y, name, oy.names);
-        result = a->names.length[name] == b->names.length[name] && a->names.hash[name] == b->names.hash[name] &&
-                 memcmp(runtime_name_bytes(x, name), runtime_name_bytes(y, name), (uint64_t)a->names.length[name] + 1) == 0;
-    }
-    for (AtomId atom = 1; result && atom < x->link.atoms.count; atom += 1)
-    {
-        const Link* a = snapshot_test_record_link(x, atom, ox.atoms);
-        const Link* b = snapshot_test_record_link(y, atom, oy.atoms);
-        const uint8_t* p = runtime_atom_bytes(x, atom);
-        const uint8_t* q = runtime_atom_bytes(y, atom);
-        result = a->atoms.class[atom] == b->atoms.class[atom] && a->atoms.alignment_log2[atom] == b->atoms.alignment_log2[atom] && a->atoms.unit[atom] == b->atoms.unit[atom] &&
-                 a->atoms.size[atom] == b->atoms.size[atom] && a->atoms.fixup_begin[atom] == b->atoms.fixup_begin[atom] &&
-                 a->atoms.fixup_count[atom] == b->atoms.fixup_count[atom] && a->atoms.address[atom] == b->atoms.address[atom] && (p != 0) == (q != 0) &&
-                 (p == 0 || memcmp(p, q, a->atoms.size[atom]) == 0);
-    }
-    for (SymbolId symbol = 1; result && symbol < x->link.symbols.count; symbol += 1)
-    {
-        const LinkSymbols* s = &snapshot_test_record_link(x, symbol, ox.symbols)->symbols;
-        const LinkSymbols* t = &snapshot_test_record_link(y, symbol, oy.symbols)->symbols;
-        result = s->name[symbol] == t->name[symbol] && s->atom[symbol] == t->atom[symbol] && s->value[symbol] == t->value[symbol] && s->size[symbol] == t->size[symbol] &&
-                 s->flags[symbol] == t->flags[symbol] && s->source[symbol] == t->source[symbol] && s->got_slot[symbol] == t->got_slot[symbol] &&
-                 s->dynamic_index[symbol] == t->dynamic_index[symbol] && s->version[symbol] == t->version[symbol] && s->reference[symbol] == t->reference[symbol];
-    }
-    for (FixupId fixup = 1; result && fixup < x->link.fixups.count; fixup += 1)
-    {
-        const Link* a = snapshot_test_record_link(x, fixup, ox.fixups);
-        const Link* b = snapshot_test_record_link(y, fixup, oy.fixups);
-        result = a->fixups.offset[fixup] == b->fixups.offset[fixup] && a->fixups.target[fixup] == b->fixups.target[fixup] && a->fixups.kind[fixup] == b->fixups.kind[fixup] &&
-                 link_fixup_addend(a, fixup) == link_fixup_addend(b, fixup);
-    }
-    for (uint32_t entry = 1; result && entry < x->link.priorities.count; entry += 1)
-    {
-        const Link* a = snapshot_test_record_link(x, entry, ox.priorities);
-        const Link* b = snapshot_test_record_link(y, entry, oy.priorities);
-        result = a->priorities.atom[entry] == b->priorities.atom[entry] && a->priorities.priority[entry] == b->priorities.priority[entry];
+        RuntimePieceView vx;
+        RuntimePieceView vy;
+        runtime_piece_view(x, piece, &vx);
+        runtime_piece_view(y, piece, &vy);
+        const Link* a = &vx.link;
+        const Link* b = &vy.link;
+        const ImportMark begin = piece == 0 ? (ImportMark){ 0 } : x->pieces[piece].begin;
+        const ImportMark end = x->pieces[piece].end;
+        for (NameId name = begin.names; result && name < end.names; name += 1)
+        {
+            const uint8_t* p = runtime_view_name_bytes(x, &vx, name);
+            const uint8_t* q = runtime_view_name_bytes(y, &vy, name);
+            result = a->names.length[name] == b->names.length[name] && a->names.hash[name] == b->names.hash[name] &&
+                     (p != 0) == (q != 0) && (p == 0 || memcmp(p, q, (uint64_t)a->names.length[name] + 1) == 0);
+        }
+        for (AtomId atom = begin.atoms; result && atom < end.atoms; atom += 1)
+        {
+            const uint8_t* p = runtime_view_atom_bytes(x, &vx, atom);
+            const uint8_t* q = runtime_view_atom_bytes(y, &vy, atom);
+            result = a->atoms.class[atom] == b->atoms.class[atom] && a->atoms.alignment_log2[atom] == b->atoms.alignment_log2[atom] && a->atoms.unit[atom] == b->atoms.unit[atom] &&
+                     a->atoms.size[atom] == b->atoms.size[atom] && a->atoms.fixup_begin[atom] == b->atoms.fixup_begin[atom] &&
+                     a->atoms.fixup_count[atom] == b->atoms.fixup_count[atom] && a->atoms.address[atom] == b->atoms.address[atom] && (p != 0) == (q != 0) &&
+                     (p == 0 || memcmp(p, q, a->atoms.size[atom]) == 0);
+        }
+        const LinkSymbols* s = &a->symbols;
+        const LinkSymbols* t = &b->symbols;
+        for (SymbolId symbol = begin.symbols; result && symbol < end.symbols; symbol += 1)
+        {
+            result = s->name[symbol] == t->name[symbol] && s->atom[symbol] == t->atom[symbol] && s->value[symbol] == t->value[symbol] && s->size[symbol] == t->size[symbol] &&
+                     s->flags[symbol] == t->flags[symbol] && s->source[symbol] == t->source[symbol] && s->got_slot[symbol] == t->got_slot[symbol] &&
+                     s->dynamic_index[symbol] == t->dynamic_index[symbol] && s->version[symbol] == t->version[symbol] && s->reference[symbol] == t->reference[symbol];
+        }
+        for (FixupId fixup = begin.fixups; result && fixup < end.fixups; fixup += 1)
+        {
+            result = a->fixups.offset[fixup] == b->fixups.offset[fixup] && a->fixups.target[fixup] == b->fixups.target[fixup] && a->fixups.kind[fixup] == b->fixups.kind[fixup] &&
+                     link_fixup_addend(a, fixup) == link_fixup_addend(b, fixup);
+        }
+        for (uint32_t entry = begin.priorities; result && entry < end.priorities; entry += 1)
+        {
+            result = a->priorities.atom[entry] == b->priorities.atom[entry] && a->priorities.priority[entry] == b->priorities.priority[entry];
+        }
     }
     return result;
 }
@@ -210,14 +202,15 @@ static bool snapshot_test_objects_together(const Runtime* loaded, uint64_t* obje
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-// Whether every fixup of each piece of a runtime targets one of the piece's own symbols: binding writes a piece's entries
-// of Bind.symbols as it joins, and reads them only for the piece's fixups, never clearing the rest (#490).
+// Every fixup targets one of its piece's symbols, so binding can reuse the same remap scratch for successive pieces.
 static bool snapshot_test_fixups_in_pieces(const Runtime* runtime)
 {
     bool result = true;
     for (uint32_t piece = 0; result && piece < RUNTIME_OBJECTS + runtime->member_count; piece += 1)
     {
-        const Link* link = runtime_piece_link(runtime, piece);
+        RuntimePieceView view;
+        runtime_piece_view(runtime, piece, &view);
+        const Link* link = &view.link;
         const ImportMark begin = runtime->pieces[piece].begin;
         const ImportMark end = runtime->pieces[piece].end;
         for (FixupId fixup = begin.fixups; result && fixup < end.fixups; fixup += 1)
@@ -247,20 +240,26 @@ static void snapshot_test_same_runtime(SnapshotTestTally* tally, const Runtime* 
     snapshot_test_expect(tally, snapshot_test_fixups_in_pieces(imported) && snapshot_test_fixups_in_pieces(loaded), "each piece's fixups target its own symbols", index);
     uint64_t together = 0;
     snapshot_test_expect(tally, snapshot_test_objects_together(loaded, &together), "the crt objects' records together after the directory", together);
-    // The names run in its two parts: the crt objects' names (Runtime.names) and the members' (Runtime.member_names), each
-    // name at its place in the import's run.
-    const ImportMark objects = runtime_object_records(loaded);
-    const uint64_t object_bytes = objects.name_bytes;
-    bool names_run = loaded->names.length == object_bytes && object_bytes <= imported->names.length &&
-                     memcmp(loaded->names.base, imported->names.base, object_bytes) == 0 &&
-                     memcmp(loaded->member_names + object_bytes, imported->names.base + object_bytes, imported->names.length - object_bytes) == 0;
-    for (NameId name = 1; names_run && name < imported->link.names.count; name += 1)
-    {
-        const uint8_t* run = name < objects.names ? loaded->names.base : loaded->member_names;
-        names_run = runtime_name_bytes(loaded, name) - run == imported->link.names.bytes[name] - imported->names.base;
-    }
-    snapshot_test_expect(tally, names_run, "the names run, each name where the import put it", index);
+    // Each packet's names retain their relative positions and NULs from the imported run.
+    bool names_run = true;
+    bool symbol_names = true;
     const uint64_t pieces = RUNTIME_OBJECTS + (uint64_t)imported->member_count;
+    for (uint32_t piece = 0; names_run && symbol_names && piece < pieces; piece += 1)
+    {
+        RuntimePieceView view;
+        runtime_piece_view(loaded, piece, &view);
+        const ImportMark begin = piece == 0 ? (ImportMark){ 0 } : imported->pieces[piece].begin;
+        const ImportMark end = imported->pieces[piece].end;
+        names_run = snapshot_test_same_column(view.names + begin.name_bytes, imported->names.base + begin.name_bytes, end.name_bytes - begin.name_bytes);
+        for (NameId name = begin.names != 0 ? begin.names : 1; names_run && name < end.names; name += 1)
+        {
+            names_run = runtime_view_name_bytes(loaded, &view, name) - (view.names + begin.name_bytes) ==
+                        imported->link.names.bytes[name] - (imported->names.base + begin.name_bytes);
+        }
+        symbol_names = snapshot_test_same_column(view.symbol_names + begin.symbols, imported->symbol_names + begin.symbols,
+                                                 (uint64_t)(end.symbols - begin.symbols) * sizeof(uint32_t));
+    }
+    snapshot_test_expect(tally, names_run, "each piece's names run, each name where the import put it", index);
     const uint64_t symbols = imported->link.symbols.count;
     snapshot_test_expect(tally, loaded->member_count == imported->member_count && loaded->member_unit == imported->member_unit &&
                                     snapshot_test_same_column(loaded->pieces, imported->pieces, pieces * sizeof(RuntimePiece)),
@@ -286,11 +285,7 @@ static void snapshot_test_same_runtime(SnapshotTestTally* tally, const Runtime* 
                                     snapshot_test_same_column(loaded->groups, imported->groups, groups * sizeof(RuntimeGroup)) &&
                                     snapshot_test_same_column(loaded->group_atoms, imported->group_atoms, group_atoms * sizeof(AtomId)),
                          "the groups", index);
-    const uint64_t object_symbols = objects.symbols;
-    snapshot_test_expect(tally, snapshot_test_same_column(loaded->bindings, imported->bindings, symbols * sizeof(RuntimeBinding)) &&
-                                    snapshot_test_same_column(loaded->symbol_names, imported->symbol_names, object_symbols * sizeof(uint32_t)) &&
-                                    snapshot_test_same_column(loaded->member_symbol_names + object_symbols, imported->symbol_names + object_symbols,
-                                                              (symbols - object_symbols) * sizeof(uint32_t)),
+    snapshot_test_expect(tally, snapshot_test_same_column(loaded->bindings, imported->bindings, symbols * sizeof(RuntimeBinding)) && symbol_names,
                          "the bindings and the symbols' global names", index);
     bool members = true;
     for (uint32_t m = 0; m < imported->member_count; m += 1)
@@ -397,6 +392,38 @@ static SnapshotStatus snapshot_test_load(Runtime* runtime, const char* directory
     return snapshot_load(runtime, path, kind, compiler, 0);
 }
 
+// Loading rebases pointers in the private mapping. Compare the raw file, including the directory and piece hashes,
+// against the same import written over dirty memory.
+static void snapshot_test_image(SnapshotTestTally* tally, const char* path, const Runtime* imported, const RuntimeProbe* compiler)
+{
+    Scratch scratch = scratch_begin(0);
+    const String8 file = executable_test_read(scratch.arena, path);
+    uint8_t* buffer = file.length > sizeof(SnapshotHeader) ? arena_push(scratch.arena, file.length, BUSTER_SNAPSHOT_ALIGNMENT) : 0;
+    snapshot_test_expect(tally, buffer != 0, "room for the raw snapshot", 0);
+    if (buffer != 0)
+    {
+        Arena arena = {
+            .base = buffer,
+            .capacity = file.length - 1,
+        };
+        uint64_t bytes = UINT64_MAX;
+        snapshot_test_expect(tally, snapshot_image(imported, compiler, &arena, &bytes) == 0 && bytes == 0, "one byte short refuses the image", 0);
+        arena.capacity = file.length;
+        for (uint32_t pass = 0; pass < 2; pass += 1)
+        {
+            arena.length = 0;
+            memset(buffer, pass == 0 ? 0xa5 : 0x5a, file.length);
+            const uint8_t* image = snapshot_image(imported, compiler, &arena, &bytes);
+            snapshot_test_expect(tally, image == buffer && bytes == file.length && memcmp(buffer, file.pointer, bytes) == 0, "every raw byte over poison", pass);
+        }
+        Runtime missing = *imported;
+        missing.global_names.strings = 0;
+        arena.length = 0;
+        snapshot_test_expect(tally, snapshot_image(&missing, compiler, &arena, &bytes) == 0 && bytes == 0, "incomplete strings refuse the image", 0);
+    }
+    scratch_end(scratch);
+}
+
 // The runtime written as a snapshot in a directory of its own, `name`, and loaded back, as the check `check`.
 static bool snapshot_test_round_trip(const ExecutableTestDirectory* directory, const Runtime* imported, const RuntimeProbe* compiler, const char* check, const char* name)
 {
@@ -404,9 +431,15 @@ static bool snapshot_test_round_trip(const ExecutableTestDirectory* directory, c
         .check = check,
     };
     char place[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
+    char path[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     snapshot_test_path(place, directory->path, name);
+    snapshot_test_path(path, place, snapshot_name(imported->kind));
     const bool written = snapshot_test_write(imported, place, compiler);
     snapshot_test_expect(&tally, written, "the snapshot written", 0);
+    if (written)
+    {
+        snapshot_test_image(&tally, path, imported, compiler);
+    }
     Runtime loaded;
     const SnapshotStatus status = written ? snapshot_test_load(&loaded, place, imported->kind, compiler) : SNAPSHOT_STATUS_MISSING;
     snapshot_test_expect(&tally, status == SNAPSHOT_STATUS_LOADED, "the snapshot loaded", status);
@@ -430,8 +463,6 @@ static bool snapshot_test_round_trip(const ExecutableTestDirectory* directory, c
         }
         runtime_release(&loaded);
     }
-    char path[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
-    snapshot_test_path(path, place, snapshot_name(imported->kind));
     if (!directory->keep)
     {
         unlink(path);
@@ -463,28 +494,104 @@ static bool snapshot_test_write_link(Link* link, const Bind* bind, const Runtime
     return written;
 }
 
-// Binds a program against each runtime by `path` and writes it with 1 and 8 lanes, as a dynamic PIE, a static
+// A program bound against a loaded runtime by bind_begin_borrowed, as bind_test_program binds it by bind_begin: the
+// driver's binding, whose runtime atoms keep their bytes in the snapshot's mapping (#2546).
+static bool snapshot_test_borrowed_program(BindTestProgram* test, const Runtime* runtime, LinkProgramOptions options)
+{
+    uint64_t name_bytes = 0;
+    uint64_t atom_bytes = 0;
+    const LinkCapacity extra = bind_capacity(runtime, &name_bytes, &atom_bytes);
+    test->arena = arena_reserve(BUSTER_BIND_TEST_BIND_BYTES);
+    test->bind = (Bind){ 0 };
+    bool result = link_program_generate_begin(&test->program, options, extra, name_bytes, atom_bytes) && test->arena.base != 0;
+    result = result && bind_begin_borrowed(&test->bind, &test->program.link, runtime, &test->program.bytes, options.units, &test->arena);
+    result = result && link_program_generate_atoms(&test->program);
+    result = result && bind_end(&test->bind, &test->program.link);
+    result = result && link_program_generate_end(&test->program);
+    test->bound = result;
+    return result;
+}
+
+// Writes a borrowed binding's link with 8 lanes, as snapshot_test_write_link writes the others (a dynamic PIE, a shared
+// library, a static executable or a static PIE by the runtime's kind), with the runtime's mapping as
+// ExecutableOptions.borrowed, so that the chunks holding its bytes are staged.
+static bool snapshot_test_write_borrowed(Link* link, const Bind* bind, const Runtime* runtime, char* path, ExecutableResult* result)
+{
+    Scratch scratch = scratch_begin(0);
+    ExecutableDynamic dynamic = { 0 };
+    ExecutableRuntime inputs = { 0 };
+    const bool library = runtime->kind == RUNTIME_KIND_SHARED;
+    const bool is_static = runtime_kind_is_static(runtime->kind);
+    const bool pie = runtime->kind == RUNTIME_KIND_STATIC_PIE;
+    const String8 soname = {
+        .pointer = BUSTER_DYNAMIC_TEST_SONAME,
+        .length = sizeof(BUSTER_DYNAMIC_TEST_SONAME) - 1,
+    };
+    bool prepared = true;
+    if (is_static && pie)
+    {
+        dynamic_static_pie_inputs(&dynamic, &inputs, runtime, bind);
+    }
+    else if (is_static)
+    {
+        dynamic_static_inputs(&inputs, runtime, bind);
+    }
+    else
+    {
+        prepared = (library ? dynamic_shared_inputs(&dynamic, runtime, bind, soname, scratch.arena) : dynamic_inputs(&dynamic, runtime, bind, scratch.arena)) &&
+                   dynamic_test_gcc_s_inputs(&dynamic, link, bind, runtime);
+    }
+    DynamicTestWrite write = {
+        .link = link,
+        .options = {
+            .path = snapshot_test_string(path),
+            .entry = library ? 0 : dynamic_global(runtime, bind, "_start"),
+            .dynamic = !is_static || pie ? &dynamic : 0,
+            .runtime = is_static ? &inputs : 0,
+            .borrowed = runtime->snapshot,
+            .borrowed_bytes = runtime->snapshot_bytes,
+        },
+    };
+    const bool ran = prepared && lane_run(8, dynamic_test_lane_main, &write, 0);
+    *result = write.result;
+    scratch_end(scratch);
+    return ran && write.succeeded;
+}
+
+// Binds a program against each runtime and writes it with 1 and 8 lanes, as a dynamic PIE, a static
 // executable or a static PIE by the runtimes' kind: the same links, bindings and files.
-static void snapshot_test_link(SnapshotTestTally* tally, const ExecutableTestDirectory* directory, const Runtime* imported, const Runtime* loaded, LinkProgramOptions options,
-                               BindPath path, const char* name, uint64_t index)
+static void snapshot_test_link(SnapshotTestTally* tally, const ExecutableTestDirectory* directory, const Runtime* imported, const Runtime* loaded, LinkProgramOptions options, const char* name, uint64_t index)
 {
     BindTestProgram a;
     BindTestProgram b;
     // Both bound, so that both can be released whatever happens.
-    const bool bound_imported = bind_test_program(&a, imported, options, path);
-    const bool bound_loaded = bind_test_program(&b, loaded, options, path);
+    const bool bound_imported = bind_test_program(&a, imported, options);
+    const bool bound_loaded = bind_test_program(&b, loaded, options);
     const bool bound = bound_imported && bound_loaded;
     snapshot_test_expect(tally, bound, "the program bound against both", index);
     snapshot_test_expect(tally, bound && bind_test_same_links(&a.program.link, &b.program.link) && bind_test_same_binds(&a.bind, &b.bind), "the same link and binding", index);
-    // Against the loaded runtime again, over binding's arena dirtied first (bind_test_dirty): the members' records read
-    // through their own view (#490), and Bind.symbols not cleared.
+    // Against the loaded runtime again, over binding's arena dirtied first (bind_test_dirty).
     BindTestProgram c;
-    const bool bound_dirty = bind_test_program_dirtied(&c, loaded, options, path, bind_test_dirty_bytes(b.arena.length));
+    const bool bound_dirty = bind_test_program_dirtied(&c, loaded, options, bind_test_dirty_bytes(b.arena.length));
     snapshot_test_expect(tally,
-                         !bound || (bound_dirty && bind_test_same_links(&b.program.link, &c.program.link) && bind_test_same_binds(&b.bind, &c.bind) &&
-                                    bind_test_kept_pattern(&c.bind, loaded)),
+                         !bound || (bound_dirty && bind_test_same_links(&b.program.link, &c.program.link) && bind_test_same_binds(&b.bind, &c.bind)),
                          "the loaded runtime's binding over a dirty arena the same", index);
     bind_test_release(&c);
+    // Against the loaded runtime with its atoms' bytes borrowed (bind_begin_borrowed, the driver's, #2546): the same
+    // link, with its runtime atoms in the snapshot's mapping; written below.
+    BindTestProgram d;
+    const bool bound_borrowed = snapshot_test_borrowed_program(&d, loaded, options);
+    uint64_t borrowed = 0;
+    uint64_t copied = 0;
+    for (AtomId atom = 1; bound && bound_borrowed && d.program.link.atoms.count == b.program.link.atoms.count && atom < d.program.link.atoms.count; atom += 1)
+    {
+        const uintptr_t mapped = (uintptr_t)loaded->snapshot;
+        borrowed += (uintptr_t)d.program.link.atoms.bytes[atom] - mapped < loaded->snapshot_bytes ? 1 : 0;
+        copied += (uintptr_t)b.program.link.atoms.bytes[atom] - mapped < loaded->snapshot_bytes ? 1 : 0;
+    }
+    snapshot_test_expect(tally, !bound || (bound_borrowed && d.bind.borrow && !b.bind.borrow && bind_test_same_links(&b.program.link, &d.program.link) &&
+                                           bind_test_same_binds(&b.bind, &d.bind) && borrowed != 0 && copied == 0),
+                         "the borrowed binding the same, its runtime atoms in the mapping", index);
     char path_a[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     char path_b[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     snapshot_test_path(path_a, directory->path, "imported");
@@ -511,6 +618,27 @@ static void snapshot_test_link(SnapshotTestTally* tally, const ExecutableTestDir
         scratch_end(scratch);
     }
     scratch_end(saved);
+    // The borrowed binding written once with 8 lanes, the chunks that hold borrowed bytes staged
+    // (ExecutableOptions.borrowed): the copies' executable, and the mapping as it was.
+    Scratch mapping = scratch_begin(0);
+    uint8_t* before = bound && bound_borrowed ? arena_push(mapping.arena, loaded->snapshot_bytes, 64) : 0;
+    if (before != 0)
+    {
+        memcpy(before, loaded->snapshot, loaded->snapshot_bytes);
+    }
+    ExecutableResult written_d;
+    // A file of its own, written afresh.
+    unlink(path_a);
+    const bool written_borrowed = before != 0 && snapshot_test_write_borrowed(&d.program.link, &d.bind, loaded, path_a, &written_d);
+    const String8 file_b = written_borrowed ? executable_test_read(mapping.arena, path_b) : (String8){ 0 };
+    const String8 file_d = written_borrowed ? executable_test_read(mapping.arena, path_a) : (String8){ 0 };
+    snapshot_test_expect(tally, !bound || (written_borrowed && file_d.pointer != 0 && file_b.pointer != 0 && file_d.length == file_b.length &&
+                                           memcmp(file_d.pointer, file_b.pointer, file_d.length) == 0),
+                         "the borrowed binding's executable the same", index);
+    snapshot_test_expect(tally, !bound || (before != 0 && memcmp(before, loaded->snapshot, loaded->snapshot_bytes) == 0), "the borrowed binding's write left the mapping",
+                         index);
+    scratch_end(mapping);
+    bind_test_release(&d);
     if (!directory->keep)
     {
         unlink(path_a);
@@ -521,20 +649,18 @@ static void snapshot_test_link(SnapshotTestTally* tally, const ExecutableTestDir
 }
 
 // test-bind's loader case (main reads _r_debug and __libc_stack_end, which only the loader exports) bound against a
-// dynamic PIE's imported runtime and its loaded one by both paths: the same links and bindings, and the loaded
+// dynamic PIE's imported runtime and its loaded one: the same links and bindings, and the loaded
 // runtime's executable runs with the case's status.
 static void snapshot_test_loader_case(SnapshotTestTally* tally, const ExecutableTestDirectory* directory, const Runtime* imported, const Runtime* loaded)
 {
-    for (uint32_t path = 0; path < 2; path += 1)
     {
-        const BindPath bind_path = path == 0 ? BIND_PATH_VECTOR : BIND_PATH_EXACT;
         BindTestCaseProgram a;
         BindTestCaseProgram b;
-        bind_test_case_program(&a, imported, BIND_TEST_CASE_LOADER, bind_path, true);
-        bind_test_case_program(&b, loaded, BIND_TEST_CASE_LOADER, bind_path, true);
+        bind_test_case_program(&a, imported, BIND_TEST_CASE_LOADER, true);
+        bind_test_case_program(&b, loaded, BIND_TEST_CASE_LOADER, true);
         const bool bound = a.bound && b.bound;
         snapshot_test_expect(tally, bound && bind_test_same_links(&a.test.link, &b.test.link) && bind_test_same_binds(&a.test.bind, &b.test.bind),
-                             "the loader's case: the same link and binding", path);
+                             "the loader's case: the same link and binding", 0);
         char program[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
         snapshot_test_path(program, directory->path, "loader");
         Scratch scratch = scratch_begin(0);
@@ -546,7 +672,7 @@ static void snapshot_test_loader_case(SnapshotTestTally* tally, const Executable
         int status = -1;
         const bool ran = written && executable_test_run(program, output, &length, &status);
         snapshot_test_expect(tally, ran && WIFEXITED(status) && WEXITSTATUS(status) == bind_test_cases[BIND_TEST_CASE_LOADER].status,
-                             "the loader's case runs with its status", path);
+                             "the loader's case runs with its status", 0);
         scratch_end(scratch);
         if (!directory->keep)
         {
@@ -580,9 +706,9 @@ static bool snapshot_test_links(const ExecutableTestDirectory* directory, const 
     for (uint32_t i = 0; status == SNAPSHOT_STATUS_LOADED && i <= BUSTER_LINK_TEST_PROGRAMS; i += 1)
     {
         const char* name = i == BUSTER_LINK_TEST_PROGRAMS ? "calling libc, --functions workers" : link_test_program_names[i];
-        for (uint32_t path = 0; options[i].libc && path < 2; path += 1)
+        if (options[i].libc)
         {
-            snapshot_test_link(&tally, directory, imported, &loaded, options[i], path == 0 ? BIND_PATH_VECTOR : BIND_PATH_EXACT, name, (uint64_t)i * 2 + path);
+            snapshot_test_link(&tally, directory, imported, &loaded, options[i], name, i);
             linked += 1;
         }
     }
@@ -590,7 +716,7 @@ static bool snapshot_test_links(const ExecutableTestDirectory* directory, const 
     {
         snapshot_test_loader_case(&tally, directory, imported, &loaded);
     }
-    printf("  %u programs bound and written against both runtimes\n", linked / 2);
+    printf("  %u programs bound and written against both runtimes\n", linked);
     if (status == SNAPSHOT_STATUS_LOADED)
     {
         runtime_release(&loaded);
@@ -897,7 +1023,7 @@ static bool snapshot_test_staleness(const ExecutableTestDirectory* directory, co
 // unresolved names (including a shared library's permitted undefined names) must request the caller's normal retry.
 // A needed named library can force GCC retention without a direct GCC import or a version need. Its unversioned
 // strong reference and lack of DT_NEEDED must reach bind_end's runtime_needed check, not an earlier deferred check.
-static void snapshot_test_deferred_dependency(SnapshotTestTally* tally, const Runtime* runtime, BindPath path, bool stale, const char* directory)
+static void snapshot_test_deferred_dependency(SnapshotTestTally* tally, const Runtime* runtime, bool stale, const char* directory)
 {
     if (runtime->gcc_s.exports.count != 0)
     {
@@ -909,21 +1035,21 @@ static void snapshot_test_deferred_dependency(SnapshotTestTally* tally, const Ru
         RuntimeLibraries libraries = { 0 };
         const RuntimeError error = written ? runtime_libraries_import(&libraries, runtime, &name, 1, &place, 1) : RUNTIME_ERROR_IMPORT;
         snapshot_test_expect(tally, error == RUNTIME_ERROR_NONE && libraries.count == 1 && libraries.needs[0].count == 0,
-                             "an unversioned named dependency imported", path);
+                             "an unversioned named dependency imported", 0);
         if (error == RUNTIME_ERROR_NONE)
         {
             BindTestLink test;
             const bool initialized = bind_test_link_begin(&test, runtime, bind_test_room(runtime));
             const SymbolId main = initialized ? bind_test_symbol(&test, "main", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_PROGRAM) : 0;
             const SymbolId entry = main != 0 ? bind_test_symbol(&test, file.export, BUSTER_LINK_SYMBOL_GLOBAL, BUSTER_LINK_SOURCE_NONE) : 0;
-            const bool begun = entry != 0 && bind_begin(&test.bind, &test.link, runtime, path, &test.bytes, 1, &test.arena) && bind_test_define(&test, main);
-            snapshot_test_expect(tally, begun && !test.bind.deferred_checked, "the named reference hasn't checked GCC at bind_begin", path);
+            const bool begun = entry != 0 && bind_begin(&test.bind, &test.link, runtime, &test.bytes, 1, &test.arena) && bind_test_define(&test, main);
+            snapshot_test_expect(tally, begun && !test.bind.deferred_checked, "the named reference hasn't checked GCC at bind_begin", 0);
             test.bind.libraries = &libraries;
             const bool ended = begun && bind_end(&test.bind, &test.link);
             snapshot_test_expect(tally, begun && ended == !stale && test.bind.error == (stale ? BIND_ERROR_SNAPSHOT : BIND_ERROR_NONE) &&
                                          test.bind.libraries_needed == 1 && (test.bind.runtime_needed & BUSTER_BIND_NEEDS_GCC_S) != 0 &&
                                          test.bind.deferred_checked && test.bind.gcc_s_needed,
-                                 "a named dependency checks stale GCC before forced retention; the retry retains it", path);
+                                 "a named dependency checks stale GCC before forced retention; the retry retains it", 0);
             bind_test_link_end(&test);
         }
         runtime_libraries_release(&libraries);
@@ -934,9 +1060,9 @@ static void snapshot_test_deferred_dependency(SnapshotTestTally* tally, const Ru
     }
 }
 
-static void snapshot_test_deferred_bind(SnapshotTestTally* tally, const Runtime* runtime, BindPath path, bool stale, const char* directory)
+static void snapshot_test_deferred_bind(SnapshotTestTally* tally, const Runtime* runtime, bool stale, const char* directory)
 {
-    snapshot_test_deferred_dependency(tally, runtime, path, stale, directory);
+    snapshot_test_deferred_dependency(tally, runtime, stale, directory);
     if (runtime->gcc_s.version_count != 0)
     {
         const ImportVersion* version = &runtime->gcc_s.versions[0];
@@ -956,10 +1082,9 @@ static void snapshot_test_deferred_bind(SnapshotTestTally* tally, const Runtime*
         Bind bind = {
             .runtime = runtime,
             .libraries = &libraries,
-            .path = path,
         };
         bind_library_versions(&bind, 1);
-        snapshot_test_expect(tally, bind.error == (stale ? BIND_ERROR_SNAPSHOT : BIND_ERROR_NONE), "a needed library's version checks deferred probes", path);
+        snapshot_test_expect(tally, bind.error == (stale ? BIND_ERROR_SNAPSHOT : BIND_ERROR_NONE), "a needed library's version checks deferred probes", 0);
     }
     static const char* const names[] = { 0, "_Unwind_Backtrace", "_Unwind_Backtrace", "__splitstack_getcontext", "buster_new_unwinder", "buster_new_unwinder" };
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(names); c += 1)
@@ -971,7 +1096,7 @@ static void snapshot_test_deferred_bind(SnapshotTestTally* tally, const Runtime*
         const uint8_t flags = (weak ? BUSTER_LINK_SYMBOL_WEAK : BUSTER_LINK_SYMBOL_GLOBAL) | BUSTER_LINK_SYMBOL_NOTYPE;
         SymbolId reference = initialized && names[c] != 0 && c != 5 ? bind_test_symbol(&test, names[c], flags, BUSTER_LINK_SOURCE_NONE) : 0;
         bool built = main != 0 && bind_test_define(&test, main) && (names[c] == 0 || c == 5 || reference != 0);
-        const bool begun = built && bind_begin(&test.bind, &test.link, runtime, path, &test.bytes, 1, &test.arena);
+        const bool begun = built && bind_begin(&test.bind, &test.link, runtime, &test.bytes, 1, &test.arena);
         if (begun && c == 5)
         {
             reference = bind_test_symbol(&test, names[c], flags, BUSTER_LINK_SOURCE_NONE);
@@ -1034,10 +1159,7 @@ static bool snapshot_test_deferred(const ExecutableTestDirectory* directory, con
         {
             snapshot_test_expect(&tally, loaded.probes[probe].deferred && runtime_probes_current(&loaded) && !runtime_deferred_probes_current(&loaded),
                                  "only deferred validation sees the change", missing);
-            for (uint32_t way = 0; way < 2; way += 1)
-            {
-                snapshot_test_deferred_bind(&tally, &loaded, way == 0 ? BIND_PATH_VECTOR : BIND_PATH_EXACT, true, place);
-            }
+            snapshot_test_deferred_bind(&tally, &loaded, true, place);
             runtime_release(&loaded);
         }
         snapshot_test_expect(&tally, snapshot_discard(place, imported->kind), "the caller discards the stale snapshot", missing);
@@ -1046,10 +1168,7 @@ static bool snapshot_test_deferred(const ExecutableTestDirectory* directory, con
         snapshot_test_expect(&tally, result.status == SNAPSHOT_STATUS_MISSING && result.error == RUNTIME_ERROR_NONE && result.written, "the retry imports and writes", missing);
         if (result.error == RUNTIME_ERROR_NONE)
         {
-            for (uint32_t way = 0; way < 2; way += 1)
-            {
-                snapshot_test_deferred_bind(&tally, &opened, way == 0 ? BIND_PATH_VECTOR : BIND_PATH_EXACT, false, place);
-            }
+            snapshot_test_deferred_bind(&tally, &opened, false, place);
             runtime_release(&opened);
         }
         scratch_end(scratch);
@@ -1209,25 +1328,26 @@ static bool snapshot_test_invalid(const ExecutableTestDirectory* directory, cons
             header->regions[SNAPSHOT_REGION_FILTER].offset = (good.length - BUSTER_SNAPSHOT_ALIGNMENT) & ~(uint64_t)(BUSTER_SNAPSHOT_ALIGNMENT - 1);
             break;
         case 5:
-            header->regions[SNAPSHOT_REGION_SYMBOL_NAMES].bytes -= 4;
+            header->regions[SNAPSHOT_REGION_PIECE_DATA].bytes -= 8;
             break;
         case 6:
             header->counts.bucket_bits = 40;
             break;
         case 7:
-            header->counts.names_run = header->regions[SNAPSHOT_REGION_DATA].bytes;
+            // A packet for every crt object and archive member, exactly.
+            header->counts.pieces += 1;
             break;
         case 8:
             // Starting past the end.
             header->regions[SNAPSHOT_REGION_FILTER].offset = (good.length + 2 * BUSTER_SNAPSHOT_ALIGNMENT) & ~(uint64_t)(BUSTER_SNAPSHOT_ALIGNMENT - 1);
             break;
         case 9:
-            // A table's crt objects' records past its records: the members' regions would hold a negative count.
+            // A table's crt objects' records past its records.
             header->counts.object_symbols = header->counts.symbols + 1;
             break;
         case 10:
-            // The members' names placed before the run's first part ends: Runtime.member_names would point before the data.
-            header->counts.member_names_run = header->counts.object_name_bytes - 1;
+            // The packet marks cannot name bytes outside the imported names run.
+            header->counts.names_run_bytes = 0;
             break;
         case 11:
             // Ending before the directory's last region does, which its hash would then leave out.
@@ -1257,6 +1377,59 @@ static bool snapshot_test_invalid(const ExecutableTestDirectory* directory, cons
         Runtime loaded;
         const SnapshotStatus status = copied ? snapshot_load(&loaded, path, kind, compiler, 0) : SNAPSHOT_STATUS_LOADED;
         snapshot_test_expect(&tally, status == SNAPSHOT_STATUS_INVALID, "a header the hash passes, invalid", change);
+        if (status == SNAPSHOT_STATUS_LOADED)
+        {
+            runtime_release(&loaded);
+        }
+        cases += 1;
+    }
+    // The directory hash authenticates packet bounds, but even a recomputed hash cannot authorize an invalid span or
+    // an inconsistent global-id range. No packet body may be read to reject these cases.
+    for (uint32_t change = 0; edited != 0 && change < 10; change += 1)
+    {
+        memcpy(edited, bytes, good.length);
+        SnapshotHeader* header = (SnapshotHeader*)edited;
+        uint64_t* offsets = (uint64_t*)(edited + header->regions[SNAPSHOT_REGION_PIECE_DATA].offset);
+        RuntimePiece* pieces = (RuntimePiece*)(edited + header->regions[SNAPSHOT_REGION_PIECES].offset);
+        switch (change)
+        {
+        case 0:
+            offsets[0] = 8;
+            break;
+        case 1:
+            offsets[header->counts.pieces] = header->regions[SNAPSHOT_REGION_DATA].bytes + 8;
+            break;
+        case 2:
+            offsets[2] = offsets[1] - 8;
+            break;
+        case 3:
+            offsets[1] += 1;
+            break;
+        case 4:
+            // The first packet must at least contain every table's zero record.
+            offsets[1] = 0;
+            break;
+        case 5:
+            pieces[1].begin.symbols += 1;
+            break;
+        case 6:
+            pieces[0].end.fixups = header->counts.fixups + 1;
+            break;
+        case 7:
+            pieces[0].end.name_bytes = header->counts.names_run_bytes + 1;
+            break;
+        case 8:
+            pieces[0].end.atoms = 0;
+            break;
+        case 9:
+            pieces[header->counts.pieces - 1].end.symbols -= 1;
+            break;
+        }
+        snapshot_hash(edited, header->directory_bytes, header->hash);
+        const bool copied = snapshot_test_pwrite(file, edited, header->directory_bytes, 0);
+        Runtime loaded;
+        const SnapshotStatus status = copied ? snapshot_load(&loaded, path, kind, compiler, 0) : SNAPSHOT_STATUS_LOADED;
+        snapshot_test_expect(&tally, status == SNAPSHOT_STATUS_INVALID, "a rehashed invalid packet directory rejected", change);
         if (status == SNAPSHOT_STATUS_LOADED)
         {
             runtime_release(&loaded);
@@ -1337,69 +1510,17 @@ static bool snapshot_test_invalid(const ExecutableTestDirectory* directory, cons
 // A snapshot whose directory is whole but one of whose pieces' records isn't loads: binding checks each piece when it
 // first reads it (runtime_piece_current), so that a link reads only what this executable wrote.
 
-// The table a piece region's column is a column of, by the mark of its records in `mark`: of a region of the members'
-// records, its crt objects' region's.
-static uint64_t snapshot_test_mark(ImportMark mark, uint32_t region)
-{
-    const uint32_t r = region >= SNAPSHOT_REGION_MEMBER_NAME_BYTES && region <= SNAPSHOT_REGION_MEMBER_SYMBOL_NAMES ? region - BUSTER_SNAPSHOT_MEMBER_REGIONS : region;
-    uint64_t result = mark.symbols;
-    result = r >= SNAPSHOT_REGION_NAME_BYTES && r <= SNAPSHOT_REGION_NAME_HASH ? mark.names : result;
-    result = (r >= SNAPSHOT_REGION_ATOM_CLASS && r <= SNAPSHOT_REGION_ATOM_FIXUP_COUNT) || r == SNAPSHOT_REGION_ATOM_ADDRESS ? mark.atoms : result;
-    result = r >= SNAPSHOT_REGION_FIXUP_OFFSET && r <= SNAPSHOT_REGION_FIXUP_KIND ? mark.fixups : result;
-    result = r == SNAPSHOT_REGION_WIDE_ADDENDS ? mark.wide_addends : result;
-    result = r == SNAPSHOT_REGION_PRIORITY_ATOM || r == SNAPSHOT_REGION_PRIORITY_VALUE ? mark.priorities : result;
-    return result;
-}
-
-// Whether a piece's hash covers a region: what binding reads, not the atoms' addresses, the symbols' GOT slots, dynamic
-// indices, versions and references (the linker's columns), or the bindings, which nothing reads of a loaded runtime.
-static bool snapshot_test_hashed(uint32_t region)
-{
-    return region != SNAPSHOT_REGION_ATOM_ADDRESS && region != SNAPSHOT_REGION_SYMBOL_GOT_SLOT && region != SNAPSHOT_REGION_SYMBOL_DYNAMIC_INDEX &&
-           region != SNAPSHOT_REGION_SYMBOL_VERSION && region != SNAPSHOT_REGION_SYMBOL_REFERENCE && region != SNAPSHOT_REGION_BINDINGS;
-}
-
-// The piece whose records hold byte `offset` of a snapshot (`header`, viewed as loaded in `view`), by the test's own
-// reading of the layout: in a column its hash covers (snapshot_test_hashed), the piece of the record (piece 0 from
-// record 0; a region of the members' records holds its column's elements from the first member's); in the data, the
-// piece of the names run's byte, in its first part (the crt objects' names) or its second (the members'), or of the atoms'
-// bytes between them. UINT32_MAX for a byte of the directory, of a column no hash covers, or of no piece's records
-// (padding).
+// Packet ownership from the directory alone, independent of the production view and hash. Padding inside a packet
+// belongs to that packet too; the directory and unused whole columns belong to no piece's hash.
 static uint32_t snapshot_test_piece_at(const SnapshotHeader* header, Runtime* view, uint64_t offset)
 {
-    const SnapshotCounts* counts = &header->counts;
-    SnapshotColumn columns[SNAPSHOT_REGIONS];
-    snapshot_columns(view, counts, columns);
+    const SnapshotPlace data = header->regions[SNAPSHOT_REGION_DATA];
+    const bool inside = offset >= data.offset && offset - data.offset < data.bytes;
+    const uint64_t within = inside ? offset - data.offset : 0;
     uint32_t result = UINT32_MAX;
-    for (uint32_t r = BUSTER_SNAPSHOT_PIECE_REGIONS; r < SNAPSHOT_REGIONS; r += 1)
+    for (uint32_t piece = 0; inside && piece < header->counts.pieces; piece += 1)
     {
-        const SnapshotPlace place = header->regions[r];
-        const bool inside = snapshot_test_hashed(r) && offset >= place.offset && offset - place.offset < place.bytes;
-        const uint64_t within = inside ? offset - place.offset : 0;
-        const bool object_names = within >= counts->names_run && within - counts->names_run < counts->object_name_bytes;
-        const bool member_names = within >= counts->member_names_run;
-        // The byte's place in the names run, in either part.
-        const uint64_t run = object_names ? within - counts->names_run : within - counts->member_names_run + counts->object_name_bytes;
-        for (uint32_t p = 0; inside && p < counts->pieces; p += 1)
-        {
-            const ImportMark begin = view->pieces[p].begin;
-            const ImportMark end = view->pieces[p].end;
-            bool held = false;
-            if (r == SNAPSHOT_REGION_DATA && (object_names || member_names))
-            {
-                held = run >= (p == 0 ? 0 : begin.name_bytes) && run < end.name_bytes;
-            }
-            else if (r == SNAPSHOT_REGION_DATA)
-            {
-                held = within >= view->piece_data[p] && within < view->piece_data[p + 1];
-            }
-            else
-            {
-                const uint64_t record = columns[r].first + within / columns[r].element;
-                held = record >= (p == 0 ? 0 : snapshot_test_mark(begin, r)) && record < snapshot_test_mark(end, r);
-            }
-            result = held ? p : result;
-        }
+        result = within >= view->piece_data[piece] && within < view->piece_data[piece + 1] ? piece : result;
     }
     return result;
 }
@@ -1486,6 +1607,23 @@ static bool snapshot_test_damaged(const ExecutableTestDirectory* directory, cons
     const SnapshotHeader* header = (const SnapshotHeader*)copy;
     const uint32_t pieces = copy != 0 ? header->counts.pieces : 0;
     const uint32_t regions = SNAPSHOT_REGIONS - BUSTER_SNAPSHOT_PIECE_REGIONS;
+    // Both edges of every nonempty packet, independently of the sampled file offsets below. The adjacent packets
+    // must keep their hashes, including an empty one sharing the same boundary. Never decode the damaged record.
+    for (uint32_t piece = 0; piece < pieces; piece += 1)
+    {
+        const uint64_t first = view.piece_data[piece];
+        const uint64_t end = view.piece_data[piece + 1];
+        for (uint32_t edge = 0; first != end && edge < 2; edge += 1)
+        {
+            const uint64_t offset = header->regions[SNAPSHOT_REGION_DATA].offset + (edge == 0 ? first : end - 1);
+            copy[offset] ^= 0x5a;
+            snapshot_test_expect(&tally, !runtime_piece_current(&view, piece), "a changed packet edge is rejected", 2ull * piece + edge);
+            const bool before = piece == 0 || runtime_piece_current(&view, piece - 1);
+            const bool after = piece + 1 == pieces || runtime_piece_current(&view, piece + 1);
+            snapshot_test_expect(&tally, before && after, "the adjacent packet is unchanged", 2ull * piece + edge);
+            copy[offset] ^= 0x5a;
+        }
+    }
     // Each damaged copy is made in place over the snapshot and repaired after its runtime is released
     // (snapshot_test_damage).
     const int file = good.pointer != 0 ? open(path, O_RDWR | O_CLOEXEC) : -1;
@@ -1534,7 +1672,7 @@ static bool snapshot_test_damaged(const ExecutableTestDirectory* directory, cons
     Runtime whole;
     const SnapshotStatus whole_status = snapshot_test_damage(&whole, file, path, good, UINT64_MAX, kind, compiler);
     BindTestProgram reference = { 0 };
-    const bool referenced = whole_status == SNAPSHOT_STATUS_LOADED && bind_test_program(&reference, &whole, options, BIND_PATH_VECTOR);
+    const bool referenced = whole_status == SNAPSHOT_STATUS_LOADED && bind_test_program(&reference, &whole, options);
     snapshot_test_expect(&tally, referenced, "the program bound against the whole snapshot", 0);
     uint32_t joined = UINT32_MAX;
     uint32_t unjoined = UINT32_MAX;
@@ -1557,17 +1695,17 @@ static bool snapshot_test_damaged(const ExecutableTestDirectory* directory, cons
         const uint32_t piece = damaged[d];
         const uint64_t flip = piece != UINT32_MAX ? snapshot_test_piece_byte(header, &view, piece) : 0;
         snapshot_test_expect(&tally, piece == UINT32_MAX || snapshot_test_piece_at(header, &view, flip) == piece, "the byte changed is the piece's", d);
-        for (uint32_t way = 0; piece != UINT32_MAX && way < 2; way += 1)
+        if (piece != UINT32_MAX)
         {
             Runtime loaded;
             const SnapshotStatus status = snapshot_test_damage(&loaded, file, path, good, flip, kind, compiler);
             BindTestProgram bound = { 0 };
-            const bool succeeded = status == SNAPSHOT_STATUS_LOADED && bind_test_program(&bound, &loaded, options, way == 0 ? BIND_PATH_VECTOR : BIND_PATH_EXACT);
+            const bool succeeded = status == SNAPSHOT_STATUS_LOADED && bind_test_program(&bound, &loaded, options);
             const bool reads = d < 3;
             const bool right = reads ? !succeeded && bound.bind.error == BIND_ERROR_SNAPSHOT
                                      : succeeded && bind_test_same_links(&bound.program.link, &reference.program.link) && bind_test_same_binds(&bound.bind, &reference.bind);
             snapshot_test_expect(&tally, status == SNAPSHOT_STATUS_LOADED && right, reads ? "a damaged piece the link reads fails the binding" : "a damaged piece it doesn't, binds",
-                                 d * 2 + way);
+                                 d);
             if (status == SNAPSHOT_STATUS_LOADED)
             {
                 bind_test_release(&bound);
@@ -1624,10 +1762,12 @@ static bool snapshot_test_damaged(const ExecutableTestDirectory* directory, cons
 //
 // Each kind's runtime has a snapshot of its own beside the others' (snapshot_name), and the loader checks the kind.
 
-// runtime_open_static and runtime_open_static_pie in a directory of their own: each imported and written, then loaded,
-// with its kind's records; runtime_open beside them, the three snapshots side by side; each kind's snapshot loaded as
-// each other kind, stale; and each kind's snapshot renamed to the next kind's name in turn (a dynamic PIE's to a static
-// executable's, that to a static PIE's, that to a dynamic PIE's), stale there, imported again and written over.
+// runtime_open_static, runtime_open_static_pie, runtime_open_shared and the position-dependent executable's opener in a
+// directory of their own: each imported and written, then loaded, with its kind's records; runtime_open beside them,
+// every kind's snapshot side by side; each kind's snapshot loaded as each other kind, stale; and each kind's snapshot
+// renamed to the next kind's name in turn (a dynamic PIE's to a static executable's, that to a static PIE's, that to a
+// shared library's, that to a position-dependent executable's, that to a dynamic PIE's), stale there, imported again
+// and written over.
 // `runtimes` holds each kind's imported runtime, by RuntimeKind.
 static bool snapshot_test_kinds(const ExecutableTestDirectory* directory, const Runtime* const* runtimes, const RuntimeProbe* compiler)
 {
@@ -1641,11 +1781,13 @@ static bool snapshot_test_kinds(const ExecutableTestDirectory* directory, const 
     {
         snapshot_test_path(paths[kind], place, snapshot_name((RuntimeKind)kind));
     }
-    // The kinds whose entry points open them here; the dynamic PIE's after them.
+    // The kinds whose entry points open them here (the position-dependent executable's through the opener that takes a
+    // kind, with this executable's identity); the dynamic PIE's after them.
     const RuntimeKind others[] = {
         RUNTIME_KIND_STATIC,
         RUNTIME_KIND_STATIC_PIE,
         RUNTIME_KIND_SHARED,
+        RUNTIME_KIND_NO_PIE,
     };
     for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(others); s += 1)
     {
@@ -1656,7 +1798,8 @@ static bool snapshot_test_kinds(const ExecutableTestDirectory* directory, const 
             Runtime runtime;
             const SnapshotResult result = kind == RUNTIME_KIND_STATIC       ? runtime_open_static(&runtime, place)
                                           : kind == RUNTIME_KIND_STATIC_PIE ? runtime_open_static_pie(&runtime, place)
-                                                                            : runtime_open_shared(&runtime, place);
+                                          : kind == RUNTIME_KIND_SHARED     ? runtime_open_shared(&runtime, place)
+                                                                            : runtime_open_as(&runtime, place, kind, compiler);
             const SnapshotStatus expected = round == 0 ? SNAPSHOT_STATUS_MISSING : SNAPSHOT_STATUS_LOADED;
             snapshot_test_expect(&tally, result.status == expected && result.error == RUNTIME_ERROR_NONE && (round == 1 || result.written),
                                  round == 0 ? "a kind's runtime imported, and written" : "loaded, the second time", s * 2 + round);
@@ -1708,6 +1851,7 @@ static bool snapshot_test_kinds(const ExecutableTestDirectory* directory, const 
         RUNTIME_KIND_STATIC,
         RUNTIME_KIND_STATIC_PIE,
         RUNTIME_KIND_SHARED,
+        RUNTIME_KIND_NO_PIE,
     };
     for (uint32_t way = 0; way < RUNTIME_KINDS; way += 1)
     {
@@ -1947,6 +2091,60 @@ static bool snapshot_test_directories(const ExecutableTestDirectory* directory, 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Packet hashing
+
+// A complete packet is a byte stream. Its hash cannot depend on the stream's address, read beyond its end, or ignore
+// either edge. Exercise every short length, the 64-byte tails and 512-byte strides, ending at an unreadable page.
+static bool snapshot_test_packet_hashes(void)
+{
+    SnapshotTestTally tally = {
+        .check = "packet hash bounds",
+    };
+    const uint64_t page = BUSTER_SNAPSHOT_PAGE_BYTES;
+    uint8_t* mapping = mmap(0, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const bool guarded = mapping != MAP_FAILED && mprotect(mapping + page, page, PROT_NONE) == 0;
+    snapshot_test_expect(&tally, guarded, "an unreadable page after the packet", 0);
+    uint8_t reference[BUSTER_SNAPSHOT_PAGE_BYTES];
+    for (uint32_t i = 0; i < BUSTER_SNAPSHOT_PAGE_BYTES; i += 1)
+    {
+        reference[i] = (uint8_t)(17 + 29 * i + i / 31);
+    }
+    for (uint64_t sample = 0; guarded && sample < 1028; sample += 1)
+    {
+        const uint64_t length = sample < 1026 ? sample : page - (1027 - sample);
+        uint8_t* bytes = mapping + page - length;
+        memcpy(bytes, reference, length);
+        uint64_t offsets[2] = { 0, length };
+        uint8_t expected[16];
+        uint8_t actual[16];
+        Runtime runtime = {
+            .snapshot = mapping,
+            .snapshot_data = reference,
+            .piece_data = offsets,
+            .piece_hashes = expected,
+        };
+        runtime_piece_hash(&runtime, 0, expected);
+        runtime.snapshot_data = bytes;
+        runtime_piece_hash(&runtime, 0, actual);
+        snapshot_test_expect(&tally, memcmp(expected, actual, sizeof(actual)) == 0, "the same bytes at a guarded tail", length);
+        if (length != 0)
+        {
+            bytes[0] ^= 0x5a;
+            snapshot_test_expect(&tally, !runtime_piece_current(&runtime, 0), "the first byte is checked", length);
+            bytes[0] ^= 0x5a;
+            bytes[length - 1] ^= 0x5a;
+            snapshot_test_expect(&tally, !runtime_piece_current(&runtime, 0), "the last byte is checked", length);
+            bytes[length - 1] ^= 0x5a;
+        }
+    }
+    if (mapping != MAP_FAILED)
+    {
+        munmap(mapping, 2 * page);
+    }
+    return snapshot_test_report(&tally);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // run_snapshot_tests
 
 static int run_snapshot_tests(int argc, char** argv)
@@ -2012,25 +2210,33 @@ static int run_snapshot_tests(int argc, char** argv)
     }
     else
     {
-        bool passed = snapshot_test_round_trip(&directory, &runtime, &compiler, "round trip", "round-trip");
+        bool passed = snapshot_test_packet_hashes();
+        passed = snapshot_test_round_trip(&directory, &runtime, &compiler, "round trip", "round-trip") && passed;
         // A static executable's runtime, whose snapshot has the archives' members, references and groups, a static
         // PIE's, with the same archives behind its own crt objects, and a shared library's, a dynamic PIE's without its
         // start object.
         Runtime static_runtime;
         Runtime static_pie_runtime;
         Runtime shared_runtime;
+        // And a position-dependent dynamic executable's (-no-pie, #1503): a dynamic PIE's libraries behind crt1.o,
+        // crtbegin.o and crtend.o.
+        Runtime no_pie_runtime;
         const RuntimeError static_imported = runtime_import_static(&static_runtime);
         const RuntimeError static_pie_imported = runtime_import_static_pie(&static_pie_runtime);
         const RuntimeError shared_imported = runtime_import_shared(&shared_runtime);
+        const RuntimeError no_pie_imported = runtime_import_kind(&no_pie_runtime, RUNTIME_KIND_NO_PIE);
         const bool statics = static_imported == RUNTIME_ERROR_NONE;
         const bool static_pies = static_pie_imported == RUNTIME_ERROR_NONE;
         const bool shareds = shared_imported == RUNTIME_ERROR_NONE;
+        const bool no_pies = no_pie_imported == RUNTIME_ERROR_NONE;
         printf("%s", !statics ? "static round trip: the static runtime didn't import\n" : "");
         printf("%s", !static_pies ? "static PIE round trip: the static PIE's runtime didn't import\n" : "");
         printf("%s", !shareds ? "shared round trip: the shared library's runtime didn't import\n" : "");
+        printf("%s", !no_pies ? "no-PIE round trip: the position-dependent executable's runtime didn't import\n" : "");
         passed = statics && snapshot_test_round_trip(&directory, &static_runtime, &compiler, "static round trip", "static-round-trip") && passed;
         passed = static_pies && snapshot_test_round_trip(&directory, &static_pie_runtime, &compiler, "static PIE round trip", "static-pie-round-trip") && passed;
         passed = shareds && snapshot_test_round_trip(&directory, &shared_runtime, &compiler, "shared round trip", "shared-round-trip") && passed;
+        passed = no_pies && snapshot_test_round_trip(&directory, &no_pie_runtime, &compiler, "no-PIE round trip", "no-pie-round-trip") && passed;
         passed = snapshot_test_links(&directory, &runtime, &compiler, seed, (uint32_t)functions, "links", "links") && passed;
         passed = statics && snapshot_test_links(&directory, &static_runtime, &compiler, seed, (uint32_t)functions, "static links", "static-links") && passed;
         passed = static_pies && snapshot_test_links(&directory, &static_pie_runtime, &compiler, seed, (uint32_t)functions, "static PIE links", "static-pie-links") && passed;
@@ -2040,8 +2246,9 @@ static int run_snapshot_tests(int argc, char** argv)
             [RUNTIME_KIND_STATIC] = &static_runtime,
             [RUNTIME_KIND_STATIC_PIE] = &static_pie_runtime,
             [RUNTIME_KIND_SHARED] = &shared_runtime,
+            [RUNTIME_KIND_NO_PIE] = &no_pie_runtime,
         };
-        passed = statics && static_pies && shareds && snapshot_test_kinds(&directory, runtimes, &compiler) && passed;
+        passed = statics && static_pies && shareds && no_pies && snapshot_test_kinds(&directory, runtimes, &compiler) && passed;
         passed = snapshot_test_staleness(&directory, &runtime, &compiler) && passed;
         passed = snapshot_test_deferred(&directory, &runtime, &compiler) && passed;
         passed = shareds && snapshot_test_deferred(&directory, &shared_runtime, &compiler) && passed;
@@ -2063,6 +2270,10 @@ static int run_snapshot_tests(int argc, char** argv)
         if (shareds)
         {
             runtime_release(&shared_runtime);
+        }
+        if (no_pies)
+        {
+            runtime_release(&no_pie_runtime);
         }
         result = passed ? 0 : 1;
         if (keep)

@@ -6,9 +6,8 @@
 // every declaration, use and scope restore in reader->bindings, which CheckEnvironment publishes (#113). A use
 // event's `previous` is the head of its name when it was recorded: the activation event + 1 that the use sees,
 // already in the resolvers' result form. The default path reads those retained answers directly, with no replay,
-// sort or name lookup. --scalar resolves the same events with the independent stack replay (c_bindings_scalar),
-// whose results must be the same. The batch sort and the parser's own grammar replay (#128's ParseBindings,
-// mapped onto the reader's use events) remain selectable for measurement and as oracles.
+// sort or name lookup. The batch sort and the parser's own grammar replay (#128's ParseBindings, mapped onto the
+// reader's use events) remain selectable for measurement and as oracles.
 //
 // Every mode feeds one consumer, check_input_binding_answers, with an answer per event: each use's declaration
 // identity, its type at that point and its reports. Raw attribute uses have reader events but no parser events;
@@ -20,12 +19,10 @@
 
 typedef enum CheckInputBindingMode
 {
-    // The direct answers, or the stack replay for --scalar.
+    // The direct answers.
     CHECK_INPUT_BINDINGS_DEFAULT,
     CHECK_INPUT_BINDINGS_DIRECT,
-    CHECK_INPUT_BINDINGS_STACKS,
     CHECK_INPUT_BINDINGS_BATCH,
-    CHECK_INPUT_BINDINGS_PARSER_STACKS,
     CHECK_INPUT_BINDINGS_PARSER_BATCH,
     CHECK_INPUT_BINDING_MODES,
 } CheckInputBindingMode;
@@ -34,9 +31,7 @@ static const char* const check_input_binding_mode_names[CHECK_INPUT_BINDING_MODE
 {
     "default",
     "direct",
-    "stacks",
     "batch",
-    "parser-stacks",
     "parser-batch",
 };
 
@@ -73,7 +68,7 @@ static bool check_input_type_const(const TypeTable* types, TypeId type)
 // Whether a declaration is written in the main file, where Clang gives file-scope unused variables' warnings.
 static bool check_input_in_main_file(const CheckInputReader* reader, uint32_t token)
 {
-    const uint32_t source = token < reader->parser->tokens.count ? reader->parser->tokens.sources[token] : BUSTER_CHECK_NONE;
+    const uint32_t source = token < reader->parser->tokens.count ? parse_source_index(&reader->parser->tokens, token) : BUSTER_CHECK_NONE;
     const uint32_t location = source < reader->pp->output.count && reader->pp->output.locations != NULL ? reader->pp->output.locations[source] : 0;
     const bool result = source < reader->pp->output.count && pp_location_in_main_file(reader->pp, location);
     return result;
@@ -163,25 +158,56 @@ static bool check_input_unused_suppressed(const CheckInput* input, uint32_t toke
     return result;
 }
 
-// The definition parameters, whose uses alone decide -Wunused-parameter: a prototype's names never warn. The vector path
-// visits the bodies' openings alone (check_sparse_next), a few thousand of sqlite3.c's 716,158 tokens (#1489); the
-// scalar path, its twin, every token.
+// The definition parameters, whose uses alone decide -Wunused-parameter: a prototype's names never warn. It visits the
+// bodies' openings alone (check_sparse_next), a few thousand of sqlite3.c's 716,158 tokens (#1489). An invalid function's
+// are 2 (#1447: a parameter's error made it so, `int g(int a[-1], int b)`), never unused, as clang's ActOnFinishFunctionBody
+// gives no -Wunused-parameter of an invalid declaration.
 static bool check_input_parameter_marks(const CheckInput* input, const Parser* parser, uint8_t* marks)
 {
     bool valid = parser != NULL && marks != NULL && check_sparse_present(input->body_declarations) &&
                  check_sparse_present(input->parameters) && check_sparse_present(input->parameter_next);
     const uint32_t count = valid ? parser->tokens.count : 0;
-    const bool vector = valid && BUSTER_VECTOR_PATH(!parser->options.scalar);
-    for (uint32_t opening = check_sparse_next(input->body_declarations, 0, count, vector); valid && opening < count;
-         opening = check_sparse_next(input->body_declarations, opening + 1, count, vector))
+    // A conflicting definition can have a checked body without entering lookup as an invalid declaration.
+    // Reuse the marks at those function names until the body walk reaches their parameters.
+    bool rejected_body = false;
+    for (uint32_t i = 0; valid && i < input->report_count; i += 1)
+    {
+        const CheckInputReport* report = input->reports + i;
+        if (report->keeps_body && report->token < count)
+        {
+            marks[report->token] = 2;
+            rejected_body = true;
+        }
+    }
+    for (uint32_t i = 0; valid && i < input->recovered_count; i += 1)
+    {
+        const CheckInputReport* report = input->recovered_reports + i;
+        if (report->keeps_body && report->token < count)
+        {
+            marks[report->token] = 2;
+            rejected_body = true;
+        }
+    }
+    for (uint32_t opening = check_sparse_next(input->body_declarations, 0, count); valid && opening < count;
+         opening = check_sparse_next(input->body_declarations, opening + 1, count))
     {
         const uint32_t declaration = check_sparse_get(input->body_declarations, opening);
         valid = declaration == BUSTER_CHECK_NONE || declaration < parser->tokens.count;
+        uint8_t mark = 1;
+        if (valid && declaration != BUSTER_CHECK_NONE)
+        {
+            const bool rejected = rejected_body && marks[declaration] == 2;
+            if (rejected)
+            {
+                marks[declaration] = 0;
+            }
+            mark = rejected || (input->invalid_declarations != NULL && input->invalid_declarations[declaration] != 0) ? 2 : 1;
+        }
         for (uint32_t parameter = declaration != BUSTER_CHECK_NONE ? check_sparse_get(input->parameters, opening) : BUSTER_CHECK_NONE, steps = 0;
              valid && parameter != BUSTER_CHECK_NONE && steps < parser->tokens.count; steps += 1)
         {
             valid = parameter < parser->tokens.count;
-            marks[parameter] = 1;
+            marks[parameter] = mark;
             parameter = check_sparse_get(input->parameter_next, parameter);
         }
     }
@@ -281,12 +307,95 @@ static uint32_t check_input_use_events(const CBindings* events, uint32_t* list, 
     return found;
 }
 
+// Whether a function definition's declarations up to it (`event`'s, and the earlier ones of its scope) give it a
+// constructor or destructor attribute (#3300): clang's DeclMustBeEmitted emits such a definition, which
+// ShouldWarnIfUnusedFileScopedDecl then never calls unused. One only declared is still unused, and so is one whose
+// attribute comes after its definition, which clang ignores. Asked only of an unused function's definition.
+static bool check_input_unused_structor(const CheckInput* input, const CBindings* events, uint32_t event)
+{
+    bool structor = false;
+    for (uint32_t at = event + 1, steps = 0; !structor && at != 0 && at <= events->count && steps < events->count; steps += 1)
+    {
+        const uint32_t declaration = at - 1;
+        const bool chained = events->operation[declaration] == C_BINDING_DECLARE && events->key[declaration] == events->key[event] &&
+                             events->depth[declaration] == events->depth[event] && events->declaration[declaration] < input->token_count;
+        const CheckInputAttributes* attributes = chained ? check_input_attributes_at(input, events->declaration[declaration]) : NULL;
+        for (uint32_t i = 0; attributes != NULL && i < attributes->count; i += 1)
+        {
+            const CheckInputAttribute* attribute = attributes->records + i;
+            structor |= !attribute->ignored && (attribute->kind == CHECK_ATTRIBUTE_CONSTRUCTOR || attribute->kind == CHECK_ATTRIBUTE_DESTRUCTOR);
+        }
+        at = chained ? events->previous[declaration] : 0;
+    }
+    return structor;
+}
+
+// The functions and variables alias and ifunc attributes name (#3300, CheckInputAttribute.alias_target): each is used and
+// read, with the declarations of its scope before it, as a use's walk in check_input_binding_answers makes its
+// declaration's chain; the later declarations follow there. An attribute its subject check ignored marks nothing. Only
+// a unit whose reading found such a target pays: a scan of its tokens with attributes, and one of its declarations.
+static bool check_input_alias_used(CheckInputReader* reader, uint8_t* used, uint8_t* used_tokens, uint8_t* read_tokens, const uint32_t* declares,
+                                   uint32_t declare_count)
+{
+    const CheckInput* input = reader->output;
+    const CBindings* events = &reader->bindings;
+    const uint32_t count = reader->parser->tokens.count;
+    uint8_t* named = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, count);
+    const bool valid = named != NULL;
+    if (valid)
+    {
+        memset(named, 0, count);
+    }
+    for (uint32_t first = valid ? check_input_attributed_next(input->attributes, 0, count) : count; first < count;
+         first = check_input_attributed_next(input->attributes, first + 16, count))
+    {
+        for (uint32_t selected = check_input_attributed_group(input->attributes, first, count); selected != 0; selected &= selected - 1)
+        {
+            const CheckInputAttributes* attributes = check_input_attributes_at(input, first + (uint32_t)__builtin_ctz(selected));
+            for (uint32_t i = 0; attributes != NULL && i < attributes->count; i += 1)
+            {
+                const CheckInputAttribute* attribute = attributes->records + i;
+                const uint32_t target = attribute->alias_target;
+                const bool aliasing = attribute->kind == CHECK_ATTRIBUTE_ALIAS || attribute->kind == CHECK_ATTRIBUTE_IFUNC;
+                if (aliasing && !attribute->ignored && target != 0 && target <= count)
+                {
+                    named[target - 1] = 1;
+                }
+            }
+        }
+    }
+    for (uint32_t at_declare = 0; valid && at_declare < declare_count; at_declare += 1)
+    {
+        const uint32_t event = declares != NULL ? declares[at_declare] : at_declare;
+        const uint32_t token = events->declaration[event];
+        uint32_t at = events->operation[event] == C_BINDING_DECLARE && token < count && named[token] != 0 ? event + 1 : 0;
+        for (uint32_t steps = 0; at != 0 && at <= events->count && steps < events->count; steps += 1)
+        {
+            const uint32_t declaration = at - 1;
+            const uint32_t walked = events->declaration[declaration];
+            const bool chained = events->operation[declaration] == C_BINDING_DECLARE && events->key[declaration] == events->key[event] &&
+                                 events->depth[declaration] == events->depth[event] && used[declaration] == 0 && walked < count;
+            if (chained)
+            {
+                used[declaration] = 1;
+                used_tokens[walked] = 1;
+                read_tokens[walked] = 1;
+            }
+            at = chained ? events->previous[declaration] : 0;
+        }
+    }
+    reader->output->resource |= !valid;
+    return valid;
+}
+
+// Defined with the command-line mapping and diagnostic-pragma history in c_check_diagnostic.c.
+static bool check_input_unused_may_report(const Preprocessor* pp, const CheckInput* input);
+
 // -Wunused-variable, -Wunused-function and -Wunused-parameter facts, from the resolved binding events: a declaration
 // no use names. Its lexical scope decides completion; a for initializer's scope includes the entire loop statement.
-// Its three passes act at declare events alone, and read the chains' columns only at them: the vector path visits the
-// declare events (`list`, `visited` of them, check_input_operation_events), where it visited every event, most of them
-// uses, in each pass, with a branch on each one's operation; the scalar path, its twin, visits every event (`list` null
-// and `visited` the events' count, #529).
+// Its three passes act at declare events alone, and read the chains' columns only at them: they visit the declare events
+// (`list`, `visited` of them, check_input_operation_events), where they visited every event, most of them uses, in each
+// pass, with a branch on each one's operation (#529).
 static void check_input_unused_events(CheckInputReader* reader, const uint8_t* used, const uint8_t* used_tokens, const uint8_t* read_tokens,
                                       const uint8_t* parameters, uint8_t* reported, const uint32_t* list, uint32_t visited)
 {
@@ -304,8 +413,8 @@ static void check_input_unused_events(CheckInputReader* reader, const uint8_t* u
     // a prototype covers the definition that follows it. Carried along the chain in one pass (#1351), not walked back
     // from each declaration. Only objects' and functions' marks are read: any other kind is suppressed by itself.
     uint8_t* chain_marked = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, events->count);
-    // The events the passes visit (check_input_binding_answers'): the declare events on the vector path, every event on
-    // the scalar path, which passes no list.
+    // The events the passes visit (check_input_binding_answers'): the declare events, or every event where there was no
+    // room for their list, which passes none.
     const bool listed = list != NULL;
     bool valid = chain_first != NULL && chain_definition != NULL && chain_marked != NULL;
     if (valid)
@@ -359,9 +468,14 @@ static void check_input_unused_events(CheckInputReader* reader, const uint8_t* u
         const bool file_scope = !local && kind == C_BINDING_OBJECT;
         const bool main_file = !file_scope || check_input_in_main_file(reader, token);
         const bool const_variable = file_scope && check_input_type_const(reader->types, reader->declared_types[token]);
-        // An invalid declaration (#1447, a recovered parameter's) is never unused, as clang's ShouldDiagnoseUnusedDecl skips it.
-        const bool invalid_declaration = output->invalid_declarations != NULL && output->invalid_declarations[token] != 0;
-        bool declaration_used = invalid_declaration || (parameter || local || local_typedef ? used_tokens[token] != 0 : used[event] != 0);
+        // An invalid declaration (#1447, a recovered parameter's) is never unused, as clang's ShouldDiagnoseUnusedDecl skips it,
+        // but a parameter, which DiagnoseUnusedParameters gives of a valid function whatever its own validity (an incomplete
+        // one's, `int f(struct T t) { }`); an invalid function's are never unused (check_input_parameter_marks).
+        const bool invalid_declaration = !parameter && output->invalid_declarations != NULL && output->invalid_declarations[token] != 0;
+        // Nor is such a parameter's use a reference to it (clang builds no DeclRefExpr of an invalid declaration).
+        const bool invalid_parameter = parameter && output->invalid_declarations != NULL && output->invalid_declarations[token] != 0;
+        bool declaration_used = invalid_declaration ||
+                                (!invalid_parameter && (parameter || local || local_typedef ? used_tokens[token] != 0 : used[event] != 0));
         // A typedef's name in a declaration's specifiers is no use event: a later token of its scope that names it is a use.
         // Only a block's typedef no use event named asks, and only its scope's tokens are read.
         const uint32_t typedef_scope = local_typedef && !declaration_used ?
@@ -377,10 +491,15 @@ static void check_input_unused_events(CheckInputReader* reader, const uint8_t* u
         // scope's end with the unused ones (#2409). A static local's too; a parameter's is the -Wuninitialized pass's.
         const bool set_only = local && !parameter && kind == C_BINDING_OBJECT && declaration_used && !invalid_declaration &&
                               read_tokens[token] == 0;
+        // A constructor's or destructor's definition is emitted, never unused (check_input_unused_structor): asked last,
+        // as it walks the chain.
+        const bool definition = kind == C_BINDING_FUNCTION && token < count && output->declaration_bits != NULL &&
+                                check_input_bit(output->declaration_bits, token, BUSTER_CHECK_BITS_DEFINED);
         const bool selected = events->operation[event] == C_BINDING_DECLARE && events->key[event] / events->name_capacity == C_BINDING_ORDINARY &&
-                              token < count && !implicit && !inline_function && (!declaration_used || set_only) &&
+                              token < count && !implicit && !inline_function && (!declaration_used || set_only) && (parameters == NULL || parameters[token] != 2) &&
                               !check_input_unused_suppressed(output, token, kind) && chain_marked[event] == 0 && main_file &&
-                              (parameter || local_typedef || check_input_linkage(output->declaration_bits, token) == (local ? 0u : 1u));
+                              (parameter || local_typedef || check_input_linkage(output->declaration_bits, token) == (local ? 0u : 1u)) &&
+                              !(definition && check_input_unused_structor(output, events, event));
         const uint32_t first = events->operation[event] == C_BINDING_DECLARE ? chain_first[event] : event;
         const uint32_t chosen = chain_definition[first] != 0 ? chain_definition[first] : events->declaration[first];
         const uint32_t id = set_only ? CHECK_WARNING_ID_UNUSED_BUT_SET_VARIABLE : kind == C_BINDING_FUNCTION ? CHECK_WARNING_ID_UNUSED_FUNCTION :
@@ -467,7 +586,7 @@ static void check_input_unused_events(CheckInputReader* reader, const uint8_t* u
         keys[i] = (uint64_t)order << 32 | i;
         varying |= order;
     }
-    const uint64_t* ordered = valid && warnings > 1 ? c_bindings_sort(keys, keys + warnings, warnings, !BUSTER_SCALAR_PATH(parser->options.scalar), varying) : NULL;
+    const uint64_t* ordered = valid && warnings > 1 ? c_bindings_sort(keys, keys + warnings, warnings, varying) : NULL;
     for (uint32_t i = 0; valid && i < warnings; i += 1)
     {
         valid = check_input_warning_event(reader, staged + (ordered != NULL ? (uint32_t)ordered[i] : i), NULL, 0);
@@ -480,11 +599,17 @@ static void check_input_unused_events(CheckInputReader* reader, const uint8_t* u
 static void check_input_binding_undeclared(CheckInputReader* reader, uint32_t token)
 {
     CheckInput* output = reader->output;
-    const uint32_t before = output->report_count;
-    check_input_report(reader, token, CHECK_INPUT_UNDECLARED);
-    if (output->report_count == before + 1 && !output->resource)
+    // A bound read only by the constant evaluator has already reported the failed lookup.
+    const bool reported = reader->undeclared_report_counts != NULL && reader->ignored != NULL &&
+                          reader->undeclared_report_counts[token] != 0 && reader->ignored[token];
+    if (!reported)
     {
-        check_typo_suggestion(reader, token, &output->reports[before].detail, &output->reports[before].subject);
+        const uint32_t before = output->report_count;
+        check_input_report(reader, token, CHECK_INPUT_UNDECLARED);
+        if (output->report_count == before + 1 && !output->resource)
+        {
+            check_typo_suggestion(reader, token, &output->reports[before].detail, &output->reports[before].subject);
+        }
     }
 }
 
@@ -569,12 +694,11 @@ static bool check_input_binding_answers(CheckInputReader* reader, const uint32_t
     bool valid = !output->resource;
     uint64_t identifiers = 0;
     uint64_t declarations = 0;
-    // The vector path's passes visit the uses, and the declarations, each listed once in order
-    // (check_input_operation_events), where each visited every event with a branch on its operation; the scalar path, the
-    // twin, visits every event (#529).
-    const bool listed = !BUSTER_SCALAR_PATH(parser->options.scalar);
+    // The passes visit the uses, and the declarations, each listed once in order (check_input_operation_events), where
+    // each visited every event with a branch on its operation (#529). Without room for the lists (a reader with no
+    // scratch arena, or one out of room), they visit every event.
     const uint64_t list_mark = reader->scratch != NULL ? reader->scratch->length : 0;
-    uint32_t* uses = valid && listed && reader->scratch != NULL ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint32_t, events->count) : NULL;
+    uint32_t* uses = valid && reader->scratch != NULL ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint32_t, events->count) : NULL;
     uint32_t use_count = events->count;
     if (uses != NULL)
     {
@@ -668,7 +792,8 @@ static bool check_input_binding_answers(CheckInputReader* reader, const uint32_t
     {
         quiet_only = output->reports[r].message == CHECK_INPUT_INVALID_USE;
     }
-    if (valid && unused_columns && quiet_only && events->count != 0)
+    if (valid && unused_columns && quiet_only && events->count != 0 &&
+        (reader->pp == NULL || !reader->pp->options.published_unused_only || check_input_unused_may_report(reader->pp, output)))
     {
         uint8_t* used = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, events->count);
         uint8_t* used_tokens = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, count);
@@ -736,8 +861,10 @@ static bool check_input_binding_answers(CheckInputReader* reader, const uint32_t
                     }
                 }
             }
+            // An alias's or ifunc's target is used too, as clang's markUsedForAliasOrIfunc makes it (#3300).
+            const bool aliased = !reader->alias_targets || check_input_alias_used(reader, used, used_tokens, read_tokens, declares, declare_count);
             // A use that bound an earlier declaration also keeps a later definition of the same entity used.
-            for (uint32_t at_declare = 0; at_declare < declare_count; at_declare += 1)
+            for (uint32_t at_declare = 0; aliased && at_declare < declare_count; at_declare += 1)
             {
                 const uint32_t event = declares != NULL ? declares[at_declare] : at_declare;
                 const uint32_t previous = events->previous[event];
@@ -748,7 +875,7 @@ static bool check_input_binding_answers(CheckInputReader* reader, const uint32_t
                     used[event] = 1;
                 }
             }
-            if (check_input_parameter_marks(output, parser, parameters))
+            if (aliased && check_input_parameter_marks(output, parser, parameters))
             {
                 check_input_unused_events(reader, used, used_tokens, read_tokens, parameters, reported, declares, declare_count);
             }
@@ -768,8 +895,8 @@ static bool check_input_binding_answers(CheckInputReader* reader, const uint32_t
     return valid && output->report_count == 0;
 }
 
-// Resolve the reader's own events: DIRECT reads each use's retained answer, STACKS replays them independently and
-// BATCH sorts them. The replay's and the sort's scratch is released before returning.
+// Resolve the reader's own events: DIRECT reads each use's retained answer and BATCH sorts them. The sort's scratch is
+// released before returning.
 static bool check_input_binding_events(CheckInputReader* reader, CheckInputBindingMode mode)
 {
     CheckInput* output = reader->output;
@@ -778,15 +905,14 @@ static bool check_input_binding_events(CheckInputReader* reader, CheckInputBindi
     output->binding_event_count = bindings->count;
     output->binding_statistics = (CBindingStatistics){ 0 };
     const bool direct = mode == CHECK_INPUT_BINDINGS_DIRECT;
-    bool valid = bindings->valid && !output->resource && (mode == CHECK_INPUT_BINDINGS_DIRECT || mode == CHECK_INPUT_BINDINGS_STACKS || mode == CHECK_INPUT_BINDINGS_BATCH);
+    bool valid = bindings->valid && !output->resource && (mode == CHECK_INPUT_BINDINGS_DIRECT || mode == CHECK_INPUT_BINDINGS_BATCH);
     valid = valid && (!direct || bindings->count == 0 || bindings->previous != 0);
     uint32_t* resolved = valid && !direct && bindings->count != 0 ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint32_t, bindings->count) : 0;
     valid = valid && (direct || bindings->count == 0 || resolved != 0);
     CBindingStatistics statistics = { 0 };
     if (valid && !direct && bindings->count != 0)
     {
-        valid = mode == CHECK_INPUT_BINDINGS_STACKS ? c_bindings_scalar(bindings, resolved, reader->scratch) :
-                                                      c_bindings_batch(bindings, resolved, reader->scratch, &statistics);
+        valid = c_bindings_batch(bindings, resolved, reader->scratch, &statistics);
     }
     output->resource |= !valid;
     valid = valid && check_input_binding_answers(reader, direct ? bindings->previous : resolved);
@@ -872,9 +998,9 @@ static bool check_input_binding_columns(CheckInputReader* reader, const ParseBin
     return valid && !output->resource && output->report_count == 0;
 }
 
-// The parser modes: the parser's own grammar replay (parse_bindings_build) and resolution, mapped onto the
-// reader's use events. Kept for measurement and as an oracle; the reader's events already hold these answers.
-static bool check_input_binding_parser(CheckInputReader* reader, bool scalar)
+// The parser mode: the parser's own grammar replay (parse_bindings_build) and resolution, mapped onto the reader's use
+// events. Kept for measurement and as an oracle; the reader's events already hold these answers.
+static bool check_input_binding_parser(CheckInputReader* reader)
 {
     CheckInput* output = reader->output;
     const uint64_t mark = reader->arena->length;
@@ -904,7 +1030,7 @@ static bool check_input_binding_parser(CheckInputReader* reader, bool scalar)
             }
         }
     }
-    valid = valid && parse_bindings_build(&parsed, &parser, reader->arena) && parse_bindings_resolve(&parsed, scalar, reader->scratch);
+    valid = valid && parse_bindings_build(&parsed, &parser, reader->arena) && parse_bindings_resolve(&parsed, reader->scratch);
     output->resource |= !valid;
     if (valid)
     {
@@ -918,9 +1044,7 @@ static bool check_input_binding_parser(CheckInputReader* reader, bool scalar)
 
 static bool check_input_bindings(CheckInputReader* reader, CheckInputBindingMode mode)
 {
-    const CheckInputBindingMode selected = mode != CHECK_INPUT_BINDINGS_DEFAULT ? mode :
-                                           BUSTER_SCALAR_PATH(reader->parser->options.scalar) ? CHECK_INPUT_BINDINGS_STACKS : CHECK_INPUT_BINDINGS_DIRECT;
-    const bool parser = selected == CHECK_INPUT_BINDINGS_PARSER_STACKS || selected == CHECK_INPUT_BINDINGS_PARSER_BATCH;
-    return parser ? check_input_binding_parser(reader, selected == CHECK_INPUT_BINDINGS_PARSER_STACKS) : check_input_binding_events(reader, selected);
+    const CheckInputBindingMode selected = mode != CHECK_INPUT_BINDINGS_DEFAULT ? mode : CHECK_INPUT_BINDINGS_DIRECT;
+    return selected == CHECK_INPUT_BINDINGS_PARSER_BATCH ? check_input_binding_parser(reader) : check_input_binding_events(reader, selected);
 }
 

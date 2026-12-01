@@ -75,6 +75,8 @@
 
 // The most records an expression the machine takes has (docs/node-machine.md, "The records and the tapes").
 #define BUSTER_NODE_MACHINE_MOST 4096u
+// The target features with which the lowering fuses a product and a sum (check_lower_contract_plan's): NodeMachine.fuses.
+#define BUSTER_NODE_MACHINE_FUSED (BUSTER_X86_FEATURE(FMA) | BUSTER_X86_FEATURE(AVX512F))
 // The most entries one record's row writes: its own and its conversion's (BUSTER_CHECK_LOWER_TEMPLATE_MOST).
 #define BUSTER_NODE_MACHINE_ROW_MOST 8u
 // The most entries a segment after a record's row writes (node_machine_hook): a test of its value and a branch.
@@ -107,12 +109,8 @@
 // statement's CONDITION over one. It makes no value; its target and its sense are kept as a tested value's are.
 #define BUSTER_NODE_MACHINE_BRANCHED 0x40u
 #define BUSTER_NODE_MACHINE_NO_OWNER UINT32_MAX
-// A temporary's entry on the tape (an update's of an address, after its postfix): its number among the expression's
-// temporaries, in the order X makes them, with this bit. The lowering's are locals it adds (check_lower_temporary).
-#define BUSTER_NODE_MACHINE_TEMPORARY (UINT64_C(1) << 63)
-// A branch's entry on the tape whose target is its control's (a statement's condition that is branches): a label
-// outside the expression, which the lowering's control numbered before the expression's own and step 2's splice gives.
-#define BUSTER_NODE_MACHINE_CONTROL_LABEL (UINT64_C(1) << 62)
+// (BUSTER_NODE_MACHINE_TEMPORARY and BUSTER_NODE_MACHINE_CONTROL_LABEL, a tape's two marks, are
+// c_check_node_machine_front.c's, where the lowering's splice reads them.)
 // The root's context past the lowering's own bits (BUSTER_CHECK_LOWER_TEMPLATE_ADDRESS and _DISCARD), a statement's
 // CONDITION's alone: its control branches where the condition holds (a do statement's, CHECK_CONTROL_BRANCH_TRUE), not
 // where it doesn't. C reads it where the condition is branches, and keeps it out of the root's context.
@@ -124,9 +122,11 @@
 #define BUSTER_NODE_MACHINE_WORD_VALID 0x02000000u
 // And its six bits from BUSTER_NODE_MACHINE_WORD_TESTS_SHIFT: what the census's tests ask of a value's type at every
 // record (c_check_node_census.c's node_census_type_bits_make, which follows this file in the unit), less the bits they
-// ask of a conversion's type alone. In order: a type the machine has no kind for, a struct or union, an enumeration, a
-// pointer, a pointer whose pointee may be void, an array. A record's word has them wherever T or the kernel wrote the
-// record, so the tests on the window read a record's type's byte from the record (node_tests_window_bytes).
+// ask of a conversion's type alone. In order: a type the machine has no kind for (a value in a segment's address space
+// among them, #3205), a struct or union, an enumeration, a pointer, a pointer whose pointee may be void (both of a
+// function's type and of nullptr_t too, which convert to a pointer and are none: #3201), an array. A record's word has
+// them wherever T or the kernel wrote the record, so the tests on the window read a record's type's byte from the
+// record (node_tests_window_bytes).
 #define BUSTER_NODE_MACHINE_WORD_TESTS_SHIFT 26u
 static uint8_t node_census_type_bits_make(const TypeTable* types, TypeId type);
 
@@ -138,6 +138,15 @@ static uint8_t node_census_type_bits_make(const TypeTable* types, TypeId type);
 #define BUSTER_NODE_MACHINE_OFFSET 0x20u
 #define BUSTER_NODE_MACHINE_FLOATING 0x40u
 #define BUSTER_NODE_MACHINE_WIDE 0x80u
+
+// Whether the columns hold a value whole, of its three storages (its integer `low`, its offset, a floating value): at
+// most one is nonzero, and an integer constant has none but its integer. Both the tests' sweep and the kernel's
+// operand read an integer constant's payload as its value (#3014).
+static inline bool node_machine_whole(CheckConstantKind kind, uint64_t low, uint64_t offset, bool floating)
+{
+    const uint32_t fields = (low != 0) + (offset != 0) + floating;
+    return kind == CHECK_CONSTANT_INTEGER ? fields == (low != 0 ? 1u : 0u) : fields <= 1;
+}
 
 // The machine's templates past the node templates' (CheckLowerTemplate): check_lower_logical's, a logical operator's and a
 // conditional's, and a call's. A conditional whose condition is known takes CHECK_LOWER_TEMPLATE_PASS: its arm's entries alone,
@@ -355,6 +364,12 @@ struct NodeMachine
     NodeMachineMemo* argument_memo;
     uint64_t memo_fills;
     uint64_t memo_rules;
+    // Whether the unit's graph has an overload's candidates, or will have: T refuses every call of such a unit, and a
+    // discard is the action's there (node_machine_overloads).
+    bool overloads;
+    // Whether the unit has a `#pragma redefine_extname` the reader took: T refuses every plain library builtin's call
+    // of such a unit, the one answer an object's asm label decides (node_machine_renames).
+    bool renames;
     // --scalar: T types every node by the action, the rows' exact twin.
     bool scalar;
     // --verify: T types each row-typed node by the action too, and counts the nodes where the two differ.
@@ -451,6 +466,23 @@ struct NodeMachine
     // two columns are the caller's (node_machine_begin_reader).
     const CheckInput* input;
     const Parser* parser;
+    // The unit's enumerations' definitions before the walk, as the tags' columns have them (the reader lists them in its
+    // output at its end, CheckInput.enum_definitions): node_producer_begin's, for node_machine_root_loud. None otherwise.
+    const CheckInputEnumDefinition* reader_enums;
+    uint32_t reader_enum_count;
+    // Whether the unit's target, or one of its functions' own, fuses a product and a sum (FMA or AVX-512F): the lowering
+    // contracts a floating sum with its product operand there (check_lower_contract_plan), for which C has no template,
+    // so C refuses a sum or a compound sum of a float's or a double's class there, whatever its operands are
+    // (node_machine_classify, node_machine_update_plan), and the window's C lists every sum and every update
+    // (node_contexts_window_loop). At reader time, where no attribute's target is read, it is the options' target's, or
+    // true in a unit with a function of a target of its own, whatever that names (node_machine_begin_reader).
+    bool fuses;
+    // Whether C leaves a volatile lvalue's read, its store and its update to the lowering's tasks, which mark each access
+    // (#3310, check_lower_volatile; a local's by name has no mark and keeps its row). True for the pipeline's machine and
+    // for the reader's, but not where the window's forms run (BUSTER_NODE_READER_WINDOW): their records have no bit for
+    // a volatile access, C on the window takes one as before #3310, and so does its reference there, both then
+    // differing from the lowering's entries for it. No compile and no producer runs those forms.
+    bool marks;
     uint32_t* reader_declarations;
     uint8_t* reader_facts;
     uint32_t reader_objects;
@@ -469,9 +501,16 @@ struct NodeMachine
     TypeId* converted_third;
 };
 
-// NodeMachine.reader_facts' bits.
+// NodeMachine.reader_facts' bits. And whether a declaration of the unit's declares the object at all: one that none
+// declares is the program's own (a multiversioned function's group's reference, a synthetic object at an attribute's
+// name, #3203), which no leaf of the reader's names. And, while the facts are made, whether a declaration before the
+// one at hand defines the object (node_machine_begin_reader's asm labels).
 #define BUSTER_NODE_MACHINE_OBJECT_TWICE 0x01u
 #define BUSTER_NODE_MACHINE_OBJECT_LABELLED 0x02u
+#define BUSTER_NODE_MACHINE_OBJECT_DECLARED 0x04u
+#define BUSTER_NODE_MACHINE_OBJECT_DEFINED 0x08u
+// A declaration of the function has always_inline (CheckProgram.object_inline's BUSTER_CHECK_PROGRAM_INLINE_ALWAYS).
+#define BUSTER_NODE_MACHINE_OBJECT_INLINED 0x10u
 
 // Forgets the unit's call answers, the types' pointers and the argument memo, as a unit starts without them:
 // node_machine_begin, and the shadow's timing before each pass (c_check_node_census.c's node_shadow_time), so that each
@@ -485,7 +524,7 @@ static void node_machine_forget(NodeMachine* machine)
 
 // The sweeps' files' functions that this file calls: T's table, its types' completion positions and its operands' records
 // (c_check_node_machine_type.c), and the three sweeps.
-static bool node_machine_tables_initialize(void);
+bool check_node_window_prepare(void);
 static uint32_t node_machine_complete_at(const TypeTable* types, const CheckGraph* graph, TypeId type);
 static void node_machine_settle(NodeMachine* machine);
 static bool node_machine_reader_call_library(const NodeMachine* machine, uint32_t r, uint32_t node);
@@ -579,7 +618,37 @@ static bool node_machine_setup(NodeMachine* machine, TypeTable* types, const Che
             machine->type_complete_at[index] = (word & BUSTER_NODE_MACHINE_WORD_VALID) != 0 ? node_machine_complete_at(types, graph, type) : UINT32_MAX;
         }
     }
-    return room && node_machine_tables_initialize();
+    return room && check_node_window_prepare();
+}
+
+// Whether the unit whose input is `input` and whose graph is `graph` has an overload's candidates, or will have
+// (#3203). A candidate is a declaration of an overloadable function, made where the reader reads it, before the bodies
+// (c_check_overload_input.c); or a call of a function multiversioned by target strings, made after the unit's last body
+// (check_input_multiversion_flush, c_check_target_versions.c). The machine after the pipeline read the graph's count
+// whole; the machine at reader time begins before the bodies, has the first kind's and none of the second's, and took
+// the calls of a unit that came to have one. What both have before the bodies is whether the unit declares a function
+// multiversioned so at all (CheckInput.target_multiversion): a call's candidate is one's.
+static bool node_machine_overloads(const CheckInput* input, const CheckGraph* graph)
+{
+    return graph->overload_candidate_count != 0 || input->target_multiversion;
+}
+
+// Whether the unit whose input is `input` has a `#pragma redefine_extname` the reader took (#3207). The pragma gives a
+// declaration its asm label once the reader is done (check_input_symbol_finish: the declaration it selects, by the
+// labels the asm pass kept and the uses the bodies made), so the machine at reader time cannot have the label of a call
+// it reads before; the records are made before the bodies (check_input_symbol_pragmas), and whether one is taken is
+// known at both times. An object's label decides one answer of T's, whether a plain library builtin's call is computed
+// or called (node_machine_call_library): in such a unit T refuses every call the reader marked for one, and asks
+// nothing of the labels.
+static bool node_machine_renames(const CheckInput* input)
+{
+    const CheckInputSymbolPragmas* pragmas = input->symbol_pragmas;
+    bool renames = false;
+    for (uint32_t i = 0; pragmas != NULL && !renames && i < pragmas->count; i += 1)
+    {
+        renames = pragmas->records[i].supported && pragmas->records[i].kind == CHECK_SYMBOL_PRAGMA_REDEFINE;
+    }
+    return renames;
 }
 
 // The machine's columns for `program`'s unit, from `arena`: whether there was room.
@@ -591,7 +660,15 @@ static bool node_machine_begin(NodeMachine* machine, const CheckProgram* program
         .declaration_bits = program->input->declaration_bits,
         .object_count = program->object_count,
     };
+    uint64_t features = program->target.features;
+    for (uint32_t t = 0; t < program->target_count; t += 1)
+    {
+        features |= program->targets[t].features;
+    }
+    machine->fuses = (features & BUSTER_NODE_MACHINE_FUSED) != 0;
     const bool room = node_machine_setup(machine, (TypeTable*)program->types, &program->input->graph, program->types->types.count, scalar, verify, arena);
+    machine->overloads = node_machine_overloads(program->input, &program->input->graph);
+    machine->renames = node_machine_renames(program->input);
     if (room)
     {
         (void)check_lower_twice_names(program, machine->twice_names, &machine->twice_tag);
@@ -990,7 +1067,8 @@ static inline bool node_machine_symbolled(const NodeMachine* machine, uint32_t o
 }
 
 // What T's callee refusal asks of a directly called object (node_machine_callee_refused): its declaration's name, and
-// whether a declaration gives it returns_twice; of the program's columns, or at reader time of the reader's.
+// whether a declaration gives it returns_twice or always_inline; of the program's columns, or at reader time of the
+// reader's.
 static inline IdentId node_machine_object_name(const NodeMachine* machine, uint32_t object)
 {
     const CheckProgram* program = machine->program;
@@ -1006,6 +1084,15 @@ static inline bool node_machine_object_twice(const NodeMachine* machine, uint32_
     const CheckProgram* program = machine->program;
     return program != NULL ? program->object_returns_twice != NULL && program->object_returns_twice[object] != 0 :
                              (machine->reader_facts[object] & BUSTER_NODE_MACHINE_OBJECT_TWICE) != 0;
+}
+
+// Whether a declaration gives it always_inline: the lowering expands a direct call of such a function's inline-only
+// definition in its caller (#2983, check_program_select_wrappers), and the machine has a call's row alone.
+static inline bool node_machine_object_inlined(const NodeMachine* machine, uint32_t object)
+{
+    const CheckProgram* program = machine->program;
+    return program != NULL ? program->object_inline != NULL && (program->object_inline[object] & BUSTER_CHECK_PROGRAM_INLINE_ALWAYS) != 0 :
+                             (machine->reader_facts[object] & BUSTER_NODE_MACHINE_OBJECT_INLINED) != 0;
 }
 
 // Whether call node `node`, record `r`, has a plain library builtin's semantics of its own (check_program_call_library):

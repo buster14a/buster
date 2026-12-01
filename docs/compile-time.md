@@ -872,8 +872,8 @@ It is a wide column of the sparse pool now (`CheckSparseWide`):
   as the other columns' are taken (`check_sparse_take`, of two blocks here).
 - **The scans.** Each of the four skips 256 tokens without attributes with a
   load of their 16 directory entries (`check_sparse_wide_next`) and tests a
-  group's values 8 at a time (`check_sparse_wide_group`); the scalar path, their
-  twin, visits every group and reads each token's value.
+  group's values 8 at a time (`check_sparse_wide_group`). Their scalar twin,
+  which visited every group and read each token's value, went with #2924.
 
 `test-checker`'s scans test checks wide columns against columns of a 64-bit
 value a token at every count to 200, beside a column of the same pool: every
@@ -1357,6 +1357,37 @@ Since no fault maps those pages, every later load there costs the same again.
 The gated loads now read `check_input_rare_line`'s static line of zeros
 instead, and the classes' pass takes 0.43 ms.
 
+### Sparse reader memos (#1167)
+
+On the 9700X, the first change to the rare-column reads reduced faults in the
+reader's arena from 4,169 to 3,076 per compile of the frozen `sqlite3.c`.
+Five columns still accounted for 1,041 first-write pages. The `sizeof` operand
+types used 318 pages, the tag types and ends used 351, and the declaration bases
+and specifiers used 372. [Column census and first change](https://github.com/buster14a/buster-performance/tree/dd3544b/docs/measurements/sparse-columns-1167-2026-11-16)
+
+In source order, the five columns share three directories in the reader's
+base-page arena. Each directory entry covers 16 tokens. The first nonzero
+`sizeof` operand type takes one 64-byte block. A tag type and its end share
+a directory entry, as do a declaration base and its specifier. Writing either
+member of a pair takes two adjacent blocks, and each member can still be set
+independently. The reader clears the directories up front to avoid a second
+page fault when it writes an entry it has already read. Complementing the
+stored values makes the pool's empty blocks read as zero, including at the
+end-of-input sentinel. The reader releases the pool before emission. Deferred
+readers keep contiguous arrays for parallel body writes and the TypeId remap.
+
+The reader-only change saved 879 more arena faults on main `7515714d0`.
+Declaration checking set the compile's peak after the reader released its
+pool. For a source-order compile with at least one huge page of scratch reuse,
+the driver now rounds the end of its 96-byte-per-token allowance down to a
+whole page. The discard protects all live scratch. Against the same revision
+with both steps removed, the arena took 3,972 faults before and 2,030 after.
+Across twelve interleaved pairs, median savings per SQLite compile were
+5.10 million kernel cycles, 5.00 million total cycles and 1,960 KiB of peak
+RSS. The final change alone, against main including step one, saved 2.17
+million kernel cycles, 1.26 million total cycles and 1,956 KiB of peak RSS.
+[9700X counters, fault traces and output comparisons](https://github.com/buster14a/buster-performance/tree/1f655876d9474db55032d83e6f0a19e18742cda9/docs/measurements/reader-memos-1167-2026-11-24)
+
 ### The preprocessor's output before the backend (#628)
 
 After the change above, the backend's end was the compile's peak. A map on the
@@ -1554,7 +1585,8 @@ its store.
     (`check_graph_leaf`). That is 45% of the body nodes. The records go in
     node order, since a separate pass of leaves wrote each output line twice.
   - **Validation.** It checks 16 nodes a block with AVX-512
-    (`check_graph_validate_vector`), with the old loop's step as its exact twin.
+    (`check_graph_validate`, then named `check_graph_validate_vector`), with the
+    old loop's step as its exact twin until #2924 removed it.
   - **Scans.** The reports, warnings and resource scans read only the nodes
     that can act.
   - **Overloads.** Their checks are skipped in a graph without candidates.
@@ -2241,8 +2273,8 @@ Every change keeps both paths' objects and diagnostics byte for byte.
     such keyword maps to its parent, of which it must be the first child, and sets a bit at that close's postorder
     position. The pass visits those bits' closes in order, which is the order the walk would visit them in, so a
     selection's operands are still selected before it.
-  - **Scalar path.** The walk. The kernel's own scalar path tests every close as the walk does: its twin in
-    `test-checker`.
+  - **Scalar path.** The walk, which the pass still takes where it has no room for the bits. The kernel's own scalar
+    path, its twin in `test-checker`, went with #2924.
   - **Fallback.** Without room for the bits (`(count + 63) / 64` words of scratch), the vector path walks.
 - **`check_program`'s columns.** `vla_first`, `allocation_first`, `allocation_next`, `vla_blocks` and `vla_saves`, and the
   allocations' pass over every token, are made only where the unit may have a variable-length array
@@ -2414,7 +2446,8 @@ The issue's own figure for `0eca996a` stands: its build measured 59.39 ms in a s
 - The binding answers have 5.4 M more, 2.1 M of them `-Wunused-but-set-variable`'s marks (#2409).
 
 These are the tests and record fields of the new diagnostics' and recoveries' paths (#1447). They are spread over the
-steps, so no one of them is worth more than about 0.3 ms. #2694 tracks them, beside #1671's restructuring.
+steps, so no one of them is worth more than about 0.3 ms. #2694 tracked them, beside #1671's restructuring; the next
+section has where they stood ten days later.
 
 **The rare column.** The first 81 commits also took the stage from 4,171 page faults to 4,850. A profile of
 `page-faults` put 679 of them in `check_input_bind_checked`. #1453's `__private_extern__` test read
@@ -2441,6 +2474,48 @@ faster in time or cycles:
 
 The [measurement record](https://github.com/buster14a/buster-performance/tree/ecbcca3dcf12818d5b7319aec7faefdc376b258c/docs/measurements/check-input-1489-regrowth-2026-11-13)
 has the method, the receipts and the profiles.
+
+### Where it stood on 23 November, and a reading's set-up (#2694)
+
+By 23 November main was under both references again. The same builds and main, all built with the 9700X job's Clang
+23.1.4, measured in the same rounds (7 rounds, CPU 2, a lock grant a round):
+
+| build | `check-input` | cycles:u | instructions:u |
+| --- | ---: | ---: | ---: |
+| `aca9e53a`, before #1049 | 45.15 ms | 503.8 M | 1,155.6 M |
+| `829eb71a` (7 November) | 43.84 ms | 574.0 M | 1,279.9 M |
+| `b7a95eed` (13 November) | 46.18 ms | 602.5 M | 1,354.0 M |
+| main `968a085f` (23 November) | 41.57 ms | 554.7 M | 1,281.2 M |
+
+**What took it back.** By `instructions:u` profiles mapped to inlined frames, the input reader's functions run 371.4 M
+instructions at `829eb71a`, 415.6 M at `b7a95eed` and 361.9 M at main. The largest cuts since `b7a95eed`:
+
+- The binding answers' unused-name pass, 12 M under `829eb71a`'s: #3237 skips it where none of its diagnostics can be
+  published, as on a compile that asks for no `-Wunused` warning.
+- The intrinsics' set-up, 5.9 M under: #893's memo (#2653) and #2654's id-order fill and exact table (#2686).
+- The declarator step, 4.7 M under: #2850's named declarations (#3268) let 8,365 of sqlite3.c's 25,818 declarators
+  skip it, and 20,864 of its 44,092 specifier lists take `check_input_named_specifiers`.
+
+What stays above `829eb71a` in the declaration steps is `check_input_declaration`'s 4 M and the binding's 2.6 M
+(`check_input_bind`, `check_input_bind_checked`), spread as before.
+
+**A reading's set-up.** A constant expression's reading (`check_constant_input_initialize`) pushed its 17 columns one
+by one and filled them with 15 `memset`s, about 670 instructions a reading, where sqlite3.c's 5,113 readings average
+1.8 tokens. It now places them in one block of the scratch, each at 16 bytes as its push placed it, those that start
+all ones in one run and those that start zero in the next, and fills each run once. A declarator run's record, frames,
+parts and parameters take one push where they took four, at the same places. Against main, in 9 rounds, each
+round's compiles and `perf stat` runs in one lock grant:
+
+| | main | this change |
+| --- | ---: | ---: |
+| `check-input`, the 8 rounds in huge pages | 40.79 ms | 40.53 ms (0.39 ms less, paired; 8 of 8 lower) |
+| cycles:u | 556.6 M | 552.1 M (0.7% less, paired; 9 of 9 lower) |
+| instructions:u | 1,281.17 M | 1,275.35 M |
+| task-clock | 114.13 ms | 113.29 ms |
+
+The objects and the `-Wall -Wextra` diagnostics of sqlite3.c and of the compiler's own main.c are the same bytes.
+The [measurement record](https://github.com/buster14a/buster-performance/tree/ebf64cbf9f30a903f32d9698213e17b3d218937f/docs/measurements/check-input-2694-2026-11-23)
+has the rounds, the profiles and the counts.
 
 ## The compiler's own code and a profile (#880)
 
@@ -2539,8 +2614,7 @@ has the scripts, every variant's counts, the call and taken-branch samples, and 
 sites are tests that run once a visited token or a graph node and are rarely true. Clang's static layout put their
 bodies on the path and jumped around them.
 
-**How it was counted.** The counts are exact taken branches of the compiler's own layout, with no hardware counters. The
-host was a Xeon VM without a PMU, and the 9700X wasn't reachable.
+**How the sites were counted.** The per-site counts come from instrumenting the compiler's own layout in a Xeon VM.
 
 - The build was `znver5`, linked with `--emit-relocs`.
 - `llvm-bolt -instrument -strict` (LLVM 23) counted every edge of the build's own code for sqlite3.c's
@@ -2638,13 +2712,27 @@ Then after it merged main `8c9c5bf0` (`d9d9d32f`, measured as `a6405c80`, which 
 
 In both, `-c`'s objects of sqlite3.c and main.c were byte for byte main's. Against `8c9c5bf0`, the sites' own lines
 counted as above but for `check_input_expression_coded`'s. Its visit's test took 98 thousand more jumps, as the
-layout around it changed, while the compiled function, with what it inlines, fell 18% (4.36 M to 3.57 M). The 9700X's cycles over placements (`time-runs
---copies`, #509) aren't measured yet, so whether a change pays in time is still open.
+layout around it changed, while the compiled function, with what it inlines, fell 18% (4.36 M to 3.57 M).
+
+**The integrated change on the 9700X.** The November 5 run compared merge `c79fd007` with its first parent
+`e36740b8`. At every candidate placement, taken branches and user cycles fell below the best reference placement
+on all three workloads. The perf counts use the least of three runs at each placement, averaged over four placements.
+
+| Frozen workload | Taken branches | User cycles (range over placements) | Median wall time (range over placements and copies) |
+| --- | ---: | ---: | ---: |
+| SQLite `-fsyntax-only` | 138.94 M → 125.66 M (−9.56%) | −1.01% (−2.14% to −0.40%) | −0.68% (−1.21% to +0.04%) |
+| SQLite `-c` | −8.78% | −0.80% (−1.31% to −0.41%) | −0.47% (−1.24% to +0.05%) |
+| 139 musl units, `-c` | −6.42% | −0.49% (−0.91% to −0.21%) | −0.35% (−0.94% to −0.02%) |
+
+All eight executables produced the same 140 objects byte for byte. All 528 timed processes succeeded.
+The wall-time ranges across individual copies overlap for both SQLite workloads.
+[Hardware counts, timings and qualification receipts](https://github.com/buster14a/buster-performance/tree/0319f6096190ad5bf485cae04599cedf5c4763b5/docs/measurements/layout-hints-1175-2026-11-03/9700x)
 
 **The gap that remains.** By #880's counts, `ex_ret_brn_tkn` (calls and returns included) fell 33% with the profile's
 layout alone, and 44% with the whole profile. From main's 67 M, this change's 15.0 M fewer taken branches bring it to
 about 32% below #880's 77.4 M. That is near the layout's share, but about 8.6 M short of the whole profile's 43.7 M,
-which is mostly the profile's inlining.
+which is mostly the profile's inlining. This estimate uses #880's baseline. The November 5 pair measured
+the integrated source changes alone. A direct gap to PGO on that pair would require a matched profiled build.
 
 The largest remainders, at this change:
 

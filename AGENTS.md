@@ -415,15 +415,15 @@ index](docs/commands/README.md#detailed-sections).
 - `test-bind, benchmark-bind` — `bind.c` — [guide](docs/commands/bind.md).
 - `test-bindings, test-parser-bindings` — `c_bindings.c` — [guide](docs/commands/bindings.md).
 - `test-branch-sizing, benchmark-branch-sizing` — `branch_sizing.c` — [guide](docs/commands/branch-sizing.md).
-- `./build.sh, bake-tables, test-baked-tables` — `baked.c` — [guide](docs/commands/build.md).
+- `./build.sh, bake-tables, test-baked-tables, build-work` — [guide](docs/commands/build.md).
 - `test-builtins, test-check-builtins, test-builtin-lowering, measure-helpers` — `c_builtin.c` — [guide](docs/commands/builtins.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
-- `test-calling-convention, benchmark-calling-convention` — `calling_convention.c` — [guide](docs/commands/calling-convention.md).
+- `{test,benchmark}-calling-convention` — `calling_convention.c` — [guide](docs/commands/calling-convention.md).
 - `check, test-checker[-driver]` — `c_checker.c` — [guide](docs/commands/checker.md).
 - `test-checker-asm` — `c_check_program_asm.c` — [guide](docs/commands/checker-asm.md).
 - `test-checker-corpus` — `c_check_corpus.c` — [guide](docs/commands/checker-corpus.md).
 - `test-check-debug, benchmark-check-debug` — `c_check_debug.c` — [guide](docs/commands/check-debug.md).
-- `correctness.tests, costs / CI selection` — `tools/ci/correctness.tests`, `tools/ci/costs.c` — [guide](docs/commands/ci.md).
+- `correctness.tests, costs, nightly observe, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
 - `measure-compile, --time-stages` — `c_check_clock.c` — [guide](docs/commands/compile-time.md).
 - `test-c-testsuite, test-sqlite*` — `c_testsuite.c`, `sqlite_*.c` — [guide](docs/commands/c-testsuite.md).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
@@ -435,7 +435,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-dominators, benchmark-dominators` — `dominators.c` — [guide](docs/commands/dominators.md).
 - `test-emission-metadata` — `emission_metadata.c` — [guide](docs/commands/emission-metadata.md).
 - `test-emitted-code` — `emitted_code.c` — [guide](docs/commands/emission.md).
-- `-E, parse, -fsyntax-only, -c` — `main.c` — [guide](docs/commands/driver.md).
+- `-E, parse, -fsyntax-only, -c, -S, test-assembly-output, test-tape` — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, test-dynamic, test-static` — `executable.c` — [guide](docs/commands/executable.md).
 - `test-files, benchmark-files` — `c_files.c` — [guide](docs/commands/files.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).
@@ -451,7 +451,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-gnu, benchmark-gnu` — `c_gnu.c` — [guide](docs/commands/gnu.md).
 - `test-import, benchmark-import` — `import.c` — [guide](docs/commands/import.md).
 - `test-ir, test-ir-lowering, benchmark-ir` — `ir.c` — [guide](docs/commands/ir.md).
-- `test-ir-{optimize,gvn,licm,vectorize,unroll}` — `ir_optimize*.c` — [guide](docs/commands/ir-optimization.md).
+- `test-ir-{optimize,gvn,licm,vectorize,unroll,store-motion}` — `ir_*.c` — [guide](docs/commands/ir-optimization.md).
 - `test-ir-parse, reduce-ir, interpret-ir, interpret-c` — [IR tools](docs/commands/ir-tools.md).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
 - `test-lexer, benchmark-lexer` — `c_lexer.c` — [guide](docs/commands/lexer.md).
@@ -462,9 +462,9 @@ index](docs/commands/README.md#detailed-sections).
 - `test-oracle-cache, BUSTER_ORACLE_CACHE` — `oracle_cache.c` — [guide](docs/commands/oracle-cache.md).
 - `parallel, test-parallel, test-tool` — `parallel.c`, `test_tool.c` — [guide](docs/commands/parallel.md).
 - `test-parser, benchmark-parser` — `c_parser.c` — [guide](docs/commands/parser.md).
-- `test-preprocessor, benchmark-preprocessor` — `c_preprocessor.c` — [guide](docs/commands/preprocessor.md).
+- `{test,benchmark}-preprocessor, test-carets` — `c_preprocessor.c` — [guide](docs/commands/preprocessor.md).
 - `test-preprocessor-fuzz, benchmark-preprocessor-fuzz` — `preprocessor_fuzz.c` — [guide](docs/commands/preprocessor-fuzz.md).
-- `ab, time-runs, test-profile` — `profile.c` — [guide](docs/commands/profiling.md).
+- `dev.sh, ab, time-runs, test-profile, paired` — [profiling](docs/commands/profiling.md).
 - `test-refinement, benchmark-refinement` — `c_intern.c` — [guide](docs/commands/refinement.md).
 - `test-snapshot, benchmark-snapshot` — `snapshot.c` — [guide](docs/commands/snapshot.md).
 - `test-ssa, test-ssa-ir, test-ssa-source` — `ssa.c` — [guide](docs/commands/ssa.md).

@@ -30,20 +30,41 @@
 #: cpu 4 0.80 AMD EPYC 9V74 80-Core Processor
 #: cpu 2 0.81 INTEL(R) XEON(R) PLATINUM 8573C
 #: cpu 1 0.87 Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz
-#: derived Test the semantic driver's diagnostics and emission against clang (part 1 of 8)
-#: derived Test the semantic driver's diagnostics and emission against clang (part 2 of 8)
-#: derived Test the semantic driver's diagnostics and emission against clang (part 3 of 8)
-#: derived Test the semantic driver's diagnostics and emission against clang (part 4 of 8)
-#: derived Test the semantic driver's diagnostics and emission against clang (part 5 of 8)
-#: derived Test the semantic driver's diagnostics and emission against clang (part 6 of 8)
-#: derived Test the semantic driver's diagnostics and emission against clang (part 7 of 8)
-#: derived Test the semantic driver's diagnostics and emission against clang (part 8 of 8)
+#: unmeasured Test the early driver feedback corpus
+#: unmeasured Test deterministic work and growth contracts [1 CPU]
+#: unmeasured Test runtime fixture roots and catalog contracts [1 CPU]
+#: unmeasured Test the fused direct-to-object compiler [1 CPU]
+#: unmeasured Test the tape path [1 CPU]
+#: unmeasured Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
+#: unmeasured Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
+#: unmeasured Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
+#: unmeasured Test -S of c-testsuite's programs against -c and GNU as
+#: unmeasured Test the caret display against clang
+#: derived Test the semantic driver's diagnostics and emission against clang (part 1 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 2 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 3 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 4 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 5 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 6 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 7 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 8 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 9 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 10 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 11 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 12 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 13 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 14 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 15 of 16)
+#: derived Test the semantic driver's diagnostics and emission against clang (part 16 of 16)
 #: unmeasured Run #139's passes by both versions on every function of c-testsuite's programs and the frozen SQLite and musl sources
 #: derived Test the C lexer as C++
 #: derived Test the C lexer with C11's raw-string prefixes
 #: derived Test the C lexer with the R and LR raw-string prefixes
+#: unmeasured Test the assembly sink against GNU as
 #: unmeasured Compile the lexer's benchmark unit by Tier 1 on one lane and on four [4 CPUs]
 #: unmeasured Link Tier 1's literal pools with clang's and merge their equal entries
+#: unmeasured Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
+#: unmeasured Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
 #: peak 229 Check unity fixture ownership without rebuilding
 #: peak 174 Test the foreign inputs [8 CPUs]
 #: peak 1757 Check the no-recursion rule on the call graph [8 CPUs]
@@ -80,14 +101,22 @@
 #: peak 197 Test the preprocessor's cases against clang (part 3 of 4)
 #: peak 112 Test the preprocessor's cases against clang (part 4 of 4)
 #: peak 923 Test the parser's snippets against clang
-#: peak 2182 Test the semantic driver's diagnostics and emission against clang (part 1 of 8)
-#: peak 1466 Test the semantic driver's diagnostics and emission against clang (part 2 of 8)
-#: peak 1365 Test the semantic driver's diagnostics and emission against clang (part 3 of 8)
-#: peak 1517 Test the semantic driver's diagnostics and emission against clang (part 4 of 8)
-#: peak 2182 Test the semantic driver's diagnostics and emission against clang (part 5 of 8)
-#: peak 1466 Test the semantic driver's diagnostics and emission against clang (part 6 of 8)
-#: peak 1365 Test the semantic driver's diagnostics and emission against clang (part 7 of 8)
-#: peak 1517 Test the semantic driver's diagnostics and emission against clang (part 8 of 8)
+#: peak 2182 Test the semantic driver's diagnostics and emission against clang (part 1 of 16)
+#: peak 1466 Test the semantic driver's diagnostics and emission against clang (part 2 of 16)
+#: peak 1365 Test the semantic driver's diagnostics and emission against clang (part 3 of 16)
+#: peak 1517 Test the semantic driver's diagnostics and emission against clang (part 4 of 16)
+#: peak 2182 Test the semantic driver's diagnostics and emission against clang (part 5 of 16)
+#: peak 1466 Test the semantic driver's diagnostics and emission against clang (part 6 of 16)
+#: peak 1365 Test the semantic driver's diagnostics and emission against clang (part 7 of 16)
+#: peak 1517 Test the semantic driver's diagnostics and emission against clang (part 8 of 16)
+#: peak 2182 Test the semantic driver's diagnostics and emission against clang (part 9 of 16)
+#: peak 1466 Test the semantic driver's diagnostics and emission against clang (part 10 of 16)
+#: peak 1365 Test the semantic driver's diagnostics and emission against clang (part 11 of 16)
+#: peak 1517 Test the semantic driver's diagnostics and emission against clang (part 12 of 16)
+#: peak 2182 Test the semantic driver's diagnostics and emission against clang (part 13 of 16)
+#: peak 1466 Test the semantic driver's diagnostics and emission against clang (part 14 of 16)
+#: peak 1365 Test the semantic driver's diagnostics and emission against clang (part 15 of 16)
+#: peak 1517 Test the semantic driver's diagnostics and emission against clang (part 16 of 16)
 #: peak 96 Check narrow-unsigned sign comparisons and admitted deferred diagnostics [2 CPUs]
 #: peak 785 Test the per-file jobs on the frozen musl units
 #: peak 4139 Test the per-file jobs on the repository's translation units
@@ -191,6 +220,9 @@
 #: peak 92 Test Tier 1 integer truth round trips against native and instruction-shape oracles
 #: peak 188 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 #: peak 94 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
+34.3 Test the early driver feedback corpus
+34.3 Test deterministic work and growth contracts [1 CPU]
+34.3 Test runtime fixture roots and catalog contracts [1 CPU]
 8.0 Check unity fixture ownership without rebuilding
 247.8 Test the foreign inputs [8 CPUs]
 276.2 Check the no-recursion rule on the call graph [8 CPUs]
@@ -207,14 +239,20 @@
 137.6 Test SQLite's shell by both tiers against clang's [4 CPUs]
 404.4 Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
 64.4 Test the direct path's executables [8 CPUs]
+34.3 Test the fused direct-to-object compiler [1 CPU]
+34.3 Test the tape path [1 CPU]
+137.2 Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
+137.2 Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
 23.8 Test the lanes [8 CPUs]
 76.8 Test the per-file jobs on the repository's sources, flat [8 CPUs]
 4.0 Test the link representation [8 CPUs]
 96.8 Compile c-testsuite's programs as the units of one command [8 CPUs]
 309.6 Test the driver's commands of several source files [8 CPUs]
 156.8 Test mixed-tier single- and multi-file determinism [8 CPUs]
+34.3 Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
 189.5 Test c-testsuite's programs end to end [4 CPUs]
 449.8 Test c-testsuite's programs with Tier 1's code [4 CPUs]
+34.3 Test -S of c-testsuite's programs against -c and GNU as
 45.7 Reject unfinished SSA-source runs and preserve normal program exits [4 CPUs]
 242.0 Promote and run random C programs of structured and unstructured control flow [4 CPUs]
 119.7 Promote random C programs with their blocks' lifetimes, as --tier1 does [3 CPUs]
@@ -222,19 +260,28 @@
 2397.1 Compare c-testsuite's typed streams, SSA and strict Tier 1 programs [4 CPUs]
 5.2 Run typed aggregate, variadic and indirect source calls and linked units [4 CPUs]
 11.0 Test native fixed-frame CFI and generated GDB/perf consumers [2 CPUs]
+34.3 Test the caret display against clang
 103.8 Test the preprocessor's cases against clang (part 1 of 4)
 60.2 Test the preprocessor's cases against clang (part 2 of 4)
 508.1 Test the preprocessor's cases against clang (part 3 of 4)
 142.4 Test the preprocessor's cases against clang (part 4 of 4)
 341.1 Test the parser's snippets against clang
-747.7 Test the semantic driver's diagnostics and emission against clang (part 1 of 8)
-311.4 Test the semantic driver's diagnostics and emission against clang (part 2 of 8)
-355.8 Test the semantic driver's diagnostics and emission against clang (part 3 of 8)
-436.0 Test the semantic driver's diagnostics and emission against clang (part 4 of 8)
-355.3 Test the semantic driver's diagnostics and emission against clang (part 5 of 8)
-410.0 Test the semantic driver's diagnostics and emission against clang (part 6 of 8)
-308.4 Test the semantic driver's diagnostics and emission against clang (part 7 of 8)
-501.2 Test the semantic driver's diagnostics and emission against clang (part 8 of 8)
+373.8 Test the semantic driver's diagnostics and emission against clang (part 1 of 16)
+155.7 Test the semantic driver's diagnostics and emission against clang (part 2 of 16)
+177.9 Test the semantic driver's diagnostics and emission against clang (part 3 of 16)
+218.0 Test the semantic driver's diagnostics and emission against clang (part 4 of 16)
+177.6 Test the semantic driver's diagnostics and emission against clang (part 5 of 16)
+205.0 Test the semantic driver's diagnostics and emission against clang (part 6 of 16)
+154.2 Test the semantic driver's diagnostics and emission against clang (part 7 of 16)
+250.6 Test the semantic driver's diagnostics and emission against clang (part 8 of 16)
+373.8 Test the semantic driver's diagnostics and emission against clang (part 9 of 16)
+155.7 Test the semantic driver's diagnostics and emission against clang (part 10 of 16)
+177.9 Test the semantic driver's diagnostics and emission against clang (part 11 of 16)
+218.0 Test the semantic driver's diagnostics and emission against clang (part 12 of 16)
+177.6 Test the semantic driver's diagnostics and emission against clang (part 13 of 16)
+205.0 Test the semantic driver's diagnostics and emission against clang (part 14 of 16)
+154.2 Test the semantic driver's diagnostics and emission against clang (part 15 of 16)
+250.6 Test the semantic driver's diagnostics and emission against clang (part 16 of 16)
 20.2 Check narrow-unsigned sign comparisons and admitted deferred diagnostics [2 CPUs]
 287.4 Test the per-file jobs on the frozen musl units
 353.0 Test the per-file jobs on the repository's translation units
@@ -293,6 +340,7 @@
 55.4 Test the x86-64 disassembler against GNU tools
 39.1 Check the frozen SQLite source against Clang
 131.7 Test the scalar and AVX-512 assembly frontends
+34.3 Test the assembly sink against GNU as
 0.8 Assemble a .s and a .S file that -c comes before
 12.6 Test generated-code ISA selection and native records
 15.3 Test binding
@@ -330,6 +378,7 @@
 3.2 Test dominators, frontiers and natural loops
 4.4 Test fences and atomic loads and stores through the IR's lowerings, promotion, text and interpreter against clang
 3.9 Test the overflow builtins through the IR's lowerings, promotion, text, interpreters and Tier 1 against clang
+34.3 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
 2.0 Test deferred-body source-position environments
 2.3 Test experimental Tier 1 scheduling, model coverage and native execution
 5.9 Test verified Tier 1 optimization passes
@@ -341,3 +390,4 @@
 1.4 Test Tier 1 integer truth round trips against native and instruction-shape oracles
 7.2 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 2.0 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
+34.3 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects

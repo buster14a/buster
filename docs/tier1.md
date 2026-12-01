@@ -1,9 +1,10 @@
 # Tier 1 backend
 
 Tier 1 is tracked by [#138](https://github.com/buster14a/buster/issues/138).
-Its acceptance includes generated-program correctness, compilation cost and
-run time on the approved Ryzen 7 9700X. A standalone analysis or allocator test
-does not establish that the C compiler can compile and run a program at Tier 1.
+Its acceptance covers generated-program correctness, compilation cost and run
+time on the approved Ryzen 7 9700X; ["#138's acceptance"](#138s-acceptance)
+below has the measurements. A standalone analysis or allocator test does not
+establish that the C compiler can compile and run a program at Tier 1.
 
 ## Integration order
 
@@ -35,6 +36,9 @@ Every handoff needs exact logical lengths, explicit capacity or arena ownership,
 and a defined failure result. Unsupported input must be reported before code is
 published. An experimental pass may be disabled explicitly; a semantic error
 must not silently select another compiler or another tier.
+
+The opt-in [private local values experiment](tier1-private-values.md) changes
+the lowering-to-promotion handoff and measures its source-to-object cost.
 
 ## Vector and opmask handoff
 
@@ -175,15 +179,28 @@ applied in turn, each `+` or `-` and then a pass's name: `sccp`, `dce`, `cfg`
 guide](ir-memory-value-numbering.md)), `vectors` (#2781's value numbering and
 LICM on vector and mask values alone), `vectorize` (#2743's loop vectorizer,
 [its guide](tier1-loop-vectorization.md)), `unroll` (#2755's [loop
-unrolling](tier1-loop-unrolling.md)), `gvn` (as `--tier1-gvn`), `inline`
-(`-inline` as `--tier1-no-inline`), or `all`. The default is SCCP, dead-code
-removal, CFG cleanup, its merges, the inlining and `vectors`. The restricted
-value numbering runs before promotion; LICM runs after if-conversion, before
-the optimizer, which cleans up after it, then the loop vectorizer, then the
-unroller. Explicit `+gvn` or `+licm` runs that pass on every value instead of
-its restricted counterpart. A function that value numbering, LICM, SROA or the
-loop vectorizer refuses goes on as it was, and so does one past the unroller's
-loop analysis.
+unrolling](tier1-loop-unrolling.md)), `tables` (#3298's switches of
+constants as loads of their jump tables' values, [the optimization
+guide](ir-optimization.md#switches-of-constants-3298)), `storemotion` (#3309's
+[loop store motion](tier1-store-motion.md), before promotion), `hoist`
+(#2719's LICM under its pressure policy, in a function that has a loop and no
+vector or mask value: [the loop motion guide](ir-loop-motion.md#the-pressure-policy-2719)),
+`numbering` (#2719's value numbering on the promoted function under the same
+policy: [the value numbering guide](ir-value-numbering.md#the-pressure-policy-2719)),
+`carry` (#2610's call-save rows and owed loads carried along edges in the
+emission, [the allocation
+guide](tier1-allocation.md#rows-and-owed-loads-carried-along-edges-2610)),
+`gvn` (as `--tier1-gvn`), `inline` (`-inline` as `--tier1-no-inline`), or
+`all`. The default is SCCP, dead-code removal, CFG cleanup, its merges, the
+inlining, `vectors`, `tables`, `vectorize` (#2743's stage 4, [its
+guide](tier1-loop-vectorization.md#by-default-2743s-stage-4)) and `hoist`
+(#2719). The restricted
+value numbering runs before promotion, `numbering` after the switches of
+constants; LICM runs after it, before the optimizer, which cleans up after it,
+then the loop vectorizer, then the unroller. Explicit `+gvn` or `+licm` runs
+that pass on every value instead of its restricted counterparts. A function
+that value numbering, LICM, SROA or the loop vectorizer refuses goes on as it
+was, and so does one past the unroller's loop analysis.
 The summaries the unit's inlining builds run the same passes but the
 unroller, which their callers run on what they expand (a summary's size is
 the loop's own, and an expanded loop is unrolled once); a candidate whose
@@ -193,8 +210,9 @@ SROA, as with the solver, a candidate compiles from its own pipeline.
 `--tier1-report` gives each pass's counts: `folded` constants,
 `removed_instructions` and `removed_blocks` (the optimizer's output against
 its input, merges included), `merged_blocks`, `licm_moved`, `sroa_split`
-(slots), `gvn_removed` and `loads_forwarded` (value numbering with memory's);
-with `vectorize`, a `tier1-vectorize` line gives the loops examined (each back
+(slots), `gvn_removed`, `loads_forwarded` (value numbering with memory's) and
+`value_tables` (the switches whose jump tables hold their constants);
+with `vectorize`, where it examined a loop, a `tier1-vectorize` line gives the loops examined (each back
 edge's header once, outer loops included), those vectorized by their widest
 vector (`bytes16`, `bytes32`, `bytes64`), their reductions and run-time overlap
 tests (`guards`), and the refused loops by reason (`refused.shape` to
@@ -203,7 +221,13 @@ loop was seen: the natural loops (`loops`), how many were `unrolled`, each
 refusal's count by its name (`outer`, `irreducible`, `preheader`, `latch`,
 `exit`, `call`, `control`, `stack`, `test`, `predicate`, `bound`, `induction`,
 `size`, `growth`), and the main loops' `copies`, the `reductions` they split
-and the instructions they `added`.
+and the instructions they `added`. With `+storemotion`, a `tier1-store-motion`
+line follows wherever the pass looked at a loop: the loops that store to one of
+the unit's distinct objects (`loops`), each outcome's count (`moved`,
+`irreducible`, `barrier`, `preheader`, `unknown-store`, `many`, `no-key`), the
+`keys` moved and the stored keys left by refusal (`key.met`, `key.bounds`,
+`key.type`, `key.unread`, `key.limit`, `key.chain`), the `loads` that read a
+slot, the `stores` a slot takes too and the instructions `added`.
 
 CFG cleanup's merges join a block to its predecessor when that predecessor is
 its only one and it is the predecessor's only executable successor. The block
@@ -393,7 +417,9 @@ below), and long double (#141), in frame objects of their own, computed on the
 x87 stack (the selection guide's "Long double"), with aggregates returned in
 the x87's registers, and the convention's rarer aggregate shapes (#141): a
 part in a stack slot, a high or low eightbyte alone, an aggregate in a vector
-register whole, and an aggregate it ignores. So do the IR's vectors (#141, the
+register whole, and an aggregate it ignores; and the records SSE, SSEUP of a
+size no vector register has (#2798), whose payload a wider ymm or zmm register
+or stack slot carries. So do the IR's vectors (#141, the
 selection guide's "Vectors"), within a function and passed or returned by value,
 which the lowering makes aggregates in a vector register whole. Calls whose
 register parts exceed the red zone's 14 eightbyte staging slots reserve one
@@ -516,6 +542,96 @@ into the accumulator's register, which the destination takes first.
 A select of a vector's lanes less than zero is one `vpblendvb`, `vblendvps` or
 `vblendvpd` where the comparison is its alone (#2780,
 `BUSTER_TIER1_VECTOR_BLENDV`).
+
+### The upper vector state (#2830)
+
+A legacy SSE instruction keeps its destination's bits above 127. While the upper
+state is dirty, the 9700X makes it wait for the register's old value: #2755's
+saxpy body ran at 6.0 cycles an element after a 512-bit instruction, against 1.07
+after `vzeroupper` ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-unroll-2755-2026-11-15),
+`9700x/forms/`). Tier 1 keeps the state clean in two ways, as clang does:
+
+- **`vzeroupper` on the way out.** `tier1_emit_function` predicts whether the
+  function's code will name a ymm or zmm register below 16 and emits it with
+  `Tier1EmitResult.zero_upper` if so: never where no value is a 32- or 64-byte
+  vector (`tier1_emit_upper_likely`), from its allocation in the CFG consumer
+  (below), and always in the straight-line one. It then checks the code
+  (`x86_upper_dirty`, sixteen records at a time, each form's operand
+  classes gathered from the form table) and emits the function again only where
+  the prediction was wrong. Emitting every such function twice instead cost
+  `main.c`'s `--tier1 -march=znver5` compile 5.7% on the 9700X. A `vzeroupper` then goes right before each call,
+  after its `al`. Another goes before each return's epilogue, so the unwind
+  reader still finds the epilogue right before the `ret`. Neither goes where a
+  ymm or zmm argument (`tier1_select_call_wide`) or result
+  (`tier1_select_result_wide`) is live. zmm16 to zmm31 don't count: no legacy
+  instruction reaches them, and `vzeroupper` leaves them alone. The code's
+  certificate regenerates the call's `vzeroupper` and accepts the epilogue's.
+  The placement is one per call and ret, not clang's per-block analysis: a
+  function that is dirty anywhere clears the state at every exit.
+- **Wide vectors above xmm15 (#3826).** So a function with a vectorized loop
+  stays clean where the target has AVX512VL and its vectors may take zmm16 to
+  zmm31. A vectorized loop in `sqlite3VdbeExec` had put a `vzeroupper` before
+  each of its 650 calls: 4.6 M instructions in a speedtest1 run at znver5.
+  - Every range of a 32- or 64-byte vector avoids ymm0 to ymm15
+    (`Tier1CfgInput.avoided_wide`), the allocator's soft preference
+    (#2767), as `avoided_general` is: it takes one only where none of the
+    others is free. Only where the function can then be clean: no wide
+    vector must stay below xmm16 (a VEX kernel's or a row's operand), its
+    ABI passes none in a vector register, and its wide vectors never
+    outnumber the upper registers left to them (`tier1_cfg_wide_peak`).
+    Elsewhere the preference only bent the allocation into copies: without
+    these tests main.c's `--tier1` compile at znver5 made 649 more vector
+    copies and 530 more edge moves.
+  - Such a function's vectors are allocated by the scan, not the coloring
+    (`Tier1AllocationInput.scan_classes`), as they were while every splat
+    stayed below xmm16. The coloring gives a start the register of the
+    interval that ended last at its level, often a two-table permute's
+    dying second table, which its kernel then saves through the scratch:
+    main.c's `x86_encode_16` made 392 more copies so.
+  - zmm31 is the function's wide scratch, which no value then takes
+    (`Tier1EmitPrepared.wide_scratch`). A kernel whose records name the
+    vector scratch xmm15 in EVEX forms alone names xmm31 in its place
+    (`tier1_select_wide_scratch`, after `tier1_emit_cfg_kernel`'s
+    expansion, which the code certificate's regeneration shares). So do an
+    edge's moves of a wide vector through the class's scratch.
+  - A reduction keeps its 32-byte half in the scratch, so its destination, a
+    16-byte value, is written as an xmm register alone.
+  - A call saves a vector register at its value's own width, at least 16
+    bytes (`tier1_emit_cfg_vector_save_form`), not at the function's widest:
+    a scalar `double` saved as zmm0 made every such call's reload dirty.
+  - An EVEX splat of a constant qualifies for an upper register. The record
+    its constant's request holds until `x86_choose_forms` fills it had failed
+    `tier1_select_upper_vector_roles`' allowlist, so every splat stayed low.
+
+  The CFG consumer then predicts `zero_upper` from its allocation, before
+  its records (`tier1_emit_cfg_upper_allocated`): dirty where a 32- or
+  64-byte vector has a fragment in a register below 16, where the function
+  has no wide scratch, or where the ABI passes such a vector in a vector
+  register or an asm body may name one (`Tier1EmitPrepared.upper_named`).
+- **VEX forms.** At a target with AVX, `tier1_emit_vex` rewrites the finished
+  code's legacy SSE records as their VEX twins, one record for one, so that no
+  index into the records changes. The pairs are the `BUSTER_X86_VEX_TWINS`
+  list: `addss x, y` becomes `vaddss x, x, y`, a register merge `movss x, y`
+  becomes `vmovss x, x, y`, `movaps` becomes `vmovaps`, and so on. Each twin
+  computes its legacy form's low 128 bits and zeroes the rest. `test-tier1-emit`
+  runs every pair natively on random state and compares the registers, flags,
+  MXCSR and memory. A function with an asm body keeps its legacy records: the
+  body's are the program's own.
+  Each emission pass rewrites the records before the code's certificate and the
+  debug definitions read them, so `--verify` and `-g` check the final code. They
+  decode and compare records through `x86_vex_canonical`, which maps a
+  twin back to its legacy record. That is sound because the certificate's
+  register cells never read a register's upper bytes apart from its low ones. The
+  debug locations' parameter copies (`check_tier1_debug_transfer`) read twins the
+  same way, so a parameter's location follows a `vmovaps` or `vmovss x, x, y` copy
+  as it follows `movaps` or `movss`.
+
+The per-unit helpers (`c_check_program_helpers.c`) write no ymm or zmm register,
+so they leave the state as they find it, and Tier 1 clears it before calling them.
+`test-tier1-masks` checks each compiled function's placement, and that no legacy
+SSE record is left at an AVX target. The scan and the twins live in
+`x86_upper_state.c`, which Tier 0 shares (#3335, docs/tier0.md's "The upper
+vector state").
 
 ### Inlining (#1282, #2541)
 
@@ -678,11 +794,17 @@ zmm0 to zmm3 (#1847). The function's own return loads each such part, a whole
 vector register's, straight from the result's address
 (`tier1_select_part_direct`), which is in a general register no load
 overwrites, and the code's certificate takes each load as reading the result's
-bytes through the address and defining the part in its register. Any other
-part (a record's in rax and rdx or xmm0 and xmm1, whose bytes may be fewer
-than its load's) is staged in the red zone's eightbyte slots first
-(`tier1_select_result_staged`, which the consumer and the certificate check
-too); two of them take at most two slots. `test-checker-driver`'s wide results' unit returns a
+bytes through the address and defining the part in its register. Since #3299 a
+whole eightbyte's part, 8 bytes in rax or rdx (an `__int128`'s halves, a
+struct of two longs) or in xmm0 or xmm1, is loaded straight from the address
+too, which no byte past the object widens; a general register's load may
+overwrite the address, so the part loaded into the address's own register
+goes last (`tier1_select_result_order`, which the certificate follows). On the
+9700X that took the issue's 128-bit chain from 66 to 58 ms. Any other part (an
+eightbyte's tail of fewer bytes, whose load would read past the object) is
+staged in the red zone's eightbyte slots first (`tier1_select_result_staged`,
+which the consumer and the certificate check too); two of them take at most
+two slots. `test-checker-driver`'s wide results' unit returns a
 128-byte vector at x86-64-v3 and x86-64-v4 against clang -O0, and its 256-byte
 results' unit one of 256 bytes (`make64`, called by `use64`) at x86-64-v4;
 below AVX-512 LLVM returns that one through a hidden pointer clang doesn't
@@ -749,7 +871,12 @@ blocks keep their numbers and a block's phis stay first:
   no count reaches 64), and selects on its bit 6;
 - a comparison: equality from the halves' `xor`s, `or`ed; an order from the high
   halves' (strict, of the predicate's signedness) where they differ, else the
-  low halves' (unsigned);
+  low halves' (unsigned); of two sign extensions, or two zero extensions, from
+  the same 32- or 64-bit type (C's `(__int128)a < b` of two longs, #3035), the
+  sources' own comparison, by the predicate for sign extensions (which keep
+  both orders) and by its unsigned twin for zero extensions (whose values are
+  never negative), one `cmp` and `setcc` where the halves' took three compares
+  and a `cmov`; mixed extensions and any other operands keep the general form;
 - an extension: the value as the low half (a 64-bit one itself) and zero or its
   sign as the high half; a truncation, the low half (to 64 bits the half
   itself); a pointer's conversions, through the low half;
@@ -780,11 +907,23 @@ that register. Such a function now goes through the CFG consumer, whose
 allocation moves values (`tier1_emit_function`), rather than stopping the
 build.
 
-A 128-bit local is still a frame object (the checker gives `__int128`'s locals
-Tier 0's memory, initialized through its address), so promotion leaves its
-loads and stores, which the split makes 8-byte accesses: `sqlite3Multiply128`'s
-`r` goes through its frame slot. Promoting such a local is a front-end change
-(the checker's initialization and the IR lowering's slot types) not made here.
+A 128-bit local is still a frame object (the checker gives `__int128`'s locals,
+parameters and temporaries Tier 0's memory, initialized through its address),
+so promotion leaves its loads and stores, which the split makes 8-byte
+accesses. Since #3299 the driver's passes then split such objects into their
+halves (`check_tier1_passes`, after the split): every access of one is an
+8-byte half at offset 0 or 8, which SROA (flagged, as the inlining's: the typed
+stream marks every object address-taken, and SROA takes one whose every use
+its provenance understands) makes two `I64` fields, and promotion again makes
+those values, so that a loop's 128-bit value is a phi of each half rather than
+stores and loads of its slot around every operation. A function SROA refuses or
+splits nothing of goes on as the split left it, and an object whose address
+escapes stays memory: a call's by-value argument and its result object, a
+return's bytes, and an aggregate parameter's incoming copy, which its halves
+are loaded from. On the 9700X that took the issue's chain (`t = f(t, i | 1)`
+of `a * b + (a >> 3)`, 40 million calls) from 77 to 66 ms against clang -O2's
+38; `test-checker-driver`'s 128-bit integers' fixture checks that a loop of
+them addresses nothing from rsp, where it had 32 such accesses.
 
 `test-tier1-wide` runs hand-written 128-bit IR (every operation the split takes,
 `sqlite3Multiply128`'s product, a shift by an extended constant, phis around a
@@ -915,12 +1054,16 @@ greater than the matching Clang `-O0` sum. Its Tier 1 objects are built with
 `--tier1-no-inline` (#2541 step 2): the bound is per function against clang
 -O0's same function, which a body with other functions' bodies expanded into
 it has no counterpart of; inlining's growth is the [unit inlining
-design](tier1-unit-inlining.md)'s own measurement. The command also reports SQLite's
-`sqlite3.c`; `test-c-testsuite --tier1 --code-size` reports the same quantities
-for c-testsuite. Their above-bound results stay visible as `gate=fail` with
-`enforced=0`. Strict optional gates remain available with the bare
-`--check-code-size` flag on either command, or `=sqlite` on the program
-command. `--sizes-only` needs no runtime scripts or hardware counters.
+design](tier1-unit-inlining.md)'s own measurement. CI enforces the same bound on SQLite's
+`sqlite3.c` (the bare `--check-code-size`, Lua's and SQLite's together) and,
+with `test-c-testsuite --tier1 --check-code-size`, on c-testsuite's 220
+programs, whose size objects are compiled with `--tier1-no-inline` as well
+(#2646). Those two exceeded the bound when #2643 measured them, by 6.40% and
+2.65%; Tier 1's allocation now takes a call's arguments in the registers the
+call reads them in ([the allocation guide](tier1-allocation.md)'s "Call
+arguments in their registers"), and both are below it. `--check-code-size=lua`
+or `=sqlite` enforces one corpus alone. `--sizes-only` needs no runtime
+scripts or hardware counters.
 
 An opt-in, versioned `--tier1-function-sizes` manifest identifies source bodies
 by exact emitted symbol names and their actual tier after publication. The
@@ -959,8 +1102,10 @@ to 356 M on Lua, and user cycles on the 9700X by 0.73 and 1.02
 (100 ln(head / base)), head slower at 1 of 8 shifts and 7 of 33 link orders
 ([the record](https://github.com/buster14a/buster-performance/tree/ddb5213da1fce7ac9325afbf6364a797bbc63b5b/docs/measurements/tier1-dominator-places-2553-2026-11-12)).
 
-At main `c5f0efb2` (2026-11-12) the same measurement gives 1.42 and 1.39 times
-clang -O2's time, and gaps of 1,160 M and 1,780 M instructions; a ladder of
+`measure-tier1-programs` at `2e2d7674` (2026-11-23) gives 1.13 and 1.07 times
+clang -O2's time ("#138's acceptance" below). At main `c5f0efb2` (2026-11-12)
+the same measurement gave 1.42 and 1.39 times clang -O2's time, and gaps of 1,160 M and
+1,780 M instructions; a ladder of
 LLVM's own pieces ranks what is left by time, and the compiler itself is
 measured as a third program. [The unit inlining design](tier1-unit-inlining.md)
 (#2541) has those tables, the ranking with each cause's issue, the design of
@@ -974,73 +1119,144 @@ clang -O2 at x86-64 and 17.50 at znver5 over the 19 loops clang vectorizes,
 with vectorization components of 2.18 and 9.36 against 1.41 and 1.64 for
 unrolling. Its explicit-vector probe leaves a separate 1.29 same-source
 back-end gap at znver5. It designs a data-parallel loop vectorizer over the existing vector
-IR, with exact scalar twins, run-time overlap guards and strict floating-point
-reductions left scalar. This is design only; no such pass runs in the pipeline.
+IR, with run-time overlap guards and strict floating-point reductions left
+scalar. `ir_vectorize_loops.c` implements it, and `--tier1` runs it by default
+([its results](tier1-loop-vectorization.md#by-default-2743s-stage-4)).
 
-## Current integration boundary
+## #138's acceptance
 
-The implementation now consumes the shared IR and the upstream local-SSA
-adapter. The optimization slices cover SCCP/dead-code/CFG cleanup, value
-numbering, conservative loop motion, private aggregate-field splitting and
-bounded translation-unit inlining.
-Their [optimization guide](ir-optimization.md) records unsupported forms and
-the remaining transformation and measurement scope.
+[#138](https://github.com/buster14a/buster/issues/138) tracked Tier 1 against
+clang -O2 (roadmap item 6) through its parts. Each part had its own issue, and
+all are closed: the passes (#139), the allocator (#140), selection (#141), the
+differential campaigns (#142), scheduling (#172), dominators and loops (#174),
+frames (#177), rematerialization (#178), the Zen 5 model (#181), and the
+pieces of the gap after #1189. Its Done-when items were measured on
+2026-11-23 at `2e2d7674`, main `8d3002eb` with `measure-tier1-programs
+--compiles`. [The record](https://github.com/buster14a/buster-performance/tree/6a9b30d3a795be8e260c04f2557f31c2e3eb1201/docs/measurements/tier1-acceptance-138-2026-11-23) has the scripts, the raw output, the
+inputs' and tools' hashes and the campaigns' ledgers.
 
-The [selection](tier1-selection.md), [selected-use liveness](tier1-liveness.md),
-[allocation](tier1-allocation.md) and [frame](tier1-frame.md) modules are
-connected by a native function consumer. Its fragment path supports 32/64-bit
-scalar values in straight-line block chains, plus byte/word memory and integer
-conversions with canonical 32-bit storage. It emits actual spill stores,
-reloads, constant rematerialization and stack probes. A chain may end in a
-return, explicit unreachable, or an empty self-loop sink retaining its actual
-branch. Every other CFG, with loops and phis, goes through its CFG path
-(`tier1_emit_cfg.c`, #140): [`tier1_cfg.c`](tier1-allocation.md) allocates the
-selected uses over the CFG, and the records carry each edge's moves, critical
-edges' in stubs. Indirect/variadic/wide-ABI calls and floating-point emission
-remain outside this bounded consumer. The selector's uniform-register API has
-its own broader branch subset and explicitly refuses unsupported allocations
-and phis.
+### The pipeline, the passes and the allocator
 
-Ordinary direct calls accept up to six register-passed `I32`, `I64` or pointer
-arguments (64 through the CFG consumer, #1847, those past the sixth on the stack:
-#141) and a void or matching scalar result. The native consumer preserves
-live caller registers, resolves argument cycles, aligns the stack and publishes
-ordinary symbolic CALL references. Independent hostile helpers test clobbers,
-return widths, memory effects and frame safety. Full builtin/source acceptance
-requires integrating the source owner's exact helper and checked-call path.
+| Piece | Where it is described |
+| --- | --- |
+| The order of the pipeline | "Integration order" above, and [the optimization guide](ir-optimization.md)'s "The pipeline and the order" |
+| Lowering to the shared IR, and SSA promotion | [the IR guide](ir.md), [the SSA guide](ssa.md) |
+| The optimization passes (#139) | [the optimization guide](ir-optimization.md)'s "#139's acceptance", with each pass's own guide |
+| Inlining (#2541) | [the inlining guide](ir-inlining.md), [the unit inlining design](tier1-unit-inlining.md) |
+| Selection (#141) | [the selection guide](tier1-selection.md) |
+| Liveness | [the liveness guide](tier1-liveness.md) |
+| Register allocation and rematerialization (#140, #178) | [the allocation guide](tier1-allocation.md) |
+| Frames, slot sharing and callee-saved registers (#177) | [the frame guide](tier1-frame.md) |
+| Scheduling (#172), off by default | [the scheduling guide](tier1-scheduling.md) |
+| Refusals and fallbacks | [the outcomes guide](tier1-outcomes.md) |
+| `--verify`'s certificates | [the certificate guide](tier1-certificate.md) |
 
-`test-tier1-pipeline --cross-check` starts with eight original typed-stream
-fixtures and runs ABI assignment, lowering, SSA promotion, optimization,
-selection, liveness, allocation, frame emission, branch sizing and encoding.
-It freezes interpreter expectations before compilation and also compares
-Clang-built C formulas. A complete cross-check expects 1,920 native results,
-960 Clang results, twelve emitted direct calls, 28 functions through the CFG
-path and two explicit unsupported refusals. These are bounded integration fixtures, described in
-the [pipeline guide](tier1-pipeline.md), not a source-corpus campaign.
-Source byte loops now have a CFG/phi consumer, but no source corpus is compiled
-through it yet. Source floating-point helper
-adapters additionally need addressable frame locals, stack addresses, FP value
-transport/conversions and their ABI. Raw integer-bit helper-call acceptance
-does not establish those producer paths.
-The frozen source overflow fixture also retains an address-taken byte local;
-narrow memory/conversion support alone does not provide its `IR_STACK_ADDR`
-frame object.
+On the programs below, Tier 1 compiles all 1,420 functions of speedtest1's
+unit that are still emitted after inlining, which expanded 7,299 calls. It
+compiles all 2,668 functions of `sqlite3.c` without inlining (the size
+gate's objects), and 1,087 of the Lua interpreter's 1,088. The one left,
+`luaD_rawrunprotected`, calls `setjmp` and is compiled by Tier 0
+([the outcomes guide](tier1-outcomes.md)).
 
-The [emitted-case harness](tier1-model-measurements.md) accepts only complete
-selector manifests, retains exact operand distinctions and refuses experiments
-it cannot represent faithfully. Its current inventory has 566 eligible cases;
-verification is construction/execution evidence, not a processor measurement.
-This frozen inventory does not include the new native-call consumer records.
-No unknown model column is filled by this integration.
+### Run time
 
-At the start of the October 23, 2026 takeover, main
-`a41ae0432ad30fbd1466ea41c1f595e385b5945a` contained the Tier 0 typed-stream
-backend, calling-convention module, dataflow solvers and partial measured Zen 5
-model. The general IR and SSA were being implemented by their own active
-owners. The source-to-typed-function path was incomplete. The ordinary C driver
-did not yet compile C to machine code at either tier.
+`measure-tier1-programs` ran on the 9700X, pinned to CPU 2 under the lock, in
+11 rounds of a Williams design's order after a warm-up. It used the 9700X
+job's clang 23.1.4 and tcc 0.9.28rc, and the job's inputs by their hashes.
+Every build agreed on speedtest1's verification hash and on each Lua script's
+output. Medians are below; Lua's are the sum of its five scripts' medians:
 
-Consequently no full Tier 1 corpus, SQLite run-time, real-generator differential
-campaign or Tier 1 ABI acceptance is established by this document. Component
-tests and subsequent integration evidence must identify their actual producer,
-consumer and revision before this boundary can be advanced.
+| Program | Tier 0 | `--tier1` | clang -O0 | clang -O2 | tcc | `--tier1` / -O2 | `--tier1` / -O0 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| speedtest1, ms | 218.9 | 146.2 | 269.5 | 129.4 | 269.6 | 1.13 | 0.54 |
+| speedtest1, user cycles, M | 1,120.5 | 719.2 | 1,391.6 | 627.2 | 1,397.3 | 1.15 | 0.52 |
+| speedtest1, instructions, M | 4,628.8 | 2,378.3 | 3,855.7 | 1,979.0 | 4,832.2 | 1.20 | 0.62 |
+| Lua's five scripts, ms | 291.1 | 177.3 | 359.7 | 166.2 | 392.2 | 1.07 | 0.49 |
+| Lua's five scripts, user cycles, M | 1,592.6 | 965.3 | 1,964.6 | 904.3 | 2,152.2 | 1.07 | 0.49 |
+| Lua's five scripts, instructions, M | 9,335.6 | 4,524.8 | 8,290.5 | 4,250.0 | 9,393.0 | 1.06 | 0.55 |
+
+By script, `--tier1` against clang -O2 is 1.12 (calls), 1.09 (tables), 1.14
+(strings), 0.85 (arithmetic) and 1.12 (closures). The gap, as `--tier1` / -O2,
+has narrowed from 1.60 and 1.56 on 2026-11-03 (#1189) to 1.42 and 1.39 on
+2026-11-12 (#2541's design), and to 1.13 and 1.07 now. Both size gates pass:
+`sqlite3.c`'s Tier 1 functions take 872,558 bytes against clang -O0's 913,339,
+and Lua's 34 units' take 195,286 against 248,990.
+
+### Compile time
+
+The same builds were timed by `--compiles 5`, as whole processes on the same
+CPU, in 5 rounds after a warm-up. A build is speedtest1's two files (clang's
+two objects and their link, or the others' one command) or Lua's 33 sources,
+compiled and linked:
+
+| Build | Tier 0 | `--tier1` | clang -O0 | clang -O2 | tcc | `--tier1` / -O2 | `--tier1` / -O0 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| speedtest1, ms | 118.2 | 705.3 | 416.9 | 6,502.8 | 44.5 | 0.11 | 1.69 |
+| speedtest1, user cycles, M | 573.2 | 3,803.3 | 2,188.5 | 35,851.6 | 232.0 | 0.11 | 1.74 |
+| Lua, ms | 64.8 | 189.8 | 321.7 | 1,329.4 | 48.1 | 0.14 | 0.59 |
+| Lua, user cycles, M | 298.1 | 965.8 | 1,460.9 | 6,938.4 | 236.3 | 0.14 | 0.66 |
+
+`measure-compile --variant --tier1` on `-c sqlite3.c` alone (#136's flags, 7
+runs) gives 114.9 ms by default against 632.6 ms by `--tier1`, with wait4
+peaks of 240 MiB and 332 MiB. Without inlining (`--tier1-no-inline`) it takes
+397.4 ms. #2541's inlining is thus 235 ms of the compile, as its step 2 record
+measured
+("the compile's growth is the code's"). On 2026-11-12 the same compile took
+424.7 ms, for code at 1.42 and 1.39 times clang -O2's time.
+[#2538](https://github.com/buster14a/buster/issues/2538)'s
+record has where the pipeline's own time goes.
+
+### Tests
+
+- **Csmith and YARPGen (#142):** a campaign of 300 programs at `2e2d7674`
+  (seeds 7000 to 7049, 7100 to 7149 and 7200 to 7249 of each generator), both
+  tiers against clang -O0 and -O2. 242 agree in all four modes, 58 fail first
+  in clang -O0's own steps, and none mismatches. Of the 58:
+  - 22 run past the 30 s timeout;
+  - 2 pass the output limit at clang's compile (in one, Buster's two tiers
+    build, run and agree);
+  - 23 have YARPGen arrays past the small code model, which Buster's link
+    refuses too;
+  - 5 call with more than 239 arguments, past Tier 0's documented bound
+    ([the Tier 0 guide](tier0.md));
+  - 6 Buster builds alone. In 5 of them its two tiers agree; the sixth's 37 GB
+    `.bss` doesn't map on the campaign's host.
+
+  Tier 1 compiled all 6,777 Csmith functions and 694 of 730 YARPGen ones. The
+  others are `test` functions with more than 64 parameters, which Tier 0
+  compiles. [The #142 acceptance record](differential-acceptance.md) has the
+  earlier campaigns.
+- **ABI cross-linking at Tier 1 (#137):** `test-calling-convention
+  --cross-check` links our side by Tier 1 too (`--tier1 --verify`, with and
+  without frame pointers), against clang 23.1.4 and GCC 16.2.1, at 16- and
+  64-byte vectors. On the 9700X its eight Tier 1 runs compiled 681 to 793 of
+  800 functions by Tier 1 and passed 7,035 to 7,618 checks each with no
+  failure. `correctness.tests` runs it on every merge-queue candidate.
+- **In CI:** `correctness.tests` also runs c-testsuite by `--tier1` with its
+  size bound (#2646), SQLite's shell and testfixture suites (#146), and
+  `test-ssa-source`'s generated programs. The 9700X job runs
+  `measure-tier1-programs` on pull requests that change Tier 1 and on the
+  nightly, which also times the compiles (`--compiles 3`).
+
+### What #138 leaves to other issues
+
+Tier 0 is still the default for every `-O` ("Optimization flags and backend
+selection" above). [The unit inlining design](tier1-unit-inlining.md)'s
+"What stands between Tier 1 and `-O1` and above" lists the evidence for
+that decision: pathological functions' memory (#1353, #1384), no standing
+Csmith and YARPGen campaign in CI, and the compile cost above. The rest of the
+gap to clang -O2, and loops that clang vectorizes
+([the loop vectorization design](tier1-loop-vectorization.md)), are their
+own issues.
+
+### Integration fixtures
+
+`test-tier1-pipeline --cross-check` runs original typed-stream fixtures through
+ABI assignment, lowering, SSA promotion, optimization, selection, liveness,
+allocation, frame emission, branch sizing and encoding, against the typed
+interpreter and Clang-built C formulas; [the pipeline guide](tier1-pipeline.md)
+has its fixtures and counts. The [emitted-case harness](tier1-model-measurements.md)
+accepts only complete selector manifests, retains exact operand distinctions
+and refuses experiments it cannot represent faithfully. Its verification is
+construction and execution evidence, not a processor measurement, and no
+unknown model column is filled by it.

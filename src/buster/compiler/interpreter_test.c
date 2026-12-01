@@ -367,7 +367,7 @@ static void interpreter_test_memory(InterpreterTestTally* tally, Arena* scratch)
     InterpreterOptions options = interpreter_default_options();
     options.check_undefined = false;
     result = interpreter_test_run(&function, scratch, &options);
-    interpreter_test_expect(tally, result.status == INTERPRETER_OK, "undefined checking can be disabled");
+    interpreter_test_expect(tally, result.status == INTERPRETER_OK && result.value.low == 0 && result.value.high == 0, "undefined checking can be disabled without changing an unwritten local's zero value");
     const uint8_t load_kinds[] = {
         BUSTER_TYPED_CONST,
         BUSTER_TYPED_LOAD,
@@ -406,11 +406,180 @@ static void interpreter_test_memory(InterpreterTestTally* tally, Arena* scratch)
     interpreter_test_expect(tally, interpreter_memory_access(&runtime, address + 7, 2, false) == INTERPRETER_MEMORY, "allocation crossing");
     interpreter_test_expect(tally, interpreter_memory_access(&runtime, UINT64_MAX, 2, false) == INTERPRETER_MEMORY, "address overflow");
     interpreter_test_expect(tally, interpreter_memory_access(&runtime, address, 4, false) == INTERPRETER_UNDEFINED, "defined-byte read checking");
+    runtime.recent[interpreter_memory_recent(address)] = runtime.memory_count;
+    runtime.evicted[interpreter_memory_recent(address)] = 0;
+    interpreter_test_expect(tally, interpreter_memory_access(&runtime, address, 4, false) == INTERPRETER_UNDEFINED, "defined-byte read through a displaced hint");
+    interpreter_test_expect(tally, interpreter_memory_access(&runtime, address, 4, true) == INTERPRETER_MEMORY, "read-only write through a displaced hint");
     interpreter_memory_remove_owner(&runtime, 1);
     interpreter_test_expect(tally, interpreter_memory_access(&runtime, address, 1, false) == INTERPRETER_MEMORY, "returned frame allocation lifetime");
     added = interpreter_memory_add(&runtime, (uint8_t*)&bytes, 8, 0, true, 0);
+    interpreter_test_expect(tally, interpreter_memory_access(&runtime, address, 4, true) == INTERPRETER_OK, "a reused address has its new registration's permissions");
     interpreter_memory_remove(&runtime, (uint8_t*)&bytes);
     interpreter_test_expect(tally, added && runtime.memory_count == 0, "heap allocation removal");
+}
+
+// Both execution modes retain the same objects, bytes and memory permissions. Only checked execution retains the
+// byte maps: its representation copies must still transport undefined padding, and an unchecked frame must accept
+// a null scalar map without deriving an address from it (#2758).
+static void interpreter_test_optional_maps(InterpreterTestTally* tally, Arena* scratch)
+{
+    const uint8_t local_classes[] = {
+        BUSTER_TYPED_CLASS_U64,
+        BUSTER_TYPED_CLASS_U64,
+        BUSTER_TYPED_CLASS_VOID,
+    };
+    const uint8_t local_flags[] = {
+        0,
+        0,
+        BUSTER_TYPED_LOCAL_ADDRESS_TAKEN,
+    };
+    const uint32_t local_sizes[] = {
+        0,
+        0,
+        17,
+    };
+    const uint8_t local_alignments[] = {
+        0,
+        0,
+        4,
+    };
+    const Tier0Function function = {
+        .local_classes = local_classes,
+        .local_flags = local_flags,
+        .local_sizes = local_sizes,
+        .local_alignments = local_alignments,
+        .local_count = BUSTER_ARRAY_LENGTH(local_classes),
+        .parameter_count = 1,
+    };
+    const InterpreterValue argument = {
+        .low = UINT64_C(0x123456789abcdef0),
+    };
+    const InterpreterValue stored = {
+        .low = 0x5a,
+    };
+    uint64_t used[2] = { 0 };
+    for (uint32_t checked = 0; checked < 2; checked += 1)
+    {
+        const uint64_t mark = scratch->length;
+        InterpreterValue locals[3] = { 0 };
+        uint8_t defined[sizeof(locals)];
+        InterpreterMemory memories[4];
+        uint64_t read_only = 13;
+        InterpreterRuntime runtime = {
+            .memories = memories,
+            .memory_capacity = BUSTER_ARRAY_LENGTH(memories),
+            .check_memory = true,
+            .check_undefined = checked != 0,
+        };
+        const bool added = interpreter_memory_add(&runtime, (uint8_t*)&read_only, sizeof(read_only), 0, false, 0);
+        const InterpreterStatus status = interpreter_typed_enter(&function, locals, checked != 0 ? defined : 0, 0, &argument, 1, 0, &runtime, 1, scratch);
+        interpreter_test_expect(tally, added && status == INTERPRETER_OK && runtime.memory_count == 4, "optional maps: frame registration succeeds in both modes");
+        if (status == INTERPRETER_OK)
+        {
+            used[checked] = scratch->length - mark;
+            const uint64_t parameter = (uintptr_t)&locals[0];
+            const uint64_t scalar = (uintptr_t)&locals[1];
+            const uint64_t object = locals[2].low;
+            bool maps = true;
+            for (uint32_t m = 1; m < runtime.memory_count; m += 1)
+            {
+                maps = maps && ((memories[m].defined != 0) == (checked != 0));
+            }
+            bool zeroed = locals[1].low == 0 && locals[1].high == 0 && locals[2].high == 0;
+            for (uint32_t b = 0; b < local_sizes[2]; b += 1)
+            {
+                zeroed = zeroed && ((const uint8_t*)(uintptr_t)object)[b] == 0;
+            }
+            interpreter_test_expect(tally, maps && zeroed && locals[0].low == argument.low && locals[0].high == 0,
+                                    "optional maps: parameters and zeroed storage agree, maps exist only with undefined checks");
+            const InterpreterStatus unread = checked != 0 ? INTERPRETER_UNDEFINED : INTERPRETER_OK;
+            interpreter_test_expect(tally, interpreter_memory_access(&runtime, parameter, 8, false) == INTERPRETER_OK &&
+                                          interpreter_memory_access(&runtime, scalar, 8, false) == unread &&
+                                          interpreter_memory_access(&runtime, object, 8, false) == unread,
+                                    "optional maps: only checked reads diagnose unwritten scalar and object bytes");
+            const InterpreterStatus write = interpreter_memory_access(&runtime, object, 1, true);
+            interpreter_store_value(object, stored, 1, false);
+            const InterpreterStatus copied = interpreter_representation_copy(&runtime, scalar, object, 8, false);
+            interpreter_test_expect(tally, write == INTERPRETER_OK && copied == INTERPRETER_OK && locals[1].low == 0x5a &&
+                                          interpreter_memory_access(&runtime, scalar, 1, false) == INTERPRETER_OK &&
+                                          interpreter_memory_access(&runtime, scalar, 8, false) == unread,
+                                    "optional maps: representation copies retain bytes and checked undefined padding");
+            interpreter_test_expect(tally, interpreter_memory_access(&runtime, object + 17, 1, false) == INTERPRETER_MEMORY &&
+                                          interpreter_memory_access(&runtime, object + 16, 2, true) == INTERPRETER_MEMORY &&
+                                          interpreter_memory_access(&runtime, (uintptr_t)&read_only, 8, true) == INTERPRETER_MEMORY && read_only == 13,
+                                    "optional maps: exact bounds and read-only permissions remain enforced in both modes");
+            interpreter_memory_remove_owner(&runtime, 1);
+            interpreter_test_expect(tally, runtime.memory_count == 1 && interpreter_memory_access(&runtime, object, 1, false) == INTERPRETER_MEMORY,
+                                    "optional maps: returned-frame storage is inaccessible in both modes");
+        }
+        arena_pop_to(scratch, mark);
+    }
+    interpreter_test_expect(tally, used[1] == used[0] + local_sizes[2], "optional maps: unchecked object storage omits exactly its byte map");
+}
+
+static void interpreter_test_optional_map_capacity(InterpreterTestTally* tally)
+{
+    const uint8_t kinds[] = {
+        BUSTER_TYPED_CONST,
+        BUSTER_TYPED_SET_LOCAL,
+        BUSTER_TYPED_LOCAL,
+        BUSTER_TYPED_RETURN,
+    };
+    const uint8_t classes[] = {
+        BUSTER_TYPED_CLASS_U64,
+        BUSTER_TYPED_CLASS_U64,
+        BUSTER_TYPED_CLASS_U64,
+        BUSTER_TYPED_CLASS_U64,
+    };
+    const uint64_t values[] = {
+        7,
+        0,
+        0,
+        0,
+    };
+    const uint8_t local_class = BUSTER_TYPED_CLASS_U64;
+    const Tier0Function function = {
+        .kinds = kinds,
+        .classes = classes,
+        .values = values,
+        .count = BUSTER_ARRAY_LENGTH(kinds),
+        .local_classes = &local_class,
+        .local_count = 1,
+    };
+    InterpreterOptions limits = interpreter_default_options();
+    limits.max_frames = 1;
+    limits.max_values = 1;
+    limits.max_locals = 1024;
+    limits.max_memories = 1;
+    uint64_t peaks[2] = { 0 };
+    for (uint32_t checked = 0; checked < 2; checked += 1)
+    {
+        Arena scratch = arena_reserve(64ull << 10);
+        limits.check_undefined = checked != 0;
+        const InterpreterResult result = interpreter_test_run(&function, &scratch, &limits);
+        peaks[checked] = scratch.peak;
+        interpreter_test_expect(tally, result.status == INTERPRETER_OK && result.value.low == 7 && result.value.high == 0 && result.steps == 4,
+                                "optional maps: checked and unchecked typed runs agree on value and steps");
+        arena_release(&scratch);
+    }
+    interpreter_test_expect(tally, peaks[1] == peaks[0] + (uint64_t)limits.max_locals * sizeof(InterpreterValue),
+                            "optional maps: unchecked typed run omits the scalar locals' byte map");
+    Arena bounded = arena_reserve(64ull << 10);
+    bounded.capacity = peaks[0];
+    limits.check_undefined = false;
+    InterpreterResult result = interpreter_test_run(&function, &bounded, &limits);
+    interpreter_test_expect(tally, result.status == INTERPRETER_OK && result.value.low == 7 && bounded.length == 0,
+                            "optional maps: unchecked execution fits at its measured arena peak");
+    limits.check_undefined = true;
+    result = interpreter_test_run(&function, &bounded, &limits);
+    interpreter_test_expect(tally, result.status == INTERPRETER_RESOURCE && bounded.length == 0,
+                            "optional maps: checked execution still requires its map and releases failed allocations");
+    bounded.capacity = peaks[0] != 0 ? peaks[0] - 1 : 0;
+    limits.check_undefined = false;
+    result = interpreter_test_run(&function, &bounded, &limits);
+    interpreter_test_expect(tally, result.status == INTERPRETER_RESOURCE && bounded.length == 0,
+                            "optional maps: unchecked execution still obeys its arena bound");
+    arena_release(&bounded);
 }
 
 // #1059's atomic read/modify/writes as one thread runs them: an addition and an exchange of an int return its old values
@@ -701,6 +870,11 @@ static void interpreter_test_lookup(InterpreterTestTally* tally)
     interpreter_test_expect(tally, runtime.memory_count == 4 && runtime.disjoint_count == 1, "lookup: a removal keeps the prefix's memories it kept");
     interpreter_test_expect(tally, interpreter_memory_access(&runtime, at_first + 8, 4, true) == INTERPRETER_MEMORY,
                             "lookup: a hint past the prefix isn't taken over an earlier memory that holds the range");
+    const uint32_t entry = interpreter_memory_recent(at_first + 8);
+    runtime.recent[entry] = runtime.memory_count;
+    runtime.evicted[entry] = 3;
+    interpreter_test_expect(tally, interpreter_memory_access(&runtime, at_first + 8, 4, true) == INTERPRETER_MEMORY,
+                            "lookup: a displaced hint past the prefix cannot bypass the first read-only registration");
     // With first removed, its views decide for its bytes 4 to 12, and nothing for its others.
     interpreter_memory_remove(&runtime, first);
     interpreter_test_expect(tally, runtime.memory_count == 3 && runtime.disjoint_count == 0, "lookup: no prefix once its memories are gone");
@@ -1454,6 +1628,88 @@ static void interpreter_test_function_addresses(InterpreterTestTally* tally, Are
     }
 }
 
+// A typed run's symbols (InterpreterTypedSymbol, #2758) where two data symbols share an entry: their globals read in turn,
+// each filling the entry the other held, give each one's bytes, and a symbol of that entry that names nothing stays
+// INTERPRETER_SYMBOL after the entry held a symbol that names something.
+static void interpreter_test_symbols(InterpreterTestTally* tally, Arena* scratch)
+{
+    const SymbolId first = 30;
+    const uint32_t entry = interpreter_typed_symbol_entry(first);
+    SymbolId second = first + 1;
+    while (interpreter_typed_symbol_entry(second) != entry)
+    {
+        second += 1;
+    }
+    SymbolId third = second + 1;
+    while (interpreter_typed_symbol_entry(third) != entry)
+    {
+        third += 1;
+    }
+    uint8_t kinds[] = {
+        BUSTER_TYPED_GLOBAL,
+        BUSTER_TYPED_GLOBAL,
+        BUSTER_TYPED_ADD,
+        BUSTER_TYPED_GLOBAL,
+        BUSTER_TYPED_MUL,
+        BUSTER_TYPED_RETURN,
+    };
+    uint8_t classes[] = {
+        BUSTER_TYPED_CLASS_U8,
+        BUSTER_TYPED_CLASS_U8,
+        BUSTER_TYPED_CLASS_U8,
+        BUSTER_TYPED_CLASS_U8,
+        BUSTER_TYPED_CLASS_U8,
+        BUSTER_TYPED_CLASS_U8,
+    };
+    uint64_t values[] = {
+        first,
+        second,
+        0,
+        first,
+        0,
+        0,
+    };
+    const Tier0Function function = {
+        .kinds = kinds,
+        .classes = classes,
+        .values = values,
+        .count = BUSTER_ARRAY_LENGTH(kinds),
+    };
+    const SymbolId symbols[] = {
+        1,
+    };
+    uint8_t bytes[] = {
+        3,
+        5,
+    };
+    const InterpreterBinding bindings[] = {
+        {
+            .symbol = first,
+            .bytes = &bytes[0],
+            .size = 1,
+        },
+        {
+            .symbol = second,
+            .bytes = &bytes[1],
+            .size = 1,
+        },
+    };
+    const InterpreterProgram program = {
+        .functions = &function,
+        .function_symbols = symbols,
+        .function_count = 1,
+        .bindings = bindings,
+        .binding_count = BUSTER_ARRAY_LENGTH(bindings),
+    };
+    InterpreterResult result;
+    bool ok = interpreter_typed_run(&program, 1, 0, 0, scratch, 0, &result);
+    interpreter_test_expect(tally, ok && result.value.low == (3 + 5) * 3, "globals sharing a run's symbol entry each give their own bytes");
+    // The third symbol, which names nothing, at the second's place: the entry the first holds then answers for none.
+    values[1] = third;
+    ok = interpreter_typed_run(&program, 1, 0, 0, scratch, 0, &result);
+    interpreter_test_expect(tally, !ok && result.status == INTERPRETER_SYMBOL, "a global naming nothing stays unresolved in a shared entry");
+}
+
 static void interpreter_test_guarded(InterpreterTestTally* tally, Arena* scratch)
 {
     const uint32_t counts[] = {
@@ -1840,6 +2096,8 @@ static int run_interpreter_tests(int argc, char** argv)
         interpreter_test_conversions(&tally, &scratch);
         interpreter_test_recursion(&tally, &scratch);
         interpreter_test_memory(&tally, &scratch);
+        interpreter_test_optional_maps(&tally, &scratch);
+        interpreter_test_optional_map_capacity(&tally);
         interpreter_test_scalar_bytes(&tally);
         interpreter_test_atomic_rmw(&tally, &scratch);
         interpreter_test_atomic_cas(&tally, &scratch);
@@ -1854,6 +2112,7 @@ static int run_interpreter_tests(int argc, char** argv)
         interpreter_test_heap(&tally, &scratch);
         interpreter_test_mappings(&tally, &scratch);
         interpreter_test_function_addresses(&tally, &scratch);
+        interpreter_test_symbols(&tally, &scratch);
         interpreter_test_guarded(&tally, &scratch);
         interpreter_test_text_native(&tally, &scratch);
         interpreter_test_programs(&tally, &scratch, seed, count);

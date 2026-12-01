@@ -49,10 +49,10 @@
 //     branch_sizing_growth and the rel8 range.
 //   - Columns: BranchSizingColumns and branch_sizing_allocate.
 //   - Validation: branch_sizing_validate_branches and branch_sizing_validate.
-//   - The phases: lengths (x86_measure's offsets: the first round), setup (D0, each branch's growth if it's long, and
-//     the first round's growths), ranks (only when a branch grew), round, prefix, the worklist's marks
-//     (branch_sizing_mark_vector) and offsets; then branch_sizing_worklist (the rare cases) and branch_sizing_write
-//     (the records).
+//   - The phases: lengths (x86_measure's offsets: the first round), setup (D0 and the jmps), and only when a branch
+//     grew, ranks (in registers below 512 records, or from the byte map), round, prefix, the worklist's marks
+//     (branch_sizing_mark_vector) and offsets; then
+//     branch_sizing_worklist (the rare cases) and the records (branch_sizing_write).
 //   - The driver: branch_sizing_run.
 
 #include <stdint.h>
@@ -156,6 +156,11 @@ static __attribute__((unused)) BranchSizingCheck branch_sizing_validate_branches
 #define BUSTER_BRANCH_SIZING_RANK_RECORDS 32
 // The vector path's map of branch records has a byte per record, read 64 at a time.
 #define BUSTER_BRANCH_SIZING_MAP_RECORDS 64
+// Functions of fewer records have at most 16 entries in the ranks' table, a register's dwords: their ranks phase builds
+// it in registers (branch_sizing_ranks_direct and branch_sizing_ranks_register), BUSTER_BRANCH_SIZING_REGISTER_BRANCHES
+// branches a pass (#2946).
+#define BUSTER_BRANCH_SIZING_REGISTER_RECORDS (BUSTER_BRANCH_SIZING_LANES * BUSTER_BRANCH_SIZING_RANK_RECORDS)
+#define BUSTER_BRANCH_SIZING_REGISTER_BRANCHES 8
 
 // The branches' rel8 forms, the jmp and the 16 jcc, whose rel32 forms follow them in the form table.
 static const uint16_t branch_sizing_forms[] = {
@@ -341,7 +346,9 @@ static BranchSizingColumns branch_sizing_allocate(Arena* arena, uint64_t count, 
     const uint64_t padded = ((branch_count + BUSTER_BRANCH_SIZING_LANES - 1) & ~(uint64_t)(BUSTER_BRANCH_SIZING_LANES - 1)) + BUSTER_BRANCH_SIZING_LANES;
     const uint64_t units = count / BUSTER_BRANCH_SIZING_MAP_RECORDS + 1;
     const uint64_t map_bytes = branch_sizing_lines(units * BUSTER_BRANCH_SIZING_MAP_RECORDS, 1);
-    const uint64_t ranks_bytes = branch_sizing_lines(units * (BUSTER_BRANCH_SIZING_MAP_RECORDS / BUSTER_BRANCH_SIZING_RANK_RECORDS), sizeof(uint64_t));
+    // branch_sizing_ranks_register stores 16 entries whatever the count.
+    const uint64_t entries = units * (BUSTER_BRANCH_SIZING_MAP_RECORDS / BUSTER_BRANCH_SIZING_RANK_RECORDS);
+    const uint64_t ranks_bytes = branch_sizing_lines(entries > BUSTER_BRANCH_SIZING_LANES ? entries : BUSTER_BRANCH_SIZING_LANES, sizeof(uint64_t));
     const uint64_t column_bytes = branch_sizing_lines(padded, sizeof(uint32_t));
     const uint64_t prefix_bytes = branch_sizing_lines(padded + BUSTER_BRANCH_SIZING_LANES, sizeof(uint32_t));
     const uint64_t dirty_bytes = branch_sizing_lines(branch_count / 64 + 2, sizeof(uint64_t));
@@ -459,10 +466,12 @@ static bool branch_sizing_too_large(uint64_t length, uint64_t branch_count)
 // ---------------------------------------------------------------------------------------------------------------------
 // Setup: each branch's growth if it's long, from its record's form, and its displacement with every branch short,
 // D0 = offset(t) - offset(r) - 2 (the function's length for a target at its end), which is the first round's: the
-// branches out of range grow, the prefix sums are theirs, and the prefix sums of no growth, the round before's, are
-// zero. Returns whether any branch grew. 16 branches at a time, with the records' and the targets' offsets gathered,
-// and the records' forms (as their fourth dwords).
-static bool branch_sizing_setup_vector(const X86Instruction* records, uint64_t count, const uint32_t* branches, const uint32_t* targets, uint64_t branch_count,
+// branches out of range grow. Returns whether any branch grew. 16 branches at a time, with the records' and the targets'
+// offsets gathered, and the records' forms (as their fourth dwords). It no longer copies D0 into the displacement
+// column, which the rounds write and which the write reads only after a round, or zeroes the round before's prefix
+// sums, which only branch_sizing_worklist reads: the write after setup pays for every store of setup's that hasn't
+// reached the cache, and those two cost the 40-record functions, most of which settle in this round (#2946).
+static bool branch_sizing_setup_vector(X86Instruction* records, uint64_t count, const uint32_t* branches, const uint32_t* targets, uint64_t branch_count,
                                        const uint32_t* offsets, uint32_t length, BranchSizingColumns* columns)
 {
     const __m512i zero = _mm512_setzero_si512();
@@ -479,7 +488,6 @@ static bool branch_sizing_setup_vector(const X86Instruction* records, uint64_t c
     __m512i carry = zero;
     __mmask16 grown = 0;
     prefix[0] = 0;
-    columns->prefix[1][0] = 0;
     for (uint64_t k = 0; k < branch_count; k += BUSTER_BRANCH_SIZING_LANES)
     {
         const __mmask16 lanes = branch_sizing_lanes(k, branch_count);
@@ -494,13 +502,17 @@ static bool branch_sizing_setup_vector(const X86Instruction* records, uint64_t c
         const __m512i displacement = _mm512_maskz_sub_epi32(lanes, end, _mm512_add_epi32(start, short_bytes));
         // Lanes past the branches have no growth to take (their grow is 0).
         const __m512i growth = _mm512_maskz_mov_epi32(branch_sizing_out_of_range_vector(displacement), grow);
+        // If every branch fits in this packet and stays short, the final displacements are already in registers.
+        if (branch_count <= BUSTER_BRANCH_SIZING_LANES && _mm512_test_epi32_mask(growth, growth) == 0)
+        {
+            _mm512_mask_i32scatter_epi32(&records[0].displacement, lanes, _mm512_slli_epi32(record, 1), displacement, 8);
+            return false;
+        }
+        _mm512_store_si512(columns->displacement0 + k, displacement);
         const __m512i sums = _mm512_add_epi32(branch_sizing_scan(growth), carry);
         _mm512_store_si512(columns->grow + k, grow);
-        _mm512_store_si512(columns->displacement0 + k, displacement);
-        _mm512_store_si512(columns->displacement + k, displacement);
         _mm512_store_si512(columns->growth + k, growth);
         _mm512_storeu_si512(prefix + k + 1, sums);
-        _mm512_storeu_si512(columns->prefix[1] + k + 1, zero);
         carry = branch_sizing_last(sums);
         grown |= _mm512_test_epi32_mask(growth, growth);
     }
@@ -512,10 +524,100 @@ static bool branch_sizing_setup_vector(const X86Instruction* records, uint64_t c
 // branch has grown. The table has an entry per 32 records, their branch bits and the branches before them; a rank is
 // the entry's count plus the bits below the target's.
 
-// The table, by setting each branch's byte in the map, whose 64 bytes at a time become two entries' bits, and summing
-// the bits of each entry before it; then each target's rank, 16 at a time, with each target's entry gathered (8 at a
-// time, as 64-bit elements) and the bits below it counted.
-static void branch_sizing_ranks_vector(uint64_t count, const uint32_t* branches, const uint32_t* targets, uint64_t branch_count, BranchSizingColumns* columns)
+// A function of fewer than BUSTER_BRANCH_SIZING_REGISTER_RECORDS records has at most 16 entries, so the table is two
+// registers, a lane per entry: its branch bits, and the branches before them. They are built without memory, 8 branches
+// at a time: each branch, broadcast, less each entry's first record is its bit's position in its own entry and 32 or
+// more (unsigned) in every other, where vpsllvd gives 0, so ORing the shifts sets its bit alone. A loop over the branches
+// (each one's byte, as the table's path sets them) ends at a branch the predictor can't learn, since a function's branch
+// count varies; 8 at a time with the lanes past the last as a record no entry holds, most small functions take one pass
+// (#2946). The counts are the bits' exclusive prefix sums, and the table goes to memory once, for the offsets phase.
+
+// Sets the bit of the branch in lane `l` of `record` in `bits`: `starts` holds each entry's first record, negated.
+BUSTER_INLINE __m512i branch_sizing_entry_bit(__m512i bits, __m512i starts, __m512i record, int32_t l)
+{
+    const __m512i position = _mm512_add_epi32(starts, _mm512_permutexvar_epi32(_mm512_set1_epi32(l), record));
+    return _mm512_or_si512(bits, _mm512_sllv_epi32(_mm512_set1_epi32(1), position));
+}
+
+// Stores the table of the entries' bits, and returns each entry's count, the branches before it.
+static __m512i branch_sizing_register_table(__m512i bits, BranchSizingColumns* columns)
+{
+    const __m512i first_half = _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+    const __m512i second_half = _mm512_setr_epi32(8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31);
+    const __m512i population = _mm512_popcnt_epi32(bits);
+    const __m512i before = _mm512_sub_epi32(branch_sizing_scan(population), population);
+    _mm512_store_si512(columns->ranks, _mm512_permutex2var_epi32(bits, first_half, before));
+    _mm512_store_si512(columns->ranks + 8, _mm512_permutex2var_epi32(bits, second_half, before));
+    return before;
+}
+
+// Each entry's first record, negated.
+BUSTER_INLINE __m512i branch_sizing_entry_starts(void)
+{
+    return _mm512_setr_epi32(0, -32, -64, -96, -128, -160, -192, -224, -256, -288, -320, -352, -384, -416, -448, -480);
+}
+
+// For a single packet, the worklist needs each target's rank but the offsets need no table.
+static void branch_sizing_ranks_direct(const uint32_t* branches, const uint32_t* targets, uint64_t branch_count, BranchSizingColumns* columns)
+{
+    const __m512i minus_one = _mm512_set1_epi32(-1);
+    const __mmask16 lanes = branch_sizing_lanes(0, branch_count);
+    // Past the last branch, a record past every target, which no entry holds.
+    const __m512i record = _mm512_mask_loadu_epi32(minus_one, lanes, branches);
+    const __m512i target = _mm512_maskz_loadu_epi32(lanes, targets);
+    // Splitting the sum gives independent accumulator chains.
+    __m512i even_rank = _mm512_setzero_si512();
+    __m512i odd_rank = _mm512_setzero_si512();
+    for (int32_t k = 0; (uint64_t)k < branch_count; k += BUSTER_BRANCH_SIZING_REGISTER_BRANCHES)
+    {
+        for (int32_t l = k; l < k + BUSTER_BRANCH_SIZING_REGISTER_BRANCHES; l += 2)
+        {
+            const __m512i first = _mm512_permutexvar_epi32(_mm512_set1_epi32(l), record);
+            const __m512i second = _mm512_permutexvar_epi32(_mm512_set1_epi32(l + 1), record);
+            even_rank = _mm512_mask_sub_epi32(even_rank, _mm512_cmplt_epu32_mask(first, target), even_rank, minus_one);
+            odd_rank = _mm512_mask_sub_epi32(odd_rank, _mm512_cmplt_epu32_mask(second, target), odd_rank, minus_one);
+        }
+    }
+    _mm512_store_si512(columns->rank, _mm512_add_epi32(even_rank, odd_rank));
+}
+
+// More branches: each target's rank from the table in registers, the count of its entry and the bits below it there.
+static void branch_sizing_ranks_register(const uint32_t* branches, const uint32_t* targets, uint64_t branch_count, BranchSizingColumns* columns)
+{
+    const __m512i one = _mm512_set1_epi32(1);
+    const __m512i low_bits = _mm512_set1_epi32(BUSTER_BRANCH_SIZING_RANK_RECORDS - 1);
+    const __m512i starts = branch_sizing_entry_starts();
+    __m512i even = _mm512_setzero_si512();
+    __m512i odd = _mm512_setzero_si512();
+    for (uint64_t k = 0; k < branch_count; k += BUSTER_BRANCH_SIZING_REGISTER_BRANCHES)
+    {
+        const __mmask16 lanes = (__mmask16)(branch_sizing_lanes(k, branch_count) & 0xff);
+        // Past the last branch, a record no entry holds.
+        const __m512i record = _mm512_mask_loadu_epi32(_mm512_set1_epi32(-1), lanes, branches + k);
+        for (int32_t l = 0; l < BUSTER_BRANCH_SIZING_REGISTER_BRANCHES; l += 2)
+        {
+            even = branch_sizing_entry_bit(even, starts, record, l);
+            odd = branch_sizing_entry_bit(odd, starts, record, l + 1);
+        }
+    }
+    const __m512i bits = _mm512_or_si512(even, odd);
+    const __m512i before = branch_sizing_register_table(bits, columns);
+    for (uint64_t k = 0; k < branch_count; k += BUSTER_BRANCH_SIZING_LANES)
+    {
+        const __mmask16 lanes = branch_sizing_lanes(k, branch_count);
+        const __m512i target = _mm512_maskz_loadu_epi32(lanes, targets + k);
+        const __m512i entry = _mm512_srli_epi32(target, 5);
+        const __m512i below = _mm512_sub_epi32(_mm512_sllv_epi32(one, _mm512_and_si512(target, low_bits)), one);
+        const __m512i marks = _mm512_and_si512(_mm512_permutexvar_epi32(entry, bits), below);
+        const __m512i rank = _mm512_add_epi32(_mm512_permutexvar_epi32(entry, before), _mm512_popcnt_epi32(marks));
+        _mm512_store_si512(columns->rank + k, rank);
+    }
+}
+
+// Any other function's table, by setting each branch's byte in the map, whose 64 bytes at a time become two entries'
+// bits, and summing the bits of each entry before it; then each target's rank, 16 at a time, with each target's entry
+// gathered (8 at a time, as 64-bit elements) and the bits below it counted.
+static __attribute__((noinline)) void branch_sizing_ranks_table(uint64_t count, const uint32_t* branches, const uint32_t* targets, uint64_t branch_count, BranchSizingColumns* columns)
 {
     const uint64_t units = count / BUSTER_BRANCH_SIZING_MAP_RECORDS + 1;
     uint8_t* map = columns->map;
@@ -555,26 +657,69 @@ static void branch_sizing_ranks_vector(uint64_t count, const uint32_t* branches,
     }
 }
 
+static bool branch_sizing_direct_spans(uint64_t count, uint64_t branch_count)
+{
+    return count < BUSTER_BRANCH_SIZING_REGISTER_RECORDS && branch_count <= BUSTER_BRANCH_SIZING_LANES;
+}
+
+static void branch_sizing_ranks_vector(uint64_t count, const uint32_t* branches, const uint32_t* targets, uint64_t branch_count, BranchSizingColumns* columns)
+{
+    if (branch_sizing_direct_spans(count, branch_count))
+    {
+        branch_sizing_ranks_direct(branches, targets, branch_count, columns);
+    }
+    else if (count < BUSTER_BRANCH_SIZING_REGISTER_RECORDS)
+    {
+        branch_sizing_ranks_register(branches, targets, branch_count, columns);
+    }
+    else
+    {
+        branch_sizing_ranks_table(count, branches, targets, branch_count, columns);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
+// Every target after a long branch moves by that branch's growth. For one packet, visiting just the long branches
+// avoids constructing and gathering the ranks of all targets.
+static __m512i branch_sizing_target_growth(const uint32_t* branches, const uint32_t* targets, uint64_t branch_count, const BranchSizingColumns* columns)
+{
+    const __mmask16 lanes = branch_sizing_lanes(0, branch_count);
+    const __m512i target = _mm512_maskz_loadu_epi32(lanes, targets);
+    const __m512i growth = _mm512_load_si512(columns->growth);
+    uint32_t active = (uint32_t)_mm512_test_epi32_mask(growth, growth);
+    __m512i at_target = _mm512_setzero_si512();
+    while (active != 0)
+    {
+        const uint32_t k = (uint32_t)__builtin_ctz(active);
+        active &= active - 1;
+        const __mmask16 follows = _mm512_cmpgt_epu32_mask(target, _mm512_set1_epi32((int32_t)branches[k]));
+        at_target = _mm512_mask_add_epi32(at_target, follows, at_target, _mm512_set1_epi32((int32_t)columns->growth[k]));
+    }
+    return at_target;
+}
+
 // Rounds: every branch's displacement from the prefix sums of the round before, D0 + P[rank] - P[k + 1]; a branch out of
 // range grows (and a long one stays long), and the new growths' prefix sums go to the other buffer. Returns whether a
 // growth changed. `current` is the buffer with the prefix sums of the growths in the column. 16 branches at a time,
 // with the prefix sums at the ranks gathered.
-static bool branch_sizing_round_vector(uint64_t branch_count, BranchSizingColumns* columns, uint32_t current)
+static bool branch_sizing_round_vector(const uint32_t* branches, const uint32_t* targets, uint64_t branch_count, BranchSizingColumns* columns, uint32_t current, bool spans, uint64_t* long_count)
 {
     const uint32_t* before = columns->prefix[current];
     uint32_t* after = columns->prefix[current ^ 1];
     __m512i carry = _mm512_setzero_si512();
     __mmask16 changed = 0;
+    uint64_t long_branches = 0;
     after[0] = 0;
     for (uint64_t k = 0; k < branch_count; k += BUSTER_BRANCH_SIZING_LANES)
     {
-        const __m512i rank = _mm512_load_si512(columns->rank + k);
         const __m512i old = _mm512_load_si512(columns->growth + k);
-        const __m512i at_target = _mm512_i32gather_epi32(rank, before, 4);
+        const __m512i at_target = spans ? branch_sizing_target_growth(branches, targets, branch_count, columns)
+                                        : _mm512_i32gather_epi32(_mm512_load_si512(columns->rank + k), before, 4);
         const __m512i at_end = _mm512_loadu_si512(before + k + 1);
         const __m512i displacement = _mm512_add_epi32(_mm512_load_si512(columns->displacement0 + k), _mm512_sub_epi32(at_target, at_end));
-        const __mmask16 grows = _mm512_test_epi32_mask(old, old) | branch_sizing_out_of_range_vector(displacement);
+        const __mmask16 long_lanes = _mm512_test_epi32_mask(old, old);
+        long_branches += (uint32_t)__builtin_popcount(long_lanes);
+        const __mmask16 grows = long_lanes | branch_sizing_out_of_range_vector(displacement);
         // Lanes past the branches have no growth to take (their grow is 0).
         const __m512i growth = _mm512_maskz_mov_epi32(grows, _mm512_load_si512(columns->grow + k));
         const __m512i sums = _mm512_add_epi32(branch_sizing_scan(growth), carry);
@@ -584,8 +729,10 @@ static bool branch_sizing_round_vector(uint64_t branch_count, BranchSizingColumn
         _mm512_storeu_si512(after + k + 1, sums);
         carry = branch_sizing_last(sums);
     }
+    *long_count = long_branches;
     return changed != 0;
 }
+
 
 // The prefix sums of the growths in the column, into buffer `into`.
 static void branch_sizing_prefix_vector(uint64_t branch_count, BranchSizingColumns* columns, uint32_t into)
@@ -725,47 +872,72 @@ static uint64_t branch_sizing_first_long_vector(uint64_t branch_count, const uin
 // 16 records at a time: record i + j's rank is the branches before record i (k, from the ranks' table) and the
 // branch bits below j among the 16 (a vpopcntd of the bits masked per lane), at most 15, so a vpermd looks its prefix
 // sum up among the 16 from k.
-static void branch_sizing_offsets_vector(uint64_t count, const uint32_t* branches, uint64_t branch_count, uint32_t* offsets, const BranchSizingColumns* columns,
+static __attribute__((noinline)) void branch_sizing_offsets_vector(uint64_t count, const uint32_t* branches, uint64_t branch_count, uint32_t* offsets, const BranchSizingColumns* columns,
                                          uint32_t current)
 {
+    if (branch_sizing_direct_spans(count, branch_count))
+    {
+        // All records after a long branch and through the next long branch receive the same offset adjustment.
+        const __m512i growths = _mm512_load_si512(columns->growth);
+        uint32_t long_mask = (uint32_t)_mm512_test_epi32_mask(growths, growths);
+        uint32_t total = 0;
+        while (long_mask != 0)
+        {
+            const uint32_t k = (uint32_t)__builtin_ctz(long_mask);
+            long_mask &= long_mask - 1;
+            total += columns->growth[k];
+            const uint64_t end = long_mask ? (uint64_t)branches[__builtin_ctz(long_mask)] + 1 : count;
+            const __m512i add = _mm512_set1_epi32((int32_t)total);
+            for (uint64_t i = (uint64_t)branches[k] + 1; i < end; i += BUSTER_BRANCH_SIZING_LANES)
+            {
+                const __mmask16 lanes = branch_sizing_lanes(i, end);
+                const __m512i offset = _mm512_maskz_loadu_epi32(lanes, offsets + i);
+                _mm512_mask_storeu_epi32(offsets + i, lanes, _mm512_add_epi32(offset, add));
+            }
+        }
+        return;
+    }
     const uint32_t* prefix = columns->prefix[current];
     const __m512i below = _mm512_setr_epi32(0, 0x1, 0x3, 0x7, 0xf, 0x1f, 0x3f, 0x7f, 0xff, 0x1ff, 0x3ff, 0x7ff, 0xfff, 0x1fff, 0x3fff, 0x7fff);
     const uint64_t first = branch_sizing_first_long_vector(branch_count, columns->growth);
     if (first < branch_count)
     {
         const uint64_t start = branches[first] / BUSTER_BRANCH_SIZING_RANK_RECORDS * BUSTER_BRANCH_SIZING_RANK_RECORDS;
-        for (uint64_t i = start; i < count; i += BUSTER_BRANCH_SIZING_LANES)
+        for (uint64_t i = start; i < count; i += BUSTER_BRANCH_SIZING_RANK_RECORDS)
         {
-            const __mmask16 lanes = branch_sizing_lanes(i, count);
             const uint64_t entry = columns->ranks[i / BUSTER_BRANCH_SIZING_RANK_RECORDS];
-            const uint32_t shift = (uint32_t)(i % BUSTER_BRANCH_SIZING_RANK_RECORDS);
-            const uint32_t marks = (uint32_t)(entry >> shift) & 0xffff;
-            const uint64_t k = (entry >> 32) + (uint64_t)__builtin_popcount((uint32_t)entry & ((1u << shift) - 1));
-            const __m512i ranks = _mm512_popcnt_epi32(_mm512_and_si512(_mm512_set1_epi32((int32_t)marks), below));
-            const __m512i growth = _mm512_permutexvar_epi32(ranks, _mm512_loadu_si512(prefix + k));
-            const __m512i offset = _mm512_maskz_loadu_epi32(lanes, offsets + i);
-            _mm512_mask_storeu_epi32(offsets + i, lanes, _mm512_add_epi32(offset, growth));
+            const uint64_t k = entry >> 32;
+            const uint32_t bits = (uint32_t)entry;
+            for (uint32_t part = 0; part < BUSTER_BRANCH_SIZING_RANK_RECORDS && i + part < count; part += BUSTER_BRANCH_SIZING_LANES)
+            {
+                const __mmask16 lanes = branch_sizing_lanes(i + part, count);
+                const uint32_t marks = bits >> part;
+                const uint64_t rank = part ? k + (uint32_t)__builtin_popcount(bits & 0xffffu) : k;
+                const __m512i local = _mm512_popcnt_epi32(_mm512_and_si512(_mm512_set1_epi32((int32_t)marks), below));
+                const __m512i growth = _mm512_permutexvar_epi32(local, _mm512_loadu_si512(prefix + rank));
+                const __m512i offset = _mm512_maskz_loadu_epi32(lanes, offsets + i + part);
+                _mm512_mask_storeu_epi32(offsets + i + part, lanes, _mm512_add_epi32(offset, growth));
+            }
         }
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The records: each branch's displacement, and the rel32 form for a long one. The records are 16 bytes apart at the
-// branches' indices, so these are scalar stores (a scatter would cost more: see the coding style). Returns how many
-// branches are long.
-
-static uint64_t branch_sizing_write(X86Instruction* records, const uint32_t* branches, uint64_t branch_count, const BranchSizingColumns* columns)
+// branches' indices, so these are scalar stores (a scatter would cost more: see the coding style).
+// The last relaxation round counted long branches. Write the final displacement and form of each
+// record in branch order so the encoder can consume them immediately.
+static void branch_sizing_write(X86Instruction* records, const uint32_t* branches, uint64_t branch_count, const BranchSizingColumns* columns,
+                                const int32_t* displacements)
 {
-    uint64_t result = 0;
     for (uint64_t k = 0; k < branch_count; k += 1)
     {
-        X86Instruction* record = &records[branches[k]];
-        const bool grown = columns->growth[k] != 0;
-        record->displacement = columns->displacement[k];
-        record->form = (uint16_t)(record->form + grown);
-        result += grown;
+        X86Instruction* record = records + branches[k];
+        X86Instruction out = *record;
+        out.displacement = displacements[k];
+        out.form += (columns->growth[k] != 0);
+        *record = out;
     }
-    return result;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -803,7 +975,8 @@ static BranchSizing branch_sizing_run(X86Instruction* records, uint64_t count, c
             uint32_t current = 0;
             bool listed = false;
             result.rounds = 1;
-            if (changed)
+            const bool spans = branch_sizing_direct_spans(count, branch_count);
+            if (changed && !spans)
             {
                 branch_sizing_ranks_vector(count, branches, targets, branch_count, &columns);
             }
@@ -811,18 +984,40 @@ static BranchSizing branch_sizing_run(X86Instruction* records, uint64_t count, c
             {
                 if (result.rounds >= round_limit && !listed)
                 {
+                    // After setup alone (a round limit of 1, the tests'), the growths before setup's were none.
+                    if (result.rounds == 1)
+                    {
+                        memset(columns.prefix[1], 0, (branch_count + 1) * sizeof(uint32_t));
+                    }
+                    if (spans)
+                    {
+                        branch_sizing_ranks_direct(branches, targets, branch_count, &columns);
+                    }
                     result.evaluations = branch_sizing_worklist(branch_count, &columns, current);
                     branch_sizing_prefix_vector(branch_count, &columns, current ^ 1);
                     current ^= 1;
                     listed = true;
                 }
-                changed = branch_sizing_round_vector(branch_count, &columns, current);
+                changed = branch_sizing_round_vector(branches, targets, branch_count, &columns, current, spans, &result.long_branches);
                 current ^= 1;
                 result.rounds += 1;
             }
-            branch_sizing_offsets_vector(count, branches, branch_count, offsets, &columns, current);
-            result.length = length + columns.prefix[current][branch_count];
-            result.long_branches = branch_sizing_write(records, branches, branch_count, &columns);
+            // With no round, no branch grew: the offsets, the length and the forms are x86_measure's and the records', and
+            // setup left the growths and their prefix sums alone.
+            if (result.rounds > 1)
+            {
+                branch_sizing_offsets_vector(count, branches, branch_count, offsets, &columns, current);
+                result.length = length + columns.prefix[current][branch_count];
+                branch_sizing_write(records, branches, branch_count, &columns, columns.displacement);
+            }
+            else
+            {
+                result.length = length;
+                if (branch_count > BUSTER_BRANCH_SIZING_LANES)
+                {
+                    branch_sizing_write(records, branches, branch_count, &columns, columns.displacement0);
+                }
+            }
         }
         scratch_end(scratch);
     }

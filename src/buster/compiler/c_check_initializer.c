@@ -84,6 +84,8 @@ struct CheckInitFailureSink
     // Rejected declarations retain the completion of every source value, including accepted siblings, for commas.
     uint32_t* roots;
     uint32_t root_count;
+    // A sole rejected compound statement leaves an empty GNU statement expression, whose diagnostic value is void.
+    const uint8_t* recovered_void;
 };
 
 typedef struct CheckInitPart CheckInitPart;
@@ -125,13 +127,16 @@ struct CheckInitializer
     uint64_t failed_offset;
     uint32_t warning_count;
     uint32_t warning_token;
-    // A value part whose source is floating (#147): the only plans whose literal conversions the common warnings read
-    // (check_common_initializer_roots), so that they never visit the others' parts.
+    // A value part whose source is floating, or complex (#147, #1875): the only plans whose literal conversions and floating
+    // precision the common warnings read (check_common_initializer_roots), so that they never visit the others' parts.
     bool floating_values;
     // A value part whose integer constant its integer target holds as neither a signed nor an unsigned value, or whose
     // conditional or comma may carry one (#1447, check_init_changed_integer): the other plans the common warnings read, for
     // their constant conversions.
     bool changed_integers;
+    // A value part whose integer source converts to a floating target (#3339): the plans whose integer-to-floating and
+    // floating promotion warnings the common warnings read too (check_common_scan_conversion).
+    bool integer_floats;
     // A value part whose target is an enumeration (#1447): the plans the common warnings read for a conversion between
     // enumerations (check_common_enum_cast).
     bool enum_values;
@@ -169,8 +174,82 @@ struct CheckInitFrame
     CheckInitHistoryNode* history;
     CheckInitHistoryPending* pending;
     uint32_t designator;
+    // A traced walk's (CheckInitCounted, #1842's 3d): the list of counted members this frame's record is, plus one (0 for
+    // none), and, for braces, the first list made inside them, which their `}` fills in.
+    uint32_t counted;
+    uint32_t counted_first;
     bool braced;
     bool wrapper;
+    // Whether the frame is a brace elision's, whose list ends at the last value it takes.
+    bool counted_elided;
+    // A rejected conversion, or a designator that names no member (#1842), suppresses this list's excess tail, while a
+    // later nested sibling starts afresh.
+    bool failed;
+    // Whether a designator that names no member failed in this list or one inside it while it was open (#1842): clang's
+    // InitListChecker has an error there, and its braces fill in no counted_by list as they close.
+    bool member_failed;
+};
+
+// The lists of records with counted_by or counted_by_or_null pointer members (#1842's 3d), which a diagnostic walk traces
+// only where the unit has such members (check_initializers_counted): clang's "cannot initialize 'B::p' with
+// '__counted_by' attributed type ... because the pointee type ... is incomplete" at each value such a member takes, and
+// "cannot implicitly initialize 'B::p' ..." for a list of its record that leaves it out, while the pointee is incomplete.
+// As clang's InitListChecker makes them: a list is a record's explicit braces, a brace elision's, or a designator's, which
+// a later one reuses and braces or a whole value replace. Explicit braces fill in, as they close, every list made inside
+// them that no inner braces filled: at their `}` for their own, at the last value an elision took, and at the end of
+// the designation that made a designator's.
+typedef enum CheckInitCountedKind
+{
+    CHECK_INIT_COUNTED_BRACED,
+    CHECK_INIT_COUNTED_ELIDED,
+    CHECK_INIT_COUNTED_DESIGNATED,
+} CheckInitCountedKind;
+
+typedef struct CheckInitCountedList CheckInitCountedList;
+struct CheckInitCountedList
+{
+    TypeId type;
+    uint64_t offset;
+    // Where its implicit errors are, and the first of its written bits (one each counted member, in member order).
+    uint32_t location;
+    uint32_t written;
+    bool alive;
+};
+
+typedef struct CheckInitCountedError CheckInitCountedError;
+struct CheckInitCountedError
+{
+    // Where it is, and its place in clang's order: a value's own token, or the `}` its list is filled in at.
+    uint32_t token;
+    uint32_t position;
+    // The member (TypeMember) and its record.
+    uint32_t member;
+    TypeId record;
+    // Its initializer's end, which the driver publishes it at, as the conversion errors of the same initializer.
+    uint32_t completion;
+    bool implicit;
+};
+
+typedef struct CheckInitCounted CheckInitCounted;
+struct CheckInitCounted
+{
+    // The unit's errors, in `arena`, which outlives the walks and is neither their output nor their scratch.
+    Arena* arena;
+    CheckInitCountedError* errors;
+    uint32_t count;
+    uint32_t capacity;
+    // Each tag's counted pointer members plus one, 0 where not yet counted, in `arena`.
+    uint32_t* tags;
+    uint32_t tag_count;
+    // One walk's lists and written bits, in its scratch; whether their offsets came in order, which a binary search reads.
+    CheckInitCountedList* lists;
+    uint32_t list_count;
+    uint32_t list_capacity;
+    uint64_t* bits;
+    uint32_t bit_words;
+    uint32_t bit_capacity;
+    bool ordered;
+    bool failed;
 };
 
 typedef struct CheckInitSelection CheckInitSelection;
@@ -273,6 +352,7 @@ struct CheckInitWalker
     uint32_t source_position;
     CheckInitWarningCollector* warnings;
     CheckWarningBuffer warning_events;
+    uint32_t warning_begin;
     uint32_t warning_completion;
     CheckInitHistoryNode** history_slots;
     uint32_t history_count;
@@ -311,6 +391,17 @@ struct CheckInitWalker
     CheckInitializer* result;
     CheckInitFailureSink* failures;
     CheckInitFailure first_failure;
+    // Whether first_failure holds a failure the walk recovered from: a conversion's, or a designator's that names no
+    // member (check_init_skip_member, #1842), after which `skipped` says the designation's value is to be skipped.
+    bool recovered;
+    bool skipped;
+    // A static vector subobject's value that is no constant, in a diagnostic walk that defers constants: reported at the
+    // walk's end only where it recovered from nothing else, as clang checks constants only in a list without errors
+    // (#1842's `{ .nope = 1, 0, gv }`), and as the walk's scalar values are (defer_constants).
+    bool nonconstant_pending;
+    uint32_t nonconstant_token;
+    // The counted members' trace (#1842's 3d), only in a diagnostic walk of a unit that has them.
+    CheckInitCounted* counted;
 };
 
 // GNU's obsolete `member: value` is a field designator, not an identifier expression or a conditional colon.
@@ -401,6 +492,22 @@ static void check_init_fail(CheckInitWalker* walker, CheckInitStatus status, uin
     }
 }
 
+// Clang's pointer/integer and incompatible-pointer diagnostics default to errors, but still produce a converted
+// initializer value. Only hard type incompatibility invalidates the list and suppresses its excess tail. Preserve
+// atomic rvalues here, as check_driver_conversion_source does when wording the same conversion.
+static bool check_init_recoverable_conversion(const TypeTable* types, const CheckStream* stream, TypeId target, uint32_t node)
+{
+    const bool present = node < stream->count;
+    const TypeId type = present ? check_stream_type(stream, node) : 0;
+    const TypeId source = present && check_stream_category(stream, node) != CHECK_RVALUE ? type_conversion_operand(types, type) : type;
+    const uint8_t from = present ? check_action_kind(types, source) : BUSTER_TYPE_KIND_NONE;
+    const uint8_t to = check_action_kind(types, type_conversion_operand(types, target));
+    const bool pointer = from == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(from) || from == BUSTER_TYPE_KIND_FUNCTION;
+    const bool integer = from == BUSTER_TYPE_KIND_INTEGER || from == BUSTER_TYPE_KIND_ENUM || from == BUSTER_TYPE_KIND_BIT_INT;
+    const bool to_integer = to == BUSTER_TYPE_KIND_INTEGER || to == BUSTER_TYPE_KIND_ENUM || to == BUSTER_TYPE_KIND_BIT_INT;
+    return (to == BUSTER_TYPE_KIND_POINTER && (pointer || integer)) || (to_integer && pointer);
+}
+
 // A subobject's conversion that failed (#147): CHECK_INIT_INVALID at `token` (or its resource failure), its target `type` and
 // its source `node` kept where it is the first failure and an incompatible conversion, for clang's words of it.
 static void check_init_fail_conversion(CheckInitWalker* walker, CheckDiagnostic diagnostic, uint32_t token, TypeId type, uint32_t node, uint64_t offset)
@@ -412,15 +519,25 @@ static void check_init_fail_conversion(CheckInitWalker* walker, CheckDiagnostic 
         const CheckInitFailure failure = {
             .status = CHECK_INIT_INVALID,
             .failed_type = type,
+            .recovered_type = node < failures->root_count && failures->recovered_void != NULL && failures->recovered_void[node] ? BUSTER_TYPE_VOID : 0,
             .failed_source = node + 1,
             .failed_offset = offset,
             .failed_declaration = failures->declaration,
             .token = token,
             .completion = failures->completion,
         };
-        if (walker->first_failure.failed_source == 0)
+        if (!walker->recovered)
         {
             walker->first_failure = failure;
+        }
+        walker->recovered = true;
+        // Each active frame is marked at most once: stop at an ancestor already marked by an earlier child.
+        // New sibling frames remain clear, so their independent excess warnings survive the earlier failure.
+        CheckInitFrame* frames = walker->frames;
+        const bool hard = failure.recovered_type != 0 || !check_init_recoverable_conversion(walker->types, walker->stream, type, node);
+        for (uint32_t depth = hard ? walker->depth : 0; depth != 0 && !frames[depth - 1].failed; depth -= 1)
+        {
+            frames[depth - 1].failed = true;
         }
         if (token >= failures->token_count || node >= failures->root_count ||
             (!failures->seen[token] && failures->count == failures->capacity))
@@ -523,6 +640,10 @@ static void check_init_member_use(CheckInitWalker* walker, uint32_t member, uint
     }
 }
 
+// Above the warning bit in an excess event's payload.data: the initialized object's type goes in first_type and
+// the string-overflow form gets this marker, so the render picks clang's "initializer-string" message.
+#define CHECK_INIT_EXCESS_STRING UINT32_C(0x10000)
+
 static bool check_init_semantic_publish(CheckInitWalker* walker)
 {
     CheckInitWarningSink* sink = walker->warnings != NULL ? walker->warnings->sink : NULL;
@@ -539,12 +660,14 @@ static bool check_init_semantic_publish(CheckInitWalker* walker)
         const bool selected = event->kind == CHECK_WARNING_EVENT_MESSAGE && event->id == CHECK_WARNING_ID_UNDEFINED_INTERNAL && event->payload.first_type != 0;
         const uint64_t key = (uint64_t)(selected ? CHECK_WARNING_EVENT_KIND_COUNT : event->kind) << 32 | ((uint64_t)event->token + 1);
         const bool excess = event->kind == CHECK_WARNING_EVENT_MESSAGE && event->id == CHECK_WARNING_ID_EXCESS_INITIALIZERS;
+        const bool repeated_excess = excess && (event->payload.data & CHECK_INIT_EXCESS_STRING) == 0;
         const bool once = selected || excess || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES || event->kind == CHECK_WARNING_EVENT_NON_LITERAL_NULL ||
+                          event->kind == CHECK_WARNING_EVENT_INITIALIZER_POINTER ||
                           event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION;
-        // GNU range initialization converts each selected element, and clang diagnoses each noderef removal. Keep
-        // repeats from this walk, but still drop a scalar conversion already diagnosed by the graph or an earlier walk.
+        // GNU ranges diagnose each noderef removal and excess list tail, but a repeated overlong string once. Keep
+        // those list repeats from this walk, but drop diagnostics already published by the graph or an earlier walk.
         // `keys` is a private copy on its first insertion; the sink's prefix stays frozen until publication below.
-        const CheckWarningSet* seen = event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION ? sink->event_keys : &keys;
+        const CheckWarningSet* seen = event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION || repeated_excess ? sink->event_keys : &keys;
         if (!once || sink->event_keys == NULL || !check_warning_set_contains(seen, key))
         {
             const CheckWarningNote* notes = event->note_count != 0 ? walker->warning_events.notes + event->note_first : NULL;
@@ -569,16 +692,11 @@ static bool check_init_semantic_publish(CheckInitWalker* walker)
 
 #include "c_check_init_history.c"
 
-// Above the warning bit in an excess event's payload.data: the initialized object's type goes in first_type and
-// the string-overflow form gets this marker, so the render picks clang's "initializer-string" message.
-#define CHECK_INIT_EXCESS_STRING UINT32_C(0x10000)
-
 static void check_init_warning(CheckInitWalker* walker, uint32_t token, TypeId object_type, bool string)
 {
-    // Conversion recovery visits elements the strict walk never reached (#2441). Keep its excess-warning
-    // frontier: a rejected list must not acquire a trailing excess warning. Later valid nested lists still
-    // need their own error state and interleaved publication before their excess warnings can be recovered.
-    if (walker->first_failure.failed_source == 0)
+    // A failed list has no excess tail, but later independent lists and string subobjects still warn (#2441). A
+    // designator that names no member marks its lists the same way (check_init_skip_member, #1842).
+    if (string || walker->depth == 0 || !walker->frames[walker->depth - 1].failed)
     {
         if (walker->result->warning_count == 0)
         {
@@ -723,9 +841,13 @@ static void check_init_append(CheckInitWalker* walker, const CheckInitPart* part
             }
             *slot = *part;
             walker->result->count += 1;
-            walker->result->floating_values |= part->kind == CHECK_INIT_VALUE && walker->stream != NULL && part->node < walker->stream->count &&
-                                               check_action_kind(walker->types, check_stream_type(walker->stream, part->node)) == BUSTER_TYPE_KIND_FLOATING;
+            const uint8_t value_kind = part->kind == CHECK_INIT_VALUE && walker->stream != NULL && part->node < walker->stream->count ?
+                                       check_action_kind(walker->types, check_stream_type(walker->stream, part->node)) : BUSTER_TYPE_KIND_VOID;
+            walker->result->floating_values |= value_kind == BUSTER_TYPE_KIND_FLOATING || value_kind == BUSTER_TYPE_KIND_COMPLEX;
             walker->result->changed_integers |= check_init_changed_integer(walker, part);
+            const uint8_t converted_kind = part->kind == CHECK_INIT_VALUE ? check_action_kind(walker->types, part->conversion.type) : BUSTER_TYPE_KIND_VOID;
+            walker->result->integer_floats |= value_kind == BUSTER_TYPE_KIND_INTEGER &&
+                                              (converted_kind == BUSTER_TYPE_KIND_FLOATING || converted_kind == BUSTER_TYPE_KIND_COMPLEX);
             const uint8_t target_kind = part->kind == CHECK_INIT_VALUE ? type_kind(walker->types, part->conversion.type) : BUSTER_TYPE_KIND_VOID;
             walker->result->enum_values |= target_kind == BUSTER_TYPE_KIND_ENUM || target_kind == BUSTER_TYPE_KIND_ALIGNED;
             walker->result->label_differences |= part->kind == CHECK_INIT_VALUE && part->value.constant_kind == CHECK_CONSTANT_LABEL_DIFFERENCE;
@@ -1094,6 +1216,417 @@ static uint32_t check_init_excess_end(const Parser* parser, uint32_t begin, uint
     return token;
 }
 
+// The member a value for subobject `selected` initializes, where it is a member of the innermost aggregate's frame (past
+// a braced scalar's) by its position there; 0 for none.
+static __attribute__((noinline, cold)) uint32_t check_init_selected_member(const CheckInitWalker* walker, const CheckInitSelection* selected)
+{
+    const TypeTable* types = walker->types;
+    uint32_t d = walker->depth;
+    while (d > 1 && !check_init_aggregate(types, walker->frames[d - 1].type))
+    {
+        d -= 1;
+    }
+    const CheckInitFrame* frame = d > 1 ? walker->frames + d - 1 : NULL;
+    const TypeId record = frame != NULL ? type_strip_aligned(types, frame->type) : 0;
+    const uint8_t kind = record != 0 ? type_kind(types, record) : BUSTER_TYPE_KIND_NONE;
+    const uint32_t tag = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION ? types->types.index[type_index(record)] : 0;
+    const bool inside = (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && frame->next < types->tags.member_count[tag];
+    const uint32_t member = inside ? types->tags.member_begin[tag] + (uint32_t)frame->next : 0;
+    return member != 0 && selected->offset == frame->offset + types->members.offset[member] ? member : 0;
+}
+
+// The nearest record member supplies a pointer conversion's destination spelling, including its array elements.
+static __attribute__((noinline, cold)) uint32_t check_init_pointer_member(const CheckInitWalker* walker)
+{
+    const TypeTable* types = walker->types;
+    uint32_t member = 0;
+    for (uint32_t depth = walker->depth; member == 0 && depth > 1; depth -= 1)
+    {
+        const CheckInitFrame* frame = walker->frames + depth - 1;
+        const TypeId record = type_strip_aligned(types, frame->type);
+        const uint8_t kind = type_kind(types, record);
+        if (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION)
+        {
+            const uint32_t tag = types->types.index[type_index(record)];
+            member = frame->next < types->tags.member_count[tag] ? types->tags.member_begin[tag] + (uint32_t)frame->next : 0;
+        }
+    }
+    return member;
+}
+
+// Whether `member` is one a counted walk traces (CheckInitCounted): a counted_by or counted_by_or_null pointer to a tag
+// type, which may be incomplete where its record is initialized.
+static bool check_init_counted_member(const TypeTable* types, uint32_t member)
+{
+    const uint32_t kind = (types->members.flags[member] & BUSTER_TYPE_MEMBER_COUNT_MASK) >> BUSTER_TYPE_MEMBER_COUNT_SHIFT;
+    const TypeId pointer = kind == BUSTER_TYPE_COUNTED_BY || kind == BUSTER_TYPE_COUNTED_BY_OR_NULL ? type_strip_aligned(types, types->members.type[member]) : 0;
+    const TypeId pointee = pointer != 0 && type_kind(types, pointer) == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, type_element(types, pointer)) : 0;
+    const uint8_t pointee_kind = pointee != 0 ? type_kind(types, pointee) : BUSTER_TYPE_KIND_NONE;
+    return pointee_kind == BUSTER_TYPE_KIND_STRUCT || pointee_kind == BUSTER_TYPE_KIND_UNION || pointee_kind == BUSTER_TYPE_KIND_ENUM;
+}
+
+// Whether the unit has a member check_init_counted_member traces, which few units have: only then is the trace made.
+static bool check_init_counted_unit(const TypeTable* types)
+{
+    bool result = false;
+    for (uint32_t m = 1; !result && m < types->members.count; m += 1)
+    {
+        result = check_init_counted_member(types, m);
+    }
+    return result;
+}
+
+// The traced members of record `type` (CheckInitCounted.tags' memo), 0 for any other type.
+static uint32_t check_init_counted_members(CheckInitWalker* walker, TypeId type)
+{
+    const TypeTable* types = walker->types;
+    CheckInitCounted* counted = walker->counted;
+    const TypeId base = type_strip_aligned(types, type);
+    const uint8_t kind = type_kind(types, base);
+    const uint32_t tag = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION ? types->types.index[type_index(base)] : UINT32_MAX;
+    uint32_t result = 0;
+    if (tag < counted->tag_count)
+    {
+        if (counted->tags[tag] == 0)
+        {
+            const uint32_t begin = types->tags.member_begin[tag];
+            uint32_t found = 0;
+            for (uint32_t m = begin; m < begin + types->tags.member_count[tag]; m += 1)
+            {
+                found += check_init_counted_member(types, m);
+            }
+            counted->tags[tag] = found + 1;
+        }
+        result = counted->tags[tag] - 1;
+    }
+    return result;
+}
+
+// Whether traced member `member`'s pointee is incomplete where the walk's initializer ends, as clang's
+// RequireCompleteType asks it there.
+static bool check_init_counted_incomplete(const CheckInitWalker* walker, uint32_t member)
+{
+    const TypeTable* types = walker->types;
+    const TypeId pointee = type_element(types, type_strip_aligned(types, types->members.type[member]));
+    const CheckGraph* graph = walker->graph;
+    const CheckContext context = {
+        .tag_completions = graph != NULL ? graph->tag_completions : NULL,
+        .tag_completion_count = graph != NULL ? graph->tag_completion_count : 0,
+        .source_position = walker->source_position,
+    };
+    return !check_context_source_complete(types, pointee, &context);
+}
+
+static void check_init_counted_error(CheckInitWalker* walker, uint32_t token, uint32_t position, uint32_t member, TypeId record, bool implicit)
+{
+    CheckInitCounted* counted = walker->counted;
+    if (counted->count == counted->capacity)
+    {
+        const uint32_t capacity = counted->capacity != 0 && counted->capacity <= UINT32_MAX / 2 ? counted->capacity * 2 : 16;
+        CheckInitCountedError* errors = capacity > counted->capacity ? BUSTER_ARENA_PUSH_ARRAY(counted->arena, CheckInitCountedError, capacity) : NULL;
+        if (errors != NULL && counted->count != 0)
+        {
+            memcpy(errors, counted->errors, (uint64_t)counted->count * sizeof(*errors));
+        }
+        counted->failed |= errors == NULL;
+        counted->errors = errors != NULL ? errors : counted->errors;
+        counted->capacity = errors != NULL ? capacity : counted->capacity;
+    }
+    if (counted->count < counted->capacity)
+    {
+        counted->errors[counted->count++] = (CheckInitCountedError){
+            .token = token,
+            .position = position,
+            .member = member,
+            .record = record,
+            .completion = walker->source_position,
+            .implicit = implicit,
+        };
+    }
+}
+
+// The first list at an offset not below `offset`, where the lists' offsets came in order, else 0.
+static uint32_t check_init_counted_first(const CheckInitCounted* counted, uint64_t offset)
+{
+    uint32_t low = 0;
+    uint32_t high = counted->ordered ? counted->list_count : 0;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2;
+        const bool below = counted->lists[middle].offset < offset;
+        low = below ? middle + 1 : low;
+        high = below ? high : middle;
+    }
+    return low;
+}
+
+// Braces or a whole value for the subobject of `bits` at `offset` replace the lists inside it.
+static __attribute__((noinline, cold)) void check_init_counted_kill(CheckInitWalker* walker, uint64_t offset, uint64_t bits)
+{
+    CheckInitCounted* counted = walker->counted;
+    for (uint32_t i = check_init_counted_first(counted, offset); i < counted->list_count && (!counted->ordered || counted->lists[i].offset - offset < bits); i += 1)
+    {
+        CheckInitCountedList* list = counted->lists + i;
+        const uint64_t size = type_size(walker->types, list->type) * 8;
+        list->alive = list->alive && !(list->offset >= offset && list->offset - offset < bits && size <= bits - (list->offset - offset));
+    }
+}
+
+// The alive list of record `type` at `offset`, or UINT32_MAX.
+static uint32_t check_init_counted_find(const CheckInitWalker* walker, TypeId type, uint64_t offset)
+{
+    const TypeTable* types = walker->types;
+    const CheckInitCounted* counted = walker->counted;
+    const TypeId record = type_unqualified(type_strip_aligned(types, type));
+    uint32_t result = UINT32_MAX;
+    for (uint32_t i = check_init_counted_first(counted, offset); i < counted->list_count && (!counted->ordered || counted->lists[i].offset <= offset); i += 1)
+    {
+        const CheckInitCountedList* list = counted->lists + i;
+        result = list->alive && list->offset == offset && type_unqualified(type_strip_aligned(types, list->type)) == record ? i : result;
+    }
+    return result;
+}
+
+// A new list of record `type` at `offset`, its `members` traced members all unwritten; UINT32_MAX where the scratch is
+// full.
+static uint32_t check_init_counted_list(CheckInitWalker* walker, TypeId type, uint64_t offset, uint32_t members, uint32_t location)
+{
+    CheckInitCounted* counted = walker->counted;
+    const uint32_t words = (members + 63) / 64;
+    if (counted->list_count == counted->list_capacity)
+    {
+        const uint32_t capacity = counted->list_capacity != 0 && counted->list_capacity <= UINT32_MAX / 2 ? counted->list_capacity * 2 : 16;
+        CheckInitCountedList* lists = capacity > counted->list_capacity ? BUSTER_ARENA_PUSH_ARRAY(walker->scratch, CheckInitCountedList, capacity) : NULL;
+        if (lists != NULL && counted->list_count != 0)
+        {
+            memcpy(lists, counted->lists, (uint64_t)counted->list_count * sizeof(*lists));
+        }
+        counted->failed |= lists == NULL;
+        counted->lists = lists != NULL ? lists : counted->lists;
+        counted->list_capacity = lists != NULL ? capacity : counted->list_capacity;
+    }
+    if (counted->bit_capacity - counted->bit_words < words)
+    {
+        uint64_t capacity = counted->bit_capacity != 0 ? (uint64_t)counted->bit_capacity * 2 : 64;
+        capacity = capacity < (uint64_t)counted->bit_words + words ? (uint64_t)counted->bit_words + words : capacity;
+        uint64_t* bits = capacity <= UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(walker->scratch, uint64_t, capacity) : NULL;
+        if (bits != NULL && counted->bit_words != 0)
+        {
+            memcpy(bits, counted->bits, (uint64_t)counted->bit_words * sizeof(*bits));
+        }
+        counted->failed |= bits == NULL;
+        counted->bits = bits != NULL ? bits : counted->bits;
+        counted->bit_capacity = bits != NULL ? (uint32_t)capacity : counted->bit_capacity;
+    }
+    uint32_t result = UINT32_MAX;
+    if (!counted->failed)
+    {
+        memset(counted->bits + counted->bit_words, 0, (uint64_t)words * sizeof(*counted->bits));
+        counted->ordered = counted->ordered && (counted->list_count == 0 || counted->lists[counted->list_count - 1].offset <= offset);
+        counted->lists[counted->list_count] = (CheckInitCountedList){
+            .type = type,
+            .offset = offset,
+            .location = location,
+            .written = counted->bit_words,
+            .alive = true,
+        };
+        counted->bit_words += words;
+        result = counted->list_count++;
+    }
+    return result;
+}
+
+// The walk's top frame, just pushed for `kind` at `token`: braces remember where their lists start and replace those
+// inside their subobject; a record with traced members has its list, braces' a new one, an elision's or a designator's
+// the one its subobject has or a new one.
+static __attribute__((noinline, cold)) void check_init_counted_pushed(CheckInitWalker* walker, CheckInitCountedKind kind, uint32_t token)
+{
+    CheckInitCounted* counted = walker->counted;
+    CheckInitFrame* frame = walker->frames + walker->depth - 1;
+    if (!walker->semantic_suppressed && !counted->failed)
+    {
+        const uint32_t members = check_init_counted_members(walker, frame->type);
+        if (kind == CHECK_INIT_COUNTED_BRACED)
+        {
+            check_init_counted_kill(walker, frame->offset, type_size(walker->types, frame->type) * 8);
+            frame->counted_first = counted->list_count;
+        }
+        uint32_t list = members != 0 && kind != CHECK_INIT_COUNTED_BRACED ? check_init_counted_find(walker, frame->type, frame->offset) : UINT32_MAX;
+        list = members != 0 && list == UINT32_MAX ? check_init_counted_list(walker, frame->type, frame->offset, members, token) : list;
+        frame->counted = list != UINT32_MAX ? list + 1 : 0;
+        frame->counted_elided = kind == CHECK_INIT_COUNTED_ELIDED;
+    }
+}
+
+// The elided frames above the innermost braces took a value or braces that end at `last`: their lists end there, as
+// clang's CheckImplicitInitList moves its list's end to the last initializer it took.
+static __attribute__((noinline, cold)) void check_init_counted_took(CheckInitWalker* walker, uint32_t last)
+{
+    CheckInitCounted* counted = walker->counted;
+    for (uint32_t d = walker->depth; !walker->semantic_suppressed && !counted->failed && d > 1 && !walker->frames[d - 1].braced; d -= 1)
+    {
+        const CheckInitFrame* frame = walker->frames + d - 1;
+        if (frame->counted != 0 && frame->counted_elided)
+        {
+            counted->lists[frame->counted - 1].location = last;
+        }
+    }
+}
+
+// The number of traced members of record tag `tag` before `member`.
+static uint32_t check_init_counted_ordinal(const TypeTable* types, uint32_t tag, uint32_t member)
+{
+    uint32_t result = 0;
+    for (uint32_t m = types->tags.member_begin[tag]; m < member; m += 1)
+    {
+        result += check_init_counted_member(types, m);
+    }
+    return result;
+}
+
+// A value from `token` to `end` (exclusive) for subobject `selected`: a whole record's replaces the lists inside it; a
+// traced member's is written, with clang's "cannot initialize" error at `token` where its pointee is incomplete; and the
+// elisions that took it end at its last token.
+static __attribute__((noinline, cold)) void check_init_counted_value(CheckInitWalker* walker, const CheckInitSelection* selected, uint32_t token, uint32_t end)
+{
+    CheckInitCounted* counted = walker->counted;
+    const TypeTable* types = walker->types;
+    if (!walker->semantic_suppressed && !counted->failed)
+    {
+        if (check_init_aggregate(types, selected->type))
+        {
+            check_init_counted_kill(walker, selected->offset, type_size(types, selected->type) * 8);
+        }
+        // The record whose member it is: the innermost aggregate's frame, past a braced scalar's.
+        uint32_t d = walker->depth;
+        while (d > 1 && !check_init_aggregate(types, walker->frames[d - 1].type))
+        {
+            d -= 1;
+        }
+        const CheckInitFrame* frame = d > 1 ? walker->frames + d - 1 : NULL;
+        const uint32_t list = frame != NULL && frame->counted != 0 && counted->lists[frame->counted - 1].alive ? frame->counted - 1 : UINT32_MAX;
+        const TypeId record = list != UINT32_MAX ? type_strip_aligned(types, frame->type) : 0;
+        const uint32_t tag = record != 0 ? types->types.index[type_index(record)] : 0;
+        const bool inside = record != 0 && frame->next < types->tags.member_count[tag];
+        const uint32_t member = inside ? types->tags.member_begin[tag] + (uint32_t)frame->next : 0;
+        if (inside && check_init_counted_member(types, member) && selected->offset == frame->offset + types->members.offset[member])
+        {
+            const uint32_t ordinal = check_init_counted_ordinal(types, tag, member);
+            counted->bits[counted->lists[list].written + ordinal / 64] |= UINT64_C(1) << (ordinal % 64);
+            if (check_init_counted_incomplete(walker, member))
+            {
+                check_init_counted_error(walker, token, token, member, frame->type, false);
+            }
+        }
+        check_init_counted_took(walker, end - 1);
+    }
+}
+
+// The designation from `token` to `end` made the lists from `first` on: each ends where its value does, as the
+// designated initializer's end is the end of the list clang makes for it.
+static __attribute__((noinline, cold)) void check_init_counted_designated(CheckInitWalker* walker, uint32_t first, uint32_t token, uint32_t end)
+{
+    CheckInitCounted* counted = walker->counted;
+    const uint32_t stop = token < end ? check_init_expression_end(walker->parser, token, end) : token;
+    for (uint32_t i = first; stop > token && i < counted->list_count; i += 1)
+    {
+        counted->lists[i].location = stop - 1;
+    }
+}
+
+// An implicit error's member at `offset`, in the bits of its subobject, which orders those of one fill.
+typedef struct CheckInitCountedMissing CheckInitCountedMissing;
+struct CheckInitCountedMissing
+{
+    uint64_t offset;
+    uint32_t list;
+    uint32_t member;
+};
+
+// The braces of the top frame close at `token`: their own list ends there, and every list made inside them that is still
+// alive is filled in, each traced member it leaves out whose pointee is incomplete an implicit error, in clang's order
+// (its FillInEmptyInitializations': by the members' offsets through the subobjects), then those lists are done.
+static __attribute__((noinline, cold)) void check_init_counted_close(CheckInitWalker* walker, uint32_t token)
+{
+    CheckInitCounted* counted = walker->counted;
+    const TypeTable* types = walker->types;
+    const CheckInitFrame* closing = walker->frames + walker->depth - 1;
+    if (!walker->semantic_suppressed && !counted->failed)
+    {
+        if (closing->counted != 0)
+        {
+            counted->lists[closing->counted - 1].location = token;
+        }
+        const uint64_t mark = walker->scratch->length;
+        uint32_t missing = 0;
+        for (uint32_t pass = 0; pass < 2; pass += 1)
+        {
+            CheckInitCountedMissing* found = pass == 1 && missing != 0 ? BUSTER_ARENA_PUSH_ARRAY(walker->scratch, CheckInitCountedMissing, 2 * (uint64_t)missing) : NULL;
+            counted->failed |= pass == 1 && missing != 0 && found == NULL;
+            uint32_t count = 0;
+            // Braces with a designator that named no member (CheckInitFrame.member_failed, #1842) fill nothing in: clang's
+            // InitListChecker has an error there.
+            for (uint32_t i = closing->counted_first; !counted->failed && !closing->member_failed && i < counted->list_count; i += 1)
+            {
+                const CheckInitCountedList* list = counted->lists + i;
+                const TypeId record = list->alive ? type_strip_aligned(types, list->type) : 0;
+                const uint32_t tag = record != 0 ? types->types.index[type_index(record)] : 0;
+                const uint32_t begin = record != 0 ? types->tags.member_begin[tag] : 0;
+                const uint32_t members = record != 0 ? types->tags.member_count[tag] : 0;
+                uint32_t ordinal = 0;
+                for (uint32_t m = begin; m < begin + members; m += 1)
+                {
+                    const bool traced = check_init_counted_member(types, m);
+                    const bool written = traced && (counted->bits[list->written + ordinal / 64] >> (ordinal % 64) & 1) != 0;
+                    if (traced && !written && check_init_counted_incomplete(walker, m))
+                    {
+                        if (found != NULL)
+                        {
+                            found[count] = (CheckInitCountedMissing){ .offset = list->offset + types->members.offset[m], .list = i, .member = m };
+                        }
+                        count += 1;
+                    }
+                    ordinal += traced;
+                }
+            }
+            missing = pass == 0 ? count : missing;
+            // In member order: a bottom-up merge sort, stable, through the spare half.
+            CheckInitCountedMissing* from = found;
+            CheckInitCountedMissing* to = found != NULL ? found + count : NULL;
+            for (uint32_t width = 1; found != NULL && width < count; width *= 2)
+            {
+                for (uint32_t left = 0; left < count; left += 2 * width)
+                {
+                    const uint32_t middle = left + width < count ? left + width : count;
+                    const uint32_t last = middle + width < count ? middle + width : count;
+                    uint32_t a = left;
+                    uint32_t b = middle;
+                    for (uint32_t k = left; k < last; k += 1)
+                    {
+                        const bool take_a = a < middle && (b >= last || from[a].offset <= from[b].offset);
+                        to[k] = take_a ? from[a] : from[b];
+                        a += take_a;
+                        b += !take_a;
+                    }
+                }
+                CheckInitCountedMissing* swap = from;
+                from = to;
+                to = swap;
+            }
+            for (uint32_t k = 0; found != NULL && k < count; k += 1)
+            {
+                const CheckInitCountedList* list = counted->lists + from[k].list;
+                check_init_counted_error(walker, list->location, token, from[k].member, list->type, true);
+            }
+        }
+        arena_pop_to(walker->scratch, mark);
+        for (uint32_t i = closing->counted_first; i < counted->list_count; i += 1)
+        {
+            counted->lists[i].alive = false;
+        }
+    }
+}
+
 static uint32_t check_init_node(CheckInitWalker* walker, uint32_t begin, uint32_t end)
 {
     uint32_t result = BUSTER_CHECK_NONE;
@@ -1132,6 +1665,35 @@ static uint32_t check_init_node(CheckInitWalker* walker, uint32_t begin, uint32_
         }
     }
     return result;
+}
+
+// Excess values are parsed expressions even though they never initialize storage. A rejected declaration drops
+// them from the ordinary warning walk; retain their comma nodes without creating conversions or writes. Compound
+// literals own their initializer's completion and are diagnosed separately, so their bodies are skipped here.
+static void check_init_excess_commas(CheckInitWalker* walker, uint32_t begin, uint32_t end)
+{
+    CheckInitFailureSink* failures = walker->failures;
+    const CheckGraph* graph = walker->graph;
+    const Parser* parser = walker->parser;
+    const uint32_t* nodes = walker->token_nodes;
+    const uint32_t first = walker->token_nodes_first;
+    const uint32_t count = walker->token_nodes_count;
+    for (uint32_t token = begin; failures != NULL && graph != NULL && nodes != NULL && token < end; token += 1)
+    {
+        if (parser->tree.roles[token] == PARSE_ROLE_OPEN_COMPOUND_BODY)
+        {
+            token = check_init_excess_end(parser, token + 1, end);
+        }
+        else
+        {
+            const bool present = count == 0 || (token >= first && token - first < count);
+            const uint32_t node = present ? nodes[token - first] : BUSTER_CHECK_NONE;
+            if (node < failures->root_count && node < graph->count && graph->ops[node] == CHECK_OP_COMMA && failures->roots[node] == 0)
+            {
+                failures->roots[node] = failures->completion;
+            }
+        }
+    }
 }
 
 static bool check_init_index(CheckInitWalker* walker, uint32_t begin, uint32_t end, uint64_t* index)
@@ -1299,12 +1861,76 @@ static void check_init_designator_kind(CheckInitWalker* walker, CheckInitStatus 
     check_init_fail(walker, status, token);
 }
 
+// A field designator `name_token` that names no member of `record` in a diagnostic walk (#1842): clang's error, kept with
+// the walk's other recovered failures, after which the walk goes on as clang's InitListChecker does
+// (CheckDesignatedInitializer returns before it moves the list's next member). Every list open here has the error, the
+// designation's value is skipped (`skipped`) and the list's next element is the one before the designation. False, as
+// before, where the walk keeps no failures, a GNU range repeats the designation, or the sink is full.
+static bool check_init_skip_member(CheckInitWalker* walker, uint32_t name_token, TypeId record, bool ranged)
+{
+    CheckInitFailureSink* failures = walker->failures;
+    const bool recover = failures != NULL && !walker->infer && walker->result->status == CHECK_INIT_OK && !ranged && walker->repeat == 0 &&
+                         name_token < failures->token_count && (failures->seen[name_token] || failures->count < failures->capacity);
+    if (recover)
+    {
+        const CheckInitFailure failure = {
+            .status = CHECK_INIT_MEMBER,
+            .failed_type = record,
+            .failed_declaration = failures->declaration,
+            .token = name_token,
+            .completion = failures->completion,
+        };
+        if (!walker->recovered)
+        {
+            walker->first_failure = failure;
+        }
+        walker->recovered = true;
+        if (!failures->seen[name_token])
+        {
+            failures->failures[failures->count++] = failure;
+            failures->seen[name_token] = 1;
+        }
+        for (uint32_t d = 0; d < walker->depth; d += 1)
+        {
+            walker->frames[d].failed = true;
+            walker->frames[d].member_failed = true;
+        }
+        walker->skipped = true;
+    }
+    return recover;
+}
+
+// The end of the designation's value from `token` that a failed designator skips (check_init_skip_member): past its
+// braces, or its expression.
+static uint32_t check_init_skip_value(const Parser* parser, uint32_t token, uint32_t end)
+{
+    uint32_t result = token;
+    if (token < end && parser->tokens.kinds[token] == PARSE_KIND_L_BRACE)
+    {
+        uint32_t depth = 0;
+        do
+        {
+            const uint8_t kind = parser->tokens.kinds[result];
+            depth += kind == PARSE_KIND_L_BRACE;
+            depth -= kind == PARSE_KIND_R_BRACE;
+            result += 1;
+        } while (result < end && depth != 0);
+    }
+    else
+    {
+        result = check_init_expression_end(parser, token, end);
+    }
+    return result;
+}
+
 static void check_init_designate(CheckInitWalker* walker, uint32_t* position, uint32_t end)
 {
     const Parser* parser = walker->parser;
     const bool scalar = BUSTER_SCALAR_PATH(parser->options.scalar);
     uint32_t token = *position;
     const bool old_style = check_init_old_style_designator(parser, token, end);
+    // Whether a brace elision's list was open here: the designation ends it, and its member is behind the list's place.
+    const bool elided = walker->depth > 1 && !walker->frames[walker->depth - 1].braced;
     while (walker->depth > 1 && !walker->frames[walker->depth - 1].braced)
     {
         walker->depth -= 1;
@@ -1339,9 +1965,13 @@ static void check_init_designate(CheckInitWalker* walker, uint32_t* position, ui
     CheckInitRepeat* repeat = walker->repeat != 0 && walker->repeat->token == token ? walker->repeat : 0;
     const bool replay = repeat != 0;
     CheckInitRange* range = replay ? repeat->first : 0;
+    // The list's place before the designation, which a failed one leaves as it was (check_init_skip_member).
+    const uint64_t base_next = walker->frames[base_depth - 1].next;
+    const uint32_t base_designator = walker->frames[base_depth - 1].designator;
+    bool ranged = false;
     bool more = true;
     uint32_t designators = 0;
-    while (more && token < end && walker->result->status == CHECK_INIT_OK)
+    while (more && !walker->skipped && token < end && walker->result->status == CHECK_INIT_OK)
     {
         designators += 1;
         CheckInitFrame* frame = &walker->frames[walker->depth - 1];
@@ -1352,20 +1982,26 @@ static void check_init_designate(CheckInitWalker* walker, uint32_t* position, ui
         {
             uint32_t close = token + 1;
             uint32_t depth = 1;
+            // The parentheses open in the designator: a prototype's `...` in one (`[sizeof(int (*)(int, ...))]`, #3744)
+            // is no range's.
+            uint32_t groups = 0;
             uint32_t ellipsis = BUSTER_CHECK_NONE;
             while (close < end && depth != 0)
             {
                 const uint8_t inner = parser->tokens.kinds[close];
-                if (depth == 1 && inner == PARSE_KIND_ELLIPSIS)
+                if (depth == 1 && groups == 0 && inner == PARSE_KIND_ELLIPSIS)
                 {
                     ellipsis = close;
                 }
                 depth += inner == PARSE_KIND_L_SQUARE;
                 depth -= inner == PARSE_KIND_R_SQUARE;
+                groups += inner == PARSE_KIND_L_PAREN;
+                groups -= inner == PARSE_KIND_R_PAREN && groups != 0;
                 close += depth != 0;
             }
             uint64_t index = 0;
             uint64_t last = 0;
+            ranged = ranged || ellipsis != BUSTER_CHECK_NONE;
             if (kind != BUSTER_TYPE_KIND_ARRAY && kind != BUSTER_TYPE_KIND_INCOMPLETE_ARRAY)
             {
                 check_init_designator_kind(walker, CHECK_INIT_ARRAY_DESIGNATOR, token, frame->type);
@@ -1461,7 +2097,7 @@ static void check_init_designate(CheckInitWalker* walker, uint32_t* position, ui
             {
                 const uint32_t name = parser->tokens.names[name_token];
                 bool found = false;
-                while (!found && walker->result->status == CHECK_INIT_OK)
+                while (!found && !walker->skipped && walker->result->status == CHECK_INIT_OK)
                 {
                     frame = &walker->frames[walker->depth - 1];
                     const TypeId record = type_strip_aligned(walker->types, frame->type);
@@ -1475,8 +2111,12 @@ static void check_init_designate(CheckInitWalker* walker, uint32_t* position, ui
                     }
                     if (member == 0)
                     {
-                        check_init_fail(walker, CHECK_INIT_MEMBER, name_token);
-                        walker->result->failed_type = field_type;
+                        // Recovered where it can be: the designation's rest and its value are skipped below.
+                        if (!check_init_skip_member(walker, name_token, field_type, ranged))
+                        {
+                            check_init_fail(walker, CHECK_INIT_MEMBER, name_token);
+                            walker->result->failed_type = field_type;
+                        }
                     }
                     else
                     {
@@ -1488,7 +2128,10 @@ static void check_init_designate(CheckInitWalker* walker, uint32_t* position, ui
                             if (check_init_select(walker, frame, &selected))
                             {
                                 check_init_used(walker, frame, token, true);
-                                check_init_push(walker, &selected, false, token);
+                                if (check_init_push(walker, &selected, false, token) && __builtin_expect(walker->counted != NULL, 0))
+                                {
+                                    check_init_counted_pushed(walker, CHECK_INIT_COUNTED_DESIGNATED, token);
+                                }
                             }
                             else
                             {
@@ -1504,7 +2147,7 @@ static void check_init_designate(CheckInitWalker* walker, uint32_t* position, ui
         {
             check_init_fail(walker, CHECK_INIT_INVALID, token);
         }
-        if (walker->result->status == CHECK_INIT_OK)
+        if (walker->result->status == CHECK_INIT_OK && !walker->skipped)
         {
             CheckInitSelection selected = { 0 };
             frame = &walker->frames[walker->depth - 1];
@@ -1531,15 +2174,41 @@ static void check_init_designate(CheckInitWalker* walker, uint32_t* position, ui
                     {
                         check_init_fail(walker, CHECK_INIT_INVALID, token);
                     }
-                    else
+                    else if (check_init_push(walker, &selected, false, token) && __builtin_expect(walker->counted != NULL, 0))
                     {
-                        check_init_push(walker, &selected, false, token);
+                        check_init_counted_pushed(walker, CHECK_INIT_COUNTED_DESIGNATED, token);
                     }
                 }
             }
         }
     }
-    if (walker->result->status == CHECK_INIT_OK)
+    if (walker->skipped)
+    {
+        // A designator that names no member (check_init_skip_member): the designation's later designators and its `=` are
+        // skipped, and the list keeps its place.
+        while (token < end && (parser->tokens.kinds[token] == PARSE_KIND_PERIOD || parser->tokens.kinds[token] == PARSE_KIND_L_SQUARE))
+        {
+            uint32_t depth = 0;
+            const bool square = parser->tokens.kinds[token] == PARSE_KIND_L_SQUARE;
+            do
+            {
+                depth += parser->tokens.kinds[token] == PARSE_KIND_L_SQUARE;
+                depth -= parser->tokens.kinds[token] == PARSE_KIND_R_SQUARE;
+                token += 1;
+            } while (square && token < end && depth != 0);
+            token += !square && token < end && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER;
+        }
+        token += token < end && (parser->tokens.kinds[token] == PARSE_KIND_EQUAL || (old_style && parser->tokens.kinds[token] == PARSE_KIND_COLON));
+        // As clang's: past a brace elision's member, which the designation ended, and past a union's members, which
+        // count the failed designation as their initialized one (CheckStructUnionTypes' InitializedSomething).
+        CheckInitFrame* base = &walker->frames[base_depth - 1];
+        const TypeId base_type = type_strip_aligned(walker->types, base->type);
+        const bool base_union = !base->wrapper && type_kind(walker->types, base_type) == BUSTER_TYPE_KIND_UNION;
+        walker->depth = base_depth;
+        base->next = base_union ? walker->types->tags.member_count[walker->types->types.index[type_index(base_type)]] : base_next + (elided ? 1 : 0);
+        base->designator = base_designator;
+    }
+    else if (walker->result->status == CHECK_INIT_OK)
     {
         // GNU's obsolete `[index] value` (and `[first ... last] value`): a designation of one array designator may
         // leave out its `=`, as clang (ext_gnu_missing_equal_designator) and GCC take it; the parser refused the rest.
@@ -2262,6 +2931,21 @@ static bool check_init_whole(CheckInitWalker* walker, const CheckInitSelection* 
 
 #include "c_check_initializer_vector.c"
 
+// A static vector subobject's value that is no constant, at its culprit `token`: kept for the walk's end in a diagnostic
+// walk that defers constants (CheckInitWalker.nonconstant_pending), or the walk's failure.
+static void check_init_vector_nonconstant(CheckInitWalker* walker, uint32_t token)
+{
+    if (walker->defer_constants && walker->failures != NULL)
+    {
+        walker->nonconstant_token = walker->nonconstant_pending ? walker->nonconstant_token : token;
+        walker->nonconstant_pending = true;
+    }
+    else
+    {
+        check_init_fail(walker, CHECK_INIT_NON_CONSTANT, token);
+    }
+}
+
 static void check_init_vector_value(CheckInitWalker* walker, const CheckInitSelection* selected, TypeId destination, uint32_t token, uint32_t node)
 {
     const TypeId target = type_unqualified(type_strip_aligned(walker->types, selected->type));
@@ -2301,7 +2985,7 @@ static void check_init_vector_value(CheckInitWalker* walker, const CheckInitSele
         }
         else if (walker->static_storage && !check_value_evaluated_constant(&converted.value))
         {
-            check_init_fail(walker, CHECK_INIT_NON_CONSTANT, check_init_culprit(walker, source_node, token, element));
+            check_init_vector_nonconstant(walker, check_init_culprit(walker, source_node, token, element));
         }
         else
         {
@@ -2341,7 +3025,7 @@ static void check_init_vector_value(CheckInitWalker* walker, const CheckInitSele
         }
         else if (walker->static_storage)
         {
-            check_init_fail(walker, CHECK_INIT_NON_CONSTANT, check_init_culprit(walker, node, token, destination));
+            check_init_vector_nonconstant(walker, check_init_culprit(walker, node, token, destination));
         }
         else
         {
@@ -2529,6 +3213,12 @@ static bool check_init_const_copy(CheckInitWalker* walker, const CheckInitSelect
 static void check_init_value(CheckInitWalker* walker, const CheckInitSelection* selected, uint32_t token, uint32_t end,
                              uint32_t node, const CheckInitString* string)
 {
+    const bool recovered = walker->failures != NULL && node < walker->failures->root_count &&
+                           walker->failures->recovered_void != NULL && walker->failures->recovered_void[node];
+    if (__builtin_expect(walker->counted != NULL, 0))
+    {
+        check_init_counted_value(walker, selected, token, end);
+    }
     // GCC's cast to a union (#2301, BUSTER_CHECK_CONVERT_TO_UNION) initializes its member: the union's bytes cleared, then
     // the operand's value is the member's, at the union's offset, as clang's constant evaluator folds CK_ToUnion (a static
     // object's initializer too). The operand starts after the cast's `)`.
@@ -2556,7 +3246,7 @@ static void check_init_value(CheckInitWalker* walker, const CheckInitSelection* 
     const CheckInitConstants* previous_constants = walker->constants;
     CheckInitConstants constants = { 0 };
     // An object's read too, which may be a scalar compound literal's (check_init_scalar_literal, #1447).
-    if (!walker->infer && walker->static_storage && node < walker->stream->count && walker->graph != NULL && walker->constants == NULL &&
+    if (!walker->infer && !recovered && walker->static_storage && node < walker->stream->count && walker->graph != NULL && walker->constants == NULL &&
         (check_stream_constant_kind(walker->stream, node) == CHECK_CONSTANT_NONE ||
          (check_stream_category(walker->stream, node) == CHECK_LVALUE && check_action_is_scalar(walker->types, check_stream_type(walker->stream, node))) ||
          (check_vector_type(walker->types, check_stream_type(walker->stream, node)) && check_init_constant_bytes(walker, node) == NULL)))
@@ -2617,11 +3307,11 @@ static void check_init_value(CheckInitWalker* walker, const CheckInitSelection* 
     }
     else if (!walker->infer)
     {
-        if (node == BUSTER_CHECK_NONE || walker->stream->diagnostics[node] != CHECK_DIAG_NONE)
+        if (node == BUSTER_CHECK_NONE || (!recovered && walker->stream->diagnostics[node] != CHECK_DIAG_NONE))
         {
             check_init_fail(walker, CHECK_INIT_CHECK_FAILED, token);
         }
-        else if (walker->const_values != NULL && (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) &&
+        else if (!recovered && walker->const_values != NULL && (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) &&
                  check_stream_category(walker->stream, node) == CHECK_LVALUE && check_stream_constant_kind(walker->stream, node) == CHECK_CONSTANT_ADDRESS &&
                  check_stream_value(walker->stream, node).fault == CHECK_FAULT_NONE &&
                  (check_stream_flags(walker->stream, node) & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_VOLATILE_PART | BUSTER_CHECK_INACTIVE_UNION_READ | BUSTER_CHECK_CONST_READ_RESTRICTED)) == 0 &&
@@ -2630,7 +3320,7 @@ static void check_init_value(CheckInitWalker* walker, const CheckInitSelection* 
         {
             check_init_const_copy(walker, selected, token, node);
         }
-        else if (check_vector_type(walker->types, type))
+        else if (!recovered && check_vector_type(walker->types, type))
         {
             check_init_history_value(walker, selected, token, node, false, 0);
             check_init_vector_value(walker, selected, destination, token, node);
@@ -2643,7 +3333,7 @@ static void check_init_value(CheckInitWalker* walker, const CheckInitSelection* 
                 .node = node,
                 .context = check_init_context(walker, node, token),
             };
-            action.operands[0] = check_init_constant_value(walker, node);
+            action.operands[0] = recovered ? (CheckValue){ .type = BUSTER_TYPE_VOID, .category = CHECK_RVALUE } : check_init_constant_value(walker, node);
             const uint32_t overload_head = action.operands[0].overload_head;
             CheckActionResult converted = { 0 };
             uint32_t candidate = 0;
@@ -2663,10 +3353,35 @@ static void check_init_value(CheckInitWalker* walker, const CheckInitSelection* 
             }
             if (converted.diagnostic == CHECK_DIAG_NONE)
             {
+                const uint32_t pointer_warning = converted.warnings & (CHECK_WARNING_POINTER_SIGN | CHECK_WARNING_DISCARDED_QUALIFIERS);
+                if (pointer_warning != 0 && walker->parser->tokens.kinds[walker->warning_begin] == PARSE_KIND_L_BRACE)
+                {
+                    // The expression graph owns an unbraced scalar's conversion. A list's subobject conversion
+                    // is made only here; retain its already computed warning before static-constant validation.
+                    const CheckWarningEvent pointer = {
+                        .id = pointer_warning == CHECK_WARNING_POINTER_SIGN ? CHECK_WARNING_ID_POINTER_SIGN : CHECK_WARNING_ID_DISCARDED_QUALIFIERS,
+                        .kind = CHECK_WARNING_EVENT_INITIALIZER_POINTER,
+                        .token = token,
+                        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                        .completion = walker->warning_completion,
+                        .detail = check_init_pointer_member(walker),
+                        .payload = {
+                            .first_type = selected->type,
+                            .second_type = action.operands[0].type,
+                            .token = walker->warning_begin,
+                            .data = node,
+                        },
+                    };
+                    check_init_semantic_warning(walker, &pointer, NULL, 0);
+                }
                 CheckWarningEvent warning;
                 if (check_warning_null_event(walker->parser, walker->types, selected->type, action.operands,
                                               token, end, walker->warning_completion, &warning))
                 {
+                    // A counted_by family member's type keeps its sugar (#1842's 3c): the member, plus one, in its detail.
+                    const uint32_t member = check_init_selected_member(walker, selected);
+                    warning.detail = member != 0 && (walker->types->members.flags[member] & BUSTER_TYPE_MEMBER_COUNT_MASK) != 0 ? member + 1 : 0;
                     check_init_semantic_warning(walker, &warning, NULL, 0);
                 }
                 const CheckNoderefInitializer* noderef = walker->warnings != NULL && walker->warnings->sink != NULL ? &walker->warnings->sink->noderef : NULL;
@@ -2768,6 +3483,17 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
         const TypeId base = type_strip_aligned(walker->types, type);
         walker->incomplete = type_kind(walker->types, base) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY ? base : 0;
     }
+    if (walker->counted != NULL)
+    {
+        // The lists are one walk's, in its scratch.
+        walker->counted->lists = NULL;
+        walker->counted->list_count = 0;
+        walker->counted->list_capacity = 0;
+        walker->counted->bits = NULL;
+        walker->counted->bit_words = 0;
+        walker->counted->bit_capacity = 0;
+        walker->counted->ordered = true;
+    }
     uint32_t token = begin;
     bool after_value = false;
     while (token < end && walker->result->status == CHECK_INIT_OK)
@@ -2788,6 +3514,10 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
             {
                 const CheckInitFrame* closing = walker->frames + walker->depth - 1;
                 const uint32_t resume = closing->resume;
+                if (__builtin_expect(walker->counted != NULL, 0))
+                {
+                    check_init_counted_close(walker, token);
+                }
                 if (closing->copy != 0)
                 {
                     check_init_finish_copy(walker, closing->copy, token);
@@ -2798,6 +3528,10 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                     check_init_history_warning(walker, &closing->pending->previous, closing->pending->token, false);
                 }
                 walker->depth -= 1;
+                if (__builtin_expect(walker->counted != NULL, 0))
+                {
+                    check_init_counted_took(walker, token);
+                }
                 check_init_advance(walker);
                 token = resume != 0 ? resume : token + 1;
                 after_value = true;
@@ -2821,12 +3555,23 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                                     check_init_old_style_designator(walker->parser, token, end);
             if (designated)
             {
+                const uint32_t first_list = walker->counted != NULL ? walker->counted->list_count : 0;
                 check_init_designate(walker, &token, end);
+                if (__builtin_expect(walker->counted != NULL, 0) && !walker->skipped)
+                {
+                    check_init_counted_designated(walker, first_list, token, end);
+                }
             }
+            // A designation whose designator named no member (check_init_skip_member) initializes nothing: its value is
+            // skipped, as clang's InitListChecker skips it.
+            const bool skipped = walker->skipped;
+            walker->skipped = false;
+            token = skipped ? check_init_skip_value(walker->parser, token, end) : token;
+            after_value = after_value || skipped;
             CheckInitSelection selected = { 0 };
             CheckInitFrame* frame = &walker->frames[walker->depth - 1];
-            bool excess = false;
-            if (walker->result->status == CHECK_INIT_OK && (token >= end || !check_init_select(walker, frame, &selected)))
+            bool excess = skipped;
+            if (!excess && walker->result->status == CHECK_INIT_OK && (token >= end || !check_init_select(walker, frame, &selected)))
             {
                 if (token < end && !designated && frame->braced && walker->ignore_excess)
                 {
@@ -2840,6 +3585,7 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                         // Expression checking already visited this span. It contributes no initialization,
                         // conversion, runtime evaluation or reference, including calls and string addresses.
                         check_init_warning(walker, token, frame->type, false);
+                        check_init_excess_commas(walker, token, stop);
                         token = stop;
                         after_value = true;
                         excess = true;
@@ -2915,6 +3661,10 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                     if (check_init_push(walker, &selected, true, token))
                     {
                         walker->frames[walker->depth - 1].pending = pending;
+                        if (__builtin_expect(walker->counted != NULL, 0))
+                        {
+                            check_init_counted_pushed(walker, CHECK_INIT_COUNTED_BRACED, token);
+                        }
                     }
                     token += 1;
                 }
@@ -2978,6 +3728,10 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                             const uint32_t compound = check_init_compound(walker, &selected, token, stop, node, &root_type, &source_offset);
                             if (compound != BUSTER_CHECK_NONE)
                             {
+                                if (__builtin_expect(walker->counted != NULL, 0) && !walker->semantic_suppressed)
+                                {
+                                    check_init_counted_kill(walker, selected.offset, type_size(walker->types, selected.type) * 8);
+                                }
                                 check_init_history_value(walker, &selected, token, node, false, 0);
                                 check_init_clear(walker, selected.type, selected.offset, token);
                                 CheckInitCopy* copy = BUSTER_ARENA_PUSH_ARRAY(walker->scratch, CheckInitCopy, 1);
@@ -3022,9 +3776,9 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                         {
                             check_init_fail(walker, CHECK_INIT_INVALID, token);
                         }
-                        else
+                        else if (check_init_push(walker, &selected, false, token) && __builtin_expect(walker->counted != NULL, 0))
                         {
-                            check_init_push(walker, &selected, false, token);
+                            check_init_counted_pushed(walker, CHECK_INIT_COUNTED_ELIDED, token);
                         }
                     }
                 }
@@ -3075,7 +3829,8 @@ static bool check_initializer_plan_warnings(TypeTable* types, const Parser* pars
                                    const CheckStream* stream, const CheckInitString* strings, uint32_t string_count, CheckSparseColumn string_ids,
                                    TypeId type, uint32_t begin, uint32_t end, bool static_storage, bool diagnostic_only, bool ignore_excess,
                                    Arena* output, Arena* scratch, CheckInitializer* result, const CheckGraph* graph,
-                                   CheckInitWarningCollector* warnings, const CheckInitObjects* objects, CheckInitFailureSink* failures)
+                                   CheckInitWarningCollector* warnings, const CheckInitObjects* objects, CheckInitFailureSink* failures,
+                                   CheckInitCounted* counted)
 {
     *result = (CheckInitializer){
         .type = type,
@@ -3118,6 +3873,7 @@ static bool check_initializer_plan_warnings(TypeTable* types, const Parser* pars
             .source_position = end,
             .warnings = warnings,
             .warning_events = { .arena = scratch },
+            .warning_begin = begin,
             .warning_completion = end,
             .history_enabled = warnings != NULL && warnings->sink != NULL && warnings->sink->events != NULL &&
                                check_init_history_needed(parser, begin, end),
@@ -3131,9 +3887,10 @@ static bool check_initializer_plan_warnings(TypeTable* types, const Parser* pars
             .scratch = scratch,
             .result = result,
             .failures = failures,
+            .counted = counted != NULL && diagnostic_only && graph != NULL && !counted->failed ? counted : NULL,
         };
         valid = check_init_walk(&walker, type, begin, end);
-        if (failures != NULL && walker.first_failure.failed_source != 0)
+        if (failures != NULL && walker.recovered)
         {
             // A failed element consumes its subobject but never contributes a write. Keep valid siblings' source
             // roots before discarding the entire diagnostic plan; no partial plan reaches object preparation.
@@ -3154,6 +3911,12 @@ static bool check_initializer_plan_warnings(TypeTable* types, const Parser* pars
                 result->failed_token = walker.first_failure.token;
             }
             valid = false;
+        }
+        if (valid && walker.nonconstant_pending)
+        {
+            valid = false;
+            result->status = CHECK_INIT_NON_CONSTANT;
+            result->failed_token = walker.nonconstant_token;
         }
         if (!check_init_semantic_publish(&walker))
         {
@@ -3212,7 +3975,7 @@ static bool check_initializer_plan(TypeTable* types, const Parser* parser, const
                                    Arena* output, Arena* scratch, CheckInitializer* result, const CheckGraph* graph)
 {
     return check_initializer_plan_warnings(types, parser, token_nodes, stream, strings, string_count, string_ids, type, begin, end,
-                                           static_storage, diagnostic_only, ignore_excess, output, scratch, result, graph, NULL, NULL, NULL);
+                                           static_storage, diagnostic_only, ignore_excess, output, scratch, result, graph, NULL, NULL, NULL, NULL);
 }
 
 static bool check_initializer_run(TypeTable* types, const Parser* parser, const uint32_t* token_nodes,
@@ -3507,8 +4270,11 @@ static CheckInitStatus check_initializer_live(const TypeTable* types, const Chec
 
 // Public object-ID slices retain source order and duplicate IDs from distinct surviving fields. The emitter
 // uses the same live-part classification, so discarded literals and foreign symbols need no shared symbol.
-static __attribute__((unused)) CheckInitStatus check_initializer_references(const TypeTable* types, const CheckInitializer* initializer,
-                                                                          Arena* output, Arena* scratch, uint32_t** objects, uint32_t* count)
+// With `live`, the live parts' marks too (check_initializer_live's, a byte a part, or null for none), in `output` after the
+// objects: what the static data's plan reads again (CheckDataObject.live_parts, #3393).
+static __attribute__((unused)) CheckInitStatus check_initializer_references_live(const TypeTable* types, const CheckInitializer* initializer,
+                                                                               Arena* output, Arena* scratch, uint32_t** objects, uint32_t* count,
+                                                                               const uint8_t** live)
 {
     *objects = 0;
     *count = 0;
@@ -3540,6 +4306,16 @@ static __attribute__((unused)) CheckInitStatus check_initializer_references(cons
             assert(at == used);
         }
     }
+    uint8_t* kept = status == CHECK_INIT_OK && live != NULL && selected != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, initializer->count) : 0;
+    status = status == CHECK_INIT_OK && live != NULL && selected != 0 && kept == 0 ? CHECK_INIT_RESOURCE : status;
+    if (kept != 0)
+    {
+        memcpy(kept, selected, initializer->count);
+    }
+    if (live != NULL)
+    {
+        *live = status == CHECK_INIT_OK ? kept : NULL;
+    }
     if (status == CHECK_INIT_OK)
     {
         *objects = result;
@@ -3554,6 +4330,12 @@ static __attribute__((unused)) CheckInitStatus check_initializer_references(cons
         arena_pop_to(scratch, scratch_mark);
     }
     return status;
+}
+
+static __attribute__((unused)) CheckInitStatus check_initializer_references(const TypeTable* types, const CheckInitializer* initializer,
+                                                                          Arena* output, Arena* scratch, uint32_t** objects, uint32_t* count)
+{
+    return check_initializer_references_live(types, initializer, output, scratch, objects, count, NULL);
 }
 #endif
 

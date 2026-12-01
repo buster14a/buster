@@ -115,6 +115,9 @@ static void check_corpus_expression_diagnostic(CheckCorpusPath* path, const Pars
     {
         PPOutputDiagnosticNote notes[BUSTER_CHECK_SEMANTIC_NOTES] = { 0 };
         message = check_semantic_expression(parser, pp, &path->input, &path->stream, &path->types, report, &spell, &path->token, &path->character, notes, &path->scratch);
+        // Its highlighted ranges (#2376) go with no diagnostic here.
+        pp_diagnostic_ranges_clear(pp);
+        pp_diagnostic_fixits_clear(pp);
     }
     snprintf(path->message, sizeof(path->message), "%s", message);
     path->resource |= pp->diagnostic_collection_failed;
@@ -519,7 +522,8 @@ static void check_corpus_warning_diagnostics(CheckCorpusPath* path, const Parser
         {
             for (uint32_t token = 0; check_sparse_wide_present(path->input.attributes) && token < path->input.token_count; token += 1)
             {
-                first = check_corpus_repair_warning(path, repair, token, check_diagnostic_attribute_warnings(&path->input, token), 0, first);
+                const uint32_t label = check_diagnostic_ignored_label(&path->input, token);
+                first = label != BUSTER_CHECK_NONE ? check_corpus_repair_warning(path, repair, label, CHECK_WARNING_IGNORED_ATTRIBUTES, 0, first) : first;
             }
             for (uint32_t token = 0; path->input.constant_warnings != NULL && token < path->input.token_count; token += 1)
             {
@@ -691,10 +695,7 @@ static void check_corpus_repair(CheckCorpusPath* path, const Parser* original, P
             }
             if (result->adapted || result->input.diagnostic_graph)
             {
-                const CheckOptions options =
-                {
-                    .scalar = BUSTER_SCALAR_PATH(scalar),
-                };
+                const CheckOptions options = { 0 };
                 result->checked = check_graph_run(&result->types, &result->input.graph, &result->output_arena, &result->scratch, &options, &result->stream);
                 result->checked = result->checked && check_input_packed_finalize(&result->input, &repair->parser, &result->types, &result->stream, &result->scratch);
                 result->checked = result->checked && check_input_warning_graph(&result->input, &repair->parser, &result->types, &result->stream, &result->output_arena, &result->scratch);
@@ -749,8 +750,7 @@ static void check_corpus_repair(CheckCorpusPath* path, const Parser* original, P
 // check_corpus_deferred_fail_state, the allocation of its state fails, as one that runs out of room does; with
 // check_corpus_deferred_hold_lanes, its first lane takes every part (CheckDeferred.hold_lanes); with
 // check_corpus_deferred_late_first, its first lane starts once every other lane has taken (CheckDeferred.late_first);
-// with check_corpus_deferred_scalar_merge, its merge finds the columns' entries by its scalar twin
-// (CheckDeferred.scalar_merge); with check_corpus_deferred_base_page_tokens, a unit of that many tokens or more is large
+// with check_corpus_deferred_base_page_tokens, a unit of that many tokens or more is large
 // (CheckDeferred.base_page_tokens);
 // and with check_corpus_deferred_timing, it times its phases and what its lanes cost (CheckDeferred.timing); the tests
 // may also supply check_corpus_deferred_cpus to check one-lane context isolation from a pinned team. With
@@ -767,7 +767,6 @@ static bool check_corpus_deferred_fail_expressions;
 static bool check_corpus_deferred_fail_state;
 static bool check_corpus_deferred_hold_lanes;
 static bool check_corpus_deferred_late_first;
-static bool check_corpus_deferred_scalar_merge;
 static uint32_t check_corpus_deferred_base_page_tokens;
 static bool check_corpus_deferred_timing;
 static const uint32_t* check_corpus_deferred_cpus;
@@ -819,7 +818,7 @@ static void check_corpus_first_warning(CheckCorpusPath* path, const Parser* pars
             {
                 continue;
             }
-            const uint32_t source = event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parser->tokens.sources[event->token];
+            const uint32_t source = event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parse_source_index(&parser->tokens, event->token);
             // The first warning as the diagnostic stream publishes it, not the earliest token: a translation-unit-final
             // warning (its primary on an earlier line) completes after an ordinary one on a later line, and the driver
             // orders by publication. Ties keep the earlier view's, as the driver's insertion order does.
@@ -854,6 +853,7 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
     path->phase = "parse";
     const ParseOptions parse_options = {
         .scalar = BUSTER_SCALAR_PATH(scalar),
+        .tile_tokens = BUSTER_PARSE_TILE_TOKENS,
     };
     bool ready = parse_initialize(parser, &parse_options, pp->options.language);
     if (ready)
@@ -926,7 +926,6 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
                         .fail_after_expressions = check_corpus_deferred_fail_expressions,
                         .hold_lanes = check_corpus_deferred_hold_lanes,
                         .late_first = check_corpus_deferred_late_first,
-                        .scalar_merge = check_corpus_deferred_scalar_merge,
                         .base_page_tokens = check_corpus_deferred_base_page_tokens,
                         .timing = check_corpus_deferred_timing,
                         .cpus = check_corpus_deferred_cpus,
@@ -990,9 +989,7 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
     if (ready && (path->adapted || path->input.diagnostic_graph))
     {
         path->phase = path->adapted ? "expression" : path->phase;
-        const CheckOptions options = {
-            .scalar = BUSTER_SCALAR_PATH(scalar),
-        };
+        const CheckOptions options = { 0 };
         path->checked = check_graph_run(&path->types, &path->input.graph, &path->output_arena, &path->scratch, &options, &path->stream);
         path->checked = path->checked && check_input_packed_finalize(&path->input, view, &path->types, &path->stream, &path->scratch);
         const uint32_t reported = path->input.report_count;
@@ -1036,8 +1033,14 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
     if (assemblies)
     {
         path->phase = "initializer";
-        path->initialized = check_initializers_run_events(&path->initializers, &path->input, &path->stream, view, &path->types,
-                                                          &path->output_arena, &path->scratch, &path->warning_events, &path->warning_keys);
+        const bool warning_storage = check_initializers_warning_seed(&path->warning_keys, &path->input.warning_events);
+        if (!warning_storage)
+        {
+            path->initializers.status = CHECK_INIT_RESOURCE;
+            path->initializers.token = 0;
+        }
+        path->initialized = warning_storage && check_initializers_run_events(&path->initializers, &path->input, &path->stream, view, &path->types,
+                                                                             &path->output_arena, &path->scratch, &path->warning_events, &path->warning_keys);
         path->resource |= path->initializers.status == CHECK_INIT_RESOURCE;
         // An unavailable member's use is an error the walk stages with its warnings (check_init_member_use, #147).
         for (uint32_t i = 0; path->initialized && i < path->warning_events.count; i += 1)
@@ -1156,7 +1159,7 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
             const ParseDiagnostic* diagnostic = printed.diagnostics + report;
             if (diagnostic->error)
             {
-                const uint32_t source = diagnostic->token < parser->tokens.count ? parser->tokens.sources[diagnostic->token] : pp->output.count;
+                const uint32_t source = diagnostic->token < parser->tokens.count ? parse_source_index(&parser->tokens, diagnostic->token) : pp->output.count;
                 if (source <= semantic_source)
                 {
                     const ParseTestOutcome outcome = parse_test_outcome(&printed, pp);
@@ -1955,7 +1958,8 @@ static bool check_corpus_pragmas_equal(const CheckInput* a, const CheckInput* b)
     }
     if (equal && contents && symbols_a != NULL)
     {
-        equal = symbols_a->count == symbols_b->count;
+        equal = symbols_a->count == symbols_b->count && symbols_a->has_asm_label == symbols_b->has_asm_label &&
+                symbols_a->has_referenced_clone == symbols_b->has_referenced_clone;
         for (uint32_t i = 0; equal && i < symbols_a->count; i += 1)
         {
             const CheckInputSymbolPragma* p = symbols_a->records + i;
@@ -1963,6 +1967,8 @@ static bool check_corpus_pragmas_equal(const CheckInput* a, const CheckInput* b)
             equal = p->pragma == q->pragma && p->source == q->source && p->end == q->end && p->token == q->token &&
                     p->name == q->name && p->target == q->target && p->diagnostic_source == q->diagnostic_source &&
                     p->diagnostic_location == q->diagnostic_location && p->declaration == q->declaration &&
+                    p->alias_declaration == q->alias_declaration && p->alias_target == q->alias_target && p->overload_head == q->overload_head &&
+                    p->overload_declaration == q->overload_declaration && p->first_use == q->first_use && p->use_head == q->use_head &&
                     p->kind == q->kind && p->warning == q->warning && p->supported == q->supported && p->after_use == q->after_use;
         }
     }
@@ -2094,7 +2100,10 @@ static bool check_corpus_view_equal(const CheckCorpusPath* a, const CheckCorpusP
         const ParseDiagnostic* right = y->diagnostics + report;
         equal = left->token == right->token && left->argument == right->argument && left->message == right->message &&
                 left->place == right->place && left->error == right->error && left->note == right->note &&
-                left->resumed == right->resumed && left->parameter_type == right->parameter_type && left->resume_colon == right->resume_colon;
+                left->resumed == right->resumed && left->parameter_type == right->parameter_type && left->resume_colon == right->resume_colon &&
+                left->resume_at == right->resume_at && left->resume_closers == right->resume_closers &&
+                left->resume_follow == right->resume_follow && left->resume_attribute == right->resume_attribute && left->resume_statement == right->resume_statement &&
+                left->attribute_prefix == right->attribute_prefix;
     }
     if (equal && a->prefix != 0)
     {
@@ -2119,7 +2128,7 @@ static bool check_corpus_view_equal(const CheckCorpusPath* a, const CheckCorpusP
                                                  left_parser->first_children[token] == right_parser->first_children[token] &&
                                                  left_parser->next_siblings[token] == right_parser->next_siblings[token])) &&
                 left_parser->tokens.kinds[token] == right_parser->tokens.kinds[token] && left_parser->tokens.names[token] == right_parser->tokens.names[token] &&
-                left_parser->tokens.sources[token] == right_parser->tokens.sources[token] && left_parser->tokens.flags[token] == right_parser->tokens.flags[token];
+                parse_source_index(&left_parser->tokens, token) == parse_source_index(&right_parser->tokens, token) && left_parser->tokens.flags[token] == right_parser->tokens.flags[token];
     }
     for (uint32_t pragma = 0; equal && pragma < x->tokens.pragma_count; pragma += 1)
     {
@@ -2413,7 +2422,9 @@ static bool check_corpus_equal(const CheckCorpusPath* a, const CheckCorpusPath* 
             equal = left->token == right->token && left->argument == right->argument && left->message == right->message &&
                     left->place == right->place && left->error == right->error && left->note == right->note && left->resumed == right->resumed &&
                     left->resume_delete == right->resume_delete && left->resume_end == right->resume_end && left->resume_begin == right->resume_begin &&
-                    left->resume_colon == right->resume_colon;
+                    left->resume_colon == right->resume_colon && left->resume_at == right->resume_at && left->resume_closers == right->resume_closers &&
+                    left->resume_follow == right->resume_follow && left->resume_attribute == right->resume_attribute && left->resume_statement == right->resume_statement &&
+                    left->attribute_prefix == right->attribute_prefix;
         }
     }
     equal = equal && check_corpus_view_equal(a, b, x, y) && (a->repair == NULL) == (b->repair == NULL) &&
@@ -3478,8 +3489,8 @@ static int run_checker_corpus(int count, char** arguments)
                 }
                 else if (strcmp(argument, "--deferred-bindings") == 0)
                 {
-                    deferred_bindings = strcmp(text, "stacks") == 0 ? CHECK_INPUT_BINDINGS_STACKS : strcmp(text, "batch") == 0 ? CHECK_INPUT_BINDINGS_BATCH :
-                                        strcmp(text, "direct") == 0 ? CHECK_INPUT_BINDINGS_DIRECT : CHECK_INPUT_BINDINGS_DEFAULT;
+                    deferred_bindings = strcmp(text, "batch") == 0 ? CHECK_INPUT_BINDINGS_BATCH : strcmp(text, "direct") == 0 ? CHECK_INPUT_BINDINGS_DIRECT :
+                                                                                                         CHECK_INPUT_BINDINGS_DEFAULT;
                     valid = deferred_bindings != CHECK_INPUT_BINDINGS_DEFAULT;
                 }
                 else
@@ -3702,7 +3713,7 @@ static int run_checker_corpus(int count, char** arguments)
     }
     else if (!valid)
     {
-        fprintf(stderr, "usage: test-checker-corpus [--clang PATH] [--report NEW.tsv] [--select-accepted NEW.list | --semantic-rejections NEW.list] [--files-from LIST --root DIR] [--reports N] [--limit N] [--random N] [--mutations N] [--semantic-mutations N [--minimize N]] [--deferred LANES [--deferred-bindings stacks|batch|direct]] [--symbols] [--symbols-minimum N] [--id-order N] [--seed N] [--keep] [preprocessor options] file-or-directory...\n"
+        fprintf(stderr, "usage: test-checker-corpus [--clang PATH] [--report NEW.tsv] [--select-accepted NEW.list | --semantic-rejections NEW.list] [--files-from LIST --root DIR] [--reports N] [--limit N] [--random N] [--mutations N] [--semantic-mutations N [--minimize N]] [--deferred LANES [--deferred-bindings batch|direct]] [--symbols] [--symbols-minimum N] [--id-order N] [--seed N] [--keep] [preprocessor options] file-or-directory...\n"
                 "       test-checker-corpus [--clang PATH] --minimize-mutant FILE... [preprocessor options]\n");
     }
     if (report != 0)

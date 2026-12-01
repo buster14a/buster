@@ -160,6 +160,34 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
                                     strstr(text, "unsupported: calls of intel_ocl_bicc functions on an AVX-512 target") != NULL, description);
         free(text);
     }
+    // A call of a type no convention takes (a vector of long doubles) in a part of 256, 271 and 512 arguments and results,
+    // its argument the part's second (the function's parameter is the first): the lowering checks the part's types 16 at a
+    // time, and a lane mask from a remaining count past 255 must keep every lane (#3394's review).
+    static const uint32_t argument_counts[] = { 256, 271, 512 };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(argument_counts); c += 1)
+    {
+        static const char head[] = "typedef long double V __attribute__((vector_size(64)));\nvoid k(V);\nvoid h(int);\nvoid f(V* p) { k(*p);";
+        static const char call[] = " h(1);";
+        char source[8192];
+        uint32_t length = (uint32_t)(sizeof(head) - 1);
+        memcpy(source, head, length);
+        for (uint32_t i = 2; i < argument_counts[c]; i += 1)
+        {
+            memcpy(source + length, call, sizeof(call) - 1);
+            length += (uint32_t)(sizeof(call) - 1);
+        }
+        memcpy(source + length, " }\n", 3);
+        length += 3;
+        const bool written = parse_test_write(path, source, length);
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-w", "-march=x86-64-v4", "-c", path, "-o", object, NULL };
+        const int status = written ? check_test_driver_spawn(arguments, &text) : -1;
+        char description[1024];
+        snprintf(description, sizeof(description), "conventions: a call of a type no convention takes, in a part of %u arguments, is refused by name (status %d: %s)",
+                 argument_counts[c], status, text != NULL ? text : "");
+        check_test_expect(test, status == 1 && text != NULL && strstr(text, "unsupported: this type in a call (its calling convention)") != NULL, description);
+        free(text);
+        text = NULL;
+    }
     unlink(callee_path);
     unlink(caller_path);
     unlink(callee_object);
@@ -329,6 +357,30 @@ static void check_test_driver_convention_diagnostics(CheckTest* test, const char
           "__attribute__((no_caller_saved_registers)) void m(void);\nvoid m(void);\nvoid m(void) {}\nvoid n(void);\n__attribute__((no_caller_saved_registers)) void n(void) {}\n", "-std=gnu17" },
         { "void a(void);\n[[gnu::no_caller_saved_registers]] void a(void);\nvoid b(void);\n[[gnu::no_caller_saved_registers]] void b(void) __attribute__((no_caller_saved_registers));\n"
           "void c(void);\n__attribute__((no_caller_saved_registers)) void (c)(void);\nvoid h(void) { void k(void); __attribute__((no_caller_saved_registers)) void k(void); }\n", "-std=gnu23" },
+        // regparm belongs to a function's canonical identity on x86-64 too, including a written zero. A bare
+        // redeclaration inherits it; an explicit addition or replacement gets its attribute mismatch and prior note.
+        { "int a(int);\nint a(int) __attribute__((regparm(0)));\n"
+          "int b(int) __attribute__((regparm(0)));\nint b(int) __attribute__((regparm(3)));\n"
+          "int c(int) __attribute__((regparm(3)));\nint c(int) __attribute__((regparm(0)));\n"
+          "typedef int R(int) __attribute__((regparm(3)));\nR d;\nint d(int) __attribute__((regparm(2)));\n", "-std=gnu17" },
+        { "typedef int R(int) __attribute__((regparm(3)));\nR f;\nint f(int);\nint f(int x) { return x; }\n"
+          "_Static_assert(__builtin_types_compatible_p(__typeof__(f), R), \"inherited regparm\");\n"
+          "typedef int P(int);\ntypedef int Z(int) __attribute__((regparm(0)));\n"
+          "_Static_assert(!__builtin_types_compatible_p(P, Z), \"written zero\");\n"
+          "_Static_assert(!__builtin_types_compatible_p(R, Z), \"different counts\");\n"
+          "R *p;\nZ *z;\nvoid g(void) { p = z; z = p; }\n", "-std=gnu17" },
+        { "typedef int R(int) __attribute__((regparm(3)));\n"
+          "typedef R Salted __attribute__((cfi_salt(\"meta\")));\n"
+          "typedef Salted Cleared __attribute__((cfi_salt(\"\")));\n"
+          "_Static_assert(__builtin_types_compatible_p(R, Cleared), \"salt removal keeps regparm\");\n"
+          "typedef R *Aligned __attribute__((aligned(32)));\ntypedef R * const Array[2];\nextern R f;\nAligned pointer = f;\nArray values = {f, f};\n"
+          "typedef R Replaced __attribute__((regparm(2)));\ntypedef int Two(int) __attribute__((regparm(2)));\n"
+          "_Static_assert(__builtin_types_compatible_p(Replaced, Two), \"explicit count replaces typedef\");\n"
+          "_Static_assert(__builtin_types_compatible_p(__typeof__(*pointer), R), \"aligned pointer keeps regparm\");\n"
+          "_Static_assert(_Alignof(Aligned) == 32, \"pointer typedef alignment\");\n"
+          "__attribute__((regparm(3))) int oldstyle();\n__attribute__((regparm(3))) int oldstyle(x) int x; {return x;}\n", "-std=gnu17" },
+        { "[[gnu::regparm(3)]] typedef int R(int);\n[[gnu::regparm(2)]] int (* const p[2])(int);\n"
+          "R f;\nint f(int x) { return x; }\n_Static_assert(__builtin_types_compatible_p(__typeof__(f), R), \"inherited\");\n", "-std=gnu23" },
     };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);
@@ -767,13 +819,16 @@ static void check_test_interrupt_probe_report(FILE* output, const CheckInterrupt
 // control independently of the host's interrupt support or Clang version. Its trace proves later stages did not run.
 static void check_test_interrupt_probe_failures(CheckTest* test, const char* clang, const char* directory)
 {
+    char source[PATH_MAX];
+    const bool located = check_test_fixture_path(source, sizeof(source), "driver/interrupt_probe_control.c");
+    check_test_expect(test, located, "interrupt control: fixture path fits");
     char fixture[512];
     char trace[512];
     snprintf(fixture, sizeof(fixture), "%s/interrupt-probe-control", directory);
     snprintf(trace, sizeof(trace), "%s/interrupt-probe-trace", directory);
-    char* build[] = { (char*)clang, "-std=gnu17", "tests/driver/interrupt_probe_control.c", "-o", fixture, NULL };
+    char* build[] = { (char*)clang, "-std=gnu17", source, "-o", fixture, NULL };
     char* diagnostic = NULL;
-    const int built = check_test_driver_spawn(build, &diagnostic);
+    const int built = located ? check_test_driver_spawn(build, &diagnostic) : -1;
     check_test_expect(test, built == 0, "interrupt control: failure fixture builds");
     if (built != 0 && diagnostic != NULL)
     {

@@ -81,7 +81,7 @@ done
 
 # Real Git worktree lifecycle, but tiny fake compiler/LLVM commands. The budget/probe remain the real C programs.
 repo="$temporary/repo"
-mkdir -p "$repo/tools/ci" "$temporary/bin" "$temporary/runner"
+mkdir -p "$repo/cmake" "$repo/tools/ci" "$temporary/bin" "$temporary/runner"
 cp "$root/tools/ci/build-budget.c" "$root/tools/ci/build-benchmarks.sh" "$repo/tools/ci/"
 cat > "$repo/build.sh" <<'SH'
 #!/usr/bin/env bash
@@ -95,7 +95,9 @@ if [ "${FIXTURE_FAIL:-}" = "$side" ]; then outcome=7; fi
 if [ "${FIXTURE_HOLD:-}" = true ]; then outcome=hold; fi
 "$FIXTURE_PROBE" --probe "$FIXTURE_LOG" "$side" - "$outcome"
 shifted=false
+checker=false
 if [ "${1:-}" = shifts ]; then shifted=true; shift; fi
+if [ "${1:-}" = --checker-placements ]; then checker=true; shift; fi
 test "$1" = --config && test "$2" = Release && test "$3" = --jobs && test "$4" = "$BUSTER_BUILD_JOBS"
 shift 4
 mkdir -p build
@@ -104,7 +106,12 @@ chmod +x build/compiler
 if [ "$shifted" = true ]; then
     output=$1; shift
     test "$1" = main_unit_checker.c; shift
-    test "$*" = '0 1088 2112 3136'
+    if [ "$checker" = true ]; then
+        grep -q '^#   \./build\.sh shifts \[--checker-placements\]' ./build.sh
+        test "$*" = '0 16 32 48'
+    else
+        test "$*" = '0 1088 2112 3136'
+    fi
     mkdir -p "$output"
     for shift in "$@"; do ln -f build/compiler "$output/compiler-$shift"; done
 fi
@@ -131,6 +138,8 @@ SH
 chmod +x "$temporary/bin/"*
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git -C "$repo" -c init.templateDir= init -q
+printf 'include(cmake/BusterCodegen.cmake)\n' > "$repo/CMakeLists.txt"
+printf 'set(flag -O2)\n' > "$repo/cmake/BusterCodegen.cmake"
 git -C "$repo" add .
 git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial
 base_sha=$(git -C "$repo" rev-parse HEAD)
@@ -138,6 +147,16 @@ export PATH="$temporary/bin:$PATH" RUNNER_TEMP="$temporary/runner" BUSTER_HOST_A
 export FIXTURE_PROBE="$probe" AB_BASE_SHA="$base_sha" GITHUB_EVENT_NAME=pull_request
 export GITHUB_ENV="$temporary/environment" GITHUB_OUTPUT="$temporary/outputs"
 helper="$repo/tools/ci/build-benchmarks.sh"
+
+base_config=$(bash "$helper" config-id "$base_sha")
+printf 'set(flag -O3)\n' > "$repo/cmake/BusterCodegen.cmake"
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qam codegen
+changed_config=$(bash "$helper" config-id HEAD)
+test "$changed_config" != "$base_config"
+printf 'int candidate;\n' > "$repo/candidate.c"
+git -C "$repo" add candidate.c
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm candidate
+test "$(bash "$helper" config-id HEAD)" = "$changed_config"
 
 reset_case()
 {
@@ -166,10 +185,12 @@ for selection in false:false true:false false:true true:true; do
         test -x "$directory/base/build/compiler"
     fi
     if [ "$AB_CHECKER" = true ]; then
+        grep -qx 'BUSTER_CHECKER_PLACEMENTS=legacy' "$GITHUB_ENV"
         for side in main head; do
             for shift in 0 1088 2112 3136; do test -x "$directory/$side/compiler-$shift"; done
         done
     else
+        grep -qx 'BUSTER_CHECKER_PLACEMENTS=none' "$GITHUB_ENV"
         test ! -e "$directory/main/compiler-0"
         test ! -e "$directory/head/compiler-0"
     fi
@@ -185,6 +206,31 @@ for selection in false:false true:false false:true true:true; do
     test "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')" -eq 1
 done
 
+# A new head must pair with an old base's .text placements. Once both support
+# the option, both should instead publish the same four checker placements.
+printf '%s\n' '#   ./build.sh shifts [--checker-placements]' >> "$repo/build.sh"
+git -C "$repo" add build.sh
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm checker-placements
+new_sha=$(git -C "$repo" rev-parse HEAD)
+for mode in legacy checker; do
+    reset_case "placements-$mode"
+    AB_BASE_SHA="$base_sha"
+    selected_shifts=(0 1088 2112 3136)
+    if [ "$mode" = checker ]; then
+        AB_BASE_SHA="$new_sha"
+        selected_shifts=(0 16 32 48)
+    fi
+    export AB_BASE_SHA AB_CHECKER=true AB_TIER1=false
+    bash "$helper"
+    grep -qx "BUSTER_CHECKER_PLACEMENTS=$mode" "$GITHUB_ENV"
+    directory=$(sed -n 's/^BUSTER_BENCHMARK_BUILDS=//p' "$GITHUB_ENV")
+    for side in head main; do
+        for shift in "${selected_shifts[@]}"; do test -x "$directory/$side/compiler-$shift"; done
+    done
+    bash "$helper" cleanup "$directory"
+done
+export AB_BASE_SHA="$base_sha"
+
 for event in push workflow_dispatch; do
     reset_case "event-$event"
     export GITHUB_EVENT_NAME="$event" AB_CHECKER=false AB_TIER1=false
@@ -194,6 +240,13 @@ for event in push workflow_dispatch; do
     test ! -d "$directory/base"
     bash "$helper" cleanup "$directory"
 done
+reset_case paired-dispatch
+export GITHUB_EVENT_NAME=workflow_dispatch PAIRED_BASE="$base_sha" AB_BASE_SHA="$base_sha" AB_CHECKER=true AB_TIER1=false
+bash "$helper"
+directory=$(sed -n 's/^BUSTER_BENCHMARK_BUILDS=//p' "$GITHUB_ENV")
+test "$(git -C "$directory/base" rev-parse HEAD)" = "$PAIRED_BASE"
+bash "$helper" cleanup "$directory"
+unset PAIRED_BASE
 export GITHUB_EVENT_NAME=pull_request
 
 for side in head base oracle; do
@@ -235,4 +288,18 @@ for side in head head-child base base-child oracle; do
         if kill -0 "$pid" 2>/dev/null; then echo "surviving helper process $pid" >&2; exit 1; fi
     fi
 done
+# Requested runs execute the controller's orchestration against another reviewed source root. The source root
+# deliberately lacks the supervisor, so following its own tooling instead of the controller must fail this case.
+reset_case source-root
+source_repo="$temporary/source"
+git -c init.templateDir= clone -q --no-hardlinks "$repo" "$source_repo"
+rm "$source_repo/tools/ci/build-budget.c"
+export GITHUB_EVENT_NAME=workflow_dispatch PAIRED_BASE="$base_sha" AB_BASE_SHA="$base_sha" AB_CHECKER=false AB_TIER1=true
+bash "$helper" --source-root "$source_repo"
+directory=$(sed -n 's/^BUSTER_BENCHMARK_BUILDS=//p' "$GITHUB_ENV")
+test "$(cat "$directory/owner")" = "$source_repo"
+test "$(git -C "$directory/base" rev-parse HEAD)" = "$base_sha"
+grep -qx "BUSTER_COMPILER=$source_repo/build/compiler" "$GITHUB_ENV"
+bash "$helper" --source-root "$source_repo" cleanup "$directory"
+test "$(git -C "$source_repo" worktree list --porcelain | grep -c '^worktree ')" -eq 1
 echo "build budget and benchmark preparation fixtures: passed"

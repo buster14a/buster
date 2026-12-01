@@ -11,9 +11,9 @@ frame slots. There is no IR and no liveness analysis. `src/buster/compiler/tier0
 
 - **The lowered typed stream:** the backend contract defined here, which #133's
   producer (`c_check_program_lower.c`, [the checker guide](c-checker.md)'s "Backend handoff") writes from checked C.
-- **Both paths:**
-  - `tier0_compile`, the vector path;
-  - `tier0_compile_scalar`, its twin and oracle.
+- **One compile path:** `tier0_compile`, the vector path. Its scalar twin, `tier0_compile_scalar`, was deleted (#2972):
+  `test-tier0` pins the code of its random programs with a frozen digest (`BUSTER_TIER0_TEST_DIGEST`, recorded where
+  the two paths agreed) and runs it natively against its interpreter and, with `--cross-check`, against clang.
 - **Objects in the frame:** local arrays, structs and unions at their alignments, to 2^30: past 16 bytes, in a
   realigned frame ("Realigned frames", below), and values that must live in memory, read and written as objects.
 - **Indirect calls,** through `r11`.
@@ -26,6 +26,11 @@ frame slots. There is no IR and no liveness analysis. `src/buster/compiler/tier0
 - **Stack-clash protection** (#177's `-fstack-clash-protection`, `Tier0Function.probe_stack`): a reservation of a page
   or more, a realigned frame's and each `ALLOCA` touch every page below rsp before rsp passes it, with Tier 1's records
   ([the frame guide](tier1-frame.md)'s "Stack-clash protection on request").
+- **Indirect branch tracking** (#3570's `-fcf-protection=branch`, `Tier0Function.branch_tracking`): after its passes,
+  `tier0_mark_branches` inserts an `endbr64` right after each direct call of a function that returns twice
+  (`twice_symbols`) and at each label whose address the code takes, and makes each jump table's jump `notrack jmp`;
+  every index into the records moves with them. The entry's `endbr64` is the emission's ([the checker
+  guide](c-checker.md)'s "CET's protection").
 - **Tail calls** (#147's musttail): a `TAIL_CALL` calls its row as the function's return, its arguments where the
   function's own arrived, the frame released before a jump ("Tail calls", below).
 - **Symbols reached otherwise than directly** (#136's item 4): through their GOT slots (a shared library's data, and a
@@ -146,7 +151,7 @@ The emitters rely on it: the prologue sets a frame pointer's rbp, probes through
 xmm15 before the parameters move, and doesn't save a register a parameter stays in; a call sets al and calls through r11; the epilogue loads the
 result before it pops the callee-saved registers.
 
-**Expressions** are in postorder, so each entry's last operand is the entry before it, and both paths read that
+**Expressions** are in postorder, so each entry's last operand is the entry before it, and the compile reads that
 operand's class from the entry before (its stack, and the entry's template key and variant). `tier0_validate` refuses
 an entry whose last operand has another class. A value left under a store of its class, as an increment's `DUP` leaves
 the old one under its `SET`, has it too, and is compiled right. A call reads its arguments' classes from the calls
@@ -201,6 +206,14 @@ table. The kinds are:
   read from its local's home, a register or a frame slot, into a register). `ir_lower`
   refuses a function with the flag (`IR_ERROR_UNSUPPORTED`), so that Tier 1 falls back to Tier 0, and the typed
   interpreter refuses it.
+- A `LOAD`, `STORE` or `SET` of any class (#3329: a vector's and a mask's too, whose bytes stay in the value's low
+  bits) may also carry `BUSTER_TYPED_ACCESS_VOLATILE` (#3310, bit 61, below the segment's bits), and so may a `COPY` of
+  a volatile aggregate (past its bytes, on each of the copy's pieces): an access of a volatile-qualified lvalue, which the C lowering marks where it marks a segment's override
+  (`check_lower_access`, and a bit-field unit's loads and stores, `check_lower_bit_override`), sending a volatile
+  global through its address and a `LOAD` or `STORE` rather than `GLOBAL` and `STORE_GLOBAL`. A function with one says
+  so (`Tier0Function.volatiles`, which the inliner propagates); validation and both compile paths strip the bit out of
+  line with the segment overrides (`tier0_segments_strip`), and Tier 0, which emits every access anyway, needs nothing
+  more. `ir_lower` makes it `BUSTER_IR_VOLATILE`, which no pass removes, merges or forwards.
 - `ATOMIC_RMW` (#1059), an atomic read/modify/write, pops an address (U64) and an operand of an integer `class` and
   pushes the object's old value of `class`: `value` its operation (`BUSTER_TYPED_RMW_ADD` for an addition, an exchange
   without it) and a C memory order, any of the six. Tier 0 defers it and emits `xchg` (an exchange) or `lock xadd` (an
@@ -221,7 +234,7 @@ table. The kinds are:
   the object, the class's bytes, a full barrier on x86-64 that every order takes, which leaves the old value in rax, the
   swap undone, and the old value extended as the class's load extends it. The producer compares it with the expected
   value for the success (in `I32` for a narrow class, which Tier 0's compares take). Its local counts as a use of it
-  where Tier 0 gives locals their homes (`tier0_count_references` and its vector twin), so that a pointer parameter
+  where Tier 0 gives locals their homes (`tier0_count_references_vector`), so that a pointer parameter
   whose only use is a compare-exchange's address keeps its incoming value (`test-ir-lowering` runs such functions
   natively against both interpreters). No consumer moves an access across it or drops it; `ir_lower` makes it a load of
   the local and the IR's `rmw ... cas`. The typed interpreter runs it as one thread does, as an `ATOMIC_RMW`. The C
@@ -360,9 +373,9 @@ without aggregates:
   in a callee-saved register or its slot, never an argument's register.
 - **The forwarded result's bytes:** `hidden_size` and `hidden_alignment`, the bytes of a result through a hidden
   pointer and their alignment's log2 (at most 2^30), which such a call writes, or 0. Tier 0 needs neither: `ir_lower`'s
-  slot for such a call's result and the interpreter's native calls take them. `hidden_copy` is the symbol of the
-  `memmove` that `ir_lower`'s copy of that slot calls past `BUSTER_TIER0_MAX_COPY_BYTES`, as the front end's copy of a
-  call's object would, or 0; Tier 0 calls nothing through it.
+  record of such a call's result size and the interpreter's native calls take them. `hidden_copy` is the symbol of the
+  `memmove` the front end registers for a copy of such a result past `BUSTER_TIER0_MAX_COPY_BYTES`, or 0; since #2820
+  nothing calls it (Tier 1 passes the pointer on in rdi, as Tier 0 does).
 - **The function's own result:** `result_size`, its bytes when it returns in registers, else 0. Every `RETURN` then
   returns the address of the bytes (U64), from which the epilogue loads the result registers while the frame they may
   be in is still there, and control reaches the function's end only through a `RETURN`. A result through a hidden
@@ -442,7 +455,7 @@ stack) and returns in st0; a struct of one returns in st0, and a struct of a `_C
   (`Tier0Frame.memory_area`: a slot per integer depth after the fixed slots, in a function with long double values). An entry
   loads its operands from their slots onto the x87 stack, computes, and stores its result into its slot, leaving the x87
   stack empty. Every F80 entry is deferred: emitted by `tier0_emit_x87` and counted by `tier0_count_x87`, an entry at a
-  time, as calls are. After emission, the bounded transfer pass below may keep a canonical single-use result across
+  time, as calls are. After emission, the bounded transfer pass below may keep single-use operands across
   consecutive entries; calls, joins and unsupported sequences retain the empty-stack convention.
 - **Its locals and parameters are objects** of 16 bytes aligned to 16, and its globals are reached through their
   addresses: there is no `GLOBAL`, `STORE_GLOBAL` or `SET_GLOBAL` of F80, and a front end reads a global with `LOAD` and
@@ -451,8 +464,10 @@ stack) and returns in st0; a struct of one returns in st0, and a struct of a `_C
   the value's slot: a front end's locals of the class, and its temporaries of it, objects of their own. A parameter's
   home is its incoming stack slot, whose place is a multiple of 16.
 - **Its constants** are an optional column of the function's (`x87_constants`, `x87_constant_count` values of two words:
-  the significand, then the sign and exponent), which `CONST F80` indexes. A constant is three immediate stores into its
-  slot.
+  the significand, then the sign and exponent), which `CONST F80` indexes. The object pipeline uses the same exact literal classifier as Tier 1.
+  A straight-line consumer loads its constant directly. A value that crosses a join or needs a writable home gets
+  a nonwaiting 16-byte copy into its private slot. Record-only callers can opt into the pool by setting
+  `pool_x87_constants` and resolving the corresponding `Tier0Code.literals` references.
 - **A function says whether it has long double values** (`Tier0Function.x87`: an entry of class F80, or a long double
   result), which its producer knows as it writes them. Only such a function has the slots, and only its compile looks
   for long double's entries: selection, measuring and the deferred entries' emitter are each written once with the flag
@@ -479,22 +494,16 @@ Each truncation restores the control word it changed, which the convention has c
 **Private transfers (#1387).** `tier0_x87_transfers` assigns a distinct token to each private F80 spill generation and
 counts its actual reloads through the typed stack's lifetimes. A destructive consumer admits a token only after one
 read; `DUP`, kept stores and values carried across labels or calls keep their homes when another use can follow.
-Arithmetic and widening conversions produce canonical results, and a copy or negation may carry that fact forward.
-Raw F80 loads, local-object reads and constant materialization retain their first transfer: their signaling-NaN and
-unsupported-encoding behavior is outside this optimization's proof. Deep-slot functions keep baseline emission.
+Deep-slot functions keep their memory homes.
 
-The shared `x87_transfer.c` planner examines regions of at most 64 records. It can replace a canonical private
-`fstpt` with `fld st(0)` and its sole subsequent `fldt` with `fstp st(0)` when that reload begins with the baseline x87
-stack empty. The two register copies preserve both original waiting points; one pair may be live, and the planner
-checks that intervening instructions never push physical depth past eight. Every arithmetic operation, source load,
-destination write and operand order stays in place. An independent symbolic replay validates the proposal before
-publication. Calls, control/environment operations, memory effects other than admitted x87 transfers, mandatory
-fences and unknown records end a region. Record counts and indices stay fixed, so entry rows, branches, relocations,
-separate scalar/vector measuring and frame metadata keep their existing contracts. A rejected plan or scratch
-allocation leaves the original records intact.
+The shared planner keeps a private store as a full-width `fst st(0)` and takes the value at its original reload
+with `fxch st(i)`. It checks the eight-register depth at every instruction and replays operand identities, memory
+accesses and the exit stack before accepting a region of up to 64 records. An unrepresentable order falls back to
+memory. Calls, control and environment operations, volatile accesses and unknown instructions bound the region.
+The record indices still name the original source and frame events.
 
 `test-tier0` checks direct destination stores, ordered subtraction/division chains, duplicate uses, both kinds of kept
-stores, raw-copy and fence fallbacks, and scalar/vector record equality. Native arithmetic fixtures compare all four
+stores, raw copies and fence boundaries, and scalar/vector record equality. Native arithmetic fixtures compare all four
 rounding modes and all three supported precision settings with explicit full-width C intermediates, including result
 bytes, exception flags, empty-stack state and preserved control words. A driver fixture also checks that a pending
 unmasked x87 exception does not trap at a literal before an intervening volatile store.
@@ -600,6 +609,9 @@ builtins on vectors, as on structs, call libatomic's generic functions.
   past the value's are then unspecified, as a narrow integer's register's are; a constant of zeros by `vpxord` and a
   store, any other by its words as immediates (`mov qword` of a sign-extended imm32, or two `mov dword`; a constant of
   4 bytes its word whole, of which its bytes are the low half); `DISCARD` and `JUMP_VALUE` nothing.
+- A vector `LOAD`, unary `X86` row and `SET` in sequence share the row's `VECTOR(0)` register when each width fits
+  the target. The load and store each access their own exact width. The entries use their ordinary slots when the
+  row or store is a branch target, or when any of the three entries needs a deep stack window.
 - **Calls pass and return them as aggregates,** as `__int128`'s: an argument is an object passed by its address
   (`argument_sizes` its bytes), a call's result comes back into its result object, and a function returns one by its
   object's address (`result_size`), each in one vector register whole as the convention places it (an XMM, YMM or ZMM
@@ -825,14 +837,13 @@ opmask registers an EVEX form may take as a write mask) and whose deeper ones li
   effects and depths don't change; its own stack's depth before each entry is a column of its own
   (`Tier0Entries.mask_depths`), each entry's effect from its shape's operands and result of the class or its row's
   (`tier0_mask_effect`), their exclusive prefix sums 64 entries at a time (`tier0_vector_mask_depths`, an `X86` entry's
-  effect from its row, as the calls' are) with the scalar twin `tier0_mask_depths_scalar`, made only for a function
-  that says it has masks. No mask entry absorbs or is absorbed: no template of the class has a fused variant. The stack
-  retains its own byte-depth bound (`BUSTER_TIER0_MAX_MASK_DEPTH`): both paths refuse a function an entry of which finds 240
+  effect from its row, as the calls' are), made only for a function that says it has masks. No mask entry absorbs or
+  is absorbed: no template of the class has a fused variant. The stack retains its own byte-depth bound
+  (`BUSTER_TIER0_MAX_MASK_DEPTH`): the compile refuses a function an entry of which finds 240
   masks or more on it (`TIER0_ERROR_DEPTH`, which the C driver reports as more values live at once than Tier 0's deep
-  slots take), since the column is of bytes. The vector path's sums are bytes too, the depths modulo 256 (a block's own
-  sum among them, which rows of many mask operands take past an int8's range), exact below 256; and as an entry pushes
-  one mask at most, the first entry past the bound finds it exactly, so that the highest byte refuses what the twin
-  refuses.
+  slots take), since the column is of bytes. The sums are bytes too, the depths modulo 256 (a block's own sum among
+  them, which rows of many mask operands take past an int8's range), exact below 256; and as an entry pushes one mask at
+  most, the first entry past the bound finds it exactly, so that the highest byte refuses it.
 - **The kinds:** `CONVERT` to a mask from an integer class (its value's low bits, as C converts it to the unsigned
   integer of the mask's width: a narrower one extended first by its signedness, `tier0_mask_extension`) and from one to
   an integer class (as C converts that unsigned integer), `value` the mask's bytes either way; `LOAD`, `STORE` and `SET`
@@ -889,19 +900,18 @@ whose mask operands its records move into opmask registers from their integers, 
 takes and gives them in the class instead, the moves Tier 0's conversions at C's integer boundary
 (`check_lower_x86_row_builtin`), where the unit's target has AVX-512 BW and DQ.
 
-`test-tier0`'s masks check (`tier0_mask_test.c`) runs random programs over the class natively, on both paths and both
-encoders, linked with a callee whose masks fill k1 to k7, against a stack machine of its own and, for the programs
-without rows or objects, the typed interpreter: masks of every width loaded, converted from every integer class and
-from calls' results and back, in frame objects, under `DUP`, `STORE`'s kept value and `?:`, chains past k7 (where the
-logic meets masks in their slots, the stack up to 32 deep), calls with masks live and past k7, rows by role (with
-scratch registers, from and to integers, past k7) and by number. A zero-masked vector move whose decoration is a role,
-and a `vaddps` rounding down beside `MASK(0)` (the decoration 0xa8, FS's override and zeroing in a 32-bit record), run
-under no live mask and under seven, against C. At the bound, 239 masks live at once compile alike and run against C
-and the interpreter, 240, 256 and 257 are refused alike, and 239 summed by rows of seven mask operands, one block of 64
-entries of which ends 182 masks below its start (past an int8's range), compile alike and run against C. And each of
-the class's rules is refused, with
-its valid neighbours taken: the 16- and 32-bit modes' six segment overrides' bits as decorations, and 64-bit mode's FS
-and GS forms, among them, with the encoder's rule that no form a row may have takes bits 3 or 4 in 64-bit mode.
+`test-tier0`'s masks check (`tier0_mask_test.c`) runs random programs over the class natively, linked with a callee
+whose masks fill k1 to k7, against a stack machine of its own and, for the programs without rows or objects, the typed
+interpreter: masks of every width loaded, converted from every integer class and from calls' results and back, in frame
+objects, under `DUP`, `STORE`'s kept value and `?:`, chains past k7 (where the logic meets masks in their slots, the
+stack up to 32 deep), calls with masks live and past k7, rows by role (with scratch registers, from and to integers,
+past k7) and by number. A zero-masked vector move whose decoration is a role, and a `vaddps` rounding down beside
+`MASK(0)` (the decoration 0xa8, FS's override and zeroing in a 32-bit record), run under no live mask and under seven,
+against C. At the bound, 239 masks live at once compile alike and run against C and the interpreter, 240, 256 and 257
+are refused alike, and 239 summed by rows of seven mask operands, one block of 64 entries of which ends 182 masks below
+its start (past an int8's range), compile alike and run against C. And each of the class's rules is refused, with its
+valid neighbours taken: the 16- and 32-bit modes' six segment overrides' bits as decorations, and 64-bit mode's FS and
+GS forms, among them, with the encoder's rule that no form a row may have takes bits 3 or 4 in 64-bit mode.
 
 ## Conversions between U64 and floating values (#136's item 5)
 
@@ -954,7 +964,7 @@ them. So it takes only the depths where the register form has no room.
 A stack's values fit its depth table up to 15 integer ones (14 in a function with a frame pointer, whose rbp is the
 table's last) and 16 floating ones. Past that, they live in the frame's deep slots, 8 bytes per depth of each stack,
 value d in slot d (`Tier0Frame.deep_area`). Selection finds such a function as before, by the depths its entries'
-registers reach (`TIER0_ERROR_DEPTH`), and `tier0_select_deep` takes it on from there, shared by both paths: code within
+registers reach (`TIER0_ERROR_DEPTH`), and `tier0_select_deep` takes it on from there: code within
 the tables doesn't pay for it.
 
 **Where values are.** At each entry's start, a stack's values are where its depth says: all in their registers up to the
@@ -963,8 +973,8 @@ whichever way control arrives.
 
 **Deep entries.** An entry is deep on a stack when its start and its exit (a `JUMP_VALUE`'s at its target, which its
 value is on) are on the two sides of that line, or when it uses the stack's registers where the stack is past it or
-reaches past the table (a template's reach, as selection reads it, or a deferred emitter's). A deep entry is deferred,
-in both paths (`tier0_emit_deep`):
+reaches past the table (a template's reach, as selection reads it, or a deferred emitter's). A deep entry is deferred
+(`tier0_emit_deep`):
 
 1. if the stack's values were in their registers, it stores them into their slots;
 2. it loads the values it reads (its window: 2 at most, below its depth, from the template's register sources, or the
@@ -1035,16 +1045,15 @@ times clang -O0's (1.16 for the larger shape's), with run times about the same.
 
 An object aligned past 16 bytes, or a call whose outgoing area is (`AbiCall.stack_alignment_log2` past 4: a struct or
 union aligned past 16 on its stack), needs a frame whose rsp is aligned past the 16 bytes the convention keeps.
-`tier0_frame_alignment` finds the most any of them needs, once per function, before selection: every object's (an
+`tier0_frame_alignment_vector` finds the most any of them needs, once per function, before selection: every object's (an
 aggregate parameter that keeps its incoming bytes rather than living in the frame is aligned to 16 at most, so it
-changes nothing) and every call's area. The vector path's twin, `tier0_frame_alignment_vector`, reads the objects'
-alignments 16 locals at a time, under the mask of the locals with sizes, and the calls' 4 at a time, each one's byte
-of the 16 an `AbiCall` takes. Past 16 bytes, the frame is realigned to it (`Tier0Frame.alignment_log2`, at most 2^30,
-the objects' limit). A function with x86's `force_align_arg_pointer` (#1447, `Tier0Function.realign_stack`, LLVM's
-`stackrealign`) is realigned to 16 bytes at least, whatever its objects need, since its caller (an interrupt handler,
-code of another ABI) may have left rsp misaligned: its objects are then aligned whatever rsp was, and its incoming
-stack arguments stay rbp's. ir_lower refuses such a function, so that Tier 1 falls back to Tier 0's frame. The
-realigned frame:
+changes nothing) and every call's area. It reads the objects' alignments 16 locals at a time, under the mask of the
+locals with sizes, and the calls' 4 at a time, each one's byte of the 16 an `AbiCall` takes. Past 16 bytes, the frame is
+realigned to it (`Tier0Frame.alignment_log2`, at most 2^30, the objects' limit). A function with x86's
+`force_align_arg_pointer` (#1447, `Tier0Function.realign_stack`, LLVM's `stackrealign`) is realigned to 16 bytes at
+least, whatever its objects need, since its caller (an interrupt handler, code of another ABI) may have left rsp
+misaligned: its objects are then aligned whatever rsp was, and its incoming stack arguments stay rbp's. ir_lower refuses
+such a function, so that Tier 1 falls back to Tier 0's frame. The realigned frame:
 
 - **The prologue:** rbp pushed and pointed at the push, as a frame pointer's; the callee-saved pushes; the reservation
   (`sub rsp, size`); then `and rsp, -alignment` (imm8 to 128 bytes, imm32 past it). Rounding after the reservation
@@ -1077,15 +1086,15 @@ which its caller does align its slot to, is copied the same way rather than trus
 arguments may be aligned past 16 (`incoming_variadic`'s stack alignment, which raises its incoming area's); its
 `va_arg` recipes align each argument they read as before.
 
-**At no cost to the rest.** `tier0_frame_alignment` and its twin are out of line and read the objects' alignments (in a
-function with objects) and every call's stack alignment, in loops kept rolled (the scalar twin's kept scalar too):
-clang's unrolled copies spread the few iterations a function takes over many instruction cache lines, which the
-per-entry passes evict between functions. Both selections take the frame's alignment as a constant
-(`tier0_select_entries` and `tier0_select_vector_entries`, as the memory classes' `memory`): a function without a
-realigned frame or the memory classes has main's loops, and one with either takes the out-of-line copy. The realigned
-prologue's records come from a cold helper (`tier0_emit_realignment`). A function without such objects or calls has the
-frame, the prologue, the epilogue and the code it had before: `sqlite3.c`'s objects and c-testsuite's 220 programs'
-are the same bytes as main's, by both paths. [Measurements](#measurements) has `benchmark-backend`'s.
+**At no cost to the rest.** `tier0_frame_alignment_vector` is out of line and reads the objects' alignments (in a
+function with objects) and every call's stack alignment, in loops kept rolled: clang's unrolled copies spread the few
+iterations a function takes over many instruction cache lines, which the per-entry passes evict between functions.
+Selection takes the frame's alignment as a constant (`tier0_select_vector_entries`, as the memory classes' `memory`): a
+function without a realigned frame or the memory classes has main's loops, and one with either takes the out-of-line
+copy. The realigned prologue's records come from a cold helper (`tier0_emit_realignment`). A function without such
+objects or calls has the frame, the prologue, the epilogue and the code it had before: `sqlite3.c`'s objects and
+c-testsuite's 220 programs' were the same bytes as main's when this went in. [Measurements](#measurements) has
+`benchmark-backend`'s.
 
 ## Tail calls (#147)
 
@@ -1129,7 +1138,7 @@ refuses `FRAME_ADDRESS`, and the typed stream's interpreter has no model of one.
 `test-tier0`'s "tail errors" break each of these rules once. Its "tail calls" (`tier0_tail_test.c`) compiles a
 tail-calling function per aggregate fixture ("Structs and unions by value") in five frames: none, a frame pointer that
 an `ALLOCA` moves rsp under, saved registers across a call, a realigned frame, and a realigned frame with a base. Each
-is compiled by both paths, encoded by both encoders and run from a driver, and the probe it jumps to must find:
+is compiled, encoded and run from a driver, and the probe it jumps to must find:
 
 - each argument where its location says;
 - the driver's slots past the arguments as the driver stored them;
@@ -1139,11 +1148,11 @@ is compiled by both paths, encoded by both encoders and run from a driver, and t
 What the probe returns must reach the driver, through the hidden pointer too.
 
 Its "forwarded calls" (#2684) make the hidden fixture's function, in each of the five frames, a call that passes the
-function's own hidden pointer on (`BUSTER_TIER0_RESULT_HIDDEN`) and a `RETURN` of parameter 0 after it: both paths
+function's own hidden pointer on (`BUSTER_TIER0_RESULT_HIDDEN`) and a `RETURN` of parameter 0 after it: the code
 must load rdi from parameter 0's home right before the call, with no `lea` into it, and the probe, which now runs in
 the function's frame, must find the driver's hidden pointer in rdi and its arguments where their locations say; the
 bytes it writes there must reach the driver, and rax must return the pointer. Then each of the call's rules is broken
-once, which `tier0_validate` and both compile paths refuse as metadata.
+once, which `tier0_validate` and the compile refuse as metadata.
 
 ## Preserving frames (#147)
 
@@ -1282,6 +1291,65 @@ the error code below them. There is no call's return address. So:
   Every register must come back, and the direction flag set again. The handlers record the frame's rip, rsp and cs, the
   error code, and a cleared direction flag. They also make calls, use floating point, realign their frame and allocate.
 
+## The upper vector state (#3335)
+
+A legacy SSE instruction keeps its destination's bits above 127, and while the
+upper state is dirty the 9700X makes it wait for the register's old value:
+#2755's record measured 6.0 cycles an element against 1.07 in a clean state
+(docs/tier1.md's "The upper vector state", #2830). At a target with AVX
+(`Tier0Function.avx`, which the lowering gives from its target's features)
+Tier 0 keeps the state clean as clang's code does, with Tier 1's pieces
+(`x86_upper_state.c`):
+
+- **`vzeroupper` on the way out.** Where a function's code names ymm0 to ymm15
+  or zmm0 to zmm15 (`x86_upper_dirty`), `Tier0Function.zero_upper` puts a
+  `vzeroupper` right before each call (after `al`; none before an asm body's
+  records), before each musttail call's teardown and before the epilogue's,
+  so that the unwind tables still find the teardown right before the `ret` or
+  the jump (`unwind_tier0_frame_tails`). None goes where a ymm or zmm argument
+  (`tier0_call_wide`; a musttail call's are its function's parameters,
+  `tier0_parameters_wide`) or result (`tier0_result_wide`) is live, and none
+  in a preserving function (#147), whose frame keeps the upper halves for its
+  caller. Each emitter counts its `vzeroupper` with its records, so that both
+  paths' measures stay exact. Only a function with vector values or an asm body
+  can be dirty (`tier0_upper_possible`): Tier 0's own vector moves go through
+  zmm16 and past on the EVEX path, and its scalar records name xmm registers
+  alone. `tier0_compile` predicts it from the operation rows (one that takes
+  or gives a 32- or 64-byte vector, `tier0_upper_likely`), checks the
+  prediction on the records and compiles again only where it was wrong; any
+  other function compiles once, as before.
+- **VEX forms.** `tier0_vex` rewrites the finished records' legacy SSE forms
+  as their VEX twins, one record for one, so that no index into the records
+  changes: Tier 1's pairs (`BUSTER_X86_VEX_TWINS`) and Tier 0's own past them
+  (`BUSTER_X86_VEX_TWINS_TIER0`: its copies' `movq` both ways and the halves'
+  `movhps`). A function with an asm body keeps its legacy records. Each twin
+  computes its legacy form's low 128 bits and zeroes the rest, which no later
+  record of Tier 0's reads; `test-tier1-emit` runs each pair natively.
+  The scan reads 32 records a step with no gather (`x86_vex_find`, #2874):
+  their forms four records a load, and each form's entry from the table's
+  192 rows from `movss`'s, which hold every legacy form with a twin, in six
+  registers. Its first form gathered the forms and then their entries, two
+  gathers every 16 records: `tier0` 0.15 ms more on `-c sqlite3.c` (the
+  9700X), the same objects.
+
+The issue's kernel at `-march=znver5`:
+
+```
+sum16:   … {evex} vaddss %xmm2, %xmm0, %xmm0; vzeroupper; mov %rbp, %rsp; pop %rbp; ret
+callit:  … vmovss %xmm0, 968(%rsp); vzeroupper; call ext@PLT; vmovss 968(%rsp), %xmm0; vzeroupper; …
+pass256: (returns __m256 in ymm0) no vzeroupper
+callwide: (passes __m256 in ymm0) no vzeroupper before the call, one before the ret
+```
+
+`test-tier0` compiles half its generated programs at an AVX target (on a host with it),
+runs them natively against its interpreter and checks that no legacy record
+with a twin is left, and half of those with `zero_upper` forced (a
+`vzeroupper` at every exit); its vectors check compiles every function at its
+transport's target (AVX but for the SSE2 transport's) and checks each
+`vzeroupper`'s place against that rule (`tier0_test_vector_upper`);
+`test-emitted-code` verifies the frames of every third round's programs with
+`zero_upper` forced.
+
 ## Symbols outside the image
 
 `GLOBAL`, `GLOBAL_ADDRESS`, `STORE_GLOBAL` and `SET_GLOBAL` name a symbol, and `Tier0Function.symbol_access` says how the
@@ -1303,13 +1371,17 @@ code reaches it (`BUSTER_TIER0_ACCESS_*`):
   an executable.
 - **The column is per unit:** one array serves every function. The producer (`check_program_emit`) fills it from what
   the unit defines, as clang's `-fPIE` does: a symbol the unit doesn't define through the GOT, and a thread-local by
-  local-exec where the unit defines it and by initial-exec where it doesn't.
+  local-exec where the unit defines it and by initial-exec where it doesn't. Position-independent code's (`-fPIC`'s,
+  #2101) reaches through the GOT every symbol another module may preempt, the unit's own definitions of external
+  linkage and default visibility among them, as clang's `-fPIC` does; its thread-locals' accesses are calls the lowering
+  makes (the checker's guide's "Position-independent code"), and the column says initial-exec of any it left.
 - **How:** fusion keys an entry of a symbol that isn't direct by one of Tier 0's own kinds, past the stream's
   (`BUSTER_TIER0_KIND_GOT`, `_LOCAL_EXEC` and `_INITIAL_EXEC`, four each, in the global kinds' order:
   `tier0_access_kind`). Their templates load the slot into R0, the register free above the operand (beside a floating
-  one too), then make the access through it. The vector path finds a block's global entries by compares, reads their
-  symbols' accesses from the column (they are few, as the calls are), and keys each access's lanes by a `vpermb` of its
-  table; without the column it does nothing. A template's reference kind and field are in its summary (`fixup_kind`,
+  one too), then make the access through it. The vector path lists the global entries of each 64 by compares, reads
+  their symbols' accesses from the column an entry at a time in a loop of their own before fusion's blocks
+  (`tier0_vector_global_accesses`, #2874), and keys each access's lanes in a block by a `vpermb` of its table; without
+  the column it does nothing. A template's reference kind and field are in its summary (`fixup_kind`,
   `fixup_field`), so a thread-local's address takes its `TPOFF32` in an immediate.
 - **No fusions:** these kinds take no fused local or constant, whose value would need a second free register. A constant
   stored through the GOT could be an immediate, but its properties would be a row past the vector fusion's sixteen,
@@ -1336,7 +1408,7 @@ addend 0, in record order. An indirect call is `call r11`, with none, and an ind
 register.
 
 **The labels' records** (`label_records`, one per entry of `label_entries`): the first record of each label whose
-address the code takes, from the positions both paths compute; equal in both, as the tests compare.
+address the code takes, from the positions measuring computes.
 
 ## The design
 
@@ -1426,8 +1498,13 @@ rbp for the rare deeper expressions. The floating one is xmm0 to xmm15.
 This is what beats clang -O0, which loads and stores every local at every use. The counting loop for `s += i` compiles
 to `xor edx, edx; xor ecx, ecx; mov eax, ecx; cmp eax, edi; jge; add edx, ecx; inc ecx; jmp`.
 
-**The frame pointer.** A function with any of the stack's kinds has one, which both paths derive from its entries in
-selection:
+With the experimental `--tier0-inline-shapes`, the inliner checks these same home-assignment passes on its speculative
+result and its expanded loop callees before accepting a splice (#2841). A surviving callee local referenced in a
+backward-edge range must retain a register home if it had one outlined. Otherwise it retries with loop callees kept
+out of line, still inlining straight-line wrappers. This leaves the allocator's ranking and the default splice
+unchanged; [the inlining design](tier0-inlining.md) records the check and the remaining runtime acceptance.
+
+**The frame pointer.** A function with any of the stack's kinds has one, which selection derives from its entries:
 
 - the prologue pushes rbp first and sets it to rsp, and rbp leaves the depth table (14 integer depths) and the homes;
 - an allocation moves rsp, so every slot, object and call's save is addressed from rbp (`Tier0Frame.base` and `bias`):
@@ -1476,9 +1553,9 @@ Expansion is copy and patch:
 4. one 64-byte store at the entry's place, overwritten past its records by the next entry.
 
 **Deferred entries** go to `tier0_emit_deferred`, which writes their records at the places measuring reserved. The
-vector path's measuring counts a call's records with `tier0_count_deferred`, in one pass from its last argument back
-(an argument's register is its stack's depth less the arguments after it), from their locations and the cycles of its
-parallel move, without emitting it; the scalar path runs the emitter to count, which checks the count:
+measuring counts a call's records with `tier0_count_deferred`, in one pass from its last argument back (an argument's
+register is its stack's depth less the arguments after it), from their locations and the cycles of its parallel move,
+without emitting it; `test-tier0`'s programs check that the emitter writes as many:
 
 - Calls: saves, stack arguments, the register arguments by a parallel move, al for a variadic call, the call, the
   result moved, the restores. An indirect call's callee joins the parallel move, into r11, which no argument and not
@@ -1509,9 +1586,23 @@ parallel move, without emitting it; the scalar path runs the emitter to count, w
   same rule (#221). Every form the emitter writes has `x86_semantics.c`'s effects, which `test-tier0` checks on every
   record it compiles but the X86 entries'.
 
-## The two paths
+**The calls' memo (#2874).** A call's records follow from its depths, its arguments' classes and locations, whether it
+is indirect or variadic (and al's count), whether a vzeroupper comes before it (#3335), its result's stack and the save
+area. Nothing else feeds them in a function
+without the memory classes' values, masks, aggregate arguments, deep entries or a setjmp's snapshots, for a call to no
+asm body with no result object and of six arguments or fewer. Measuring takes such a call's records from a table of the
+thread's (`tier0_call_memo_find`), keyed by one 512-bit vector of those inputs: the header, the arguments' locations as
+`AbiLocation` has them, and their classes, hashed by vector multiplies. A key's first call runs `tier0_emit_call` on a
+frame whose save area is at rsp + 0. Every call with the key then writes the kept records, four a masked store
+(`tier0_call_memo_write`), and puts in their saves and restores (its first and last ones) the frame's base and the
+area's offset and bias, and in its call record's reference its callee. The records are the emitter's either way. A call
+with no key, or a full table, takes `tier0_count_deferred` and `tier0_emit_deferred` as before. On `sqlite3.c` the
+table takes `tier0` from 5.032 to 4.774 ms on the 9700X, every object byte for byte the same ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-calls-memo-2874-2026-11-23)).
 
-**The vector path** finds the fusions, effects and depths 64 entries at a time:
+## The compile path
+
+`tier0_compile` finds the fusions, effects and depths 64 entries at a time (the front, `tier0_vector_front`):
 
 1. **P0:** each value's predicates as bitsets (fits an imm32, a shift count, zero, a SIB scale, its product with the
    entry before fits, equal to the value three back).
@@ -1530,10 +1621,12 @@ parallel move, without emitting it; the scalar path runs the emitter to count, w
 
 The passes' bitsets are one push and one clear. A function of a few entries pays for its entries, not for whole blocks:
 P0 stops at the last entry, and P4's scan takes as many log steps as its block has entries (#2972). The block's sum is
-read only for a block followed by another, which is full.
+read only for a block followed by another, which is full. P2 runs only in a function with a kind it fuses at (`LOAD`,
+`SET`, the branches, `SET_LOCAL`), and P3's absorption only where P1 or P2 absorbed an entry: otherwise P4 sums the raw
+effects (#2972).
 
-The property tables are built from the template slots, so both paths follow one table; `tier0_initialize` refuses a
-table on which they could disagree.
+The property tables are built from the template slots; `tier0_initialize` refuses a table the slots would disagree
+with.
 
 The passes after fusion work 8 entries at a time, on a 64-bit **word** per entry: everything they read of its template
 (the template's index, length, required depth and reaches, its branch, reference and choice records, the choice's
@@ -1542,38 +1635,46 @@ homes, and whether its four cases' words differ in the template alone (uniform).
 
 1. **Selection** gathers each entry's word from its slot's (`vpgatherdq`, from the slot table's 32,768 words). The
    depth checks are masks, the depths each stack reaches lane maxima, the kept templates' words are ORed together
-   (their fixed rdx) and the unsupported lanes collected, so that a block takes no branch but on a deferred entry,
-   whose touches (a call's saves, division's fixed registers) are taken an entry at a time. The first unsupported
-   entry is looked for only when there is one, in a compile that fails.
-2. **Homes:** the references' count takes the referring entries of 64 at a time as a mask (`vpshufbitqmb` of their
-   kinds in the four kinds' bitset), then a count per set bit, without a branch per entry. The greedy loop gives the k-th local of
-   a kind that takes a register (not in one yet, its address not taken, referenced) the k-th free register of its
-   kind: the caller-saved registers in depth order, then the callee-saved ones to a local referenced twice or more
-   (those come first in the order), or the XMM registers. So for up to 64 locals the vector path needs no order:
-   each such local's rank among its kind's, counted by vector compares 16 locals at a time, picks its register from
-   the free registers' list (`vpermd`), and its home is a masked store. Where no local can take a register, the lists
-   and ranks are skipped. Past 64 locals, and for the scalar twin, only
-   each kind's first 16 eligible locals can take a register. `tier0_register_locals_vector` filters 16 locals at a
-   time by eligibility and the current smallest retained count, then inserts a candidate into 16 register lanes by
-   comparisons and permutations. Equal counts keep the earlier local, as the old stable full sort did. Its scalar
-   twin maintains the same bounded prefixes with at most 16 moves per insertion. Both take linear time in the locals,
-   including increasing counts and builtin recipes' alternating counts (#664), and hand the unchanged greedy register
-   assignment at most 32 identities in fixed scratch storage. No local-sized order array is allocated.
-   `test-tier0` checks both prefixes and the complete homes/save masks against the full stable order and original
-   greedy policy, with guarded columns through 100,000 locals, arbitrary unsigned counts, ties and unavailable
-   registers. Small cases also compare that order with the former insertion sort. The frame's slots go to a mask of the locals
-   that need one, from the homes, the references and the flags, 16 at a time, and the prologue's records are counted
-   rather than emitted twice.
-   [The frozen #664 qualification](https://github.com/buster14a/buster-performance/tree/4df43f7d7a685133b6beade655d9e9a306947081/docs/measurements/unclaimed-perf-2026-10-28/issue-664/target/README.md)
-   compares `bc1b4861` with `be441ff8`: doubling the generated popcount input from 4k to 8k calls grows Tier 0 time
-   3.74 times before and 1.99 times after the change, with byte-identical objects and independent runtime checks.
-   Ordinary SQLite and vector-backend controls are near-neutral; the scalar twin's measured cost is retained in
-   the record. These timings apply to those frozen revisions, rather than later rebased source.
+   (their fixed rdx) and the unsupported lanes collected, and the deferred entries are listed (`vpcompressd`), so
+   that a block takes no branch. The listed entries' touches (a call's saves, division's fixed registers) are then
+   taken an entry at a time, in a loop of their own: inside the blocks' loop, its end at each block's last deferred
+   lane mispredicted, and the blocks behind it waited (#2874). Each block's words are gathered while the block
+   before it is worked on, and carried (`tier0_select_words`, #2874: 0.04 ms of `tier0` on `-c sqlite3.c`). The
+   first unsupported entry is looked for only when there is one, in a compile that fails.
+2. **Homes:** the references' count takes the referring entries of 64 at a time as a mask (`vpshufbitqmb` of their kinds
+   in the four kinds' bitset), then a count per set bit, without a branch per entry. The greedy loop gives the k-th
+   local of a kind that takes a register (not in one yet, its address not taken, referenced) the k-th free register of
+   its kind: the caller-saved registers in depth order, then the callee-saved ones to a local referenced twice or more
+   (those come first in the order), or the XMM registers. So for up to 64 locals the vector path needs no order: each
+   such local's rank among its kind's, counted by vector compares 16 locals at a time, picks its register from the free
+   registers' list (`vpermd`), and its home is a masked store. Each list is its candidates in the tables' orders
+   compressed by the mask of the free ones (`vpcompressd`), and the callee-saved registers taken are the first that
+   many free ones (`pdep`): nothing of them goes through memory (#2874). Where no local can take a register, the lists
+   and ranks are skipped. Past 64 locals, only each kind's first 16 eligible locals can take a register.
+   `tier0_register_locals_vector` filters 16 locals at a time by eligibility and the current smallest retained count,
+   then inserts a candidate into 16 register lanes by comparisons and permutations. Equal counts keep the earlier local,
+   as the old stable full sort did. It takes linear time in the locals, including increasing counts and builtin recipes'
+   alternating counts (#664), and hands the unchanged greedy register assignment at most 32 identities in fixed scratch
+   storage. No local-sized order array is allocated. `test-tier0` checks the prefixes and the complete homes/save masks
+   against the full stable order and original greedy policy, with guarded columns through 100,000 locals, arbitrary
+   unsigned counts, ties and unavailable registers. Small cases also compare that order with the former insertion sort.
+   The frame's slots go to a mask of the locals that need one, from the homes, the references and the flags, 16 at a
+   time, and the prologue's records are counted rather than emitted twice. [The frozen #664
+   qualification](https://github.com/buster14a/buster-performance/tree/4df43f7d7a685133b6beade655d9e9a306947081/docs/measurements/unclaimed-perf-2026-10-28/issue-664/target/README.md)
+   compares `bc1b4861` with `be441ff8`: doubling the generated popcount input from 4k to 8k calls grows Tier 0 time 3.74
+   times before and 1.99 times after the change, with byte-identical objects and independent runtime checks. Ordinary
+   SQLite and vector-backend controls are near-neutral; the scalar twin's measured cost is retained in the record. These
+   timings apply to those frozen revisions, rather than later rebased source.
 3. **Measuring** resolves a home-dependent word to its homes' case. Which of up to 64 locals are in registers is one
    mask, of which a lane's case is a shift (`vpsrlvq`); past 64 locals, a local's home comes from four registers by
    `vpermt2q` for up to 32 locals, or by a gather past that. A uniform slot's case is added to the template; another's
-   word is gathered. The lengths come from the words, or a deferred entry's from its count, and the positions are
-   their prefix sum in registers.
+   word is gathered. Each deferred entry's length comes first, from the thread's table of calls or its count, in a
+   loop of its own over selection's list of them; then a template's length comes from its word, and the positions are
+   the lengths' prefix sums in registers, a block at a time from a carry, in a loop with no branch on its words (#2874).
+   A function with deep entries, which selection's list lacks, lists them in the words' loop, counts them after it and
+   sums the positions in a third loop. Splitting measuring and selection so, with the calls' effects on the stacks
+   counted 64 argument classes at a time in fusion, took `tier0` 0.33 ms less on `sqlite3.c` (the 9700X, the same
+   objects); taking selection's list and the positions in the words' loop, 0.065 ms more.
 4. **Emission** computes the hole blocks of 8 entries in vectors. K, the scale and the locals of A and B come from a
    `vpermt2q` over this block's values and the last block's; A and B from the homes' registers; the registers around
    each depth from two 32-entry windows by `vpermt2d`. Four `vpermt2q` interleave them into four registers of two
@@ -1581,17 +1682,52 @@ homes, and whether its four cases' words differ in the template alone (uniform).
    to its hole indices for the second block of a register, one `vpermb`, one blend and one 64-byte store. A lane of an
    absorbed or deferred entry, or past the last, stores too; the later lanes, the deferred entries and the epilogue
    write over it. The choice requests are compressed into their columns (`vpcompress`), their contexts read from the
-   expanded records. The branches, then the references and the deferred entries, follow in entry order by their masks'
-   bits.
+   expanded records. The branches, then the templates' references, follow in entry order by their masks' bits. A
+   template branch's target goes in as its entry (with a bit no record index has), and its position takes its place
+   once every block is done, 16 targets a gather (`tier0_branch_targets`): one gather of the positions a block, with or
+   without a branch in it, cost more (#2874). The
+   deferred entries are written after the blocks, in order, from measuring's list, each over what the lanes stored at
+   its place; their references go to a column of their own and then into the templates' by instruction, from the end,
+   so that the references stay in the entries' order (#2874). A function with deep entries writes its deferred
+   entries in the blocks' loop, as before, since their branches and choice requests go with the templates'.
 
 The immediates' choice is one `x86_choose_forms` over every request, and each chosen form is applied from a byte per
 form (its immediate's size, and whether it takes no operands or its destination twice) to the record's two 8-byte
 halves, without a branch.
 
-**The scalar path** (`tier0_compile_scalar`) does the same an entry at a time, with each rule in plain code. Selection
-looks each entry's slot up, homes select the bounded register candidates, measuring counts a deferred entry's records by running its emitter,
-and emission builds each record field by field from the templates' specifications, not from their compiled bytes. It
-chooses with `x86_choose_forms_scalar` and applies each choice with `x86_choice_instruction`.
+**The scalar twin is gone (#2972).** `tier0_compile_scalar` did the same an entry at a time, and the tests compared the
+two paths' code function by function. It was deleted by the owner's decision on #2972: the vector path was 2.1 times
+faster over the corpora's real compiles but slower on functions of one entry, and closing that would have taken every
+vector pass batching several functions in a block. The tests now check the code itself: `test-tier0`'s programs' code
+folds into a frozen digest (`BUSTER_TIER0_TEST_DIGEST`, recorded where the two paths agreed), runs natively against
+the interpreter and, with `--cross-check`, against clang; the other checks validate their records and run them. The
+gates and the deletion's measurements are in [the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-tier0-compile-2972-deletion).
+
+**A batch of functions (#2874).** A function's compile is a job (`Tier0Job`): its entries' columns, its frame, its
+homes, its choice requests and its code, which its passes hand one another. After fusion's columns there are five
+passes, each a function of the job:
+
+1. the front, with selection (`tier0_job_front`, `tier0_job_select`);
+2. the homes and the frame (`tier0_job_homes`);
+3. measuring, and the room for the choice requests and the code's columns (`tier0_job_measure`);
+4. emission (`tier0_job_emit`);
+5. the immediates' forms, and what the code keeps (`tier0_job_finish`, `tier0_job_records`).
+
+`tier0_compile_batch` compiles several functions together: each pass runs over every function of a batch before the
+next pass (`tier0_run_jobs`). `tier0_compile` is a batch of one function, through the same passes. A batch is at most 32 functions, and takes no more once it holds
+2,048 entries, so that its columns stay in the first cache levels from one pass to the next. A function compiled
+twice over (`tier0_compile_upper`) or from a stripped copy (`tier0_compile_segments`) takes `tier0_compile`'s path
+alone, in its place among the others: those are rare. A function that fails in a batch leaves what it pushed to the
+output arena there, since the others' columns come after its own, where `tier0_compile` pops it.
+
+The order is for the processor's front end. A function's compile walks about 44 KB of code, where the first-level
+instruction cache holds 32 KB: a function at a time, each pass's code was fetched and decoded again for every
+function, and on the 9700X a third of Tier 0's dispatch slots on `sqlite3.c` had no uop to take ([the
+census](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-causes-2874-2026-11-23)).
+The C driver gives Tier 0 a window's bodies together (`check_program_emit_code_half`). `tier0` went from 3.97 to
+3.66 ms on `sqlite3.c`, every object the same; with the limit at one function, the same executable reads 3.99
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-batches-2874-2026-11-23)).
 
 ## Validation (#569)
 
@@ -1605,11 +1741,9 @@ stack of classes, an entry at a time. At each target it records a hash of the st
 compares it on every other arrival. It reports the first entry that breaks a rule, and the rule. `--scalar` runs it
 alone.
 
-The selected validator uses the scalar path for nonempty streams of at most 16 entries when the local, call and
-argument tables each have at most 16 entries too. Locked 9700X size controls put the crossover between 16 and 24
-entries, both alone and after 200 ms of scalar work. Empty streams keep the vector setup path; larger tables
-keep the vector path so a small entry count does not hide substantial metadata work. The vector acceptor remains
-tested independently at these tiny sizes.
+Every stream takes the vector path first, small ones too, and the scalar validator only where the vector path leaves
+it (#3394; before it, streams of at most 16 entries took the scalar path alone, #2972's size controls, which the
+vector path's cheaper setup has since moved past).
 
 **The vector path** (`tier0_validate_accepts`) takes a stream only where the scalar validator does. It leaves every
 other stream to the scalar validator, which then gives the verdict and the rule. It reads 64 entries at a time in byte
@@ -1626,17 +1760,30 @@ lanes, as Tier 0's own passes do:
    or against the entry's own class, a compare's top, or CONVERT's mask by class. The top's class must be the entry
    before's (`tier0_last_mismatch`'s rule), and the values must be within bounds by kind. A local's classes come from a
    per-function table of masks, and every RETURN must be of one class. A call's operands are its top and the one below,
-   or for more than two, the stack's places: the carried stack below the lowest place the block reached before the
-   call, and the values the block left above it, in order.
-4. **Arrivals.** An arrival that brings only depth 0 (a statement's) sets its target's bit, which the target's block
-   checks; a backward one checks the target's stored depth at once. Any other arrival brings its depth, the producer
-   just below what it may differ in, and the class of a JUMP_VALUE's value. It is checked against the target's own
-   where the same block holds the target. Otherwise it is checked against the first forward arrival's, and the target's
+   or for more than two, each value a lane of the block pushes and the call pops: its consumer, the first lane after it
+   whose floor is at or below its place (`tier0_scan_next`, the producers' search ahead), gives it its operand's place
+   and so its class in the arguments' column, in a block that has such a call. A call of more than two operands that
+   also pops values of earlier blocks takes those from the carried stack below the lowest place the block reached before
+   the call, and the values the block left above it, in order, a call at a time. A call's own class comes from its
+   table too, by its result (`tier0_scan_results`).
+4. **Arrivals.** The targets of the arrivals that bring only depth 0 (a statement's) are kept in the blocks' order, and
+   the end checks each one's depth, 16 at a time by a gather of the depths the blocks stored. Any other arrival brings
+   its depth, the producer just below what it may differ in, and the class of a JUMP_VALUE's value. It is checked
+   against the target's own where the same block holds the target. Otherwise it is checked against the first forward arrival's, and the target's
    block checks that one against its own. Code no path reaches, after a jump or a return and before a target, is at
    depth 0.
-5. **Tables.** A plain function's locals are checked 64 at a time and each call's arguments eight at a time
-   (`tier0_scan_tables`). A function with aggregates' metadata, an incoming variadic area, or vectors' constants and
-   operations takes the scalar helpers instead.
+5. **Tables** (`tier0_scan_tables`). A plain function's locals are checked 64 at a time and its calls' own rules 16 at
+   a time, where the blocks' call tables are made from the same loads (`tier0_scan_call_pass`). Each call's arguments
+   are checked eight at a time, no register taken by two of them, by `vpconflictq` (`tier0_scan_arguments`). A function
+   with aggregates' metadata, an incoming variadic area, or vectors' constants and operations takes the scalar helpers
+   instead.
+
+The blocks go in groups of 16 (`BUSTER_TIER0_SCAN_GROUP`), in two passes (#3394). The first takes each block's work that
+needs nothing of the blocks before it, steps 1 and 2 and the rules that read no operand, every block of the group in
+turn: no block's result waits on another's, so the processor overlaps them, where one pass a block was bound by its
+chain of dependent searches and checks rather than by its instructions. The second takes the group's blocks in order
+with what the blocks before leave: the carried stack's operands, the depths from the function's start, the operands'
+rules, the arrivals and the values each block leaves (`Tier0ScanBlock` holds what the first pass leaves the second).
 
 The vector path leaves these to the scalar validator:
 
@@ -1703,6 +1850,17 @@ vector, 11.9 ns against scalar's 14.6 ns. The 16-entry dispatch threshold follow
 cap as a conservative guard. These synthetic controls do not establish a universal threshold or whole-corpus gain.
 The [retained campaign and review evidence](https://github.com/buster14a/buster-performance/pull/57) includes all
 samples, source and binary identities, exact commands, native/sanitizer qualification and defect-detecting mutations.
+#3394 has since removed that threshold (above).
+
+**#3394's measurements.** On the 9700X, CPU 2, Release `znver5`, `-c sqlite3.c` of the frozen corpus (2,602 bodies,
+371,237 entries), medians of 7 with main in the same hold: the lowering's `lower.validate` lap went from 1.159 ms to
+1.078 ms, and `benchmark-backend-source --only validate` from 12.67 to 11.48 cycles and from 32.96 to 31.81
+instructions an entry. Of main's lap, `abi_assign` took 0.17 ms, the convention check of the calls' types 0.07 ms and
+`tier0_validate` 0.99 ms: 0.59 ms its blocks (about 480 cycles a block at an IPC of 1.9), 0.19 ms its tables and setup
+and 0.09 ms the small scalar route. The two passes, the calls' tables and the gathered arrivals took most of the gain;
+#3394's 0.5 ms target was not reached. The record
+([`tier0-validate-3394-2026-11-23`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-validate-3394-2026-11-23))
+has the laps, the ablations, the profiles, the series of builds and what would go further.
 
 ## Tests
 
@@ -1711,9 +1869,10 @@ seven shapes: one function of integers, integers and calls, everything, larger, 
 (#137), larger past the depth tables, and that with objects aligned past 16 bytes, 300 each by default. Each program:
 
 1. Every function must pass `tier0_validate`.
-2. Both paths must compile it to the same records, branch columns, references and entries' first records, which must
-   ascend within the records; and a compile without the entries' first records must make the same code and none of
-   them.
+2. It must compile; its records, branch columns, references, entries' first records (which must ascend within the
+   records) and frame fold into the programs' digest, which the default seed and count must give
+   (`BUSTER_TIER0_TEST_DIGEST`, frozen where `tier0_compile` and its scalar twin agreed on every function, #2972); and a
+   compile without the entries' first records must make the same code and none of them.
 3. The records must pass `x86_validate` and the branch columns `branch_sizing_validate`.
 4. They are sized and encoded, loaded into fresh pages and run in a child process on eight inputs, which an alarm stops
    after 10 s (a frame laid out wrong can make code loop). The result and every global's bytes must equal what the
@@ -1725,13 +1884,13 @@ Before the programs, checks of their own:
   every destination must get its source's value, every other register keep its own, and the records be as many as
   the moves less the cycles. The general registers' sets have paths and cycles of every length, though a call makes
   cycles of two alone, and the XMM registers' only paths, as a call's floating arguments only move down.
-- **applies:** the vector path's application of the chosen forms against the scalar path's
-  (`x86_choice_instruction`), on 2,000 batches of random records, each with a candidate form of a random row or
+- **applies:** the application of the chosen forms against the choice's definition (`x86_choice_instruction`, with
+  the fixup flag kept), on 2,000 batches of random records, each with a candidate form of a random row or
   `X86_FORM_NONE` (which keeps the record) and a random value.
-- **errors:** both paths must refuse the same streams alike: an entry without a template (`NOT` of a double, which
+- **errors:** the compile must refuse these streams: an entry without a template (`NOT` of a double, which
   `tier0_validate` refuses too) at 200 places among 64-entry blocks, before another (the first entry reported), and
   integer stacks at the register boundary, the former 240-slot bound, both sides of byte wraps and 1000 values,
-  all of which must compile alike (the last constant is the first add's immediate). And both must
+  all of which must compile to valid records (the last constant is the first add's immediate). And it must
   compile 40 locals set from constants their stores absorb, from INT32_MIN on: past 32 locals emission gathers the
   homes, and an absorbed lane mustn't look its value up as a local's.
 - **objects:**
@@ -1742,16 +1901,16 @@ Before the programs, checks of their own:
   - 2,000 random frames, each of up to 24 locals: objects of 1 to 300 bytes at every alignment to 16, 8-byte values,
     some address-taken, and `VA_LIST`s of 24 bytes; in every other round a quarter of the objects aligned past 16 instead
     (to 32, 64, 128 or 4096, from a sequence of their own, so that the other rounds' frames are the ones they were).
-    Both paths compile them, and must agree. Each local's place, from its `LOCAL_ADDRESS`'s `lea`, must be a multiple of
+    Each compiles, and each local's place, from its `LOCAL_ADDRESS`'s `lea`, must be a multiple of
     its alignment (8 but for objects), inside the frame and apart from every other local's bytes. Under an object
     aligned to 16, rsp must be a multiple of 16; with one aligned past it, the frame must be realigned: rbp's push and
     mov, the reservation and `and rsp` by the most any object needs, which the frame publishes.
-- **frame alignment:** `tier0_frame_alignment` and its vector twin against the test's own most, for every count of
+- **frame alignment:** `tier0_frame_alignment_vector` against the test's own most, for every count of
   locals to 40 and of calls to 12: random columns, each ending at a `PROT_NONE` page (a read past one faults), with
   sizes of 0 among the locals (whatever their alignment's byte), alignments past 16 now and then (any byte, to 255),
   and calls whose every other byte is random too; then the same without `local_sizes`, the calls' alone.
 - **unsigned floating:** the conversions between U64 and the floating classes (`tier0_emit_u64_convert`), each as a
-  function of its parameter, compiled by both paths into the same records, encoded by both encoders and run on 22
+  function of its parameter, compiled, encoded and run on 22
   named values under each of MXCSR's four rounding modes: from U64 around 2^53, 2^63 and 2^64, where the halving's kept
   bit decides the rounding (ties to even and just past them), and to U64 from -0.5, -0.0 and values below 2^63, at it
   and up to the largest below 2^64, each against C's conversion under the same mode. Each call's MXCSR invalid and
@@ -1764,7 +1923,7 @@ Before the programs, checks of their own:
   the conversion: from U64 with x in the integer table's last register but one and in its last, without a frame
   pointer and with one (14 depths), and with the result in xmm15; to U64 with the result in the table's last register
   but one and in its last, with and without a frame pointer, with x in xmm14 and in xmm15, and with both limits at once.
-  Both paths must compile each alike in the form the check's own rule gives (the red zone form's records are those at
+  Each must compile in the form the check's own rule gives (the red zone form's records are those at
   negative displacements from rsp), the prologue must push the register form's scratch where it is callee-saved, and
   each call, as the unsigned floating check makes them, must give C's conversion and its flags and both sums.
 - **deep** (`tier0_deep_test.c`, #136's item 6): eleven functions of one U64 parameter whose stacks fill their tables,
@@ -1780,16 +1939,16 @@ Before the programs, checks of their own:
   object's address modulo 64 and its first word; and a realigned frame with a base, r15, the table's last register but
   rbp (an object aligned to 4096 and rsp saved): 13 values, then an allocation past them, rounded up to the frame's
   4096, rsp modulo 4096 after it and the object's and the allocation's addresses' low bits (all 0), their words, and
-  rsp restored. Each must compile by both paths into the same records with deep entries, a frame pointer exactly in the
+  rsp restored. Each must compile into valid records with deep entries, a frame pointer exactly in the
   cases that have one, the realigned frames published as such, write no callee-saved register that its prologue
   doesn't push (by
-  `x86_instructions_effects_scalar`), be encoded alike by both encoders, and give this file's model of it natively on
+  `x86_instructions_effects`), be encoded, and give this file's model of it natively on
   six inputs.
 - **copies:**
   - `tier0_validate` must refuse a copy of no bytes or past 256, of a class, or from or to a constant, and take 256.
   - a copy of 1, 3, 8, 15, 16, 40 and 256 bytes above every count of 0 to 13 integer and 0 to 16 floating values.
-    Both selections must count its scratch register among the frame's clobbers, or find the function too deep where
-    its stack has none left, which the deep slots then take, and both paths must compile it alike. The values are then folded in postorder, the
+    Selection must count its scratch register among the frame's clobbers, or find the function too deep where its stack
+    has none left, which the deep slots then take, and it must compile. The values are then folded in postorder, the
     doubles onto a zero pushed above them, which takes one more floating depth: 16 doubles are too deep whatever the
     copy.
 - **operands:** `tier0_validate` must refuse each of nine streams at the entry whose last operand has another class
@@ -1807,7 +1966,7 @@ Before the programs, checks of their own:
     (rbx to r8 to rdi to r11 to rcx) and the vector registers (xmm4 to xmm2 to xmm0). The caller returns what the
     values below make of the result, which must come back right.
 
-  Both paths must compile each alike, and each encoder's bytes run in a child.
+  Each must compile, and its bytes run in a child.
 - **aggregates** (#137), at locations written by hand: 16 fixtures of what `abi_assign` makes rarely or never on its
   own and of the parts' edges (each kind of general and XMM part, both kinds in one aggregate, the high eightbyte alone
   in each kind of register and on the stack, the low eightbyte alone of a larger aggregate on the stack (`LOW`) before
@@ -1815,10 +1974,10 @@ Before the programs, checks of their own:
   whole, in place and in a slot misaligned for them, and results in rax and rdx, xmm0 and xmm1, both mixed orders, the
   high eightbyte alone in each kind, a vector, 5 and 6 bytes, through a hidden pointer, and a vector split across
   xmm0 and xmm1 and across xmm0 to xmm3, #1193's), each run natively both ways:
-  - **aggregate calls:** Tier 0's caller, by both paths, passes the aggregates' bytes from pages that end or start at a
+  - **aggregate calls:** Tier 0's caller passes the aggregates' bytes from pages that end or start at a
     `PROT_NONE` page to a probe, records of the test's own, which records every argument register and its stack slots:
     each value and part must be where its location says, and a result the probe returns must land in its object;
-  - **aggregate functions:** Tier 0's function, by both paths, whose parameters a driver passes from the same bytes,
+  - **aggregate functions:** Tier 0's function, whose parameters a driver passes from the same bytes,
     copies each parameter's bytes out, each aggregate's address after them (a multiple of its alignment), and returns
     the result in its registers or through the hidden pointer, which must come back in rax;
   - **aggregate errors:** 67 breaks of the fixtures' metadata, each refused by `tier0_validate` with its rule, or as
@@ -1840,32 +1999,31 @@ Before the programs, checks of their own:
   - `tier0_validate` must refuse, at the entry, an allocation of another class, with a value or of a U32, a save of
     another class or with a value, a restore of another class or with a value, and a frame's address of another class
     or with a value, and take a save restored.
-  - 14 and 15 integer values at once must compile with a frame pointer and without, by both paths alike: with one,
+  - 14 and 15 integer values at once must compile with a frame pointer and without: with one,
     the 15th goes to its deep slot (rbp, the table's last depth, is the frame's).
   - a function of the test's own (`tier0_test_stack_entry`) allocates 64 KB and up 1,000 times in a loop, each in a
     scope of its own: the position saved, the allocation's first and last words written, its address modulo 16 added
     in, a call with stack arguments made (whose outgoing area mustn't overlap the allocation), the words read back and
-    the position restored. Without its restores it would take 64 MB of stack. Both paths must compile it alike, with
+    the position restored. Without its restores it would take 64 MB of stack. It must compile, with
     `push rbp` in its prologue, and it must run in a child on eight inputs with the interpreter's result and the
     expected one.
-- **frame address** (`tier0_test_frame_address`): a function of `FRAME_ADDRESS` alone must compile by both paths
-  alike, with a frame pointer and a `mov` from rbp; then a callee that returns the word its frame address points at
-  (the rbp its push saved) and an entry that compares it with its own frame address, takes its frame address again
-  after an allocation (which moves rsp, not rbp) and checks the allocation below it, both functions with frame
-  pointers, run in a child on eight inputs against the expected results (the interpreter has no frame to model).
+- **frame address** (`tier0_test_frame_address`): a function of `FRAME_ADDRESS` alone must compile with a frame pointer
+  and a `mov` from rbp; then a callee that returns the word its frame address points at (the rbp its push saved) and an
+  entry that compares it with its own frame address, takes its frame address again after an allocation (which moves rsp,
+  not rbp) and checks the allocation below it, both functions with frame pointers, run in a child on eight inputs
+  against the expected results (the interpreter has no frame to model).
 - **labels** (#133's labels as values, `tier0_label_test.c`):
   - `tier0_validate` must refuse, at the entry, an indirect jump to an I64, of class I64, with a value, with a value left
     under it and in a function without labels, a label past the end, the labels' count without their entries and a
     label that control reaches with a value, and take the stream beside them.
   - a function of the test's own dispatches on its argument's base-4 digits through a table of five labels' addresses,
-    one label going on to another through the table, as an interpreter's loop does. Both paths must compile it alike,
-    labels' records included, in ascending order; both encoders must give the same bytes; and it must run in a child
+    one label going on to another through the table, as an interpreter's loop does. It must compile, its labels'
+    records in ascending order, and run in a child
     on 12 inputs, the table filled from the labels' records and the records' offsets after branch sizing, with this
     file's results.
-- **x87** (#136's item 8, `tier0_x87_test.c`), long double compiled by both paths into the same records, encoded by
-  both encoders into the same bytes and run natively in a child, called from C through function pointers, so that the
-  file's C (clang's code) is the oracle of the convention for its arguments, parameters and results, and its x87
-  arithmetic the oracle of their values:
+- **x87** (#136's item 8, `tier0_x87_test.c`), long double compiled into valid records, encoded and run natively in a
+  child, called from C through function pointers, so that the file's C (clang's code) is the oracle of the convention
+  for its arguments, parameters and results, and its x87 arithmetic the oracle of their values:
   - **rules:** each break of the class's rules (above) refused at its entry by `tier0_validate`, and the streams beside
     them taken;
   - **functions** of long double parameters and results called from C: two on the stack around an integer in a
@@ -1882,17 +2040,17 @@ Before the programs, checks of their own:
     2^63 too), calls of C functions through their addresses and frame objects (four, of 16 to 32 bytes aligned to 8 or
     16, given values first, read by `LOCAL`, written by `STORE_LOCAL` and `SET_LOCAL` and copied out at the end), against
     the check's own stack machine over the stream. A program past the depth tables compiles through the deep slots
-    (#780); one that both paths refuse (`TIER0_ERROR_DEPTH`) would be counted, not compiled. The programs
+    (#780); one the compile refuses (`TIER0_ERROR_DEPTH`) would be counted, not compiled. The programs
     compiled, run and checked must execute every kind and conversion of the class and both arms of a `?:`. Separate
     bitmaps record kinds and conversions, and the interpreter marks only entries and arms it runs. Any refusal except
     a random program's excess depth fails the check with its error and entry.
-- **int128** (`tier0_int128_test.c`), the 128-bit integers compiled by both paths into the same records, encoded by both
-  encoders into the same bytes and run natively in a child, called from C through function pointers, so that the file's
-  C (clang's code of `__int128`) is the oracle of their values and of the convention for them:
+- **int128** (`tier0_int128_test.c`), the 128-bit integers compiled into valid records, encoded and run natively in a
+  child, called from C through function pointers, so that the file's C (clang's code of `__int128`) is the oracle of
+  their values and of the convention for them:
   - **rules:** each break of the classes' rules (above) refused at its entry by `tier0_validate`;
   - **slots:** for the 128-bit integers and for long double, stacks of a memory class's values to the integer table's
-    last slot, one and two past it, 40, the former 240-slot bound, byte wraps and 1000 values, each compiled by both
-    paths to the same code, encoded by both encoders and executed to check its sum;
+    last slot, one and two past it, 40, the former 240-slot bound, byte wraps and 1000 values, each compiled, encoded
+    and executed to check its sum;
   - **boundaries:** for each class, its six compares, `SHR` by 0, 1, 63, 64, 65 and 127, and `SHR` and `SHL` by variable
     counts, on every pair of ten boundary values (0, 1, -1, the extremes, 2^63, 2^64 and their neighbours), against the
     check's stack machine and against C's own operators;
@@ -1903,18 +2061,18 @@ Before the programs, checks of their own:
     constants (low halves past a sign-extended imm32 among them), arithmetic, shifts by constant and variable counts,
     `?:`, `DUP`, `STORE`'s kept value, conversions both ways and frame objects (as the x87 check's), under live values at
     the depths where `MUL` saves rax and rdx and a shift rcx, against the check's own stack machine over the stream. A
-    program counts toward the coverage only once both paths compiled it, it ran and every output matched, and then only
+    program counts toward the coverage only once it compiled, it ran and every output matched, and then only
     the entries the stack machine ran: those must reach, for each class apart (their signed and unsigned code differs),
     every kind, every conversion to and from it, each of the saves (the rcx save only by a variable count), shifts by
     constant counts below 64 and from 64 on, products of extended operands by `mul` and by `imul` (#1397: the operands'
     producers followed on a model of the stack, cleared at every label, within Tier 0's reach) and both arms of a `?:`,
     in bitmaps of their own.
 
-  Every function must compile: an error of both paths alike fails the check, but a depth refusal in a random program
+  Every function must compile: an error fails the check, but a depth refusal in a random program
   (`TIER0_ERROR_DEPTH`, past the deep slots since #780), which is counted.
 - **access:** `tier0_validate` must refuse a global entry whose symbol is past the access column, and an access past
   the last, and take the last. Then GLOBAL, STORE_GLOBAL and SET_GLOBAL of a local's value, SET_GLOBAL of a constant,
-  and GLOBAL_ADDRESS, of every class, by each access. Both paths must compile each alike to valid records with one
+  and GLOBAL_ADDRESS, of every class, by each access. Each must compile to valid records with one
   reference to the symbol, of the access's kind, in the displacement but for a thread-local's address of the image's
   (an immediate), with an FS override exactly for a thread-local. A direct symbol's code must be the code without the
   column, and only a direct symbol takes a stored constant as an immediate.
@@ -2296,15 +2454,16 @@ instructions and instructions per cycle medians of 3 rounds under `perf stat`:
   loads the deep slots of its operands in their own slots, which it doesn't read.
 - **Uncovered entries:** these are refused (`TIER0_ERROR_UNSUPPORTED`) or not yet in the stream:
   - bit-fields need no entry of their own: the checker's lowering reads and writes a field's access unit, clang's
-    (#1372), as pieces of 8, 4, 2 and 1 bytes, with shifts and masks (`docs/c-checker.md`, "Bit-fields"). It refuses a
-    field whose bits are spread over more than 8 bytes (a packed one), with `CHECK_PROGRAM_UNSUPPORTED`;
+    (#1372), as pieces of 8, 4, 2 and 1 bytes, with shifts and masks, and a field across a unit of 9 to 16 bytes as
+    its first 8 and the rest's pieces (#2999; `docs/c-checker.md`, "Bit-fields"). It refuses a field wider than 64 bits, with
+    `CHECK_PROGRAM_UNSUPPORTED`;
   - complex values need no entry of their own: the checker's lowering takes them as aggregates of their two parts and
     computes each part, libgcc's functions their products and quotients (`docs/c-checker.md`, "Complex values");
   - inline assembly, `setjmp` and atomics;
   - `switch` needs no entry of its own: the checker's lowering dispatches it by compares or, where clang -O0 would,
     through a jump table and `JUMP_INDIRECT` to its cases' labels (`docs/c-checker.md`, "Switches").
-- **The access column's lookups** are an entry at a time for the global entries of a block. A gather from a column
-  padded for it would take a block's at once, if real code shows them to cost.
+- **The access column's lookups** are an entry at a time for the listed global entries, in a loop of their own (#2874).
+  A gather from a column padded for it would take a block's at once, if real code shows them to cost.
 - **The rest of the time:** emission, which is about at its design's cost (a line, a `vpermb`, a blend and a store
   per entry); the call emitter, an entry at a time; and selection's gather from a table larger than L1.
 - **The immediates' choice** costs about 7 cycles per entry: the application about 5 (its loads of the records more

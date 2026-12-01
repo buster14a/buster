@@ -31,6 +31,14 @@ on:
         type: string
         required: false
         default: ''
+      compare-sqlite:
+        description: Compare the frozen sqlite3.c object against the checker PR's base
+        type: boolean
+        default: false
+      sqlite-stable:
+        description: Require byte-identical sqlite3.c objects for diagnostic-only changes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,15 +53,19 @@ env:
   # Nothing here reads the executable's debug information, which takes a fifth of the build's time; the inventory's own
   # build.sh calls (check-call-graph) configure and build in the checkout's tree.
   BUSTER_DEBUG_INFO: '0'
+  # The prepared offline inputs' handoff, which a feedback record names so that its replay prefers them (#1427).
+  BUSTER_FEEDBACK_HOSTED_TOOLS: ${{ inputs.hosted-tools }}
   # The vector row's configurations (#2033): its sanitizers, `none` on a pull request and all four on the runs that run
   # the sanitizer rows, whose shards are one pool of items (tools/ci/vector-draw.sh). An item is a configuration's
   # initial and its shard: `m2` is memory's shard 2 of its 4. They are listed the costliest first, the order in which the
-  # collectors assign them, by `costs plan` over each configuration's table (tools/ci/costs/vector-*-O3.costs) and its
-  # build, as #2033's first full run measured them: memory's, address's, thread's and the plain row's, each the item 1
-  # first, which builds the configuration's product and runs its once-only steps. A configuration's count of items is
-  # its N, whatever the `shards` input says: the draws are sized for them, 3 candidates per item in the first.
+  # collectors assign them to the fastest qualifying CPUs first (vector-draw.sh's vector_speed, #2658), by `costs plan`
+  # over each configuration's table (tools/ci/costs/vector-*-O3.costs) and its build: on 29 November memory's (a build
+  # of 350-490 s, then a longest shard of 977 s of an 8573C's time), thread's (160-200 s, 1,098 s), address's
+  # (375-470 s, 700 s) and the plain row's, each the item 1 first, which builds the configuration's product and runs its
+  # once-only steps. A configuration's count of items is its N, whatever the `shards` input says: the draws are sized
+  # for them, 3 candidates per item in the first.
   BUSTER_VECTOR_CONFIGURATIONS: ${{ inputs.sanitizer }}
-  BUSTER_VECTOR_ITEMS: 'm1 m2 m3 m4 a1 a2 a3 a4 t1 t2 t3 t4 n1 n2 n3 n4'
+  BUSTER_VECTOR_ITEMS: 'm1 m2 m3 m4 t1 t2 t3 t4 a1 a2 a3 a4 n1 n2 n3 n4'
 
 jobs:
   # SQLite's whole Tcl test suite (#146): every script of its `full` permutation, through testfixture built by clang -O0,
@@ -138,7 +150,7 @@ jobs:
       - name: Publish the probe's verdict
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ steps.probe.outputs.prefix }}-probe-${{ env.BUSTER_DRAW_LEVEL }}-${{ env.BUSTER_DRAW_CANDIDATE }}-${{ steps.probe.outputs.verdict == 'qualified' && 'yes' || 'no' }}
+          name: ${{ steps.probe.outputs.prefix }}-probe-${{ env.BUSTER_DRAW_LEVEL }}-${{ env.BUSTER_DRAW_CANDIDATE }}-${{ steps.probe.outputs.verdict == 'qualified' && format('yes{0}', steps.probe.outputs.speed) || 'no' }}
           path: ${{ runner.temp }}/vector-draw/record
           overwrite: false
           if-no-files-found: error
@@ -169,8 +181,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # The settings the workflow's environment gives a row of the item's sanitizer alone: the take set its
-      # configuration, which the workflow's BUSTER_SANITIZER (the pool's list) can't be, and this checks it did.
+      # The settings the workflow's environment gives a row of the item's sanitizer alone, and of its architecture: the
+      # take set its configuration, which the workflow's BUSTER_SANITIZER (the pool's list) can't be, and this checks it did.
       - name: Set the vector item's configuration
         if: env.BUSTER_SHARD != ''
         run: |
@@ -187,6 +199,12 @@ jobs:
           differential=''
           if [ "$BUSTER_SANITIZER" = none ]; then
               linker=auto
+          fi
+          # The native plain row alone also runs each of the converted commands' in-process and served runs as a child,
+          # and fails on a difference (--differential, #2071; the owner's choice on 2026-11-23): it runs on every
+          # merge-queue candidate, nightly run and full dispatch. The vector row's plain configuration, a pull request's
+          # row and the merge queue pool's, runs them in-process and served alone, as the sanitizer configurations do.
+          if [ "$BUSTER_SANITIZER" = none ] && [ "$BUSTER_HOST_ARCH" = native ]; then
               differential=1
           fi
           printf 'BUSTER_LINKER=%s\nBUSTER_DRIVER_DIFFERENTIAL=%s\n' "$linker" "$differential" >> "$GITHUB_ENV"
@@ -198,6 +216,9 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
+          # The first parent too, for the two steps that build the change's base: the checker's SQLite comparison (plain
+          # shard 2) and the compile's count (the vector row's plain shard 4).
+          fetch-depth: ${{ ((inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2') || (inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))) && 2 || 1 }}
           persist-credentials: false
 
       - name: Restore verified hosted release inputs
@@ -263,6 +284,47 @@ jobs:
           printf 'Configuration: %s, linker %s\n' "$BUSTER_SANITIZER" "$BUSTER_LINKER"
           test "$BUSTER_LINKER" = "$([ "$BUSTER_SANITIZER" = none ] && echo auto || echo lld)"
 
+      # Build the tested merge's first parent on plain shard 2 while shard 1 builds the merge.
+      # The event's base SHA can lag behind the base GitHub used to create the merge commit.
+      - name: Build the checker PR base for the SQLite object comparison
+        if: inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2'
+        run: |
+          if ! base="$(git rev-parse --verify 'HEAD^1^{commit}')" ||
+             ! git rev-parse --verify 'HEAD^2^{commit}' >/dev/null; then
+            printf '%s\n' '::error::The SQLite comparison needs both parents of the checked-out pull request merge.'
+            exit 1
+          fi
+          printf 'SQLite comparison base %s (first parent of %s)\n' "$base" "$(git rev-parse HEAD)"
+          git worktree add --detach "$RUNNER_TEMP/sqlite-base" "$base"
+          cd "$RUNNER_TEMP/sqlite-base"
+          ./build.sh --config Release --jobs "$(nproc)"
+
+      # The compile's count against its base's (#2850; docs/commands/ci.md, "The compile's count before the merge"), on
+      # the vector row's plain shard 4 while shard 1 builds the product, so that it costs the row no time: the change
+      # and its first parent, each built with clang's -fprofile-instr-generate at -O0, compile the frozen sqlite3.c, and
+      # the sums of their raw profiles' counters are compared (tools/ci/compile-count.sh). A change that moves the count
+      # by more than half a percent, above or below, states its move in a file of its own in tools/ci/compile-count/,
+      # so that two changes that state moves don't conflict, or fails here. No hardware counter is read, so any runner
+      # the draw qualified takes it; the base is counted on the same runner, so that main's drift fails no change.
+      # Advisory (continue-on-error) until its hosted runs have shown the specification's predictions: its runs within
+      # 0.05% of each other, and the step under 12 minutes. Its own limit is the specification's refutation line and
+      # more: a compile that never ends must not hold the item to the job's two hours.
+      - name: Count the compile against its base's
+        if: inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          # Nothing to count where the change leaves alone the compiler's sources, its build, the count's own files, the
+          # toolchain that instruments both sides (whose raw profile the reader reads by its version), the corpus's
+          # fetch and this workflow.
+          if git diff --quiet HEAD^1 HEAD -- src cmake CMakeLists.txt build.sh tools/ci/compile-count.c tools/ci/compile-count.sh tools/ci/compile-count \
+              tools/ci/hosted-tools.lock tools/ci/session-toolchain.sh tools/ci/setup-hosted.sh tools/ci/fetch-corpus.sh .github/workflows/hosted-correctness.yml; then
+              echo "The change touches nothing the count reads."
+              exit 0
+          fi
+          git worktree add --detach "$RUNNER_TEMP/count-base" HEAD^1
+          bash tools/ci/compile-count.sh check "$RUNNER_TEMP/count-base" "$GITHUB_WORKSPACE" "$BUSTER_CORPUS" "$RUNNER_TEMP/compile-count"
+
       # A vector configuration's product (#2032): its item 1's holder builds it, on a CPU whose probe qualified (the
       # build runs the executable), and publishes it in this run alone, by a name that holds its attempt and its
       # SHA-256. Every other item waits for it here, after its own setup, and fails without it: when no candidate can
@@ -276,8 +338,27 @@ jobs:
         with:
           script: bash tools/ci/vector-draw.sh product "$BUSTER_SANITIZER"
 
+      # The wait returns once download-artifact's own lookup (ListArtifacts by name) serves the product, not when the
+      # run's listing first names it, which was about a second earlier (#3301). The download still asks once more, after
+      # 30 s, if that ask fails, into an emptied directory; a product it can't fetch twice fails the item, and whatever
+      # it fetched is installed only by the SHA-256 its name holds.
       - name: Download the vector configuration's product
+        id: download
         if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ steps.product.outputs.name }}
+          path: ${{ runner.temp }}/vector-product-download
+
+      - name: Wait to download the vector configuration's product again
+        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1' && steps.download.outcome == 'failure'
+        run: |
+          rm -rf -- "$RUNNER_TEMP/vector-product-download"
+          sleep 30
+
+      - name: Download the vector configuration's product again
+        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1' && steps.download.outcome == 'failure'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ steps.product.outputs.name }}
@@ -292,12 +373,23 @@ jobs:
           DIGEST: ${{ steps.product.outputs.digest }}
         run: bash tools/ci/hosted-product.sh install "$RUNNER_TEMP/vector-product-download" "$DIGEST"
 
+      - name: Compare the checker PR's frozen sqlite3.c object against its base
+        if: inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2'
+        env:
+          SQLITE_EXPECT_STABLE: ${{ inputs.sqlite-stable }}
+        run: |
+          sqlite="$BUSTER_CORPUS/sqlite"
+          options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c")
+          "$RUNNER_TEMP/sqlite-base/build/compiler" "${options[@]}" -o "$RUNNER_TEMP/base-sqlite.o"
+          "$BUSTER_COMPILER" "${options[@]}" -o "$RUNNER_TEMP/pr-sqlite.o"
+          bash tools/ci/compare-sqlite-objects.sh "$RUNNER_TEMP/base-sqlite.o" "$RUNNER_TEMP/pr-sqlite.o" "$SQLITE_EXPECT_STABLE"
+
       - name: Build the external Clang pragma oracle, the clang server and the compiler
         # A native row's shard builds its own, for the CPU it runs on; so does a vector configuration's item 1, on a CPU
         # its probe qualified, for the configuration's items: the build runs the executable (the post-link step's
-        # baked tables, #590).
+        # baked tables, #590). tools/ci/feedback.sh records its log, revision, CPU and flags, and a replay script (#1427).
         if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')
-        run: bash tools/ci/hosted-product.sh build
+        run: bash tools/ci/feedback.sh build "$RUNNER_TEMP/feedback-build"
 
       # The vector configuration's item 1 packs its build as a portable row's build job does (tools/ci/hosted-product.sh):
       # the ownership check on the build's tree, its sanitizer reports so far, then the product with its identity, which
@@ -345,18 +437,11 @@ jobs:
         # lexer's vector kernels, every byte of it (no part needs the scalar lexer), and checks the tokens against the
         # scalar twin's.
         if: env.BUSTER_SHARD != ''
-        run: |
-          draw="$RUNNER_TEMP/vector-draw"
-          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
-          test "${#host_flags[@]}" -gt 0
-          clang "${host_flags[@]}" -Isrc -E -include src/buster/compiler/host_isa.h -x c /dev/null -o /dev/null
-          "$BUSTER_COMPILER" benchmark-lexer src/buster/compiler/x86_64_encoder.c 2>&1 | tee "$draw/kernels"
-          kernels=$(grep -x 'corpus: 0 files differ, 0 files (0.00% of bytes) need the scalar lexer for a part' "$draw/kernels")
-          {
-              printf 'target\t%s\n' "${host_flags[*]}"
-              printf 'host-vector\t1\n'
-              printf 'kernels\tbenchmark-lexer x86_64_encoder.c: %s\n' "${kernels#corpus: }"
-          } >> "$draw/record"
+        run: bash tools/ci/vector-kernels.sh src/buster/compiler/x86_64_encoder.c "$RUNNER_TEMP/vector-draw"
+
+      - name: Prove that vector mismatches and tail failures reject an assigned item
+        if: inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n1'
+        run: bash tests/ci/vector-seeds.sh
 
       - name: Check out reviewed first-party performance fixtures and acceptance harnesses
         # With the qualification below, on the daily and dispatched runs and on pull requests that change the readers
@@ -384,6 +469,8 @@ jobs:
           reader_harness="$reader_root/docs/measurements/performance-first-party-2026-10-25"
           bash tools/performance/build.sh
           build/performance/bmf --self-test
+          build/performance/paired --self-test
+          build/performance/build-work --self-test
           clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
             -I tools/performance "$reader_harness/validate.c" -o build/performance/test-first-party
           build/performance/test-first-party "$reader_fixture" "$reader_root" \
@@ -475,6 +562,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Each plain item's first result, at the start of its own run (#1427; docs/commands/ci.md, "Early hosted feedback
+      # and reproductions"): the fixed driver corpus (tests/ci/feedback/) through the item's compiler, in seconds. It
+      # never qualifies anything: the item's suite runs the corpus's heading in its deal as well. A pull request's or a
+      # merge-queue candidate's item stops here when it fails, as its suite would at its first failure; other runs report
+      # every command, and their suites run the heading.
+      - name: Early hosted feedback (not qualification)
+        if: env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER == 'none' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        run: bash tools/ci/feedback.sh run "$RUNNER_TEMP/feedback-early" smoke --jobs "$(nproc)" --timeout 120 --fail-fast
+
+      # Once a plain row, on its shard 1: the corpus fails on a compiler broken in each area it promises (its mutants in
+      # tests/ci/feedback.sh, a few seconds).
+      - name: Check that the early corpus detects a regression in each promised area
+        if: env.BUSTER_SHARD == '1' && env.BUSTER_SANITIZER == 'none' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        run: bash tests/ci/feedback.sh --compiler "$BUSTER_COMPILER"
+
       - name: Run correctness tests within the hosted CPU budget
         if: env.BUSTER_SHARD != ''
         run: |
@@ -495,14 +597,29 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
               fail_fast=(--fail-fast)
           fi
-          "$BUSTER_COMPILER" parallel --github --jobs "$(nproc)" --timeout "$timeout" "${fail_fast[@]}" \
+          # The full inventory through tools/ci/feedback.sh (#1427), which runs `parallel --github` with these arguments
+          # and records the exact command, the item's CPU and flags, and its first failure, for the artifact below.
+          bash tools/ci/feedback.sh run "$RUNNER_TEMP/feedback-suite" full --jobs "$(nproc)" --timeout "$timeout" "${fail_fast[@]}" \
             --shard "$BUSTER_SHARD/$shards" \
-            --costs "tools/ci/costs/$BUSTER_HOST_ARCH-$BUSTER_SANITIZER-O$BUSTER_SANITIZER_OPTIMIZATION.costs" < tools/ci/correctness.tests
+            --costs "tools/ci/costs/$BUSTER_HOST_ARCH-$BUSTER_SANITIZER-O$BUSTER_SANITIZER_OPTIMIZATION.costs"
           oracle="${XDG_CACHE_HOME:-$HOME/.cache}/buster/oracle"
           if [ "$BUSTER_ORACLE_CACHE" = check ] && [ -d "$oracle" ]; then
               find "$oracle" -type f -mtime +2 -delete
               find "$oracle" -mindepth 1 -type d -empty -delete
           fi
+
+      # The item's feedback records (its build's, its early result's and its suite's): each with result.tsv, which tells a
+      # product failure from an infrastructure failure and an incomplete run, and reproduce.sh, which replays it from a
+      # clean checkout of its revision on a CPU that passes the vector probe (tools/ci/feedback.sh replay).
+      - name: Preserve exact feedback records and reproductions
+        if: ${{ always() && env.BUSTER_SHARD != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: feedback-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/feedback-*/
+          overwrite: false
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Preserve failed source SSA comparison inputs
         if: ${{ failure() && env.BUSTER_SHARD != '' }}
@@ -835,6 +952,27 @@ jobs:
       run:
         shell: bash
     steps:
+      # The draw's script and its artifact runtime, from this commit through git, not the REST API: the API's hourly
+      # limit is the whole repository's, and fetching the script in every candidate, collector and verdict helped
+      # exhaust it (#2309).
+      - name: Fetch the vector draw's script from this commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          path: .vector-draw-script
+          persist-credentials: false
+          sparse-checkout: |
+            tools/ci/vector-draw.sh
+            .github/actions/vector-runtime
+          sparse-checkout-cone-mode: false
+
+      # This job starts as the last draw's job ends, sooner than the run's listing names what that job uploaded last
+      # (tools/ci/vector-draw.sh settle): the download lists the run's artifacts once.
+      - name: Wait until the run's listing names the request ledgers the verdict requires
+        uses: ./.vector-draw-script/.github/actions/vector-runtime
+        with:
+          script: bash .vector-draw-script/tools/ci/vector-draw.sh settle
+
       # Every attempt's: a rerun of the failed jobs keeps its earlier attempt's assignments. Not the products
       # (vector-product-...), which only their configurations' items read.
       - name: Download the vector row's draws, assignments and evidence
@@ -842,17 +980,6 @@ jobs:
         with:
           pattern: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-*
           path: ${{ runner.temp }}/vector-records
-
-      # The draw's script, from this commit through git, not the REST API: the API's hourly limit is the whole
-      # repository's, and fetching the script in every candidate, collector and verdict helped exhaust it (#2309).
-      - name: Fetch the vector draw's script from this commit
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          ref: ${{ github.sha }}
-          path: .vector-draw-script
-          persist-credentials: false
-          sparse-checkout: tools/ci/vector-draw.sh
-          sparse-checkout-cone-mode: false
 
       - name: Require one passing qualified execution of each vector item
         env:

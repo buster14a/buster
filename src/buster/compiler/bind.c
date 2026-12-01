@@ -92,40 +92,37 @@
 // as GNU ld and lld do, and the call with it. A member's absolute symbol (SHN_ABS) defines its name as any definition
 // does.
 //
-// Two paths, which make the same link (bind_test.c compares them column by column):
-//   - BIND_PATH_VECTOR: the symbols to match tested eight at a time against a filter of the runtime's names (their
-//     hashes and the filter's words gathered), and those to bind selected eight at a time by a compress over the
-//     symbol columns; each object joined as a block of columns: copies, with the ids moved eight or sixteen at a
-//     time, the symbols that join new compressed into place, and the targets of its fixups moved by scalar loads in a
-//     pass of their own.
-//     For a static runtime, the closure in frontier rounds over a bitset of the members: each round's references 16
-//     at a time, the members they load compressed onto a list and marked a byte each after the round, and the next
-//     round's members 64 at a time from the marks.
-//     An object with a COMDAT group to discard joins as the exact path joins it.
-//     With -l libraries whose closure follows a library's reference to another's name, the definitions that satisfy
-//     it found 16 symbols at a time against a filter of the names (bind_library_satisfied_vector).
-//   - BIND_PATH_EXACT: the symbols tested one at a time and each looked up in the index, without the filter, and the
-//     objects joined one record at a time through link.c's checked adds; for a static runtime, the closure from a
-//     queue of the members, each reference tested against the link's symbols and the members loaded so far; and the
-//     definitions that satisfy a library's reference, each symbol tested and looked up alone. It is the vector path's
-//     twin and oracle.
-// Both look names up in the runtime's index (runtime_find_global_name), which bind_test.c checks against a scan.
+// The symbols to match are tested 16 at a time against a filter of the runtime's names (their hashes and the filter's
+// words gathered), and those to bind selected 64 at a time from their columns; each object joins as a block of
+// columns: copies, with the ids moved eight or sixteen at a time, the symbols that join new compressed into place, and
+// the targets of its fixups moved by scalar loads in a pass of their own. An object with a COMDAT group to discard
+// joins one record at a time through link.c's checked adds instead (bind_join_records).
+// For a static runtime, the closure in frontier rounds over a bitset of the members: each round's references 16 at a
+// time, the members they load compressed onto a list and marked a byte each after the round, and the next round's
+// members 64 at a time from the marks; past BUSTER_BIND_BLOCKED names that the program and a member both define, from
+// a queue of the members instead (bind_closure_queue).
+// With -l libraries whose closure follows a library's reference to another's name, the definitions that satisfy it are
+// found 16 symbols at a time against a filter of the names (bind_library_satisfied_vector).
+// An exact twin of each, a symbol or record at a time, was the vector path's oracle until #2924 deleted it; bind_test.c
+// checks the links against their definition and the system's linkers.
+// Names are looked up in the runtime's index (runtime_find_global_name), which bind_test.c checks against a scan.
 //
-// main.c includes this file after runtime.c. bind_begin and bind_end take BUSTER_LINKER_ENTRY rather than static:
+// main.c includes this file after runtime.c. bind_begin, bind_begin_borrowed and bind_end take BUSTER_LINKER_ENTRY rather than static:
 // main.c's units compile them in one unit alone (link.c). Layout, in this order:
-//   - API: BindError, BindPath, BindOverride, Bind and the entry points' prototypes.
-//   - Matching: bind_lane_mask, bind_visibility_rank, bind_fail, bind_name_symbol, bind_take_name, bind_match_vector,
-//     bind_match_exact and bind_match.
+//   - API: BindError, BindOverride, Bind and the entry points' prototypes.
+//   - Matching: bind_lane_mask, bind_visibility_rank, bind_fail, bind_name_symbol, bind_take_name, bind_match_filter
+//     and bind_match.
 //   - Joining an object: bind_visibility, bind_install, bind_merge, bind_piece_fits, bind_join_block, bind_join_records,
 //     bind_discards and bind_join.
-//   - Binding: bind_relaxed_name, bind_referring_member, bind_resolve_symbol, bind_resolve_vector, bind_resolve_exact,
-//     bind_resolve, bind_members, bind_keep_imports, bind_keep_as_needed, bind_find_exports, bind_exported_lanes,
+//   - Binding: bind_relaxed_name, bind_referring_member, bind_resolve_symbol, bind_resolve,
+//     bind_members, bind_keep_imports, bind_keep_as_needed, bind_find_exports, bind_exported_lanes,
 //     bind_shared_exports, BindLibraryEdges, bind_library_edges, bind_library_satisfy, bind_library_satisfied_vector,
-//     bind_library_satisfied_exact, bind_library_satisfied, bind_library_versions, bind_needed_libraries,
+//     bind_library_satisfied, bind_library_versions, bind_needed_libraries,
 //     bind_keep_libraries and bind_library_exports.
-//   - The static closure: bind_symbol_defined, bind_entry_defined, bind_closure_need, bind_closure_vector,
-//     bind_closure_exact and bind_static_members.
-//   - Entry points: bind_capacity, bind_capacity_piece, bind_capacity_needed, bind_begin and bind_end.
+//   - The static closure: bind_symbol_defined, bind_entry_defined, bind_closure_need, bind_closure_queue,
+//     bind_closure and bind_static_members.
+//   - Entry points: bind_capacity, bind_capacity_piece, bind_capacity_needed, bind_start, bind_begin,
+//     bind_begin_borrowed and bind_end.
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -170,12 +167,6 @@ typedef enum BindError
     BIND_ERROR_MEMBER_UNDEFINED,
 } BindError;
 
-typedef enum BindPath
-{
-    BIND_PATH_VECTOR,
-    BIND_PATH_EXACT,
-} BindPath;
-
 // A definition of the runtime's that takes the program's definition of a name over: the name's entry among the
 // runtime's global names, the runtime's symbol, and the link's atom of its definition (0 for an absolute one).
 typedef struct BindOverride BindOverride;
@@ -186,15 +177,27 @@ struct BindOverride
     AtomId atom;
 };
 
+// Lives for one bind_end. Only the program's atoms have input section names. Members and tail objects
+// appended during resolution have none, so this index covers every round.
+typedef struct BindSections BindSections;
+struct BindSections
+{
+    Scratch scratch;
+    LinkSectionIndex index;
+    uint64_t examined;
+};
+
 typedef struct Bind Bind;
 struct Bind
 {
     const Runtime* runtime;
-    BindPath path;
     // Published by bind_end after as-needed pruning, so the writer needn't receive an unused library's catalog.
-    // Fits the padding after path; the other members' offsets and Bind's size stay the same.
     bool gcc_s_needed;
-    // Where the runtime's atoms' bytes are copied.
+    // Whether the runtime's atoms' bytes are borrowed, the link's atoms pointing at the runtime's own (a loaded runtime's
+    // are in its snapshot's mapping) rather than at copies in `bytes` (bind_begin_borrowed): the link must then be
+    // written without patching an atom in place (ExecutableOptions.stage).
+    bool borrow;
+    // Where the runtime's atoms' bytes are copied, unless `borrow`.
     Arena* bytes;
     // The link's unit for the runtime's unit 0: the runtime's units follow it in their order.
     uint32_t unit_base;
@@ -211,18 +214,15 @@ struct Bind
     // pages that the caller's arena starts with, and made every link of the C driver fault and clear a huge page.
     BindOverride* overrides;
     uint32_t override_count;
-    // By symbol of the runtime's link: the link's symbol it became, written as its object joins, before anything reads
-    // it (the object's fixups' targets are its own symbols). Nothing clears it: a link that joins the crt objects alone
-    // would otherwise touch an entry for every member's symbol (#490).
-    SymbolId* symbols;
     // The runtime's members that the link needs, and those that joined it, a bit each.
     uint64_t* members_needed;
     uint64_t* members_joined;
     // The COMDAT signatures of the groups that have joined, a bit each: a later group of one is discarded.
     uint64_t* signatures;
     // A static runtime's closure: the members of a round, a bit each, the members its references load, compressed, and
-    // those marked a byte each in 64-byte rows that the round leaves clear (the vector path's); and a queue of the
-    // members (the exact path's).
+    // those marked a byte each in 64-byte rows that the round leaves clear; and a queue of the members, for a closure
+    // past what the rounds take (bind_closure_queue).
+    // Dynamic binding reuses the frontier as a summary: one bit per 64-member word with new requests.
     uint64_t* frontier;
     uint32_t* loads;
     uint8_t* marks;
@@ -276,6 +276,7 @@ struct Bind
     uint32_t need;
     uint32_t provider;
     uint32_t member;
+    BindSections* sections;
 };
 
 // How many records the runtime adds to a link at most, and how many bytes of names and of atoms (with their
@@ -293,11 +294,18 @@ static __attribute__((unused)) LinkCapacity bind_capacity(const Runtime* runtime
 // its join fails as damaged (BIND_ERROR_SNAPSHOT) and the caller opens the runtime again.
 static __attribute__((unused)) LinkCapacity bind_capacity_needed(const Runtime* runtime, const String8* names, uint32_t count, Arena* scratch, uint64_t* name_bytes,
                                                                  uint64_t* atom_bytes);
-// Begins binding `link` against `runtime` by `path`: matches the link's global symbols against the runtime's names and
+// Begins binding `link` against `runtime`: matches the link's global symbols against the runtime's names and
 // appends Scrt1.o, crti.o and crtbeginS.o (crt1.o, crti.o and crtbeginT.o for a static runtime), numbering the
 // runtime's units from unit_base and copying atoms' bytes into `bytes`. Bind's arrays come from `arena`. False, with
 // bind->error, if it fails.
-BUSTER_LINKER_ENTRY __attribute__((unused)) bool bind_begin(Bind* bind, Link* link, const Runtime* runtime, BindPath path, Arena* bytes, uint32_t unit_base, Arena* arena);
+BUSTER_LINKER_ENTRY __attribute__((unused)) bool bind_begin(Bind* bind, Link* link, const Runtime* runtime, Arena* bytes, uint32_t unit_base, Arena* arena);
+// bind_begin, but a loaded runtime's atoms' bytes, its own and those of every member bind_end joins, are borrowed from
+// its snapshot's mapping rather than copied (Bind.borrow; an imported runtime's are copied still): the link's atoms
+// point into the mapping, which must outlive the link, and the executable must be written with the mapping as
+// ExecutableOptions.borrowed, so that patching never writes it. For a compile that links once against the snapshot it
+// just mapped: the copies were the most of a static hello world's binding in a fresh process, a fresh page faulted in
+// for every 4 KB of the members' bytes (#2546). `bytes` takes no runtime atom then.
+BUSTER_LINKER_ENTRY __attribute__((unused)) bool bind_begin_borrowed(Bind* bind, Link* link, const Runtime* runtime, Arena* bytes, uint32_t unit_base, Arena* arena);
 // Binds every name of the link, appending the archives' members it needs (libgcc.a's and libc_nonshared.a's, or a
 // static runtime's), then crtendS.o (crtend.o) and crtn.o, and lists the imports and exports. False, with bind->error
 // and bind->name, if it fails; the link is then unfit to link.
@@ -355,58 +363,41 @@ static void bind_take_name(Bind* bind, const Link* link, SymbolId symbol)
     }
 }
 
-// The link's global symbols from `first` to `end`, eight at a time: those whose binding isn't local and that have a
+// The link's global symbols from `first` to `end`, 16 at a time: those whose binding isn't local and that have a
 // name, their names' hashes gathered by name, and their words of the runtime's names' filter gathered by the hashes'
-// top bits. Only a symbol whose two bits are both set, about one in a hundred of those the runtime doesn't have, goes
-// on to the index (bind_take_name). Gathers win here where the patch kernel's didn't: the alternative is two dependent
-// scalar loads a symbol, and the filter's words stay in L1.
-static void bind_match_vector(Bind* bind, const Link* link, SymbolId first, SymbolId end)
+// top bits, in two independent chains of eight. Only a symbol whose two bits are both set, about one in a hundred of
+// those the runtime doesn't have, goes on to the index (bind_take_name). Gathers win here where the patch kernel's
+// didn't: the alternative is two dependent scalar loads a symbol, and the filter's words stay in L1.
+static __mmask8 bind_match_filter(const RuntimeNames* names, const Link* link, __mmask8 kept, __m256i name)
+{
+    const __m512i ones = _mm512_set1_epi64(1);
+    const __m512i low6 = _mm512_set1_epi64(63);
+    const __m512i hash = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), kept, name, link->names.hash, 8);
+    const __m512i word_index = _mm512_srli_epi64(hash, 64 - names->filter_bits);
+    const __m512i word = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), kept, word_index, names->filter, 8);
+    const __m512i bits = _mm512_or_si512(_mm512_sllv_epi64(ones, _mm512_and_si512(hash, low6)), _mm512_sllv_epi64(ones, _mm512_and_si512(_mm512_srli_epi64(hash, 6), low6)));
+    return _mm512_mask_cmpeq_epi64_mask(kept, _mm512_and_si512(word, bits), bits);
+}
+
+static void bind_match(Bind* bind, const Link* link, SymbolId first, SymbolId end)
 {
     const LinkSymbols* symbols = &link->symbols;
     const RuntimeNames* names = &bind->runtime->global_names;
-    const __m512i ones = _mm512_set1_epi64(1);
-    const __m512i low6 = _mm512_set1_epi64(63);
-    for (SymbolId batch = first; batch < end; batch += BUSTER_BIND_BATCH)
+    for (SymbolId batch = first; batch < end; batch += 16)
     {
-        const uint32_t n = end - batch < BUSTER_BIND_BATCH ? end - batch : BUSTER_BIND_BATCH;
-        const __mmask8 loaded = (__mmask8)bind_lane_mask(n);
-        const __m512i flags = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, symbols->flags + batch));
-        const __m256i name = _mm256_maskz_loadu_epi32(loaded, symbols->name + batch);
-        const __mmask8 kept = (__mmask8)(_mm512_test_epi64_mask(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_BINDING)) & _mm256_test_epi32_mask(name, name) & loaded);
-        const __m512i hash = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), kept, name, link->names.hash, 8);
-        const __m512i word_index = _mm512_srli_epi64(hash, 64 - names->filter_bits);
-        const __m512i word = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), kept, word_index, names->filter, 8);
-        const __m512i bits = _mm512_or_si512(_mm512_sllv_epi64(ones, _mm512_and_si512(hash, low6)), _mm512_sllv_epi64(ones, _mm512_and_si512(_mm512_srli_epi64(hash, 6), low6)));
-        uint32_t maybe = _mm512_mask_cmpeq_epi64_mask(kept, _mm512_and_si512(word, bits), bits);
+        const __mmask16 loaded = (__mmask16)_bzhi_u32(0xffff, end - batch < 16 ? end - batch : 16);
+        const __m128i flags = _mm_maskz_loadu_epi8(loaded, symbols->flags + batch);
+        const __m512i name = _mm512_maskz_loadu_epi32(loaded, symbols->name + batch);
+        const __mmask16 kept = _mm_test_epi8_mask(flags, _mm_set1_epi8(BUSTER_LINK_SYMBOL_BINDING)) & _mm512_test_epi32_mask(name, name);
+        // A chain with no symbol to look up gathers nothing: a gather issues its loads' work whatever its mask.
+        const __mmask8 low = (__mmask8)kept != 0 ? bind_match_filter(names, link, (__mmask8)kept, _mm512_castsi512_si256(name)) : 0;
+        const __mmask8 high = kept >> 8 != 0 ? bind_match_filter(names, link, (__mmask8)(kept >> 8), _mm512_extracti64x4_epi64(name, 1)) : 0;
+        uint32_t maybe = (uint32_t)low | (uint32_t)high << 8;
         while (maybe != 0)
         {
             bind_take_name(bind, link, batch + (SymbolId)__builtin_ctz(maybe));
             maybe &= maybe - 1;
         }
-    }
-}
-
-static void bind_match_exact(Bind* bind, const Link* link, SymbolId first, SymbolId end)
-{
-    const LinkSymbols* symbols = &link->symbols;
-    for (SymbolId symbol = first; symbol < end; symbol += 1)
-    {
-        if ((symbols->flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL && symbols->name[symbol] != 0)
-        {
-            bind_take_name(bind, link, symbol);
-        }
-    }
-}
-
-static void bind_match(Bind* bind, const Link* link, SymbolId first, SymbolId end)
-{
-    if (bind->path == BIND_PATH_VECTOR)
-    {
-        bind_match_vector(bind, link, first, end);
-    }
-    else
-    {
-        bind_match_exact(bind, link, first, end);
     }
 }
 
@@ -422,9 +413,8 @@ static uint8_t bind_visibility(uint8_t a, uint8_t b)
 // The link's `symbol` takes the runtime's definition `from_symbol`, whose atom became the link's `atom` (0 for an
 // absolute one), over the definition it has: its atom, value, size, type, binding and source, with the more
 // constraining visibility. The atom of the definition it had stays in the link, without the name.
-static void bind_install(Bind* bind, Link* link, SymbolId symbol, SymbolId from_symbol, AtomId atom)
+static void bind_install(Link* link, const LinkSymbols* from, SymbolId symbol, SymbolId from_symbol, AtomId atom)
 {
-    const LinkSymbols* from = &runtime_symbol_link(bind->runtime, from_symbol)->symbols;
     LinkSymbols* symbols = &link->symbols;
     const uint8_t from_flags = from->flags[from_symbol];
     symbols->atom[symbol] = atom;
@@ -437,9 +427,9 @@ static void bind_install(Bind* bind, Link* link, SymbolId symbol, SymbolId from_
 // Joins the runtime's symbol `from_symbol`, of an object that has just joined, to the link's `symbol` of the same name
 // (see the orientation comment): `atom` is the link's atom of its definition (0 for an absolute one), and a definition
 // in a COMDAT group that was `discarded` joins as a reference.
-static void bind_merge(Bind* bind, Link* link, SymbolId from_symbol, SymbolId symbol, AtomId atom, bool discarded)
+static void bind_merge(Bind* bind, Link* link, const RuntimePieceView* view, SymbolId from_symbol, SymbolId symbol, AtomId atom, bool discarded)
 {
-    const LinkSymbols* from = &runtime_symbol_link(bind->runtime, from_symbol)->symbols;
+    const LinkSymbols* from = &view->link.symbols;
     LinkSymbols* symbols = &link->symbols;
     const uint8_t from_flags = from->flags[from_symbol];
     const uint8_t flags = symbols->flags[symbol];
@@ -451,14 +441,20 @@ static void bind_merge(Bind* bind, Link* link, SymbolId from_symbol, SymbolId sy
     const uint8_t source = symbols->source[symbol];
     const bool program = source == BUSTER_LINK_SOURCE_PROGRAM || (source == BUSTER_LINK_SOURCE_ABSOLUTE && symbol < bind->program_symbols);
     const bool waiting = program && !bind->resolving;
-    const uint32_t entry = waiting ? runtime_symbol_names(bind->runtime, from_symbol)[from_symbol] - 1 : 0;
+    const uint32_t entry = waiting ? view->symbol_names[from_symbol] - 1 : 0;
     uint32_t found = bind->override_count;
     for (uint32_t i = 0; waiting && i < bind->override_count; i += 1)
     {
         found = bind->overrides[i].entry == entry ? i : found;
     }
     const SymbolId pending = found < bind->override_count ? bind->overrides[found].symbol : 0;
-    const uint8_t defining_flags = pending != 0 ? runtime_symbol_link(bind->runtime, pending)->symbols.flags[pending] : flags;
+    uint8_t defining_flags = flags;
+    if (pending != 0)
+    {
+        RuntimePieceView previous;
+        runtime_piece_view(bind->runtime, runtime_symbol_piece(bind->runtime, pending), &previous);
+        defining_flags = previous.link.symbols.flags[pending];
+    }
     const bool defined = symbols->atom[symbol] != 0 || program || source == BUSTER_LINK_SOURCE_ABSOLUTE;
     const bool from_weak = (from_flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
     const bool link_weak = (defining_flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
@@ -486,7 +482,7 @@ static void bind_merge(Bind* bind, Link* link, SymbolId from_symbol, SymbolId sy
     }
     else if (replaces)
     {
-        bind_install(bind, link, symbol, from_symbol, atom);
+        bind_install(link, from, symbol, from_symbol, atom);
     }
     else if (from_defined && !defined)
     {
@@ -525,13 +521,13 @@ static void bind_merge(Bind* bind, Link* link, SymbolId from_symbol, SymbolId sy
 
 // Whether the link has room for piece `piece` of the runtime: its records, its names' bytes, and its atoms' bytes with
 // their alignments (a piece that discards a group needs less).
-static bool bind_piece_fits(const Bind* bind, const Link* link, uint32_t piece)
+static bool bind_piece_fits(const Bind* bind, const Link* link, const RuntimePieceView* view, uint32_t piece)
 {
-    const Link* from = runtime_piece_link(bind->runtime, piece);
+    const Link* from = &view->link;
     const ImportMark begin = bind->runtime->pieces[piece].begin;
     const ImportMark end = bind->runtime->pieces[piece].end;
     uint64_t atom_bytes = 0;
-    for (AtomId atom = begin.atoms; atom < end.atoms; atom += 1)
+    for (AtomId atom = begin.atoms; !bind->borrow && atom < end.atoms; atom += 1)
     {
         atom_bytes += from->atoms.bytes[atom] != 0 ? from->atoms.size[atom] + ((uint64_t)1 << from->atoms.alignment_log2[atom]) - 1 : 0;
     }
@@ -543,12 +539,31 @@ static bool bind_piece_fits(const Bind* bind, const Link* link, uint32_t piece)
            names->capacity - names->length >= end.name_bytes - begin.name_bytes && bind->bytes->capacity - bind->bytes->length >= atom_bytes;
 }
 
-// The vector path's join: each table's columns copied as a block (see the orientation comment).
-static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
+// A piece's columns copied and cleared 64 bytes at a time by masked moves, inline: a piece of a few records joins
+// with a dozen of these, which as libc calls cost more than the records' moves.
+static void bind_copy(void* to, const void* from, uint64_t bytes)
+{
+    for (uint64_t i = 0; i < bytes; i += 64)
+    {
+        const __mmask64 lanes = _bzhi_u64(UINT64_MAX, bytes - i < 64 ? bytes - i : 64);
+        _mm512_mask_storeu_epi8((uint8_t*)to + i, lanes, _mm512_maskz_loadu_epi8(lanes, (const uint8_t*)from + i));
+    }
+}
+
+static void bind_clear(void* to, uint64_t bytes)
+{
+    for (uint64_t i = 0; i < bytes; i += 64)
+    {
+        _mm512_mask_storeu_epi8((uint8_t*)to + i, _bzhi_u64(UINT64_MAX, bytes - i < 64 ? bytes - i : 64), _mm512_setzero_si512());
+    }
+}
+
+// An object's join: each table's columns copied as a block (see the orientation comment).
+static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view, uint32_t piece)
 {
     const Runtime* runtime = bind->runtime;
-    const Link* from = runtime_piece_link(runtime, piece);
-    const uint32_t* symbol_names = runtime_piece_symbol_names(runtime, piece);
+    const Link* from = &view->link;
+    const uint32_t* symbol_names = view->symbol_names;
     const ImportMark begin = runtime->pieces[piece].begin;
     const ImportMark end = runtime->pieces[piece].end;
     const uint32_t name_count = end.names - begin.names;
@@ -568,9 +583,9 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
     // Names: the piece's bytes are one run in the runtime's name arena, copied at once, and the pointers moved with them
     // (a loaded runtime's offsets by its delta too: Runtime.byte_delta).
     const uint64_t name_bytes = end.name_bytes - begin.name_bytes;
-    const uint8_t* source = runtime_piece_names(runtime, piece) + begin.name_bytes;
+    const uint8_t* source = view->names + begin.name_bytes;
     uint8_t* copy = arena_push(link->name_arena, name_bytes, 1);
-    memcpy(copy, source, name_bytes);
+    bind_copy(copy, source, name_bytes);
     const __m512i moved = _mm512_set1_epi64((long long)((uintptr_t)copy - (uintptr_t)source + runtime->byte_delta));
     for (uint32_t i = 0; i < name_count; i += BUSTER_BIND_BATCH)
     {
@@ -578,20 +593,20 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
         const __m512i pointers = _mm512_maskz_loadu_epi64(lanes, from->names.bytes + begin.names + i);
         _mm512_mask_storeu_epi64(link->names.bytes + name_first + i, lanes, _mm512_add_epi64(pointers, moved));
     }
-    memcpy(link->names.length + name_first, from->names.length + begin.names, name_count * sizeof(uint32_t));
-    memcpy(link->names.hash + name_first, from->names.hash + begin.names, name_count * sizeof(uint64_t));
+    bind_copy(link->names.length + name_first, from->names.length + begin.names, name_count * sizeof(uint32_t));
+    bind_copy(link->names.hash + name_first, from->names.hash + begin.names, name_count * sizeof(uint64_t));
     link->names.count += name_count;
 
     // Atoms: units and fixup ranges moved sixteen at a time, bytes copied one atom at a time.
     LinkAtoms* atoms = &link->atoms;
-    memcpy(atoms->class + atom_first, from->atoms.class + begin.atoms, atom_count);
-    memcpy(atoms->alignment_log2 + atom_first, from->atoms.alignment_log2 + begin.atoms, atom_count);
-    memcpy(atoms->size + atom_first, from->atoms.size + begin.atoms, atom_count * sizeof(uint64_t));
-    memcpy(atoms->fixup_count + atom_first, from->atoms.fixup_count + begin.atoms, atom_count * sizeof(uint32_t));
+    bind_copy(atoms->class + atom_first, from->atoms.class + begin.atoms, atom_count);
+    bind_copy(atoms->alignment_log2 + atom_first, from->atoms.alignment_log2 + begin.atoms, atom_count);
+    bind_copy(atoms->size + atom_first, from->atoms.size + begin.atoms, atom_count * sizeof(uint64_t));
+    bind_copy(atoms->fixup_count + atom_first, from->atoms.fixup_count + begin.atoms, atom_count * sizeof(uint32_t));
     // A runtime atom's section isn't one of the program's, and the snapshot doesn't keep its name: no __start_ or
     // __stop_ reference can bound it (the runtime's sections' names aren't C identifiers).
-    memset(atoms->section + atom_first, 0, atom_count * sizeof(*atoms->section));
-    memset(atoms->address + atom_first, 0, atom_count * sizeof(uint64_t));
+    bind_clear(atoms->section + atom_first, atom_count * sizeof(*atoms->section));
+    bind_clear(atoms->address + atom_first, atom_count * sizeof(uint64_t));
     for (uint32_t i = 0; i < atom_count; i += 16)
     {
         const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, atom_count - i < 16 ? atom_count - i : 16);
@@ -605,9 +620,10 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
     for (uint32_t i = 0; i < atom_count; i += 1)
     {
         const AtomId atom = begin.atoms + i;
-        const uint8_t* bytes = runtime_atom_bytes(runtime, atom);
-        uint8_t* placed = bytes != 0 ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) : 0;
-        if (bytes != 0)
+        const uint8_t* bytes = runtime_view_atom_bytes(runtime, view, atom);
+        const bool copied = bytes != 0 && !bind->borrow;
+        uint8_t* placed = copied ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) : (uint8_t*)(uintptr_t)bytes;
+        if (copied)
         {
             memcpy(placed, bytes, from->atoms.size[atom]);
         }
@@ -616,9 +632,12 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
     atoms->count += atom_count;
 
     // Symbols: each one's link symbol, if its name has one, by scalar loads in a pass of their own; then eight at a time,
-    // those without one compressed into place with their name and atom ids moved, and every one's link symbol stored.
+    // those without one compressed into place with their name and atom ids moved. The temporary becomes the piece's
+    // complete symbol map: old owners are below symbol_first and newly placed symbols start there. Every fixup targets
+    // a symbol of its own imported object, so this map lives only through the piece's fixups and is reused by the next
+    // join instead of touching a sparse runtime-wide map.
     Scratch scratch = scratch_begin(bind->bytes);
-    SymbolId* taken = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, symbol_count + BUSTER_BIND_BATCH);
+    SymbolId* taken = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, (uint64_t)symbol_count + BUSTER_BIND_BATCH);
     for (uint32_t i = 0; taken != 0 && i < symbol_count; i += 1)
     {
         const uint32_t entry = symbol_names[begin.symbols + i];
@@ -651,34 +670,34 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
         _mm_mask_storeu_epi8(symbols->source + to, placed, _mm512_cvtepi64_epi8(_mm512_maskz_compress_epi64(fresh, sources)));
         // A fresh symbol's id is the next of the block's, by its rank among the fresh ones: an expand of consecutive ids.
         const __m512i fresh_ids = _mm512_maskz_expand_epi64(fresh, _mm512_add_epi64(lane_index, _mm512_set1_epi64(to)));
-        _mm256_mask_storeu_epi32(bind->symbols + first, lanes, _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(fresh, owner, fresh_ids)));
+        _mm256_mask_storeu_epi32(taken + i, lanes, _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(fresh, owner, fresh_ids)));
         added += fresh_count;
     }
-    memset(symbols->got_slot + symbol_first, 0, added * sizeof(uint32_t));
-    memset(symbols->dynamic_index + symbol_first, 0, added * sizeof(uint32_t));
-    memset(symbols->version + symbol_first, 0, added * sizeof(uint16_t));
-    memset(symbols->reference + symbol_first, 0, added * sizeof(uint32_t));
+    bind_clear(symbols->got_slot + symbol_first, added * sizeof(uint32_t));
+    bind_clear(symbols->dynamic_index + symbol_first, added * sizeof(uint32_t));
+    bind_clear(symbols->version + symbol_first, added * sizeof(uint16_t));
+    bind_clear(symbols->reference + symbol_first, added * sizeof(uint32_t));
     symbols->count += added;
     // The names of the fresh global symbols are theirs now; the others join their link symbols.
     for (uint32_t i = 0; taken != 0 && i < symbol_count; i += 1)
     {
         const SymbolId from_symbol = begin.symbols + i;
         const uint32_t entry = symbol_names[from_symbol];
-        if (taken[i] == 0 && entry != 0)
+        const bool fresh = taken[i] >= symbol_first;
+        if (fresh && entry != 0)
         {
-            bind_name_symbol(bind, entry - 1, bind->symbols[from_symbol]);
+            bind_name_symbol(bind, entry - 1, taken[i]);
         }
-        else if (taken[i] != 0)
+        else if (!fresh)
         {
             const AtomId from_atom = from->symbols.atom[from_symbol];
-            bind_merge(bind, link, from_symbol, taken[i], from_atom != 0 ? from_atom + atom_delta : 0, false);
+            bind_merge(bind, link, view, from_symbol, taken[i], from_atom != 0 ? from_atom + atom_delta : 0, false);
         }
     }
     if (taken == 0)
     {
         bind_fail(bind, BIND_ERROR_FULL, 0);
     }
-    scratch_end(scratch);
 
     // Priorities: the piece's entries, after the link's, their atoms moved sixteen at a time.
     LinkPriorities* priorities = &link->priorities;
@@ -689,14 +708,14 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
         const __m512i prioritized = _mm512_maskz_loadu_epi32(lanes, from->priorities.atom + begin.priorities + i);
         _mm512_mask_storeu_epi32(priorities->atom + priorities->count + i, lanes, _mm512_add_epi32(prioritized, _mm512_set1_epi32((int)atom_delta)));
     }
-    memcpy(priorities->priority + priorities->count, from->priorities.priority + begin.priorities, priority_count * sizeof(uint16_t));
+    bind_copy(priorities->priority + priorities->count, from->priorities.priority + begin.priorities, priority_count * sizeof(uint16_t));
     priorities->count += priority_count;
 
     // Fixups: offsets and kinds copied, wide addends' indices moved sixteen at a time, targets through the symbols' link
     // symbols by scalar loads, and the wide addends copied.
     LinkFixups* fixups = &link->fixups;
-    memcpy(fixups->offset + fixup_first, from->fixups.offset + begin.fixups, fixup_count * sizeof(uint32_t));
-    memcpy(fixups->kind + fixup_first, from->fixups.kind + begin.fixups, fixup_count);
+    bind_copy(fixups->offset + fixup_first, from->fixups.offset + begin.fixups, fixup_count * sizeof(uint32_t));
+    bind_copy(fixups->kind + fixup_first, from->fixups.kind + begin.fixups, fixup_count);
     for (uint32_t i = 0; i < fixup_count; i += 16)
     {
         const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, fixup_count - i < 16 ? fixup_count - i : 16);
@@ -708,40 +727,44 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
     // The piece's symbols have their link symbols unless the scratch above had no room (BIND_ERROR_FULL).
     for (uint32_t i = 0; taken != 0 && i < fixup_count; i += 1)
     {
-        fixups->target[fixup_first + i] = bind->symbols[from->fixups.target[begin.fixups + i]];
+        fixups->target[fixup_first + i] = taken[from->fixups.target[begin.fixups + i] - begin.symbols];
     }
-    memcpy(fixups->wide_addends + fixups->wide_count, from->fixups.wide_addends + begin.wide_addends, wide_count * sizeof(int64_t));
+    bind_copy(fixups->wide_addends + fixups->wide_count, from->fixups.wide_addends + begin.wide_addends, wide_count * sizeof(int64_t));
     fixups->count += fixup_count;
     fixups->wide_count += wide_count;
+    scratch_end(scratch);
 }
 
-// The exact path's join: one record at a time, through link.c's adds. `discarded`, if not 0, marks the piece's atoms
+// The join of an object with a COMDAT group to discard: one record at a time, through link.c's adds. `discarded` marks the piece's atoms
 // (a byte per atom, by its index in the piece) in COMDAT groups that don't join: they join with no atom, fixups or
 // priorities, their symbols' definitions join as references, and their local symbols don't join, so that a fixup to
 // one from an atom that joins is an error.
-static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint8_t* discarded)
+static void bind_join_records(Bind* bind, Link* link, const RuntimePieceView* view, uint32_t piece, const uint8_t* discarded)
 {
     const Runtime* runtime = bind->runtime;
-    const Link* from = runtime_piece_link(runtime, piece);
-    const uint32_t* symbol_names = runtime_piece_symbol_names(runtime, piece);
+    const Link* from = &view->link;
+    const uint32_t* symbol_names = view->symbol_names;
     const ImportMark begin = runtime->pieces[piece].begin;
     const ImportMark end = runtime->pieces[piece].end;
     const NameId name_first = link->names.count;
     bool result = true;
     for (NameId name = begin.names; result && name < end.names; name += 1)
     {
-        result = link_add_name_hashed(link, runtime_name_bytes(runtime, name), from->names.length[name], from->names.hash[name]) == name_first + (name - begin.names);
+        result = link_add_name_hashed(link, runtime_view_name_bytes(runtime, view, name), from->names.length[name], from->names.hash[name]) == name_first + (name - begin.names);
     }
-    // Each of the piece's atoms' atom in the link, or 0 for a discarded one.
+    // Each of the piece's atoms and symbols in the link, or 0 for a discarded atom or its unneeded local symbol.
     Scratch scratch = scratch_begin(bind->bytes);
     AtomId* atoms = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, AtomId, (uint64_t)(end.atoms - begin.atoms) + 1);
-    result = result && atoms != 0;
+    SymbolId* symbols = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, (uint64_t)(end.symbols - begin.symbols) + 1);
+    result = result && atoms != 0 && symbols != 0;
     for (AtomId atom = begin.atoms; result && atom < end.atoms; atom += 1)
     {
         const bool dropped = discarded != 0 && discarded[atom - begin.atoms] != 0;
-        const uint8_t* bytes = runtime_atom_bytes(runtime, atom);
-        uint8_t* placed = bytes != 0 && !dropped ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) : 0;
-        if (placed != 0)
+        const uint8_t* bytes = runtime_view_atom_bytes(runtime, view, atom);
+        const bool copied = bytes != 0 && !dropped && !bind->borrow;
+        uint8_t* placed = copied ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) :
+                          dropped ? 0 : (uint8_t*)(uintptr_t)bytes;
+        if (copied && placed != 0)
         {
             memcpy(placed, bytes, from->atoms.size[atom]);
         }
@@ -761,7 +784,7 @@ static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint
         const bool local = (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
         if (taken == 0 && dropped && local)
         {
-            bind->symbols[symbol] = 0;
+            symbols[symbol - begin.symbols] = 0;
         }
         else if (taken == 0)
         {
@@ -769,7 +792,7 @@ static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint
             const NameId name = from->symbols.name[symbol];
             const SymbolId added = link_add_symbol(link, name != 0 ? name_first + (name - begin.names) : 0, atom, dropped ? 0 : from->symbols.value[symbol],
                                                    dropped ? 0 : from->symbols.size[symbol], flags, dropped ? BUSTER_LINK_SOURCE_NONE : from->symbols.source[symbol]);
-            bind->symbols[symbol] = added;
+            symbols[symbol - begin.symbols] = added;
             result = added != 0;
             if (entry != 0)
             {
@@ -778,8 +801,8 @@ static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint
         }
         else
         {
-            bind->symbols[symbol] = taken;
-            bind_merge(bind, link, symbol, taken, atom, dropped);
+            symbols[symbol - begin.symbols] = taken;
+            bind_merge(bind, link, view, symbol, taken, atom, dropped);
         }
     }
     for (AtomId atom = begin.atoms; result && atom < end.atoms; atom += 1)
@@ -790,7 +813,7 @@ static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint
         {
             const FixupId fixup = first + i;
             const uint8_t kind = from->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
-            const SymbolId target = bind->symbols[from->fixups.target[fixup]];
+            const SymbolId target = symbols[from->fixups.target[fixup] - begin.symbols];
             if (target == 0)
             {
                 bind_fail(bind, BIND_ERROR_DISCARDED, 0);
@@ -849,11 +872,17 @@ static uint8_t* bind_discards(Bind* bind, uint32_t piece, Arena* arena)
 
 // Joins piece `piece` of the runtime (a crt object, or RUNTIME_OBJECTS + m for member m) to the link, if it has room,
 // once a loaded runtime's piece is found as it was written (runtime_piece_current): binding reads none of a piece's
-// records before. A piece with a COMDAT group to discard, which few have, joins one record at a time on either path.
+// records before. A piece with a COMDAT group to discard, which few have, joins one record at a time.
 static bool bind_join(Bind* bind, Link* link, uint32_t piece)
 {
     const bool current = runtime_piece_current(bind->runtime, piece);
-    const bool fits = current && bind_piece_fits(bind, link, piece);
+    RuntimePieceView view;
+    if (current)
+    {
+        // The view is decoded once from the authenticated directory and reused through the entire join.
+        runtime_piece_view(bind->runtime, piece, &view);
+    }
+    const bool fits = current && bind_piece_fits(bind, link, &view, piece);
     Scratch scratch = scratch_begin(bind->bytes);
     const uint8_t* discarded = fits ? bind_discards(bind, piece, scratch.arena) : 0;
     if (!current)
@@ -868,13 +897,13 @@ static bool bind_join(Bind* bind, Link* link, uint32_t piece)
     {
         // bind_discards had no room.
     }
-    else if (bind->path == BIND_PATH_VECTOR && discarded == 0)
+    else if (discarded == 0)
     {
-        bind_join_block(bind, link, piece);
+        bind_join_block(bind, link, &view, piece);
     }
     else
     {
-        bind_join_records(bind, link, piece, discarded);
+        bind_join_records(bind, link, &view, piece, discarded);
     }
     scratch_end(scratch);
     return bind->error == BIND_ERROR_NONE;
@@ -952,28 +981,78 @@ static void bind_check_undefined(Bind* bind)
     }
 }
 
+// Bounds of the summary words that received a new dynamic archive request in this round.
+typedef struct BindMemberWords BindMemberWords;
+struct BindMemberWords
+{
+    uint32_t first;
+    uint32_t end;
+};
+
+// A few boundary lookups can find their sections among the first atoms. Build the index only once
+// the linear searches have examined the equivalent of one pass over the atoms.
+static bool bind_section_bound(Bind* bind, const Link* link, NameId name)
+{
+    const String8 suffix = link->has_section_names ? link_bound_suffix(link, name, NULL) : (String8){ 0 };
+    const LinkAtoms* atoms = &link->atoms;
+    BindSections* sections = bind->sections;
+    const AtomId count = atoms->count;
+    if (suffix.length != 0 && sections != NULL && sections->scratch.arena == NULL && sections->examined >= count - 1)
+    {
+        sections->scratch = scratch_begin(bind->bytes);
+        uint32_t named = 0;
+        for (AtomId atom = 1; atom < count; atom += 1)
+        {
+            named += atoms->section[atom].length != 0;
+        }
+        sections->index = link_section_index(sections->scratch.arena, atoms->section + 1, named);
+        for (AtomId atom = 1; sections->index.slots != NULL && atom < count; atom += 1)
+        {
+            const String8 section = atoms->section[atom];
+            if (section.length != 0)
+            {
+                *link_section_slot(&sections->index, section) = atom;
+            }
+        }
+    }
+    bool bound = false;
+    if (suffix.length != 0 && sections != NULL && sections->index.slots != NULL)
+    {
+        bound = *link_section_slot(&sections->index, suffix) != 0;
+    }
+    else if (suffix.length != 0)
+    {
+        const AtomId found = link_section_atom(link, suffix);
+        bound = found != 0;
+        if (sections != NULL)
+        {
+            sections->examined += bound ? found : count - 1;
+        }
+    }
+    return bound;
+}
+
 // Binds `symbol`, which nothing in the link defines; with `members`, an archive member defining it is marked needed.
-static void bind_resolve_symbol(Bind* bind, Link* link, SymbolId symbol, bool members)
+static void bind_resolve_symbol(Bind* bind, Link* link, SymbolId symbol, BindMemberWords* members)
 {
     const Runtime* runtime = bind->runtime;
     const RuntimeNames* names = &runtime->global_names;
     LinkSymbols* symbols = &link->symbols;
     const NameId name = symbols->name[symbol];
-    // A __start_NAME or __stop_NAME whose NAME is a section of the link's atoms: the linker defines it at that
-    // section's bounds (executable_reference), as GNU ld and lld define them, and writes it NOTYPE, GLOBAL and
-    // PROTECTED in the symbol tables. One whose section is missing is an ordinary name: a weak reference to nothing,
-    // or an undefined reference.
-    // A library's or archive member's definition of the name resolves the reference as it resolves any other; the
-    // linker defines its own only for a reference that stays undefined (GNU ld's `undefined' rule).
-    const String8 suffix = link_bound_suffix(link, name, 0);
-    const bool bound = suffix.length != 0 && link_section_exists(link, suffix);
     const uint32_t entry = runtime_find_global_name(names, link->names.bytes[name], link->names.length[name], link->names.hash[name]);
     const SymbolId definition = entry != 0 ? names->definition[entry - 1] : 0;
     // A definition in an atom of crtendS.o or crtn.o (crtend.o or crtn.o), whose pieces bind_begin found current: the
     // pieces say which symbols are theirs, so that no other piece's records are read before it joins.
     const RuntimePiece* pieces = runtime->pieces;
     const bool tail_piece = definition >= pieces[RUNTIME_OBJECT_END].begin.symbols && definition < pieces[RUNTIME_OBJECT_INIT_EPILOGUE].end.symbols;
-    const bool after = definition != 0 && !bind->tail_joined && tail_piece && runtime_symbol_link(runtime, definition)->symbols.atom[definition] != 0;
+    bool after = false;
+    if (definition != 0 && !bind->tail_joined && tail_piece)
+    {
+        const uint32_t piece = definition < pieces[RUNTIME_OBJECT_INIT_EPILOGUE].begin.symbols ? RUNTIME_OBJECT_END : RUNTIME_OBJECT_INIT_EPILOGUE;
+        RuntimePieceView tail;
+        runtime_piece_view(runtime, piece, &tail);
+        after = tail.link.symbols.atom[definition] != 0;
+    }
     const uint32_t export = entry != 0 ? names->export[entry - 1] : 0;
     // libgcc_s.so.1's export, which a member of libgcc.a that defines the name comes before.
     const bool after_members = export != 0 && runtime_export_after_members(runtime, export - 1);
@@ -1008,13 +1087,24 @@ static void bind_resolve_symbol(Bind* bind, Link* link, SymbolId symbol, bool me
         const ImportLibrary* library = runtime_export_library(runtime, export - 1, &index);
         bind_import(bind, symbols, symbol, &library->exports, index);
     }
-    else if (member != 0 && members && !weak)
+    else if (member != 0 && members != 0 && !weak)
     {
         // Its member defines it when it joins, at the end of this round. Until then the symbol isn't a reference left to
         // nothing (source NONE), which bind_merge would take it for when another member that joins first refers to the
         // name: libgcc.a's __fixdfti's to __fixunsdfti, of a program that calls both.
         const uint32_t m = member - 1;
-        bind->members_needed[m / 64] |= 1ull << (m % 64);
+        const uint32_t w = m / 64;
+        const uint64_t bit = 1ull << (m % 64);
+        const uint64_t needed = bind->members_needed[w];
+        bind->members_needed[w] = needed | bit;
+        // The first new member of a word schedules it for this round.
+        if ((needed & bit) == 0 && needed == bind->members_joined[w])
+        {
+            const uint32_t group = w / 64;
+            bind->frontier[group] |= 1ull << (w % 64);
+            members->first = group < members->first ? group : members->first;
+            members->end = group + 1 > members->end ? group + 1 : members->end;
+        }
         symbols->source[symbol] = BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE;
     }
     else if (after_members && shareable)
@@ -1030,7 +1120,8 @@ static void bind_resolve_symbol(Bind* bind, Link* link, SymbolId symbol, bool me
             bind_import(bind, symbols, symbol, &runtime->gcc_s.exports, index);
         }
     }
-    else if (bound)
+    // GNU ld synthesizes a section boundary only after the ordinary definitions have been considered.
+    else if (bind_section_bound(bind, link, name))
     {
         symbols->source[symbol] = BUSTER_LINK_SOURCE_LINKER;
         symbols->flags[symbol] = (uint8_t)(BUSTER_LINK_SYMBOL_NOTYPE | BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_PROTECTED);
@@ -1065,55 +1156,35 @@ static void bind_resolve_symbol(Bind* bind, Link* link, SymbolId symbol, bool me
 }
 
 // The symbols from `first` to `end` that nothing defines (no atom, a name, and a source that isn't the program's, the
-// linker's or absolute), selected eight at a time by a compress, then bound in symbol order.
-static void bind_resolve_vector(Bind* bind, Link* link, SymbolId first, SymbolId end, bool members)
+// linker's or absolute), 64 at a time: their sources compared as bytes in one vector, their atoms and names in four
+// parts of 16, and the selected ones bound in symbol order from the mask's set bits. Binding a symbol changes only its
+// own columns, so the mask of a block taken before binding its first symbol stays the block's.
+static void bind_resolve(Bind* bind, Link* link, SymbolId first, SymbolId end, BindMemberWords* members)
 {
     const LinkSymbols* symbols = &link->symbols;
-    const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
-    for (SymbolId batch = first; batch < end; batch += BUSTER_BIND_BATCH)
+    for (SymbolId block = first; block < end; block += 64)
     {
-        const uint32_t n = end - batch < BUSTER_BIND_BATCH ? end - batch : BUSTER_BIND_BATCH;
-        const __mmask8 loaded = (__mmask8)bind_lane_mask(n);
-        const __m512i atoms = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, symbols->atom + batch));
-        const __m512i names = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, symbols->name + batch));
-        const __m512i sources = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, symbols->source + batch));
-        const uint32_t undefined = _mm512_testn_epi64_mask(atoms, atoms) & _mm512_test_epi64_mask(names, names) &
-                                   _mm512_cmpneq_epi64_mask(sources, _mm512_set1_epi64(BUSTER_LINK_SOURCE_PROGRAM)) &
-                                   _mm512_cmpneq_epi64_mask(sources, _mm512_set1_epi64(BUSTER_LINK_SOURCE_LINKER)) &
-                                   _mm512_cmpneq_epi64_mask(sources, _mm512_set1_epi64(BUSTER_LINK_SOURCE_ABSOLUTE)) & loaded;
-        SymbolId candidates[BUSTER_BIND_BATCH];
-        _mm256_mask_storeu_epi32(candidates, (__mmask8)bind_lane_mask((uint32_t)__builtin_popcount(undefined)),
-                                 _mm512_cvtepi64_epi32(_mm512_maskz_compress_epi64((__mmask8)undefined, _mm512_add_epi64(lane_index, _mm512_set1_epi64(batch)))));
-        for (uint32_t i = 0; i < (uint32_t)__builtin_popcount(undefined); i += 1)
+        const uint32_t n = end - block < 64 ? end - block : 64;
+        const __mmask64 loaded = _bzhi_u64(UINT64_MAX, n);
+        const __m512i sources = _mm512_maskz_loadu_epi8(loaded, symbols->source + block);
+        const __mmask64 bound = _mm512_cmpeq_epi8_mask(sources, _mm512_set1_epi8(BUSTER_LINK_SOURCE_PROGRAM)) |
+                                _mm512_cmpeq_epi8_mask(sources, _mm512_set1_epi8(BUSTER_LINK_SOURCE_LINKER)) |
+                                _mm512_cmpeq_epi8_mask(sources, _mm512_set1_epi8(BUSTER_LINK_SOURCE_ABSOLUTE));
+        uint64_t undefined = 0;
+        for (uint32_t part = 0; part < 4; part += 1)
         {
-            bind_resolve_symbol(bind, link, candidates[i], members);
+            const __mmask16 lanes = (__mmask16)(loaded >> (16 * part));
+            const __m512i atoms = _mm512_maskz_loadu_epi32(lanes, symbols->atom + block + 16 * part);
+            const __m512i names = _mm512_maskz_loadu_epi32(lanes, symbols->name + block + 16 * part);
+            const __mmask16 selected = _mm512_mask_testn_epi32_mask(lanes, atoms, atoms) & _mm512_test_epi32_mask(names, names);
+            undefined |= (uint64_t)selected << (16 * part);
         }
-    }
-}
-
-static void bind_resolve_exact(Bind* bind, Link* link, SymbolId first, SymbolId end, bool members)
-{
-    const LinkSymbols* symbols = &link->symbols;
-    for (SymbolId symbol = first; symbol < end; symbol += 1)
-    {
-        const uint8_t source = symbols->source[symbol];
-        if (symbols->atom[symbol] == 0 && symbols->name[symbol] != 0 && source != BUSTER_LINK_SOURCE_PROGRAM && source != BUSTER_LINK_SOURCE_LINKER &&
-            source != BUSTER_LINK_SOURCE_ABSOLUTE)
+        undefined &= ~(uint64_t)bound;
+        while (undefined != 0)
         {
-            bind_resolve_symbol(bind, link, symbol, members);
+            bind_resolve_symbol(bind, link, block + (SymbolId)__builtin_ctzll(undefined), members);
+            undefined &= undefined - 1;
         }
-    }
-}
-
-static void bind_resolve(Bind* bind, Link* link, SymbolId first, SymbolId end, bool members)
-{
-    if (bind->path == BIND_PATH_VECTOR)
-    {
-        bind_resolve_vector(bind, link, first, end, members);
-    }
-    else
-    {
-        bind_resolve_exact(bind, link, first, end, members);
     }
 }
 
@@ -1121,27 +1192,32 @@ static void bind_resolve(Bind* bind, Link* link, SymbolId first, SymbolId end, b
 // round, until no member joins.
 static void bind_members(Bind* bind, Link* link, SymbolId first)
 {
-    const Runtime* runtime = bind->runtime;
-    const uint32_t words = (runtime->member_count + 63) / 64;
     SymbolId from = first;
     bool joined = true;
     while (joined && bind->error == BIND_ERROR_NONE)
     {
         const SymbolId to = link->symbols.count;
-        bind_resolve(bind, link, from, to, true);
+        BindMemberWords members = { .first = UINT32_MAX };
+        bind_resolve(bind, link, from, to, &members);
         bind->resolved = to;
-        joined = false;
-        for (uint32_t w = 0; bind->error == BIND_ERROR_NONE && w < words; w += 1)
+        joined = members.first < members.end;
+        for (uint32_t group = members.first; bind->error == BIND_ERROR_NONE && group < members.end; group += 1)
         {
-            uint64_t pending = bind->members_needed[w] & ~bind->members_joined[w];
-            bind->members_joined[w] |= pending;
-            while (pending != 0 && bind->error == BIND_ERROR_NONE)
+            uint64_t words = bind->frontier[group];
+            bind->frontier[group] = 0;
+            while (words != 0 && bind->error == BIND_ERROR_NONE)
             {
-                const uint32_t m = w * 64 + (uint32_t)__builtin_ctzll(pending);
-                pending &= pending - 1;
-                bind->member_symbols = bind->member_symbols == 0 ? link->symbols.count : bind->member_symbols;
-                bind_join(bind, link, RUNTIME_OBJECTS + m);
-                joined = true;
+                const uint32_t w = group * 64 + (uint32_t)__builtin_ctzll(words);
+                words &= words - 1;
+                uint64_t pending = bind->members_needed[w] & ~bind->members_joined[w];
+                bind->members_joined[w] |= pending;
+                while (pending != 0 && bind->error == BIND_ERROR_NONE)
+                {
+                    const uint32_t m = w * 64 + (uint32_t)__builtin_ctzll(pending);
+                    pending &= pending - 1;
+                    bind->member_symbols = bind->member_symbols == 0 ? link->symbols.count : bind->member_symbols;
+                    bind_join(bind, link, RUNTIME_OBJECTS + m);
+                }
             }
         }
         from = to;
@@ -1169,8 +1245,7 @@ static void bind_keep_imports(Bind* bind, const Link* link)
 // imports, keeping its export's type: GNU ld and lld write them so, OBJECT WEAK UND for _r_debug, lld demoting them in
 // demoteSymbolsAndComputeIsPreemptible. With one, every reference to its names is an import at its version, the weak
 // ones among them. An import is the library's by its version, whose index follows libc.so.6's and the other's
-// (runtime.c): their exports all have versions, as glibc's and GCC's do. A pass over the imports, which are tens,
-// shared by both paths.
+// (runtime.c): their exports all have versions, as glibc's and GCC's do. A pass over the imports, which are tens.
 static bool bind_keep_as_needed(Bind* bind, Link* link, const ImportLibrary* library, bool forced)
 {
     LinkSymbols* symbols = &link->symbols;
@@ -1242,8 +1317,8 @@ static __mmask16 bind_exported_lanes(__m512i flags, __m512i atoms, __m512i sourc
 // A shared library's exports (Bind.exports): every definition of the link's that is global or weak, with default or
 // protected visibility, in an atom or absolute, as GNU ld and lld export them with -shared: the program's, since the
 // crt objects and libc_nonshared.a's members define only hidden names, and so do libgcc.a's but its decimal
-// floating-point and split-stack members, whose definitions GNU ld and lld export too. In symbol order: by the vector
-// path 16 symbols at a time, compressed from their flags, atoms and sources, by the exact one a symbol at a time.
+// floating-point and split-stack members, whose definitions GNU ld and lld export too. In symbol order, 16 symbols at
+// a time, compressed from their flags, atoms and sources.
 static void bind_shared_exports(Bind* bind, const Link* link)
 {
     // The columns and the count in locals: with the build's -fno-strict-aliasing, each store into the exports would make
@@ -1254,47 +1329,28 @@ static void bind_shared_exports(Bind* bind, const Link* link)
     const uint32_t count = link->symbols.count;
     SymbolId* exports = bind->exports;
     uint32_t export_count = bind->export_count;
-    if (bind->path == BIND_PATH_VECTOR)
+    const __m512i lane_index = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    for (SymbolId batch = 1; batch < count; batch += 16)
     {
-        const __m512i lane_index = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-        for (SymbolId batch = 1; batch < count; batch += 16)
-        {
-            const uint32_t n = count - batch < 16 ? count - batch : 16;
-            const __mmask16 loaded = (__mmask16)((1u << n) - 1);
-            const __m512i flags = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(loaded, flags_column + batch));
-            const __m512i atoms = _mm512_maskz_loadu_epi32(loaded, atom_column + batch);
-            const __m512i sources = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(loaded, source_column + batch));
-            const __mmask16 exported = bind_exported_lanes(flags, atoms, sources) & loaded;
-            // Compressed in a register and stored with a mask of its count.
-            const uint32_t taken = (uint32_t)__builtin_popcount(exported);
-            const __m512i ids = _mm512_maskz_compress_epi32(exported, _mm512_add_epi32(lane_index, _mm512_set1_epi32((int)batch)));
-            _mm512_mask_storeu_epi32(exports + export_count, (__mmask16)((1u << taken) - 1), ids);
-            export_count += taken;
-        }
-    }
-    else
-    {
-        for (SymbolId symbol = 1; symbol < count; symbol += 1)
-        {
-            const uint8_t flags = flags_column[symbol];
-            const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-            const bool defined = atom_column[symbol] != 0 || source_column[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
-            if (global && bind_visibility_rank(flags) <= 1 && defined)
-            {
-                exports[export_count] = symbol;
-                export_count += 1;
-            }
-        }
+        const uint32_t n = count - batch < 16 ? count - batch : 16;
+        const __mmask16 loaded = (__mmask16)((1u << n) - 1);
+        const __m512i flags = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(loaded, flags_column + batch));
+        const __m512i atoms = _mm512_maskz_loadu_epi32(loaded, atom_column + batch);
+        const __m512i sources = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(loaded, source_column + batch));
+        const __mmask16 exported = bind_exported_lanes(flags, atoms, sources) & loaded;
+        // Compressed in a register and stored with a mask of its count.
+        const uint32_t taken = (uint32_t)__builtin_popcount(exported);
+        const __m512i ids = _mm512_maskz_compress_epi32(exported, _mm512_add_epi32(lane_index, _mm512_set1_epi32((int)batch)));
+        _mm512_mask_storeu_epi32(exports + export_count, (__mmask16)((1u << taken) - 1), ids);
+        export_count += taken;
     }
     // The bounds the linker defines (bind_resolve_symbol) are a shared library's exports too, as GNU ld's and lld's
     // __start_ and __stop_ are in .dynsym; the pass above's `defined` doesn't take a linker-defined symbol (it has no
     // atom), so the few of them go after it in symbol order.
-    for (SymbolId symbol = 1; symbol < count; symbol += 1)
+    const SymbolId end = link->has_section_names ? count : 0;
+    for (SymbolId symbol = 1; symbol < end; symbol += 1)
     {
-        const NameId name = link->symbols.name[symbol];
-        const String8 suffix = source_column[symbol] == BUSTER_LINK_SOURCE_LINKER && atom_column[symbol] == 0 && name != 0 ?
-                               link_bound_suffix(link, name, 0) : (String8){ 0 };
-        const bool exported = suffix.length != 0 && link_section_exists(link, suffix);
+        const bool exported = source_column[symbol] == BUSTER_LINK_SOURCE_LINKER && atom_column[symbol] == 0 && bind_section_bound(bind, link, link->symbols.name[symbol]);
         if (exported && export_count < bind->capacity)
         {
             exports[export_count] = symbol;
@@ -1313,7 +1369,7 @@ static void bind_shared_exports(Bind* bind, const Link* link)
 // (BUSTER_BIND_LOADER, BUSTER_BIND_GCC_S), which GNU ld then keeps for the library's sake (its --as-needed counts a
 // needed library's references), where lld drops it and the program fails to load. By edge: the referring library, its reference, the library it would
 // need, the name's hash, and whether the link's own definition of the name satisfies it, a byte; with the edges by
-// their names' hashes (import_index_build) and a filter of them for the vector path, as RuntimeNames' filter: two bits
+// their names' hashes (import_index_build) and a filter of them for the scan, as RuntimeNames' filter: two bits
 // a name in 2^filter_bits words, chosen by the hash's top bits.
 #define BUSTER_BIND_NO_LIBRARY UINT32_MAX
 #define BUSTER_BIND_LOADER (UINT32_MAX - 1)
@@ -1430,10 +1486,10 @@ static void bind_library_satisfy(const RuntimeLibraries* libraries, const Link* 
     }
 }
 
-// The vector path's scan: 16 symbols at a time, the definitions the executable exports among them (bind_exported_lanes)
+// The scan: 16 symbols at a time, the definitions the executable exports among them (bind_exported_lanes)
 // with a name, their names' hashes gathered eight at a time, and their words of the edges' filter gathered by the
 // hashes' top bits. Only a symbol whose two bits are both set, of a name an edge has or at most about 1.6% of the
-// others, goes on to the index (bind_library_satisfy), as bind_match_vector takes the runtime's names.
+// others, goes on to the index (bind_library_satisfy), as bind_match takes the runtime's names.
 static void bind_library_satisfied_vector(const RuntimeLibraries* libraries, const Link* link, BindLibraryEdges* edges)
 {
     const LinkSymbols* symbols = &link->symbols;
@@ -1467,31 +1523,14 @@ static void bind_library_satisfied_vector(const RuntimeLibraries* libraries, con
     }
 }
 
-// The exact path's scan, its twin: each symbol's flags, atom, source and name tested alone, and each definition the
-// executable exports looked up in the index, without the filter.
-static void bind_library_satisfied_exact(const RuntimeLibraries* libraries, const Link* link, BindLibraryEdges* edges)
-{
-    const LinkSymbols* symbols = &link->symbols;
-    for (SymbolId symbol = 1; symbol < symbols->count; symbol += 1)
-    {
-        const uint8_t flags = symbols->flags[symbol];
-        const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-        const bool defined = symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
-        if (global && bind_visibility_rank(flags) <= 1 && defined && symbols->name[symbol] != 0)
-        {
-            bind_library_satisfy(libraries, link, symbol, edges);
-        }
-    }
-}
-
 // Marks the edges that the link's own definitions satisfy (#398's review): a definition the executable exports (global
 // or weak, with default or protected visibility, in an atom or absolute: bind_exported_lanes) of the reference's name,
 // which the loader binds the library's reference to (bind_library_exports exports it), so that GNU ld and lld need no
 // library for it, nor find it undefined. A hidden or internal one satisfies none, since the loader can't see it: GNU
 // ld refuses such a link, lld refuses it without the library that exports the name and drops that library from it
 // otherwise, so that the program fails to load; binding keeps the library, whose definition the loader then binds the
-// reference to, or without one refuses the link (BIND_ERROR_LIBRARY_UNDEFINED). By the vector path or the exact one
-// over every symbol of the link, after the index and the filter of the edges' names are built in `arena`. False if
+// reference to, or without one refuses the link (BIND_ERROR_LIBRARY_UNDEFINED). By the scan
+// (bind_library_satisfied_vector) over every symbol of the link, after the index and the filter of the edges' names are built in `arena`. False if
 // they don't fit.
 static bool bind_library_satisfied(Bind* bind, const Link* link, BindLibraryEdges* edges, Arena* arena)
 {
@@ -1512,14 +1551,7 @@ static bool bind_library_satisfied(Bind* bind, const Link* link, BindLibraryEdge
             const uint64_t hash = edges->hash[e];
             edges->filter[hash >> (64 - filter_bits)] |= (UINT64_C(1) << (hash & 63)) | (UINT64_C(1) << ((hash >> 6) & 63));
         }
-        if (bind->path == BIND_PATH_VECTOR)
-        {
-            bind_library_satisfied_vector(bind->libraries, link, edges);
-        }
-        else
-        {
-            bind_library_satisfied_exact(bind->libraries, link, edges);
-        }
+        bind_library_satisfied_vector(bind->libraries, link, edges);
     }
     return fits;
 }
@@ -1557,7 +1589,7 @@ static uint32_t bind_libraries_loaded(const RuntimeLibraries* libraries, uint32_
 // versioned reference binds to (runtime_libraries_export_at): the first named library's at that version, whatever the
 // file, as GNU ld and lld bind it and the loader looks it up. Neither linker checks the needs, so that both link a
 // program the loader refuses ("version `V1' not found"): libA's foo@V1, which libA requires of libB.so, bound to libC's
-// foo@V1 against a libB that defines V2 alone. A scalar pass over the loaded libraries' few needs, shared by both paths,
+// foo@V1 against a libB that defines V2 alone. A scalar pass over the loaded libraries' few needs,
 // as the closure's rounds are: libm.so.6 has six, each a version of libc.so.6's or the loader's.
 static void bind_library_versions(Bind* bind, uint32_t needed)
 {
@@ -1623,7 +1655,7 @@ static uint32_t bind_runtime_covered(const Bind* bind, uint32_t needed)
 // and libmvec's 59 those and libm's, which its DT_NEEDED covers. With any, one scan of the link marks those its
 // definitions satisfy, and the closure goes again from the program's libraries over the others: every library it
 // reaches the first rounds reached, with every edge recorded. The rounds are a scalar pass over the needed libraries'
-// references, a few hundred for libm, shared by both paths, and the scan the paths' own.
+// references, a few hundred for libm, and the scan.
 static void bind_needed_libraries(Bind* bind, const Link* link)
 {
     const RuntimeLibraries* libraries = bind->libraries;
@@ -1707,7 +1739,7 @@ static void bind_needed_libraries(Bind* bind, const Link* link)
 // The imports from libraries named with -l that the link doesn't need, which only weak references bound to: as GNU ld
 // and lld take a library --as-needed, those are left to nothing, unversioned, keeping their export's type, as
 // bind_keep_loader leaves the loader's. An import is a library's when one exports its name, since binding looks in the
-// libraries first. A pass over the imports, which are tens, shared by both paths.
+// libraries first. A pass over the imports, which are tens.
 static void bind_keep_libraries(Bind* bind, Link* link)
 {
     LinkSymbols* symbols = &link->symbols;
@@ -1731,8 +1763,8 @@ static void bind_keep_libraries(Bind* bind, Link* link)
 // The link's definitions of names that a library the link needs (Bind.libraries) defines too or refers to, global or
 // weak with default or protected visibility, which the executable exports, as GNU ld and lld export a definition that a
 // shared library on the line defines or refers to: after binding's other exports, each once, in symbol order. The
-// candidates by the vector path 16 symbols at a time (bind_exported_lanes), by the exact one a symbol at a time; each
-// then looked up in the libraries' exports and references, a scalar pass both share, run only with -l libraries.
+// candidates 16 symbols at a time (bind_exported_lanes), each then looked up in the libraries' exports and references,
+// a scalar pass run only with -l libraries.
 static void bind_library_exports(Bind* bind, const Link* link)
 {
     const LinkSymbols* symbols = &link->symbols;
@@ -1744,27 +1776,13 @@ static void bind_library_exports(Bind* bind, const Link* link)
         const uint32_t n = symbols->count - batch < 16 ? symbols->count - batch : 16;
         SymbolId candidates[16];
         uint32_t taken = 0;
-        if (bind->path == BIND_PATH_VECTOR)
-        {
-            const __mmask16 loaded = (__mmask16)((1u << n) - 1);
-            const __m512i flags = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(loaded, symbols->flags + batch));
-            const __m512i atoms = _mm512_maskz_loadu_epi32(loaded, symbols->atom + batch);
-            const __m512i sources = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(loaded, symbols->source + batch));
-            const __mmask16 exported = bind_exported_lanes(flags, atoms, sources) & loaded;
-            taken = (uint32_t)__builtin_popcount(exported);
-            _mm512_mask_storeu_epi32(candidates, (__mmask16)((1u << taken) - 1), _mm512_maskz_compress_epi32(exported, _mm512_add_epi32(lane_index, _mm512_set1_epi32((int)batch))));
-        }
-        else
-        {
-            for (SymbolId symbol = batch; symbol < batch + n; symbol += 1)
-            {
-                const uint8_t flags = symbols->flags[symbol];
-                const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-                const bool defined = symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
-                candidates[taken] = symbol;
-                taken += global && bind_visibility_rank(flags) <= 1 && defined ? 1 : 0;
-            }
-        }
+        const __mmask16 loaded = (__mmask16)((1u << n) - 1);
+        const __m512i flags = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(loaded, symbols->flags + batch));
+        const __m512i atoms = _mm512_maskz_loadu_epi32(loaded, symbols->atom + batch);
+        const __m512i sources = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(loaded, symbols->source + batch));
+        const __mmask16 exported = bind_exported_lanes(flags, atoms, sources) & loaded;
+        taken = (uint32_t)__builtin_popcount(exported);
+        _mm512_mask_storeu_epi32(candidates, (__mmask16)((1u << taken) - 1), _mm512_maskz_compress_epi32(exported, _mm512_add_epi32(lane_index, _mm512_set1_epi32((int)batch))));
         for (uint32_t c = 0; c < taken; c += 1)
         {
             const SymbolId symbol = candidates[c];
@@ -1816,7 +1834,7 @@ static bool bind_entry_defined(const Bind* bind, const Link* link, uint32_t entr
     return (symbol != 0 && bind_symbol_defined(link, symbol)) || bind->runtime->global_names.linker[entry];
 }
 
-// The exact path's step: a strong reference to the runtime's global name `entry` loads the member that defines it,
+// The queue's step: a strong reference to the runtime's global name `entry` loads the member that defines it,
 // unless the link defines it or the member is loaded already; a new one goes on the queue, whose new length it returns.
 static uint32_t bind_closure_need(Bind* bind, const Link* link, uint32_t entry, uint32_t tail)
 {
@@ -1831,9 +1849,10 @@ static uint32_t bind_closure_need(Bind* bind, const Link* link, uint32_t entry, 
     return tail + (loads ? 1 : 0);
 }
 
-// The closure's exact path (see the orientation comment): the link's strong references, among the runtime's names that
-// took a link symbol, then each loaded member's, a member at a time from the queue, one reference at a time.
-static void bind_closure_exact(Bind* bind, const Link* link)
+// The closure past what bind_closure's rounds take (more than BUSTER_BIND_BLOCKED names that the program and a member
+// both define): the link's strong references, among the runtime's names that took a link symbol, then each loaded
+// member's, a member at a time from a queue, one reference at a time.
+static void bind_closure_queue(Bind* bind, const Link* link)
 {
     const Runtime* runtime = bind->runtime;
     uint32_t tail = 0;
@@ -1854,10 +1873,10 @@ static void bind_closure_exact(Bind* bind, const Link* link)
 }
 
 // The most names that the program defines and a member defines too (so that a reference to one doesn't load the member)
-// that the vector path's closure takes; with more, the exact path's runs.
+// that the closure's rounds take; with more, bind_closure_queue runs.
 #define BUSTER_BIND_BLOCKED 16
 
-// The closure's vector path (see the orientation comment). The link's names, among the runtime's that took a link
+// The closure (see the orientation comment). The link's names, among the runtime's that took a link
 // symbol, give the first round: the members their strong references load unless the link defines them, and the names
 // the link defines that a member defines too, whose references don't load the member (a few hundred names, by scalar
 // loads, since the symbols' flags and sources are bytes). A round takes each member of the frontier, a bit each, and
@@ -1866,7 +1885,7 @@ static void bind_closure_exact(Bind* bind, const Link* link)
 // the round's list. The list is marked a byte per member after the round, when the stores that wrote it have left
 // the store queue: marked at once, each batch's loads would wait on its masked store. Then 64 members at a time, the
 // marked bytes as a mask, less the members loaded already, are the next frontier's word, and are cleared.
-static void bind_closure_vector(Bind* bind, const Link* link)
+static void bind_closure(Bind* bind, const Link* link)
 {
     const Runtime* runtime = bind->runtime;
     const RuntimeNames* names = &runtime->global_names;
@@ -1949,27 +1968,20 @@ static void bind_closure_vector(Bind* bind, const Link* link)
         }
         more = any != 0;
     }
-    // Too many of the names to compare with in registers: the exact path's closure, from the start.
+    // Too many of the names to compare with in registers: the queue's closure, from the start.
     if (overflow)
     {
         memset(bind->members_needed, 0, words * sizeof(uint64_t));
-        bind_closure_exact(bind, link);
+        bind_closure_queue(bind, link);
     }
 }
 
-// A static runtime's members: the closure by the path's way, then each needed member joined in archive order.
+// A static runtime's members: the closure, then each needed member joined in archive order.
 static void bind_static_members(Bind* bind, Link* link)
 {
     const Runtime* runtime = bind->runtime;
     const uint32_t words = (runtime->member_count + 63) / 64;
-    if (bind->path == BIND_PATH_VECTOR)
-    {
-        bind_closure_vector(bind, link);
-    }
-    else
-    {
-        bind_closure_exact(bind, link);
-    }
+    bind_closure(bind, link);
     for (uint32_t w = 0; bind->error == BIND_ERROR_NONE && w < words; w += 1)
     {
         for (uint64_t pending = bind->members_needed[w]; pending != 0 && bind->error == BIND_ERROR_NONE; pending &= pending - 1)
@@ -2067,14 +2079,15 @@ static LinkCapacity bind_capacity_needed(const Runtime* runtime, const String8* 
     return result;
 }
 
-BUSTER_LINKER_ENTRY bool bind_begin(Bind* bind, Link* link, const Runtime* runtime, BindPath path, Arena* bytes, uint32_t unit_base, Arena* arena)
+// bind_begin and bind_begin_borrowed.
+static bool bind_start(Bind* bind, Link* link, const Runtime* runtime, Arena* bytes, uint32_t unit_base, Arena* arena, bool borrow)
 {
     const uint32_t words = (runtime->member_count + 63) / 64;
     const uint32_t signature_words = (runtime->group_signatures + 63) / 64;
     *bind = (Bind){
         .runtime = runtime,
-        .path = path,
         .bytes = bytes,
+        .borrow = borrow && runtime->snapshot != 0,
         .unit_base = unit_base,
         .program_symbols = link->symbols.count,
         .capacity = link->symbols.capacity,
@@ -2082,7 +2095,6 @@ BUSTER_LINKER_ENTRY bool bind_begin(Bind* bind, Link* link, const Runtime* runti
     const uint32_t override_room = runtime->global_names.count < link->symbols.count ? runtime->global_names.count : link->symbols.count;
     bind->name_symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, runtime->global_names.count);
     bind->named = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, runtime->global_names.count);
-    bind->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, runtime->link.symbols.count);
     bind->members_needed = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words + 1);
     bind->members_joined = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words + 1);
     bind->signatures = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, signature_words + 1);
@@ -2093,7 +2105,7 @@ BUSTER_LINKER_ENTRY bool bind_begin(Bind* bind, Link* link, const Runtime* runti
     bind->imports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, bind->capacity);
     bind->exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, bind->capacity);
     bind->overrides = BUSTER_ARENA_PUSH_ARRAY(arena, BindOverride, override_room);
-    const bool pushed = bind->name_symbols != 0 && bind->named != 0 && bind->overrides != 0 && bind->symbols != 0 && bind->members_needed != 0 &&
+    const bool pushed = bind->name_symbols != 0 && bind->named != 0 && bind->overrides != 0 && bind->members_needed != 0 &&
                         bind->members_joined != 0 && bind->signatures != 0 && bind->frontier != 0 && bind->loads != 0 && bind->marks != 0 &&
                         bind->queue != 0 && bind->imports != 0 && bind->exports != 0;
     if (!pushed)
@@ -2105,6 +2117,10 @@ BUSTER_LINKER_ENTRY bool bind_begin(Bind* bind, Link* link, const Runtime* runti
         memset(bind->name_symbols, 0, runtime->global_names.count * sizeof(SymbolId));
         memset(bind->members_needed, 0, words * sizeof(uint64_t));
         memset(bind->members_joined, 0, words * sizeof(uint64_t));
+        if (!runtime_kind_is_static(runtime->kind))
+        {
+            memset(bind->frontier, 0, ((words + 63u) / 64u) * sizeof(uint64_t));
+        }
         memset(bind->signatures, 0, signature_words * sizeof(uint64_t));
         memset(bind->marks, 0, 64 * (uint64_t)words);
         bind_match(bind, link, 1, link->symbols.count);
@@ -2135,19 +2151,33 @@ BUSTER_LINKER_ENTRY bool bind_begin(Bind* bind, Link* link, const Runtime* runti
     return bind->error == BIND_ERROR_NONE;
 }
 
+BUSTER_LINKER_ENTRY bool bind_begin(Bind* bind, Link* link, const Runtime* runtime, Arena* bytes, uint32_t unit_base, Arena* arena)
+{
+    return bind_start(bind, link, runtime, bytes, unit_base, arena, false);
+}
+
+BUSTER_LINKER_ENTRY bool bind_begin_borrowed(Bind* bind, Link* link, const Runtime* runtime, Arena* bytes, uint32_t unit_base, Arena* arena)
+{
+    return bind_start(bind, link, runtime, bytes, unit_base, arena, true);
+}
+
 BUSTER_LINKER_ENTRY bool bind_end(Bind* bind, Link* link)
 {
     // The runtime's definitions that took the program's over, now that the program's atoms have joined (Bind.overrides).
     for (uint32_t i = 0; bind->error == BIND_ERROR_NONE && i < bind->override_count; i += 1)
     {
         const BindOverride* override = &bind->overrides[i];
-        bind_install(bind, link, bind->name_symbols[override->entry], override->symbol, override->atom);
+        RuntimePieceView view;
+        runtime_piece_view(bind->runtime, runtime_symbol_piece(bind->runtime, override->symbol), &view);
+        bind_install(link, &view.link.symbols, bind->name_symbols[override->entry], override->symbol, override->atom);
     }
     if (bind->error == BIND_ERROR_NONE)
     {
         // The global symbols added since bind_begin, then every name nothing defines, with the members they need.
         bind_match(bind, link, bind->symbols_begun, link->symbols.count);
     }
+    BindSections sections = { 0 };
+    bind->sections = &sections;
     bind->resolving = true;
     // A static runtime's members all join before anything binds: GNU ld's group scan, then archive order.
     // libgcc.a's and libc_nonshared.a's join round by round, each after the names that need it bind.
@@ -2160,7 +2190,7 @@ BUSTER_LINKER_ENTRY bool bind_end(Bind* bind, Link* link)
     bind->bound = true;
     if (bind->error == BIND_ERROR_NONE && static_runtime)
     {
-        bind_resolve(bind, link, 1, link->symbols.count, false);
+        bind_resolve(bind, link, 1, link->symbols.count, 0);
         bind->resolved = link->symbols.count;
     }
     else if (bind->error == BIND_ERROR_NONE)
@@ -2179,7 +2209,7 @@ BUSTER_LINKER_ENTRY bool bind_end(Bind* bind, Link* link)
     bind->tail_joined = true;
     if (bind->error == BIND_ERROR_NONE)
     {
-        bind_resolve(bind, link, before_tail, link->symbols.count, false);
+        bind_resolve(bind, link, before_tail, link->symbols.count, 0);
         bind->resolved = link->symbols.count;
     }
     bind_keep_imports(bind, link);
@@ -2200,5 +2230,10 @@ BUSTER_LINKER_ENTRY bool bind_end(Bind* bind, Link* link)
         bind_library_exports(bind, link);
     }
     bind_check_undefined(bind);
+    bind->sections = NULL;
+    if (sections.scratch.arena != NULL)
+    {
+        scratch_end(sections.scratch);
+    }
     return bind->error == BIND_ERROR_NONE;
 }

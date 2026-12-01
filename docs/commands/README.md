@@ -33,6 +33,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | agent memory in cloud sessions | `.claude/hooks/llm-memory.sh` | [llm-memory](llm-memory.md) |
 | hooks of sessions started beside the checkout | `.claude/hooks/parent-folder.sh` | [llm-memory](llm-memory.md#sessions-that-start-beside-the-checkout) |
 | `correctness.tests, costs / CI selection` | `tools/ci/correctness.tests`, `tools/ci/costs.c` | [ci](ci.md) |
+| `feedback / early hosted feedback and reproductions` | `tools/ci/feedback.c`, `tools/ci/feedback.sh` | [ci](ci.md#early-hosted-feedback-and-reproductions-1427) |
 | `rerun / setup failures re-run once` | `tools/ci/rerun.c`, `tools/ci/rerun.sh` | [ci](ci.md#setup-failures-re-run-once) |
 | `measure-compile, --time-stages` | `c_check_clock.c` | [compile-time](compile-time.md) |
 | `allcore counted, sampled, table, compare` (the all-core gauge) | `tools/allcore/allcore.c` | [all-core](all-core.md) |
@@ -45,7 +46,8 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-differential, test-differential-harness` | `differential.c` | [differential](differential.md) |
 | `test-dominators, benchmark-dominators` | `dominators.c` | [dominators](dominators.md) |
 | `test-emission-metadata` | `emission_metadata.c` | [emission-metadata](emission-metadata.md) |
-| `-E, parse, -fsyntax-only, -c` | `main.c` | [driver](driver.md) |
+| `-E, parse, -fsyntax-only, -c, -S, test-direct` | `main.c`, `c_direct.c` | [driver](driver.md) |
+| `test-assembly-output` (the assembly sink) | `assembly_output.c` | [driver](driver.md#the-assembly-sink-1362) |
 | `test-emitted-code` | `emitted_code.c` | [emission](emission.md) |
 | `test-executable, test-dynamic, test-static` | `executable.c` | [executable](executable.md) |
 | `test-files, benchmark-files` | `c_files.c` | [files](files.md) |
@@ -62,7 +64,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-gnu, benchmark-gnu` | `c_gnu.c` | [gnu](gnu.md) |
 | `test-import, benchmark-import` | `import.c` | [import](import.md) |
 | `test-ir, test-ir-lowering, benchmark-ir` | `ir.c` | [ir](ir.md) |
-| `test-ir-optimize, test-ir-gvn, test-ir-licm, test-ir-vectorize, test-ir-unroll` | `ir_optimize.c`, `ir_vectorize_loops.c`, `ir_optimize_unroll.c` | [ir-optimization](ir-optimization.md) |
+| `test-ir-optimize, test-ir-gvn, test-ir-licm, test-ir-vectorize, test-ir-unroll, test-ir-store-motion` | `ir_optimize.c`, `ir_vectorize_loops.c`, `ir_optimize_unroll.c`, `ir_store_motion.c` | [ir-optimization](ir-optimization.md) |
 | `test-ir-parse, reduce-ir, interpret-ir, interpret-c` | `ir_parse.c`, `interpreter_source.c` | [ir-tools](ir-tools.md) |
 | `test-lanes, benchmark-lanes` | `lane.c` | [lanes](lanes.md) |
 | `test-lexer, benchmark-lexer` | `c_lexer.c` | [lexer](lexer.md) |
@@ -74,18 +76,20 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `measure-node-machine [--shadow]` | `c_check_node_census.c`, `c_check_node_machine*.c` | [lowering](lowering.md#node-machine-census-2524) |
 | `measure-node-machine --shadow --facts`, `--facts-lean`, `--facts-loads`, `--facts-operators` | `c_check_node_machine_facts.c` | [lowering](lowering.md#the-fact-words-2850s-step-1) |
 | `measure-node-machine --shadow --facts-reads` | `c_check_node_machine_reads.c` | [lowering](lowering.md#what-reads-ts-record-2850s-step-2) |
+| `dev.sh build, paths, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | micro-architecture campaign (`run.sh`, `uarch test`) | `tools/microarch/run.sh`, `tools/microarch/uarch.c` | [microarch](microarch.md) |
 | `test-object-writer, benchmark-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
 | `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
 | `parallel, test-parallel, test-tool` | `parallel.c`, `test_tool.c` | [parallel](parallel.md) |
 | `test-parser, benchmark-parser` | `c_parser.c` | [parser](parser.md) |
-| `test-preprocessor, benchmark-preprocessor` | `c_preprocessor.c` | [preprocessor](preprocessor.md) |
+| `test-preprocessor, benchmark-preprocessor, test-carets` | `c_preprocessor.c`, `c_caret_test.c` | [preprocessor](preprocessor.md) |
 | `test-preprocessor-fuzz, benchmark-preprocessor-fuzz` | `preprocessor_fuzz.c` | [preprocessor-fuzz](preprocessor-fuzz.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `test-refinement, benchmark-refinement` | `c_intern.c` | [refinement](refinement.md) |
 | `test-snapshot, benchmark-snapshot` | `snapshot.c` | [snapshot](snapshot.md) |
 | `test-ssa, test-ssa-ir, test-ssa-source` | `ssa.c` | [ssa](ssa.md) |
 | `test-streaming, benchmark-streaming` | `streaming.c` | [streaming](streaming.md) |
+| `--tape, test-tape` (the tape path) | `c_tape.c` | [tape](tape.md) |
 | `test-tier0, test-tier0-inline, benchmark-backend, benchmark-backend-source, measure-tier0-entries` | `tier0.c`, `tier0_inline.c`, `tier0_entries_measure.c` | [tier0](tier0.md) |
 | `test-tier1-select, test-tier1-pipeline, test-tier1-masks, measure-tier1-programs, measure-tier1-rows` | `tier1_select.c`, `tier1_programs_measure.c`, `tier1_rows_measure.c` | [tier1](tier1.md) |
 | `test-tier1-allocation, benchmark-tier1-allocation` | `tier1_allocate.c` | [tier1-allocation](tier1-allocation.md) |
@@ -109,6 +113,10 @@ table are entry points, not an exhaustive list of every subtest or flag.
 The original section titles are retained in their owning guides.
 
 - [C driver build-system integration](../cc-driver.md).
+- [The assembly sink (#1362)](driver.md#the-assembly-sink-1362).
+- [The direct path's diagnostics and `test-direct --differential` (#3577)](driver.md#the-direct-paths-diagnostics-3577).
+- [The direct path's sink, image and join (#3703, step 5)](driver.md#the-direct-paths-sink-image-and-join-3703-step-5).
+- [Early hosted feedback and reproductions (#1427)](ci.md#early-hosted-feedback-and-reproductions-1427).
 - [The merge queue](ci.md#the-merge-queue).
 - [Sharing the 9700X](ci.md#sharing-the-9700x).
 - [Shard costs](ci.md#shard-costs).
@@ -159,6 +167,7 @@ The original section titles are retained in their owning guides.
 - [Refinement tests](refinement.md#refinement-tests).
 - [Refinement benchmark](refinement.md#refinement-benchmark).
 - [Preprocessor tests](preprocessor.md#preprocessor-tests).
+- [Caret display (#2376)](preprocessor.md#caret-display-2376).
 - [Preprocessor benchmark](preprocessor.md#preprocessor-benchmark).
 - [Per-file jobs tests](files.md#per-file-jobs-tests).
 - [Per-file jobs benchmark](files.md#per-file-jobs-benchmark).
@@ -176,6 +185,13 @@ The original section titles are retained in their owning guides.
 - [The fact words (#2850's step 1)](lowering.md#the-fact-words-2850s-step-1).
 - [C on the window (#2850)](lowering.md#c-on-the-window-2850).
 - [A call's arguments in the kernel, and C's call (#2850)](lowering.md#a-calls-arguments-in-the-kernel-and-cs-call-2850).
+- [An update on the window (#2850)](lowering.md#an-update-on-the-window-2850).
+- [A condition's branches on the window (#2850)](lowering.md#a-conditions-branches-on-the-window-2850).
+- [The records' bytes' columns (#2850)](lowering.md#the-records-bytes-columns-2850).
+- [X's rows on the window (#2850)](lowering.md#xs-rows-on-the-window-2850).
+- [An operator's value and a comma on the window (#2850)](lowering.md#an-operators-value-and-a-comma-on-the-window-2850).
+- [A summary node's side facts on the window (#2850)](lowering.md#a-summary-nodes-side-facts-on-the-window-2850).
+- [The tests' holes and the objects' side (#2850)](lowering.md#the-tests-holes-and-the-objects-side-2850).
 - [Type tests](types.md#type-tests).
 - [Type benchmark](types.md#type-benchmark).
 - [Checker corpus and semantic mutations](checker-corpus.md#checker-corpus-and-semantic-mutations).

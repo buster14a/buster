@@ -103,13 +103,10 @@ static bool check_program_select_shared_make(CheckProgramSelectShared* shared, c
 // UINT32_MAX where there's no room. Only a name of __start_ or __stop_ and an identifier makes one, so the list is short
 // (#2536's step 2.2c.4, part 3: an object-sized column of every object's bound, written and read whole, cost main.c's
 // selection about two fifths of its time). The asm labels come from the tokens with attributes
-// (check_input_attributed_next, 16 at a time on the vector path), and the declared objects from object_declarations, 16
-// at a time on the vector path; the scalar path, the twin, reads each one.
+// (check_input_attributed_next, 16 at a time), and the declared objects from object_declarations, 16 at a time.
 static uint32_t check_program_select_bounds(const CheckProgram* full, uint32_t objects, bool scalar, uint32_t** bounded, String8** names, Arena* output,
                                             Arena* scratch)
 {
-    (void)scalar;
-
     const CheckInput* input = full->input;
     const Parser* parser = full->parser;
     const Preprocessor* pp = parser->preprocessor;
@@ -124,9 +121,9 @@ static uint32_t check_program_select_bounds(const CheckProgram* full, uint32_t o
     for (uint32_t pass = 0; valid && pass < 2; pass += 1)
     {
         label_count = 0;
-        for (uint32_t first = check_input_attributed_next(attributes, 0, tokens, scalar); first < tokens; first = check_input_attributed_next(attributes, first + 16, tokens, scalar))
+        for (uint32_t first = check_input_attributed_next(attributes, 0, tokens); first < tokens; first = check_input_attributed_next(attributes, first + 16, tokens))
         {
-            for (uint32_t selected = check_input_attributed_group(attributes, first, tokens, scalar); selected != 0; selected &= selected - 1)
+            for (uint32_t selected = check_input_attributed_group(attributes, first, tokens); selected != 0; selected &= selected - 1)
             {
                 const uint32_t token = first + (uint32_t)__builtin_ctz(selected);
                 const uint32_t object = input->objects[token];
@@ -153,7 +150,7 @@ static uint32_t check_program_select_bounds(const CheckProgram* full, uint32_t o
             valid = keys != NULL && texts != NULL;
         }
     }
-    const uint64_t* sorted = valid && label_count > 1 ? c_bindings_sort(keys, keys + label_count, label_count, !BUSTER_SCALAR_PATH(scalar), UINT32_MAX) : keys;
+    const uint64_t* sorted = valid && label_count > 1 ? c_bindings_sort(keys, keys + label_count, label_count, UINT32_MAX) : keys;
     // The declared objects, in order, each against the labels' cursor; a bound one listed.
     uint32_t* objects_listed = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)objects + label_count) : NULL;
     String8* bounds_listed = objects_listed != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, String8, (uint64_t)objects + label_count) : NULL;
@@ -163,20 +160,9 @@ static uint32_t check_program_select_bounds(const CheckProgram* full, uint32_t o
     const uint32_t* declarations = full->object_declarations;
     for (uint32_t block = 1; valid && block < objects; block += 16)
     {
-        uint32_t present = 0;
-        if (!BUSTER_SCALAR_PATH(scalar))
-        {
-            const __mmask16 inside = (__mmask16)(objects - block >= 16 ? 0xffff : (1u << (objects - block)) - 1);
-            const __m512i declared = _mm512_maskz_loadu_epi32(inside, declarations + block);
-            present = (uint32_t)_mm512_mask_cmpneq_epu32_mask(inside, declared, _mm512_set1_epi32((int)BUSTER_CHECK_NONE));
-        }
-        else
-        {
-            for (uint32_t k = 0; k < 16 && block + k < objects; k += 1)
-            {
-                present |= declarations[block + k] != BUSTER_CHECK_NONE ? 1u << k : 0;
-            }
-        }
+        const __mmask16 inside = (__mmask16)(objects - block >= 16 ? 0xffff : (1u << (objects - block)) - 1);
+        const __m512i declared = _mm512_maskz_loadu_epi32(inside, declarations + block);
+        const uint32_t present = (uint32_t)_mm512_mask_cmpneq_epu32_mask(inside, declared, _mm512_set1_epi32((int)BUSTER_CHECK_NONE));
         for (uint32_t lanes = present; lanes != 0; lanes &= lanes - 1)
         {
             const uint32_t object = block + (uint32_t)__builtin_ctz(lanes);
@@ -273,9 +259,54 @@ static bool check_program_attribute_gnu_inline(const CheckInputAttributes* attri
 // an extern-inline call to libc, whose ordinary declaration is a different overload.
 static bool check_program_object_size_inline(const CheckInput* input, uint32_t declaration)
 {
-    const CheckInputAttributes* attributes = check_input_attributes_at(input, declaration);
-    return attributes != NULL && attributes->object_sizes != NULL && input->function_flags != NULL &&
-           (input->function_flags[declaration] & CHECK_INPUT_FUNCTION_INLINE) != 0;
+    // (The inline flag first: most declarations aren't inline functions', and their attributes would be two loads more.)
+    const bool inline_function = input->function_flags != NULL && (input->function_flags[declaration] & CHECK_INPUT_FUNCTION_INLINE) != 0;
+    const CheckInputAttributes* attributes = inline_function ? check_input_attributes_at(input, declaration) : NULL;
+    return attributes != NULL && attributes->object_sizes != NULL;
+}
+
+// The visibility of `object`'s symbol, as a symbol's flags have it (BUSTER_LINK_SYMBOL_VISIBILITY's bits): the one its
+// attributes or visibility pragmas give it (CheckInput.object_visibility: 0 for none given, else BUSTER_LINK_SYMBOL_DEFAULT's
+// 0 to PROTECTED's 3, plus 1), else -fvisibility='s where `defined` says the unit defines it (#3576,
+// CheckProgram.visibility), as clang gives its definitions of external linkage, and the default for a declaration.
+// A definition hidden by its __private_extern__ storage (#1447, CheckInput.private_visibility) takes precedence
+// over attributes, pragmas and the command-line default.
+static uint8_t check_program_visibility(const CheckProgram* program, uint32_t object, bool defined)
+{
+    const CheckInput* input = program->input;
+    uint8_t given = 0;
+    if (!defined && program->private_reference_visibility != NULL && program->private_reference_visibility[object] != 0)
+    {
+        given = program->private_reference_visibility[object] & BUSTER_CHECK_PRIVATE_REFERENCE_GIVEN;
+    }
+    else if (input->object_visibility != NULL || input->private_visibility != NULL)
+    {
+        // A multiversioned function's reference or clone body is a synthetic object. Its declaration still names
+        // the reader's original object, where the attributes and visibility pragmas were recorded (#3578).
+        const uint32_t declaration = program->object_declarations[object];
+        const uint32_t origin = declaration < input->token_count ? input->objects[declaration] : object;
+        given = input->object_visibility != NULL ? input->object_visibility[origin] : 0;
+        const uint8_t state = defined && input->private_visibility != NULL ? input->private_visibility[origin] : 0;
+        if ((state & BUSTER_CHECK_PRIVATE_HIDDEN) != 0)
+        {
+            given = (uint8_t)((BUSTER_LINK_SYMBOL_HIDDEN >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) + 1);
+        }
+    }
+    return given != 0 ? (uint8_t)((given - 1) << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) : defined ? program->visibility : BUSTER_LINK_SYMBOL_DEFAULT;
+}
+
+// Whether another module may preempt `object`'s symbol (#2101): a declaration of external linkage and default
+// visibility (check_program_visibility, with `defined` whether the unit defines it), which a shared library's symbol is
+// unless the unit's attributes, pragmas or -fvisibility= say otherwise, but a private size wrapper
+// (check_program_object_size_inline), whose symbol is the unit's own; a literal is never one. Clang's -fPIC reaches such
+// a symbol through its GOT and calls it through its PLT, wherever its definition is.
+static bool check_program_preemptible(const CheckProgram* program, uint32_t object, bool defined)
+{
+    const uint32_t declaration = object < program->object_count ? program->object_declarations[object] : BUSTER_CHECK_NONE;
+    const CheckInput* input = program->input;
+    const bool named = declaration != BUSTER_CHECK_NONE && !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND);
+    const bool visible = check_program_visibility(program, object, defined) == BUSTER_LINK_SYMBOL_DEFAULT;
+    return named && visible && check_input_linkage(input->declaration_bits, declaration) == 2 && !check_program_object_size_inline(input, declaration);
 }
 
 // Whether clang emits `body`'s function where the unit defines it (CheckProgram.body_eager), as CodeGenModule::EmitGlobal
@@ -350,21 +381,9 @@ __attribute__((noinline)) static bool check_program_body_eager(const CheckProgra
 // initializers), in token order into `tokens`,
 // which has room for `count` + 16: how many. The emission's attributes and the lowering's initializer pass visit these
 // rather than every token of the unit (#442). The selection reads check_data_prepare's static declarations instead
-// (#592). The scalar path is the vector path's exact twin.
-static uint32_t check_program_declaring_scalar(const uint32_t* declarations, const CheckSparseColumn* nodes, uint32_t limit, uint32_t count, uint32_t* tokens)
-{
-    uint32_t written = 0;
-    for (uint32_t token = 0; token < count; token += 1)
-    {
-        tokens[written] = token;
-        written += declarations[token] == token || (nodes != 0 && check_sparse_get(*nodes, token) < limit);
-    }
-    return written;
-}
-
-// The same, 16 tokens at a time, the loads masked to the columns and each block's tokens compressed in a register, then
+// (#592). 16 tokens at a time, the loads masked to the columns and each block's tokens compressed in a register, then
 // stored whole (vpcompressd to memory is 8 µops on Zen 5, the register form 2).
-static uint32_t check_program_declaring_vector(const uint32_t* declarations, const CheckSparseColumn* nodes, uint32_t limit, uint32_t count, uint32_t* tokens)
+static uint32_t check_program_declaring(const uint32_t* declarations, const CheckSparseColumn* nodes, uint32_t limit, uint32_t count, uint32_t* tokens)
 {
     uint32_t written = 0;
     const __m512i bound = _mm512_set1_epi32((int)limit);
@@ -384,27 +403,9 @@ static uint32_t check_program_declaring_vector(const uint32_t* declarations, con
     return written;
 }
 
-static uint32_t check_program_declaring(const uint32_t* declarations, const CheckSparseColumn* nodes, uint32_t limit, uint32_t count, uint32_t* tokens, bool scalar)
-{
-    (void)scalar;
-
-    return BUSTER_SCALAR_PATH(scalar) ? check_program_declaring_scalar(declarations, nodes, limit, count, tokens) :
-                    check_program_declaring_vector(declarations, nodes, limit, count, tokens);
-}
-
-// How many of objects 1 to `objects` - 1 are `needed` (a byte each): the selection's symbols, before it numbers them.
-static uint32_t check_program_needed_count_scalar(const uint8_t* needed, uint32_t objects)
-{
-    uint32_t count = 0;
-    for (uint32_t object = 1; object < objects; object += 1)
-    {
-        count += needed[object] != 0;
-    }
-    return count;
-}
-
-// The same, 64 objects at a time, the loads masked to the column.
-static uint32_t check_program_needed_count_vector(const uint8_t* needed, uint32_t objects)
+// How many of objects 1 to `objects` - 1 are `needed` (a byte each): the selection's symbols, before it numbers them. 64
+// objects at a time, the loads masked to the column.
+static uint32_t check_program_needed_count(const uint8_t* needed, uint32_t objects)
 {
     uint32_t count = 0;
     for (uint32_t object = 0; object < objects; object += 64)
@@ -417,22 +418,9 @@ static uint32_t check_program_needed_count_vector(const uint8_t* needed, uint32_
 }
 
 // Numbers the needed objects 1 to `objects` - 1 in object order: object_symbols[object] the object's symbol (from 1;
-// the column is zero for the others already) and symbol_objects[symbol - 1] its object.
-static void check_program_needed_number_scalar(const uint8_t* needed, uint32_t objects, SymbolId* object_symbols, uint32_t* symbol_objects)
-{
-    SymbolId symbol = 0;
-    for (uint32_t object = 1; object < objects; object += 1)
-    {
-        if (needed[object])
-        {
-            symbol_objects[symbol] = object;
-            object_symbols[object] = ++symbol;
-        }
-    }
-}
-
-// The same, finding the needed objects 64 at a time: few objects of a unit are needed, so a block of none is the rule.
-static void check_program_needed_number_vector(const uint8_t* needed, uint32_t objects, SymbolId* object_symbols, uint32_t* symbol_objects)
+// the column is zero for the others already) and symbol_objects[symbol - 1] its object. It finds them 64 at a time: few
+// objects of a unit are needed, so a block of none is the rule.
+static void check_program_needed_number(const uint8_t* needed, uint32_t objects, SymbolId* object_symbols, uint32_t* symbol_objects)
 {
     SymbolId symbol = 0;
     for (uint32_t object = 0; object < objects; object += 64)
@@ -447,27 +435,6 @@ static void check_program_needed_number_vector(const uint8_t* needed, uint32_t o
             object_symbols[at] = ++symbol;
             found &= found - 1;
         }
-    }
-}
-
-static uint32_t check_program_needed_count(const uint8_t* needed, uint32_t objects, bool scalar)
-{
-    (void)scalar;
-
-    return BUSTER_SCALAR_PATH(scalar) ? check_program_needed_count_scalar(needed, objects) : check_program_needed_count_vector(needed, objects);
-}
-
-static void check_program_needed_number(const uint8_t* needed, uint32_t objects, SymbolId* object_symbols, uint32_t* symbol_objects, bool scalar)
-{
-    (void)scalar;
-
-    if (BUSTER_SCALAR_PATH(scalar))
-    {
-        check_program_needed_number_scalar(needed, objects, object_symbols, symbol_objects);
-    }
-    else
-    {
-        check_program_needed_number_vector(needed, objects, object_symbols, symbol_objects);
     }
 }
 
@@ -505,7 +472,8 @@ struct CheckProgramBodyCursor
     uint32_t opened;
 };
 
-static uint32_t check_program_token_body_next(const CheckProgram* program, uint32_t token, CheckProgramBodyCursor* last)
+// Count bodies opening at or before token. Selected target clones each count as one body.
+static uint32_t check_program_opened_through(const CheckProgram* program, uint32_t token, CheckProgramBodyCursor* last)
 {
     uint32_t opened = 0;
     if (token >= last->token)
@@ -533,6 +501,12 @@ static uint32_t check_program_token_body_next(const CheckProgram* program, uint3
         }
     }
     *last = (CheckProgramBodyCursor){ .token = token, .opened = opened };
+    return opened;
+}
+
+static uint32_t check_program_token_body_next(const CheckProgram* program, uint32_t token, CheckProgramBodyCursor* last)
+{
+    const uint32_t opened = check_program_opened_through(program, token, last);
     const uint32_t body = opened != 0 && token <= program->parser->tree.parents[program->bodies[opened - 1].opening] ? opened : 0;
     return body;
 }
@@ -635,6 +609,285 @@ static uint32_t check_program_data_point(const CheckProgram* program, const Chec
     return point;
 }
 
+// Whether a transparent attribute can follow code generation's classification of any signature. A unit without the
+// attribute history has no work here. Its latest activation is compared with the earliest possible definition or
+// initializer emission; deferred definitions may make this conservative, and the exact walk below leaves them out.
+static bool check_program_abi_late(const CheckProgram* program, const CheckDataPrepared* data)
+{
+    const CheckInput* input = program->input;
+    const CheckGraph* graph = input != NULL ? &input->graph : NULL;
+    uint32_t activation = 0;
+    uint32_t first = BUSTER_CHECK_NONE;
+    if (graph != NULL && graph->transparent_unions != NULL && program->parser != NULL)
+    {
+        __m512i latest = _mm512_setzero_si512();
+        for (uint32_t tag = 0; tag < graph->tag_completion_count; tag += 16)
+        {
+            const __mmask16 live = (__mmask16)_bzhi_u32(0xffff, graph->tag_completion_count - tag < 16 ? graph->tag_completion_count - tag : 16);
+            latest = _mm512_max_epu32(latest, _mm512_maskz_loadu_epi32(live, graph->transparent_unions + tag));
+        }
+        activation = _mm512_reduce_max_epu32(latest);
+        for (uint32_t b = 0; b < program->body_count; b += 1)
+        {
+            const uint32_t point = program->parser->tree.parents[program->bodies[b].opening] + 1;
+            first = point < first ? point : first;
+        }
+        for (uint32_t d = 0; data != NULL && d < data->count; d += 1)
+        {
+            const uint32_t point = data->reference_counts[d] != 0 ? data->objects[d].token : BUSTER_CHECK_NONE;
+            first = point < first ? point : first;
+        }
+        for (uint32_t p = 0; data == NULL && program->initializers != NULL && p < program->initializers->count; p += 1)
+        {
+            const uint32_t token = program->initializers->declaration_tokens[p];
+            const bool stored = token < input->token_count && check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_STATIC);
+            first = stored && token < first ? token : first;
+        }
+        for (uint32_t a = 0; a < program->alias_count; a += 1)
+        {
+            const CheckProgramAlias* alias = program->aliases + a;
+            const TypeId type = alias->token < input->token_count ? input->declared_types[alias->token] : 0;
+            const bool function = alias->kind != CHECK_PROGRAM_WEAKREF && type_kind(program->types, type_strip_aligned(program->types, type)) == BUSTER_TYPE_KIND_FUNCTION;
+            first = function && alias->token < first ? alias->token : first;
+        }
+    }
+    return activation > first;
+}
+
+// The function leaf that contributes an emitted static address, retaining its declaration-time function type.
+// Constant emission sees the retained address, not its evaluation: f in `f ? g : h` isn't emitted when g is the
+// retained value, nor are an overwritten write's references. Pointer casts likewise don't classify their target
+// function types. The walk visits each node once per retained value; it publishes only that value's function leaves.
+static void check_program_abi_initializer(const CheckProgram* program, const CheckInitPart* part, uint32_t point, uint32_t epoch,
+                                          uint32_t* seen, uint32_t* stack, uint32_t* nodes, TypeId* types)
+{
+    const CheckGraph* graph = &program->input->graph;
+    uint32_t depth = 0;
+    if (part->node < graph->count && part->value.constant_kind == CHECK_CONSTANT_ADDRESS)
+    {
+        stack[depth++] = part->node;
+        seen[part->node] = epoch;
+        if (types != NULL && part->overload_candidate != 0 && part->overload_candidate <= graph->overload_candidate_count)
+        {
+            nodes[part->node] = point < nodes[part->node] ? point : nodes[part->node];
+            types[part->node] = graph->overload_candidates[part->overload_candidate - 1].type;
+        }
+    }
+    while (depth != 0)
+    {
+        const uint32_t node = stack[--depth];
+        const CheckOp op = graph->ops[node];
+        const CheckValue value = check_stream_value(program->stream, node);
+        if (op == CHECK_OP_VALUE && value.category == CHECK_FUNCTION && value.constant_kind == CHECK_CONSTANT_ADDRESS && value.object == part->value.object)
+        {
+            nodes[node] = point < nodes[node] ? point : nodes[node];
+        }
+        else if (op != CHECK_OP_VALUE && op != CHECK_OP_SIZEOF && op != CHECK_OP_ALIGNOF && op != CHECK_OP_BUILTIN_QUERY)
+        {
+            uint32_t operands[] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
+            bool truth = false;
+            if (op == CHECK_OP_CONDITIONAL && check_program_runtime_truth(program, node, operands[0], &truth))
+            {
+                operands[0] = BUSTER_CHECK_NONE;
+                operands[truth ? 2 : 1] = BUSTER_CHECK_NONE;
+            }
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(operands); i += 1)
+            {
+                const uint32_t child = operands[i];
+                const CheckOverloadResult* selected = child < graph->count && types != NULL ? check_program_overload_address(program, node, i) : NULL;
+                if (selected != NULL && selected->object == part->value.object)
+                {
+                    nodes[child] = point < nodes[child] ? point : nodes[child];
+                    types[child] = selected->type;
+                }
+                if (child < graph->count && seen[child] != epoch)
+                {
+                    seen[child] = epoch;
+                    stack[depth++] = child;
+                }
+            }
+        }
+    }
+}
+
+// A source program may be lowered directly, without preparing a static-data emission view. Its declaration history
+// and retained initializer references are still available: build only those two cold views, without changing the
+// const type table or preparing strings and data layout. The caller releases every column with its scratch mark.
+static bool check_program_abi_data(const CheckProgram* program, CheckDataPrepared* data, Arena* output, Arena* scratch)
+{
+    const CheckInput* input = program->input;
+    const CheckInitializers* initializers = program->initializers;
+    const uint32_t plans = initializers != NULL ? initializers->count : 0;
+    uint64_t reference_capacity = 0;
+    for (uint32_t p = 0; p < plans; p += 1)
+    {
+        reference_capacity += initializers->plans[p].count;
+    }
+    bool valid = reference_capacity <= UINT32_MAX;
+    uint64_t* keys = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)input->token_count + 1) : NULL;
+    uint64_t* sorting = keys != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)input->token_count + 1) : NULL;
+    data->objects = sorting != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckDataObject, (uint64_t)plans + 1) : NULL;
+    data->reference_offsets = data->objects != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)plans + 1) : NULL;
+    data->reference_counts = data->reference_offsets != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)plans + 1) : NULL;
+    data->references = data->reference_counts != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, reference_capacity + 1) : NULL;
+    valid = valid && data->references != NULL;
+    uint32_t varying = 0;
+    for (uint32_t first = 0; valid && first < input->token_count; first += 64)
+    {
+        const uint64_t lanes = check_input_scan_bit(input->declaration_bits, first, input->token_count, BUSTER_CHECK_BITS_STATIC);
+        for (uint64_t selected = lanes; selected != 0; selected &= selected - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
+            if (input->declarations[token] == token)
+            {
+                const uint32_t object = input->objects[token];
+                keys[data->declaration_count++] = (uint64_t)object << 32 | token;
+                varying |= object;
+            }
+        }
+    }
+    data->declaration_keys = valid ? c_bindings_sort(keys, sorting, data->declaration_count, varying) : NULL;
+    for (uint32_t p = 0; valid && p < plans; p += 1)
+    {
+        const uint32_t token = initializers->declaration_tokens[p];
+        if (token < input->token_count && check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_STATIC))
+        {
+            const CheckInitializer* plan = initializers->plans + p;
+            uint32_t* references = NULL;
+            uint32_t count = 0;
+            const uint8_t* live = NULL;
+            valid = check_initializer_references_live(program->types, plan, scratch, output, &references, &count, &live) == CHECK_INIT_OK;
+            if (valid)
+            {
+                const uint32_t d = data->count++;
+                data->objects[d] = (CheckDataObject){
+                    .type = plan->type,
+                    .object = input->objects[token],
+                    .initializer = check_sparse_get(input->initializer_nodes, token),
+                    .token = token,
+                    .initializer_plan = plan,
+                    .live_kept = true,
+                    .live_parts = live,
+                    .live_count = count,
+                };
+                data->reference_offsets[d] = data->reference_count;
+                data->reference_counts[d] = count;
+                if (count != 0)
+                {
+                    memcpy(data->references + data->reference_count, references, (uint64_t)count * sizeof(uint32_t));
+                    data->reference_count += count;
+                }
+            }
+        }
+    }
+    return valid;
+}
+
+// The immutable source points used to reproduce clang's per-signature ABI classification cache after a late
+// transparent_union attribute (#1844). Taking a function's address, even as a discarded expression, classifies it;
+// an indirect call also classifies its complete actual signature, with no named-function reference to follow.
+// The emission walk records both, excluding sizeof, dead if arms and un-emitted statements. Eager bodies' points
+// are their closing braces, so an attribute inside a body precedes every classification in that body. Static data
+// references use their initializer's emission point: file-scope internal data remains deferred even when an earlier
+// body names it. All deferred points are the unit's end, and need no walk because every attribute is then active.
+static bool check_program_abi_emission(CheckProgram* program, const CheckDataPrepared* data, Arena* output, Arena* scratch)
+{
+    const uint64_t temporary = scratch->length;
+    const bool needed = program->abi_emission_objects == NULL && check_program_abi_late(program, data);
+    CheckDataPrepared fallback = { 0 };
+    bool valid = true;
+    if (needed && data == NULL)
+    {
+        valid = check_program_abi_data(program, &fallback, output, scratch);
+        data = &fallback;
+    }
+    if (needed && valid)
+    {
+        const uint64_t mark = output->length;
+        const CheckGraph* graph = &program->input->graph;
+        uint32_t* nodes = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)graph->count + 1);
+        uint32_t* objects = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)program->object_count + 1);
+        TypeId* types = graph->overload_candidate_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, TypeId, (uint64_t)graph->count + 1) : NULL;
+        uint32_t* seen = NULL;
+        uint32_t* stack = NULL;
+        uint32_t epoch = 0;
+        uint8_t* eager = program->body_eager;
+        if (eager == NULL && program->body_count != 0)
+        {
+            eager = BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, program->body_count);
+            for (uint32_t b = 0; eager != NULL && b < program->body_count; b += 1)
+            {
+                eager[b] = check_program_body_eager(program, data, program->bodies + b);
+            }
+        }
+        valid = nodes != NULL && objects != NULL && (graph->overload_candidate_count == 0 || types != NULL) && (program->body_count == 0 || eager != NULL);
+        if (valid)
+        {
+            memset(nodes, 0xff, ((uint64_t)graph->count + 1) * sizeof(uint32_t));
+            memset(objects, 0xff, ((uint64_t)program->object_count + 1) * sizeof(uint32_t));
+            if (types != NULL)
+            {
+                memset(types, 0, ((uint64_t)graph->count + 1) * sizeof(TypeId));
+            }
+            CheckProgram view = *program;
+            view.body_eager = eager;
+            CheckProgramUses uses = { .first = objects, .abi_nodes = nodes, .abi_types = types };
+            valid = check_program_symbol_bodies(&view, &uses, scratch);
+            for (uint32_t d = 0; valid && d < data->count; d += 1)
+            {
+                const CheckDataObject* object = data->objects + d;
+                const uint32_t point = check_program_token_emitted(program, object->token) ? check_program_data_point(&view, object) : BUSTER_CHECK_NONE;
+                const CheckInitializer* plan = object->initializer_plan;
+                if (point != BUSTER_CHECK_NONE && plan != NULL && data->reference_counts[d] != 0 && seen == NULL)
+                {
+                    seen = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)graph->count + 1);
+                    stack = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)graph->count + 1);
+                    valid = seen != NULL && stack != NULL;
+                    if (valid)
+                    {
+                        memset(seen, 0, ((uint64_t)graph->count + 1) * sizeof(uint32_t));
+                    }
+                }
+                for (uint32_t p = 0; valid && point != BUSTER_CHECK_NONE && plan != NULL && data->reference_counts[d] != 0 && p < plan->count; p += 1)
+                {
+                    const CheckInitPart* part = plan->parts + p;
+                    if (part->kind == CHECK_INIT_VALUE && (object->live_parts == NULL || object->live_parts[p] != 0))
+                    {
+                        epoch += 1;
+                        if (epoch == 0)
+                        {
+                            memset(seen, 0, ((uint64_t)graph->count + 1) * sizeof(uint32_t));
+                            epoch = 1;
+                        }
+                        check_program_abi_initializer(program, part, point, epoch, seen, stack, nodes, types);
+                    }
+                }
+                for (uint32_t r = 0; point != BUSTER_CHECK_NONE && r < data->reference_counts[d]; r += 1)
+                {
+                    const uint32_t target = data->references[data->reference_offsets[d] + r];
+                    if (target < program->object_count)
+                    {
+                        objects[target] = point < objects[target] ? point : objects[target];
+                    }
+                }
+            }
+        }
+        if (valid)
+        {
+            program->body_eager = eager;
+            program->abi_emission_nodes = nodes;
+            program->abi_emission_objects = objects;
+            program->abi_emission_types = types;
+        }
+        else
+        {
+            arena_pop_to(output, mark);
+        }
+    }
+    arena_pop_to(scratch, temporary);
+    return valid;
+}
+
 // The first emitted reference of each renamed object, for the rare unit with a source-time rename after a parsed use.
 // A selected body's compact references are candidates; the shared emission walk excludes dead statements. Deferred bodies are
 // emitted at the unit's end; an eager body's references appear when its complete definition is handed to codegen,
@@ -675,13 +928,31 @@ static bool check_program_symbol_pragmas(CheckProgram* program, const CheckDataP
                 first[target] = point < first[target] ? point : first[target];
             }
         }
+        // Each accepted rename is its object's only one. Reuse the watched objects' slots once
+        // their first use has decided the spelling, to retain the late function pragmas for lowering.
+        bool late_function = false;
         for (uint32_t i = 0; valid && i < history->count; i += 1)
         {
             const CheckInputSymbolPragma* record = history->records + i;
             if (record->after_use && record->declaration < input->token_count)
             {
                 const uint32_t object = input->objects[record->declaration];
-                program->symbol_pragma_originals[i] = object != 0 && object < program->object_count && first[object] != 0 && first[object] <= record->token;
+                if (object != 0 && object < program->object_count)
+                {
+                    program->symbol_pragma_originals[i] = first[object] != 0 && first[object] <= record->token;
+                    const bool function = input->declaration_kinds[record->declaration] == C_BINDING_FUNCTION;
+                    first[object] = function ? i + 1 : 0;
+                    late_function |= function;
+                }
+            }
+        }
+        if (valid && late_function)
+        {
+            program->late_function_renames = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, program->object_count);
+            valid = program->late_function_renames != NULL;
+            if (valid)
+            {
+                memcpy(program->late_function_renames, first, (uint64_t)program->object_count * sizeof(uint32_t));
             }
         }
     }
@@ -728,15 +999,15 @@ static void check_program_sort_pairs(uint64_t* keys, uint32_t* values, uint32_t 
     }
 }
 
-// The bindings clang's deferred emission gives the watched objects that eager code never refers to (#1849): `bound` an
-// object's 1 where the first reference clang emits names a late weak declaration, 2 where it names none, 0 where clang
-// emits none. It replays CodeGenModule's order. A deferred definition (`nodes`: a static or inline body, or file-scope
+// The first reference clang's deferred emission gives each watched object never referred to by eager code.
+// `chosen` holds that reference record's index plus one, or zero where clang emits none. This replays CodeGenModule's
+// order. A deferred definition (`nodes`: a static or inline body, or file-scope
 // data, by the CheckProgramUses records' sources) is scheduled where eager code first refers to it, or at its
 // definition (`times`) if that comes later, as GetOrCreateLLVMFunction and EmitGlobal add it to DeferredDeclsToEmit;
 // at the unit's end EmitDeferred emits them in that order, each one's own references scheduling the definitions it
 // reaches first, emitted right after it (depth first). A body's references are taken by token. Returns false
 // without room.
-static bool check_program_weak_deferred(const CheckProgram* program, const CheckProgramUses* uses, const uint32_t* times, uint32_t node_count, uint8_t* bound,
+static bool check_program_deferred_uses(const CheckProgramUses* uses, const uint32_t* times, uint32_t node_count, uint32_t* chosen,
                                         Arena* scratch)
 {
     const uint64_t temporary = scratch->length;
@@ -821,9 +1092,9 @@ static bool check_program_weak_deferred(const CheckProgram* program, const Check
                 const CheckProgramUseRecord* record = uses->records + values[k];
                 const uint32_t object = record->object;
                 const uint32_t reached = uses->nodes[object];
-                if (uses->first[object] == BUSTER_CHECK_NONE && bound[object] == 0)
+                if (uses->first[object] == BUSTER_CHECK_NONE && chosen[object] == 0)
                 {
-                    bound[object] = check_program_weak_named(program, object, record->token, BUSTER_CHECK_NONE) ? 1 : 2;
+                    chosen[object] = values[k] + 1;
                 }
                 if (reached != 0 && reached - 1 < node_count && scheduled[reached - 1] == 0)
                 {
@@ -837,6 +1108,73 @@ static bool check_program_weak_deferred(const CheckProgram* program, const Check
     }
     arena_pop_to(scratch, temporary);
     return valid;
+}
+
+// Collect the emitted uses of a selection. Objects with nonzero first entries are watched; deferred definitions
+// are also recorded so the replay can follow their scheduling edges. The caller owns both arena marks.
+static bool check_program_symbol_uses(CheckProgram* program, const CheckDataPrepared* data, CheckProgramUses* uses,
+                                      uint32_t** chosen, Arena* scratch)
+{
+    const bool exact = uses->record_arena != NULL;
+    const bool replay = program->body_eager != NULL || (exact && data->count != 0);
+    const uint32_t node_count = replay ? program->body_count + data->count : 0;
+    uint32_t* nodes = replay ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, program->object_count) : NULL;
+    uint32_t* times = nodes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1) : NULL;
+    Arena* record_arena = exact ? uses->record_arena : scratch;
+    const uint64_t record_capacity = replay ? 2 * ((uint64_t)program->reference_count + data->reference_count) + 64 : 0;
+    CheckProgramUseRecord* records = times != NULL && record_capacity <= UINT32_MAX ?
+                                     BUSTER_ARENA_PUSH_ARRAY(record_arena, CheckProgramUseRecord, record_capacity) : NULL;
+    uint32_t* deferred = records != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, program->object_count) : NULL;
+    bool valid = !replay || deferred != NULL;
+    *chosen = NULL;
+    if (deferred != NULL)
+    {
+        memset(nodes, 0, (uint64_t)program->object_count * sizeof(*nodes));
+        memset(deferred, 0, (uint64_t)program->object_count * sizeof(*deferred));
+        for (uint32_t b = 0; b < program->body_count; b += 1)
+        {
+            const CheckProgramBody* body = program->bodies + b;
+            times[b] = program->parser->tree.parents[body->opening] + 1;
+            if (program->body_eager != NULL && program->body_eager[b] == 0 && body->object < program->object_count)
+            {
+                nodes[body->object] = b + 1;
+            }
+        }
+        for (uint32_t d = 0; d < data->count; d += 1)
+        {
+            const CheckDataObject* object = data->objects + d;
+            times[program->body_count + d] = object->token;
+            if (check_program_data_point(program, object) == BUSTER_CHECK_NONE && check_program_token_body(program, object->token) == 0 && object->object < program->object_count)
+            {
+                nodes[object->object] = program->body_count + d + 1;
+            }
+        }
+        uses->nodes = nodes;
+        uses->records = records;
+        uses->record_capacity = (uint32_t)record_capacity;
+    }
+    valid = valid && check_program_symbol_bodies(program, uses, scratch);
+    uses->data = exact;
+    for (uint32_t d = 0; valid && d < data->count; d += 1)
+    {
+        const CheckDataObject* object = data->objects + d;
+        const uint32_t point = check_program_data_point(program, object);
+        // A deferred block-scope static's references are its body's emission's; another deferred object's its own.
+        const uint32_t body = point == BUSTER_CHECK_NONE ? check_program_token_body(program, object->token) : 0;
+        uses->source = point != BUSTER_CHECK_NONE ? BUSTER_CHECK_NONE : body != 0 ? body - 1 : program->body_count + d;
+        // A block's static initializer is emitted in statement order, but names the latest declaration at emission.
+        const uint32_t token = exact ? object->token : point;
+        for (uint32_t r = 0; r < data->reference_counts[d]; r += 1)
+        {
+            check_program_symbol_reference(program, uses, data->references[data->reference_offsets[d] + r], point, token);
+        }
+    }
+    if (valid && deferred != NULL && !uses->records_full)
+    {
+        valid = check_program_deferred_uses(uses, times, node_count, deferred, scratch);
+        *chosen = valid ? deferred : NULL;
+    }
+    return valid && (!exact || !uses->records_full);
 }
 
 // GNU's weak attribute and `#pragma weak` after a use (#1849): which of the objects with late weak declarations
@@ -914,56 +1252,9 @@ static bool check_program_weak_bindings(CheckProgram* program, const CheckDataPr
         }
         i = end;
     }
-    // The deferred definitions whose order the replay follows (check_program_weak_deferred): the deferred bodies, as
-    // nodes 0 up, and the file-scope data clang defers, after them, each at its object, its node plus one.
-    const bool replay = watched != 0 && program->body_eager != NULL;
-    const uint32_t node_count = replay ? program->body_count + data->count : 0;
-    uint32_t* nodes = replay && valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, program->object_count) : NULL;
-    uint32_t* times = nodes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1) : NULL;
-    const uint64_t record_capacity = replay ? 2 * ((uint64_t)program->reference_count + data->reference_count) + 64 : 0;
-    CheckProgramUseRecord* records = times != NULL && record_capacity <= UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckProgramUseRecord, record_capacity) : NULL;
-    uint8_t* bound = records != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, program->object_count) : NULL;
-    valid = valid && (!replay || bound != NULL);
-    if (bound != NULL)
-    {
-        memset(nodes, 0, (uint64_t)program->object_count * sizeof(uint32_t));
-        memset(bound, 0, program->object_count);
-        for (uint32_t b = 0; b < program->body_count; b += 1)
-        {
-            const CheckProgramBody* body = program->bodies + b;
-            times[b] = program->parser->tree.parents[body->opening] + 1;
-            if (program->body_eager[b] == 0 && body->object < program->object_count)
-            {
-                nodes[body->object] = b + 1;
-            }
-        }
-        for (uint32_t d = 0; d < data->count; d += 1)
-        {
-            const CheckDataObject* object = data->objects + d;
-            times[program->body_count + d] = object->token;
-            if (check_program_data_point(program, object) == BUSTER_CHECK_NONE && check_program_token_body(program, object->token) == 0 && object->object < program->object_count)
-            {
-                nodes[object->object] = program->body_count + d + 1;
-            }
-        }
-    }
-    CheckProgramUses uses = { .first = first, .use = use, .deferred = deferred, .nodes = nodes, .records = bound != NULL ? records : NULL,
-                              .record_capacity = (uint32_t)record_capacity, .source = BUSTER_CHECK_NONE };
-    valid = valid && (watched == 0 || check_program_symbol_bodies(program, &uses, scratch));
-    for (uint32_t d = 0; valid && watched != 0 && d < data->count; d += 1)
-    {
-        const uint32_t point = check_program_data_point(program, data->objects + d);
-        // A deferred block-scope static's references are its body's emission's; another deferred object's its own.
-        const uint32_t body = point == BUSTER_CHECK_NONE ? check_program_token_body(program, data->objects[d].token) : 0;
-        uses.source = point != BUSTER_CHECK_NONE ? BUSTER_CHECK_NONE : body != 0 ? body - 1 : program->body_count + d;
-        for (uint32_t r = 0; r < data->reference_counts[d]; r += 1)
-        {
-            check_program_symbol_reference(program, &uses, data->references[data->reference_offsets[d] + r], point, point);
-        }
-    }
-    // Where the replay's references fit, clang's deferred order decides an object only deferred code refers to.
-    const bool replayed = valid && bound != NULL && !uses.records_full;
-    valid = valid && (!replayed || check_program_weak_deferred(program, &uses, times, node_count, bound, scratch));
+    CheckProgramUses uses = { .first = first, .use = use, .deferred = deferred, .source = BUSTER_CHECK_NONE };
+    uint32_t* chosen = NULL;
+    valid = valid && (watched == 0 || check_program_symbol_uses(program, data, &uses, &chosen, scratch));
     program->weak_refused = 0;
     for (uint32_t i = 0; valid && watched != 0 && i < count; i += 1)
     {
@@ -972,8 +1263,9 @@ static bool check_program_weak_bindings(CheckProgram* program, const CheckDataPr
         if (leading && object < program->object_count && first[object] != 0)
         {
             const bool eager = first[object] != BUSTER_CHECK_NONE;
-            const uint8_t ordered = replayed ? bound[object] : 0;
-            const bool weak = eager ? check_program_weak_named(program, object, use[object], first[object]) : ordered != 0 ? ordered == 1 : deferred[object] != 2;
+            const uint32_t ordered = chosen != NULL ? chosen[object] : 0;
+            const bool weak = eager ? check_program_weak_named(program, object, use[object], first[object]) :
+                              ordered != 0 ? check_program_weak_named(program, object, uses.records[ordered - 1].token, BUSTER_CHECK_NONE) : deferred[object] != 2;
             program->weak_refused = !eager && ordered == 0 && deferred[object] == 3 && program->weak_refused == 0 ? (uint32_t)keys[i] + 1 : program->weak_refused;
             globals[global_count] = object;
             global_count += weak ? 0 : 1;
@@ -994,11 +1286,451 @@ static bool check_program_weak_bindings(CheckProgram* program, const CheckDataPr
     return valid;
 }
 
+// Code names the declaration bound at the use. Static data names the most recent one when it is emitted, so its
+// reference carries the emission point and finds that declaration in the shared object-and-token ordering.
+static uint32_t check_program_private_declaration(const CheckProgram* program, const CheckDataPrepared* data,
+                                                  uint32_t object, uint32_t use, bool static_data)
+{
+    const CheckInput* input = program->input;
+    uint32_t declaration = !static_data && use < input->token_count ? input->declarations[use] : BUSTER_CHECK_NONE;
+    if (declaration >= input->token_count || input->objects[declaration] != object)
+    {
+        const uint64_t key = (uint64_t)object << 32 | use;
+        uint32_t low = 0;
+        uint32_t high = data->declaration_count;
+        while (low < high)
+        {
+            const uint32_t middle = low + (high - low) / 2;
+            const bool before = data->declaration_keys[middle] < key;
+            low = before ? middle + 1 : low;
+            high = before ? high : middle;
+        }
+        const uint64_t previous = low != 0 ? data->declaration_keys[low - 1] : 0;
+        declaration = previous >> 32 == object ? (uint32_t)previous : BUSTER_CHECK_NONE;
+    }
+    return declaration;
+}
+
+// Undefined weak symbols keep GOT access even when hidden. Collect their binding in declaration order, then apply
+// the same late-weak and weakref decisions used when the object writer numbers the symbols.
+static void check_program_private_weak(const CheckProgram* program, const CheckDataPrepared* data, uint8_t* visibility)
+{
+    for (uint32_t d = 0; d < data->declaration_count; d += 1)
+    {
+        const uint64_t key = data->declaration_keys[d];
+        const uint32_t object = (uint32_t)(key >> 32);
+        const CheckInputAttributes* attributes = visibility[object] != 0 ? check_input_attributes_at(program->input, (uint32_t)key) : NULL;
+        for (uint32_t a = 0; attributes != NULL && a < attributes->count; a += 1)
+        {
+            const CheckInputAttribute* attribute = attributes->records + a;
+            const bool weak = !attribute->ignored && (attribute->kind == CHECK_ATTRIBUTE_WEAK || attribute->kind == CHECK_ATTRIBUTE_WEAK_IMPORT);
+            visibility[object] |= weak ? BUSTER_CHECK_PRIVATE_REFERENCE_WEAK : 0;
+        }
+    }
+    for (uint32_t i = 0; program->weak_decided && i < program->weak_global_count; i += 1)
+    {
+        visibility[program->weak_globals[i]] &= (uint8_t)~BUSTER_CHECK_PRIVATE_REFERENCE_WEAK;
+    }
+    for (uint32_t a = 0; a < program->alias_count; a += 1)
+    {
+        const CheckProgramAlias* alias = program->aliases + a;
+        if (alias->kind == CHECK_PROGRAM_WEAKREF && (program->alias_states[a] & BUSTER_CHECK_PROGRAM_ALIAS_WEAK) != 0 && visibility[alias->target_object] != 0)
+        {
+            visibility[alias->target_object] |= BUSTER_CHECK_PRIVATE_REFERENCE_WEAK;
+        }
+    }
+}
+
+// Undefined symbols take the storage class of the declaration named by their first emitted reference. Reuse the
+// emission walk that already handles dead code, constant data, and the scheduling of deferred definitions.
+static bool check_program_private_references(CheckProgram* program, const CheckDataPrepared* data, Arena* output, Arena* scratch)
+{
+    const uint64_t temporary = scratch->length;
+    const CheckInput* input = program->input;
+    const uint32_t objects = program->object_count;
+    uint32_t* first = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, objects);
+    uint32_t* use = first != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, objects) : NULL;
+    bool valid = use != NULL;
+    bool watched = false;
+    if (valid)
+    {
+        memset(first, 0, (uint64_t)objects * sizeof(*first));
+        for (uint32_t s = 0; s < program->symbol_count; s += 1)
+        {
+            const uint32_t object = program->symbol_objects[s];
+            first[object] = (input->private_visibility[object] & BUSTER_CHECK_PRIVATE_SEEN) != 0 ? BUSTER_CHECK_NONE : 0;
+        }
+        for (uint32_t b = 0; b < program->body_count; b += 1)
+        {
+            first[program->bodies[b].object] = 0;
+        }
+        for (uint32_t d = 0; d < data->count; d += 1)
+        {
+            first[data->objects[d].object] = 0;
+        }
+        for (uint32_t a = 0; a < program->alias_count; a += 1)
+        {
+            const CheckProgramAlias* alias = program->aliases + a;
+            if (alias->kind != CHECK_PROGRAM_WEAKREF)
+            {
+                first[alias->object] = 0;
+            }
+        }
+        for (uint32_t s = 0; s < program->symbol_count; s += 1)
+        {
+            const uint32_t object = program->symbol_objects[s];
+            use[object] = BUSTER_CHECK_NONE;
+            watched |= first[object] != 0;
+        }
+    }
+    if (valid && watched)
+    {
+        uint8_t* first_data = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, objects);
+        uint8_t* visibility = first_data != NULL ? BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, objects) : NULL;
+        valid = visibility != NULL;
+        const uint64_t records_mark = output->length;
+        CheckProgramUses uses = { .first = first, .use = use, .first_data = first_data, .record_arena = output, .source = BUSTER_CHECK_NONE };
+        uint32_t* chosen = NULL;
+        valid = valid && check_program_symbol_uses(program, data, &uses, &chosen, scratch);
+        if (valid)
+        {
+            memset(visibility, 0, objects);
+            for (uint32_t s = 0; s < program->symbol_count; s += 1)
+            {
+                const uint32_t object = program->symbol_objects[s];
+                const bool eager = first[object] != 0 && first[object] != BUSTER_CHECK_NONE;
+                const uint32_t deferred = chosen != NULL ? chosen[object] : 0;
+                if (eager || deferred != 0)
+                {
+                    const bool static_data = eager ? first_data[object] != 0 : uses.records[deferred - 1].data;
+                    const uint32_t token = static_data ? first[object] : eager ? use[object] : uses.records[deferred - 1].token;
+                    const uint32_t declaration = check_program_private_declaration(program, data, object, token, static_data);
+                    const bool hidden = declaration < input->token_count && (input->private_visibility[declaration + 1] & BUSTER_CHECK_PRIVATE_DECL) != 0;
+                    const uint8_t given = input->object_visibility != NULL ? input->object_visibility[object] : 0;
+                    visibility[object] = hidden ? 3 : given != 0 ? given : 1;
+                }
+            }
+            check_program_private_weak(program, data, visibility);
+            program->private_reference_visibility = visibility;
+        }
+        arena_pop_to(output, records_mark);
+    }
+    arena_pop_to(scratch, temporary);
+    return valid;
+}
+
+// A wrapper's parameter or result type that its expansion binds (#2983, CheckProgramWrapper): an integer, an enumeration
+// or a pointer of at most 8 bytes, a value of one class on the typed stack; and for the result, void too.
+static bool check_program_wrapper_type(const TypeTable* types, TypeId type, bool result)
+{
+    const uint8_t kind = check_action_kind(types, type);
+    const bool scalar = kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM || kind == BUSTER_TYPE_KIND_POINTER;
+    return (result && kind == BUSTER_TYPE_KIND_VOID) || (scalar && type_size(types, type) <= 8);
+}
+
+// Whether a wrapper's expression may read `value`, a VALUE node's, in another function's body: a constant; one of its
+// own `parameters` (`count`), read; or an object or function of external linkage, which the caller's code reaches by its
+// symbol as the wrapper's would. A string literal, an object of internal linkage and a local of the wrapper's are not:
+// the lowering makes those for the bodies it selected.
+static bool check_program_wrapper_value(const CheckProgram* full, const CheckValue* value, const uint32_t* parameters, uint32_t count)
+{
+    const CheckInput* input = full->input;
+    const bool referenced = value->object != 0 && (value->category != CHECK_RVALUE || value->constant_kind == CHECK_CONSTANT_ADDRESS);
+    bool parameter = false;
+    for (uint32_t p = 0; referenced && p < count; p += 1)
+    {
+        parameter |= parameters[p] != 0 && parameters[p] == value->object && value->category == CHECK_LVALUE;
+    }
+    const uint32_t string = referenced && !parameter && check_sparse_present(input->string_ids) && value->object - 1 < input->token_count ?
+                            check_sparse_get(input->string_ids, value->object - 1) : BUSTER_CHECK_NONE;
+    const uint32_t declared = referenced && value->object < full->object_count && full->object_declarations != NULL ? full->object_declarations[value->object] :
+                                                                                                                       BUSTER_CHECK_NONE;
+    const uint32_t declaration = declared != BUSTER_CHECK_NONE ? declared : value->object - 1;
+    const bool external = referenced && !parameter && string >= input->string_count && declaration < input->token_count &&
+                          check_input_linkage(input->declaration_bits, declaration) == 2;
+    return !referenced || parameter || external;
+}
+
+// The next of `count` controls from `index` that isn't a lifetime's (#177), or `count`.
+static uint32_t check_program_wrapper_next(const CheckControl* controls, uint32_t index, uint32_t count)
+{
+    uint32_t next = index;
+    while (next < count && controls[next].kind == CHECK_CONTROL_LIFETIME)
+    {
+        next += 1;
+    }
+    return next;
+}
+
+// A wrapper's local (#2983, CheckProgramWrapper.plans): `control`, an INITIALIZE, of an automatic object of a type a
+// parameter's may be (check_program_wrapper_type) whose plan is one value part, which the expansion binds as it does a
+// parameter. Its value's node in *node.
+static bool check_program_wrapper_local(const CheckProgram* full, const CheckControl* control, uint32_t* node)
+{
+    const CheckInput* input = full->input;
+    const CheckInitializers* initializers = full->initializers;
+    const CheckInitializer* plan = initializers != NULL && control->target < initializers->count ? initializers->plans + control->target : NULL;
+    const CheckInitPart* part = plan != NULL && plan->count == 1 ? plan->parts : NULL;
+    const bool valid = part != NULL && part->kind == CHECK_INIT_VALUE && part->bit_offset == 0 && part->bit_width == 0 && part->overload_candidate == 0 &&
+                       part->node < input->graph.count && control->token < input->token_count && input->objects[control->token] != 0 &&
+                       check_program_wrapper_type(full->types, input->declared_types[control->token], false) &&
+                       check_program_wrapper_type(full->types, part->conversion.type, false);
+    *node = valid ? part->node : 0;
+    return valid;
+}
+
+// The statements of `body`, a wrapper's (#2983, CheckProgramWrapper), of `count` parameters whose objects `parameters`
+// holds, of a result (`void_result` false) or not: with one, its locals (check_program_wrapper_local), written after the
+// parameters' objects, then its guards `if (C) return E;`, then `return E;` or the last guard's `else return E;`, and
+// its END; without one, `E;` and its END. The lifetimes' controls between them (#177) do nothing here. Writes the
+// wrapper's statements' fields, the least and the greatest of their expressions' nodes and the END's token.
+static bool check_program_wrapper_statements(const CheckProgram* full, const CheckProgramBody* body, bool void_result, uint32_t* parameters, uint32_t count,
+                                             CheckProgramWrapper* wrapper, uint32_t* low, uint32_t* high, uint32_t* closing)
+{
+    const CheckInput* input = full->input;
+    const uint32_t nodes = input->graph.count;
+    const CheckControl* controls = full->controls + body->first;
+    const uint32_t total = body->count;
+    bool valid = true;
+    bool returned = false;
+    uint32_t index = check_program_wrapper_next(controls, 0, total);
+    *low = UINT32_MAX;
+    *high = 0;
+    while (valid && !returned && index < total)
+    {
+        const CheckControl* control = controls + index;
+        uint32_t node = control->node;
+        if (control->kind == CHECK_CONTROL_INITIALIZE && !void_result && wrapper->guard_count == 0 && count + wrapper->local_count < BUSTER_CHECK_WRAPPER_PARAMETERS)
+        {
+            valid = check_program_wrapper_local(full, control, &node);
+            parameters[count + wrapper->local_count] = valid ? input->objects[control->token] : 0;
+            wrapper->plans[wrapper->local_count] = control->target;
+            wrapper->local_count += 1;
+            index = check_program_wrapper_next(controls, index + 1, total);
+        }
+        else if (control->kind == CHECK_CONTROL_BRANCH_FALSE && !void_result && wrapper->guard_count < BUSTER_CHECK_WRAPPER_GUARDS && node < nodes)
+        {
+            // `if (C) return E;`: the branch past the return, or past its jump over an `else`'s statement, the last.
+            const uint32_t at = check_program_wrapper_next(controls, index + 1, total);
+            const CheckControl* taken = at < total ? controls + at : NULL;
+            const uint32_t after = taken != NULL ? check_program_wrapper_next(controls, at + 1, total) : total;
+            const bool jump = after < total && controls[after].kind == CHECK_CONTROL_JUMP;
+            valid = taken != NULL && taken->kind == CHECK_CONTROL_RETURN && taken->target == BUSTER_CHECK_NONE && taken->node < nodes && control->target > at &&
+                    control->target <= (jump ? after + 1 : after) && control->target < total;
+            wrapper->guards[wrapper->guard_count][0] = node;
+            wrapper->guards[wrapper->guard_count][1] = valid ? taken->node : 0;
+            wrapper->guard_count += 1;
+            *low = valid && taken->node < *low ? taken->node : *low;
+            *high = valid && taken->node > *high ? taken->node : *high;
+            index = valid ? check_program_wrapper_next(controls, control->target, total) : total;
+            // After an `else`, its statement is the last.
+            valid = valid && (!jump || (index < total && controls[index].kind == CHECK_CONTROL_RETURN));
+        }
+        else if ((control->kind == CHECK_CONTROL_RETURN && !void_result) || (control->kind == CHECK_CONTROL_EVALUATE && void_result))
+        {
+            valid = control->target == BUSTER_CHECK_NONE && node < nodes && (!void_result || total == 2);
+            wrapper->node = node;
+            returned = true;
+            index = check_program_wrapper_next(controls, index + 1, total);
+        }
+        else
+        {
+            valid = false;
+        }
+        *low = valid && node < *low ? node : *low;
+        *high = valid && node > *high ? node : *high;
+    }
+    const bool ended = valid && returned && index < total && controls[index].kind == CHECK_CONTROL_END &&
+                       check_program_wrapper_next(controls, index + 1, total) == total;
+    *closing = ended ? controls[index].token : 0;
+    return ended && body->opening < *closing;
+}
+
+// Whether `body`, an always_inline function's inline-only definition, is a wrapper the lowering expands at its direct
+// calls (#2983, CheckProgramWrapper): a prototype, not variadic, of at most BUSTER_CHECK_WRAPPER_PARAMETERS parameters,
+// each an integer or a pointer, as its result is (or void); and a body of the statements
+// check_program_wrapper_statements takes, whose expressions' nodes (their postorder: the nodes from the first one's
+// first whose tokens are the body's) are of the operators below alone, read its parameters and locals (never assign,
+// increment or take their addresses) and refer to nothing the caller's body can't (check_program_wrapper_value). Writes
+// the wrapper and its parameters' objects (0 for an unnamed one), then its locals'.
+static bool check_program_wrapper_body(const CheckProgram* full, const CheckProgramBody* body, uint32_t* parameters, CheckProgramWrapper* wrapper)
+{
+    const CheckInput* input = full->input;
+    const CheckGraph* graph = &input->graph;
+    const TypeTable* types = full->types;
+    const TypeId type = input->declared_types[body->declaration];
+    const bool function = type_kind(types, type) == BUSTER_TYPE_KIND_FUNCTION;
+    const uint8_t flags = function ? types->types.flags[type_index(type)] : 0;
+    uint32_t count = 0;
+    const TypeId* parameter_types = function ? type_parameters(types, type, &count) : NULL;
+    const TypeId result = function ? type_return(types, type) : 0;
+    const bool kr = input->function_flags != NULL && (input->function_flags[body->declaration] & CHECK_INPUT_FUNCTION_KR) != 0;
+    bool valid = function && (flags & BUSTER_TYPE_FLAG_PROTOTYPE) != 0 && (flags & BUSTER_TYPE_FLAG_VARIADIC) == 0 && !kr && count <= BUSTER_CHECK_WRAPPER_PARAMETERS &&
+                 body->count >= 2 && check_program_wrapper_type(types, result, true);
+    for (uint32_t p = 0; valid && p < count; p += 1)
+    {
+        valid = check_program_wrapper_type(types, parameter_types[p], false);
+    }
+    *wrapper = (CheckProgramWrapper){ 0 };
+    const bool void_result = valid && check_action_kind(types, result) == BUSTER_TYPE_KIND_VOID;
+    uint32_t low = 0;
+    uint32_t high = 0;
+    uint32_t closing = 0;
+    valid = valid && check_program_wrapper_statements(full, body, void_result, parameters, count, wrapper, &low, &high, &closing);
+    uint32_t parameter = valid ? check_sparse_get(input->parameters, body->opening) : BUSTER_CHECK_NONE;
+    for (uint32_t p = 0; valid && p < count; p += 1)
+    {
+        const bool named = parameter != BUSTER_CHECK_NONE && check_sparse_get(input->parameters, parameter) == p;
+        parameters[p] = named ? input->objects[parameter] : 0;
+        parameter = named ? check_sparse_get(input->parameter_next, parameter) : parameter;
+    }
+    const uint32_t declared = valid ? count + wrapper->local_count : 0;
+    uint32_t first = valid ? low : 0;
+    while (valid && first != 0 && graph->tokens[first - 1] > body->opening && graph->tokens[first - 1] < closing)
+    {
+        first -= 1;
+    }
+    const CheckStream* stream = full->stream;
+    for (uint32_t n = first; valid && n <= high; n += 1)
+    {
+        const CheckOp op = graph->ops[n];
+        // C's operators that read, convert, select and call; not those that write an object or need the body they are in
+        // (a statement expression, va_arg, a variable-length array's). Of the builtins, the object-size and constant
+        // queries and glibc's fortified calls (__builtin___memcpy_chk and its kin) alone: the lowering plans the others'
+        // helpers and rows for the selected bodies' nodes (an x86 builtin's helper, a math function's).
+        const uint32_t x86 = op == CHECK_OP_BUILTIN_X86 ? check_program_builtin_index(stream->x86, stream->x86_count, sizeof(CheckBuiltinX86Effect), n) :
+                                                          BUSTER_CHECK_NONE;
+        const BuiltinIntrinsicInfo* info = x86 != BUSTER_CHECK_NONE ? stream->x86[x86].info : NULL;
+        const bool fortified = info != NULL && cbuiltin_fortify_id(info->name, info->name_length) != CBUILTIN_FORTIFY_COUNT;
+        // A local's declaration's store of its value, its plan's part (check_program_wrapper_local), which the expansion
+        // lowers alone.
+        bool local = false;
+        for (uint32_t l = 0; op == CHECK_OP_INITIALIZE && l < wrapper->local_count; l += 1)
+        {
+            local |= graph->operand0[n] == full->initializers->plans[wrapper->plans[l]].parts->node;
+        }
+        valid = graph->tokens[n] > body->opening && graph->tokens[n] < closing &&
+                (op <= CHECK_OP_ARROW || op == CHECK_OP_CALL || op == CHECK_OP_CONVERT || op == CHECK_OP_CONDITION || op == CHECK_OP_SELECT ||
+                 op == CHECK_OP_BUILTIN_QUERY || fortified || local) &&
+                op != CHECK_OP_ASSIGN;
+        if (valid && op == CHECK_OP_VALUE)
+        {
+            const CheckValue value = check_stream_value(full->stream, n);
+            valid = check_program_wrapper_value(full, &value, parameters, declared);
+        }
+        else if (valid && op == CHECK_OP_ADDRESS && graph->operand0[n] < graph->count && graph->ops[graph->operand0[n]] == CHECK_OP_VALUE)
+        {
+            const CheckValue operand = check_stream_value(full->stream, graph->operand0[n]);
+            for (uint32_t p = 0; valid && p < declared; p += 1)
+            {
+                valid = parameters[p] == 0 || parameters[p] != operand.object;
+            }
+        }
+    }
+    if (valid)
+    {
+        wrapper->object = body->object;
+        wrapper->first = first;
+        wrapper->parameter_count = count;
+        // Its parameters' pass_object_size attributes: clang's caller computes such a bound itself (#2983).
+        const CheckInputAttributes* attributes = check_input_attributes_at(input, body->declaration);
+        for (uint32_t p = 0; attributes != NULL && attributes->object_sizes != NULL && attributes->object_size_count == count && p < count; p += 1)
+        {
+            wrapper->sizes[p] = attributes->object_sizes[p];
+        }
+    }
+    return valid;
+}
+
+// Whether definition `definition` (body `raw` of `full`, of object `object`) may be a wrapper (#2983): its object's only
+// definition (`object_definitions`), whose declarations give always_inline and not noinline, inline only (`flags`) or a
+// private wrapper of pass_object_size's (check_program_object_size_inline).
+static bool check_program_wrapper_candidate(const CheckProgram* full, uint32_t raw, uint32_t object, uint32_t definition, uint32_t flags, const uint32_t* object_definitions)
+{
+    return raw < full->body_count && object < full->object_count && object_definitions[object] == definition + 1 &&
+           full->object_inline[object] == BUSTER_CHECK_PROGRAM_INLINE_ALWAYS &&
+           ((flags & BUSTER_C_LOWERING_INLINE_ONLY) != 0 || check_program_object_size_inline(full->input, full->bodies[raw].declaration));
+}
+
+// The selection's wrappers (#2983, CheckProgram.wrappers): of the definitions (`order`'s bodies, of `definition_objects`
+// and `definition_flags`), the candidates (check_program_wrapper_candidate) whose bodies the lowering may expand
+// (check_program_wrapper_body), by object, in `output`, and each one's body in the full program (`bodies`, in `scratch`).
+// Called only where a declaration has always_inline. Returns false where there was no room.
+static __attribute__((noinline)) bool check_program_select_wrappers(CheckProgram* program, const CheckProgram* full, const uint64_t* order, const uint32_t* definition_objects,
+                                                                     const uint32_t* definition_flags, const uint32_t* object_definitions, uint32_t definitions, Arena* output,
+                                                                     Arena* scratch, uint32_t** bodies)
+{
+    uint32_t count = 0;
+    for (uint32_t definition = 0; definition < definitions; definition += 1)
+    {
+        count += check_program_wrapper_candidate(full, (uint32_t)order[definition], definition_objects[definition], definition, definition_flags[definition],
+                                                 object_definitions);
+    }
+    CheckProgramWrapper* wrappers = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckProgramWrapper, count) : NULL;
+    uint32_t* parameters = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)count * BUSTER_CHECK_WRAPPER_PARAMETERS) : NULL;
+    uint32_t* wrapper_bodies = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
+    const bool valid = count == 0 || (wrappers != NULL && parameters != NULL && wrapper_bodies != NULL);
+    uint32_t written = 0;
+    for (uint32_t definition = 0; valid && count != 0 && definition < definitions; definition += 1)
+    {
+        const uint32_t raw = (uint32_t)order[definition];
+        const uint32_t object = definition_objects[definition];
+        CheckProgramWrapper wrapper = { 0 };
+        uint32_t* own = parameters + (uint64_t)written * BUSTER_CHECK_WRAPPER_PARAMETERS;
+        if (check_program_wrapper_candidate(full, raw, object, definition, definition_flags[definition], object_definitions) &&
+            check_program_wrapper_body(full, full->bodies + raw, own, &wrapper))
+        {
+            // In object order (the definitions are in their declarations' order): an insertion, of a few. Each keeps its
+            // parameters' row, written in place.
+            uint32_t at = written;
+            while (at != 0 && wrappers[at - 1].object > object)
+            {
+                wrappers[at] = wrappers[at - 1];
+                wrapper_bodies[at] = wrapper_bodies[at - 1];
+                at -= 1;
+            }
+            wrapper.parameter_first = written * BUSTER_CHECK_WRAPPER_PARAMETERS;
+            wrappers[at] = wrapper;
+            wrapper_bodies[at] = raw;
+            written += 1;
+        }
+    }
+    program->wrappers = written != 0 ? wrappers : NULL;
+    program->wrapper_parameters = written != 0 ? parameters : NULL;
+    program->wrapper_count = written;
+    *bodies = wrapper_bodies;
+    return valid;
+}
+
+// The objects a selection's expanded wrappers refer to (#2983): an expansion calls what its wrapper calls, so each
+// reference of a wrapper whose object is `needed` (a selected body's reference, or another such wrapper's) is needed as
+// a selected body's is. `bodies` holds each wrapper's body in the full program, `reached` a byte each.
+static void check_program_wrapper_needed(const CheckProgram* full, const CheckProgram* program, const uint32_t* bodies, uint8_t* needed, uint8_t* reached)
+{
+    memset(reached, 0, program->wrapper_count);
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (uint32_t w = 0; w < program->wrapper_count; w += 1)
+        {
+            if (reached[w] == 0 && needed[program->wrappers[w].object] != 0)
+            {
+                const CheckProgramBody* body = full->bodies + bodies[w];
+                reached[w] = 1;
+                changed = true;
+                for (uint32_t r = 0; r < body->reference_count; r += 1)
+                {
+                    needed[full->references[body->reference_first + r]] = 1;
+                }
+            }
+        }
+    }
+}
+
 static bool check_program_select_shared(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data, CLoweringMode mode,
                                         bool scalar, bool keep_sectioned, CheckProgramSelectShared* shared, Arena* output, Arena* scratch)
 {
-    (void)scalar;
-
     const uint64_t mark = output->length;
     const uint64_t temporary = scratch->length;
     CheckProgramSelection candidate = { .token = BUSTER_CHECK_NONE, .status = CHECK_PROGRAM_INVALID };
@@ -1013,7 +1745,8 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
     const uint32_t definitions = valid ? (uint32_t)definitions64 : 0;
     // Code generation reads CheckProgram.body_eager for target features, an x86 builtin's call (#148), a lock-free
     // query whose answer is its function's emission's (CheckBuiltinAtomicEffect.late_completion), a symbol pragma
-    // after an earlier use, and a late weak declaration (#1849). Other units make none. check_program_body_eager reads each selected body's declarations
+    // after an earlier use, a late weak declaration (#1849), a private extern's use, and a late transparent union (#1844).
+    // Other units make none. check_program_body_eager reads each selected body's declarations
     // up to its definition, rather than the definitions' flags, which hold the unit's final ones.
     bool late = false;
     for (uint32_t i = 0; full->stream != 0 && i < full->stream->atomic_count; i += 1)
@@ -1027,7 +1760,8 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
     }
     // A unit with a vector wider than 128 bits too, whose direct calls take the AVX calling-convention check (#2367).
     const bool eager_needed = full->attribute_keys != 0 || (full->stream != 0 && full->stream->x86_count != 0) || late || symbol_pragmas ||
-                              full->weak_late_count != 0 || (full->types != 0 && check_target_feature_abi_unit(full->types));
+                              full->weak_late_count != 0 || (input != NULL && input->private_visibility != NULL) || check_program_abi_late(full, data) ||
+                              (full->types != 0 && check_target_feature_abi_unit(full->types));
     const uint32_t reference_capacity = valid ? (uint32_t)references64 : 0;
     uint64_t* order = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)definitions + 1) : 0;
     uint64_t* sorting = order != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)definitions + 1) : 0;
@@ -1047,6 +1781,10 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
     uint32_t* kinds = targets != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)reference_capacity + 1) : 0;
     // Each static object's place among the data's declared ones, at the object (check_program_declared_at).
     uint32_t* declared_at = kinds != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, objects) : 0;
+    // The inline-only always_inline functions whose direct calls the lowering expands (#2983), only in a unit with
+    // always_inline (CheckProgram.object_inline): their table, and each one's body in the full program.
+    CheckProgram wrapped = { 0 };
+    uint32_t* wrapper_bodies = NULL;
     if (valid)
     {
         candidate.status = CHECK_PROGRAM_RESOURCE;
@@ -1145,7 +1883,7 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
         {
             order[full->body_count + object] = ((uint64_t)data->objects[object].token << 32) | (full->body_count + object);
         }
-        order = c_bindings_sort(order, sorting, definitions, !BUSTER_SCALAR_PATH(scalar), UINT32_MAX);
+        order = c_bindings_sort(order, sorting, definitions, UINT32_MAX);
         for (uint32_t definition = 0; valid && definition < definitions; definition += 1)
         {
             const uint32_t raw = (uint32_t)order[definition];
@@ -1221,6 +1959,9 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
                 }
             }
         }
+        valid = valid && (full->object_inline == NULL ||
+                          check_program_select_wrappers(&wrapped, full, order, definition_objects, definition_flags, object_definitions, definitions, output, scratch,
+                                                        &wrapper_bodies));
         // An alias's or ifunc's base (#147): clang emits every alias and ifunc, and so the definition its symbol is at,
         // unless the definition is inline only, which the planner keeps (BUSTER_C_LOWERING_ALIAS_TARGET).
         for (uint32_t k = 0; valid && k < full->alias_count; k += 1)
@@ -1315,7 +2056,7 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
                                       .reference_source = sources, .reference_target = targets, .reference_kind = kinds };
         candidate.status = valid ? CHECK_PROGRAM_RESOURCE : CHECK_PROGRAM_INVALID;
         valid = valid && c_lowering_prepare(scratch, graph, &plan) == C_LOWERING_OK;
-        valid = valid && (BUSTER_SCALAR_PATH(scalar) ? c_lowering_scalar(&plan, mode) : c_lowering_vector(&plan, mode)) == C_LOWERING_OK;
+        valid = valid && c_lowering_vector(&plan, mode) == C_LOWERING_OK;
         // An input section a __start_ or __stop_ reference bounds needs all of its members (#1122): the reference
         // names the section, not a member, so no edge reaches the members nothing else does, as GNU ld's and lld's
         // still place them. After each reachability pass the needed objects' bound names root their sections'
@@ -1384,7 +2125,7 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
                     grow = true;
                 }
             }
-            valid = !grow || (BUSTER_SCALAR_PATH(scalar) ? c_lowering_scalar(&plan, mode) : c_lowering_vector(&plan, mode)) == C_LOWERING_OK;
+            valid = !grow || c_lowering_vector(&plan, mode) == C_LOWERING_OK;
         }
         if (valid)
         {
@@ -1434,7 +2175,11 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
     if (valid)
     {
         candidate.program = *full;
+        candidate.program.private_reference_visibility = NULL;
         candidate.data = *data;
+        candidate.program.wrappers = wrapped.wrappers;
+        candidate.program.wrapper_parameters = wrapped.wrapper_parameters;
+        candidate.program.wrapper_count = wrapped.wrapper_count;
         candidate.program.body_count = candidate.selected_functions;
         candidate.program.reference_count = body_references;
         candidate.program.builtin_count = 0;
@@ -1564,6 +2309,13 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
                 candidate.program.builtin_nodes[builtins++] = node;
             }
         }
+        // What the wrappers whose calls the selection's code expands refer to (#2983).
+        uint8_t* reached = valid && candidate.program.wrapper_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, candidate.program.wrapper_count) : NULL;
+        valid = valid && (candidate.program.wrapper_count == 0 || reached != NULL);
+        if (reached != NULL)
+        {
+            check_program_wrapper_needed(full, &candidate.program, wrapper_bodies, needed, reached);
+        }
         memset(candidate.program.object_symbols, 0, (uint64_t)objects * sizeof(SymbolId));
         // GNU's aliases and ifuncs (#147) are needed, as clang emits each; this selection's states of the entries are its
         // own: whether a weakref's target is referenced through weakrefs alone (check_program_alias_number), and whether
@@ -1590,11 +2342,16 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
             candidate.program.alias_states[k] |= referenced ? BUSTER_CHECK_PROGRAM_ALIAS_REFERENCED : 0;
             needed[alias->object] |= alias->kind != CHECK_PROGRAM_WEAKREF;
         }
-        valid = valid && check_program_alias_number(&candidate.program, needed, candidate.program.alias_states, BUSTER_SCALAR_PATH(scalar), output);
+        valid = valid && check_program_alias_number(&candidate.program, needed, candidate.program.alias_states, output);
         valid = valid && (!symbol_pragmas || check_program_symbol_pragmas(&candidate.program, &candidate.data, output, scratch));
     }
     // Late weak declarations' bindings (#1849), of the selection that stands.
     valid = valid && (full->weak_late_count == 0 || check_program_weak_bindings(&candidate.program, &candidate.data, output, scratch));
+    valid = valid && ((full->controls == NULL && full->body_count != 0) || input->private_visibility == NULL ||
+                      check_program_private_references(&candidate.program, &candidate.data, output, scratch));
+    // A provisional selection precedes the controls. The completed program makes these columns once and the exact
+    // selection shares them; this fallback serves an already-complete program made without prepared static data.
+    valid = valid && (full->controls == NULL || check_program_abi_emission(&candidate.program, &candidate.data, output, scratch));
     if (valid)
     {
         candidate.defined_functions = full->body_count;
@@ -1635,8 +2392,6 @@ static bool check_program_select_mode(CheckProgramSelection* result, const Check
 static bool check_program_select(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data, bool scalar,
                                  Arena* output, Arena* scratch)
 {
-    (void)scalar;
-
     return check_program_select_mode(result, full, data, C_LOWERING_REACHABLE, BUSTER_SCALAR_PATH(scalar), false, output, scratch);
 }
 

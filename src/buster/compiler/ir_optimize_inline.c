@@ -330,12 +330,38 @@ static uint32_t ir_inline_symbol(const IrInlineUnit* unit, uint32_t symbol)
     return first < unit->count && unit->symbols[first] == symbol ? first : BUSTER_IR_NONE;
 }
 
-// Whether `node` is a call site: a call of a callee, direct or indirect, but not a row call (#141) or a body call (#1839),
-// which run their machine records in place of a callee and stay as they are.
-static bool ir_inline_site(const IrFunction* function, uint32_t node)
+// Count the direct and indirect call sites, or write their source nodes and unit callees in that same order.
+// Row and asm calls have no callee. Only a lane holding IR_CALL needs its descriptor checked.
+static uint32_t ir_inline_sites(const IrInlineUnit* unit, const IrFunction* function, uint32_t* nodes, uint32_t* callees)
 {
-    const uint32_t op = function->op[node];
-    return op == IR_CALL_INDIRECT || (op == IR_CALL && function->calls[function->b[node]].row == 0 && function->calls[function->b[node]].body == 0);
+    uint32_t count = 0;
+    for (uint32_t first = 0; function->call_count != 0 && first < function->instruction_count;)
+    {
+        const uint32_t left = function->instruction_count - first;
+        const uint32_t length = left < 64 ? left : 64;
+        const __mmask64 lanes = length == 64 ? ~(__mmask64)0 : (((__mmask64)1 << length) - 1);
+        const __m512i ops = _mm512_maskz_loadu_epi8(lanes, function->op + first);
+        const __mmask64 direct = _mm512_mask_cmpeq_epi8_mask(lanes, ops, _mm512_set1_epi8(IR_CALL));
+        uint64_t sites = direct | _mm512_mask_cmpeq_epi8_mask(lanes, ops, _mm512_set1_epi8(IR_CALL_INDIRECT));
+        for (; sites != 0; sites &= sites - 1)
+        {
+            const uint32_t lane = (uint32_t)__builtin_ctzll(sites);
+            const uint32_t node = first + lane;
+            const bool named = ((direct >> lane) & 1) != 0;
+            const IrCall* call = named ? &function->calls[function->b[node]] : NULL;
+            if (call == NULL || (call->row == 0 && call->body == 0))
+            {
+                if (nodes != NULL)
+                {
+                    nodes[count] = node;
+                    callees[count] = named ? ir_inline_symbol(unit, function->a[node]) : BUSTER_IR_NONE;
+                }
+                count += 1;
+            }
+        }
+        first += length;
+    }
+    return count;
 }
 
 // Whether a direct call is its callee's to expand by signature (#2721): of the callee's variadic status, result type and
@@ -416,7 +442,7 @@ static IrCheck ir_inline_inputs(const IrInlineUnit* unit, Arena* output, Arena* 
         {
             const uint64_t mark = scratch->length;
             IrOptimizeWork work = { 0 };
-            check = ir_optimize_prepare(&work, function, output, scratch, false, true);
+            check = ir_optimize_prepare(&work, function, output, scratch, true);
             const uint64_t bytes = scratch->length - mark;
             result->scratch_bytes = bytes > result->scratch_bytes ? bytes : result->scratch_bytes;
             arena_pop_to(scratch, mark);
@@ -429,10 +455,7 @@ static IrCheck ir_inline_inputs(const IrInlineUnit* unit, Arena* output, Arena* 
                 check.error = IR_ERROR_LIMIT;
             }
             result->call_offsets[f] = result->call_count;
-            for (uint32_t node = 0; node < function->instruction_count; node += 1)
-            {
-                result->call_count += ir_inline_site(function, node);
-            }
+            result->call_count += ir_inline_sites(unit, function, NULL, NULL);
         }
     }
     if (check.error == IR_OK)
@@ -457,14 +480,10 @@ static IrCheck ir_inline_inputs(const IrInlineUnit* unit, Arena* output, Arena* 
     for (uint32_t f = 0; check.error == IR_OK && f < unit->count; f += 1)
     {
         const IrFunction* function = &unit->functions[f];
-        uint32_t call = result->call_offsets[f];
-        for (uint32_t node = 0; node < function->instruction_count; node += 1)
+        const uint32_t first = result->call_offsets[f];
+        if (first < result->call_offsets[f + 1])
         {
-            if (ir_inline_site(function, node))
-            {
-                result->call_nodes[call] = node;
-                result->callees[call++] = function->op[node] == IR_CALL ? ir_inline_symbol(unit, function->a[node]) : BUSTER_IR_NONE;
-            }
+            ir_inline_sites(unit, function, result->call_nodes + first, result->callees + first);
         }
     }
     return check;
@@ -703,7 +722,12 @@ static bool ir_inline_shape(const IrFunction* function, bool control_flow, Arena
     {
         slots = slots && (function->slots[slot].flags & (BUSTER_IR_SLOT_REGISTER_SAVE_AREA | BUSTER_IR_SLOT_OVERFLOW_AREA)) == 0;
     }
-    const bool admitted = function->label_count == 0 && !function->variadic && slots && (function->parameter_passed == 0 || function->result_abi.kind != BUSTER_ABI_RESULT_MEMORY);
+    bool named = function->label_count != 0;
+    for (uint32_t k = 0; !named && k < function->asm_body_count; k += 1)
+    {
+        named = function->asm_bodies[k].label_count != 0;
+    }
+    const bool admitted = !named && !function->variadic && slots && (function->parameter_passed == 0 || function->result_abi.kind != BUSTER_ABI_RESULT_MEMORY);
     IrInlineBody body = {
         .cost = UINT32_MAX,
         .supported = ir_inline_chain(function) && admitted,
@@ -759,7 +783,7 @@ static IrType ir_inline_whole(uint8_t first, uint8_t second, bool alone, uint64_
 
 static IrType ir_inline_argument_whole(AbiLocation location, uint64_t size, uint8_t allowed)
 {
-    return location.kind == BUSTER_ABI_LOCATION_REGISTERS ? ir_inline_whole(location.registers[0], location.registers[1], (location.flags & (BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW)) != 0, size, allowed) :
+    return location.kind == BUSTER_ABI_LOCATION_REGISTERS ? ir_inline_whole(location.registers[0], location.registers[1], (abi_location_flags(location) & (BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW)) != 0, size, allowed) :
                                                             IR_VOID;
 }
 
@@ -896,6 +920,42 @@ static void ir_inline_threshold_limits(const uint32_t* costs, const uint32_t* ma
     }
 }
 
+// A general splice splits its call's block. It must not separate an asm call from a later result projection (#2144).
+// Find the projections 64 nodes at a time, backwards; between them a call is protected exactly when it is after the
+// earliest producer seen. Each call and projection is visited once. The decision sweep reuses its threshold bytes
+// for this temporary mask, and straight-line expansions need no restriction.
+static void ir_inline_asm_splices(const IrFunction* function, const uint32_t* nodes, uint32_t count, uint8_t* protected)
+{
+    uint32_t call = count;
+    uint32_t producer = BUSTER_IR_NONE;
+    for (uint32_t end = function->instruction_count; end != 0;)
+    {
+        const uint32_t first = end > 64 ? end - 64 : 0;
+        const uint32_t remaining = end - first;
+        const __mmask64 active = remaining == 64 ? (__mmask64)-1 : ((__mmask64)1 << remaining) - 1;
+        const __m512i op = _mm512_maskz_loadu_epi8(active, function->op + first);
+        uint64_t pending = _mm512_mask_cmpeq_epi8_mask(active, op, _mm512_set1_epi8(IR_ASM_RESULT));
+        while (pending != 0)
+        {
+            const uint32_t lane = 63u - (uint32_t)__builtin_clzll(pending);
+            const uint32_t node = first + lane;
+            pending &= ~((uint64_t)1 << lane);
+            while (call != 0 && nodes[call - 1] > node)
+            {
+                call -= 1;
+                protected[call] = producer < nodes[call];
+            }
+            producer = function->a[node] < producer ? function->a[node] : producer;
+        }
+        end = first;
+    }
+    while (call != 0)
+    {
+        call -= 1;
+        protected[call] = producer < nodes[call];
+    }
+}
+
 static IrError ir_inline_choose(const IrInlineUnit* unit, uint32_t function, IrInlineOptions options, const IrInlineBody* shapes, Arena* scratch, IrInlineResult* result, uint64_t* charged)
 {
     const uint32_t first = result->call_offsets[function];
@@ -904,6 +964,11 @@ static IrError ir_inline_choose(const IrInlineUnit* unit, uint32_t function, IrI
     uint8_t* fits = ir_allocate(scratch, end - first, 1, &ok);
     uint32_t* maxima = unit->limits != 0 ? ir_allocate(scratch, end - first, 4, &ok) : 0;
     IrError error = ok ? IR_OK : IR_ERROR_MEMORY;
+    const bool asm_splices = unit->functions[function].asm_body_count != 0 && first != end;
+    if (ok && asm_splices)
+    {
+        ir_inline_asm_splices(&unit->functions[function], result->call_nodes + first, end - first, fits);
+    }
     for (uint32_t call = first; ok && call < end; call += 1)
     {
         const uint32_t callee = result->callees[call];
@@ -954,7 +1019,7 @@ static IrError ir_inline_choose(const IrInlineUnit* unit, uint32_t function, IrI
             const IrInlineCopies copies = body.supported ? ir_inline_copies(&unit->functions[function], node, body_function, &body, options.vector_copies) : (IrInlineCopies){ 0 };
             const uint64_t size = (uint64_t)body.size + copies.instructions;
             const uint64_t cost = (uint64_t)body.cost + copies.instructions + copies.addresses + copies.slots;
-            decision = body.supported && size < BUSTER_IR_INLINE_MAX_ITEMS ? IR_INLINE_SELECTED : IR_INLINE_BODY;
+            decision = body.supported && size < BUSTER_IR_INLINE_MAX_ITEMS && !(body.general && asm_splices && fits[call - first]) ? IR_INLINE_SELECTED : IR_INLINE_BODY;
             result->costs[call] = decision == IR_INLINE_SELECTED && cost < UINT32_MAX ? (uint32_t)cost : UINT32_MAX;
             result->expanded_sizes[call] = decision == IR_INLINE_SELECTED ? (uint32_t)size : 0;
         }
@@ -1753,6 +1818,17 @@ static void ir_inline_describe(const IrFunction* source, uint32_t node, const Ir
     }
 }
 
+// The chosen calls in source-node order. A kept call is copied in its block's ordinary run along with row
+// and asm calls. The end of this caller's audit slice also handles a body with no calls.
+static uint32_t ir_inline_selected_node(const IrInlineResult* result, uint32_t* call, uint32_t end)
+{
+    while (*call < end && result->decisions[*call] != IR_INLINE_SELECTED)
+    {
+        *call += 1;
+    }
+    return *call < end ? result->call_nodes[*call] : BUSTER_IR_NONE;
+}
+
 // The caller's nodes [first, end) of one block, between its expanded calls, copied to the cursor (#2541's design, "The
 // splice's columns"): each operand column rebased by its kind from the IR's operand tables (IrInlineKinds), a value to
 // its new place (`values`), a branch's block to its target's first part (`block_first`) and any other row kept, the
@@ -1891,6 +1967,8 @@ static IrError ir_inline_rewrite(const IrInlineUnit* unit, uint32_t function, Ar
         .asm_body_count = source->asm_body_count,
     };
     uint32_t call = result->call_offsets[function];
+    const uint32_t call_end = result->call_offsets[function + 1];
+    uint32_t selected = ir_inline_selected_node(result, &call, call_end);
     // The caller's expanded sites (IrInlineSites), while they fit the add form's bound; one more and the gathers take it.
     IrInlineSites expanded = { 0 };
     uint32_t site_count = 0;
@@ -1909,9 +1987,7 @@ static IrError ir_inline_rewrite(const IrInlineUnit* unit, uint32_t function, Ar
         for (uint32_t node = source->block_offsets[block]; node < source->block_offsets[block + 1]; node += 1)
         {
             const uint32_t op = source->op[node];
-            const bool site = ir_inline_site(source, node);
-            const bool selected = site && result->decisions[call] == IR_INLINE_SELECTED;
-            if (selected)
+            if (node == selected)
             {
                 const IrFunction* callee = &result->functions[result->callees[call]];
                 const IrInlineBody* shape = &shapes[result->callees[call]];
@@ -1963,6 +2039,8 @@ static IrError ir_inline_rewrite(const IrInlineUnit* unit, uint32_t function, Ar
                 sizes.passed_count += rows.passed;
                 maximum_callee = callee->instruction_count > maximum_callee ? callee->instruction_count : maximum_callee;
                 maximum_parameters = callee->parameter_count > maximum_parameters ? callee->parameter_count : maximum_parameters;
+                call += 1;
+                selected = ir_inline_selected_node(result, &call, call_end);
             }
             else
             {
@@ -1991,7 +2069,6 @@ static IrError ir_inline_rewrite(const IrInlineUnit* unit, uint32_t function, Ar
                     sizes.extra_count += ir_extra_value_count(source, node);
                 }
             }
-            call += site;
         }
         block_last[block] = (uint32_t)sizes.block_count - 1;
     }
@@ -2137,14 +2214,14 @@ static IrError ir_inline_rewrite(const IrInlineUnit* unit, uint32_t function, Ar
             .slots = source->slot_count,
         };
         call = result->call_offsets[function];
+        selected = ir_inline_selected_node(result, &call, call_end);
         uint32_t new_block = 0;
         for (uint32_t block = 0; block < source->block_count; block += 1)
         {
             rewritten.block_offsets[new_block++] = cursor.node;
             for (uint32_t node = source->block_offsets[block]; node < source->block_offsets[block + 1]; node += 1)
             {
-                const bool site = ir_inline_site(source, node);
-                if (site && result->decisions[call] == IR_INLINE_SELECTED)
+                if (node == selected)
                 {
                     const IrFunction* callee = &result->functions[result->callees[call]];
                     const IrInlineBody* shape = &shapes[result->callees[call]];
@@ -2206,23 +2283,18 @@ static IrError ir_inline_rewrite(const IrInlineUnit* unit, uint32_t function, Ar
                     bases.vectors += callee->vector_constant_count;
                     bases.rows += callee->row_count;
                     bases.bodies += callee->asm_body_count;
+                    call += 1;
+                    selected = ir_inline_selected_node(result, &call, call_end);
                 }
                 else
                 {
-                    // The caller's nodes up to its block's next expanded call, a run copied whole (ir_inline_copy_run).
-                    uint32_t last = node + 1;
-                    uint32_t sites = site;
-                    while (last < source->block_offsets[block + 1] && !(ir_inline_site(source, last) && result->decisions[call + sites] == IR_INLINE_SELECTED))
-                    {
-                        sites += ir_inline_site(source, last);
-                        last += 1;
-                    }
+                    // The chosen node bounds the copied run, or the end of this block when the next site is later.
+                    const uint32_t block_end = source->block_offsets[block + 1];
+                    const uint32_t last = selected < block_end ? selected : block_end;
                     ir_inline_copy_run(source, node, last, kinds, values, block_first, block_last, site_count <= options.add_sites && site_count <= 16 ? &expanded : NULL, &rewritten,
                                        &cursor);
                     node = last - 1;
-                    call += sites - site;
                 }
-                call += site;
             }
         }
         rewritten.block_offsets[rewritten.block_count] = cursor.node;
@@ -2232,7 +2304,8 @@ static IrError ir_inline_rewrite(const IrInlineUnit* unit, uint32_t function, Ar
     return error;
 }
 
-static __attribute__((unused)) IrCheck ir_optimize_inline(const IrInlineUnit* unit, Arena* output, Arena* scratch, IrInlineOptions options, IrInlineResult* result, uint32_t* error_function)
+static IrCheck ir_inline_with_shapes(const IrInlineUnit* unit, Arena* output, Arena* scratch, IrInlineOptions options,
+                                     const IrInlineBody* const* known, IrInlineResult* result, uint32_t* error_function)
 {
     const bool arenas = output && scratch && output->base && scratch->base && output->length <= output->capacity && scratch->length <= scratch->capacity;
     const bool error_storage = error_function == 0 || (arenas && !ir_inline_tail_conflict(error_function, sizeof(*error_function), output, scratch) && !ir_inline_overlap(error_function, sizeof(*error_function), result, sizeof(*result)));
@@ -2292,7 +2365,7 @@ static __attribute__((unused)) IrCheck ir_optimize_inline(const IrInlineUnit* un
             // The caller's CFG keeps its valid unreachable regions (a general expansion's continuation is one where its
             // callee never returns); check the same reachable SSA contract as the input, rather than deleting regions or
             // inventing dominance for dead blocks.
-            check = ir_optimize_prepare(&verification, &inlined.functions[failed_function], output, scratch, false, true);
+            check = ir_optimize_prepare(&verification, &inlined.functions[failed_function], output, scratch, true);
             const uint64_t bytes = scratch->length - scratch_mark;
             inlined.scratch_bytes = bytes > inlined.scratch_bytes ? bytes : inlined.scratch_bytes;
             arena_pop_to(scratch, verification_mark);
@@ -2300,10 +2373,20 @@ static __attribute__((unused)) IrCheck ir_optimize_inline(const IrInlineUnit* un
         const uint64_t peak = scratch->length - scratch_mark;
         inlined.scratch_bytes = peak > inlined.scratch_bytes ? peak : inlined.scratch_bytes;
         arena_pop_to(scratch, function_mark);
-        // Its shape as its callers' candidate, from its final body; a general one's marks stay in scratch for the unit.
-        if (check.error == IR_OK && !ir_inline_shape(&inlined.functions[failed_function], options.control_flow, scratch, &shapes[failed_function]))
+        // A shape is read only when choosing what to inline into a later caller. In single-caller mode the
+        // rewritten body is that caller, and its expanded rows and slot lifetimes need no callee summary.
+        if (check.error == IR_OK && (unit->only == 0 || !rewritten))
         {
-            check.error = IR_ERROR_MEMORY;
+            // The emission's single-caller unit borrows finished callee bodies from immutable summaries. Its
+            // saved shapes describe those very bodies, including any slot lifetime marks, for every caller.
+            if (!rewritten && known != NULL && known[failed_function] != NULL)
+            {
+                shapes[failed_function] = *known[failed_function];
+            }
+            else if (!ir_inline_shape(&inlined.functions[failed_function], options.control_flow, scratch, &shapes[failed_function]))
+            {
+                check.error = IR_ERROR_MEMORY;
+            }
         }
     }
     if (arguments)
@@ -2325,4 +2408,9 @@ static __attribute__((unused)) IrCheck ir_optimize_inline(const IrInlineUnit* un
         *error_function = failed_function;
     }
     return check;
+}
+
+static __attribute__((unused)) IrCheck ir_optimize_inline(const IrInlineUnit* unit, Arena* output, Arena* scratch, IrInlineOptions options, IrInlineResult* result, uint32_t* error_function)
+{
+    return ir_inline_with_shapes(unit, output, scratch, options, NULL, result, error_function);
 }

@@ -123,12 +123,23 @@ static bool cbuiltin_math_test_map(CBuiltinMathTestTally* tally, const Tier0Code
             UnwindFunction proven_frame = { 0 };
             const UnwindError described = unwind_tier0_frame(&sized_code, offsets, program->byte_count, &published);
             const UnwindError proof = unwind_tier0(&sized_code, offsets, program->byte_count, &proven_frame);
-            const bool framed = item != 2 && item != 3;
+            const bool framed = item >= 4;
             result = cbuiltin_math_test_expect(tally, described == UNWIND_OK && proof == UNWIND_OK && memcmp(&published, &proven_frame, sizeof(published)) == 0 &&
                 published.frame_size == (framed ? 16u : 0u) && published.saved == 0 && published.pointer == 0 &&
                 published.event_count == (framed ? 2u : 0u) && (!framed || (published.offsets[0] == 4 && published.offsets[1] == program->byte_count - 1)),
                 "published helper CFA matches the records' unwind proof", item);
-            // The original missing reservation must be observable, and copysign must stay genuinely frameless.
+            if (item < 2)
+            {
+                uint32_t memory_operands = 0;
+                for (uint32_t i = 0; i < helper->count; i += 1)
+                {
+                    memory_operands += (records[i].mode & BUSTER_X86_MODE_MEMORY) != 0;
+                }
+                // Only the EDOM store needs a memory operand in the square-root leaves.
+                result = cbuiltin_math_test_expect(tally, memory_operands == 1 && program->byte_count <= (item == 0 ? 33u : 30u),
+                    "sqrt register transfers and encoded size", item) && result;
+            }
+            // A missing or spurious reservation must disagree with the records.
             sized_code.frame_size = framed ? 0 : 16;
             UnwindFunction wrong = { 0 };
             const UnwindError wrong_frame = unwind_tier0_frame(&sized_code, offsets, program->byte_count, &wrong);
@@ -218,15 +229,20 @@ static bool cbuiltin_math_test_caller(CBuiltinMathTestTally* tally, Arena* arena
     };
     const Tier0Check checked = tier0_validate(&function);
     bool result = cbuiltin_math_test_expect(tally, checked.error == TIER0_OK, checked.rule != NULL ? checked.rule : "Tier 0 caller validation", item);
+    // Path 0 compiles with an empty table of calls, whose call's records its emitter writes (tier0_emit_call); path 1
+    // with that table, which then holds them (the calls' memo, #2874): the two must make the same bytes.
+    const Tier0CallMemo thread_memo = tier0_call_memo_swap((Tier0CallMemo){ 0 });
     for (uint32_t path = 0; result && path < 2; path += 1)
     {
-        const Tier0Code code = path == 0 ? tier0_compile_scalar(&function, arena) : tier0_compile(&function, arena);
+        const Tier0Code code = tier0_compile(&function, arena);
         result = cbuiltin_math_test_expect(tally, code.error == TIER0_OK && code.branch_count == 0 && code.reference_count == 1, "ordinary Tier 0 caller compiled", item);
         if (result)
         {
             result = cbuiltin_math_test_map(tally, &helper->code, &code, programs + path, item);
         }
     }
+    Tier0CallMemo used = tier0_call_memo_swap(thread_memo);
+    arena_release(&used.arena);
     arena_pop_to(arena, mark);
     return result;
 }

@@ -22,21 +22,17 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
     const bool dispatch = plan->indirect != 0;
     const uint32_t dispatch_slot = input->local_count + plan->depth_slot_count;
     const uint32_t dispatch_block = plan->block_count + 1;
-    // A function whose calls pass its own hidden pointer on (#2684, IrTypedPlan.forwarded) has one slot past the dispatch
-    // slot that their results go to, each copied out right after its call.
-    const uint32_t forward_slot = dispatch_slot + dispatch;
     IrTypedSink sink = {
         .output = output,
         .ignored_arguments = plan->ignored_arguments,
-        .forward_slot = forward_slot,
         .sizes = {
             .block_count = (uint64_t)plan->block_count + 1 + dispatch,
-            .slot_count = (uint64_t)forward_slot + plan->forwarded,
+            .slot_count = (uint64_t)dispatch_slot + dispatch,
             .parameter_count = input->parameter_count,
             .label_count = input->label_count,
         },
     };
-    const uint32_t slots = forward_slot + plan->forwarded;
+    const uint32_t slots = dispatch_slot + dispatch;
     // A function that takes or returns an aggregate by value has its own ABI records (IrFunction.parameter_passed):
     // each parameter's location and size (an object's, its bytes'), and its result's. Its result in registers is the
     // address of its bytes, a ptr.
@@ -100,11 +96,6 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
             {
                 slot = (IrSlot){ .size = sizeof(AbiVaList), .alignment = 8, .type = IR_VOID, .flags = BUSTER_IR_SLOT_ADDRESS_TAKEN };
             }
-            else if (s == forward_slot)
-            {
-                // The forwarding slot, an object whose address its calls take, as a call's result object is.
-                slot = (IrSlot){ .size = input->hidden_size, .alignment = 1u << input->hidden_alignment, .type = IR_VOID, .flags = BUSTER_IR_SLOT_ADDRESS_TAKEN };
-            }
             else if (role != 0)
             {
                 const bool save = role == BUSTER_TYPED_LOCAL_REGISTER_SAVE_AREA;
@@ -141,12 +132,19 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
         }
         else if (object)
         {
-            ir_typed_copy_pointers(&sink, p, parameter, input->local_sizes[p], false);
+            ir_typed_copy_pointers(&sink, p, parameter, input->local_sizes[p], false, 0);
         }
         else
         {
             const uint32_t value = ir_typed_convert(&sink, parameter, arrival, class);
-            ir_typed_emit(&sink, IR_STORE, IR_VOID, p, value, BUSTER_IR_NONE, ir_typed_alignment(class));
+            if (BUSTER_TIER1_PRIVATE_VALUES && plan->direct_local != NULL && plan->direct_local[p])
+            {
+                plan->direct_value[p] = value;
+            }
+            else
+            {
+                ir_typed_emit(&sink, IR_STORE, IR_VOID, p, value, BUSTER_IR_NONE, ir_typed_alignment(class));
+            }
         }
     }
     // Only the producer's validated direct table addresses (#1217), each as one pointer and its stack's U64 value.
@@ -197,6 +195,9 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
         // The hoisted addresses this block defines (#2593), which its takes and the blocks it dominates read.
         ir_typed_hoisted_starts(&sink, plan, b + 1);
         bool terminated = false;
+        // Tier 0 validates each asm result bundle as one call followed by its stores and secondary projections. Keep
+        // that call's SSA identity across the stores; no call-indexed mapping is needed for the contiguous bundle.
+        uint32_t asm_result = BUSTER_IR_NONE;
         for (uint32_t i = first; i < end; i += 1)
         {
 #if BUSTER_IR_TYPED_EMIT_SOURCES
@@ -241,7 +242,14 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
                 depth += 1;
                 break;
             case BUSTER_TYPED_LOCAL:
-                stack[depth] = ir_typed_emit(&sink, IR_LOAD, type, (uint32_t)value, BUSTER_IR_NONE, BUSTER_IR_NONE, class >= BUSTER_TYPED_CLASS_LIMIT ? input->local_alignments[value] : ir_typed_alignment(class));
+                if (BUSTER_TIER1_PRIVATE_VALUES && plan->direct_local != NULL && plan->direct_local[value])
+                {
+                    stack[depth] = plan->direct_value[value];
+                }
+                else
+                {
+                    stack[depth] = ir_typed_emit(&sink, IR_LOAD, type, (uint32_t)value, BUSTER_IR_NONE, BUSTER_IR_NONE, class >= BUSTER_TYPED_CLASS_LIMIT ? input->local_alignments[value] : ir_typed_alignment(class));
+                }
                 classes[depth] = class;
                 depth += 1;
                 break;
@@ -286,11 +294,14 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
                 depth += 1;
                 break;
             case BUSTER_TYPED_X86:
+            {
                 depth -= input->operations[value].operand_count;
                 // A row of opmask instructions alone (#179), a scalar BMI instruction's (#141), a scalar fused multiply-add's
                 // (#1840), a vector operation, or any other row as a row call of the IR's machine row (#141), which leaves
                 // nothing on the stack for a void one.
-                stack[depth] = plan->operations[value].machine         ? ir_typed_machine_row(&sink, input->operations + value, type, stack + depth) :
+                const uint32_t projection = input->operations[value].asm_result;
+                stack[depth] = projection != 0                        ? ir_typed_emit(&sink, IR_ASM_RESULT, type, asm_result, projection - 1u, BUSTER_IR_NONE, 0) :
+                               plan->operations[value].machine         ? ir_typed_machine_row(&sink, input->operations + value, type, stack + depth) :
                                plan->operations[value].mask_bytes != 0 ? ir_typed_mask_row(&sink, plan->operations + value, stack + depth) :
                                plan->operations[value].intrinsic != 0  ? ir_typed_intrinsic(&sink, plan->operations + value, type, stack + depth) :
                                plan->operations[value].fma             ? ir_typed_fma(&sink, plan->operations + value, type, stack + depth) :
@@ -300,6 +311,7 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
                 classes[depth] = class;
                 depth += class != BUSTER_TYPED_CLASS_VOID;
                 break;
+            }
             case BUSTER_TYPED_NEG:
             case BUSTER_TYPED_NOT:
                 stack[depth - 1] = ir_typed_emit(&sink, (IrOp)ops[i], type, stack[depth - 1], BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
@@ -344,7 +356,14 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
             {
                 const bool local = kind == BUSTER_TYPED_STORE_LOCAL || kind == BUSTER_TYPED_SET_LOCAL;
                 const uint32_t address = local ? (uint32_t)value : ir_typed_emit(&sink, IR_SYMBOL_ADDR, IR_PTR, (uint32_t)value, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
-                ir_typed_emit(&sink, IR_STORE, IR_VOID, address, stack[depth - 1], BUSTER_IR_NONE, local ? (class >= BUSTER_TYPED_CLASS_LIMIT ? input->local_alignments[value] : ir_typed_alignment(class)) : 0);
+                if (local && BUSTER_TIER1_PRIVATE_VALUES && plan->direct_local != NULL && plan->direct_local[value])
+                {
+                    plan->direct_value[value] = stack[depth - 1];
+                }
+                else
+                {
+                    ir_typed_emit(&sink, IR_STORE, IR_VOID, address, stack[depth - 1], BUSTER_IR_NONE, local ? (class >= BUSTER_TYPED_CLASS_LIMIT ? input->local_alignments[value] : ir_typed_alignment(class)) : 0);
+                }
                 if (kind == BUSTER_TYPED_SET_LOCAL || kind == BUSTER_TYPED_SET_GLOBAL)
                 {
                     depth -= 1;
@@ -353,14 +372,16 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
             }
             case BUSTER_TYPED_CALL:
             {
-                // An asm body (#1839, Tier0Function.call_asm) takes its register operands from the stack (#2144) and gives no
-                // result.
+                // An asm body (#1839, Tier0Function.call_asm) takes its register operands from the stack (#2144) and
+                // returns its primary scalar register result, if any. Its secondary result rows project this call.
+                // For asm goto the primary result is the exit number used by the ordinary dispatch.
                 const bool body = input->call_asm != 0 && input->call_asm[value] != 0;
                 depth -= input->call_argument_counts[value];
                 // An indirect call's address (U64) was pushed before its arguments, under them.
                 const bool indirect = !body && input->call_targets[value] == 0;
                 const uint32_t callee = indirect ? ir_typed_emit(&sink, IR_INTTOPTR, IR_PTR, stack[depth - 1], BUSTER_IR_NONE, BUSTER_IR_NONE, 0) : BUSTER_IR_NONE;
-                const uint32_t result = body ? ir_typed_asm_body(&sink, input, (uint32_t)value, stack + depth) : ir_typed_call(&sink, input, (uint32_t)value, type, stack + depth, callee);
+                const uint32_t result = body ? ir_typed_asm_body(&sink, input, (uint32_t)value, type, stack + depth) : ir_typed_call(&sink, input, (uint32_t)value, type, stack + depth, callee);
+                asm_result = body ? result : BUSTER_IR_NONE;
                 depth -= indirect;
                 if (class != BUSTER_TYPED_CLASS_VOID)
                 {
@@ -442,9 +463,20 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
                 break;
             }
             case BUSTER_TYPED_COPY:
-                ir_typed_copy(&sink, stack[depth - 2], stack[depth - 1], value, value > BUSTER_TIER0_COPY_NARROW_BYTES && !tier0_copy_local_source(input, i));
+            {
+                // A volatile copy's mark (#3329) is past a move form's values (tier0_copy_moves), which no volatile copy takes.
+                const uint64_t copied = value & ~BUSTER_TYPED_ACCESS_VOLATILE;
+                if (tier0_copy_moves(copied))
+                {
+                    ir_typed_move(&sink, stack[depth - 2], stack[depth - 1], copied);
+                }
+                else
+                {
+                    ir_typed_copy(&sink, stack[depth - 2], stack[depth - 1], value, copied > BUSTER_TIER0_COPY_NARROW_BYTES && !tier0_copy_local_source(input, i));
+                }
                 depth -= 2;
                 break;
+            }
             case BUSTER_TYPED_BRANCH_FALSE:
             case BUSTER_TYPED_BRANCH_TRUE:
             {
@@ -454,7 +486,11 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
                 ir_typed_spill(&sink, plan, stack, classes, depth, input->local_count);
                 const uint32_t target = plan->entry_blocks[value] + 1;
                 const uint32_t next = b + 2;
-                ir_typed_emit(&sink, IR_CBR, IR_VOID, condition, kind == BUSTER_TYPED_BRANCH_TRUE ? target : next, kind == BUSTER_TYPED_BRANCH_TRUE ? next : target, 0);
+                const uint32_t branch = ir_typed_emit(&sink, IR_CBR, IR_VOID, condition, kind == BUSTER_TYPED_BRANCH_TRUE ? target : next, kind == BUSTER_TYPED_BRANCH_TRUE ? next : target, 0);
+                if (output != NULL && input->predictable_branches != NULL && ((input->predictable_branches[i / 64] >> (i % 64)) & 1) != 0)
+                {
+                    output->flags[branch] = BUSTER_IR_BRANCH_PREDICTABLE;
+                }
                 terminated = true;
                 break;
             }

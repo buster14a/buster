@@ -109,12 +109,23 @@ static uint32_t refine_encode_utf8(uint32_t code_point, uint8_t* out)
     return result;
 }
 
+// Which physical bytes can begin a translation or UCN in this language mode.
+BUSTER_INLINE uint64_t refine_identifier_specials(__m512i bytes, bool trigraphs)
+{
+    uint64_t special = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\\'));
+    if (trigraphs)
+    {
+        special |= _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('?'));
+    }
+    return special;
+}
+
 // The lookup key of the identifier token at [start, end): its characters after translation phases 1 and 2 (trigraphs
 // if enabled, line splices removed), with each UCN as the UTF-8 of its code point, as clang interns them, so that
 // fo\<newline>o is foo and é is é. A named UCN (\N{...}) is its character too (#1447), its name read loosely where it
 // starts the identifier, as the lexer reads it there (read_ucn_by).
 // `out` needs end - start bytes, which is enough: removing splices and encoding a UCN only make the spelling shorter.
-static uint32_t refine_identifier_key(const uint8_t* source, uint64_t length, uint32_t start, uint32_t end, uint32_t flags, uint8_t* out)
+static uint32_t refine_identifier_key(const uint8_t* source, uint64_t length, uint32_t start, uint32_t end, uint32_t first_special, uint32_t flags, uint8_t* out)
 {
     const ScalarLexer lexer = {
         .source = source,
@@ -122,8 +133,9 @@ static uint32_t refine_identifier_key(const uint8_t* source, uint64_t length, ui
         .trigraphs = (flags & C_TOKENIZER_TRIGRAPHS) != 0,
         .cplusplus = (flags & C_TOKENIZER_CPLUSPLUS) != 0,
     };
-    uint32_t result = 0;
-    uint64_t p = start;
+    uint32_t result = first_special - start;
+    memcpy(out, source + start, result);
+    uint64_t p = first_special;
     while (p < end)
     {
         uint64_t size;
@@ -131,9 +143,10 @@ static uint32_t refine_identifier_key(const uint8_t* source, uint64_t length, ui
         const int32_t c = get_char(&lexer, p, &size, &char_start);
         uint64_t ucn_end;
         uint32_t code_point;
-        if (c == '\\' && read_ucn_by(&lexer, p, &ucn_end, &code_point, p == start) && code_point != 0)
+        if (c == '\\' && read_ucn_after_backslash(&lexer, p + size, &ucn_end, &code_point, p == start) && code_point != 0)
         {
-            result += refine_encode_utf8(code_point, out + result);
+            // Semantic recovery retains an out-of-range UCN in the token, but Clang's identifier key omits its value.
+            result += code_point <= 0x10FFFF ? refine_encode_utf8(code_point, out + result) : 0;
             p = ucn_end;
         }
         else
@@ -142,6 +155,64 @@ static uint32_t refine_identifier_key(const uint8_t* source, uint64_t length, ui
             out[result] = (uint8_t)c;
             result += 1;
             p += size;
+        }
+        // Copy literal bytes up to the next escape in bounded packets. get_char consumes
+        // any splice preceding the character it returns, including spliced UCNs.
+        while (p < end)
+        {
+            const uint32_t width = end - p < 64 ? (uint32_t)(end - p) : 64;
+            const uint64_t active = _bzhi_u64(~0ull, width);
+            const __m512i bytes = _mm512_maskz_loadu_epi8(active, source + p);
+            const uint64_t special = refine_identifier_specials(bytes, lexer.trigraphs);
+            const uint32_t plain = special != 0 ? (uint32_t)__builtin_ctzll(special) : width;
+            uint64_t consumed = plain;
+            uint64_t remove = 0;
+            if ((special & (special - 1)) != 0)
+            {
+                const uint64_t marker = p + plain;
+                const uint64_t gap = source[marker] == '\\' ? 1 : 3;
+                if (end - marker > gap && (source[marker + gap] == '\n' || source[marker + gap] == '\r'))
+                {
+                    const uint64_t backslashes = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\\'));
+                    const uint64_t questions = special & ~backslashes;
+                    consumed = width;
+                    const uint64_t lf = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\n'));
+                    const uint64_t cr = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\r'));
+                    const uint64_t ordinary = active & ~(lf | cr | special | _mm512_cmpeq_epi8_mask(bytes, _mm512_setzero_si512()));
+                    const uint64_t line = lf | cr;
+                    const uint64_t paired = (cr & (lf >> 1)) | (lf & (cr >> 1));
+                    // Remove only complete splices followed by a literal byte in this packet. The
+                    // first remaining escape resumes translation, including any split across packets.
+                    const uint64_t ends = (line & (ordinary >> 1)) | (paired & (ordinary >> 2));
+                    const uint64_t slashes = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('/'));
+                    const uint64_t tri = questions & (questions >> 1) & (slashes >> 2) & (ends >> 3);
+                    const uint64_t direct = backslashes & (ends >> 1);
+                    const uint64_t heads = (direct << 1) | (tri << 3);
+                    remove = direct | tri | (tri << 1) | (tri << 2) | heads | ((heads & paired) << 1);
+                    const uint64_t other = special & ~remove;
+                    if (other != 0)
+                    {
+                        consumed = (uint32_t)__builtin_ctzll(other);
+                    }
+                }
+            }
+            const uint64_t prefix = _bzhi_u64(active, (uint32_t)consumed);
+            if ((prefix & remove) == 0)
+            {
+                _mm512_mask_storeu_epi8(out + result, prefix, bytes);
+                result += (uint32_t)consumed;
+            }
+            else
+            {
+                const uint64_t keep = prefix & ~remove;
+                _mm512_mask_compressstoreu_epi8(out + result, keep, bytes);
+                result += (uint32_t)__builtin_popcountll(keep);
+            }
+            p += consumed;
+            if (consumed != width)
+            {
+                break;
+            }
         }
     }
     return result;
@@ -155,6 +226,7 @@ static __attribute__((unused)) uint32_t refine_identifier_end(const uint8_t* sou
         .length = length,
         .trigraphs = (flags & C_TOKENIZER_TRIGRAPHS) != 0,
         .cplusplus = (flags & C_TOKENIZER_CPLUSPLUS) != 0,
+        .recover_identifier_ucns = (flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0,
     };
     uint64_t size;
     uint64_t char_start;
@@ -208,15 +280,52 @@ static bool refine_gap_is_splices(const uint8_t* source, uint64_t length, uint32
 static IdentId refine_intern_identifier(InternTable* table, const uint8_t* source, uint64_t length, uint32_t start, uint32_t span, uint32_t flags)
 {
     const bool trigraphs = (flags & C_TOKENIZER_TRIGRAPHS) != 0;
-    bool cleaned = false;
-    for (uint32_t k = 0; !cleaned && k < span; k += 1)
+    __m128i state = _mm_setzero_si128();
+    uint32_t prefix = 0;
+    while (prefix < span)
     {
-        cleaned = source[start + k] == '\\' || (source[start + k] == '?' && trigraphs);
+        const uint32_t width = span - prefix < 64 ? span - prefix : 64;
+        const __m512i bytes = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, width), source + (uint64_t)start + prefix);
+        const uint64_t special = refine_identifier_specials(bytes, trigraphs);
+        if (special != 0)
+        {
+            if (span <= 64 && (!trigraphs || _mm512_mask_cmpeq_epi8_mask(special, bytes, _mm512_set1_epi8('\\')) == special))
+            {
+                const uint64_t live = _bzhi_u64(UINT64_MAX, span);
+                const uint64_t lf = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\n'));
+                const uint64_t cr = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\r'));
+                const uint64_t paired = (cr & (lf >> 1)) | (lf & (cr >> 1));
+                // Every splice must end before another byte of this token, including CRLF and LFCR.
+                const uint64_t complete = ((lf | cr) & ~paired & (live >> 1)) | (paired & (live >> 2));
+                if ((special & ~(complete >> 1)) == 0)
+                {
+                    const uint64_t line = special << 1;
+                    const uint64_t keep = live & ~(special | line | ((line & paired) << 1));
+                    const __m512i spelling = _mm512_maskz_compress_epi8(keep, bytes);
+                    uint8_t key[64];
+                    _mm512_storeu_si512(key, spelling);
+                    const uint32_t size = (uint32_t)__builtin_popcountll(keep);
+                    return intern_find_or_add_hashed(table, key, size, intern_hash_vector(spelling, size));
+                }
+            }
+            prefix += (uint32_t)__builtin_ctzll(special);
+            break;
+        }
+        state = prefix == 0 ? intern_fold(intern_with_length(bytes, span)) : intern_chain(state, intern_fold(bytes));
+        prefix += width;
     }
     IdentId result = 0;
-    if (!cleaned)
+    if (prefix == span)
     {
-        result = intern_find_or_add(table, source + start, span);
+        const uint64_t hash = span == 0 ? intern_hash_vector(_mm512_setzero_si512(), 0) :
+                              (uint64_t)_mm_cvtsi128_si64(_mm_aesenc_si128(state, _mm_setzero_si128()));
+        result = intern_find_or_add_hashed(table, source + start, span, hash);
+    }
+    else if (span <= 64)
+    {
+        uint8_t key[64];
+        const uint32_t key_length = refine_identifier_key(source, length, start, start + span, start + prefix, flags, key);
+        result = intern_find_or_add(table, key, key_length);
     }
     else
     {
@@ -225,7 +334,7 @@ static IdentId refine_intern_identifier(InternTable* table, const uint8_t* sourc
         uint8_t* key = arena_push(scratch.arena, span, 1);
         if (key != 0)
         {
-            const uint32_t key_length = refine_identifier_key(source, length, start, start + span, flags, key);
+            const uint32_t key_length = refine_identifier_key(source, length, start, start + span, start + prefix, flags, key);
             result = intern_find_or_add(table, key, key_length);
         }
         scratch_end(scratch);
@@ -238,8 +347,9 @@ static IdentId refine_intern_identifier(InternTable* table, const uint8_t* sourc
 
 // Refines `count` tokens of `source`, a token at a time: `values[i]` is token i's IdentId if it is an identifier and
 // its end otherwise, and bit i % 64 of `space[i / 64]` is its leading-space bit. `values` may be `ends`. `space` needs
-// (count + 63) / 64 words. Returns false if the intern table runs out of room.
-static bool refine_tokens_scalar(InternTable* table, const uint8_t* source, uint64_t length, const uint8_t* kinds, const uint32_t* starts, const uint32_t* ends,
+// (count + 63) / 64 words. Returns false if the intern table runs out of room. test-refinement and its benchmark read
+// it; the preprocessor's preparation no longer does (#2924: the refinement's twin is a piece of its own).
+static __attribute__((unused)) bool refine_tokens_scalar(InternTable* table, const uint8_t* source, uint64_t length, const uint8_t* kinds, const uint32_t* starts, const uint32_t* ends,
                                  uint64_t count, uint32_t* values, uint64_t* space, uint32_t flags)
 {
     bool result = true;
@@ -288,9 +398,8 @@ struct RefineIdentifiers
     uint32_t count;
 };
 
-// The 16 tokens' lanes of `starts` (`valid` of them) whose previous byte is a newline ('\n' or '\r'). The bytes come
-// from a 128-byte window from the first start's previous byte, with one vpermi2b; 16 starts that span more than that
-// (long tokens or comments between them) read their bytes one at a time.
+// The active token lanes whose preceding byte is a newline. Gather from a compact byte window when the starts fit,
+// otherwise read the scattered positions at the width of the active lanes. A token at offset zero has no predecessor.
 BUSTER_INLINE uint32_t refine_newlines_before(const uint8_t* source, uint64_t length, __m512i starts, const uint32_t* start_values, uint32_t valid)
 {
     uint32_t result = 0;
@@ -298,29 +407,58 @@ BUSTER_INLINE uint32_t refine_newlines_before(const uint8_t* source, uint64_t le
     // A start of 0 has no previous byte; the window then starts at 0 and that lane's index wraps, so it is masked out.
     const uint32_t first = start_values[0];
     const uint64_t base = first != 0 ? (uint64_t)first - 1 : 0;
-    const uint64_t span = (uint64_t)start_values[lanes - 1] - 1 - base;
-    if (BUSTER_LIKELY(span < BUSTER_REFINE_WINDOW_BYTES))
+    const uint32_t last = start_values[lanes - 1];
+    const uint64_t span = (uint64_t)last - base;
+    if (BUSTER_LIKELY(span <= BUSTER_REFINE_WINDOW_BYTES))
     {
-        const uint64_t available = length - base;
-        const __mmask64 low_mask = available >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)available);
-        const __mmask64 high_mask = available >= 128 ? ~0ull : available <= 64 ? 0 : _bzhi_u64(~0ull, (uint32_t)(available - 64));
-        const __m512i low = _mm512_maskz_loadu_epi8(low_mask, source + base);
-        const __m512i high = _mm512_maskz_loadu_epi8(high_mask, source + base + 64);
+        const __m512i low = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)span), source + base);
+        __m512i high = _mm512_setzero_si512();
+        if (span > 64)
+        {
+            high = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)(span - 64)), source + base + 64);
+        }
         const __m512i offsets = _mm512_sub_epi32(starts, _mm512_set1_epi32((int)(base + 1)));
         const __m512i indices = _mm512_zextsi128_si512(_mm512_cvtepi32_epi8(offsets));
         const __m128i before = _mm512_castsi512_si128(_mm512_permutex2var_epi8(low, indices, high));
         result = (uint32_t)(_mm_cmpeq_epi8_mask(before, _mm_set1_epi8('\n')) | _mm_cmpeq_epi8_mask(before, _mm_set1_epi8('\r')));
     }
+    else if (valid == 0x3)
+    {
+        // Two distant positions fit in one register with two byte loads.
+        const __m128i before = _mm_insert_epi8(_mm_cvtsi32_si128(source[base]), source[last - 1], 1);
+        result = (uint32_t)(_mm_cmpeq_epi8_mask(before, _mm_set1_epi8('\n')) | _mm_cmpeq_epi8_mask(before, _mm_set1_epi8('\r')));
+    }
     else
     {
-        for (uint32_t lane = 0; lane < lanes; lane += 1)
+        // Read a dword ending at each start. For starts below four, use the first dword and move the requested byte
+        // into its top position. A wide span guarantees that this first dword exists. The midpoint lets a signed
+        // 32-bit gather index address either half of a source with unsigned 32-bit token offsets.
+        const __m512i four = _mm512_set1_epi32(4);
+        const uint32_t pivot = length > INT32_MAX ? UINT32_C(0x80000000) : 0;
+        const __m512i address = _mm512_sub_epi32(_mm512_max_epu32(starts, four), _mm512_set1_epi32((int)(pivot + 4)));
+        const uint8_t* origin = source + pivot;
+        __m512i bytes;
+        if (valid <= 0xF)
         {
-            const uint32_t start = start_values[lane];
-            const uint8_t c = start != 0 ? source[start - 1] : 0;
-            result |= (uint32_t)(c == '\n' || c == '\r') << lane;
+            bytes = _mm512_zextsi128_si512(_mm_mmask_i32gather_epi32(_mm_setzero_si128(), (__mmask8)valid, _mm512_castsi512_si128(address), origin, 1));
         }
+        else if (valid <= 0xFF)
+        {
+            bytes = _mm512_zextsi256_si512(_mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), (__mmask8)valid, _mm512_castsi512_si256(address), origin, 1));
+        }
+        else
+        {
+            bytes = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), (__mmask16)valid, address, origin, 1);
+        }
+        if (first < 4)
+        {
+            const __m512i shift = _mm512_slli_epi32(_mm512_sub_epi32(four, _mm512_min_epu32(starts, four)), 3);
+            bytes = _mm512_sllv_epi32(bytes, shift);
+        }
+        bytes = _mm512_srli_epi32(bytes, 24);
+        result = (uint32_t)(_mm512_cmpeq_epi32_mask(bytes, _mm512_set1_epi32('\n')) | _mm512_cmpeq_epi32_mask(bytes, _mm512_set1_epi32('\r')));
     }
-    return result & valid & ~(uint32_t)(first == 0);
+    return result & valid & (uint32_t)_mm512_test_epi32_mask(starts, starts);
 }
 
 // The source's 64-byte chunks that hold a backslash (or, with trigraphs, a '?': "??/" is one), a word of 64 chunks (4 KB

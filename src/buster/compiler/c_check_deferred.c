@@ -77,6 +77,9 @@
 // 2 lanes, 56.9 on 3 and 55.7 on 4, against source order's 56.7 (#151, docs/function-lanes.md's "The checker's bodies on
 // lanes").
 #define BUSTER_CHECK_DEFERRED_COMPILE_LANES 4
+// Nor where the bodies' tokens beyond their critical path are less than this part (1/N) of the unit's tokens
+// (check_deferred_dominant, #1668): docs/c-deferred-bodies.md's "A dominant body (#1668)".
+#define BUSTER_CHECK_DEFERRED_DOMINANT_SHARE 2
 // The reader's rounds of a command's flow (#151, CheckDeferredFlow): bodies, merge and post-merge work. The C
 // driver's flow also runs the emission's (BUSTER_CHECK_EMIT_ROUND_BODIES, 1), and its other lanes run each kind's lane
 // (check_deferred_follow).
@@ -361,8 +364,6 @@ struct CheckDeferred
     bool fail_after_expressions;
     bool hold_lanes;
     bool late_first;
-    // For the tests: the merge finds the token columns' entries by its scalar twin (check_deferred_entries).
-    bool scalar_merge;
     // The first lane's word that it has taken every part, which hold_lanes' other lanes wait for; and the other lanes
     // that have taken from the counter, which late_first's first lane waits for.
     uint32_t held;
@@ -721,9 +722,6 @@ static bool check_deferred_lane_prepare(CheckDeferred* deferred, CheckDeferredLa
     input->warning_events = (CheckWarningEvents){ 0 };
     reader->deferred = 0;
     reader->lane = true;
-    // A lane's walks step through every link: the hops are the top level's (CheckInputReader.walk_ends).
-    reader->walk_ends = NULL;
-    reader->walk_counts = NULL;
     // Token columns are shared over disjoint bodies; interval summaries have shared ancestors and must be private.
     reader->warning_index_ready = false;
     reader->warning_index = valid ? check_deferred_copy(&arenas->output, 0, 0, (uint64_t)reader->warning_index_base * 2, sizeof(uint16_t)) : 0;
@@ -745,8 +743,6 @@ static bool check_deferred_lane_prepare(CheckDeferred* deferred, CheckDeferredLa
     bindings->point = bindings->declaration != 0 ? check_deferred_copy(arena, 0, 0, events + 1, sizeof(uint32_t)) : 0;
     bindings->end = bindings->point != 0 ? check_deferred_copy(arena, 0, 0, events + 1, sizeof(uint32_t)) : 0;
     bindings->previous = bindings->end != 0 ? check_deferred_copy(arena, 0, 0, events + 1, sizeof(uint32_t)) : 0;
-    // A lane's proxies copy the file scope's previous handles, so its stream keeps no first column (#1351).
-    bindings->first = 0;
     bindings->depth = bindings->previous != 0 ? check_deferred_copy(arena, 0, 0, events + 1, sizeof(uint32_t)) : 0;
     bindings->operation = bindings->depth != 0 ? check_deferred_copy(arena, 0, 0, events + 1, sizeof(uint8_t)) : 0;
     bindings->kind = bindings->operation != 0 ? check_deferred_copy(arena, 0, 0, events + 1, sizeof(uint8_t)) : 0;
@@ -1069,6 +1065,7 @@ static void check_deferred_body(CheckDeferred* deferred, CheckDeferredLane* lane
     reader->specifier_owner = BUSTER_CHECK_NONE;
     reader->specifier_query_depth = 0;
     reader->specifier_pending = false;
+    reader->tag_run = NULL;
     reader->function_name_body = BUSTER_CHECK_NONE;
     for (uint32_t i = 0; i < 3; i += 1)
     {
@@ -1109,6 +1106,8 @@ static void check_deferred_body(CheckDeferred* deferred, CheckDeferredLane* lane
     input->recovered_count = 0;
     input->recovered_capacity = 0;
     reader->recovered_pending = 0;
+    // Its warnings' cursor over the held ones (CheckInputReader.warning_pending), its own from none too.
+    reader->warning_pending = BUSTER_CHECK_NONE;
     input->resource = false;
     input->string_count = top_input->string_count;
     input->region_count = top_input->region_count;
@@ -1589,99 +1588,66 @@ static uint32_t check_deferred_id1(const uint32_t* top, uint32_t top_count, uint
 // those that have one lane by lane; the scalar path, its twin, tests each token. Every load is masked to the range.
 // The merge writes a column back at its entries alone: the reader keeps these columns in pages of their own, which
 // take memory only where the walk wrote them (#572), and writing their zeros back would make every page of zeros real.
-static uint32_t check_deferred_entries(const uint32_t* column, uint32_t begin, uint32_t end, uint32_t none, bool vector, uint32_t* positions)
+static uint32_t check_deferred_entries(const uint32_t* column, uint32_t begin, uint32_t end, uint32_t none, uint32_t* positions)
 {
     uint32_t total = 0;
-    if (vector)
+    const __m512i empty = _mm512_set1_epi32((int)none);
+    for (uint32_t first = begin; first < end; first += 64)
     {
-        const __m512i empty = _mm512_set1_epi32((int)none);
-        for (uint32_t first = begin; first < end; first += 64)
+        uint64_t set = 0;
+        for (uint32_t part = 0; part < 4; part += 1)
         {
-            uint64_t set = 0;
-            for (uint32_t part = 0; part < 4; part += 1)
-            {
-                const uint32_t at = first + part * 16;
-                const uint32_t length = at < end ? (end - at < 16 ? end - at : 16) : 0;
-                const __mmask16 active = (__mmask16)(((uint32_t)1 << length) - 1);
-                const __m512i values = length != 0 ? _mm512_maskz_loadu_epi32(active, column + at) : empty;
-                set |= (uint64_t)_mm512_mask_cmpneq_epu32_mask(active, values, empty) << (part * 16);
-            }
-            while (set != 0)
-            {
-                positions[total] = first + (uint32_t)__builtin_ctzll(set);
-                total += 1;
-                set &= set - 1;
-            }
+            const uint32_t at = first + part * 16;
+            const uint32_t length = at < end ? (end - at < 16 ? end - at : 16) : 0;
+            const __mmask16 active = (__mmask16)(((uint32_t)1 << length) - 1);
+            const __m512i values = length != 0 ? _mm512_maskz_loadu_epi32(active, column + at) : empty;
+            set |= (uint64_t)_mm512_mask_cmpneq_epu32_mask(active, values, empty) << (part * 16);
         }
-    }
-    else
-    {
-        for (uint32_t token = begin; token < end; token += 1)
+        while (set != 0)
         {
-            positions[total] = token;
-            total += column[token] != none;
+            positions[total] = first + (uint32_t)__builtin_ctzll(set);
+            total += 1;
+            set &= set - 1;
         }
     }
     return total;
 }
 
 // check_deferred_entries of a column of 64-bit values, whose entries are those other than 0.
-static uint32_t check_deferred_entries64(const uint64_t* column, uint32_t begin, uint32_t end, bool vector, uint32_t* positions)
+static uint32_t check_deferred_entries64(const uint64_t* column, uint32_t begin, uint32_t end, uint32_t* positions)
 {
     uint32_t total = 0;
-    if (vector)
+    for (uint32_t first = begin; first < end; first += 64)
     {
-        for (uint32_t first = begin; first < end; first += 64)
+        uint64_t set = 0;
+        for (uint32_t part = 0; part < 8; part += 1)
         {
-            uint64_t set = 0;
-            for (uint32_t part = 0; part < 8; part += 1)
-            {
-                const uint32_t at = first + part * 8;
-                const uint32_t length = at < end ? (end - at < 8 ? end - at : 8) : 0;
-                const __mmask8 active = (__mmask8)(((uint32_t)1 << length) - 1);
-                const __m512i values = length != 0 ? _mm512_maskz_loadu_epi64(active, column + at) : _mm512_setzero_si512();
-                set |= (uint64_t)_mm512_mask_test_epi64_mask(active, values, values) << (part * 8);
-            }
-            while (set != 0)
-            {
-                positions[total] = first + (uint32_t)__builtin_ctzll(set);
-                total += 1;
-                set &= set - 1;
-            }
+            const uint32_t at = first + part * 8;
+            const uint32_t length = at < end ? (end - at < 8 ? end - at : 8) : 0;
+            const __mmask8 active = (__mmask8)(((uint32_t)1 << length) - 1);
+            const __m512i values = length != 0 ? _mm512_maskz_loadu_epi64(active, column + at) : _mm512_setzero_si512();
+            set |= (uint64_t)_mm512_mask_test_epi64_mask(active, values, values) << (part * 8);
         }
-    }
-    else
-    {
-        for (uint32_t token = begin; token < end; token += 1)
+        while (set != 0)
         {
-            positions[total] = token;
-            total += column[token] != 0;
+            positions[total] = first + (uint32_t)__builtin_ctzll(set);
+            total += 1;
+            set &= set - 1;
         }
     }
     return total;
 }
 
-// How many of a byte column's tokens from `begin` to `end` are other than 0: 64 at a time, or with the scalar twin one
-// by one.
-static uint32_t check_deferred_count_bytes(const uint8_t* column, uint32_t begin, uint32_t end, bool vector)
+// How many of a byte column's tokens from `begin` to `end` are other than 0, 64 at a time.
+static uint32_t check_deferred_count_bytes(const uint8_t* column, uint32_t begin, uint32_t end)
 {
     uint32_t total = 0;
-    if (vector)
+    for (uint32_t first = begin; first < end; first += 64)
     {
-        for (uint32_t first = begin; first < end; first += 64)
-        {
-            const uint32_t length = end - first < 64 ? end - first : 64;
-            const __mmask64 active = length == 64 ? ~(__mmask64)0 : (((__mmask64)1 << length) - 1);
-            const __m512i bytes = _mm512_maskz_loadu_epi8(active, column + first);
-            total += (uint32_t)__builtin_popcountll(_mm512_mask_test_epi8_mask(active, bytes, bytes));
-        }
-    }
-    else
-    {
-        for (uint32_t token = begin; token < end; token += 1)
-        {
-            total += column[token] != 0;
-        }
+        const uint32_t length = end - first < 64 ? end - first : 64;
+        const __mmask64 active = length == 64 ? ~(__mmask64)0 : (((__mmask64)1 << length) - 1);
+        const __m512i bytes = _mm512_maskz_loadu_epi8(active, column + first);
+        total += (uint32_t)__builtin_popcountll(_mm512_mask_test_epi8_mask(active, bytes, bytes));
     }
     return total;
 }
@@ -1739,7 +1705,6 @@ struct CheckDeferredPass
     const uint64_t* costs;
     // Room for every token's position, an item's tokens' at their own.
     uint32_t* positions;
-    bool vector;
     // The top level's stream (the reader's), its layout, and the merged stream's columns.
     const uint32_t* event_map;
     const uint32_t* event_bases;
@@ -1753,7 +1718,7 @@ struct CheckDeferredPass
     uint8_t* operation;
     uint8_t* kind;
     // The columns of TypeIds, and of ids into the tables some body appended to.
-    TypeId* types[7];
+    TypeId* types[6];
     CheckDeferredIds ids[9];
     uint32_t id_count;
     // Each lane's tokens with a constant's warning.
@@ -1831,7 +1796,7 @@ static uint32_t check_deferred_pass_items(const CheckDeferredPass* pass, uint32_
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(pass->types); c += 1)
     {
         TypeId* column = pass->types[c];
-        const uint32_t entries = check_deferred_entries(column, begin, finish, 0, pass->vector, positions);
+        const uint32_t entries = check_deferred_entries(column, begin, finish, 0, positions);
         uint32_t body = first;
         for (uint32_t e = 0; e < entries; e += 1)
         {
@@ -1843,8 +1808,8 @@ static uint32_t check_deferred_pass_items(const CheckDeferredPass* pass, uint32_
     {
         const CheckDeferredIds* ids = pass->ids + c;
         const bool sparse = ids->column == NULL;
-        const uint32_t entries = sparse ? check_sparse_entries(ids->sparse, begin, finish, pass->vector, positions) :
-                                          check_deferred_entries(ids->column, begin, finish, ids->none, pass->vector, positions);
+        const uint32_t entries = sparse ? check_sparse_entries(ids->sparse, begin, finish, positions) :
+                                          check_deferred_entries(ids->column, begin, finish, ids->none, positions);
         uint32_t body = first;
         for (uint32_t e = 0; e < entries; e += 1)
         {
@@ -1863,7 +1828,7 @@ static uint32_t check_deferred_pass_items(const CheckDeferredPass* pass, uint32_
             }
         }
     }
-    const uint32_t jobs = check_deferred_entries64((const uint64_t*)reader->specifier_finishes, begin, finish, pass->vector, positions);
+    const uint32_t jobs = check_deferred_entries64((const uint64_t*)reader->specifier_finishes, begin, finish, positions);
     uint32_t body = first;
     for (uint32_t e = 0; e < jobs; e += 1)
     {
@@ -1875,7 +1840,7 @@ static uint32_t check_deferred_pass_items(const CheckDeferredPass* pass, uint32_
     }
     // Lanes share disjoint token columns but own their reader counters: the count of the tokens with a constant's
     // warning, which later declaration-time warning mutations keep through the same helper.
-    return check_deferred_count_bytes(reader->output->constant_warnings, begin, finish < count ? finish : count, pass->vector);
+    return check_deferred_count_bytes(reader->output->constant_warnings, begin, finish < count ? finish : count);
 }
 
 // A 2 MB region of the merged stream's columns, faulted in on the calling thread before the lanes write them: a
@@ -2354,7 +2319,6 @@ static bool check_deferred_merge(CheckDeferred* deferred, CheckInputReader* read
         .parts = parts,
         .costs = costs,
         .positions = positions,
-        .vector = !BUSTER_SCALAR_PATH(parser->options.scalar) && !deferred->scalar_merge,
         .event_map = event_map,
         .event_bases = event_bases,
         .top_events = top_events,
@@ -2369,11 +2333,10 @@ static bool check_deferred_merge(CheckDeferred* deferred, CheckInputReader* read
         .types = {
             input->declared_types,
             reader->query_types,
-            reader->return_types,
             reader->incomplete_array_types,
             reader->selection_types,
-            reader->tag_types,
-            reader->declaration_bases,
+            reader->tag_types.dense,
+            reader->declaration_bases.dense,
         },
     };
     // The id columns of the tables some body appended to: a table no body appended to maps each id to itself, and its
@@ -2450,8 +2413,6 @@ static bool check_deferred_merge(CheckDeferred* deferred, CheckInputReader* read
         bindings->point = point;
         bindings->end = end;
         bindings->previous = previous;
-        // The merged stream's previous handles are remapped; it keeps no first column (#1351).
-        bindings->first = 0;
         bindings->depth = depth;
         bindings->operation = operation;
         bindings->kind = kind;
@@ -2481,7 +2442,7 @@ static bool check_deferred_merge(CheckDeferred* deferred, CheckInputReader* read
     {
         reader->file_function_name_ids[i] = reader->file_function_name_ids[i] != BUSTER_CHECK_NONE ? string_map[reader->file_function_name_ids[i]] : BUSTER_CHECK_NONE;
     }
-    CheckConstBuffer const_values = { .arena = reader->arena };
+    CheckConstBuffer const_values = { .arena = reader->arena, .declarations = reader->const_values.declarations };
     valid = valid && check_deferred_const_values(&const_values, &top_input.const_values, &parts[0], reader->scratch);
     for (uint32_t b = 0; valid && b < bodies; b += 1)
     {
@@ -2511,6 +2472,8 @@ static bool check_deferred_merge(CheckDeferred* deferred, CheckInputReader* read
             input->intrinsic_call_count = call_total;
         }
         reader->warning_events = warnings;
+        // The held warnings' cursor (CheckInputReader.warning_pending), from the merged list's first.
+        reader->warning_pending = 0;
         reader->const_values = const_values;
         input->const_values = check_const_view(&const_values);
         input->warning_events = check_warning_view(&warnings);
@@ -2612,6 +2575,17 @@ static uint32_t check_deferred_rule_of(uint32_t lanes, bool every_lane, uint64_t
     return paid < most ? (uint32_t)paid : most;
 }
 
+// Whether the driver's reading leaves a unit to source order for its dominant body (#1668): where the bodies' tokens
+// beyond their critical path (check_deferred_rule_of's) are less than 1/BUSTER_CHECK_DEFERRED_DOMINANT_SHARE of the
+// unit's `count`, the lanes save less than the deferred reader's top level's record and merge cost over source order.
+static bool check_deferred_dominant(uint32_t count, uint64_t body_tokens, uint32_t largest, uint32_t second_body)
+{
+    const uint64_t second = (uint64_t)second_body * 2;
+    const uint64_t path = largest > second ? largest : second;
+    const uint64_t excess = body_tokens > path ? body_tokens - path : 0;
+    return excess * BUSTER_CHECK_DEFERRED_DOMINANT_SHARE < count;
+}
+
 // check_deferred_rule_of with the state's lanes.
 static uint32_t check_deferred_rule(const CheckDeferred* deferred, uint64_t total, uint32_t bodies, uint32_t largest, uint32_t second_body, uint32_t lane_tokens)
 {
@@ -2648,14 +2622,16 @@ static void check_deferred_bodies(CheckDeferred* deferred, CheckInputReader* rea
 {
     CheckInput* input = reader->output;
     deferred->top.changes = 0;
+    const bool weak_overloads = input->overload_heads == NULL && check_input_symbol_overload_needed(reader);
     // A unit whose top level reported, that has overloadable functions, a function multiversioned by target strings (whose
     // rules ask what bodies used before a declaration, #1838), or #pragma clang section, whose settings and conflicts read
     // the walk's declarations in source order (c_check_section_input.c), is source order's.
     bool valid = !deferred->unsupported && input->report_count == 0 && !input->resource && reader->bindings.valid && !deferred->top_changes.full &&
-                 input->overload_heads == 0 && input->sections == 0 && !input->target_multiversion && reader->output->invalid_count == 0 &&
+                 input->overload_heads == 0 && !weak_overloads && input->sections == 0 && !input->target_multiversion && reader->output->invalid_count == 0 &&
                  reader->ambiguous_count == 0 && deferred->lanes != 0 && deferred->lanes <= BUSTER_CHECK_DEFERRED_MAX_LANES;
     // (An invalid declaration's uses are quiet in source order's binding answers, #1447: check_input_invalid_declare.)
     deferred->reason = input->report_count != 0 ? "the top level reports an error" : input->overload_heads != 0 ? "overloadable functions" :
+                       weak_overloads ? "a weak pragma forms a function overload set" :
                        input->target_multiversion ? "a function multiversioned by target strings" :
                        reader->output->invalid_count != 0 ? "an invalid declaration" : reader->ambiguous_count != 0 ? "an enum's C23 redefinition" :
                        input->sections != 0 ? "#pragma clang section" : deferred->unsupported && deferred->reason != 0 ? deferred->reason :
@@ -2954,14 +2930,17 @@ static bool check_input_deferred_run(CheckDeferred* deferred, CheckInput* input,
     // check_deferred_bodies would send to source order after the top level's walk: on fewer lanes the deferred reader's
     // top level's record and merge cost more than its lanes save.
     const uint32_t least = every_lane ? 2 : BUSTER_CHECK_DEFERRED_COMPILE_LANES;
-    const bool sections = valid && compile && ruled >= least && check_deferred_sections(parser, pp);
+    // Nor where a dominant body leaves the lanes too little of the unit to share (check_deferred_dominant), but where
+    // --lanes N forces them.
+    const bool dominant = valid && compile && !every_lane && ruled >= least && check_deferred_dominant(count, body_tokens, largest, second);
+    const bool sections = valid && compile && ruled >= least && !dominant && check_deferred_sections(parser, pp);
     // In a caller's flow, as many of the planned lanes as it grants (CheckDeferredFlow), taken before the top level's walk,
     // whose bodies' rule is this one; they are given back after the final post-merge round, or on a source-order retry.
-    const bool leased = valid && flow != 0 && ruled > 1 && (!compile || (ruled >= least && !sections));
+    const bool leased = valid && flow != 0 && ruled > 1 && (!compile || (ruled >= least && !sections && !dominant));
     const uint32_t granted = leased ? flow->grant(flow->context, ruled) : lanes;
     const uint32_t reading = granted == 0 ? 1 : granted < lanes ? granted : lanes;
     const uint32_t planned = check_deferred_rule_of(reading, every_lane, body_tokens, bodies, largest, second, lane_tokens);
-    const bool alone = valid && compile && (sections || planned < least);
+    const bool alone = valid && compile && (sections || dominant || planned < least);
     if (alone)
     {
         // The driver's reading of a unit for source order, decided before it reserves or zeroes anything: the state as it
@@ -2974,7 +2953,7 @@ static bool check_input_deferred_run(CheckDeferred* deferred, CheckInput* input,
         deferred->leased = false;
         deferred->unsupported = true;
         deferred->active = 0;
-        deferred->reason = sections ? "#pragma clang section" : "too few lanes";
+        deferred->reason = sections ? "#pragma clang section" : dominant ? "a dominant body" : "too few lanes";
     }
     else
     {
@@ -2983,7 +2962,6 @@ static bool check_input_deferred_run(CheckDeferred* deferred, CheckInput* input,
         const bool fail_after_replay = deferred->fail_after_replay;
         const bool hold_lanes = deferred->hold_lanes;
         const bool late_first = deferred->late_first;
-        const bool scalar_merge = deferred->scalar_merge;
         const uint32_t base_page_tokens = deferred->base_page_tokens;
         const CheckDeferredMemory memory = deferred->memory;
         const bool fail_after_expressions = deferred->fail_after_expressions;
@@ -2996,7 +2974,6 @@ static bool check_input_deferred_run(CheckDeferred* deferred, CheckInput* input,
             .flow = flow,
             .leased = leased,
             .every_lane = every_lane,
-            .scalar_merge = scalar_merge,
             .base_page_tokens = base_page_tokens,
             .fail_after_replay = fail_after_replay,
             .fail_after_expressions = fail_after_expressions,

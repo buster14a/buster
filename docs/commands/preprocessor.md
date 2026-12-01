@@ -39,8 +39,13 @@ requirements. [Command index](README.md).
   A raw forced include skipped by `#pragma once` or an include guard leaves the synthetic include depth balanced;
   the following ordinary forced header still observes level 1, its child level 2, and the main file level 0 (#1616).
   `-E -fpreprocessed` is rejected; a `.i` input is already preprocessed.
-  `-C`, `-CC`, `-dD`, `-dI`, and `-dN` are explicitly rejected as
-  unimplemented preprocessing output modes (#1380).
+  `-C` and `-CC` keep comments, and `-dD` and `-dI` print the definitions and
+  includes among the tokens, as clang's `-E` does; `-dN` is taken and reported
+  unused, as clang's driver reports it (#1380; `docs/c-preprocessor.md`,
+  "`-E`'s output modes").
+  Comments are tokens under `-C` (`C_TOKENIZER_KEEP_COMMENTS`, the scalar
+  lexer's; `pp_drop_directive_comments`), and the directives `PPOutputEvent`
+  records, which the printer prints (`pp_print_events`).
   Unknown command-line warning names are diagnosed before the prelude, with
   the complete command's ordered suppression and promotion policy and the
   ordinary diagnostic counters/replay. Driver aliases and valued spellings
@@ -81,7 +86,7 @@ requirements. [Command index](README.md).
   (`pp_release_file_columns`), and a replay prepares the files again; and
   the output's columns before the backend (`pp_release_output`), which a
   replay gives back to a reader that asks (`pp_output_ensure`).
-  `pp_test_deferred_history` releases both and replays after that release,
+  `pp_test_compile_kernels` releases both and replays after that release,
   comparing the output it gives back with the recorded run's. `-Wempty-body` places
   a lone invocation from the file's bytes (`pp_output_invocation_place`),
   which `test-preprocessor` checks against the history's place in every file
@@ -105,17 +110,89 @@ implements this interface;
 headers/corpora, manifest identities, CI subset and on-demand commands.
 
 `./build/compiler test-preprocessor [--clang] [--clang-server PATH [--differential]]
-[--keep] [--seed N] [--count N] [--part K/N] [options] [file...]`, or
-`test-preprocessor --tables path...`:
+[--keep] [--seed N] [--count N] [--part K/N] [--fixtures DIR] [options] [file...]`,
+or `test-preprocessor --tables path...`:
 
-- without files, the 320 built-in cases (`pp_test_cases`), each preprocessed by
-  the vectorized kernels and their scalar twins. They run in 32 parts, the
+- Auxiliary suites use the same fixture root and keep their existing section and
+  oracle. Under `preprocessor/`, each suite's `catalog.tsv` starts with
+  `buster-fixtures v1 preprocessor-<kind>`. Every row starts with a unique ID.
+  The remaining tab-separated fields are:
+  - `system-levels`: exactness and name, with `ID.c`, `ID.h` and the token levels
+    in `ID.expected` (`u`, `s`, `e`).
+  - `include-classification`: warnings with system warnings hidden/shown, the
+    header's dependency classification (`user` or `system`) and name, with
+    `ID.c` and `ID.h`. The system-warning suite compares diagnostics and the
+    complete `-MM` rule with Clang, including cached paths, guard/once skips,
+    successful `__has_include` probes and repeated system-header pragmas.
+    `BUSTER_TEST_ABSOLUTE_HEADER` names the staged header's absolute path, whose
+    lookups retain the previous classification instead of refreshing it.
+  - `history`: flags (`header`, `parser`, both, or `-`) and name, with `ID.c` and
+    an optional `ID.h`.
+  - `raw-errors`, `structure`, `messages` and `definitions` (kind `directives`):
+    standard (or `-`), flags (`header`, `expected`, both, or `-`) and name.
+    `ID.c` is staged as `structure.c`. The flags select `ID.h` and the exact
+    diagnostic in `ID.expected`. A leading `:` continues the staged main file
+    path. A full transcript can use `%d/structure.c` and `%d/structure.h`
+    for locations at the start of a diagnostic line or after `In file included from `.
+    The message itself is compared byte for byte, including `%d/` and `%%`.
+    An empty golden expects silence.
+  - `guards`: tree ID, expected guard skips, expected pragma-once skips and
+    name. `ID.c` runs as `guard.c` beside that tree's files and links.
+    A new display name also needs its `guards/NAME` entry in the frozen
+    `tests/preprocessor-kernels/digests.tsv` using the recording procedure
+    below. The catalog, files and digest are all runtime data.
+  - `option-refusals`: the expected refusal substring (or `-` for acceptance)
+    and space-separated option arguments, with `%d` for the temporary directory.
+    All rows preprocess the same `probe.c`.
+  - `named-ucns`: standard, flags (`warnings` or `-`), option arguments (or
+    `-`) and name. `ID.c` supplies the exact input bytes and `ID.expected` the
+    normalized diagnostic lines, including an empty file when none is expected.
+    The runner rejects more than 30 option arguments or expanded argument text
+    that does not fit its 16 KiB buffer; it never truncates option metadata.
+    The original 15 cases retain their order, `case.c` staging name and Clang
+    comparison. Generated Unicode boundary and scaling checks remain in C.
+    `test-preprocessor --named-ucns-only [--clang] [--fixtures DIR]` runs this
+    catalog through the same oracle loop for focused data and loader controls.
+  Add ordinary cases to these catalogs. Generated stress inputs, lifetime tests
+  and kernel comparisons stay in their C runners.
+
+  Frozen preprocessor expectations are read from
+  `preprocessor-kernels/digests.tsv` under the same selected fixture root.
+  An absolute `--fixtures` root therefore selects both cases and frozen
+  expectations outside the checkout. A later in-process run reloads its data;
+  it cannot reuse the previous root's catalog or digest cache.
+
+- without files, the 419 built-in cases (`pp_test_cases`), runtime data
+  (#2053): `tests/preprocessor/cases/catalog.tsv` (`buster-fixtures v1
+  preprocessor-cases`: ID, STANDARD, FLAGS, OPTIONS and NAME a line; FLAGS
+  `fails`, `warnings=N`, `errors=N`, `other`, `markers` and `files=TREE`)
+  with each case's `ID.c` and `ID.expected`, and `ID.other.h` and
+  `ID.markers` where its flags say; and `tests/preprocessor/trees/catalog.tsv`
+  (`buster-fixtures v1 preprocessor-trees`: TREE, KIND, SOURCE and PATH a
+  line), the files a case writes beside `case.c`: a text file's bytes, a
+  symbolic link or a hard link, each at its PATH, as the case's directory
+  has it. Both are read from `tests/` under the working directory, or
+  `--fixtures DIR`, before the checks are dealt; a malformed catalog, a
+  missing file, a repeated ID, an unknown flag or tree, a file no line names
+  or no case at all fails the run, and no check runs. A new case is its files
+  and its line, and rebuilds nothing. Each case runs with its recorded outputs and expected diagnostics. They run in 32 parts, the
   header sets below (`--clang`) in 16 and the files (below) a part each (a
   range each past 64), each part in a child process with a directory of its
   own, at most `test_process_cpus()` at once, the output in their order
-  (`pp_test_children`, #465). They must give the same stream
-  token for token (kind, flags, value and location) and the same directive
-  tables, with the expected spellings and the expected number of warnings. The
+  (`pp_test_children`, #465). In file mode, any completed part frees a CPU
+  for the next part while the parent collects results in input order. The fixtures check
+  token spellings and diagnostic counts. The stream and directive tables must give their digests in
+  `tests/preprocessor-kernels/digests.tsv` (`pp_kernel_digest`: the stream, the
+  expansion history, the directive tables and the diagnostics' counts), a line
+  per kernel comparison of the built-in cases (`test-x86-target`'s `-march`
+  cases among them) and the fuzz batch's sum at its default seed and count,
+  recorded where the scalar twins gave the same outputs before #2924 deleted
+  them. The `print/` lines are the digests of the text `-E -P` prints for each
+  built-in case and the printer tests' runs, recorded where both printers gave
+  it. `BUSTER_PP_RECORD_DIGESTS=FILE` writes the lines instead; record twice,
+  with `$TMPDIR` of two lengths, and mark a case whose digests differ `-` (its
+  outputs hold its directory's name, or follow the host's CPU, as
+  `-march=native`'s do). The
   cases are of our own:
   - on the topics of the C standard's examples;
   - the behaviors probed against GCC and clang;
@@ -141,10 +218,28 @@ headers/corpora, manifest identities, CI subset and on-demand commands.
     error with clang's note of a loose match, and a basic or control
     character's an error; in active text, a macro's definition once and an
     unused argument, `#if` and `#elif` lines, after line splices and as a
-    trigraph, beside `\u`, `\U` and UTF-8 spellings; and no error in a skipped
-    group (but a basic or control character's, which clang gives there and
-    buster doesn't, as for `\u`), a literal or a comment;
+    trigraph, beside `\u`, `\U` and UTF-8 spellings; a skipped group keeps
+    an exact name's basic or control character error, and a numeric UCN's
+    basic, control or surrogate character error, with no malformed-name or
+    incomplete-UCN diagnostics or extension warnings. Literals and comments
+    stay quiet. The raw-error
+    fixtures check their source order beside nested conditional diagnostics,
+    included files, presumed line numbers, splices and trigraphs. Semantic
+    consumers retain decoded non-whitespace UCNs inside rejected identifiers
+    and pp-numbers and report each character with its removal fix-it (#1447
+    C8 item 8). Directive lines, generated pastes and `-E` keep raw boundaries;
+    skipped groups suppress these recovery errors. The sparse raw-error
+    records retain recovered spelling extents after token columns are released.
+    The `identifier-ucns` driver catalog checks continued semantic errors,
+    direct-path fallback, 64-byte preparation windows and preserved outputs;
+    `test-carets` compares complete diagnostics, ranges and fix-its with Clang;
   - `#embed`: its data, parameters, errors and files, and where `-E` prints it;
+  - `-E`'s output modes (#1380): `-C`'s comments where clang keeps them and the
+    semantics they change, `-CC`'s in replacement lists and arguments, `-dD`'s
+    definitions and `-dI`'s includes at their lines, the modes together, and
+    `-dN`, each with its text with line markers; with `--clang`, comments compare
+    as tokens and `-dD`'s and `-dI`'s lines with their presumed places
+    (`pp_test_dumped_directives`), for files given with these options too;
   - #119's includes, in files and links the case makes: header names written out
     and computed, `#include_next` through three directories, an inactive group's
     includes, a cycle at the depth limit, one file through a symbolic link and a
@@ -164,7 +259,7 @@ headers/corpora, manifest identities, CI subset and on-demand commands.
   refused, its message naming the option, or taken without one: the `-f`
   options that change clang's keywords, lexing or `-E` output, which
   `pp_parse_options` models or refuses where their family's last option turns
-  them on (docs/c-preprocessor.md, "The `-f` options"); the expansion history's checks; #embed's vector/scalar text and lookup checks;
+  them on (docs/c-preprocessor.md, "The `-f` options"); the expansion history's checks; #embed's text (against `snprintf`) and lookup checks;
   the search directories' listings (`pp_test_directory_listings`, #653): the opens a listed directory saves after its
   32nd failed probe, the names it can't rule out still opened (another case, a subdirectory, a dangling link,
   `.` and `..`, a name past ASCII or past `NAME_MAX`), a cache another unit shares, a directory with a name past
@@ -206,7 +301,7 @@ headers/corpora, manifest identities, CI subset and on-demand commands.
   end where ours do in both texts), with `--clang` its emulation of clang's
   -P printer checked on fixtures of its own, then 1,500 cases of the
   independent harness's generator in each of C17 and C23
-  (`c_preprocessor_fuzz.c`), which both kernels must give
+  (`c_preprocessor_fuzz.c`), which default and 64-byte window preparations must give
   alike (streams, directive tables, diagnostics' counts, history and both
   printers' bytes), with -P text that lexes back into the stream. Then the directive tables (#118,
   `c_preprocessor_directives_test.c`): 2,000 random sources (`--count N`,
@@ -243,9 +338,9 @@ headers/corpora, manifest identities, CI subset and on-demand commands.
   where a window is cut before a long line (`pp_window_cut`), against a byte at
   a time, on random bytes ending at a `PROT_NONE` page and starting at the end
   of one, and on 9 windows worked out by hand, one faulting if the scan passes
-  its last line end; and the directives' places (`pp_directive_places`) against
-  their bit-at-a-time twin, each output ending at a `PROT_NONE` page; and 11 files
-  made by hand ending at a `PROT_NONE` page (#441: a `\r\n` in a block, across
+  its last line end. For the directives' places (`pp_directive_places`), tests cover every density from
+  0 to 64 set bits per word. The output must enumerate all set bits in order and fit before a
+  `PROT_NONE` page. The line-end tests also use 11 files made by hand ending at a `PROT_NONE` page (#441: a `\r\n` in a block, across
   64-byte blocks, inside a 4 KB line page and across pages, a `\r` and a `\n`
   alone, a `\r` last), whose line ends `pp_count_lines` must count from many
   starts to every end, as a count a byte at a time does (a `\r\n` at its `\n`,
@@ -254,17 +349,17 @@ headers/corpora, manifest identities, CI subset and on-demand commands.
   `pp_line_of`'s lines and columns near each line end from the cursor and from
   the pages;
 - with files, each file with `-E`'s options (`-I`, `-isystem`, `-D`, `-std=`,
-  `-ffreestanding`, `-target TRIPLE`, ...), by both kernels, which must agree;
+  `-ffreestanding`, `-target TRIPLE`, ...), with the requested preparation and a second window size, which must agree;
   `--window-bytes N` (ours alone, like `--location-limit`) sends every file of
   two windows or more through windows of N bytes, so that the vectorized side's
   windowed preparation of a whole unit is compared too;
 - with `--tables`, the directive tables of every `.c` and `.h` file under each
-  path, by both kernels, against the oracle (about 0.02 s for `src`, 0.6 s for
-  the C library corpus).
+  path, with `PPOptions.scalar` off and on, against the oracle (about 0.02 s for
+  `src`, 0.6 s for the C library corpus).
 
-In both, the vectorized printer's text must be the scalar printer's byte for
-byte, with line markers and without, and must lex back into the stream's
-spellings.
+In both, the printed text, with line markers and without, must lex back into
+the stream's spellings, and a built-in case's `-P` text must give its recorded
+digest.
 
 Every case and file runs with clang's answers to the feature queries
 (`--clang-features`, the oracle's mode), and a check runs a line of queries both
@@ -465,6 +560,163 @@ constructs and the qualification runs.
 generated block from clang 23 (on `PATH`), to paste over the old one when clang
 changes; `docs/c-preprocessor.md` ("The predefined macros") has the procedure.
 
+## Caret display (#2376)
+
+`pp_render_diagnostic` writes clang's caret display (`TextDiagnostic`'s
+`emitSnippetAndCaret`) under each located line it prints: the primary's, each
+"expanded from" note's and an attached note's (`pp_diagnostic_snippet`, in
+`c_preprocessor_history_impl.c`). Every diagnostic of the front end and of
+code generation goes through it, at `-E`, `parse`, `-fsyntax-only` and `-c`:
+
+```text
+t.c:3:2: warning: hi [-W#warnings]
+    3 | #warning hi
+      |  ^
+```
+
+- **Default.** On, as clang's driver has it: `pp_parse_options` turns it on.
+  `PPOptions.carets` zero, the API's default, which tests and benchmarks that
+  build their options themselves take, leaves it off.
+- **The line.** The place's physical line, from the file's line table
+  (`pp_diagnostic_lines`, built once a file on its first diagnostic; no
+  rescan a diagnostic), up to its first `\n` or `\r`; none at the file's end
+  (a place past its last line end). Its characters as clang prints them:
+  printable ASCII a column each; a tab, spaces to the next stop of 8, counted in
+  bytes since the previous tab or the line's start (clang counts bytes, not
+  columns); a well-formed UTF-8 character LLVM calls printable, itself, in LLVM's
+  columns (`unicode_column_width`: 0 for a combining mark, 2 for a wide
+  character; `c_unicode_widths.inc`); another well-formed one, `<U+XXXX>`; a byte
+  of no well-formed character, `<XX>`. Its trailing NUL bytes past the caret are
+  dropped. The plain runs and the line's end are found 64 bytes at a time; a
+  special character, rare and cold, takes a step of its own, since its size and
+  width come from its bytes and LLVM's range tables.
+- **The gutter.** The place's presumed line (`#line`'s), right-aligned in
+  `max(4, digits(line + N))` columns, `N` 16 or `-fcaret-diagnostics-max-lines=N`
+  in 32-bit arithmetic, as clang's. Where a sum that wraps makes it narrower
+  than the line's own digits, clang indents by a count that wraps too
+  (gigabytes of spaces, which [the fuzzing](../preprocessor-fuzz.md) avoids);
+  ours indents by none.
+- **The caret.** Under the column that holds the place's byte (clang's
+  `byteToContainingColumn`).
+- **Highlighted ranges.** A diagnostic's ranges (`PPDiagnosticRange`, at most
+  `BUSTER_PP_DIAGNOSTIC_RANGES`), which its producer adds just before it and
+  clears just after it (`pp_diagnostic_range_tokens` for output tokens, clang's
+  token range; `pp_diagnostic_range_characters` and
+  `pp_diagnostic_range_offsets` for characters, clang's character range; as
+  `diagnostic_spans` is set), are copied into its collected record and marked
+  with `~` under its columns, but the spaces and tabs at their ends, the caret
+  over them (`highlightRange`). Each is first mapped into the expansion the
+  caret's line is in, as clang's `mapDiagnosticRanges` does on the expansion
+  history (`pp_diagnostic_map_range`): an argument's substitution is clang's
+  macro argument expansion, an expansion's invocation its expansion range; a
+  range inside one macro's argument keeps its own spelling, one across a
+  macro's body maps to its invocation, from its name to its `)`. The primary's
+  maps into its file, each "expanded from macro" note's into that macro's
+  expansion, as spellings in its body. The walks are iterative and bounded.
+  A range's lines widen the snippet around the caret's, as clang's
+  `maybeAddRange` does, to at most the line limit; the gutter then numbers
+  them from the presumed line of the first range's start where it is earlier.
+  A diagnostic with ranges shows its lines at the last one's place too.
+- **Fix-its.** A primary or attached note owns up to four `PPDiagnosticFixIt`
+  records: a removed character range and replacement text. Empty ranges
+  insert; empty text removes. `pp_diagnostic_fixit_tokens`,
+  `pp_diagnostic_fixit_insert` and `pp_diagnostic_fixit_characters` set a
+  primary's pending hints, cleared by `pp_diagnostic_fixits_clear` after it.
+  Notes carry their own ranges and hints. Output-token coordinates resolve
+  only after their diagnostic path has ensured expansion history; lexical
+  collection never starts a replay. Collected records own copies of all
+  replacement strings, including each note's, so producer scratch may be
+  reused before publication. Removed spans contribute the same highlighted
+  ranges and snippet lines as Clang's; nonempty single-line text appears on
+  an insertion line at its original display column. Tabs and Unicode source
+  columns use the source line's existing column map. A note's replacement can
+  therefore appear on another line of its snippet, as a typo correction's
+  declaration note does. Hints are never printed with carets disabled.
+  Caller-written macro arguments remain editable, and complete expansion
+  boundaries map to their invocations. An interior replacement-list token
+  has no editable caller occurrence and its hint is omitted. Header repairs
+  replace editable names with their delimiters; trailing directive tokens
+  receive line-comment insertions only in language modes permitting them.
+  Named Unicode escapes retain canonical suggestion text for independent
+  correction-note ranges and edits, including unevaluated strings.
+- **Generated spellings.** Pasted tokens, stringification, builtin strings and
+  `_Pragma` notes show their scratch spelling, with the generated token's
+  ranges. Computed angled headers record a generated spelling only when a
+  diagnostic needs it. `_Pragma` keeps its leading space and diagnostic byte offset.
+  Paste records retain both replacement-list operands, including the ends
+  of a chain, so the macro note highlights the whole paste. Scratch line
+  numbers identify generated buffers and are allocation-dependent; they
+  are not presumed source-file lines.
+- **Which diagnostics have them** (clang's, diagnostic by diagnostic): a name
+  that names nothing and its corrections (the name); a header not found (its
+  name, quotes or brackets and all); an unknown or nonstandard escape (its
+  backslash and character); an indirection of a non-pointer (its operand); a
+  shift count past the width or negative (the count); a division or remainder
+  by zero (the divisor); an assignment to what isn't assignable, an array or a
+  const (the expression assigned to and the "declared const here" note's
+  declaration); a register variable's address (its operand, without its
+  parentheses); and an incompatible conversion's initializing, assigning,
+  passing or returning (its source expression); an unknown attribute (its
+  name, from its scope); a member of no such member, of a pointer or of no
+  record (the base, and for no record the member's name too); and an
+  assignment as a condition (the assignment); unused binary operands,
+  uninitialized reads, array indexes, returned local expressions, and
+  nonconstant initializers. An expression's range is its
+  subtree's tokens, with the parentheses around it unless the diagnostic looks
+  through them (`check_semantic_range`).
+- **None again.** A diagnostic without ranges or fix-its at the last one's place shows no
+  line, unless the last was a note and this one isn't (clang's `LastLoc` rule;
+  `Preprocessor.diagnostic_caret_location`). A diagnostic counts once its notes
+  are printed, an "expanded from" note once it is; the published diagnostics'
+  owners pass the state on, as they do the include stack's.
+- **Limits.** No line where the caret is past the line's 4,096th byte or the
+  line is longer than 4,096 bytes (`MaxLineLengthToPrint`).
+- **Options.** `-fcaret-diagnostics` and `-fno-caret-diagnostics` (the last
+  wins; off drops the "N warnings generated." line too, as clang's);
+  `-fdiagnostics-show-line-numbers` and `-fno-diagnostics-show-line-numbers`
+  (no gutter); `-fcaret-diagnostics-max-lines=N`, clang's unsigned grammar
+  (decimal, `0x`, `0b`, `0o`, leading-zero octal) on its last occurrence, a
+  malformed value an error.
+- **Other display controls.** `-fmessage-length`, `-ftabstop` and colors are
+  not implemented. The standalone assembler's diagnostics
+  (`assembler_driver.c`) do not use this C frontend renderer.
+  `test-checker-driver --carets` measures what is left over the oracle suite
+  ([the checker guide](checker.md)).
+
+`./build/compiler test-carets [--clang PATH] [--fixtures DIRECTORY]` checks it
+against clang, whole output (`c_caret_test.c`). Its cases are runtime data,
+`tests/carets/catalog.tsv` (header `buster-fixtures v1 carets`), each line ID,
+FILE, FLAGS, OPTIONS and NAME, tab-separated; every `.c` file of the directory
+must be a case's. Each case's command line (OPTIONS, then the file) runs as
+ours, a child of `/proc/self/exe`, and as clang's, both with carets on by
+default, and their exit statuses and standard errors must be the same bytes
+apart from scratch-buffer allocation line numbers. The normalizer replaces
+only the line number in a complete
+`<scratch space>:LINE:COLUMN: note: expanded from here` heading and its
+immediately following matching source-gutter number. It preserves gutter width,
+diagnostic columns, source bytes, carets, ranges, fix-its and all real-file line numbers;
+FLAGS `prefix` marks a command line both refuse for its options, where ours
+prints its usage after clang's error, which must start ours. The cases cover
+the preprocessor's and checker's located diagnostics at a line's start,
+middle and end, under `-fsyntax-only`, `-E` and `-c`; tabs; wide, combining,
+control, zero-width, malformed and draft characters; the same place twice;
+gutters from 4 digits to 10 and every option and value; an include stack; a
+last line without a newline; CR LF and lone CR line ends; NUL bytes; and the
+4,096-byte limits; and ranges: names through macros' bodies and arguments,
+operands, counts and divisors with their parentheses, through a macro, over
+lines and cut to the line limit, escapes in literals and header names not
+found; independent primary and note fix-its, inserted parentheses and
+operators, replacements and removals, multiline snippets, macro invocation
+boundaries and caller arguments, const declaration notes, generated scratch
+spellings, and declaration-visible `NULL`/`false` macro state for initializer
+suggestions; repaired header names, directive-token comments across C90 and
+GNU modes, and named Unicode escape corrections on attached notes. The
+preprocessor's private ownership regression mutates producer
+scratch after collection, and checks immediate and queued rendering, disabled
+carets, suppressed warnings and hint isolation. Parser hints retain the completed
+type boundary for missing `sizeof` and alignment parentheses. The other oracle
+suites still compare with `-fno-caret-diagnostics` on both sides.
+
 ## Preprocessor benchmark
 
 The exact commands, pinned inputs and raw reports for the #117 acceptance
@@ -472,9 +724,7 @@ refresh are in [the measurement record](https://github.com/buster14a/buster-perf
 Its invocation scripts take a separate normal shared-host lock for each command.
 
 `./build/compiler benchmark-preprocessor [--clang] [--markers] [--only
-vectorized|scalar] [--read-limit N,...] [--listing-misses N,...] [options] file...` preprocesses each file from nothing per
-run (a new intern table and preprocessor), with the vectorized kernels and their
-scalar twins, 21 passes after a warm-up, and reports the medians of time, cycles
+vectorized|control] [--read-limit N,...] [--listing-misses N,...] [options] file...` preprocesses each file with a new intern table and preprocessor. It measures 21 passes after a warm-up and reports median time, cycles
 and instructions per input token and per output token, IPC, each phase's share
 and time (read, lex, refine, directive tables, main loop/setup), the release after the
 run (the files' mappings among it), `-E -P`'s throughput with its printing
@@ -520,17 +770,16 @@ and without it on every other run that measures the preprocessor: clang's times,
 about 6 s of the step's 12, measure clang rather than this compiler. Like the
 others, its measurements are informational.
 
-`./build/compiler benchmark-preprocessor --defines [--only vectorized|scalar]
+`./build/compiler benchmark-preprocessor --defines [--only vectorized]
 path...` times definitions and lookups alone (#121): every `.c` and `.h` file
 under the paths is read and prepared once, then each of 21 passes after a
 warm-up, file by file, defines its `#define`s, compiles its macros and looks up
-its identifiers as the main loop's runs test them, by each kernel, which must
-make the same macros. It reports the medians in cycles per `#define`, per macro
+its identifiers as the main loop does. Each pass must reproduce the same macro digest. It reports the medians in cycles per `#define`, per macro
 compiled and per lookup. `docs/c-preprocessor.md` has the numbers for the C
 library corpus.
 
 `--guard-cost` times the vectorized kernels with the skip of guarded files and
-without it (`PPOptions.no_guard_skip`), in place of the scalar twins: the
+without it (`PPOptions.no_guard_skip`). In this control, the
 output's tokens must be the same (#120).
 
 `--markers` runs and prints as `-E` without `-P` does: with the expansion starts
@@ -540,7 +789,7 @@ markers and reported as `-E with printing`; of the controls it takes
 `--spelling-cost` alone, and refuses `--clang`. `--spelling-cost` times the
 vectorized kernels with the printer's spellings by `pp_print_spellings`
 (`spellings`) and by its general loop for every chunk (`per-token`,
-`PPOptions.print_per_token`), in place of the scalar twins (#649). Every run's
+`PPOptions.print_per_token`) (#649). Every run's
 warm-up print, with markers or without, must give the same bytes, whatever the
 implementation and the read limit. Both take the printer's own copies, its
 line markers' batches among them, so the two rows differ in the spellings
@@ -548,10 +797,10 @@ alone, and each row's history in the job is its before. The 9700X job runs
 both, with and without `--markers`, on `main.c` and the frozen `sqlite3.c`
 where it measures the preprocessor, about 13 s.
 
-`./build/compiler benchmark-preprocessor --tables [--only vectorized|scalar]
-path...` times the directive tables alone (#118): every `.c` and `.h` file under
-the paths is read and prepared once, then each of 21 passes after a warm-up
-builds every file's table by each kernel, whose tables must be the same, and it
+`./build/compiler benchmark-preprocessor --tables path...` times the directive
+tables alone (#118): every `.c` and `.h` file under the paths is read and
+prepared once, then each of 21 passes after a warm-up builds every file's
+table, which must be the same in every pass, and it
 reports the medians per input token and per directive, IPC, and the scan's
 share. Run it under the 9700X's lock with `taskset -c 2`;
 `docs/c-preprocessor.md` has the numbers for the C library corpus. The default
@@ -559,17 +808,17 @@ share. Run it under the 9700X's lock with `taskset -c 2`;
 
 `./build/compiler benchmark-preprocessor --embed N` measures instead the text
 `-E` prints for an `#embed`'s N bytes (random, from a fixed seed), by
-`pp_embed_text_vector` and its scalar twin in the printers' pieces, 21 passes
-after a warm-up: medians per input byte, and the text's throughput. The two
-texts must be the same. Run it pinned to one CPU; `docs/c-preprocessor.md` has
+`pp_embed_text_vector` in the printers' pieces, 21 passes after a warm-up:
+medians per input byte, and the text's throughput. Every pass's text must be
+the same. Run it pinned to one CPU; `docs/c-preprocessor.md` has
 the 9700X's numbers.
 
 ## Preparation's request (#1369)
 
-Production preparation chooses the vector kernels unless the caller has
-requested scalar execution, which selects whole-file scalar refinement instead
-of the 512-bit chunk/window refinement. Shared file caches inherit the same
-preparation policy. Explicit low-level window tests exercise both kernel
-protocols; the scalar-reference and window-unit fixtures check the default
-option policy before those test-only overrides. The scalar host, whose builds
-took the scalar preparation always, went with #2924.
+Preparation always runs the vector kernels: the lexer and the 512-bit
+chunk/window refinement. A caller's request for scalar execution selected
+whole-file scalar refinement until #2924 deleted it, and the scalar host, whose
+builds took the scalar preparation always, went with #2924 too. Shared file
+caches share one preparation. The window tests compare each windowed
+preparation with the whole file's, and each windowed unit with the unit
+prepared whole.

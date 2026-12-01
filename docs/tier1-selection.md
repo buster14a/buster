@@ -79,7 +79,25 @@ patterns are:
   walk's block: the producer materializes every slot address in the preheader,
   which dominates every use, and the address is pure with a function-global
   offset. Memory operands can fold this leaf even when it has several users;
-  an escaping address still materializes. A direct symbol's address
+  an escaping address still materializes. After the cover is chosen, a stable
+  frame leaf with several raw IR uses but just one selected operand occurrence
+  can move into that user's full-width copy or address pattern (#3644,
+  `tier1_select_sink_frame_addresses`). The existing dependency walk counts
+  those occurrences, including call arguments, indirect callees, result
+  destinations and phi edges; duplicate operands count separately. The user
+  stays at its original node and keeps its index and displacement, while the
+  entry leaf becomes covered before liveness. A plain copy keeps the frame's
+  rematerialization recipe, and an input-free constant-offset frame address
+  has the same recipe with its addend. Multiple selected users retain their
+  shared address. Incoming overflow areas, dynamic allocations, narrow values
+  and non-entry cross-block leaves keep their original placement. This avoids
+  quadratic live memberships and intervals for initialized buffers in successive
+  scopes with early returns, without changing allocation limits or frame
+  lifetimes. `test-tier1-emit` checks actual selected CFG preparation at 1,536
+  and 3,072 scopes and certifies small shared, phi, indexed and dynamic cases;
+  `test-checker-driver` compiles 1,536 scopes strictly with rematerialization on
+  and off against a separate Clang helper and compact reference, checking all
+  bytes, callee writes and early exits. A direct symbol's address
   (`IR_SYMBOL_ADDR`) ends the walk the same way (#2573), from any block, since
   it reads no value either: the operand is rip-relative, the symbol plus the
   walked displacement, and the CFG consumer gives the access's one rip-relative
@@ -99,7 +117,18 @@ patterns are:
   index's sign extension too: a pattern reads its block's first symbol address,
   or sign or zero extension to I64, of the same operand in their place
   (`tier1_select_symbol_firsts`, #2601), so a block's accesses of one table
-  share one `lea` and one index register. An extension to I32 stays its own:
+  share one `lea` and one index register. An extension to I64 that selection
+  takes as a copy of its operand, whose storage already holds the 64-bit
+  value (a sign-stored I32's sign extension; a zero extension, or a sign
+  extension known nonnegative, of a narrow value or an I32 whose bits past
+  its width are zero), is that operand where the operand has other uses
+  (`tier1_select_extension_forwards`, #2843): a pattern reads the operand's
+  register in its place, so nothing computes the extension. Its copy had
+  moved the value into a register of its own while the operand stayed live,
+  `movslq (%rdi,%rcx,4),%rdx; mov %rdx,%r8` before `test %edx,%edx` and
+  `cmovg %r8,%r9`, where #2838's arms extend `p[i]` in `s += p[i] > 0 ?
+  p[i] : 1`. A single-use operand is left to its extension, which folds a
+  load into its `movsx` or takes the dying operand's register. An extension to I32 stays its own:
   `tier1_select_storage.c`'s column keeps each I32 sign-extended,
   zero-extended or neither above its 32 bits by its own users, so two of one
   operand can differ (`sqlite3LogEstAdd`'s `a + x[a - b]`, whose index read
@@ -136,6 +165,19 @@ patterns are:
   user keeps (a phi's operand, a call's argument, an integer) stays computed and
   its accesses read its value: folding it would only lengthen its inputs' lives
   past it, which cost speedtest1 37 M instructions in spills before this rule.
+  A conversion between a pointer and its 64 bits of a value no walk computes (a
+  parameter, a phi, a load) is the exception (#3479): a kept address or
+  conversion over it doesn't keep it, since that node's own walk (a `lea`'s or
+  a copy's, which then takes a sinkable conversion from any block) reads the
+  value's register where it would have read the conversion's. A vector loop's
+  guard computes each pointer's start with a `lea` from the pointer
+  parameter's conversion, which the loop's accesses read too: kept, the
+  conversion held a register of its own across the loop beside the
+  parameter's (`matmul_f32`'s two). A conversion of what a walk folds (an
+  addition, an address, a frame object's or a symbol's address, a constant)
+  stays kept: past it, Lua's `str_gsub` computed `p + 1` in two registers and
+  spilled, and speedtest1's `walFindFrame` held a frame object's address from
+  its entry in a callee-saved register more.
   The index walk (`tier1_select_index`) stays within the access's tree. A
   displacement the object's offset pushes past 32 bits refuses emission rather
   than truncating.
@@ -299,6 +341,157 @@ patterns are:
   fewer where its placement doesn't bound it. speedtest1 runs 0.48% fewer
   instructions and Lua's scripts 0.11% fewer; `sqlite3.c`'s Tier 1 functions
   are 0.53% smaller, with 947 fewer `setcc`s, and compile in the same time.
+- Selects of floating comparisons (#2791, `TIER1_RULE_FLOAT_SELECT_COMPARE`):
+  a select of an integer whose condition is an `fcmp` of `F32` or `F64` values
+  by `<`, `<=`, `>` or `>=` that only it reads, in its block, is the
+  comparison's `ucomis`, then the select's `mov` and `cmov`, neither of which
+  writes the flags, where it was `xor; ucomis; setcc; test; mov; cmovne`. It
+  takes the branch's fold (below, under floating values): `<` and `<=` swap
+  their operands, and `cmova` or `cmovae` is false for unordered ones, their
+  negation through C's truth values `cmovbe` or `cmovb` true. The move and the
+  `cmov` are #2676's (`tier1_select_fused_moves`), inverted where the
+  destination holds the chosen value. `int f(double a, double b, int x, int y)
+  { return a < b ? x : y; }` is `ucomisd %xmm0,%xmm1; mov %esi,%eax; cmova
+  %edi,%eax`, clang -O2's instructions. `==` and `!=` read the parity flag too
+  (#2922): their select is `ucomis`, a `mov` of the value equal operands choose
+  (`==`'s true value, `!=`'s false one), then `cmovne` and `cmovp` of the other,
+  as clang's select of an `fcmp oeq` is; where the destination holds the other
+  value, the scratch register keeps it past a `cmove` of the equal one. `a == b
+  ? x : y` is `ucomisd %xmm1,%xmm0; mov %edi,%eax; cmovne %esi,%eax; cmovp
+  %esi,%eax`, where it was `xor; ucomisd; sete; setnp; and; test; mov;
+  cmovne`. Both `cmov`s are on the path from each value to the result, where
+  the truth value's sequence has one, so a select whose values recur through it
+  by an operation keeps the truth value (`tier1_select_recurrent`): a walk back
+  from its two values, through their operands and the incoming values of the
+  phis it meets, reaches the select within 16 rows (if-conversion's bound for a
+  condition's recurrence) along a path through a row that is neither a phi nor
+  a copy. Its condition isn't walked, since two `cmov`s shorten the
+  comparison's own path. On the 9700X, over 2^20 doubles 80 times ([the
+  record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-float-equality-select-2922-2026-11-17),
+  each loop at four placements in a 64-byte line):
+  `if (p[i] == t) c += 5; else c += 1;`, an addition and both `cmov`s on its
+  chain, runs 260.0 Mcycles at every placement, and its truth value 217.1 to
+  217.3 at two placements (260.0 and 343.8 at the others), as if-conversion made
+  it then; #2932's fold has since made it `c += p[i] == t ? 5 : 1`, a select
+  of constants off the chain, which fuses; `b = p[i] == t ? i
+  : b`, whose chain is the `cmov`s alone (its value the phi's), runs 176.0 by
+  two `cmov`s at every placement, clang -O2's cycles, and 181.1 to 181.3 by its
+  truth value; and `s += p[i] == t ? x : y`, whose select isn't on the chain,
+  126.9 to 176.1 by two `cmov`s against 195.0 to 260.0. `a == b ? x : y`
+  called in a loop runs 2.5% fewer cycles than by its truth value, `a != b`
+  4.1% fewer, both clang -O2's. An ordered predicate's single `cmov` is on the
+  values' path either way: #2791's loop by `>` runs 0.3% fewer cycles at every
+  placement ([#2791's record](https://github.com/buster14a/buster-performance/tree/546d9633ba0d06a908c5b9a1e5029e00a2cdc485/docs/measurements/tier1-float-select-2791-2026-11-17)).
+  If-conversion's truth simplification makes a test of a floating comparison
+  its `i1` copy, where it rewrites an integer comparison's test into the
+  comparison ([ir-optimization.md](ir-optimization.md)), in every function it
+  changes: every if-converted select of one reads it through that copy, and so
+  does every branch on one in such a function. The truth walk and the grammar
+  take a copy of a floating comparison right before it as a link
+  (`TIER1_BURS_OP_COPY_TRUTH`), so such a branch is `ucomis` and `ja`, `jae`,
+  `jbe` or `jb` too, where it was `xor; ucomis; setcc; test; jne`. The grammar's
+  integer select takes the ordered comparisons' `FCOND` at 3, directly, through
+  their copy and through C's truth values' links, and `==` and `!=`'s `ECOND`
+  (their own operator, `TIER1_BURS_OP_FCMP_EQ`) at 4, directly or through their
+  copy, never through the links, whose patterns would take the tables to 1033
+  states. The copy reads a nonterminal of the comparison itself (`FCMP`,
+  `ECMP`), not every state's `FCOND`, which would take them to 1032. A floating
+  `==` or `!=`'s class is `FCMP_EQ` unless the select that reads it, directly or
+  through its copy (its last user), recurs (`tier1_burs_recurrent_equalities`): then it is
+  the direct production. The select tests the materialized truth value.
+  The classifier and candidate generator use the same recurrence check.
+  `test-tier1-select` runs the rule's records natively for each condition,
+  precision and select width, with the comparison's operands in two registers
+  or one and the destination its own, the chosen value's, the other value's or
+  both values' one register, on NaNs, signed zeros, infinities and a subnormal
+  against C's comparisons; and plans each predicate's select directly, through
+  its copy, past a copy that isn't the comparison's own and through one or two
+  links, each plan in the selection's frozen digest; and checks `tier1_select_recurrent`'s walk on its own: a
+  value's additions up to its bound and not past it, a phi of phis with an
+  addition, a phi the walk reaches through phis alone before its addition, and
+  no recurrence through phis or copies alone, or where only the select's result
+  or its condition reaches the phi. `test-tier1-emit` compiles such functions,
+  and branches of each shape, through the CFG consumer, with every
+  register and few, with and without a frame pointer, and with the select's
+  values ending at it, where its result takes the register of the value it
+  keeps, and runs them natively; and a loop of each predicate's select whose
+  accumulator recurs through an addition (directly or through another phi),
+  through phis alone or only through its result, where `==` and `!=` fuse but
+  for the first. The fixtures `tests/ir/float-selects.ir` and
+  `float-select-loops.ir` check the selected encodings. A fused select's
+  candidate must cost its pattern's 3 or 4. The driver's pattern test requires `ucomis` and a
+  `cmov` or jump of its flags, no `setcc`, in four C selects of ordered
+  comparisons, a parity `cmov` in three of `==` and `!=` (a loop's sum and a
+  running last match among them), and the truth value in a conditional scale
+  by `==` (`c = p[i] == t ? c * 3 : c + 1`). #2922 fuses 2 selects in `sqlite3.c`'s object
+  (`sqlite3_str_vappendf`), 8 fewer records and 16 fewer bytes, and none in
+  Lua's or musl's 312 sources; its compile runs the same instructions within
+  0.04% and 0.36% fewer cycles (11 runs). Such selects are rare in
+  the measured programs: `sqlite3.c`'s object has 2 more and 31 more such
+  branches, with 33 fewer `setcc`s and `test`s, 111 fewer records and 256 fewer
+  bytes; Lua's has 5 branches (two in `luaV_execute`), and 8 of musl's 312
+  math, stdlib, printf, scanf and time sources change. speedtest1 runs 0.038%
+  fewer instructions, and Lua's five scripts the same within their runs'
+
+  variation (callgrind).
+- Selects of floating values (#2842, `TIER1_RULE_FLOAT_BLEND` and
+  `TIER1_RULE_FLOAT_BLEND_COMPARE`): an `F32` or `F64` select, which
+  if-conversion makes since #2842 ([ir-optimization.md](ir-optimization.md)),
+  is a blend without a branch, every record of a form whose Zen 5 row is
+  measured. Its condition's `i1` (0 or 1) under an opmask register where the
+  CFG consumer gives it one (`Tier1SelectHoles.opmask`: k1, at a target with
+  AVX512VL, in a function with no mask values, so that no opmask register holds
+  a value between nodes): `kmovw` of the condition, then `vpblendmq` of the
+  false value and the true one under k1, at either width. A value's bits past
+  its width are anything, so an `F32`'s blend is the quadword's too. The blend
+  names three registers, so the destination takes no copy. Anywhere else, at
+  x86-64, x86-64-v2, x86-64-v3 and in a function with masks, its lane mask in
+  xmm15: `-c` (`neg %r11`) through the scratch general register and `movq`, at
+  either width, then `f ^ ((t ^ f) & mask)`, the true value copied into the
+  destination, `pxor`
+  of the false one, `pand` of the mask and `pxor` again. Bitwise operations
+  raise no floating exception and keep a NaN's bits. Where the destination
+  holds the false value, the mask is the condition's negation, `c - 1`, and the
+  two values change places, so that neither value's register takes a copy (the
+  select ties both, `tier1_select_ties`). A floating comparison of the values'
+  width that only the select reads, directly, through its `i1` copy or through
+  C's truth values' links, is folded: `movaps` of its left operand into xmm15
+  and `cmpss` or `cmpsd` by the predicate whose lanes are C's truth, `EQ_OQ`
+  for `==`, `LT_OS` for `<` and `>` (swapped), `LE_OS` for `<=` and `>=`,
+  `NEQ_UQ` for `!=`, and the other one of each pair (four apart: `NEQ_UQ`,
+  `NLT_US`, `NLE_US`, `EQ_OQ`) for a negation, which is true for unordered
+  operands as `!(a < b)` is. The relational predicates are IEC 60559's
+  signaling ones, as C's `<` is (C23 F.3), and the equalities quiet ones; the
+  comparison ran in the head anyway, so nothing is speculated. clang -O2's
+  select of an `fcmp` without AVX-512 is the same `cmpltsd` and mask. A
+  comparison of the other width, or one another node reads, computes its truth
+  value (`ucomis`, `setcc`) and the select blends by it. #2842's `k_ssel`,
+  `float f(float a, float b, int c) { return c ? a : b; }`, blends with
+  `kmovw` and `vpblendmq` at znver5 and x86-64-v4, and with
+  `mov %eax,%r11d; neg %r11; movq %r11,%xmm15` then `pxor`, `pand` and `pxor`
+  at x86-64, where clang -O2 branches. `a < b ? x : y` of doubles is `movaps`
+  of the left operand into xmm15, `cmpltsd`, then the same `pxor`, `pand` and
+  `pxor`, at every target. Two constants (`k_fsel`'s 3.0 and 1.0) are
+  each their own `FLOAT_CONSTANT` and blended: their bits selected in general
+  registers by a `cmov` and one `movq` would need a second general register,
+  which no rule has but the scratch one. The grammar's `FLOAT_BLEND` production
+  selects the folded comparison when the condition can supply the lane mask. `test-tier1-select`
+  runs both rules' records natively (`tier1_float_blend_test.c`): the blend at
+  both widths and both conditions, the values in two registers or one and the
+  destination its own, either value's or both's, past xmm7 too, by the lane
+  mask valid at x86-64's baseline and under k1 at x86-64-v4, on NaN payloads;
+  the comparisons' at each of the six immediates against C's comparisons, NaNs,
+  signed zeros, infinities and a subnormal among the operands, the operands in
+  two registers, one, or the destination's; and the plans of each predicate's
+  select directly, through its copy, past a copy that isn't its own, through
+  one or two links, of either width and the other, and by an integer condition,
+  each in the selection's frozen digest. `test-checker-driver` compiles #2842's
+  kernels, the six double comparisons, `!(a < b)` and `!(a == b)`, and the
+  float comparisons `<`, `!(a > b)` and `!=`, plus a mixed width, a triangle,
+  sequential and nested clamps, a magnitude, a reused load, a nested choice and
+  a select beside a mask value, at x86-64, x86-64-v3 and x86-64-v4 against
+  clang -O0, and decodes each function's blends and branches
+  (`c_check_tier1_if_convert_test.c`).
 - Labels and indirect jumps (#789): GNU C's labels as values and computed gotos,
   and the jump tables C's switches lower to. A label's address is its symbol's
   (`TIER1_RULE_SYMBOL_ADDRESS`). A `br_indirect` is a `jmp` through its target's
@@ -319,7 +512,14 @@ patterns are:
   `movq`), and an integer constant's conversion is the floating constant it
   converts to. A copy is a `movaps`. Addition, subtraction, multiplication and
   division are the two-operand `ss` or `sd` forms, the right operand from memory
-  where it folds a load, as an integer's. A negation `xorps` the sign bit, which
+  where it folds a load, as an integer's. A scalar FMA3 can fold its single-use
+  second multiplicand into 132 or 231. A first multiplicand can occupy that
+  same memory operand when the second is a non-NaN constant or the result
+  of an integer-to-floating conversion. The addend can fold into 213, which
+  keeps the multiplicands' NaN payload priority. A destination holding the first
+  multiplicand can exchange them when one is an integer conversion or a
+  non-NaN constant. Otherwise it takes the register form with a separate load.
+  A negation `xorps` the sign bit, which
   the scratch register moves into xmm15. Loads and stores are one `movss` or
   `movsd`, folded through their addresses as an integer's. A comparison's truth
   value is `ucomis`, `setcc` and `movzx`, where `<` and `<=` swap their operands
@@ -330,17 +530,40 @@ patterns are:
   truth values into `jbe` or `jb`, which are true for unordered operands as
   `!(a > b)` is: the unsigned conditions, whose negations the integer table
   already has. `==` and `!=` read the parity flag too, which one jump can't, so
-  a branch tests their truth value. The conversions from and to integers of 8
+  a branch tests their truth value; a select's two `cmov`s can (#2922, above).
+  Each of these comparison consumers can fold the normalized right operand's
+  single-use load (#2829); equality and inequality can also exchange their
+  operands to take a left-hand load. The load-ordering proof runs through the
+  final branch or select, including any intervening truth operations. If the
+  boolean result's register also supplies the memory base or index, its
+  initialization follows the comparison with a flags-preserving `mov`.
+  The conversions from and to integers of 8
   to 64 bits are `cvtsi2s*` and `cvtts*2si`, a narrow signed operand
   sign-extended into the scratch register first and an unsigned `I32` converted
   as its zero extension's 64 bits; the precisions convert by `cvtss2sd` and
-  `cvtsd2ss`, and a bitcast is `movd` or `movq`. A conversion to a floating value
-  zeroes its destination first, but a resize: `cvtsi2s*` writes its low element
-  alone, which would otherwise wait for the register's last writer. An unsigned
-  64-bit integer's conversions, whose values past `INT64_MAX` no single
-  conversion takes, are sequences of the fixed-register path's room
-  (`TIER1_RULE_FLOAT_CONVERT_WIDE`, through the scratch registers alone). To a
-  floating value, the source converts as a signed value where its sign bit is
+  `cvtsd2ss`, and a bitcast is `movd` or `movq`. A signed 32- or 64-bit load
+  can feed `cvtsi2s*` directly. A float or double load can also feed the
+  precision-changing `cvtss2sd` or `cvtsd2ss` directly, retaining the
+  dependency-breaking zero before the conversion. A float or double load can feed `cvtts*2si` directly
+  for signed 32- or 64-bit results and unsigned 32-bit results. The latter uses
+  the 64-bit destination. A conversion to a floating value
+  zeroes its destination first, and so does a resize into another register
+  than its operand's (#3308; in place the zero would clobber the operand):
+  `cvtsi2s*`, `cvtss2sd` and `cvtsd2ss` write their low element alone, which
+  would otherwise wait for the register's last writer. An unsigned
+  64-bit integer's conversions use the fixed-register path
+  (`TIER1_RULE_FLOAT_CONVERT_WIDE`). For integer to floating, an output target
+  admitting the unsigned qword register form uses `xorps` followed by
+  `vcvtusi2ss` or `vcvtusi2sd` with MXCSR rounding. There, a single-use load of
+  the integer folds into that instruction's memory form after the same zero
+  (#3767, `TIER1_RULE_FLOAT_CONVERT_LOAD` with an 8-byte `source_width`), by
+  the ordinary load-ordering proof. The plan decides that fold, from the output
+  target's two bits (`tier1_select_unsigned_qword_forms`, which the C driver
+  passes to `tier1_select_plan_verified`): the other targets' sequence below
+  reads its source five times, so a plan without the bits keeps the load in a
+  register, and a consumer whose target lacks the form refuses a plan that
+  folded it. On other targets the
+  source converts as a signed value where its sign bit is
   clear. Otherwise it is halved with its last bit kept as a sticky bit, so
   rounding the half rounds the source, then converted, and `paddq` or `paddd`
   adds 1 to the result's exponent. From a floating value, one truncation runs,
@@ -353,6 +576,24 @@ patterns are:
   and an integral one no inexact; the half's truncation raises invalid exactly
   where the value is 2^64 or more. A return moves its value into xmm0. Still
   refused: a select of floating values.
+- Floating machine-row loads (#2829, `TIER1_RULE_FLOAT_ROW_LOAD`): a one-record
+  arithmetic, minimum, maximum, square root or conversion row can take its
+  r/m argument from memory when that argument is a single-use load of exactly
+  the form's memory width and passes the ordinary load-ordering proof. The
+  original form and operand order stay fixed, including NaN payload priority,
+  signed-zero behavior and MXCSR exceptions. The remaining register input and
+  the folded address become the kernel's effective uses; frame objects and
+  direct symbols use the normal frame and relocation paths. The producer's
+  row metadata remains immutable, and the emitted-code certificate regenerates
+  the selected memory kernel. A legacy packed form also requires the load's
+  alignment proof: folding an unaligned load into its aligned memory operand
+  could introduce a fault. A scalar one-argument square root or conversion
+  clears its destination with `xorps` and uses that zero as its merge source,
+  whose upper lanes the scalar result does not expose. Refused: multi-record
+  rows, masked or explicit-rounding records, any loaded value also needed as a
+  register or merge input, and a full-vector load feeding a narrower scalar
+  intrinsic memory operand. Each admitted form still passes the output target's
+  allowlist; this rule does not substitute a different instruction.
 - Long double (#141): `F80`, the x87's, whose baseline values the CFG consumer keeps in
   frame objects of their own, 16 bytes each, one per value, and computes on the
   x87 stack between them, leaving it empty after each node, as Tier 0 does
@@ -361,7 +602,14 @@ patterns are:
   consumer reads them from the IR's operands' objects (`tier1_emit_cfg_x87`), and
   the plan marks them needed as it marks a pattern's values. The values are the
   other operands alone: a load's and a store's address, a conversion's integer
-  or floating operand. A constant stores its 10 bytes as immediates. A load and a
+  or floating operand. An F80 constant emits no records at its definition. Its consumer
+  uses `fldz` for positive zero and `fld1` for positive one at the original x87
+  waiting point. Other constants use a 16-byte mergeable, PC-relative literal.
+  Negative zero and exact normal binary32 values use `flds`.
+  Other values exactly representable as normal binary64 use `fldl`. A narrower
+  subnormal load could raise a denormal-operand exception. All remaining
+  encodings retain their ten bytes and use `fldt`. External stores and
+  outgoing arguments write all ten bytes. A load and a
   store are `fld` and `fstp` of them through the address; arithmetic loads both
   operands and `faddp` (`fsubp`, `fmulp`, `fdivp`) `st(1), st(0)`; a negation is
   `fchs`. A comparison is `fucomip` of the operands in the order that makes
@@ -393,37 +641,30 @@ patterns are:
   that st0 holds the first (`fld`). A long double argument whose call has ABI
   records takes its stack slots the same way.
 
-  After emission, `tier1_emit_cfg_x87_transfers` annotates canonical results
-  whose complete IR use list has exactly one occurrence. The shared
-  `x87_transfer.c` planner replaces an admitted private `fstpt`/`fldt` pair
-  with `fld st(0)`/`fstp st(0)`: the canonical result remains twice in the x87
-  registers until its consumer takes one copy. Both original waiting points
-  remain and all record indices, references and source/frame events stay
-  unchanged. The post scheduler pins these register transfers so a pending
-  exception cannot move across another effect when the memory operand goes
-  away. This removes the private memory round trip before a left-operand
-  consumer or a direct assignment without changing arithmetic order.
+  After emission, `tier1_emit_cfg_x87_transfers` identifies private transfers
+  whose complete IR use list has one occurrence. Both tiers use the same
+  planner. It replaces the private `fstpt` with `fst st(0)`, a store to a
+  full-width register, and the consuming `fldt` with `fxch st(i)`. Each
+  instruction still waits at its original position. The store retains the
+  architecture's floating-point store operation on raw inputs, including
+  signaling NaNs. The exchange places the operand at the top of the stack.
+  The post scheduler pins both instructions. See the FLD, FST/FSTP and FXCH
+  entries in the [AMD64 Architecture Programmer’s Manual, volume 5](https://docs.amd.com/api/khub/documents/w13cmcpL4f9MCT4WPN6eDg/content).
 
-  Each region has at most 64 original records and at most one live retained pair; the
-  complete physical depth, including both copies and intervening operations,
-  cannot exceed eight. An independent replay compares source snapshots,
-  operand identities, operations, private-home overlaps and exit depth before
-  publishing a region. The candidate scan has scalar and vector twins. Raw
-  F80 loads and constants retain their initial transfer because AMD's documented
-  signaling-NaN/unsupported-format store effects do not justify removing it.
-  Multiuse values, right operands under another live x87 value, conversions
-  with control-word changes, calls, inline assembly, volatile/atomic accesses,
-  control edges and unrecognized sequences retain the baseline. Frame homes
-  remain allocated for every fallback. Allocation failure drops this optional
-  plan and restores its scratch. The existing emitted x87 certificate refusal
-  remains; the transport replay does not claim decoded x87 certification.
+  Within a region of up to 64 records the planner simulates eight physical
+  x87 registers. Independent replay checks source snapshots, operand order,
+  observable stores, private-home overlaps and exit depth. If the full set
+  fails replay, the planner tries smaller sets. A sole phi use can consume the
+  result directly in an unconditional predecessor’s parallel copy. The copy
+  completes before the branch, with its original destination order. Calls, control edges and
+  environment observations end a region. Multiuse values and unrepresentable
+  permutations keep their homes. The proof preserves record indices for
+  branches, references and debug events.
 
-  `test-tier1-wide` adds exact transfer counts for direct stores, arithmetic
-  chains, repeated operands, right operands and volatile stores.
-  Its shared-helper fixtures reject mutated operations, stack indices,
-  source accesses, missing stores, false eligibility and hidden private-home
-  reads; depths eight and nine and guarded scalar/vector tails are checked.
-  Runtime speedup and full raw-load retention remain separate acceptance work.
+  `test-tier1-wide` checks direct stores, arithmetic chains, repeated and
+  right operands, volatility, overlapping slots and depth overflow. The
+  checker driver compares result bytes and x87 status for raw encodings
+  against the original memory transfers and checks pending exception order.
 - Call arguments and parameters take their places by the System V classes
   (`tier1_select_next_place`, #141): the k-th integer or pointer in the k-th of
   the six general argument registers, the k-th floating value in xmm k of eight,
@@ -484,7 +725,20 @@ patterns are:
   bytes in an xmm register, or 32 or 64 in a ymm or zmm one where the target's
   registers are that wide, moved by `movups`, `vmovdqu` or `vmovdqu64`
   (`tier1_select_part_form`); and a struct's whose high eightbyte is padding,
-  which its copy keeps as padding. A result in registers comes back as parts in rax and rdx or xmm0
+  which its copy keeps as padding. A record SSE, SSEUP of a size no vector
+  register has (#2113, #2798) holds its payload there, `<size / 8 x double>`:
+  a 17–23-byte record's first 16 bytes in an xmm register, and past them its
+  size rounded down to 8 in the ymm or zmm register LLVM widens it to, a part
+  of its payload's bytes in its register's width (`tier1_select_part_width`).
+  Its loads from and stores to an object of the record's size are Tier 0's
+  pieces, which stay inside it (`tier0_payload_load`, `tier0_payload_store`:
+  a call's result, a zmm argument's load into zmm16 and on, the function's own
+  result); its staging slots and a parameter's copy are as wide as its
+  register, which they move whole. A `PAYLOAD` stack slot, which holds the
+  payload alone, is a part of the payload's bytes with no register: a call
+  copies those bytes into it, and the entry copies the slot whole into the
+  parameter's copy through the vector scratch register.
+  A result in registers comes back as parts in rax and rdx or xmm0
   and xmm1 (`tier1_select_result_parts`, eightbyte 1 alone with `HIGH`), and
   one of the memory class through the hidden pointer (up to 4,096 bytes for a
   function's own, which its return copies). An aggregate parameter's value is
@@ -501,10 +755,11 @@ patterns are:
   the stack while a general register is free), since a call without them would
   place that address in the next general register. Refused: a result LLVM
   demotes to a hidden pointer (`DEMOTED`), which only a vector type makes. A call's parts in registers take staging
-  slots of 8 bytes, a whole vector register's its bytes'
-  (`tier1_select_part_slots`), but a 64-byte vector's, which waits in
-  zmm16 and on instead (#141, `tier1_select_part_in_zmm`: Tier 1 allocates no
-  register past xmm15, and only an AVX-512F target passes a zmm one), so that a
+  slots of 8 bytes, a whole vector register's its register's bytes'
+  (`tier1_select_part_slots`, a payload's too, #2798), but a zmm register's
+  (a 64-byte vector's, or a 40-, 48- or 56-byte payload's), which waits in
+  zmm16 and on instead (#141, `tier1_select_part_in_zmm`: the CFG consumer
+  reserves the call's staging span before allocation, and only an AVX-512F target passes a zmm one), so that a
   call takes all eight of its vector registers' 64-byte vectors. Up to 14
   staging slots use the red zone. If any call needs more, the CFG consumer
   reserves one frame object sized for the largest call (#1450), with a
@@ -519,10 +774,17 @@ patterns are:
   below rsp, so its use needn't be required: a call may pass more aggregates than
   its first allocation gives its uses registers. The consumer stores an
   aggregate result's parts into the result object, the call's into operand's
-  frame object, byte for byte, and points rdi at it for a hidden pointer. A
+  frame object, byte for byte, and points rdi at it for a hidden pointer. An
+  into operand that is a pointer value, no frame object's address (a call that
+  passes its function's own hidden pointer on, #2820), is the call's last
+  effective use, after an indirect call's callee, which the call's general moves
+  put in rdi; `test-tier1-emit`'s code certificate fixtures run such a call
+  natively and refuse its move into rdi left out. A
   return loads the parts staged below rsp (the frame stays out of the red zone),
-  or copies the bytes through the hidden pointer that the entry stored, which
-  rax returns.
+  but a whole register's part (a split vector's, and since #3299 a whole
+  eightbyte's) straight from the result's address, the address's own register
+  last (`tier1_select_result_order`), or copies the bytes through the hidden
+  pointer that the entry stored, which rax returns.
   `test-checker-driver`'s overflow-staging fixture cross-links four, five,
   eight and nine vector arguments, mixed integer aggregate parts, repeated
   values, and dynamic and indirect callers with clang. Both v3 and v4 policies,
@@ -569,8 +831,8 @@ a value known to be 0 or 1 and the constant 0, is the condition's `and` with tha
 value, and one between the constant 1 and such a value its `or`: clang's
 integers for `c && x` and `c || y`, where a select is a `test` and a `cmov`.
 Where the condition is a comparison that only the select reads, #2676's `cmp`
-and `cmovCC` (above) folds it instead and wins munch's rank: it needs no
-`setcc` for the condition, one record fewer than the `and`.
+and `cmovCC` (above) fold it. This saves the `setcc` that the `and` form
+needs to materialize the condition.
 
 ### Proven upper bits (#1219)
 
@@ -726,7 +988,9 @@ negative bypass paths and unsafe unsigned bounds.
 
 Comparisons used by a branch or a select alone do not produce `setcc`. A
 branch's comparison and conditional jump are consecutive records, and a
-select's comparison, `mov` and `cmov` (#2676). A comparison producing a value uses
+select's comparison, `mov` and `cmov` (#2676), an ordered floating one's
+`ucomis`, `mov` and `cmov` (#2791), and a floating `==` or `!=`'s `ucomis`,
+`mov`, `cmovne` and `cmovp` where its values don't recur through it (#2922). A comparison producing a value uses
 canonical 32-bit storage and `setcc`. An independent destination is cleared with
 `xor` before `cmp`/`test`; an aliased input is read by the comparison first, then
 `mov r32, 0` clears the destination while preserving the flags. A floating
@@ -819,11 +1083,13 @@ a nonterminal's derivation from an operator and its children's nonterminals, or
 from another nonterminal, at the structural cost below; a pattern stands for one
 candidate kind of `tier1_select_candidates`, an inner one (an address's piece,
 an immediate, a scaled index, a truth value's link) folding into its root's. Its
-eighteen nonterminals are a statement, a register, the constants' classes (an
+twenty-one nonterminals are a statement, a register, the constants' classes (an
 immediate, a lea's scale, a power of two, 3, 5 or 9, a shift's count, zero, a
 disp32), a load a consumer folds, a shift a lea scales, addresses without an
-index and with one, an index, and the comparisons a branch, a select (#2676)
-or a truth value takes, integer and floating, and their zero extensions.
+index and with one, an index, the comparisons a branch, a select (#2676)
+or a truth value takes, integer and floating, their zero extensions, an
+ordered floating comparison itself, which its `i1` copy takes (#2791), and a
+floating `==` or `!=` a select takes and one itself (#2922).
 
 `tier1_select_initialize` compiles the grammar into state tables once, by burg's
 algorithm: a state is each nonterminal's cheapest rule and its cost, normalized
@@ -856,23 +1122,20 @@ uses. The passes are:
    single user past no barrier, whether an address's displacement fits 32 bits);
    and its visible children, those a pattern may fold (a tree child, a constant,
    or a frame object's address in its block or the entry block), any other operand
-   being the register leaf's state. A frame object's address, and an address
-   whose constant index or offset doesn't fit 32 bits, take the scalar rule;
+   being the register leaf's state. Frame objects and addresses outside the displacement range
+   retain the materialized base or index needed by their encoding;
 2. labels: each node's state, a table lookup on its operator and its children's
    representers; vector gathers visit one depth level at a time, every visible
    child at a lower one;
 3. rules: each node's rule for its goal, a statement's or a register's;
-4. patterns: the node's candidate of its rule's kind, which
-   `tier1_select_candidates`' walks fill (`tier1_burs_pick`). A node of an
-   operator the grammar doesn't cover (calls, phis, floating arithmetic, masks
-   and the rest) takes maximal munch's, made for every such node in the levels'
-   order, so that a node is refused at one place; the covered nodes' patterns are made as the walk below needs them. A rule whose candidate the walks didn't make (a
-   walk past `BUSTER_TIER1_SELECT_WALK`) takes munch's too.
+4. patterns: `tier1_select_candidates` fills the legal encodings for the root.
+   The goal rule selects among them, including walked addresses, comparisons,
+   conversions, branches, calls, masks and vector arithmetic. The selector checks
+   operations that can be unsupported in dependency order and constructs other
+   patterns as the emission walk needs them.
 
-The cover is the cheapest the grammar has for each tree, and the grammar has
-every candidate the generator makes for the operators it covers, so it is never
-costlier than munch's in the grammar's cost. That cost is each pattern's
-structural bound on its records, not the records the consumer writes: an
+The cover minimizes the grammar cost for each tree. Each pattern's cost is
+a structural bound on the number of records it can emit. An
 `add`, `and`, `or` or `xor` from memory costs 2, a `sub` 3 for its scratch
 copy, and an `imul` 3 with its immediate form's penalty. An addition of a load
 costs 2 both ways, as the load and a `lea` of two registers and as an `add` from
@@ -895,8 +1158,8 @@ its 2,602 functions); on Lua 5.4.8's 34 sources with its Makefile's
 `-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX`, 76,475 against 76,681 (76,124
 against 76,332 without the two defines). "Remaining acceptance" below compares
 the vector path at two earlier heads (#1117's post-merge review).
-On Lua 5.4.8's 1,081 functions as `--tier1` plans them, 80,411 of 98,565 nodes
-take their rule's candidate and 42 munch's.
+In that earlier Lua 5.4.8 comparison, `--tier1` planned 1,081 functions.
+Of 98,565 nodes, 80,411 selected their rule's candidate and 42 used maximal munch.
 
 A reverse node pass then marks what the code computes:
 the nodes with an effect (stores, calls, terminators, volatile loads), the
@@ -905,22 +1168,15 @@ or division the optimizer kept for the fault it may raise), and each value a
 marked node's chosen pattern reads. Every other node is covered, its users'
 patterns computing it themselves: a constant as an immediate, a load as a
 memory operand, an address as a displacement, a truth value's chain as a
-comparison, however deep their walks went (#140). A pattern's `fold_count` is
-only maximal munch's rank. An iterative pass publishes the effective-use CSR.
+comparison, however deep their walks went (#140). A pattern's `fold_count` counts the nodes it computes itself. An iterative pass publishes the effective-use CSR.
 There is no recursive tree walk or speculative input load.
 
-Maximal munch remains a separate test reference and the fallback outside the
-grammar. It ranks candidates by coverage and a switch's rule
-priority, independently of the BURS costs and tables. The tests execute its
-cover and the costed cover against the original IR, require the costed cover's
-estimate to be no higher than the reference's, and fold every costed cover the
-fixtures select into a digest frozen while both host paths still agreed
-(`BUSTER_TIER1_SELECT_TEST_PLAN_DIGEST`, #2924): a change to any cover shows there. Both algorithms
-prefer `lea` for multiplication by 3, 5 and 9, and a shift for a power of two
-under #1217's immediate-`imul` penalty. A division by a register ranks below
-every constant-divisor rule even when the constant has other uses and does not
-count among the folds, as the costed cover, whose `TIER1_RULE_DIVIDE` costs 8
-against the others' 1, 2, 5 and 7, always did.
+The IR fixtures freeze each node's ordered candidate rules and the index selected
+by the previous implementation. The selector tests also freeze the costs and
+effective uses of 5,957 full plans, execute the selected code against an
+independent IR interpreter, and check the structural cost against the emitted
+patterns. The floating select fixtures check fusion at loop recurrences.
+The constant-divisor fixtures include constants shared by two divisions.
 
 The current cost is a **structural upper bound on record count**, including
 possible copies and operand-overlap repairs. It is not a measured latency,
@@ -1117,7 +1373,7 @@ allocation fragments, frame, records and spill/reload/rematerialization counts.
 All failure paths restore both arenas and preserve the result object. Transition
 events use count/prefix/fill CSR over bounded machine positions. Their ordered
 stores and copies are scalar emission work; the existing liveness, allocation,
-frame and rematerialization producers retain their vector/scalar paths. No
+frame and rematerialization producers are unchanged. No
 compile-time speedup is claimed for adding this consumer.
 
 ## AVX-512's masks (#179)
@@ -1179,8 +1435,19 @@ whose dead definitions read the marks. A mask recipe would need its own `kxor`,
 don't touch a mask, which keeps its opmask register across the sequence; their
 saves take the general call-save rows, before the masks' own.
 
-`test-tier1-masks [--seed N] [--print]` (`tier1_masks_test.c`) takes
-hand-written IR of masks through this path: each fixture is a function of a
+`test-tier1-masks [--seed N] [--print] [--fixtures DIR]` (`tier1_masks_test.c`)
+takes hand-written IR of masks through this path. The fixtures are runtime data
+(#2053): `tests/tier1/masks/` holds `catalog.tsv` and one `.ir` file a case,
+read from `tests/` under the working directory or `--fixtures DIR`, so that
+editing or adding a case rebuilds nothing. The catalog's first line is
+`buster-fixtures v1 tier1-masks`; each case is a line of ID, FILE, FLAGS and
+NAME, tab-separated, its flags `Tier1MasksFixture`'s fields (`count=N`,
+`spills`, `v3`, `rows=N` and the others the test file lists) and its C model
+and preparation by name (`model=NAME`, `prepare=NAME`), which stay compiled.
+A missing or malformed catalog, a missing file, a repeated ID or file, an
+unknown flag or name, a file no line names or an empty catalog fails the run,
+and no case runs. The refusals take the catalog's first case, "logic at every
+width". Each fixture is a function of a
 pointer to a 256-byte buffer, and of a count where it loops, that loads masks of
 every width from the buffer's first half and stores masks into its second half
 (the IR has no mask argument or result, and no conversion between a mask and an
@@ -1221,15 +1488,16 @@ And the refusals: a vector result at selection, a mask's `select` at
 selection, and at emission the baseline target (no opmask form) and AVX512F alone
 for the four widths (no `kandb`, `kmovd` or `kmovq`), where a function of word
 masks alone is taken; and each width's `kmov` forms, none for a width no mask
-has. `--print` prints each fixture's records by the vector path, as GNU as reads
+has. `--print` prints each fixture's records, as GNU as reads
 them.
 
 
 ## Vectors (#141)
 
 The IR's vectors, `v4i32`, `v8i32` and `v16i32` (#732), are the vector class's,
-as the floating values are: xmm0 to xmm14, xmm15 the class's scratch, a node's
-register its location's low four bits. Their rules (`TIER1_RULE_VECTOR`, its kind
+as the floating values are. xmm15 is the class's scratch; true vector values
+may also take registers 16 to 31 when their selected forms and transport qualify
+them (#3625). A node's register is its location's low five bits. Their rules (`TIER1_RULE_VECTOR`, its kind
 in the pattern's `scale`) are AVX-512's EVEX forms at the vector's width, 16, 32
 or 64 bytes, the xmm, ymm or zmm one (`tier1_select_vector_forms`):
 
@@ -1240,7 +1508,7 @@ or 64 bytes, the xmm, ymm or zmm one (`tier1_select_vector_forms`):
 | `vconst` of one lane in all | `SPLAT` | `mov r11d, imm32` and `vpbroadcastd x, r11d` |
 | a `vconst` whose quadwords are one value, at an EVEX target | `CONSTANT` | the quadword into the scratch general register by the shortest `mov` that holds it and `vpbroadcastq` from it (`tier1_emit_cfg_vector_constant`, #2744's step 1: `_mm512_set1_epi64(63)`) |
 | any other `vconst` | `CONSTANT` | its literal's load, `vmovdqu32` of `[rip + literal]` (`tier1_emit_cfg_vector_constant`, #2744's step 2; "The literal pool" below) |
-| `copy` | `COPY` | `vmovdqa64` (`movaps` for 16 bytes), none where allocation gave both one register |
+| `copy` | `COPY` | `vmovdqa64` (`movaps` for 16 bytes between low registers), none where allocation gave both one register |
 | `add`, `sub`, `mul`, `and`, `or`, `xor` | `BINARY` | `vpaddd`, `vpsubd`, `vpmulld`, `vpandq`, `vporq`, `vpxord`: three operands, the destination any register |
 | `not` | `NOT` | `vpternlogd x, a, a, 0x55`, the complement of its third operand |
 | `vcmp` | `COMPARE` | `vpcmpd k, a, b, imm` (`vpcmpud` for an unsigned predicate) into the mask's opmask register |
@@ -1248,7 +1516,92 @@ or 64 bytes, the xmm, ymm or zmm one (`tier1_select_vector_forms`):
 | `vselect m, op(a, b), w` of an `add`, `sub`, `mul`, shift, floating operation or `lane_op` only the select reads, at its lanes (#1840) | `MASKED_BINARY` | the operation's EVEX form under `k`: `vpaddd x{k}, a, b` merging into `w`, which `x` takes first by a `vmovdqa64` unless it holds it (xmm15 keeping an operand that move would overwrite), or `vpaddd x{k}{z}, a, b` where `w` is a zero vector |
 | the same at other lanes ([the SIMD IR guide](ir-simd.md)'s "Lanes") | `BINARY`, `COMPARE`, `SELECT` | the lanes' forms (`tier1_select_lane_forms`, `_compares`, `_blends`): `vpaddb` to `vpaddq`, `vpsubb` to `vpsubq`, `vpmullw`, `vpmullq`, `vpsllvw` to `vpsllvq`, `vpsrlv*`, `vpsrav*`, `vaddps` to `vdivpd`; `vpcmp[u]b` to `vpcmp[u]q`, `vcmpps` and `vcmppd` (the rows' EQ_OQ, NEQ_UQ, LT_OS, LE_OS, GT_OS and GE_OS); `vpblendmb` to `vpblendmq` |
 | `load`, `store` | `TIER1_RULE_FLOAT_LOAD`, `_STORE` and their `_ADDRESS` folds | `vmovdqu32` at the width, the address folded as a floating value's |
+| paired local COPY's `load v4i32` (#2818) | `TIER1_RULE_FLOAT_LOAD` or `_ADDRESS`, `source_width = 8` | `movsd`, `movhps` at an SSE target; `vmovsd`, `vmovhps` at an AVX target, followed by the copy's ordinary 16-byte store |
 | `phi` | `TIER1_RULE_PHI` | none: its edges' moves |
+
+Packed floating add, subtract, multiply and divide can consume a single-use
+right-hand load directly (#2829). The two factors of an FMA keep their original
+order: a loaded second factor uses 132 or 231, and a loaded addend uses 213,
+with the first factor saved when allocation would overwrite it. This preserves
+the priority of distinct NaN payloads. For a 512-bit F32 FMA that reads its
+addend from the destination and reads the second factor from another address,
+the selector keeps the register form when only the factor can fold. Across
+four Zen 5 placements, folding that factor cost the unrolled SAXPY kernel
+2.46–4.86% more cycles. An eligible addend still folds into 213.
+Same-width packed i32/f32 conversions
+of 16 and 32 bytes can consume their input load too. A 64-byte conversion keeps
+its separate load: on the 9700X, #2743's `i32_to_f32` with the load folded into
+`vcvtdq2ps` ran 1–4% slower unrolled at every placement measured, and its
+rolled loop 26–28% slower where the loop crosses a 64-byte line. Each fold uses the existing same-block,
+single-use proof, moves across no intervening memory access, store, call or
+fence, and keeps the original address and access width. A legacy SSE target
+retains an explicit unaligned load before packed arithmetic or conversion;
+folding an arbitrary vector address into those legacy forms would introduce an
+alignment fault. VEX and EVEX use their unaligned memory operands directly.
+`test-tier1-emit` checks these plans and target records, and compares their
+native results and MXCSR flags with the ordered register forms across rounding
+modes, destination aliases, unaligned inputs and guard-page boundaries.
+In the BURS grammar the folded packed candidates are alternates of their roots'
+rules (`TIER1_BURS_ACTION_SIMD_ROOT`), which take the candidate of the rule's
+kind with the most folds. A precision change of a foldable load is classified
+`TIER1_BURS_OP_FLOAT_CONVERT_LOAD`, as the integer conversions are. The FMA's
+store back to its addend is found by a walk to its one use, which stops at the
+block's end, since the vectorized loop puts other nodes between the two.
+
+A paired local copy's marked load (`BUSTER_IR_COPY_PIECE`) reads two 8-byte
+halves so each can forward from a field store that built the local. The second
+load merges into the first's register. Both loads remain within one selected
+node, whose intrinsic cost is two; they never fold into another instruction's
+wide memory operand. Unpaired scalar pieces retain their ordinary folds because
+the provenance flag is not an access effect.
+
+The paired load's result stays in xmm0 through xmm14 because its selected
+legacy or VEX records cannot name an upper register. CFG vector locations are
+`32 + register`; an unused load's `NO_REGISTER` destination still performs both
+accesses into xmm15. VEX therefore
+suffices for both loads even at an AVX-512
+target, uses shorter encodings than EVEX, and uses the existing measured Zen 5
+rows. The destination store keeps its target's normal vector form. No new EVEX
+cost estimate or hardware measurement is required for these forms.
+
+`tier1_emit_cfg_kernel` resolves the frame base and displacement before
+expanding the node, so both load records use the final frame address, at offsets
+0 and 8. Selection leaves a symbol address in a register for a marked load;
+it does not create two relocations in a node whose symbol-reference handoff
+admits one. Displacement addition is checked before either half is emitted.
+`test-tier1-select` checks all low-register carriers, SSE/AVX/AVX-512 targets,
+indexed addresses and guard-page boundaries against byte copies, along with
+selection's metadata and scalar-fold behavior. The emitted-code certificate
+checks both halves through the same frame-aware regeneration as other nodes.
+
+### Upper vector registers (#3625)
+
+The CFG consumer starts with registers 0 to 31 except scratch register 15, then
+intersects each value's allowed set with its producer, every selected use and
+its spill, reload and full-width copy forms. `tier1_select_upper_vector_roles`
+expands the selected kernel with distinct upper probe registers and checks the
+actual encoded fields against the output target's allow-list. Legacy, VEX and
+`/is4` fields keep their values low. Scalar `F32` and `F64` values stay low too.
+AVX512F without VL qualifies only 64-byte transport; legacy and VEX targets
+retain the low set.
+
+Before allocation, the consumer reserves the union of the function's machine
+row fallback registers and 64-byte ABI argument staging registers. A row also
+checks that its scratch span overlaps no live allocated value. Functions with
+asm bodies retain the low set because `IrAsmBody.touched` describes only the
+low vector registers. Calls save and restore every live allocated vector at
+the function's full vector width, and phi copies retain that width. Register
+decoding preserves all five bits, including in instruction validation and the
+emitted-code certificate.
+
+`test-tier1-select` exercises upper destinations and aliasing at all three
+widths, including packed FMA where the destination, first input and addend
+share a register: both reads move to scratch before the destination takes the
+other input. `test-tier1-emit` compares more than 15 simultaneously live vectors
+against independent C expectations, including loops, phis, calls, machine rows,
+register 31 and allocation rollback. Certificate mutations reject narrowed
+transport, invalid registers and scratch collisions. Structural spill counts
+alone do not establish a runtime speedup.
 
 A masked operation (`tier1_select_masked_binary`) has four values: the
 operation's two operands, the mask and the passthrough `w` (`values[3]`, the
@@ -1422,7 +1775,8 @@ as any operand's): a row call isn't a call of a function's
 and it makes no frame a caller's. The selector takes a row Tier 0 places
 (`tier0_operation_valid`, which needs x86_semantics.c's tables), whose vector
 and floating roles fit: a row whose records name vector registers in EVEX forms
-alone has its vector roles in zmm16 and on, which no value takes, and its floating
+alone has its vector roles in zmm16 and on, whose fallback span is reserved
+before allocation, and its floating
 roles past them below 32; a row with a VEX or legacy form's vector register has
 its vector roles below 16, each that doesn't stay in place in a free register;
 and a row that names a
@@ -1595,7 +1949,7 @@ is k0.
 ## Asm bodies (#1839)
 
 A body call ([the IR guide](ir.md)'s "Asm bodies") is `TIER1_RULE_ASM`, its
-`immediate` the body's index, of no result: its block argument is the
+`immediate` the body's index: its optional block argument is the
 `stack_addr` of a frame object, which no register holds (no effective use, so the
 address is computed only where something else reads it), and its register
 operands (#2144, `IrAsmBody.passed`) are its effective uses, each in a register of
@@ -1604,6 +1958,10 @@ block out). The selector takes a body whose block is a `stack_addr`, which touch
 none of rsp, rbp and r15, and whose register operands are an `i32`'s, an `i64`'s
 or a `ptr`'s in a general register but the scratch r11, or a `float`'s or a
 `double`'s in xmm0 to xmm14, each register once (`tier1_select_asm_supported`).
+Its scalar results use the same register classes and widths, excluding r11 and
+xmm15, which the parallel moves need as scratch registers. The call returns the
+primary result and `IR_ASM_RESULT` nodes project the others; these projections
+select `TIER1_RULE_ASM_RESULT`, with no effective machine use or later records.
 Like a row call it is no call of a function's: no outgoing area. Only the CFG
 consumer takes it (`tier1_emit_cfg_asm`), which writes, at the node's definition
 phase:
@@ -1619,8 +1977,27 @@ phase:
 3. the body's records, each that addresses the operand block
    (`BUSTER_TIER0_ASM_BLOCK`) addressing the block's frame object from the frame's
    base register, its own branches the function's branches to their records (one
-   to the body's end the first restore's), sized with the function's;
-4. the loads back.
+   to the body's end the first result capture's), sized with the function's;
+4. every result's capture (`tier1_emit_cfg_asm_results`): stores from its fixed
+   register into a spill slot first, then a parallel copy per register class;
+5. the loads back.
+
+All result intervals start at the producer's definition phase, even when pure
+instructions or another call occur before a projection's IR position. Each
+result hints its own fixed register, but does not require an allocation register
+at definition: the emitter can store it directly into its initial spill slot.
+The other results stay available while the copies resolve cycles, and no restore
+can overwrite a result before it is captured. A result's interval does not count
+as crossing the body that defines it.
+
+The body's retained labels travel to `Tier1EmitResult.asm_label_records` and
+`asm_label_names`, then the C driver's `EmittedCode`: their offsets name the
+template's exact records, including the next-record boundary of an empty
+body. `asm_ranges` retains each body's emitted record range. Post scheduling
+puts a boundary at every record in those ranges, preserving template order
+while scheduling the surrounding C code. An asm goto's eax result is its exit
+number; the following typed dispatch is ordinary IR control flow, with no
+helper call. Named bodies are not inlined, and the unroller refuses all calls.
 
 The general registers it touches are its fixed registers
 (`tier1_select_node_fixed`), so that the frame gives them call-save rows where a
@@ -1640,11 +2017,24 @@ around itself each time it runs; a phi's web keeps out of every body's registers
 any member crosses. If that allocation fails, the first stands and the saves
 stay. The code's certificate (`--verify`) places and compares the body's records,
 its own branches among them, reads its register operands in their registers, and
-kills the registers it touches ([the certificate guide](tier1-certificate.md)'s "Asm
-bodies").
+kills the registers it touches and defines all the results in their declared
+registers before checking the captures ([the certificate guide](tier1-certificate.md)'s
+"Asm bodies"). `tier1_asm_result_test.c` exercises six mixed integer and floating
+results, both scalar widths and primary register classes, with a division between
+the producer and projections. Constrained masks force initial spills, and native
+execution checks an independent integer oracle.
 
-Registers outside `touched` hold no value across the node: the allocator gives
-values xmm0 to xmm14 alone (xmm15 is the vector class's scratch within a node,
+A whole assembled unit uses a body's opaque reserved span
+(`IrAsmBody.opaque`). Final emission replaces it with aligned bytes and rebases
+the unit's symbols and fixups into the containing function. Its hidden label
+anchor also prevents duplication. Such a function skips post scheduling and
+reports `opaque-asm` instead of claiming emitted-code certification of the
+placeholder records; the allocation certificate remains enabled. The
+[inline assembly guide](c-inline-assembly.md)'s "Templates that take directives"
+describes the effects gate, final layout and remaining helper boundaries.
+
+Registers outside `touched` hold no value across the node: a function with an
+asm body keeps its vector values in xmm0 to xmm14 (xmm15 is the class's scratch within a node,
 zmm16 and on a row's or a call's staging within a node), and the x87 stack is
 empty after every node (`tier1_emit_cfg_x87`), so a template may use all eight
 of its slots. The masks live in the opmask registers its records write
@@ -1662,9 +2052,9 @@ Some bodies keep their function on Tier 0, which then compiles it whole:
 
 ## Tests and benchmark
 
-`test-tier1-select` checks identical scalar/vector costed plans and emitted
-records, plus an independent maximal-munch reference. All three execute in a
-child process against the original IR. Its independent arithmetic/IR oracles cover
+`test-tier1-select` checks frozen plans and emitted records. Its execution
+fixtures compare the generated code against an interpreter of the original IR
+on 64 operand samples per function. Its arithmetic and IR oracles cover
 constant boundaries, aliasing registers, shifts, signed/unsigned comparisons,
 selects, addresses, exact memory access widths, volatile loads, intervening
 stores and multiply-used loads. Failure tests distinguish invalid IR,
@@ -1684,31 +2074,23 @@ every scale, among them pairs past it whose sum fits. On each function
 (`tier1_burs_check_function`) each visible child must be the node's own earlier
 operand, every node's state and rule must hold their equations, and every node
 of a class the grammar covers must have a candidate; the classes themselves the
-frozen plan digest checks. The same check
-runs on every function `test-tier1-pipeline` plans and every function
-`benchmark-tier1-select-source` selects, outside its time, where a difference
-fails the benchmark. `test-tier1-pipeline` also replans each function through
-the other host path and compares patterns, coverage, working costs and effective
-uses field by field. The independent maximal-munch reference builds children
-first, so its `costs` column contains complete subtree costs; the selector test
-checks those against the definition worked out from the function alone
-(`tier1_select_test_plan_costs`). Both production paths keep the previous costed
-path's lazy working costs: when a pattern is built before its children, their
-costs are left out. Nothing reads this column after the plan. There is no new
-subtree recomputation pass; historically that pass took selection on the frozen
-`sqlite3.c` from 222.9 core cycles per IR instruction to 241.3 on the 9700X
-(`Tier1SelectPlan`'s header).
+frozen plan digest checks. The repository IR fixtures also freeze each node's
+ordered candidate kinds and selected index. Each function contributes one
+ordered digest, so directory traversal order is immaterial.
+
+The grammar checks run on every function that `test-tier1-pipeline` plans.
+They also run outside the timed portion of `benchmark-tier1-select-source`.
+The pipeline compares the plans returned by the verifying and preverified
+entry points field by field, including coverage, costs and effective uses.
+The selector test checks that the plan's estimated cost sums the intrinsic
+costs of the retained patterns. Its working subtree costs include children
+already built when the parent was selected.
 
 `test-checker-driver` compiles the #1395 arithmetic, address and load-add-loop
-regressions through `--tier1` and `--tier1 --scalar` for the same baseline
-target, with and without rematerialization. Every fixture function must select
-through Tier 1, the complete object files must be byte-identical, and each
-linked object must print the independent Clang build's output. Baseline-host
-builds exercise the scalar production route; native builds exercise both kernel
-routes when their host supports the full vector path. A parameter-free leaf
-with four volatile loads isolates unrestricted register allocation from phi
-ordering. Both production allocators now use the same level-rule policy; the
-independent scan remains a test reference ([allocation guide](tier1-allocation.md)).
+regressions for the same target with and without rematerialization. The
+fixtures check complete object bytes and compare linked output with Clang.
+A parameter-free leaf with four volatile loads exercises unrestricted register
+allocation independently of phi ordering. [Allocation guide](tier1-allocation.md)
 
 `test-tier1-select --manifest` writes CSV with separate origins for actual
 `plan` emission, direct `expansion` fixtures and test `wrapper` records. Every
@@ -1725,7 +2107,7 @@ complete function's records the same way.
 `test-tier1-emit` executes real pressure plans through liveness, allocation,
 frame planning, fragment emission, branch sizing and encoding. Original
 32/64-bit fixtures keep up to 600 values live with only three allocatable
-registers. Both paths run against an independent integer oracle with stored
+registers. They run against an independent integer oracle with stored
 values and with rematerialized constants, fixed/red-zone/frame-pointer frames,
 and stack probes. Independent allocation verification checks the produced
 fragments. Failures cover target denial, scratch-register conflicts, capacity
@@ -1754,22 +2136,20 @@ with constants rematerialized and not, and with every register and
 a few, against C's own division; both consumers must save values around the
 sequences.
 
-`benchmark-tier1-select [--steps N] [--functions N] [--only scalar|vector]
-[--after-scalar MS]` freezes original synthetic IR with a deterministic seed.
-Its chain, wide-frontier and live-pressure shapes report selection separately
-from the complete backend path: plan, selected-use liveness, required register
-positions, allocation, rematerialization recipes, frame planning, fragment and
-frame emission, branch sizing and encoding. Both rows select with the one
-selector (#2924); the scalar rows' emission and encoding take their twins, the
-encoder's the scalar one. Both paths are validated before timing. Samples alternate order, and report seven-sample
-medians of nanoseconds and invariant TSC ticks per IR instruction. TSC ticks
+`benchmark-tier1-select [--steps N] [--functions N]` freezes original synthetic
+IR with a deterministic seed. Its chain, wide-frontier and live-pressure shapes
+report selection separately from the complete backend path: plan, selected-use
+liveness, required register positions, allocation, rematerialization recipes,
+frame planning, fragment and frame emission, branch sizing and encoding, each by
+its one implementation (#2924). The pipeline is validated before timing. Samples
+report seven-sample medians of nanoseconds and invariant TSC ticks per IR
+instruction. TSC ticks
 are **not core cycles**. The output also reports actual record/code-byte counts,
 unknown model IDs, spill slots, stores, reloads, rematerialized copies, peak
 retained arena bytes and the maximum of liveness and transition scratch bounds.
 The latter is not a whole-pipeline peak-memory measurement.
 
-`benchmark-tier1-select-source [--only select] [--after-scalar MS]
-[preprocessor options] file...` (`tier1_select_source_benchmark.c`, #141) times
+`benchmark-tier1-select-source [preprocessor options] file...` (`tier1_select_source_benchmark.c`, #141) times
 selection on real C: every function `-c` compiles of the files, lowered, promoted
 and optimized as the C driver's `--tier1` takes it, with its dominance, outside
 the time; then `tier1_select_plan_verified` of each, as the driver plans it,
@@ -1777,14 +2157,12 @@ in 21 passes, as nanoseconds,
 core cycles, instructions and the throttle (PMCx1A0's umask 0x08, #199) per IR
 instruction and cycles per typed entry. A function a step before selection
 refuses, or selection refuses, is left out and counted; any other failure fails
-the command, which then reports no time. `--after-scalar MS` runs scalar integer
-work before each pass. Of the frozen `sqlite3.c`'s 2,668 functions, it selects the 2,666 that the driver's `--tier1-report` gives Tier 1 (478,163 IR
+the command, which then reports no time. Of the frozen `sqlite3.c`'s 2,668 functions, it selects the 2,666 that the driver's `--tier1-report` gives Tier 1 (478,163 IR
 instructions).
 
 Run each build, test and measurement on the approved 9700X under its shared
 `~/buster-fast-bench/exclusive.sh` lock, with owner/title/link metadata; pin each
-benchmark to CPU 2. Use separate fresh processes for sustained `--only vector`
-and `--only vector --after-scalar 200`, and compare both against scalar runs.
+benchmark to CPU 2, and use a separate fresh process for each run.
 Local runs are diagnostic only. The current slice supplies the reproducible
 measurement path; it does not establish a performance gain.
 

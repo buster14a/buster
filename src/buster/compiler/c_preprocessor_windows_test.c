@@ -8,15 +8,15 @@
 // literals over many lines, line splices inside tokens and between them, "\r\n", lines longer than a window, literals
 // left open at a line's end, a byte order mark, and a comment or raw string left open at the file's end; with
 // identifiers that share long prefixes, so that refinement's candidates and new spellings come in every block. Each is
-// prepared whole by the vectorized kernels and by their scalar twins, which must agree too, and in windows of 1 byte to
-// 8 KB, in five language modes; sources of up to 96 KB give refinement many blocks of BUSTER_REFINE_BLOCK_TOKENS, which
-// the windows complete at every place. Each windowed preparation's line pages are checked against a count a byte at a
-// time; and sources with __LINE__ around the pages' starts are preprocessed as units (pp_test_window_units), which must
-// count from the pages and give the scalar twins' output. Files made by hand check the line ends at a query's end
+// prepared whole and in windows of 1 byte to 8 KB, in five language modes; sources of up to 96 KB give refinement many
+// blocks of BUSTER_REFINE_BLOCK_TOKENS, which the windows complete at every place. Each windowed preparation's line
+// pages are checked against a count a byte at a time; and sources with __LINE__ around the pages' starts are
+// preprocessed as units (pp_test_window_units), which must count from the pages and give the output of the unit
+// prepared whole, which counts from a cursor. Files made by hand check the line ends at a query's end
 // (pp_test_line_ends, #441): a "\r\n" counts at its '\n', so a query that ends at the '\n' counts no line end there.
 //
 // Layout: the random sources, the preparations and their comparison, the line pages, lines in units, the windows' cut
-// (pp_window_cut) against a byte-at-a-time one and on windows made by hand, the directives' places (pp_directive_places) against their twin, line
+// (pp_window_cut) against a byte-at-a-time one and on windows made by hand, the directives' places (pp_directive_places) against their source bits, line
 // ends at a query's end, and pp_test_windows.
 
 #include <stdint.h>
@@ -451,10 +451,10 @@ static void pp_window_test_unit_source(PPWindowTestText* text, uint64_t* random,
     pp_window_test_append(text, "\n");
 }
 
-// One run of pp_test_window_units: `path` preprocessed as a unit by the scalar twins, whole, or by the vectorized kernels
-// in windows of `window` bytes (0 for the default), printed with line markers by its kernels' printer into `*printed`
-// (`free` it). Leaves the run to release in `pp` (which `*ready` says) and its options' memory in `arena`.
-static bool pp_window_test_unit(const char* path, bool scalar, uint32_t window, InternTable* table, Preprocessor* pp, bool* ready, Arena* arena, char** printed,
+// One run of pp_test_window_units: `path` preprocessed as a unit, its file prepared in windows of `window` bytes (0 for
+// the default; UINT32_MAX prepares it whole), printed with line markers into `*printed` (`free` it). Leaves the run to
+// release in `pp` (which `*ready` says) and its options' memory in `arena`.
+static bool pp_window_test_unit(const char* path, uint32_t window, InternTable* table, Preprocessor* pp, bool* ready, Arena* arena, char** printed,
                                 size_t* printed_length)
 {
     char* arguments[] = { (char*)"-std=c17", (char*)path };
@@ -464,18 +464,10 @@ static bool pp_window_test_unit(const char* path, bool scalar, uint32_t window, 
     bool markers;
     *arena = arena_reserve(1ull << 20);
     bool result = arena->base != 0 && pp_parse_options(2, arguments, &options, arena, &input, &output, &markers);
-    options.scalar = scalar;
     options.window_bytes = window;
     *ready = result && intern_initialize(table) && pp_initialize(pp, &options, table);
-    if (*ready)
-    {
-        result = pp->vectorized == !scalar && pp->cache->prepare.vectorized == pp->vectorized;
-        // Exercise the window kernels by the request explicitly; production defaults are checked above.
-        pp->vectorized = !scalar;
-        pp->cache->prepare.vectorized = !scalar;
-    }
     result = *ready && result && pp_run(pp, path) && pp->errors == 0;
-    *printed = result ? pp_test_print(pp, !scalar, true, printed_length) : 0;
+    *printed = result ? pp_test_print(pp, true, printed_length) : 0;
     return *printed != 0;
 }
 
@@ -483,8 +475,8 @@ static bool pp_window_test_unit(const char* path, bool scalar, uint32_t window, 
 // `directory`. The file cache prepares its file and the unit's data copies the record (pp_copy_prepared). The vectorized
 // kernels prepare it in windows of several sizes: smaller than a line page, a page, a byte past one, and larger, and the
 // last source in the default windows. __LINE__, #line and -E's line markers then count from its line pages, which each
-// run's data of the file must have. The scalar twins prepare it whole and count from a cursor. Each run's output and the
-// text -E prints with line markers must be the scalar twins', byte for byte. Returns whether every run's are.
+// run's data of the file must have. A run that prepares it whole counts from a cursor, and each windowed run's output
+// and the text -E prints with line markers must be its, byte for byte. Returns whether every run's are.
 static bool pp_test_window_units(const char* directory, uint64_t seed)
 {
     static const uint32_t windows[] = { 1000, BUSTER_PP_LINE_PAGE_BYTES, BUSTER_PP_LINE_PAGE_BYTES + 1, 10000 };
@@ -511,13 +503,13 @@ static bool pp_test_window_units(const char* directory, uint64_t seed)
         char* printed[2] = { 0, 0 };
         size_t lengths[2] = { 0, 0 };
         const bool written = pp_test_write_file(path, (const char*)text.bytes);
-        const bool twin = written && pp_window_test_unit(path, true, 0, &tables[0], &runs[0], &ready[0], &arenas[0], &printed[0], &lengths[0]);
-        bool same = twin;
-        for (uint32_t w = 0; twin && w < (large ? 1u : BUSTER_ARRAY_LENGTH(windows)); w += 1)
+        const bool whole = written && pp_window_test_unit(path, UINT32_MAX, &tables[0], &runs[0], &ready[0], &arenas[0], &printed[0], &lengths[0]);
+        bool same = whole;
+        for (uint32_t w = 0; whole && w < (large ? 1u : BUSTER_ARRAY_LENGTH(windows)); w += 1)
         {
             const uint32_t window = large ? 0 : windows[w];
             const uint32_t bytes = window != 0 ? window : BUSTER_PP_WINDOW_BYTES;
-            bool ran = pp_window_test_unit(path, false, window, &tables[1], &runs[1], &ready[1], &arenas[1], &printed[1], &lengths[1]);
+            bool ran = pp_window_test_unit(path, window, &tables[1], &runs[1], &ready[1], &arenas[1], &printed[1], &lengths[1]);
             // The file's data in the run: its bytes are the source's, and windows prepared it.
             bool paged = false;
             for (uint32_t d = 0; ran && d < runs[1].data_count; d += 1)
@@ -527,10 +519,11 @@ static bool pp_test_window_units(const char* directory, uint64_t seed)
             }
             char label[64];
             snprintf(label, sizeof(label), "windows: unit %u, window %u", s, window);
-            const bool agrees = ran && paged && pp_same_streams(&runs[1], &runs[0], label) && lengths[0] == lengths[1] && memcmp(printed[0], printed[1], lengths[0]) == 0;
+            const bool agrees = ran && paged && pp_same_streams(&runs[1], &runs[0], label) && lengths[0] == lengths[1] && memcmp(printed[0], printed[1], lengths[0]) == 0 &&
+                                pp_kernel_digest_check(&runs[1], "windows", label);
             if (!agrees && !pp_test_quiet)
             {
-                printf("%s: %s\n", label, !ran ? "the run fails" : !paged ? "the file's data has no line pages" : "the output or its text with line markers isn't the scalar twins'");
+                printf("%s: %s\n", label, !ran ? "the run fails" : !paged ? "the file's data has no line pages" : "the output or its text with line markers isn't the whole file's");
             }
             same &= agrees;
             units += 1;
@@ -544,13 +537,13 @@ static bool pp_test_window_units(const char* directory, uint64_t seed)
             printed[1] = 0;
         }
         // The numbers that __LINE__ gave (pp_number_token's, which a macro made).
-        for (uint32_t t = 0; twin && t < runs[0].output.count; t += 1)
+        for (uint32_t t = 0; whole && t < runs[0].output.count; t += 1)
         {
             questions += runs[0].output.kinds[t] == C_TOKEN_NUMERIC_CONSTANT && (runs[0].output.flags[t] & BUSTER_PP_FROM_MACRO) != 0;
         }
-        if (!twin && !pp_test_quiet)
+        if (!whole && !pp_test_quiet)
         {
-            printf("windows: unit %u: the scalar twins' run fails\n", s);
+            printf("windows: unit %u: the run that prepares it whole fails\n", s);
         }
         failures += !same;
         if (ready[0])
@@ -563,7 +556,7 @@ static bool pp_test_window_units(const char* directory, uint64_t seed)
     }
     unlink(path);
     free(text.bytes);
-    printf("windows: %lu of %u sources differ as units (%lu windowed units; %lu __LINE__s in the scalar twins' outputs)\n", (unsigned long)failures,
+    printf("windows: %lu of %u sources differ as units (%lu windowed units; %lu __LINE__s in the whole files' outputs)\n", (unsigned long)failures,
            BUSTER_PP_WINDOW_UNIT_SOURCES, (unsigned long)units, (unsigned long)questions);
     return allocated && failures == 0;
 }
@@ -740,38 +733,52 @@ static uint64_t pp_window_test_cut_fixtures(uint64_t* checks)
     return failures;
 }
 
-// pp_directive_places against its twin: 0 to 300 words of every density (none, sparse, runs, more than 16 bits, all
-// ones), each output ending at a PROT_NONE page exactly where its places end, so that a store past them faults. Returns
-// the differences and adds the checks to `checks`.
+// The output must enumerate every set bit in order. Check each density from 0 to 64 in a noninitial word and mixtures
+// of words across group boundaries. Both the input and output end at guard pages so a loose load or store faults.
 static uint64_t pp_window_test_places(uint64_t* random, uint64_t* checks)
 {
     const uint64_t page_bytes = (uint64_t)sysconf(_SC_PAGESIZE);
-    // Room for 300 words of 64 places each, and a guard page.
-    const uint64_t room = (300 * 64 * sizeof(uint32_t) + page_bytes - 1) / page_bytes * page_bytes;
+    const uint64_t word_room = (300 * sizeof(uint64_t) + page_bytes - 1) / page_bytes * page_bytes;
+    const uint64_t place_room = (300 * 64 * sizeof(uint32_t) + page_bytes - 1) / page_bytes * page_bytes;
+    const uint64_t room = word_room + page_bytes + place_room;
     uint8_t* mapping = mmap(0, room + page_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    uint64_t failures = mapping == MAP_FAILED || mprotect(mapping + room, page_bytes, PROT_NONE) != 0;
-    static uint64_t words[300];
-    static uint32_t expected[300 * 64];
+    uint64_t failures = mapping == MAP_FAILED || mprotect(mapping + word_room, page_bytes, PROT_NONE) != 0 || mprotect(mapping + room, page_bytes, PROT_NONE) != 0;
     for (uint32_t word_count = 0; failures == 0 && word_count <= 300; word_count += word_count < 40 ? 1 : 13)
     {
-        for (uint32_t trial = 0; trial < 16; trial += 1)
+        uint64_t* words = (uint64_t*)(mapping + word_room) - word_count;
+        const uint32_t trials = word_count == 9 ? 16 + 65 : 16;
+        for (uint32_t trial = 0; trial < trials; trial += 1)
         {
             const uint32_t density = (uint32_t)(pp_window_test_random(random) % 6);
+            uint32_t count = 0;
             for (uint32_t w = 0; w < word_count; w += 1)
             {
                 const uint64_t r = pp_window_test_random(random);
                 const uint64_t s = pp_window_test_random(random);
                 words[w] = density == 0 ? 0 : density == 1 ? (r % 8 == 0 ? 1ull << (s % 64) : 0) : density == 2 ? r & s & pp_window_test_random(random)
                          : density == 3 ? r : density == 4 ? (r % 4 == 0 ? ~0ull : r % 4 == 1 ? 0 : r) : ~0ull >> (s % 64);
+                if (trial >= 16 && w == 8)
+                {
+                    words[w] = __builtin_rotateleft64(_bzhi_u64(UINT64_MAX, trial - 16), (unsigned)s);
+                }
+                count += (uint32_t)__builtin_popcountll(words[w]);
             }
-            const uint32_t count = pp_directive_places_scalar(words, word_count, expected);
             uint32_t* places = (uint32_t*)(mapping + room) - count;
+            if (count != 0)
+            {
+                memset(places, 0xFF, (size_t)count * sizeof(*places));
+            }
             const uint32_t vector = pp_directive_places(words, word_count, places);
-            const bool same = vector == count && memcmp(places, expected, (uint64_t)count * sizeof(uint32_t)) == 0;
+            bool same = vector == count;
+            for (uint32_t i = 0; same && i < count; i += 1)
+            {
+                const uint32_t place = places[i];
+                same = place / 64 < word_count && ((words[place / 64] >> (place % 64)) & 1) != 0 && (i == 0 || places[i - 1] < place);
+            }
             *checks += 1;
             if (!same && failures < 4 && !pp_test_quiet)
             {
-                printf("windows: the places of %u words of density %u: %u places, %u a bit at a time, or they differ\n", word_count, density, vector, count);
+                printf("windows: %u words, trial %u, density %u: returned %u places for %u set bits, or places differ\n", word_count, trial, density, vector, count);
             }
             failures += !same;
         }
@@ -1021,6 +1028,77 @@ static bool pp_test_line_ends(void)
 // ---------------------------------------------------------------------------------------------------------------------
 // pp_test_windows
 
+// Only the first and last bitmap pages need storage to check the end of the token ID space.
+static uint64_t pp_window_test_last_line_word(uint64_t* checks)
+{
+    const uint64_t last_word = UINT32_MAX / 64;
+    const uint64_t bytes = (last_word + 1) * sizeof(uint64_t);
+    uint64_t* lines = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (lines == MAP_FAILED)
+    {
+        return 1;
+    }
+    const uint32_t begin = UINT32_MAX & ~63u;
+    lines[0] = 1;
+    lines[last_word] = UINT64_C(1) << 61;
+    const bool found = pp_next_line(lines, UINT32_MAX, begin) == begin + 61;
+    const bool exhausted = pp_next_line(lines, UINT32_MAX, begin + 61) == UINT32_MAX;
+    const bool last = pp_next_line(lines, UINT32_MAX, UINT32_MAX - 1) == UINT32_MAX;
+    munmap(lines, bytes);
+    *checks += 3;
+    return !found + !exhausted + !last;
+}
+
+// Whole files and lexer windows now publish the same table. Check its columns against fixed token positions.
+static uint64_t pp_window_test_whole_directives(uint64_t* checks)
+{
+    static const uint32_t lengths[] = { 0, 66, 127, 128, 129, 511, 512, 513, 1024, 1025 };
+    Arena arena = arena_reserve(1024 * 1024);
+    if (arena.base == NULL)
+    {
+        return 1;
+    }
+    uint64_t failures = 0;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(lengths); i += 1)
+    {
+        const uint32_t n = lengths[i];
+        uint8_t kinds[1025] = { 0 };
+        uint32_t values[1025] = { 0 };
+        PPFileData data = { .kinds = kinds, .values = values, .token_count = n };
+        const uint32_t positions[] = { 0, 31, n >= 2 ? n - 2 : 0 };
+        const uint32_t names[] = { C_NAME_IF, C_NAME_ELSE, C_NAME_ENDIF };
+        const uint8_t directives[] = { PP_DIRECTIVE_IF, PP_DIRECTIVE_ELSE, PP_DIRECTIVE_ENDIF };
+        const uint32_t ends[] = { 15, positions[2], n };
+        const uint32_t next[] = { 1, 2, BUSTER_PP_NONE };
+        if (n != 0)
+        {
+            kinds[15] = C_TOKEN_NUMERIC_CONSTANT | BUSTER_C_TOKEN_START_OF_LINE;
+            kinds[16] = C_TOKEN_HASH;
+            for (uint32_t d = 0; d < 3; d += 1)
+            {
+                kinds[positions[d]] = C_TOKEN_HASH | BUSTER_C_TOKEN_START_OF_LINE;
+                kinds[positions[d] + 1] = C_TOKEN_RAW_IDENTIFIER;
+                values[positions[d] + 1] = names[d];
+            }
+        }
+        arena.length = 0;
+        bool valid = pp_directive_table(&arena, &data) && data.directive_count == (n == 0 ? 0 : 3) && data.note_count == 0 && data.guard == 0;
+        for (uint32_t d = 0; valid && d < data.directive_count; d += 1)
+        {
+            valid = data.directive_hash[d] == positions[d] && data.directive_end[d] == ends[d] &&
+                    data.directive_kind[d] == directives[d] && data.directive_next[d] == next[d];
+        }
+        *checks += 1;
+        if (!valid)
+        {
+            fprintf(stderr, "whole-file directive table differs at %u tokens\n", n);
+            failures += 1;
+        }
+    }
+    arena_release(&arena);
+    return failures;
+}
+
 // BUSTER_PP_WINDOW_TEST_SOURCES sources from `seed`, each in one of five language modes (with C's raw strings and
 // without, digit separators or not, without "//" comments and digraphs, and with literal prefixes to split), prepared
 // whole by both kernels and in windows of several sizes, each window's line pages against a count a byte at a time.
@@ -1034,18 +1112,18 @@ static bool pp_test_windows(uint64_t seed)
         { .standard = 1989, .gnu = false },
         { .standard = 1999, .gnu = true },
     };
-    static PPWindowTestRun runs[3];
+    static PPWindowTestRun runs[2];
     PPWindowTestText text = { .bytes = malloc(BUSTER_PP_WINDOW_TEST_CAPACITY), .capacity = BUSTER_PP_WINDOW_TEST_CAPACITY };
     bool initialized = text.bytes != 0;
-    for (uint32_t k = 0; k < 3; k += 1)
+    for (uint32_t k = 0; k < 2; k += 1)
     {
         initialized &= pp_window_test_initialize(&runs[k]);
     }
     uint64_t random = seed ^ 0x116116116ull;
     uint64_t line_end_checks = 0;
-    const uint64_t line_end_failures = pp_window_test_line_ends(&random, &line_end_checks) + pp_window_test_cut_fixtures(&line_end_checks);
+    const uint64_t line_end_failures = pp_window_test_line_ends(&random, &line_end_checks) + pp_window_test_cut_fixtures(&line_end_checks) + pp_window_test_last_line_word(&line_end_checks);
     uint64_t place_checks = 0;
-    const uint64_t place_failures = pp_window_test_places(&random, &place_checks);
+    const uint64_t place_failures = pp_window_test_places(&random, &place_checks) + pp_window_test_whole_directives(&place_checks);
     uint64_t failures = 0;
     uint64_t windowed = 0;
     uint64_t tokens = 0;
@@ -1054,16 +1132,10 @@ static bool pp_test_windows(uint64_t seed)
         const uint32_t target = 1 + (uint32_t)(pp_window_test_random(&random) % BUSTER_PP_WINDOW_TEST_MAX_BYTES);
         pp_window_test_source(&text, &random, target);
         const PPOptions options = { .language = languages[s % BUSTER_ARRAY_LENGTH(languages)] };
-        PPPrepare prepare = pp_prepare_options(&options);
-        // The kernel comparison runs both requests, the vector one and its scalar twin.
-        prepare.vectorized = true;
-        PPPrepare scalar = prepare;
-        scalar.vectorized = false;
+        const PPPrepare prepare = pp_prepare_options(&options);
         PPFileData whole;
-        PPFileData twin;
         const PPPrepareStatus whole_status = pp_window_test_prepare(&runs[0], &prepare, &text, 0, &whole);
-        const PPPrepareStatus twin_status = pp_window_test_prepare(&runs[1], &scalar, &text, 0, &twin);
-        bool same = pp_window_test_same(whole_status, &whole, twin_status, &twin, "the scalar twins", s, 0);
+        bool same = true;
         tokens += whole.token_count;
         // c_tokenize_lines is not for a source that the scalar lexer takes whole (pp_prepare_into never gives it one).
         const bool windows_apply = !c_tokenize_scalar_only(text.bytes, text.length, prepare.refine_flags);
@@ -1073,7 +1145,7 @@ static bool pp_test_windows(uint64_t seed)
             if (windows[w] <= 100 || (uint64_t)windows[w] * 4 <= text.length)
             {
                 PPFileData data;
-                const PPPrepareStatus status = pp_window_test_prepare(&runs[2], &prepare, &text, windows[w], &data);
+                const PPPrepareStatus status = pp_window_test_prepare(&runs[1], &prepare, &text, windows[w], &data);
                 same &= pp_window_test_same(whole_status, &whole, status, &data, "windows", s, windows[w]);
                 same &= status != PP_PREPARE_DONE || pp_window_test_line_pages(&data, s, windows[w]);
                 windowed += 1;
@@ -1081,7 +1153,7 @@ static bool pp_test_windows(uint64_t seed)
         }
         failures += !same;
     }
-    for (uint32_t k = 0; k < 3; k += 1)
+    for (uint32_t k = 0; k < 2; k += 1)
     {
         pp_window_test_release(&runs[k]);
     }

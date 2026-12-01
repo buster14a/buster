@@ -43,9 +43,17 @@ static void check_test_lazy_same(CheckTest* test, const CheckLazy* planned, cons
 {
     const bool comparable = planned->status == CHECK_LAZY_OK && expected->status == CHECK_LAZY_OK &&
                             planned->body_count == expected->body_count && planned->token_count == expected->token_count;
-    bool same = comparable && planned->selected_count == expected->selected_count && planned->deferred_count == expected->deferred_count &&
-                memcmp(planned->deferred_tokens, expected->deferred_tokens, (uint64_t)planned->token_count + 1) == 0;
-    const uint32_t flags = planned->tree_all_selected || expected->tree_all_selected ? ~BUSTER_CHECK_LAZY_RETAIN : UINT32_MAX;
+    bool same = comparable && planned->selected_count == expected->selected_count && planned->deferred_count == expected->deferred_count;
+    // Only the tree planner skips headers (#3307): the bodies' bytes agree, and a header byte stands where the other has
+    // none or the same.
+    for (uint32_t token = 0; same && token <= planned->token_count; token += 1)
+    {
+        const uint8_t a = planned->deferred_tokens[token];
+        const uint8_t b = expected->deferred_tokens[token];
+        same = a == b || (a == BUSTER_CHECK_LAZY_MASK_HEADER && b == 0) || (b == BUSTER_CHECK_LAZY_MASK_HEADER && a == 0);
+    }
+    uint32_t flags = planned->tree_all_selected || expected->tree_all_selected ? ~BUSTER_CHECK_LAZY_RETAIN : UINT32_MAX;
+    flags &= ~BUSTER_CHECK_LAZY_NAMED;
     const uint32_t body_count = comparable ? planned->body_count : 0;
     for (uint32_t body = 0; body < body_count; body += 1)
     {
@@ -143,14 +151,12 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
         snprintf(description, sizeof(description), "%s: %s grammar replay oracle", fixture->name, path == 0 ? "scalar" : "vector");
         check_test_expect(test, replayed && scratch.length == 0, description);
         check_test_lazy_path(test, replays + path, parsers[path].tokens.count, CHECK_LAZY_TEST_REPLAY, "replay oracle reports every grammar token");
-        uint32_t eager_selected[2] = { 0 };
-        const bool scalar_eager = check_lazy_eager(parsers + path, &pp, true, eager_selected);
-        const bool vector_eager = check_lazy_eager(parsers + path, &pp, false, eager_selected + 1);
+        uint32_t eager_selected = 0;
+        const bool eager = check_lazy_eager(parsers + path, &pp, &eager_selected);
         const bool opaque = replayed && replays[path].body_count != 0 && (replays[path].bodies[0].flags & BUSTER_CHECK_LAZY_OPAQUE) != 0;
         snprintf(description, sizeof(description), "%s: eager preflight agrees with the old opaque policy", fixture->name);
-        check_test_expect(test, replayed && scalar_eager == vector_eager && eager_selected[0] == eager_selected[1] &&
-                               (replays[path].body_count == 0 || scalar_eager == opaque) &&
-                               (!scalar_eager || (replays[path].deferred_count == 0 && eager_selected[0] == replays[path].body_count)), description);
+        check_test_expect(test, replayed && (replays[path].body_count == 0 || eager == opaque) &&
+                               (!eager || (replays[path].deferred_count == 0 && eager_selected == replays[path].body_count)), description);
     }
     for (uint32_t path = 0; ready && path < BUSTER_ARRAY_LENGTH(plans); path += 1)
     {
@@ -177,6 +183,8 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
                           description);
         if (planned)
         {
+            uint32_t classed[2] = { 0, 0 };
+            bool both = true;
             for (uint32_t mode = 0; mode < 2; mode += 1)
             {
                 CheckTestTypes types = { 0 };
@@ -190,7 +198,7 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
                 const bool initialized = retained.base != 0 && checked.base != 0 && check_test_types_open(&types);
                 const bool adapted = initialized && (mode == 0 ? check_input(&input, parser, &pp, &types.table, &retained, &scratch) :
                                        check_input_selected(&input, parser, &pp, &types.table, &retained, &scratch, plans[path].deferred_tokens));
-                const CheckOptions checking = { .scalar = scalar };
+                const CheckOptions checking = { 0 };
                 const bool graphed = adapted && check_graph_run(&types.table, &input.graph, &checked, &scratch, &checking, &stream);
                 const bool prepared = graphed && stream.report_count == 0 &&
                                       check_initializers_run(&initializers, &input, &stream, parser, &types.table, &checked, &scratch) &&
@@ -200,6 +208,8 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
                 const bool expected = mode == 0 ? fixture->ordinary_valid : fixture->lazy_valid;
                 snprintf(description, sizeof(description), "%s: %s checking has the required acceptance", fixture->name, mode == 0 ? "default all-body" : "selected-body");
                 check_test_expect(test, initialized && accepted == expected && !input.resource && (!adapted || graphed), description);
+                classed[mode] = adapted ? check_input_expression_classed(&input) : 0;
+                both &= accepted;
                 if (adapted && mode != 0)
                 {
                     check_test_expect(test, input.deferred_tokens != plans[path].deferred_tokens &&
@@ -230,6 +240,13 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
                 arena_release(&checked);
                 arena_release(&retained);
                 check_test_types_close(&types);
+            }
+            if (both)
+            {
+                // The coded walk acts by class under a lazy mask as without one (#2524), at the kept tokens alone.
+                snprintf(description, sizeof(description), "%s: under the mask the coded walk acts by class at %u tokens, at %u without it", fixture->name,
+                         classed[1], classed[0]);
+                check_test_expect(test, classed[1] <= classed[0] && (classed[1] != 0 || classed[0] == 0 || plans[path].selected_count == 0), description);
             }
         }
     }
@@ -288,7 +305,7 @@ static void check_test_lazy_frontier(CheckTest* test)
         arena_reserve(1u << 24),
     };
     Arena scratch = arena_reserve(1u << 24);
-    CheckLazy plans[4] = { 0 };
+    CheckLazy plans[2] = { 0 };
     CheckLazy replays[2] = { 0 };
     bool ready = length < sizeof(source) && scratch.base != 0 && intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
                  pp_run_source(&pp, "frontier.c", (const uint8_t*)source, length);
@@ -306,13 +323,15 @@ static void check_test_lazy_frontier(CheckTest* test)
         check_test_expect(test, replayed && scratch.length == 0, "original 138-body demand graph has an independent grammar replay oracle");
         check_test_lazy_path(test, replays + path, parsers[path].tokens.count, CHECK_LAZY_TEST_REPLAY, "frontier replay reports every grammar token");
     }
+    // Each parse's plan against the frontier the fixture fixes (the first 71 bodies and the last selected), which no
+    // solver computes, and against its grammar replay (whose reachability is the same c_lowering_vector as the plan's).
     for (uint32_t path = 0; ready && path < BUSTER_ARRAY_LENGTH(plans); path += 1)
     {
-        const Parser* parser = parsers + path / 2;
-        const bool planned = check_lazy_plan(plans + path, parser, &pp, outputs + path, &scratch, (path & 1) == 0);
+        const Parser* parser = parsers + path;
+        const bool planned = check_lazy_plan(plans + path, parser, &pp, outputs + path, &scratch, path == 0);
         check_test_expect(test, planned && plans[path].body_count == 138 && plans[path].selected_count == 72 && plans[path].deferred_count == 66,
                           "demand crossing two bitset words retains 71-function chain and ordinary entry");
-        check_test_lazy_same(test, plans + path, replays + path / 2, "demand frontier agrees with the grammar replay on every body and token");
+        check_test_lazy_same(test, plans + path, replays + path, "demand frontier agrees with the grammar replay on every body and token");
         check_test_lazy_path(test, plans + path, parser->tokens.count, CHECK_LAZY_TEST_TREE, "ordinary prototype/function demand frontier needs no grammar replay");
         for (uint32_t body = 0; planned && body < plans[path].body_count; body += 1)
         {
@@ -323,7 +342,7 @@ static void check_test_lazy_frontier(CheckTest* test)
     }
     for (uint32_t path = 1; ready && path < BUSTER_ARRAY_LENGTH(plans); path += 1)
     {
-        check_test_lazy_same(test, plans + path, plans, "independent syntax parses and demand frontiers agree beyond bitset word boundaries");
+        check_test_lazy_same(test, plans + path, plans, "both syntax parses' demand frontiers agree beyond bitset word boundaries");
     }
     for (uint32_t path = 0; path < BUSTER_ARRAY_LENGTH(parsers); path += 1)
     {
@@ -419,14 +438,15 @@ static void check_test_lazy_masks(CheckTest* test)
                 parser.tokens.kinds = kinds;
                 parser.tokens.names = names;
                 parser.tree.roles = roles;
-                const uint64_t scalar = check_lazy_tree_mask(&parser, targets, limit, first, count, true);
-                const uint64_t vector = check_lazy_tree_mask(&parser, targets, limit, first, count, false);
+                // (The token-at-a-time mask is the fallback for a name count past the gathers' signed indices.)
+                const uint64_t scalar = check_lazy_tree_mask_scalar(&parser, targets, limit, first, count);
+                const uint64_t vector = check_lazy_tree_mask(&parser, targets, limit, first, count);
                 differences += scalar != expected || vector != expected;
                 cases += 1;
             }
         }
     }
-    check_test_expect(test, differences == 0 && cases == 1560, "lazy scalar/vector masks match independent keys and roles at every guarded tail");
+    check_test_expect(test, differences == 0 && cases == 1560, "lazy masks and their fallback match independent keys and roles at every guarded tail");
     for (uint32_t column = 0; column < COLUMNS; column += 1)
     {
         if (mappings[column] != MAP_FAILED)
@@ -475,6 +495,17 @@ static __attribute__((noinline)) void check_test_lazy(CheckTest* test)
         { "used local data demands its body", "# 1 \"header.h\" 1 3\nstatic int kept(void){static int data __attribute__((used))=3;return data;} static int dead(void){return 4;}\n", 2, 2, true, true },
         { "GNU inline attribute retains body", "# 1 \"header.h\" 1 3\nstatic inline int hidden(void) __attribute__((gnu_inline));static inline int hidden(void){return missing;}\n", 0, 1, false, false },
         { "constructor attribute retains body", "# 1 \"header.h\" 1 3\n__attribute__((constructor)) static void hidden(void){missing=1;}\n", 0, 1, false, false },
+        // A call inside a keyword's operand is a use the tree certifies, as <immintrin.h>'s `__builtin_bit_cast(T, f())` (#3307).
+        { "keyword operand call in a dead body", "# 1 \"header.h\" 1 3\nstatic int leaf(void){return missing;}static unsigned wrap(void){return __builtin_bit_cast(unsigned, leaf());}\n# 1 \"user.c\" 2\nint entry(void){return 0;}\n", 3, 3, false, true, CHECK_LAZY_TEST_TREE },
+        { "keyword operand call demands its body", "# 1 \"header.h\" 1 3\nstatic int leaf(void){return missing;}static unsigned wrap(void){return __builtin_bit_cast(unsigned, leaf());}\n# 1 \"user.c\" 2\nint entry(void){return (int)wrap();}\n", 0, 3, false, false, CHECK_LAZY_TEST_TREE },
+        { "file-scope keyword operand call demands its body", "# 1 \"header.h\" 1 3\nstatic int leaf(void){return missing;}static int dead(void){return missing;}\n# 1 \"user.c\" 2\nint entry(void){return (int)__builtin_bit_cast(unsigned, leaf());}\n", 2, 3, false, false, CHECK_LAZY_TEST_TREE },
+        // An unread definition's whole header goes unread with its body, with its errors (#3307); one named elsewhere or
+        // declaring a tag is read.
+        { "unnamed deferred header is skipped", "# 1 \"header.h\" 1 3\nstatic int __attribute__((aligned(missing))) dead(void){return 0;}\n# 1 \"user.c\" 2\nint entry(void){return 0;}\n", 1, 2, false, true, CHECK_LAZY_TEST_TREE },
+        { "redeclared deferred header is read", "# 1 \"header.h\" 1 3\nstatic int __attribute__((aligned(missing))) dead(void){return 0;}\n# 1 \"user.c\" 2\nstatic int dead(void);int entry(void){return 0;}\n", 1, 2, false, false, CHECK_LAZY_TEST_TREE },
+        { "deferred header declaring a tag is read", "# 1 \"header.h\" 1 3\nstatic struct T* __attribute__((aligned(missing))) dead(void){return 0;}\n# 1 \"user.c\" 2\nint entry(void){return 0;}\n", 1, 2, false, false, CHECK_LAZY_TEST_TREE },
+        { "deferred header named by a deferred body is skipped", "# 1 \"header.h\" 1 3\nstatic int __attribute__((aligned(missing))) leaf(void){return 0;}static int dead(void){return leaf();}\n# 1 \"user.c\" 2\nint entry(void){return 0;}\n", 3, 3, false, true, CHECK_LAZY_TEST_TREE },
+        { "deferred header named by a read body is read", "# 1 \"header.h\" 1 3\nstatic int __attribute__((aligned(missing))) dead(void){return 0;}\n# 1 \"user.c\" 2\nstruct S{int dead;};int entry(struct S s){return s.dead;}\n", 1, 2, false, false, CHECK_LAZY_TEST_TREE },
         { "attribute expression demands function body", "# 1 \"header.h\" 1 3\nstatic int hidden(void){return missing;}\n# 1 \"user.c\" 2\nint entry(void){int x __attribute__((aligned(sizeof &hidden)));return sizeof x;}\n", 0, 2, false, false, CHECK_LAZY_TEST_REPLAY },
         { "opaque assembly retains every body", "# 1 \"header.h\" 1 3\nstatic int hidden(void){return missing;}static int untouched(void){return 1;}\n# 1 \"user.c\" 2\n__asm__(\"\");int entry(void){return 0;}\n", 0, 3, false, false, CHECK_LAZY_TEST_TREE },
         { "opaque assembly bypasses grouped K&R certification", "# 1 \"header.h\" 1 3\nstatic int (hidden(a))int a;{return missing;}\n# 1 \"user.c\" 2\n__asm__(\"\");int entry(void){return 0;}\n", 0, 2, false, false, CHECK_LAZY_TEST_REPLAY },

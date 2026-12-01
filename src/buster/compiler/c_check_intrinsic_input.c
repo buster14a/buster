@@ -13,6 +13,8 @@
 // retained through info. Custom checking, ignored signatures and unsupported descriptors never acquire an ordinary
 // call record. Failed descriptor facts may be cached; a resource failure publishes neither that declaration nor a
 // partial call. Type interning remains monotonic as documented by builtin_intrinsic_types_decode.
+// A diagnostic view's malformed call retains this declaration lookup but no call record: its surviving arguments
+// are independent expressions, and cannot inherit the builtin's count, conversion or ICE constraints (#2406).
 //
 // Source argument slices are half-open parser-token intervals, excluding commas and parentheses. Their actual
 // count is retained even when it disagrees with the prototype. No argument is evaluated here. Call ids are index+1
@@ -28,6 +30,7 @@ typedef enum CheckInputIntrinsicStatus
 {
     CHECK_INPUT_INTRINSIC_NOT_FOUND,
     CHECK_INPUT_INTRINSIC_PREPARED,
+    CHECK_INPUT_INTRINSIC_INVALID_CALL,
     CHECK_INPUT_INTRINSIC_FAILED,
 } CheckInputIntrinsicStatus;
 
@@ -89,34 +92,20 @@ static TypeId check_input_intrinsic_type(const CheckInputReader* reader, uint32_
 
 // The tokens from `first` (a multiple of 64) of the next 64 (a bit each) that are identifier operands outside the deferred
 // bodies and the declarations attested declarations skip (CheckInputReader.skips, which the walk never reads), which the
-// intrinsics' tables are sized for. The vector path tests 64 at once; the scalar path, its twin, takes every token, and
-// the caller tests each.
+// intrinsics' tables are sized for, 64 at once.
 static uint64_t check_input_intrinsic_operands(const CheckInputReader* reader, uint32_t first)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
     const uint8_t* deferred_tokens = reader->output->deferred_tokens;
-    uint64_t result = check_input_scan_all(first, count);
-    if (!BUSTER_SCALAR_PATH(parser->options.scalar))
+    uint64_t result = check_input_scan_equal(parser->tokens.kinds, first, count, PARSE_KIND_IDENTIFIER) &
+                      check_input_scan_equal(parser->tree.roles, first, count, PARSE_ROLE_OPERAND);
+    if (deferred_tokens != 0 && reader->deferred == 0)
     {
-        result = check_input_scan_equal(parser->tokens.kinds, first, count, PARSE_KIND_IDENTIFIER) &
-                 check_input_scan_equal(parser->tree.roles, first, count, PARSE_ROLE_OPERAND);
-        if (deferred_tokens != 0 && reader->deferred == 0)
-        {
-            result &= ~check_input_scan_nonzero(deferred_tokens, first, count);
-        }
-        result &= reader->skips != NULL ? ~reader->skips[first / 64] : ~UINT64_C(0);
+        result &= ~check_input_scan_nonzero(deferred_tokens, first, count);
     }
+    result &= reader->skips != NULL ? ~reader->skips[first / 64] : ~UINT64_C(0);
     return result;
-}
-
-static bool check_input_intrinsic_operand(const CheckInputReader* reader, uint32_t token)
-{
-    const Parser* parser = reader->parser;
-    const uint8_t* deferred_tokens = reader->output->deferred_tokens;
-    const bool skipped = reader->skips != NULL && (reader->skips[token / 64] >> (token % 64) & 1) != 0;
-    return parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && parser->tree.roles[token] == PARSE_ROLE_OPERAND &&
-           (deferred_tokens == 0 || reader->deferred != 0 || !deferred_tokens[token]) && !skipped;
 }
 
 // The codes of the intern table's memo of each name's catalogue answer (InternTable.intrinsic_rows, #893): a name not
@@ -189,15 +178,14 @@ static uint32_t check_input_intrinsic_candidates(const InternTable* table, uint3
 
 // Gives every id of `table` from `rows`' first unknown one (InternTable.intrinsic_known) to its count its code, in id
 // order, which is its records' order: each id the catalogue's filter passes is looked up in the exact table, and every
-// other is a miss's. The vector path filters 16 ids at once (check_input_intrinsic_candidates); the scalar path, its twin,
-// tests each (check_input_intrinsic_candidate). A command's later units fill only the ids that came since.
-static void check_input_intrinsic_fill(InternTable* table, uint16_t* rows, bool scalar)
+// other is a miss's. It filters 16 ids at once (check_input_intrinsic_candidates); records past the gathers' signed 32-bit
+// offsets test each (check_input_intrinsic_candidate). A command's later units fill only the ids that came since.
+static void check_input_intrinsic_fill(InternTable* table, uint16_t* rows)
 {
-    (void)scalar;
     const uint64_t written = table->record_arena.length - (uint64_t)(table->records - table->record_arena.base);
     const bool lanes_reach = written <= INT32_MAX;
     uint32_t name = table->intrinsic_known;
-    if (!BUSTER_SCALAR_PATH(scalar) && lanes_reach)
+    if (lanes_reach)
     {
         for (; name < table->count; name += 16)
         {
@@ -244,36 +232,23 @@ static void check_input_intrinsic_count(CheckInputIntrinsicScan* scan, const Par
 }
 
 // The unit's name cache from the memo: UINT32_MAX for a name not looked up, 0 for one no row has, and the high bit and
-// the row for a row's. The vector path converts 32 codes at once; the scalar path, its twin, one.
-static void check_input_intrinsic_cache(uint32_t* cache, const uint16_t* rows, uint32_t count, bool scalar)
+// the row for a row's, 32 codes at once.
+static void check_input_intrinsic_cache(uint32_t* cache, const uint16_t* rows, uint32_t count)
 {
-    (void)scalar;
-    if (BUSTER_SCALAR_PATH(scalar))
+    for (uint32_t name = 0; name < count; name += 32)
     {
-        for (uint32_t name = 0; name < count; name += 1)
+        const __mmask32 lanes = _bzhi_u32(UINT32_MAX, count - name < 32 ? count - name : 32);
+        const __m512i codes = _mm512_maskz_loadu_epi16(lanes, rows + name);
+        for (uint32_t half = 0; half < 2; half += 1)
         {
-            const uint32_t code = rows[name];
-            cache[name] = code == BUSTER_CHECK_INTRINSIC_UNKNOWN ? UINT32_MAX : code == BUSTER_CHECK_INTRINSIC_MISS ? 0 :
-                                                                               UINT32_C(0x80000000) | (code - BUSTER_CHECK_INTRINSIC_ROW);
-        }
-    }
-    else
-    {
-        for (uint32_t name = 0; name < count; name += 32)
-        {
-            const __mmask32 lanes = _bzhi_u32(UINT32_MAX, count - name < 32 ? count - name : 32);
-            const __m512i codes = _mm512_maskz_loadu_epi16(lanes, rows + name);
-            for (uint32_t half = 0; half < 2; half += 1)
-            {
-                const __m256i part = half == 0 ? _mm512_castsi512_si256(codes) : _mm512_extracti64x4_epi64(codes, 1);
-                const __m512i code = _mm512_cvtepu16_epi32(part);
-                const __m512i found = _mm512_or_si512(_mm512_sub_epi32(code, _mm512_set1_epi32((int32_t)BUSTER_CHECK_INTRINSIC_ROW)),
-                                                      _mm512_set1_epi32(INT32_MIN));
-                const __mmask16 unknown = _mm512_cmpeq_epi32_mask(code, _mm512_set1_epi32((int32_t)BUSTER_CHECK_INTRINSIC_UNKNOWN));
-                const __mmask16 miss = _mm512_cmpeq_epi32_mask(code, _mm512_set1_epi32((int32_t)BUSTER_CHECK_INTRINSIC_MISS));
-                const __m512i value = _mm512_mask_mov_epi32(_mm512_mask_mov_epi32(found, unknown, _mm512_set1_epi32(-1)), miss, _mm512_setzero_si512());
-                _mm512_mask_storeu_epi32(cache + name + half * 16, (__mmask16)(lanes >> (half * 16)), value);
-            }
+            const __m256i part = half == 0 ? _mm512_castsi512_si256(codes) : _mm512_extracti64x4_epi64(codes, 1);
+            const __m512i code = _mm512_cvtepu16_epi32(part);
+            const __m512i found = _mm512_or_si512(_mm512_sub_epi32(code, _mm512_set1_epi32((int32_t)BUSTER_CHECK_INTRINSIC_ROW)),
+                                                  _mm512_set1_epi32(INT32_MIN));
+            const __mmask16 unknown = _mm512_cmpeq_epi32_mask(code, _mm512_set1_epi32((int32_t)BUSTER_CHECK_INTRINSIC_UNKNOWN));
+            const __mmask16 miss = _mm512_cmpeq_epi32_mask(code, _mm512_set1_epi32((int32_t)BUSTER_CHECK_INTRINSIC_MISS));
+            const __m512i value = _mm512_mask_mov_epi32(_mm512_mask_mov_epi32(found, unknown, _mm512_set1_epi32(-1)), miss, _mm512_setzero_si512());
+            _mm512_mask_storeu_epi32(cache + name + half * 16, (__mmask16)(lanes >> (half * 16)), value);
         }
     }
 }
@@ -293,34 +268,29 @@ static uint64_t check_input_intrinsic_unresolved(const Parser* parser, const uin
     return result;
 }
 
-// The operands `selected` of the 64 tokens from `first` that need more than a miss's code, a row's, counted: on the
-// scalar path every token, each tested as an operand. Out of the operands' loop, since few take it.
+// The operands `selected` of the 64 tokens from `first` that need more than a miss's code, a row's, counted. Out of the
+// operands' loop, since few take it.
 static __attribute__((noinline)) void check_input_intrinsic_take(CheckInputIntrinsicScan* scan, const CheckInputReader* reader, const uint16_t* rows, uint32_t first,
-                                                                 uint64_t selected, bool scalar)
+                                                                 uint64_t selected)
 {
     const Parser* parser = reader->parser;
     for (; selected != 0; selected &= selected - 1)
     {
         const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
-        if (!scalar || check_input_intrinsic_operand(reader, token))
-        {
-            check_input_intrinsic_count(scan, parser, token, rows[parser->tokens.names[token]]);
-        }
+        check_input_intrinsic_count(scan, parser, token, rows[parser->tokens.names[token]]);
     }
 }
 
 // The tables for the unit's intrinsics. The memo first gets the codes of the table's ids it hasn't (check_input_intrinsic_fill,
 // in id order, once for the table's every unit); then one pass over the unit's operands (check_input_intrinsic_operands)
-// counts the distinct rows they name and their call-shaped operands. The vector path finds the operands 64 tokens at once,
-// without the scalar test of each, and reads their codes (check_input_intrinsic_unresolved); only a row's go on
-// (check_input_intrinsic_take). The scalar path, its twin, tests each token. Both give each name its exact code and the
-// same counts. Only a unit with a row's name takes storage: then the name cache, from the memo, in scratch, and the tables.
+// counts the distinct rows they name and their call-shaped operands. It finds the operands 64 tokens at once and reads
+// their codes (check_input_intrinsic_unresolved); only a row's go on (check_input_intrinsic_take). Only a unit with a row's
+// name takes storage: then the name cache, from the memo, in scratch, and the tables.
 static bool check_input_intrinsic_initialize(CheckInputReader* reader)
 {
     const Parser* parser = reader->parser;
     InternTable* table = reader->pp->table;
     CheckInput* output = reader->output;
-    const bool scalar = BUSTER_SCALAR_PATH(parser->options.scalar);
     const uint64_t mark = reader->arena->length;
     const uint64_t scratch_mark = reader->scratch->length;
     uint16_t* rows = (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize()) ? intern_intrinsic_rows(table) : NULL;
@@ -328,16 +298,16 @@ static bool check_input_intrinsic_initialize(CheckInputReader* reader)
     bool valid = rows != NULL;
     if (valid)
     {
-        check_input_intrinsic_fill(table, rows, scalar);
+        check_input_intrinsic_fill(table, rows);
     }
     // #113's deferred bodies are read after this pass, which sizes the tables for them too, as source order does.
     for (uint32_t first = 0; valid && first < parser->tokens.count; first += 64)
     {
         const uint64_t operands = check_input_intrinsic_operands(reader, first);
-        const uint64_t taken = scalar ? operands : check_input_intrinsic_unresolved(parser, rows, first, operands);
+        const uint64_t taken = check_input_intrinsic_unresolved(parser, rows, first, operands);
         if (taken != 0)
         {
-            check_input_intrinsic_take(&scan, reader, rows, first, taken, scalar);
+            check_input_intrinsic_take(&scan, reader, rows, first, taken);
         }
     }
     if (valid && scan.declarations != 0)
@@ -350,7 +320,7 @@ static bool check_input_intrinsic_initialize(CheckInputReader* reader)
         valid = cache != 0 && ids != 0 && declaration_records != 0 && (scan.calls == 0 || call_records != 0);
         if (valid)
         {
-            check_input_intrinsic_cache(cache, rows, table->count, scalar);
+            check_input_intrinsic_cache(cache, rows, table->count);
             memset(ids, 0, ((uint64_t)parser->tokens.count + 1) * sizeof(uint32_t));
             if (source != NULL)
             {
@@ -525,13 +495,18 @@ static CheckInputIntrinsicStatus check_input_intrinsic_prepare(CheckInputReader*
             }
             const bool ordinary = capacity && !output->resource && declaration.types.status == BUILTIN_INTRINSIC_TYPES_SUCCESS &&
                                   !declaration.types.signature_ignored;
+            const bool file = capacity && declaration.types.status == BUILTIN_INTRINSIC_TYPES_UNSUPPORTED &&
+                              (declaration.types.unsupported & BUSTER_INTRINSIC_TYPE_UNSUPPORTED_CONTEXT) != 0 &&
+                              declaration.types.error_offset < info->encoding_length && info->encoding[declaration.types.error_offset] == 'P';
             const bool call = check_input_intrinsic_call_shape(parser, keyword);
+            const bool malformed = call && __builtin_expect(parser->invalid_call_count != 0, 0) &&
+                                   check_input_invalid_call_index(parser, keyword) < parser->invalid_call_count;
             const uint32_t closing = call ? parser->tree.parents[keyword] : parser->tokens.count;
             const uint32_t existing = call ? output->intrinsic_ids[closing] : 0;
             uint32_t count = 0;
             CheckInputIntrinsicArgument* arguments = 0;
             const uint64_t mark = reader->arena->length;
-            if (ordinary && call && existing == 0)
+            if (ordinary && call && !malformed && existing == 0)
             {
                 for (uint32_t first = keyword + 2; first < closing;)
                 {
@@ -553,13 +528,18 @@ static CheckInputIntrinsicStatus check_input_intrinsic_prepare(CheckInputReader*
             }
             if (!output->resource)
             {
-                if (fresh)
+                // A later file-scope typedef can supply FILE. Leave this row undecoded until then.
+                if (fresh && !file)
                 {
                     output->intrinsic_declarations[index] = declaration;
                     output->intrinsic_declaration_count += 1;
                     reader->intrinsic_names[name] = index + 1;
                 }
-                if (ordinary && call)
+                if (ordinary && malformed)
+                {
+                    status = CHECK_INPUT_INTRINSIC_INVALID_CALL;
+                }
+                else if (ordinary && call)
                 {
                     if (existing == 0)
                     {
@@ -579,28 +559,13 @@ static CheckInputIntrinsicStatus check_input_intrinsic_prepare(CheckInputReader*
                     }
                     status = CHECK_INPUT_INTRINSIC_PREPARED;
                 }
+                else if (file)
+                {
+                    status = CHECK_INPUT_INTRINSIC_NOT_FOUND;
+                }
                 else
                 {
-                    // A FILE builtin without the unit's FILE (check_input_file_type) is clang's error, with its warning
-                    // that the builtin needs its header; any other prototype that doesn't decode is refused by name.
-                    const bool file = capacity && declaration.types.status == BUILTIN_INTRINSIC_TYPES_UNSUPPORTED &&
-                                      (declaration.types.unsupported & BUSTER_INTRINSIC_TYPE_UNSUPPORTED_CONTEXT) != 0 &&
-                                      declaration.types.error_offset < info->encoding_length && info->encoding[declaration.types.error_offset] == 'P';
-                    if (file)
-                    {
-                        const CheckWarningEvent event =
-                        {
-                            .id = CHECK_WARNING_ID_BUILTIN_HEADER,
-                            .kind = CHECK_WARNING_EVENT_BUILTIN_HEADER,
-                            .token = keyword,
-                            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
-                            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
-                            .completion = keyword + 1,
-                            .payload = { .name = name, .token = BUSTER_CHECK_WARNING_NO_SOURCE },
-                        };
-                        check_input_warning_event(reader, &event, NULL, 0);
-                    }
-                    check_input_report(reader, keyword, file ? CHECK_INPUT_UNKNOWN_BUILTIN : CHECK_INPUT_UNSUPPORTED);
+                    check_input_report(reader, keyword, CHECK_INPUT_UNSUPPORTED);
                 }
             }
             else

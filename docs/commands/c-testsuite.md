@@ -22,9 +22,17 @@ requirements. [Command index](README.md).
   bytes with the matching Clang `-O0` functions' sum. `--check-code-size`
   enables that measurement and requires the first sum not to exceed the
   second. A Tier 1 body without a Clang counterpart stays in the first sum
-  and contributes no reference bytes, making the bound stricter. It reads the object
-  compile's explicit `--tier1-function-sizes` report and the same two objects
-  used by the symbol comparison. Unpaired counts and bytes show the portion
+  and contributes no reference bytes, making the bound stricter. After a
+  passing cross-check it compiles the test once more, with `-c`,
+  `--tier1-no-inline` and the explicit `--tier1-function-sizes` report (#2646):
+  the bound compares each function with Clang's same function, as
+  `measure-tier1-programs` measures SQLite and Lua, which the cross-check's
+  object, whose callers hold their inlined callees' bodies, can't give (it
+  measured 62,350 bytes against 45,748 at `d876a5e0`, 48,365 against 47,293
+  without inlining). That object must link with `cc` and run as the
+  cross-check's does; its report is read against it and the symbol
+  comparison's Clang object. The cross-check's own object keeps the driver's
+  inlining. Unpaired counts and bytes show the portion
   already included in the Tier 1 total; fallback and whole executable-section
   bytes are separate. Both modes reject empty comparisons, missing or invalid
   evidence, and inconsistent matched/unmatched counts. `--code-size` reports
@@ -35,7 +43,9 @@ requirements. [Command index](README.md).
   compiler, in seven scenarios that run at once, each in a process of its own
   (each changes the directory and environment, and its results' shared mapping
   is its own), including a working object whose requested size report is
-  absent, which fails even in report-only mode. It also checks the size reader,
+  absent, which fails even in report-only mode; the stand-in fails any compile
+  that asks for the report without `--tier1-no-inline`, or for that without the
+  report. It also checks the size reader,
   the enforced and report-only aggregate thresholds, conservative unpaired-body
   accounting, invalid and empty evidence, disabled measurement, and the
   command's invalid size-option combinations.
@@ -43,10 +53,9 @@ requirements. [Command index](README.md).
   `5c72756` that must pass, all 220 of them; the 9700X job fetches that commit
   and runs both, and the subset again with `--tier1`, which compiles them by the
   driver's `--tier1` and runs both paths' programs. Hosted and native
-  correctness use `--code-size` on that Tier 1 run: its current size excess
-  remains visible as `gate=fail` with `enforced=0`. #1116's enforced corpus is
-  the original 34-file Lua corpus (`measure-tier1-programs
-  --check-code-size=lua`); the strict c-testsuite flag remains available.
+  correctness use `--check-code-size` on that Tier 1 run (#2646), as
+  `measure-tier1-programs --check-code-size` enforces the bound on SQLite and
+  on #1116's 34-file Lua corpus.
   [The c-testsuite guide](../../docs/c-testsuite.md) has the details.
 
 ## SQLite's tests (#146)
@@ -63,7 +72,13 @@ through `testfixture` (below).
 - `test-sqlite --clang PATH --sqlite DIR --tests DIR --scripts DIR
   [--directory DIR] [--keep]` builds the `sqlite3` shell (`shell.c` and
   `sqlite3.c`, with configure's shell options and math functions) by clang -O0,
-  Tier 0 and `--tier1`. Each build runs SQLite's CLI tests (the nine `.sql`
+  Tier 0, `--tier1` and the tape path. The driver tries the tape path for one
+  unit to an object alone (a command that links ignores `--tape`), so that
+  build is each file by `-c --tape`, whose object's `.comment` must say the
+  tape path wrote it for `sqlite3.c` (a unit that path leaves is the full
+  pipeline's, which Tier 0's build already is; `shell.c` may be either's, and
+  the command says which), and the two objects linked by the driver. Each
+  build runs SQLite's CLI tests (the nine `.sql`
   files `test/shellB.test` runs, in `--tests`, each as `sqlite3 :memory:
   ".read FILE"`), which must end "N tests run with 0 errors", and the scripts
   in `--scripts` (`tests/sqlite`: the SQL engine, the bundled extensions, the
@@ -77,13 +92,30 @@ through `testfixture` (below).
 - `test-sqlite-testfixture --clang PATH --tree DIR --tcl DIR
   [--amalgamation FILE] [--subset FILE] [--jobs N] [--timeout SECONDS]
   [--directory DIR] [--keep]` (`sqlite_testfixture.c`) builds `testfixture`
-  (Tcl, `tclsqlite.c`, SQLite's test sources and the amalgamation) three
+  (Tcl, `tclsqlite.c`, SQLite's test sources and the amalgamation) four
   times by SQLite's own `configure --with-tcl=DIR` and `make testfixture`,
-  each in a directory of its own: by clang -O0, Tier 0 and `--tier1`.
+  each in a directory of its own: by clang -O0, Tier 0, `--tier1` and the
+  tape path. The Makefile compiles and links `testfixture` in one command, so
+  the tape path's `CC` is a script the harness writes (`tape-cc`): a command
+  that links has each `.c` file compiled by `-c --tape` first and then runs
+  with the objects in the files' places. That build's line says how many of
+  the units' objects the tape path wrote, and `sqlite3.c`'s must be one
+  (SQLite's test sources may be the full pipeline's where the path leaves
+  them; it writes 85 of the 86 today, all but `tclsqlite-ex.c`).
+  The inventory's row first runs the command on a stand-in tree that needs
+  no Tcl (`tests/sqlite/testfixture-stand-in`, whose `configure` writes a
+  Makefile that compiles and links as SQLite's does): the tape path's `CC`
+  must split the command and count both units as that path's, and with a
+  `sqlite3.c` the path leaves (a case range) the command must fail at that
+  build, before any run.
   `--tree` is `fetch-sqlite.sh`'s tree and `--tcl` the directory of Tcl 8.6's
   `tclConfig.sh` (`tools/ci/tcl-config.sh` finds it). The Makefile's
-  `CFLAGS.core=` drops `-fPIC`, which the driver refuses (#2101); its
-  `-rpath DIR` is accepted since #1854. With `--amalgamation`, each build's
+  `CFLAGS.core=` drops `-fPIC`, which the driver refused until #2101:
+  `make testfixture` is one link of the sources (`main.mk`'s
+  `T.link.tcl`), which takes `-fPIC` since, and `-c -fPIC` makes
+  shared-library code since #2101's full policy, but the override stays until
+  a run with Tcl builds testfixture without it. Its `-rpath DIR` is accepted
+  since #1854. With `--amalgamation`, each build's
   generated `sqlite3.c` must be that file (the frozen corpus's is). Each
   build then runs `testfixture test/testrunner.tcl --jobs N full` in an empty
   directory: SQLite's `full` permutation is every Tcl script of `test/` and
@@ -91,7 +123,8 @@ through `testfixture` (below).
   such as `all.test`, `veryquick.test` and `permutations.test`, are left
   out), or with `--subset` the scripts its file names. clang's testfixture
   reads each run's `testrunner.db`; clang's run must have run every script
-  once and passed them all, and each of the others' scripts must have clang's
+  once (at least one: a run of no script fails) and passed them all, and each
+  of the others' scripts must have clang's
   state, error count and test count (`crash.test`'s count is random and
   isn't compared). Run it as a user other than root: as root, eleven of
   SQLite's scripts that test read-only files and directories fail for every

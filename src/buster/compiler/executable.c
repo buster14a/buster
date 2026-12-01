@@ -3,7 +3,7 @@
 //
 // The direct path's executables: a link (link.c) laid out, patched and written as an executable, in one call that every
 // lane of a group makes (docs/object-writer-and-linker.md, "The direct path (no -c)", "Layout", "Patching and writing",
-// "The first executables", "The dynamic PIE", "The static executable with libc" and "The static PIE"). It writes four
+// "The first executables", "The dynamic PIE", "The static executable with libc" and "The static PIE"). It writes six
 // kinds:
 //   - a static executable at a fixed address, without libc, crt objects or dynamic sections (step 4 of the plan): the
 //     program's _start makes its system calls;
@@ -35,9 +35,11 @@
 //     the startup has relocated it;
 //   - a shared library (step 6), with preemptible exports, initial-exec TLS slots, a distinct two-word TLSGD GOT
 //     pair per referenced symbol and one TLSLD module pair. The loader fills DTPMOD64 module IDs and, for preemptible
-//     TLSGD targets, DTPOFF64 offsets; a local TLSGD offset and a TLSLD access's DTPOFF32 are module-relative.
+//     TLSGD targets, DTPOFF64 offsets; a local TLSGD offset and a TLSLD access's DTPOFF32 are module-relative;
+//   - a position-dependent dynamic executable (-no-pie, #1503: ExecutableDynamic.position_dependent): a dynamic PIE's
+//     dynamic metadata in an ET_EXEC at BUSTER_EXECUTABLE_BASE, whose own symbols' addresses need no relocation.
 // The linker defines __init_array_start, __init_array_end, __fini_array_start, __fini_array_end and
-// _GLOBAL_OFFSET_TABLE_ for all five, and _DYNAMIC for the dynamic images.
+// _GLOBAL_OFFSET_TABLE_ for all six, and _DYNAMIC for the dynamic images.
 //
 // The image, at BUSTER_EXECUTABLE_BASE (or a PIE's at 0, which the loader places), is lld's: four PT_LOAD segments in
 // lld's order, each from the next page at its file offset's place in a page. File offsets equal virtual offsets from
@@ -89,8 +91,8 @@
 // that PC32 in code and read-only data; a PC32 in writable data and a PC64 anywhere, it and lld write off by the load
 // address); and a CALL, PC32 or PC64 to an absolute symbol, for the same reason, as GNU ld and lld refuse them.
 //
-// A PIE's passes are data-parallel and vectorized, each with an exact twin, scalar, that ExecutableOptions.exact selects
-// and the tests compare it with: the symbols' classes as bitsets, 64 symbols at a time (executable_mark_symbols); the
+// A PIE's passes are data-parallel and vectorized (the exact twins that ExecutableOptions.exact selected, scalar, went
+// with #2924): the symbols' classes as bitsets, 64 symbols at a time (executable_mark_symbols); the
 // fixups' targets tested 16 at a time against a filter of the symbols outside the image in two registers
 // (executable_filter_test), whose few hits the exact check tells apart; the atoms the loader writes found 64 at a time
 // (executable_written_atoms), and a dense atom's RELR words from its fixup count alone (executable_atom_is_dense); and
@@ -567,6 +569,15 @@ struct ExecutableDynamic
     // soname for DT_SONAME (empty for none).
     bool shared;
     String8 soname;
+    // Whether the output is a position-dependent dynamic executable (-no-pie, #1503): an ET_EXEC at
+    // BUSTER_EXECUTABLE_BASE, which the loader maps where it was linked, so that the image's own addresses are the
+    // link's. It has a dynamic PIE's interpreter, libraries, dynamic symbols, stubs, GOT and TLS relaxation, and no
+    // RELATIVE relocation, RELR or DF_1_PIE; the fields a PIE refuses because the loader moves them (an ABS32 or a
+    // text ABS64 to the image, a PC32 to address 0 or to an absolute symbol) hold their values, and a field the loader
+    // doesn't relocate takes a weak reference to nothing at address 0, as GNU ld and lld resolve it; its calls reach
+    // address 0 too when a PC32, PC64, ABS32 or ABS32S takes it (executable_check_direct), as GNU ld's do. Not with
+    // `shared` or the static runtime.
+    bool position_dependent;
     // Optional runtime search path. A non-null pointer requests a tag even for an empty path; bytes are borrowed.
     String8 runpath;
     bool old_dtags;
@@ -602,13 +613,18 @@ struct ExecutableOptions
     const ExecutableDebug* debug;
     const ExecutableDebugSections* debug_sections;
     const ExecutableSymbols* symbols;
-    // For the tests: a dynamic PIE's passes by their exact twins, scalar, which must write the same file.
-    bool exact;
     // For a link whose atoms' bytes are borrowed from files mapped privately (link-foreign's): each chunk is copied into
     // a lane's buffer, patched there, hashed and written from it, so that the atoms' bytes are only read. Patched in
     // place, each page of a mapped file would be copied on its first write. An output written in order (a FIFO) is
     // patched in place still.
     bool stage;
+    // For a link whose runtime atoms' bytes are borrowed from a runtime snapshot's mapping (bind_begin_borrowed), the
+    // mapping, or null: a chunk with a piece whose bytes are in it is staged, as with `stage`, and the others patched in
+    // place, so that the snapshot is only read and a large program's own bytes are copied no more than before. An output
+    // written in order patches the borrowed bytes in place, in the process's private copy of the snapshot's pages,
+    // which the runtime that maps them must then not bind again.
+    const uint8_t* borrowed;
+    uint64_t borrowed_bytes;
     // For the tests, or null: room for `boundary_capacity` of the chunks' boundaries, which lane 0 copies there (as many
     // as fit, of ExecutableResult.chunks + 1).
     uint64_t* boundaries;

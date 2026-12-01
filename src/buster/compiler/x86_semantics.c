@@ -16,11 +16,11 @@
 //   - The immediate's contract: a selector asks for a value (an integer of the operation's width), and a form's field
 //     holds bits that the form extends (x86_immediate_encodes, x86_immediate_field and x86_immediate_value). add rax, 200
 //     needs an imm32: an imm8 of 0xc8 encodes, but adds -56.
-//   - Operand-resolved effects (x86_instructions_effects, AVX-512, 8 records at a time, and its scalar twin
-//     x86_instructions_effects_scalar): each record's registers, flags and memory read and written, as two 64-bit sets
+//   - Operand-resolved effects (x86_instructions_effects, AVX-512, 8 records at a time; one record is a count of 1):
+//     each record's registers, flags and memory read and written, as two 64-bit sets
 //     (BUSTER_X86_RESOURCE_*), with what its operands decide: a memory operand's base and index, a zero idiom (xor eax,
 //     eax reads nothing), a shift by an immediate (by zero, the flags stay).
-//   - Form choice (x86_choose_forms, AVX-512, 32 requests at a time, and its scalar twin x86_choose_forms_scalar): for a
+//   - Form choice (x86_choose_forms, AVX-512, 32 requests at a time; one request is a count of 1): for a
 //     machine operation with an immediate (a row: the operation and its width), the first of the row's candidate forms
 //     whose conditions the request meets: the value's class (it fits a sign-extended imm8, an imm32, ...), the
 //     destination (a register, RAX) and the flags live after it. Encodings of the same instruction come shortest first;
@@ -29,8 +29,8 @@
 //     may use is #180's, and which sequence is faster #181's: the rows hold baseline forms only.
 // Entry points: x86_semantics_initialize (builds the tables; call it once), x86_effects, x86_effects_role,
 // x86_immediate_encodes, x86_immediate_field, x86_immediate_value, x86_instruction_flags, x86_flags_substitutable (and
-// x86_instruction_flags_substitutable), x86_instructions_effects (and _scalar), x86_choice_row, x86_choose_forms (and
-// _scalar) and x86_choice_instruction.
+// x86_instruction_flags_substitutable), x86_instructions_effects (and _opmasks), x86_choice_row, x86_choose_forms and
+// x86_choice_instruction.
 // docs/x86-semantics.md has the contract, the covered subset, how to add a form and the 9700X's numbers. Files that use
 // it include it after the encoder; every function in it is static.
 //
@@ -43,12 +43,11 @@
 //     x86_effects_role.
 //   - The immediate's contract (x86_immediate_encodes, x86_immediate_field and x86_immediate_value) and the flags
 //     (x86_instruction_flags, X86FlagEffects, x86_flags_substitutable and x86_instruction_flags_substitutable).
-//   - Operand-resolved effects: BUSTER_X86_RESOURCE_*, x86_instruction_effects_scalar, x86_instructions_effects_scalar
-//     and x86_instructions_effects.
+//   - Operand-resolved effects: BUSTER_X86_RESOURCE_*, x86_effects_rare_records (the rare records' terms) and
+//     x86_instructions_effects.
 //   - Form choice: the classes and the context (BUSTER_X86_CHOICE_* and BUSTER_X86_CONTEXT_*), the rows
-//     (BUSTER_X86_CHOICE_SOURCES, X86ChoiceSource), X86ChoiceRow and its tables, x86_choice_row, x86_choice_have (the
-//     scalar classification), x86_choose_forms_scalar, x86_choice_classes (the vector one), x86_choose_forms and
-//     x86_choice_instruction.
+//     (BUSTER_X86_CHOICE_SOURCES, X86ChoiceSource), X86ChoiceRow and its tables, x86_choice_row, x86_choice_classes,
+//     x86_choose_forms and x86_choice_instruction.
 //   - Initialization: x86_effects_slots, x86_effects_build, x86_choice_build and x86_semantics_initialize.
 
 #include "baked.h"
@@ -149,12 +148,12 @@
 //     from the form's operands: kmov, kand, a compare's destination). A form whose roles have none takes K1 to K7 only
 //     as its record's opmask (X86Instruction.decorations), which reads it, and makes a vector destination merge into its
 //     old elements unless it zeroes them.
-//   - RARE: the scalar resolver (x86_instruction_resolve) takes the record alone (x86_instruction_rare): it reads an
+//   - RARE: x86_effects_rare_records completes the record after its block (x86_effects_operands' byte): it reads an
 //     operand that no role names (an /is4 register, in the immediate's bits 7 to 4, or a VSIB memory operand's vector
 //     index, a gather's or a scatter's, which clears its opmask too), or writes a pair of opmask registers
 //     (vp2intersect's). The initialization's, from the form's operands.
 //   - IMPLICIT_VECTORS: reads or writes vector registers that no role names: Key Locker's XMM0 to XMM7, whose sets
-//     x86_implicit_vectors gives. The scalar resolver takes the record alone, as RARE's, and adds them.
+//     x86_implicit_vectors gives. x86_effects_rare_records adds them, as it does RARE's operands.
 #define BUSTER_X86_EFFECT_FAULT 0x0001
 #define BUSTER_X86_EFFECT_ZERO_IDIOM 0x0002
 #define BUSTER_X86_EFFECT_RARE 0x0004
@@ -301,6 +300,7 @@ typedef enum X86Operation
     X86_OPERATION_X87_STORE,
     X86_OPERATION_X87_ARITHMETIC,
     X86_OPERATION_X87_CMOVCC,
+    X86_OPERATION_X87_EXCHANGE,
     X86_OPERATION_X87_COMPARE,
     X86_OPERATION_X87_CONTROL,
     // The VEX and EVEX forms of the front end's X86 rows (#760), by kind: integer arithmetic on elements (add, sub,
@@ -628,6 +628,7 @@ typedef enum X86Pattern
     X(FCOMI_ST0_ST, FUCOMIP_ST0_ST, X87_COMPARE, NONE, 0, 0, 0, BUSTER_X86_FLAGS_STATUS, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_X87_EXCEPTIONS) \
     X(FLDCW_M16, FLDCW_M16, X87_CONTROL, READ, 0, 0, 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_X87 | BUSTER_X86_EFFECT_X87_CONTROL) \
     X(FNSTCW_M16, FNSTCW_M16, X87_CONTROL, MOVE, 0, 0, 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_X87) \
+    X(FXCH_ST, FXCH_ST, X87_EXCHANGE, NONE, 0, 0, 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_X87_EXCEPTIONS) \
     X(FCHS, FABS, X87_ARITHMETIC, NONE, 0, 0, 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_X87_EXCEPTIONS) \
     X(FLD1, FLDZ, X87_LOAD, NONE, 0, 0, 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_X87_EXCEPTIONS) \
     /* Baseline vector rows (#775): legacy destinations are tied, while VEX destinations are independent. */ \
@@ -844,6 +845,7 @@ typedef enum X86Pattern
     X(VPUNPCKLDQ_X_X_XM128, VPUNPCKLDQ_X_X_XM128, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
     X(VPUNPCKLDQ_Y_Y_YM256, VPUNPCKLDQ_Y_Y_YM256, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
     X(VPUNPCKLQDQ_X_X_XM128, VPUNPCKLQDQ_X_X_XM128, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
+    X(VMOVHPS_X_X_M64, VMOVHPS_X_X_M64, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
     X(VPUNPCKLQDQ_Y_Y_YM256, VPUNPCKLQDQ_Y_Y_YM256, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
     X(VPUNPCKHQDQ_X_X_XM128, VPUNPCKHQDQ_X_X_XM128, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
     X(VPUNPCKHQDQ_Y_Y_YM256, VPUNPCKHQDQ_Y_Y_YM256, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
@@ -916,6 +918,10 @@ typedef enum X86Pattern
     X(VADDSD_X_X_XM64, VADDSD_X_X_XM64, FADD, MOVE, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VMULSS_X_X_XM32, VMULSS_X_X_XM32, FMUL, MOVE, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VMULSD_X_X_XM64, VMULSD_X_X_XM64, FMUL, MOVE, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VSUBSS_X_X_XM32, VSUBSS_X_X_XM32, FSUB, MOVE, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VSUBSD_X_X_XM64, VSUBSD_X_X_XM64, FSUB, MOVE, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VDIVSS_X_X_XM32, VDIVSS_X_X_XM32, FDIV, MOVE, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VDIVSD_X_X_XM64, VDIVSD_X_X_XM64, FDIV, MOVE, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VMINSS_X_X_XM32, VMINSS_X_X_XM32, FMIN, MOVE, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VMINSD_X_X_XM64, VMINSD_X_X_XM64, FMIN, MOVE, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VMAXSS_X_X_XM32, VMAXSS_X_X_XM32, FMAX, MOVE, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
@@ -927,6 +933,7 @@ typedef enum X86Pattern
     X(VCOMISS_X_XM32, VCOMISS_X_XM32, FCOMPARE_SIGNALING, READ, 4, 0, 0, BUSTER_X86_FLAGS_STATUS, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VCOMISD_X_XM64, VCOMISD_X_XM64, FCOMPARE_SIGNALING, READ, 8, 0, 0, BUSTER_X86_FLAGS_STATUS, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VCVTTSS2SI_R32_XM32, VCVTTSD2SI_R64_XM64, FLOAT_TO_INT, MOVE, 0, 0, 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VCVTSI2SS_X_X_RM32, VCVTSI2SD_X_X_RM64, INT_TO_FLOAT, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VCVTSS2SD_X_X_XM32, VCVTSD2SS_X_X_XM64, FLOAT_TO_FLOAT, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VPADDB_X_X_XM128, VPADDB_X_X_XM128, VECTOR_ARITHMETIC, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
     X(VPADDB_Y_Y_YM256, VPADDB_Y_Y_YM256, VECTOR_ARITHMETIC, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
@@ -990,10 +997,18 @@ typedef enum X86Pattern
     X(VFMSUBADD231PS_Y_Y_YM256, VFMSUBADD231PS_Y_Y_YM256, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMSUBADD231PD_X_X_XM128, VFMSUBADD231PD_X_X_XM128, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMSUBADD231PD_Y_Y_YM256, VFMSUBADD231PD_Y_Y_YM256, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PS_X_X_XM128, VFMADD132PS_X_X_XM128, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PS_X_X_XM128, VFMADD213PS_X_X_XM128, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD231PS_X_X_XM128, VFMADD231PS_X_X_XM128, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PS_Y_Y_YM256, VFMADD132PS_Y_Y_YM256, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PS_Y_Y_YM256, VFMADD213PS_Y_Y_YM256, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD231PS_Y_Y_YM256, VFMADD231PS_Y_Y_YM256, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PD_X_X_XM128, VFMADD132PD_X_X_XM128, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PD_X_X_XM128, VFMADD213PD_X_X_XM128, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD231PD_X_X_XM128, VFMADD231PD_X_X_XM128, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PD_Y_Y_YM256, VFMADD132PD_Y_Y_YM256, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PD_Y_Y_YM256, VFMADD213PD_Y_Y_YM256, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD231PD_Y_Y_YM256, VFMADD231PD_Y_Y_YM256, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD132SS_X_X_XM32, VFMADD132SS_X_X_XM32, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD132SD_X_X_XM64, VFMADD132SD_X_X_XM64, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213SS_X_X_XM32, VFMADD213SS_X_X_XM32, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
@@ -1384,6 +1399,7 @@ typedef enum X86Pattern
     X(VBROADCASTSS_Z_XM32, VBROADCASTSD_Z_XM64, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
     X(VBROADCASTSS_X_XM32_EVEX, VBROADCASTSS_X_XM32_EVEX, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
     X(VBROADCASTSS_Y_XM32_EVEX, VBROADCASTSD_Y_XM64_EVEX, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
+    X(VBROADCASTF32X4_Z_M128, VBROADCASTF32X4_Z_M128, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, 0) \
     X(VINSERTI32X4_Z_Z_XM128_IMM8, VINSERTI32X4_Z_Z_XM128_IMM8, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, CONTROL, NONE, 0) \
     X(VEXTRACTI32X4_XM128_Z_IMM8, VEXTRACTI32X4_XM128_Z_IMM8, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, CONTROL, NONE, 0) \
     X(VINSERTI32X4_Y_Y_XM128_IMM8, VINSERTI32X4_Y_Y_XM128_IMM8, VECTOR_SHUFFLE, MOVE, 0, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, CONTROL, NONE, 0) \
@@ -1643,16 +1659,26 @@ typedef enum X86Pattern
     X(VFMSUBADD231PS_Y_Y_YM256_EVEX, VFMSUBADD231PS_Y_Y_M32BCST, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMSUBADD231PD_X_X_XM128_EVEX, VFMSUBADD231PD_X_X_M64BCST, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMSUBADD231PD_Y_Y_YM256_EVEX, VFMSUBADD231PD_Y_Y_M64BCST, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PS_Z_Z_ZM512, VFMADD132PS_Z_Z_Z_ER, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PS_Z_Z_ZM512, VFMADD213PS_Z_Z_Z_ER, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PD_Z_Z_ZM512, VFMADD132PD_Z_Z_Z_ER, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PD_Z_Z_ZM512, VFMADD213PD_Z_Z_Z_ER, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD231PD_Z_Z_ZM512, VFMADD231PD_Z_Z_Z_ER, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD231PS_Z_Z_ZM512, VFMADD231PS_Z_Z_Z_ER, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMSUB231PD_Z_Z_ZM512, VFMSUB231PD_Z_Z_Z_ER, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMSUB231PS_Z_Z_ZM512, VFMSUB231PS_Z_Z_Z_ER, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PS_X_X_XM128_EVEX, VFMADD132PS_X_X_M32BCST, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PS_X_X_XM128_EVEX, VFMADD213PS_X_X_M32BCST, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD231PS_X_X_XM128_EVEX, VFMADD231PS_X_X_M32BCST, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PS_Y_Y_YM256_EVEX, VFMADD132PS_Y_Y_M32BCST, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PS_Y_Y_YM256_EVEX, VFMADD213PS_Y_Y_M32BCST, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD231PS_Y_Y_YM256_EVEX, VFMADD231PS_Y_Y_M32BCST, FMA, MODIFY, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PD_X_X_XM128_EVEX, VFMADD132PD_X_X_M64BCST, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PD_X_X_XM128_EVEX, VFMADD213PD_X_X_M64BCST, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD231PD_X_X_XM128_EVEX, VFMADD231PD_X_X_M64BCST, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD132PD_Y_Y_YM256_EVEX, VFMADD132PD_Y_Y_M64BCST, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VFMADD213PD_Y_Y_YM256_EVEX, VFMADD213PD_Y_Y_M64BCST, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
+    X(VFMADD231PD_Y_Y_YM256_EVEX, VFMADD231PD_Y_Y_M64BCST, FMA, MODIFY, 8, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VSQRTPS_Z_ZM512, VSQRTPS_Z_Z_ER, FSQRT, MOVE, 4, BUSTER_X86_VECTOR_WRITE(WHOLE, 64), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VSQRTPS_X_XM128_EVEX, VSQRTPS_X_XM128_EVEX, FSQRT, MOVE, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 16), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
     X(VSQRTPS_Y_YM256_EVEX, VSQRTPS_Y_YM256_EVEX, FSQRT, MOVE, 4, BUSTER_X86_VECTOR_WRITE(ZERO, 32), 0, 0, 0, 0, 0, 0, NONE, NONE, BUSTER_X86_EFFECT_MXCSR | BUSTER_X86_EFFECT_FP_EXCEPTION) \
@@ -2804,6 +2830,14 @@ BUSTER_X86_SHARED BUSTER_BAKED uint16_t x86_effects_by_form[BUSTER_X86_FORM_NUMB
 _Static_assert(BUSTER_X86_FORM_FS == X86_FORM_COUNT && BUSTER_X86_FORM_GS == 2 * X86_FORM_COUNT && BUSTER_X86_FORM_SS == 3 * X86_FORM_COUNT &&
                    BUSTER_X86_FORM_TEMPLATES == BUSTER_X86_FORM_NUMBER + 1,
                "x86_effects_by_form holds a form's record and its FS, GS and SS copies'");
+// Each record's operands that no role names, for the rare records' terms (x86_effects_rare_records,
+// BUSTER_X86_EFFECT_OPERAND_*): a VSIB memory operand, a VEX form (whose gather's mask is vvvv), an /is4 register and an
+// opmask pair (in reg). A covered form has a record of its own, so a record's byte is its form's.
+#define BUSTER_X86_EFFECT_OPERAND_VSIB 0x01
+#define BUSTER_X86_EFFECT_OPERAND_VEX 0x02
+#define BUSTER_X86_EFFECT_OPERAND_IS4 0x04
+#define BUSTER_X86_EFFECT_OPERAND_PAIR 0x08
+BUSTER_X86_SHARED BUSTER_BAKED uint8_t x86_effects_operands[BUSTER_X86_EFFECTS_CAPACITY] __attribute__((aligned(64)));
 BUSTER_X86_SHARED BUSTER_BAKED uint32_t x86_effects_count;
 // Whether x86_semantics_initialize has built the tables, for the consumers that build theirs from them on demand (the
 // assembler's matcher, x86_match.c).
@@ -2859,20 +2893,19 @@ static __attribute__((unused)) uint32_t x86_effects_control(const X86Effects* ef
     return effects->kinds >> 4;
 }
 
-// The vector registers an IMPLICIT_VECTORS form reads and writes besides its roles', XMM0 at bit 0, each write's rest
-// as KEEP_UPPER says (LLVM's X86InstrKL.td has the same): aesencwide128kl to aesdecwide256kl read and write XMM0 to
-// XMM7, their 8 blocks; encodekey128 reads its key from XMM0 and writes its handle to XMM0 to XMM2 and zeros to XMM4 to
-// XMM6, encodekey256 its key from XMM0 and XMM1 and its handle to XMM0 to XMM3; and loadiwkey reads its integrity key
-// from XMM0. Both are 0 for every other form.
-static __attribute__((unused)) void x86_implicit_vectors(uint32_t form, uint32_t* reads, uint32_t* writes)
-{
-    const uint32_t number = form & BUSTER_X86_FORM_NUMBER;
-    const bool wide = number >= X86_FORM_AESENCWIDE128KL_M384 && number <= X86_FORM_AESDECWIDE256KL_M512;
-    const bool key128 = number == X86_FORM_ENCODEKEY128_R32_R32;
-    const bool key256 = number == X86_FORM_ENCODEKEY256_R32_R32;
-    *reads = wide ? 0xffu : key256 ? 0x03u : key128 || number == X86_FORM_LOADIWKEY_X_X ? 0x01u : 0;
-    *writes = wide ? 0xffu : key256 ? 0x7fu : key128 ? 0x77u : 0;
-}
+// Key Locker's implicit XMM0 to XMM7, with reads in the low byte and writes in the next. The seven rows fit in one
+// register for the effects pass. The intrinsics trace uses the same sets before KEEP_UPPER adds reads of destinations.
+#define BUSTER_X86_KEY_LOCKER(form, reads, writes) [X86_FORM_##form - X86_FORM_AESENCWIDE128KL_M384] = (reads) | ((writes) << 8)
+static const uint64_t x86_implicit_vectors[8] = {
+    BUSTER_X86_KEY_LOCKER(AESENCWIDE128KL_M384, 0xff, 0xff),
+    BUSTER_X86_KEY_LOCKER(AESDECWIDE128KL_M384, 0xff, 0xff),
+    BUSTER_X86_KEY_LOCKER(AESENCWIDE256KL_M512, 0xff, 0xff),
+    BUSTER_X86_KEY_LOCKER(AESDECWIDE256KL_M512, 0xff, 0xff),
+    BUSTER_X86_KEY_LOCKER(ENCODEKEY128_R32_R32, 0x01, 0x77),
+    BUSTER_X86_KEY_LOCKER(ENCODEKEY256_R32_R32, 0x03, 0x7f),
+    BUSTER_X86_KEY_LOCKER(LOADIWKEY_X_X, 0x01, 0x00),
+};
+#undef BUSTER_X86_KEY_LOCKER
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The immediate's contract
@@ -3139,196 +3172,182 @@ static const uint64_t x86_rare_writes[8] = {
 #undef BUSTER_X86_RARE_WRITES
 
 // A register operand's resource: a general register (AH to BH are RAX to RBX's) or a vector one. The covered forms take
-// general registers 0 to 15, as x86_encode does.
-static uint64_t x86_register_resource(uint8_t value, bool vector)
+// general registers 0 to 15, as x86_encode does. The effects compute it 8 lanes at a time; tests use it.
+static __attribute__((unused)) uint64_t x86_register_resource(uint8_t value, bool vector)
 {
     const uint32_t general = (value & BUSTER_X86_REGISTER_HIGH_BYTE) ? (value & 3) : (value & 15);
     return vector ? BUSTER_X86_RESOURCE_VECTOR(value & 31) : BUSTER_X86_RESOURCE_GPR(general);
 }
 
-// What one record reads and writes (BUSTER_X86_RESOURCE_*), its operands resolved: a register operand's register; a
-// memory operand's base and index (read, as lea's are; a VSIB operand's index is a vector register) and the memory read
-// or written; a narrower write's register (which keeps the rest, so it is read), and a legacy SSE write's vector
-// register (which keeps its bits above 127); a zero idiom's register not read (but a legacy SSE one's, whose upper bits
-// still pass through); an /is4 register; a shift's flags by its immediate count (x86_instruction_flags); the stack and
-// fences as memory; control; the x87's state and control word, vzeroupper's vector registers, and Key Locker's vector
-// registers that no role names (x86_implicit_vectors). With `opmasks` (which may be null), also the opmask registers it
-// reads (bits 0 to 7: K0 to K7) and writes (bits 8 to 15): an opmask role's register, and the record's opmask (an EVEX
-// form's: x86_validate refuses one in any other's), which it reads, as a vector destination of it reads its old
-// elements unless it zeroes them, and which a gather or a scatter clears. Without `opmasks`, a record that reads or
-// writes an opmask register reads and writes everything, as an uncovered form does (its opmask set, 0xffff).
-static void x86_instruction_resolve(const X86Instruction* instruction, uint64_t* reads, uint64_t* writes, uint16_t* opmasks)
-{
-    const X86Effects* effects = x86_effects(instruction->form);
-    const uint32_t mask = instruction->decorations & BUSTER_X86_DECORATION_MASK;
-    const bool touches = mask != 0 || (effects->properties & BUSTER_X86_EFFECT_OPMASKS) != 0;
-    uint64_t read = BUSTER_X86_RESOURCE_ALL;
-    uint64_t write = BUSTER_X86_RESOURCE_ALL;
-    uint32_t opmask_read = 0xff;
-    uint32_t opmask_write = 0xff;
-    if (effects->operation != X86_OPERATION_NONE && (opmasks != 0 || !touches))
-    {
-        const X86FormDescription* description = x86_form_description(instruction->form);
-        const bool memory = (instruction->mode & BUSTER_X86_MODE_MEMORY) != 0;
-        uint8_t flags_read;
-        uint8_t flags_written;
-        uint8_t flags_undefined;
-        x86_instruction_flags(instruction, &flags_read, &flags_written, &flags_undefined);
-        read = effects->implicit_reads | (uint64_t)flags_read << BUSTER_X86_RESOURCE_FLAGS_SHIFT;
-        write = effects->implicit_writes | (uint64_t)(flags_written | flags_undefined) << BUSTER_X86_RESOURCE_FLAGS_SHIFT;
-        opmask_read = 0;
-        opmask_write = 0;
-        read |= (effects->properties & BUSTER_X86_EFFECT_MXCSR) ? BUSTER_X86_RESOURCE_MXCSR : 0;
-        const uint32_t rare = (effects->properties >> 8) & 7;
-        read |= x86_rare_reads[rare];
-        write |= x86_rare_writes[rare];
-        const uint8_t values[BUSTER_X86_ROLES] = { instruction->reg, instruction->rm, instruction->vvvv };
-        uint64_t vector_writes = 0;
-        for (uint32_t role = 0; role < BUSTER_X86_ROLES; role += 1)
-        {
-            const uint32_t bits = x86_effects_role(effects, role);
-            const uint32_t rest = (bits & BUSTER_X86_ROLE_REST) >> BUSTER_X86_ROLE_REST_SHIFT;
-            if (role == BUSTER_X86_ROLE_RM && memory)
-            {
-                const bool address = (effects->memory & BUSTER_X86_MEMORY_EFFECT_ADDRESS) != 0;
-                if ((bits & (BUSTER_X86_ROLE_READ | BUSTER_X86_ROLE_WRITE)) || address)
-                {
-                    const bool vsib = (description->rm & BUSTER_X86_OPERAND_VSIB) != 0;
-                    read |= (instruction->mode & BUSTER_X86_MODE_BASE) ? BUSTER_X86_RESOURCE_GPR(instruction->rm & 15) : 0;
-                    const uint64_t index = vsib ? BUSTER_X86_RESOURCE_VECTOR(instruction->index & 31) : BUSTER_X86_RESOURCE_GPR(instruction->index & 15);
-                    read |= (instruction->mode & BUSTER_X86_MODE_INDEX) ? index : 0;
-                }
-                read |= (bits & BUSTER_X86_ROLE_READ) && !address ? BUSTER_X86_RESOURCE_MEMORY : 0;
-                write |= (bits & BUSTER_X86_ROLE_WRITE) ? BUSTER_X86_RESOURCE_MEMORY : 0;
-            }
-            else if (effects->properties & BUSTER_X86_EFFECT_OPMASK(role))
-            {
-                // vp2intersect writes an even opmask register and the next one.
-                const uint32_t number = values[role] & 7;
-                const bool pair = role == BUSTER_X86_ROLE_REG && (description->reg & BUSTER_X86_OPERAND_PAIR);
-                const uint32_t registers = pair ? 3u << (number & 6) : 1u << number;
-                opmask_read |= (bits & BUSTER_X86_ROLE_READ) ? registers : 0;
-                opmask_write |= (bits & BUSTER_X86_ROLE_WRITE) ? registers : 0;
-            }
-            else
-            {
-                // vvvv's general register is never AH to BH (VEX and EVEX name 32- and 64-bit ones there).
-                const bool vector = (bits & BUSTER_X86_ROLE_VECTOR) != 0;
-                const uint64_t resource = role == BUSTER_X86_ROLE_VVVV && !vector ? BUSTER_X86_RESOURCE_GPR(values[role] & 15) : x86_register_resource(values[role], vector);
-                // movss's and movsd's loads keep the rest from a register source and zero it from memory.
-                const bool merge = rest == BUSTER_X86_REST_MERGE || (rest == BUSTER_X86_REST_MERGE_IF_REGISTER && !memory);
-                read |= (bits & BUSTER_X86_ROLE_READ) || ((bits & BUSTER_X86_ROLE_WRITE) && merge) ? resource : 0;
-                write |= (bits & BUSTER_X86_ROLE_WRITE) ? resource : 0;
-                vector_writes |= (bits & BUSTER_X86_ROLE_WRITE) && (bits & BUSTER_X86_ROLE_VECTOR) ? resource : 0;
-            }
-        }
-        // A zero idiom's sources (reg and rm, or vvvv and rm) are one register, which it doesn't read.
-        const bool three = (x86_effects_role(effects, BUSTER_X86_ROLE_VVVV) & BUSTER_X86_ROLE_READ) != 0;
-        const uint8_t source = three ? instruction->vvvv : instruction->reg;
-        if ((effects->properties & BUSTER_X86_EFFECT_ZERO_IDIOM) && !memory && source == instruction->rm)
-        {
-            const uint32_t bits = x86_effects_role(effects, BUSTER_X86_ROLE_RM);
-            read &= ~x86_register_resource(instruction->rm, (bits & BUSTER_X86_ROLE_VECTOR) != 0);
-        }
-        // An /is4 register: the immediate's bits 7 to 4, one of XMM0 to XMM15 (or their YMM registers).
-        const uint8_t syntax = description->syntax;
-        const bool is4 = syntax == X86_SYNTAX_REG_VVVV_RM_IS4 || syntax == X86_SYNTAX_REG_VVVV_IS4_RM || syntax == X86_SYNTAX_REG_VVVV_RM_IS4_IMM ||
-                         syntax == X86_SYNTAX_REG_VVVV_IS4_RM_IMM;
-        read |= is4 ? BUSTER_X86_RESOURCE_VECTOR(((uint32_t)instruction->immediate >> 4) & 15) : 0;
-        // A VEX gather's mask is its vvvv register, which it reads and clears, and its destination keeps the elements the
-        // mask leaves.
-        if ((description->rm & BUSTER_X86_OPERAND_VSIB) && description->family == BUSTER_X86_FAMILY_VEX)
-        {
-            read |= BUSTER_X86_RESOURCE_VECTOR(instruction->vvvv & 15) | BUSTER_X86_RESOURCE_VECTOR(instruction->reg & 15);
-            write |= BUSTER_X86_RESOURCE_VECTOR(instruction->vvvv & 15);
-        }
-        // The record's opmask: read; a vector destination merges into its old elements (but with zeroing); a gather or
-        // a scatter clears it.
-        opmask_read |= mask != 0 ? 1u << mask : 0;
-        read |= mask != 0 && !(instruction->decorations & BUSTER_X86_DECORATION_ZEROING) ? vector_writes : 0;
-        opmask_write |= mask != 0 && (description->rm & BUSTER_X86_OPERAND_VSIB) ? 1u << mask : 0;
-        // Key Locker's vector registers that no role names (x86_implicit_vectors).
-        uint32_t implicit_vector_reads = 0;
-        uint32_t implicit_vector_writes = 0;
-        if (effects->properties & BUSTER_X86_EFFECT_IMPLICIT_VECTORS)
-        {
-            x86_implicit_vectors(instruction->form, &implicit_vector_reads, &implicit_vector_writes);
-        }
-        read |= (uint64_t)implicit_vector_reads << BUSTER_X86_RESOURCE_VECTOR_SHIFT;
-        write |= (uint64_t)implicit_vector_writes << BUSTER_X86_RESOURCE_VECTOR_SHIFT;
-        // A legacy SSE write keeps its vector register's bits above 127, so the form reads every vector register it writes,
-        // a zero idiom's too.
-        read |= (effects->properties & BUSTER_X86_EFFECT_KEEP_UPPER) ? write & BUSTER_X86_RESOURCE_VECTORS : 0;
-        read |= (effects->memory & (BUSTER_X86_MEMORY_EFFECT_STACK_READ | BUSTER_X86_MEMORY_EFFECT_FENCE)) ? BUSTER_X86_RESOURCE_MEMORY : 0;
-        write |= (effects->memory & (BUSTER_X86_MEMORY_EFFECT_STACK_WRITE | BUSTER_X86_MEMORY_EFFECT_FENCE)) ? BUSTER_X86_RESOURCE_MEMORY : 0;
-        const uint32_t control = x86_effects_control(effects);
-        write |= control != BUSTER_X86_CONTROL_NONE ? BUSTER_X86_RESOURCE_CONTROL : 0;
-        write |= control == BUSTER_X86_CONTROL_CALL ? BUSTER_X86_RESOURCE_CALL : 0;
-    }
-    *reads = read;
-    *writes = write;
-    if (opmasks != 0)
-    {
-        *opmasks = (uint16_t)(opmask_read | opmask_write << 8);
-    }
-}
-
-// What one record reads and writes, an opmask register's record as everything (x86_instruction_resolve without opmasks).
-static __attribute__((unused)) void x86_instruction_effects_scalar(const X86Instruction* instruction, uint64_t* reads, uint64_t* writes)
-{
-    x86_instruction_resolve(instruction, reads, writes, 0);
-}
-
-// The same, with the opmask registers it reads and writes.
-static __attribute__((unused)) void x86_instruction_effects_opmasks_scalar(const X86Instruction* instruction, uint64_t* reads, uint64_t* writes, uint16_t* opmasks)
-{
-    x86_instruction_resolve(instruction, reads, writes, opmasks);
-}
-
-// The records x86_instructions_effects leaves to x86_instruction_resolve: a covered form's (with opmasks, or without one
-// that touches an opmask register) with an x87 property, vzeroupper's, RARE's operands or IMPLICIT_VECTORS' registers.
-// BUSTER_X86_EFFECTS_RARE is the same test on the effects record's first 8 bytes (its properties in the upper quarter),
-// as the vector path makes it.
+// The rare records, whose effects x86_effects_rare_records completes: a covered form's (with opmasks, or without one that
+// touches an opmask register) with an x87 property, vzeroupper's, RARE's operands or IMPLICIT_VECTORS' registers.
+// BUSTER_X86_EFFECTS_RARE is the test on the effects record's first 8 bytes (its properties in the upper quarter).
 #define BUSTER_X86_EFFECTS_RARE_PROPERTIES \
     (BUSTER_X86_EFFECT_X87 | BUSTER_X86_EFFECT_X87_CONTROL | BUSTER_X86_EFFECT_ZERO_UPPER | BUSTER_X86_EFFECT_RARE | BUSTER_X86_EFFECT_IMPLICIT_VECTORS)
 #define BUSTER_X86_EFFECTS_RARE ((uint64_t)BUSTER_X86_EFFECTS_RARE_PROPERTIES << 48)
-static __attribute__((unused)) bool x86_instruction_rare(const X86Instruction* instruction, bool opmasks)
-{
-    const X86Effects* effects = x86_effects(instruction->form);
-    const bool touches = (instruction->decorations & BUSTER_X86_DECORATION_MASK) != 0 || (effects->properties & BUSTER_X86_EFFECT_OPMASKS) != 0;
-    const bool known = effects->operation != X86_OPERATION_NONE && (opmasks || !touches);
-    return known && (effects->properties & BUSTER_X86_EFFECTS_RARE_PROPERTIES) != 0;
-}
 
-// The scalar twin of x86_instructions_effects, one record at a time.
-static __attribute__((unused)) void x86_instructions_effects_scalar(const X86Instruction* instructions, uint64_t count, uint64_t* reads, uint64_t* writes)
+// The rare records of a call that x86_instructions_effects_lanes has stored (it found one), completed in place, 8 at a
+// time: the terms the common block leaves out. A block whose lanes' forms have no rare property (their records'
+// properties alone) is passed over; another's lanes' effects records and operand bytes are read again (a lane's qwords
+// broadcast into it under its mask, no array in memory), its rare lanes found as the common block finds them, and those
+// lanes completed:
+//   - the x87's state and control word, and vzeroupper's ZMM0 to ZMM15 (properties' bits 8 to 10, a register lookup):
+//     the common rare records', which need nothing else;
+//   - RARE's and IMPLICIT_VECTORS' records' operands, where a block has one:
+//     - an /is4 register (the immediate's bits 7 to 4, XMM0 to XMM15);
+//     - a VEX gather's mask, vvvv, which it reads and clears, and its destination, which keeps what the mask leaves;
+//     - a VSIB operand's index, a vector register, where the common block took a general one: a VSIB form reads no
+//       general register but its base, so the index's is dropped and the base's kept;
+//     - Key Locker's vector registers that no role names (x86_implicit_vectors);
+//     - with `opmasks`, vp2intersect's opmask pair (an even register and the next) and a gather's or a scatter's record
+//       opmask, which it clears.
+// A KEEP_UPPER form reads every vector register these add to its writes, as the common block's do. Apart from the
+// common loop, after it, so that the loop keeps its constants in registers and pays nothing for the rare records.
+static __attribute__((noinline)) void x86_effects_rare_records(const X86Instruction* instructions, uint64_t count, uint64_t* reads, uint64_t* writes, uint16_t* opmasks)
 {
-    for (uint64_t i = 0; i < count; i += 1)
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i one = _mm512_set1_epi64(1);
+    const __m512i bytes = _mm512_set1_epi64(0xff);
+    const __m512i fifteen = _mm512_set1_epi64(15);
+    const __m512i vector_shift = _mm512_set1_epi64(BUSTER_X86_RESOURCE_VECTOR_SHIFT);
+    for (uint64_t first = 0; first < count; first += 8)
     {
-        x86_instruction_resolve(&instructions[i], &reads[i], &writes[i], 0);
-    }
-}
-
-// The scalar twin of x86_instructions_effects_opmasks.
-static __attribute__((unused)) void x86_instructions_effects_opmasks_scalar(const X86Instruction* instructions, uint64_t count, uint64_t* reads, uint64_t* writes,
-                                                                            uint16_t* opmasks)
-{
-    for (uint64_t i = 0; i < count; i += 1)
-    {
-        x86_instruction_resolve(&instructions[i], &reads[i], &writes[i], &opmasks[i]);
+        const uint64_t left = count - first;
+        const uint32_t lanes = left >= 8 ? 8 : (uint32_t)left;
+        // Whether any lane's form has a rare property, its properties alone (2 bytes of its record): most blocks of a
+        // long call have none.
+        uint32_t candidates = 0;
+        for (uint32_t lane = 0; lane < lanes; lane += 1)
+        {
+            const X86Effects* effects = &x86_effects_records[x86_effects_by_form[instructions[first + lane].form & BUSTER_X86_FORM_NUMBER]];
+            candidates |= (effects->properties & BUSTER_X86_EFFECTS_RARE_PROPERTIES) != 0 ? 1u : 0u;
+        }
+        if (candidates == 0)
+        {
+            continue;
+        }
+        __m512i facts = zero;
+        __m512i details = zero;
+        uint64_t packed = 0;
+        for (uint32_t lane = 0; lane < lanes; lane += 1)
+        {
+            const uint32_t index = x86_effects_by_form[instructions[first + lane].form & BUSTER_X86_FORM_NUMBER];
+            uint64_t record[2];
+            memcpy(record, &x86_effects_records[index], sizeof(record));
+            facts = _mm512_mask_set1_epi64(facts, (__mmask8)(1u << lane), (long long)record[0]);
+            details = _mm512_mask_set1_epi64(details, (__mmask8)(1u << lane), (long long)record[1]);
+            packed |= (uint64_t)x86_effects_operands[index] << (8 * lane);
+        }
+        // The records' halves, as the common block reads them: (immediate, displacement) and (reg, rm, index, mode, form,
+        // vvvv, decorations); and its rare lanes: a covered form's (without `opmasks`, one that touches no opmask
+        // register) with BUSTER_X86_EFFECTS_RARE's properties.
+        const uint32_t qwords = (1u << (2 * lanes)) - 1;
+        const __m512i head = _mm512_maskz_loadu_epi64((__mmask8)qwords, instructions + first);
+        const __m512i tail = _mm512_maskz_loadu_epi64((__mmask8)(qwords >> 8), instructions + first + 4);
+        const __m512i high = _mm512_permutex2var_epi64(head, _mm512_setr_epi64(1, 3, 5, 7, 9, 11, 13, 15), tail);
+        const __m512i mask_number = _mm512_and_si512(_mm512_srli_epi64(high, 56), _mm512_set1_epi64(BUSTER_X86_DECORATION_MASK));
+        const __mmask8 masked = _mm512_test_epi64_mask(mask_number, mask_number);
+        const __mmask8 covered = _mm512_test_epi64_mask(details, _mm512_set1_epi64(0xffull << 32));
+        const __mmask8 known = opmasks != 0 ? covered : covered & ~masked & _mm512_testn_epi64_mask(facts, _mm512_set1_epi64((int64_t)BUSTER_X86_EFFECT_OPMASKS << 48));
+        const __mmask8 rare = _mm512_mask_test_epi64_mask(known, facts, _mm512_set1_epi64((int64_t)BUSTER_X86_EFFECTS_RARE));
+        if (rare == 0)
+        {
+            continue;
+        }
+        __m512i read = zero;
+        __m512i write = zero;
+        uint32_t rare_lanes = rare;
+        while (rare_lanes != 0)
+        {
+            const uint32_t lane = (uint32_t)__builtin_ctz(rare_lanes);
+            read = _mm512_mask_set1_epi64(read, (__mmask8)(1u << lane), (long long)reads[first + lane]);
+            write = _mm512_mask_set1_epi64(write, (__mmask8)(1u << lane), (long long)writes[first + lane]);
+            rare_lanes &= rare_lanes - 1;
+        }
+        const __m512i properties = _mm512_srli_epi64(facts, 48);
+        // The x87's and vzeroupper's sets.
+        const __m512i rare_index = _mm512_and_si512(_mm512_srli_epi64(properties, 8), _mm512_set1_epi64(7));
+        __m512i added_read = _mm512_permutexvar_epi64(rare_index, _mm512_loadu_si512(x86_rare_reads));
+        __m512i added_write = _mm512_permutexvar_epi64(rare_index, _mm512_loadu_si512(x86_rare_writes));
+        const __mmask8 implicit = rare & _mm512_test_epi64_mask(properties, _mm512_set1_epi64(BUSTER_X86_EFFECT_IMPLICIT_VECTORS));
+        const __mmask8 operands = rare & _mm512_test_epi64_mask(properties, _mm512_set1_epi64(BUSTER_X86_EFFECT_RARE));
+        if (implicit != 0)
+        {
+            // Reduce each form to its row as in x86_semantics_row. GS is two table lengths and FS is one, so the two
+            // subtractions also remove SS (three lengths). Only Key Locker lanes contribute to the lookup.
+            const __m512i number = _mm512_and_si512(_mm512_srli_epi64(high, 32), _mm512_set1_epi64(BUSTER_X86_FORM_NUMBER));
+            const __m512i gs = _mm512_set1_epi64(BUSTER_X86_FORM_GS);
+            const __m512i fs = _mm512_set1_epi64(BUSTER_X86_FORM_FS);
+            __m512i row = _mm512_mask_sub_epi64(number, _mm512_cmpge_epu64_mask(number, gs), number, gs);
+            row = _mm512_mask_sub_epi64(row, _mm512_cmpge_epu64_mask(row, fs), row, fs);
+            const __m512i slot = _mm512_sub_epi64(row, _mm512_set1_epi64(X86_FORM_AESENCWIDE128KL_M384));
+            const __m512i vectors = _mm512_maskz_permutexvar_epi64(implicit, slot, _mm512_loadu_si512(x86_implicit_vectors));
+            added_read = _mm512_or_si512(added_read, _mm512_slli_epi64(_mm512_and_si512(vectors, bytes), BUSTER_X86_RESOURCE_VECTOR_SHIFT));
+            added_write = _mm512_or_si512(added_write, _mm512_slli_epi64(_mm512_srli_epi64(vectors, 8), BUSTER_X86_RESOURCE_VECTOR_SHIFT));
+        }
+        if (operands != 0)
+        {
+            const __mmask8 vsib = operands & (__mmask8)_pext_u64(packed, 0x0101010101010101ull * BUSTER_X86_EFFECT_OPERAND_VSIB);
+            const __mmask8 vex_gather = vsib & (__mmask8)_pext_u64(packed, 0x0101010101010101ull * BUSTER_X86_EFFECT_OPERAND_VEX);
+            const __mmask8 is4 = operands & (__mmask8)_pext_u64(packed, 0x0101010101010101ull * BUSTER_X86_EFFECT_OPERAND_IS4);
+            const __mmask8 pair = operands & (__mmask8)_pext_u64(packed, 0x0101010101010101ull * BUSTER_X86_EFFECT_OPERAND_PAIR);
+            const __m512i low = _mm512_permutex2var_epi64(head, _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14), tail);
+            const __m512i reg = _mm512_and_si512(high, bytes);
+            const __m512i rm = _mm512_and_si512(_mm512_srli_epi64(high, 8), bytes);
+            const __m512i index = _mm512_and_si512(_mm512_srli_epi64(high, 16), bytes);
+            const __m512i mode = _mm512_and_si512(_mm512_srli_epi64(high, 24), bytes);
+            const __m512i vvvv = _mm512_and_si512(_mm512_srli_epi64(high, 48), bytes);
+            // An /is4 register.
+            added_read = _mm512_mask_or_epi64(added_read, is4, added_read,
+                                              _mm512_sllv_epi64(one, _mm512_add_epi64(_mm512_and_si512(_mm512_srli_epi64(low, 4), fifteen), vector_shift)));
+            // A VEX gather's mask and destination.
+            const __m512i mask_vector = _mm512_sllv_epi64(one, _mm512_add_epi64(_mm512_and_si512(vvvv, fifteen), vector_shift));
+            const __m512i destination = _mm512_sllv_epi64(one, _mm512_add_epi64(_mm512_and_si512(reg, fifteen), vector_shift));
+            added_read = _mm512_mask_or_epi64(added_read, vex_gather, added_read, _mm512_or_si512(mask_vector, destination));
+            added_write = _mm512_mask_or_epi64(added_write, vex_gather, added_write, mask_vector);
+            // A VSIB operand's index: its vector register for the general one, the base's general register kept, where the
+            // common block took them (a memory operand it accesses or whose address it takes).
+            const __m512i role_rm = _mm512_srli_epi64(facts, 32 + BUSTER_X86_ROLE_BITS);
+            const __mmask8 accessed = _mm512_test_epi64_mask(mode, _mm512_set1_epi64(BUSTER_X86_MODE_MEMORY)) &
+                                      (_mm512_test_epi64_mask(role_rm, _mm512_set1_epi64(BUSTER_X86_ROLE_READ | BUSTER_X86_ROLE_WRITE)) |
+                                       _mm512_test_epi64_mask(details, _mm512_set1_epi64((int64_t)BUSTER_X86_MEMORY_EFFECT_ADDRESS << 24)));
+            const __mmask8 indexed = vsib & accessed & _mm512_test_epi64_mask(mode, _mm512_set1_epi64(BUSTER_X86_MODE_INDEX));
+            const __m512i base = _mm512_maskz_sllv_epi64(_mm512_test_epi64_mask(mode, _mm512_set1_epi64(BUSTER_X86_MODE_BASE)), one, _mm512_and_si512(rm, fifteen));
+            const __m512i general_index = _mm512_sllv_epi64(one, _mm512_and_si512(index, fifteen));
+            const __m512i vector_index = _mm512_sllv_epi64(one, _mm512_add_epi64(_mm512_and_si512(index, _mm512_set1_epi64(31)), vector_shift));
+            read = _mm512_mask_or_epi64(read, indexed, _mm512_andnot_si512(general_index, read), _mm512_or_si512(base, vector_index));
+            if (opmasks != 0)
+            {
+                // vp2intersect's pair (an opmask role in reg, which writes), and a gather's or a scatter's record opmask.
+                const __m512i role_reg = _mm512_and_si512(_mm512_srli_epi64(facts, 32), _mm512_set1_epi64((1u << BUSTER_X86_ROLE_BITS) - 1));
+                const __mmask8 opmask_reg = _mm512_test_epi64_mask(properties, _mm512_set1_epi64(BUSTER_X86_EFFECT_OPMASK_REG)) & pair;
+                const __m512i pair_registers = _mm512_sllv_epi64(_mm512_set1_epi64(3), _mm512_and_si512(reg, _mm512_set1_epi64(6)));
+                __m512i opmask = _mm512_cvtepu16_epi64(_mm_maskz_loadu_epi16(rare, opmasks + first));
+                opmask = _mm512_mask_or_epi64(opmask, opmask_reg & _mm512_test_epi64_mask(role_reg, _mm512_set1_epi64(BUSTER_X86_ROLE_WRITE)), opmask,
+                                              _mm512_slli_epi64(pair_registers, 8));
+                opmask = _mm512_mask_or_epi64(opmask, masked & vsib, opmask, _mm512_slli_epi64(_mm512_sllv_epi64(one, mask_number), 8));
+                _mm512_mask_cvtepi64_storeu_epi16(opmasks + first, rare, opmask);
+            }
+        }
+        // A KEEP_UPPER form reads the vector registers it writes (the record's top bit spread over the lane).
+        added_read = _mm512_ternarylogic_epi64(added_read, _mm512_and_si512(added_write, _mm512_srai_epi64(facts, 63)),
+                                               _mm512_set1_epi64((int64_t)BUSTER_X86_RESOURCE_VECTORS), 0xf8);
+        _mm512_mask_storeu_epi64(reads + first, rare, _mm512_or_si512(read, added_read));
+        _mm512_mask_storeu_epi64(writes + first, rare, _mm512_or_si512(write, added_write));
     }
 }
 
 // The same 8 records at a time (one per 64-bit lane), the records and the outputs read and written with masked loads and
 // stores (so nothing past either array is touched). Each record's form gives its effects record by a scalar lookup (its
 // number's entry in x86_effects_by_form, then its 16 bytes into a quarter of a ZMM register: Zen 5's gathers cost more
-// than these loads), and then every lane computes as x86_instruction_resolve does, with masks for its branches: reg, rm
-// and vvvv, an opmask role's register in `opmasks`' lane (or, without `opmasks`, a record that reads or writes an opmask
-// register an uncovered one). The records of the forms code generators emit rarely, an x87 form's, vzeroupper's and
-// RARE's (x86_instruction_rare), are that function's: each group ORs its rare lanes' facts into a register, and after
-// the loop (whose vector constants a call inside it would make it reload) one test of it says whether the function
-// resolves any again, so that the common lane pays the OR alone. Inlined into its two callers, it is compiled with
-// `opmasks` null and not, and the first has none of the opmasks' instructions.
+// than these loads), and then every lane computes its resolved effects with masks for its branches: reg, rm and vvvv, an
+// opmask role's register in `opmasks`' lane (or, without `opmasks`, a record that reads or writes an opmask register an
+// uncovered one). The records of the forms code generators emit rarely (BUSTER_X86_EFFECTS_RARE: an x87 form's,
+// vzeroupper's, RARE's and IMPLICIT_VECTORS') are completed by x86_effects_rare_records after the loop: each block ORs
+// its rare lanes' facts into a register, and one test of it after the loop (whose vector constants a call inside it
+// would make it reload: every ZMM register is caller-saved) says whether the call has any, so that the common block pays
+// the OR alone. Inlined into its two callers, it is compiled with `opmasks` null and not, and the first has none of the
+// opmasks' instructions.
 static __attribute__((always_inline)) inline void x86_instructions_effects_lanes(const X86Instruction* instructions, uint64_t count, uint64_t* reads, uint64_t* writes,
                                                                                uint16_t* opmasks)
 {
@@ -3507,13 +3526,9 @@ static __attribute__((always_inline)) inline void x86_instructions_effects_lanes
         _mm512_mask_storeu_epi64(writes + first, live, write);
         rare = _mm512_mask_ternarylogic_epi64(rare, known, facts, _mm512_set1_epi64((int64_t)BUSTER_X86_EFFECTS_RARE), 0xf8);
     }
-    const bool any = _mm512_test_epi64_mask(rare, rare) != 0;
-    for (uint64_t i = 0; any && i < count; i += 1)
+    if (_mm512_test_epi64_mask(rare, rare) != 0)
     {
-        if (x86_instruction_rare(&instructions[i], with_opmasks))
-        {
-            x86_instruction_resolve(&instructions[i], &reads[i], &writes[i], with_opmasks ? &opmasks[i] : 0);
-        }
+        x86_effects_rare_records(instructions, count, reads, writes, opmasks);
     }
 }
 
@@ -3522,7 +3537,7 @@ static __attribute__((unused)) void x86_instructions_effects(const X86Instructio
     x86_instructions_effects_lanes(instructions, count, reads, writes, 0);
 }
 
-// x86_instructions_effects with each record's opmask registers in `opmasks` (x86_instruction_resolve's).
+// x86_instructions_effects with each record's opmask registers in `opmasks` (bits 0 to 7 read, 8 to 15 written).
 static __attribute__((unused)) void x86_instructions_effects_opmasks(const X86Instruction* instructions, uint64_t count, uint64_t* reads, uint64_t* writes,
                                                                      uint16_t* opmasks)
 {
@@ -3771,53 +3786,7 @@ static __attribute__((unused)) uint32_t x86_choice_row(X86Operation operation, u
     return known ? x86_choice_row_index[operation][log2] : BUSTER_X86_CHOICE_NO_ROW;
 }
 
-// The scalar classification: a request's classes and context (BUSTER_X86_CHOICE_*).
-static uint16_t x86_choice_have(uint32_t row, int64_t value, uint16_t context)
-{
-    const X86ChoiceRow* choice = &x86_choice_rows[row];
-    const uint32_t width = choice->width;
-    const uint64_t mask = x86_width_mask(width);
-    const uint64_t pattern = (uint64_t)value & mask;
-    const bool valid = choice->kind == BUSTER_X86_IMMEDIATE_COUNT ? (uint64_t)value <= x86_count_mask(width) : x86_value_fits_width(value, width);
-    const bool signed8 = ((uint64_t)(int64_t)(int8_t)(uint8_t)pattern & mask) == pattern;
-    const bool signed32 = ((uint64_t)(int64_t)(int32_t)(uint32_t)pattern & mask) == pattern;
-    const bool unsigned32 = pattern <= UINT32_MAX;
-    const bool nonnegative = (pattern >> (8 * width - 1)) == 0;
-    const uint32_t live = context & BUSTER_X86_CONTEXT_LIVE_FLAGS;
-    uint32_t have = context & BUSTER_X86_CONTEXT_GIVEN;
-    have |= signed8 ? BUSTER_X86_CHOICE_SIGNED8 : 0;
-    have |= signed32 ? BUSTER_X86_CHOICE_SIGNED32 : 0;
-    have |= unsigned32 ? BUSTER_X86_CHOICE_UNSIGNED32 : 0;
-    have |= nonnegative ? BUSTER_X86_CHOICE_NONNEGATIVE : 0;
-    have |= pattern == 0 ? BUSTER_X86_CHOICE_ZERO : 0;
-    have |= pattern == 1 ? BUSTER_X86_CHOICE_ONE : 0;
-    have |= pattern == mask ? BUSTER_X86_CHOICE_MINUS_ONE : 0;
-    have |= valid ? BUSTER_X86_CHOICE_VALID : 0;
-    have |= (live & BUSTER_X86_FLAG_CF) == 0 ? BUSTER_X86_CHOICE_CF_DEAD : 0;
-    have |= (live & BUSTER_X86_FLAG_AF) == 0 ? BUSTER_X86_CHOICE_AF_DEAD : 0;
-    have |= (live & BUSTER_X86_FLAG_SF) == 0 ? BUSTER_X86_CHOICE_SF_DEAD : 0;
-    have |= live == 0 ? BUSTER_X86_CHOICE_FLAGS_DEAD : 0;
-    return (uint16_t)have;
-}
-
-// The scalar twin of x86_choose_forms: each request's form, the first candidate of its row whose conditions it has, or 0
-// (X86_FORM_NONE) when none does: the value fits no immediate of the row (it needs a register) or the width at all.
-static __attribute__((unused)) void x86_choose_forms_scalar(const uint16_t* rows, const int64_t* values, const uint16_t* contexts, uint64_t count, uint16_t* forms)
-{
-    for (uint64_t i = 0; i < count; i += 1)
-    {
-        const X86ChoiceRow* choice = &x86_choice_rows[rows[i]];
-        const uint16_t have = x86_choice_have(rows[i], values[i], contexts[i]);
-        uint16_t form = X86_FORM_NONE;
-        for (uint32_t candidate = 0; candidate < BUSTER_X86_CHOICE_CANDIDATES && form == X86_FORM_NONE; candidate += 1)
-        {
-            form = (choice->conditions[candidate] & ~have) == 0 ? choice->forms[candidate] : X86_FORM_NONE;
-        }
-        forms[i] = form;
-    }
-}
-
-// The value classes of 8 requests (x86_choice_have's, without the context) in 64-bit lanes, from their values and their
+// The value classes of 8 requests (BUSTER_X86_CHOICE_*, without the context) in 64-bit lanes, from their values and their
 // rows' info (log2 of the width, and the count bit).
 static __m512i x86_choice_classes(__m512i value, __m512i info)
 {
@@ -3845,7 +3814,8 @@ static __m512i x86_choice_classes(__m512i value, __m512i info)
     return classes;
 }
 
-// Each request's form, as x86_choose_forms_scalar's, 32 requests at a time: the rows' info, the candidates' forms and
+// Each request's form, the first candidate of its row whose conditions it has, or 0 (X86_FORM_NONE) when none does (the
+// value fits no immediate of the row, so it needs a register, or not the width at all), 32 requests at a time: the rows' info, the candidates' forms and
 // conditions are looked up in registers (vpermi2w over a row's 64 words); the values are classified 8 at a time
 // (x86_choice_classes) and narrowed to the requests' words; the context's flags become the dead-flag bits; and each
 // candidate in turn takes the requests it fits that no earlier one took. The columns are read, and the forms written,
@@ -3867,9 +3837,19 @@ static __attribute__((unused)) void x86_choose_forms(const uint16_t* rows, const
         const __m512i value2 = _mm512_maskz_loadu_epi64((__mmask8)(lanes >> 16), values + first + 16);
         const __m512i value3 = _mm512_maskz_loadu_epi64((__mmask8)(lanes >> 24), values + first + 24);
         const __m128i narrowed0 = _mm512_cvtepi64_epi16(x86_choice_classes(value0, _mm512_cvtepu16_epi64(_mm512_extracti32x4_epi32(info, 0))));
-        const __m128i narrowed1 = _mm512_cvtepi64_epi16(x86_choice_classes(value1, _mm512_cvtepu16_epi64(_mm512_extracti32x4_epi32(info, 1))));
-        const __m128i narrowed2 = _mm512_cvtepi64_epi16(x86_choice_classes(value2, _mm512_cvtepu16_epi64(_mm512_extracti32x4_epi32(info, 2))));
-        const __m128i narrowed3 = _mm512_cvtepi64_epi16(x86_choice_classes(value3, _mm512_cvtepu16_epi64(_mm512_extracti32x4_epi32(info, 3))));
+        __m128i narrowed1 = _mm_setzero_si128();
+        __m128i narrowed2 = _mm_setzero_si128();
+        __m128i narrowed3 = _mm_setzero_si128();
+        // The quarters with no live request aren't classified: their lanes' forms aren't stored.
+        if (left > 8)
+        {
+            narrowed1 = _mm512_cvtepi64_epi16(x86_choice_classes(value1, _mm512_cvtepu16_epi64(_mm512_extracti32x4_epi32(info, 1))));
+            if (left > 16)
+            {
+                narrowed2 = _mm512_cvtepi64_epi16(x86_choice_classes(value2, _mm512_cvtepu16_epi64(_mm512_extracti32x4_epi32(info, 2))));
+                narrowed3 = _mm512_cvtepi64_epi16(x86_choice_classes(value3, _mm512_cvtepu16_epi64(_mm512_extracti32x4_epi32(info, 3))));
+            }
+        }
         const __m256i half_low = _mm256_inserti128_si256(_mm256_castsi128_si256(narrowed0), narrowed1, 1);
         const __m256i half_high = _mm256_inserti128_si256(_mm256_castsi128_si256(narrowed2), narrowed3, 1);
         __m512i have = _mm512_inserti64x4(_mm512_castsi256_si512(half_low), half_high, 1);
@@ -3883,7 +3863,10 @@ static __attribute__((unused)) void x86_choose_forms(const uint16_t* rows, const
         const __m512i missing = _mm512_xor_si512(have, _mm512_set1_epi16(-1));
         __m512i result = _mm512_setzero_si512();
         __mmask32 taken = 0;
-        for (uint32_t candidate = 0; candidate < BUSTER_X86_CHOICE_CANDIDATES; candidate += 1)
+        // Rolled: unrolled, clang hoists all eight candidates' tables out of the requests' loop and spills them, 2 KB that a
+        // call with a few requests pays in full; left once every live request has its form.
+        #pragma clang loop unroll(disable)
+        for (uint32_t candidate = 0; candidate < BUSTER_X86_CHOICE_CANDIDATES && (taken & lanes) != lanes; candidate += 1)
         {
             const uint16_t* conditions = x86_choice_conditions_by_candidate[candidate];
             const uint16_t* candidate_forms = x86_choice_forms_by_candidate[candidate];
@@ -4007,7 +3990,7 @@ static uint32_t x86_effects_slots(uint8_t syntax, uint8_t* slots)
         slots[2] = BUSTER_X86_SLOT_RM;
         count = 3;
         break;
-    // The /is4 register (in the immediate's bits 7 to 4) is no role: x86_instruction_effects_scalar reads it (RARE).
+    // The /is4 register (in the immediate's bits 7 to 4) is no role: x86_effects_rare_records reads it (RARE).
     case X86_SYNTAX_REG_VVVV_RM_IMM:
     case X86_SYNTAX_REG_VVVV_RM_IS4:
         slots[0] = BUSTER_X86_SLOT_REG;
@@ -4332,9 +4315,23 @@ static bool x86_choice_build(void)
 
 // Builds the effects of every covered form and the form choice's tables. Returns false if a row doesn't fit its forms,
 // rows overlap, or there are more covered forms than BUSTER_X86_EFFECTS_CAPACITY (a broken table): the test catches it.
+// A covered form's x86_effects_operands byte, from its description, as x86_effects_shape's RARE says.
+static uint8_t x86_effects_operand_bits(uint32_t form)
+{
+    const X86FormDescription* description = x86_form_description(form);
+    const uint8_t syntax = description->syntax;
+    const bool is4 = syntax == X86_SYNTAX_REG_VVVV_RM_IS4 || syntax == X86_SYNTAX_REG_VVVV_IS4_RM || syntax == X86_SYNTAX_REG_VVVV_RM_IS4_IMM ||
+                     syntax == X86_SYNTAX_REG_VVVV_IS4_RM_IMM;
+    const uint32_t vsib = (description->rm & BUSTER_X86_OPERAND_VSIB) != 0 ? BUSTER_X86_EFFECT_OPERAND_VSIB : 0;
+    const uint32_t vex = description->family == BUSTER_X86_FAMILY_VEX ? BUSTER_X86_EFFECT_OPERAND_VEX : 0;
+    const uint32_t pair = (description->reg & BUSTER_X86_OPERAND_PAIR) != 0 ? BUSTER_X86_EFFECT_OPERAND_PAIR : 0;
+    return (uint8_t)(vsib | vex | (is4 ? BUSTER_X86_EFFECT_OPERAND_IS4 : 0) | pair);
+}
+
 static bool x86_semantics_initialize(void)
 {
     memset(x86_effects_index, 0, sizeof(x86_effects_index));
+    memset(x86_effects_operands, 0, sizeof(x86_effects_operands));
     memset(x86_effects_shapes, 0, sizeof(x86_effects_shapes));
     x86_effects_records[0] = x86_effects_unknown;
     // The count in a local: the records' stores would make the global's every read a reload (#760: 6 times the time).
@@ -4350,6 +4347,7 @@ static bool x86_semantics_initialize(void)
             if (valid)
             {
                 valid = x86_effects_build(form, effects_row, &x86_effects_records[count]);
+                x86_effects_operands[count] = x86_effects_operand_bits(form);
                 x86_effects_index[form] = (uint16_t)count;
                 count += 1;
             }

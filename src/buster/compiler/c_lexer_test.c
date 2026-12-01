@@ -708,6 +708,85 @@ static bool check_comments(TokenArrays* vectorized, TokenArrays* scalar, uint32_
     return failed[0] == 0 && failed[1] == 0;
 }
 
+// The scalar lexer's comment tokens (C_TOKENIZER_KEEP_COMMENTS, -E's -C and -CC, #1380), against its own tokens without
+// them, on 20,000 random inputs (fuzz_input, from a sequence of their own) and five fixtures (splices in the delimiters, a
+// trigraph's splice, an unterminated comment, delimiters that overlap), in both number modes, with and without
+// trigraphs: the tokens but the comments (an unknown token whose first byte is '/') are the plain ones, an unterminated
+// block comment, which both make, aside; a plain token starts a line where one of the comments before it on its line
+// (since the token before) or it does, as a comment takes the line's start; and between the kept tokens there are only
+// blanks, line breaks and line splices, so that every comment is one. Prints the counts; true if none fails.
+#define BUSTER_TEST_KEPT_COMMENT_INPUTS 20000
+
+static bool check_kept_comments(TokenArrays* kept, TokenArrays* plain, uint32_t flags)
+{
+    uint8_t buffer[BUSTER_TEST_BUFFER_ALIGNMENT + BUSTER_TEST_RANDOM_INPUT_BYTES] __attribute__((aligned(BUSTER_TEST_BUFFER_ALIGNMENT)));
+    static const char* const fixtures[] = {
+        "/* a */ int x; // b\n#define X /* c */ 1\n/* d */ # e\n",
+        "a /\\\n* spliced opener *\\\n/ b // line \\\n continued\nc\n",
+        "a ?\?/\n/* trigraph splice */ b ?\?/\n// c\n",
+        "x /* unterminated",
+        "/**/y/***/z/*/*/w//\n",
+    };
+    Random random = { .state = BUSTER_TEST_GOLDEN_RATIO * 3 + 1 };
+    uint64_t checked = 0;
+    uint64_t failed = 0;
+    memset(buffer, 0, sizeof(buffer));
+    for (uint64_t i = 0; i < BUSTER_TEST_KEPT_COMMENT_INPUTS + BUSTER_ARRAY_LENGTH(fixtures); i += 1)
+    {
+        const bool fixture = i < BUSTER_ARRAY_LENGTH(fixtures);
+        const String8 input = fixture ? (String8){ .pointer = (char*)fixtures[i], .length = strlen(fixtures[i]) }
+                                      : fuzz_input(&random, buffer, BUSTER_TEST_RANDOM_INPUT_BYTES, flags);
+        const uint8_t* bytes = (const uint8_t*)input.pointer;
+        for (uint32_t variant = 0; variant < 2 * BUSTER_TEST_NUMBER_MODES; variant += 1)
+        {
+            const bool trigraphs = variant >= BUSTER_TEST_NUMBER_MODES;
+            const uint32_t mode = flags | number_mode_flags[variant % BUSTER_TEST_NUMBER_MODES] | (trigraphs ? C_TOKENIZER_TRIGRAPHS : 0);
+            const int64_t kept_count = c_tokenize_scalar(bytes, input.length, kept->kinds, kept->starts, kept->ends, mode | C_TOKENIZER_KEEP_COMMENTS);
+            const int64_t plain_count = c_tokenize_scalar(bytes, input.length, plain->kinds, plain->starts, plain->ends, mode);
+            bool same = kept_count >= plain_count && plain_count >= 0;
+            int64_t p = 0;
+            bool line = false;
+            uint32_t previous_end = 0;
+            for (int64_t k = 0; same && k < kept_count; k += 1)
+            {
+                // The gap before it: blanks, line breaks and splices (a backslash, or with trigraphs "??/").
+                for (uint32_t b = previous_end; same && b < kept->starts[k]; b += 1)
+                {
+                    const uint8_t c = bytes[b];
+                    const bool trigraph = trigraphs && (c == '?' || (c == '/' && b >= 2 && bytes[b - 1] == '?' && bytes[b - 2] == '?'));
+                    same = c == ' ' || c == '\t' || c == '\f' || c == '\v' || c == '\n' || c == '\r' || c == '\\' || c == 0 || trigraph;
+                }
+                previous_end = kept->ends[k];
+                const bool start = (kept->kinds[k] & BUSTER_C_TOKEN_START_OF_LINE) != 0;
+                const bool comment = (kept->kinds[k] & 0x7F) == C_TOKEN_UNKNOWN && bytes[kept->starts[k]] == '/';
+                // The plain lexer's unterminated block comment is a token too: the last, at the same place.
+                const bool both = comment && p < plain_count && plain->starts[p] == kept->starts[k] && (plain->kinds[p] & 0x7F) == C_TOKEN_UNKNOWN;
+                if (comment && !both)
+                {
+                    line = line || start;
+                }
+                else
+                {
+                    same = same && p < plain_count && plain->starts[p] == kept->starts[k] && plain->ends[p] == kept->ends[k] &&
+                           (plain->kinds[p] & 0x7F) == (kept->kinds[k] & 0x7F) && ((plain->kinds[p] & BUSTER_C_TOKEN_START_OF_LINE) != 0) == (line || start);
+                    p += 1;
+                    line = false;
+                }
+            }
+            same = same && p == plain_count;
+            if (!same && failed < BUSTER_TEST_REPORTED_INPUTS)
+            {
+                printf("kept comments: input %lu%s%s: the tokens differ from the plain ones\n", (unsigned long)i, number_mode_names[variant % BUSTER_TEST_NUMBER_MODES],
+                       trigraphs ? " with trigraphs" : "");
+            }
+            failed += !same;
+            checked += 1;
+        }
+    }
+    printf("kept comments: %lu of %lu inputs fail\n", (unsigned long)failed, (unsigned long)checked);
+    return failed == 0;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Digit separators
 
@@ -1052,6 +1131,36 @@ static bool check_raw_strings(TokenArrays* vectorized, TokenArrays* scalar, uint
 // ---------------------------------------------------------------------------------------------------------------------
 // run_c_lexer_tests
 
+// Clang's C++ raw lexer ends an identifier, a pp-number and a standard literal suffix at '$' in this mode.
+static bool check_dollar_punctuation(TokenArrays* tokens)
+{
+    static const uint8_t text[] = "$a$1.5\n$L\"$\"$u8'x'\n\"x\"ms$tail";
+    static const uint8_t kinds[] = {
+        C_TOKEN_UNKNOWN | BUSTER_C_TOKEN_START_OF_LINE, C_TOKEN_RAW_IDENTIFIER, C_TOKEN_UNKNOWN, C_TOKEN_NUMERIC_CONSTANT,
+        C_TOKEN_UNKNOWN | BUSTER_C_TOKEN_START_OF_LINE, C_TOKEN_WIDE_STRING_LITERAL, C_TOKEN_UNKNOWN, C_TOKEN_UTF8_CHAR_CONSTANT,
+        C_TOKEN_STRING_LITERAL | BUSTER_C_TOKEN_START_OF_LINE, C_TOKEN_UNKNOWN, C_TOKEN_RAW_IDENTIFIER,
+    };
+    static const uint8_t starts[] = { 0, 1, 2, 3, 7, 8, 12, 13, 19, 24, 25 };
+    static const uint8_t ends[] = { 1, 2, 3, 6, 8, 12, 13, 18, 24, 25, 29 };
+    uint8_t source[512 + sizeof(text)];
+    memset(source, ' ', sizeof(source));
+    bool valid = true;
+    for (uint32_t offset = 448; offset <= 512; offset += 1)
+    {
+        memcpy(source + offset, text, sizeof(text) - 1);
+        const int64_t n = c_tokenize_vectorized(source, offset + sizeof(text) - 1, tokens->kinds, tokens->starts, tokens->ends,
+                                               C_TOKENIZER_CPLUSPLUS | C_TOKENIZER_NO_DOLLARS);
+        valid &= n == (int64_t)sizeof(kinds);
+        for (uint32_t i = 0; n == (int64_t)sizeof(kinds) && i < sizeof(kinds); i += 1)
+        {
+            valid &= tokens->kinds[i] == kinds[i] && tokens->starts[i] == offset + starts[i] && tokens->ends[i] == offset + ends[i];
+        }
+        source[offset] = ' ';
+    }
+    printf("dollar punctuation and literal suffix boundaries: %s\n", valid ? "correct" : "WRONG");
+    return valid;
+}
+
 // A BOM belongs to the file start, not to a token. A later line still uses offsets in the original file.
 static bool check_line_bom(TokenArrays* tokens, uint32_t flags)
 {
@@ -1186,6 +1295,100 @@ static bool parse_u64(const char* text, uint64_t* value)
     return valid;
 }
 
+// Original frozen token boundaries for #1447's semantic identifier-UCN recovery: Clang 23.1.4's raw token dump and
+// semantic redeclarations substantiate the boundaries. Neither lexer is the other's oracle. Padding crosses vector/chunk boundaries;
+// the last placement ends at a guard page. Directives retain raw boundaries, including after a trigraph hash.
+static bool check_identifier_ucn_recovery(TokenArrays* vectorized, TokenArrays* scalar)
+{
+    static const struct
+    {
+        const char* source;
+        uint32_t flags;
+        uint32_t count;
+        SeparatorToken tokens[7];
+    } cases[] =
+    {
+        { "a\\u2603b", 0, 3, { { C_TOKEN_RAW_IDENTIFIER, 0, 1 }, { C_TOKEN_UNKNOWN, 1, 7 }, { C_TOKEN_RAW_IDENTIFIER, 7, 8 } } },
+        { "a\\u2603b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 1, { { C_TOKEN_RAW_IDENTIFIER, 0, 8 } } },
+        { "a\\U0001F600b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 1, { { C_TOKEN_RAW_IDENTIFIER, 0, 12 } } },
+        { "a\\u{2603}b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 1, { { C_TOKEN_RAW_IDENTIFIER, 0, 10 } } },
+        { "a\\N{SNOWMAN}b", 0, 3, { { C_TOKEN_RAW_IDENTIFIER, 0, 1 }, { C_TOKEN_UNKNOWN, 1, 12 }, { C_TOKEN_RAW_IDENTIFIER, 12, 13 } } },
+        { "a\\N{SNOWMAN}b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 1, { { C_TOKEN_RAW_IDENTIFIER, 0, 13 } } },
+        { "1\\u2603b", 0, 3, { { C_TOKEN_NUMERIC_CONSTANT, 0, 1 }, { C_TOKEN_UNKNOWN, 1, 7 }, { C_TOKEN_RAW_IDENTIFIER, 7, 8 } } },
+        { "1\\u2603b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 1, { { C_TOKEN_NUMERIC_CONSTANT, 0, 8 } } },
+        { "a\\u0300b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 1, { { C_TOKEN_RAW_IDENTIFIER, 0, 8 } } },
+        { "\\u2603b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 2, { { C_TOKEN_UNKNOWN, 0, 6 }, { C_TOKEN_RAW_IDENTIFIER, 6, 7 } } },
+        { "a\\u00A0b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 3,
+          { { C_TOKEN_RAW_IDENTIFIER, 0, 1 }, { C_TOKEN_UNKNOWN, 1, 7 }, { C_TOKEN_RAW_IDENTIFIER, 7, 8 } } },
+        { "a\\u180Eb", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 3,
+          { { C_TOKEN_RAW_IDENTIFIER, 0, 1 }, { C_TOKEN_UNKNOWN, 1, 7 }, { C_TOKEN_RAW_IDENTIFIER, 7, 8 } } },
+        { "a\\uD800b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 3,
+          { { C_TOKEN_RAW_IDENTIFIER, 0, 1 }, { C_TOKEN_UNKNOWN, 1, 7 }, { C_TOKEN_RAW_IDENTIFIER, 7, 8 } } },
+        { "a\\u0061b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 3,
+          { { C_TOKEN_RAW_IDENTIFIER, 0, 1 }, { C_TOKEN_UNKNOWN, 1, 7 }, { C_TOKEN_RAW_IDENTIFIER, 7, 8 } } },
+        { "a\\U00110000b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 1, { { C_TOKEN_RAW_IDENTIFIER, 0, 12 } } },
+        { "a\\N{snowman}b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 3,
+          { { C_TOKEN_RAW_IDENTIFIER, 0, 1 }, { C_TOKEN_UNKNOWN, 1, 12 }, { C_TOKEN_RAW_IDENTIFIER, 12, 13 } } },
+        { "a\\\\\nu2603b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 1, { { C_TOKEN_RAW_IDENTIFIER, 0, 10 } } },
+        { "a??" "/u2603b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS | C_TOKENIZER_TRIGRAPHS, 1, { { C_TOKEN_RAW_IDENTIFIER, 0, 10 } } },
+        { "# a\\u2603b\nx\\u2603y", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 5,
+          { { C_TOKEN_HASH, 0, 1 }, { C_TOKEN_RAW_IDENTIFIER, 2, 3 }, { C_TOKEN_UNKNOWN, 3, 9 },
+            { C_TOKEN_RAW_IDENTIFIER, 9, 10 }, { C_TOKEN_RAW_IDENTIFIER, 11, 19 } } },
+        { "%: a\\u2603b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 4,
+          { { C_TOKEN_HASH, 0, 2 }, { C_TOKEN_RAW_IDENTIFIER, 3, 4 }, { C_TOKEN_UNKNOWN, 4, 10 }, { C_TOKEN_RAW_IDENTIFIER, 10, 11 } } },
+        { "??" "= a\\u2603b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS | C_TOKENIZER_TRIGRAPHS, 4,
+          { { C_TOKEN_HASH, 0, 3 }, { C_TOKEN_RAW_IDENTIFIER, 4, 5 }, { C_TOKEN_UNKNOWN, 5, 11 }, { C_TOKEN_RAW_IDENTIFIER, 11, 12 } } },
+        { "# /*\n*/ a\\u2603b", C_TOKENIZER_RECOVER_IDENTIFIER_UCNS, 4,
+          { { C_TOKEN_HASH, 0, 1 }, { C_TOKEN_RAW_IDENTIFIER, 8, 9 }, { C_TOKEN_UNKNOWN, 9, 15 }, { C_TOKEN_RAW_IDENTIFIER, 15, 16 } } },
+    };
+    static const uint32_t padding[] = { 0, 61, 62, 63, 64, 509, 510, 511, 512 };
+    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    uint8_t* mapping = mmap(NULL, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const bool result = mapping != MAP_FAILED && mprotect(mapping + page, page, PROT_NONE) == 0;
+    uint32_t checked = 0;
+    uint32_t failed = 0;
+    uint8_t buffer[640] __attribute__((aligned(BUSTER_TEST_BUFFER_ALIGNMENT)));
+    for (uint32_t c = 0; result && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const uint32_t length = (uint32_t)strlen(cases[c].source);
+        for (uint32_t p = 0; p <= BUSTER_ARRAY_LENGTH(padding); p += 1)
+        {
+            const bool guarded = p == BUSTER_ARRAY_LENGTH(padding);
+            const uint32_t begin = guarded ? 0 : padding[p];
+            uint8_t* bytes = guarded ? mapping + page - length : buffer;
+            memset(bytes, ' ', begin);
+            memcpy(bytes + begin, cases[c].source, length);
+            const int64_t counts[] =
+            {
+                c_tokenize(bytes, begin + length, vectorized->kinds, vectorized->starts, vectorized->ends, cases[c].flags),
+                c_tokenize_scalar(bytes, begin + length, scalar->kinds, scalar->starts, scalar->ends, cases[c].flags),
+            };
+            const TokenArrays* paths[] = { vectorized, scalar };
+            for (uint32_t path = 0; path < BUSTER_ARRAY_LENGTH(paths); path += 1)
+            {
+                bool same = counts[path] == cases[c].count;
+                for (uint32_t t = 0; same && t < cases[c].count; t += 1)
+                {
+                    same = (paths[path]->kinds[t] & 0x7F) == cases[c].tokens[t].kind &&
+                           paths[path]->starts[t] == begin + cases[c].tokens[t].start && paths[path]->ends[t] == begin + cases[c].tokens[t].end;
+                }
+                if (!same && failed < BUSTER_TEST_REPORTED_INPUTS)
+                {
+                    printf("identifier UCN: fixture %u, padding %u, %s path differs from its frozen tokens\n", c, begin, path == 0 ? "vector" : "scalar");
+                }
+                checked += 1;
+                failed += !same;
+            }
+        }
+    }
+    if (mapping != MAP_FAILED)
+    {
+        munmap(mapping, page * 2);
+    }
+    printf("identifier UCN recovery: %u frozen checks, %u failures\n", checked, failed);
+    return result && failed == 0;
+}
+
 // Runs the tests with the `arguments` that follow "test-lexer" on the command line of `program`, and returns the exit
 // status for it.
 static int run_c_lexer_tests(const char* program, int argument_count, char** arguments)
@@ -1249,10 +1452,12 @@ static int run_c_lexer_tests(const char* program, int argument_count, char** arg
         const bool comments = check_comments(&vectorized, &scalar, flags);
         const bool raw_strings = check_raw_strings(&vectorized, &scalar, flags) && check_raw_errors();
         const bool separators = check_separators(&vectorized, &scalar, flags) && check_separator_fixtures(&vectorized, &scalar, flags);
-        const bool line_bom = check_line_bom(&vectorized, flags) && check_unicode_names();
+        const bool dollars = check_dollar_punctuation(&vectorized);
+        const bool line_bom = check_line_bom(&vectorized, flags) && check_unicode_names() && check_kept_comments(&vectorized, &scalar, flags);
+        const bool identifier_ucns = check_identifier_ucn_recovery(&vectorized, &scalar);
         // Random inputs and cut templates are meant to need the scalar lexer at times, but the snippet is meant to stay
         // on the vectorized path.
-        result = snippet.different == 0 && snippet.fell_back == 0 && random_inputs.different == 0 && page_edges.different == 0 && comments && raw_strings && separators && line_bom
+        result = snippet.different == 0 && snippet.fell_back == 0 && random_inputs.different == 0 && page_edges.different == 0 && comments && raw_strings && separators && dollars && line_bom && identifier_ucns
                      ? 0
                      : 1;
     }

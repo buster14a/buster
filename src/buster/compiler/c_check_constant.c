@@ -8,6 +8,7 @@
 // Temporary arrays have one record per token in the requested bounded slice, with no padding assumption.
 
 #define BUSTER_CHECK_CONSTANT_BOUND_CONTEXT 2u
+#define BUSTER_CHECK_CONSTANT_ASSERTION_CONTEXT 4u
 
 #include "c_check_warning_input.c"
 
@@ -226,7 +227,7 @@ static uint32_t check_constant_overload_token(const CheckConstantInput* input, u
             result = root + 1;
             break;
         }
-        const uint32_t chosen = reader->selected_tokens != NULL ? reader->selected_tokens[root] : BUSTER_CHECK_NONE;
+        const uint32_t chosen = check_input_selection_at(reader, root);
         const uint32_t selected = chosen & ~CHECK_INPUT_SOURCE_SELECTION;
         if (chosen != BUSTER_CHECK_NONE && selected >= input->first && selected < input->end && selected != root)
         {
@@ -337,7 +338,9 @@ static inline __attribute__((always_inline)) bool check_constant_warning_unevalu
     const TypeId type = action->type != 0 ? action->type : action->operands[0].type;
     bool skip = action->op == CHECK_OP_ALIGNOF || (action->op == CHECK_OP_SIZEOF && !check_action_runtime_size(types, type));
     bool truth = false;
-    if (!skip && check_action_truth(types, &action->operands[0], &truth))
+    // A condition a modification gives, `(y = 0)`, is no constant to clang's CFG (#2264); a constant-evaluated comma's left
+    // operand passes none on (check_action_comma_provenance), so `(y = 0, 0)` still is one.
+    if (!skip && (action->operands[0].flags & BUSTER_CHECK_MODIFICATION) == 0 && check_action_truth(types, &action->operands[0], &truth))
     {
         skip = operand == 1 && ((action->op == CHECK_OP_LOGICAL_AND && !truth) || (action->op == CHECK_OP_LOGICAL_OR && truth));
         if (action->op == CHECK_OP_CONDITIONAL)
@@ -381,6 +384,210 @@ static uint32_t check_constant_enum_leaf(const CheckConstantInput* input, uint32
         at = child != BUSTER_CHECK_NONE ? input->first_value[child - input->first] : BUSTER_CHECK_NONE;
     }
     return at;
+}
+
+// The completed operand roots of one parsed expression. An enclosing operation can already have linked a child's
+// last value to its next operand, so stop at each child's retained last value instead of following that outer link.
+static uint32_t check_constant_bool_children(const CheckConstantInput* input, uint32_t root, uint32_t nodes[3])
+{
+    const CheckInputReader* reader = input->reader;
+    const uint32_t begin = input->first;
+    const uint32_t end = input->end;
+    uint32_t count = 0;
+    for (uint32_t child = reader->first_child[root]; child != BUSTER_CHECK_NONE && count <= 3; child = reader->next_child[child])
+    {
+        if (child >= begin && child < end)
+        {
+            const uint32_t last = input->last_value[child - begin];
+            uint32_t value = input->first_value[child - begin];
+            while (value >= begin && value < end && count <= 3)
+            {
+                if (count < 3)
+                {
+                    nodes[count] = value;
+                }
+                count += 1;
+                value = value == last ? BUSTER_CHECK_NONE : input->next_value[value - begin];
+            }
+        }
+    }
+    return count;
+}
+
+// Ignore parentheses, extensions and a static selection's chosen expression, as the graph's transparent nodes do.
+// An explicit cast and GNU's saved omitted-middle value stay opaque to the boolean-conversion diagnostic.
+static uint32_t check_constant_bool_expression(const CheckConstantInput* input, uint32_t root)
+{
+    const CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    const uint32_t begin = input->first;
+    const uint32_t end = input->end;
+    for (uint32_t steps = 0; root >= begin && root < end && steps < end - begin; steps += 1)
+    {
+        const uint8_t role = parser->tree.roles[root];
+        const uint8_t kind = parser->tokens.kinds[root];
+        const uint32_t chosen = check_input_selection_at(reader, root);
+        const uint32_t selected = chosen & ~CHECK_INPUT_SOURCE_SELECTION;
+        if (chosen != BUSTER_CHECK_NONE && selected >= begin && selected < end && selected != root)
+        {
+            root = selected;
+        }
+        else if (role == PARSE_ROLE_CLOSE_GROUP || (role == PARSE_ROLE_PREFIX && kind == PARSE_KIND_EXTENSION))
+        {
+            uint32_t children[3];
+            const uint32_t count = check_constant_bool_children(input, root, children);
+            root = count == 1 && children[0] != root ? children[0] : BUSTER_CHECK_NONE;
+        }
+        else
+        {
+            break;
+        }
+    }
+    return root;
+}
+
+// DiagnoseIntInBoolContext's integer literal: no grouping or cast, and at most one unary minus. The magnitude is
+// the literal's, not the signed expression's; Clang treats the written 0/1 arms as its boolean idiom either sign.
+static bool check_constant_bool_literal(const CheckConstantInput* input, uint32_t root, unsigned __int128* magnitude)
+{
+    const Parser* parser = input->reader->parser;
+    const uint32_t begin = input->first;
+    const uint32_t end = input->end;
+    uint32_t literal = root;
+    if (root >= begin && root < end && parser->tree.roles[root] == PARSE_ROLE_PREFIX && parser->tokens.kinds[root] == PARSE_KIND_MINUS)
+    {
+        uint32_t children[3];
+        literal = check_constant_bool_children(input, root, children) == 1 ? children[0] : BUSTER_CHECK_NONE;
+    }
+    const bool valid = literal >= begin && literal < end && parser->tree.roles[literal] == PARSE_ROLE_OPERAND &&
+                       parser->tokens.kinds[literal] == PARSE_KIND_NUMBER && input->values[literal - begin].constant_kind == CHECK_CONSTANT_INTEGER;
+    *magnitude = valid ? input->values[literal - begin].integer : 0;
+    return valid;
+}
+
+// Clang's integer evaluation for this warning survives an undefined shift: clamp the magnitude to width - 1,
+// and make a negative count a right shift. No changed value is published to the semantic expression itself.
+static bool check_constant_bool_shift(const TypeTable* types, TypeId type, const CheckValue* left, const CheckValue* right)
+{
+    uint32_t width = 0;
+    uint32_t right_width = 0;
+    bool is_signed = false;
+    bool right_signed = false;
+    const bool valid = check_action_integer_type(types, type, &width, &is_signed) &&
+                       check_action_integer_type(types, right->type, &right_width, &right_signed);
+    const unsigned __int128 mask = check_action_mask(width);
+    const unsigned __int128 right_mask = check_action_mask(right_width);
+    const unsigned __int128 left_bits = left->integer & mask;
+    const unsigned __int128 right_bits = right->integer & right_mask;
+    const __int128 value = (__int128)(valid && is_signed && (left_bits >> (width - 1)) != 0 ? left_bits | ~mask : left_bits);
+    const __int128 count = (__int128)(valid && right_signed && (right_bits >> (right_width - 1)) != 0 ? right_bits | ~right_mask : right_bits);
+    const unsigned __int128 limit = valid ? width - 1 : 0;
+    const unsigned __int128 magnitude = count < 0 ? 0 - (unsigned __int128)count : (unsigned __int128)count;
+    const uint32_t amount = (uint32_t)(magnitude < limit ? magnitude : limit);
+    const unsigned __int128 shifted = count < 0 ? (unsigned __int128)(value >> amount) : (unsigned __int128)value << amount;
+    return valid && (shifted & mask) != 0;
+}
+
+// Full conditional conditions are diagnosed during construction, even in sizeof/typeof, type bounds and unselected
+// associations. Capture only a possible warning while its typed source facts survive. Logical conversions have a
+// different unevaluated policy and remain the ordinary expression walk's; omitted-middle conditionals convert an
+// opaque saved value. The sparse source key suppresses repeat type queries without allocating a token-wide column.
+static __attribute__((noinline)) void check_constant_bool_conversion(CheckConstantInput* input, const CheckAction* action, uint32_t first)
+{
+    CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    const TypeTable* types = reader->types;
+    const uint32_t root = check_constant_bool_expression(input, first);
+    const bool inside = root >= input->first && root < input->end;
+    const uint8_t role = inside ? parser->tree.roles[root] : PARSE_ROLE_NONE;
+    const uint8_t kind = inside ? parser->tokens.kinds[root] : PARSE_KIND_UNKNOWN;
+    const TypeId source_type = inside ? input->values[root - input->first].type : 0;
+    const uint8_t constant_kind = inside ? input->values[root - input->first].constant_kind : CHECK_CONSTANT_NONE;
+    uint32_t fact = 0;
+    uint32_t location = root;
+    uint32_t literal = BUSTER_CHECK_NONE;
+    if (role == PARSE_ROLE_SHIFT && kind == PARSE_KIND_LESSLESS)
+    {
+        uint32_t children[3];
+        const uint32_t count = check_constant_bool_children(input, root, children);
+        unsigned __int128 left = 0;
+        unsigned __int128 right = 0;
+        const bool left_literal = count == 2 && check_constant_bool_literal(input, children[0], &left);
+        const bool right_literal = count == 2 && check_constant_bool_literal(input, children[1], &right);
+        uint32_t width = 0;
+        bool is_signed = false;
+        if (left_literal && left == 0)
+        {
+            fact = BUSTER_CHECK_BOOL_SHIFT_FALSE;
+        }
+        else if (left_literal && right_literal)
+        {
+            const bool truth = check_constant_bool_shift(types, source_type, input->values + (children[0] - input->first), input->values + (children[1] - input->first));
+            fact = truth ? BUSTER_CHECK_BOOL_SHIFT_TRUE : BUSTER_CHECK_BOOL_SHIFT_FALSE;
+        }
+        else if (check_action_integer_type(types, source_type, &width, &is_signed) && is_signed)
+        {
+            fact = BUSTER_CHECK_BOOL_SHIFT_SIGNED;
+        }
+    }
+    else if (role == PARSE_ROLE_CLOSE_TERNARY)
+    {
+        uint32_t children[3];
+        const uint32_t count = check_constant_bool_children(input, root, children);
+        const TypeId type = type_unqualified(type_strip_aligned(types, source_type));
+        bool literals = count == 3;
+        bool zero = false;
+        bool idiom = true;
+        for (uint32_t i = 1; literals && i < 3; i += 1)
+        {
+            unsigned __int128 magnitude = 0;
+            literals = check_constant_bool_literal(input, children[i], &magnitude) &&
+                       type_unqualified(type_strip_aligned(types, input->values[children[i] - input->first].type)) == type;
+            zero |= magnitude == 0;
+            idiom &= magnitude <= 1;
+        }
+        if (literals && !idiom && !zero)
+        {
+            fact = BUSTER_CHECK_BOOL_CONDITIONAL_TRUE;
+            location = input->warning_begin[children[0] - input->first];
+        }
+    }
+    else if (constant_kind == CHECK_CONSTANT_FLOATING)
+    {
+        const bool sign = role == PARSE_ROLE_PREFIX && (kind == PARSE_KIND_PLUS || kind == PARSE_KIND_MINUS);
+        uint32_t children[3];
+        const uint32_t child = sign && check_constant_bool_children(input, root, children) == 1 ? children[0] : root;
+        literal = check_constant_bool_expression(input, child);
+        if (literal >= input->first && literal < input->end && parser->tree.roles[literal] == PARSE_ROLE_OPERAND &&
+            parser->tokens.kinds[literal] == PARSE_KIND_NUMBER && input->values[literal - input->first].constant_kind == CHECK_CONSTANT_FLOATING)
+        {
+            fact = sign && kind == PARSE_KIND_MINUS ? BUSTER_CHECK_BOOL_FLOAT_NEGATIVE : BUSTER_CHECK_BOOL_FLOAT_POSITIVE;
+        }
+    }
+    if (fact != 0)
+    {
+        const bool floating = fact == BUSTER_CHECK_BOOL_FLOAT_POSITIVE || fact == BUSTER_CHECK_BOOL_FLOAT_NEGATIVE;
+        const uint32_t id = floating ? CHECK_WARNING_ID_LITERAL_CONVERSION : fact == BUSTER_CHECK_BOOL_SHIFT_SIGNED ?
+                            CHECK_WARNING_ID_INT_IN_BOOL_CONTEXT : CHECK_WARNING_ID_TAUTOLOGICAL_CONSTANT_COMPARE;
+        const CheckWarningEvent event =
+        {
+            .id = id,
+            .kind = CHECK_WARNING_EVENT_BOOL_CONVERSION,
+            .token = action->node,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .flags = fact == BUSTER_CHECK_BOOL_SHIFT_SIGNED ? BUSTER_CHECK_WARNING_DEFAULT_IGNORED : 0,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = action->context.source_position,
+            .payload =
+            {
+                .first_type = floating ? source_type : 0,
+                .name = floating ? literal : 0,
+                .token = location,
+                .data = fact,
+            },
+        };
+        check_input_warning_once(reader, &event);
+    }
 }
 
 // The enumerator a leaf `at` names (its declaration), or BUSTER_CHECK_NONE.
@@ -428,7 +635,7 @@ static TypeId check_constant_enum_operand(const CheckConstantInput* input, uint3
             }
             const bool found = opening != BUSTER_CHECK_NONE && parser->tokens.kinds[keyword] == PARSE_KIND_ENUM && check_input_enum_opening(reader, keyword) == opening;
             const uint32_t found_close = found ? close : BUSTER_CHECK_NONE;
-            const TypeId found_type = found ? reader->tag_types[keyword] : 0;
+            const TypeId found_type = found ? check_input_memo_get(reader, reader->tag_types, keyword) : 0;
             // (Only a found enumeration is kept: inside its own definition its tag may not be read yet.)
             reader->enum_keys[slot] = found ? declaration + 1 : reader->enum_keys[slot];
             reader->enum_closes[slot] = found ? found_close : reader->enum_closes[slot];
@@ -446,6 +653,207 @@ static TypeId check_constant_enum_operand(const CheckConstantInput* input, uint3
         *spelling = check_input_token_type_spelling(reader->output, parser, at, true);
     }
     return result;
+}
+
+// A real floating type's place in clang's getFloatingTypeSemanticOrder (#1875): its getFloatingRank, __bf16, _Float16,
+// float, double, long double, __float128, where _Float16 and __fp16 share IEEE half's semantics and so compare equal;
+// -1 for any other type. `type` is unqualified and past its aligned typedefs.
+static int32_t check_float_rank(TypeId type)
+{
+    const int32_t result = type == BUSTER_TYPE_BF16 ? 0 : type == BUSTER_TYPE_FLOAT16 || type == BUSTER_TYPE_HALF ? 1 : type == BUSTER_TYPE_FLOAT ? 2 :
+                           type == BUSTER_TYPE_DOUBLE ? 3 : type == BUSTER_TYPE_LONG_DOUBLE ? 4 : type == BUSTER_TYPE_FLOAT128 ? 5 : -1;
+    return result;
+}
+
+// The real floating type `type` is, or a complex floating type's element (`complex` set), unqualified, past aligned
+// typedefs; 0 for any other type. Clang's CheckImplicitConversion strips a complex type on both sides alike.
+static TypeId check_float_element(const TypeTable* types, TypeId type, bool* complex)
+{
+    const TypeId bare = type != 0 ? type_unqualified(type_strip_aligned(types, type)) : 0;
+    const uint8_t kind = bare != 0 ? type_kind(types, bare) : BUSTER_TYPE_KIND_NONE;
+    const TypeId element = kind == BUSTER_TYPE_KIND_COMPLEX ? type_unqualified(type_strip_aligned(types, type_element(types, bare))) : bare;
+    *complex = kind == BUSTER_TYPE_KIND_COMPLEX;
+    const bool floating = (kind == BUSTER_TYPE_KIND_FLOATING || kind == BUSTER_TYPE_KIND_COMPLEX) && check_float_rank(element) >= 0;
+    return floating ? element : 0;
+}
+
+// The type a value of the type `type` is read as (#1875): unqualified, past aligned typedefs, an _Atomic one's value type,
+// as clang's CheckFloatComparison sees an atomic operand past its read's AtomicToNonAtomic cast. 0 for 0.
+static TypeId check_float_value_type(const TypeTable* types, TypeId type)
+{
+    const TypeId bare = type != 0 ? type_unqualified(type_strip_aligned(types, type)) : 0;
+    const bool atomic = bare != 0 && type_kind(types, bare) == BUSTER_TYPE_KIND_ATOMIC;
+    return atomic ? type_unqualified(type_strip_aligned(types, type_element(types, bare))) : bare;
+}
+
+// Whether a conversion from `source` to `target` loses floating-point precision (#1875, clang's
+// getFloatingTypeSemanticOrder above zero): both real floating, or both complex floating, the source's of a higher rank.
+static bool check_float_narrows(const TypeTable* types, TypeId source, TypeId target)
+{
+    bool source_complex = false;
+    bool target_complex = false;
+    const TypeId from = check_float_element(types, source, &source_complex);
+    const TypeId to = from != 0 ? check_float_element(types, target, &target_complex) : 0;
+    return to != 0 && source_complex == target_complex && check_float_rank(from) > check_float_rank(to);
+}
+
+// One floating value as an integer significand and a power of two (value = mantissa * 2^exponent), or a zero, an infinity,
+// or a NaN, whose fraction is kept left-aligned in 112 bits.
+typedef struct CheckFloatParts CheckFloatParts;
+struct CheckFloatParts
+{
+    unsigned __int128 mantissa;
+    int32_t exponent;
+    bool zero;
+    bool infinite;
+    bool nan;
+};
+
+// A long double's parts: x87's 64-bit significand, its integer bit explicit.
+static CheckFloatParts check_float_parts(long double value)
+{
+    CheckFloatParts parts = { 0 };
+    parts.nan = isnan(value);
+    parts.infinite = isinf(value);
+    parts.zero = value == 0;
+    if (parts.nan)
+    {
+        uint64_t significand = 0;
+        memcpy(&significand, &value, sizeof(significand));
+        parts.mantissa = (unsigned __int128)(significand & (UINT64_MAX >> 1)) << 49;
+    }
+    else if (!parts.infinite && !parts.zero)
+    {
+        int exponent = 0;
+        const long double fraction = frexpl(fabsl(value), &exponent);
+        parts.mantissa = (unsigned __int128)(uint64_t)ldexpl(fraction, 64);
+        parts.exponent = exponent - 64;
+    }
+    return parts;
+}
+
+// A __float128's parts from its bits (c_check_quad.c keeps them in CheckValue.integer).
+static CheckFloatParts check_float_quad_parts(unsigned __int128 bits)
+{
+    CheckFloatParts parts = { 0 };
+    const uint32_t biased = (uint32_t)(bits >> 112) & 0x7fffu;
+    const unsigned __int128 fraction = bits & (((unsigned __int128)1 << 112) - 1);
+    parts.nan = biased == 0x7fffu && fraction != 0;
+    parts.infinite = biased == 0x7fffu && fraction == 0;
+    parts.zero = biased == 0 && fraction == 0;
+    parts.mantissa = parts.nan ? fraction : biased == 0 ? fraction : fraction | (unsigned __int128)1 << 112;
+    parts.exponent = biased == 0 ? -16382 - 112 : (int32_t)biased - 16383 - 112;
+    return parts;
+}
+
+// Whether `parts` converts to the real floating type `format` exactly (clang's APFloat::convert without losing
+// information, and IsSameFloatAfterCast's round trip): its significant bits fit the format's precision at its exponent,
+// subnormal ones too, and its exponent its range; a quiet NaN's fraction loses no bit.
+static bool check_float_fits(TypeId format, CheckFloatParts parts)
+{
+    const int32_t precision = format == BUSTER_TYPE_BF16 ? 8 : format == BUSTER_TYPE_FLOAT16 || format == BUSTER_TYPE_HALF ? 11 : format == BUSTER_TYPE_FLOAT ? 24 :
+                              format == BUSTER_TYPE_DOUBLE ? 53 : format == BUSTER_TYPE_LONG_DOUBLE ? 64 : 113;
+    const int32_t largest = format == BUSTER_TYPE_FLOAT16 || format == BUSTER_TYPE_HALF ? 15 : format == BUSTER_TYPE_BF16 || format == BUSTER_TYPE_FLOAT ? 127 :
+                            format == BUSTER_TYPE_DOUBLE ? 1023 : 16383;
+    const int32_t smallest = 1 - largest;
+    bool result = parts.zero || parts.infinite;
+    if (parts.nan)
+    {
+        // (The NaN's fraction bits past the format's own, precision - 1 of them, are dropped, and a signaling one, its quiet
+        // bit clear, comes back quiet.)
+        const uint32_t dropped = 112u - (uint32_t)(precision - 1);
+        result = (parts.mantissa & (((unsigned __int128)1 << dropped) - 1)) == 0 && (parts.mantissa >> 111) != 0;
+    }
+    else if (!result && parts.mantissa != 0)
+    {
+        const uint64_t high = (uint64_t)(parts.mantissa >> 64);
+        const uint64_t low = (uint64_t)parts.mantissa;
+        const int32_t trailing = low != 0 ? __builtin_ctzll(low) : 64 + __builtin_ctzll(high);
+        const unsigned __int128 odd = parts.mantissa >> trailing;
+        const uint64_t odd_high = (uint64_t)(odd >> 64);
+        const int32_t length = odd_high != 0 ? 128 - __builtin_clzll(odd_high) : 64 - __builtin_clzll((uint64_t)odd);
+        const int32_t bottom = parts.exponent + trailing;
+        const int32_t top = bottom + length - 1;
+        const int32_t floor = top - (precision - 1) > smallest - (precision - 1) ? top - (precision - 1) : smallest - (precision - 1);
+        result = top <= largest && bottom >= floor;
+    }
+    return result;
+}
+
+// The constant reader's operand `value` as CheckFloatComparison sees it beside a literal of the type `literal` (#1875): a
+// cast, which an implicit conversion to that type, an lvalue's read or an explicit cast is, and its operand's type into
+// `source`. An explicit cast's value is at its `)`, its operand's at the operand's first token.
+static bool check_constant_float_cast(const CheckConstantInput* input, const CheckValue* operand, uint32_t value, TypeId literal, TypeId* source)
+{
+    const CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    const TypeTable* types = reader->types;
+    const uint32_t leaf = value != BUSTER_CHECK_NONE ? check_constant_enum_leaf(input, value) : BUSTER_CHECK_NONE;
+    const TypeId type = type_is_valid(types, operand->type) ? check_float_value_type(types, operand->type) : 0;
+    const bool converted = type != 0 && type != literal;
+    const bool cast = !converted && leaf >= input->first && leaf < input->end && parser->tree.roles[leaf] == PARSE_ROLE_CLOSE_CAST;
+    uint32_t child = cast ? reader->first_child[leaf] : BUSTER_CHECK_NONE;
+    while (child != BUSTER_CHECK_NONE && (child < input->first || child >= input->end || input->first_value[child - input->first] == BUSTER_CHECK_NONE))
+    {
+        child = reader->next_child[child];
+    }
+    const uint32_t inner = child != BUSTER_CHECK_NONE ? input->first_value[child - input->first] : BUSTER_CHECK_NONE;
+    const TypeId cast_source = inner != BUSTER_CHECK_NONE && type_is_valid(types, input->values[inner - input->first].type) ?
+                               check_float_value_type(types, input->values[inner - input->first].type) : 0;
+    *source = converted ? type : cast ? cast_source : type;
+    return converted || (cast && cast_source != 0) || (type != 0 && operand->category == CHECK_LVALUE);
+}
+
+// Clang's -Wliteral-range comparison for the constant reader's `==` or `!=` at `token` (#1875, CheckFloatComparison): its
+// left operand a floating literal its comparison doesn't convert and its right one a cast, or else the other way round,
+// the cast's operand of a real floating type that can't hold the literal exactly. A CHECK_WARNING_EVENT_FLOAT_COMPARE
+// keeps it, payload.first_type that type, for check_common_float_comparisons, which reports those no graph node holds
+// (an array bound's, an enumerator's, a bit-field width's). Kept out of its caller's hot loop, as check_constant_enum_mix.
+static __attribute__((noinline)) void check_constant_float_compare(CheckConstantInput* input, const CheckAction* action, uint32_t first, uint32_t token)
+{
+    CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    const TypeTable* types = reader->types;
+    uint32_t values[2] = { first, BUSTER_CHECK_NONE };
+    values[1] = first >= input->first && first < input->end ? input->next_value[first - input->first] : BUSTER_CHECK_NONE;
+    bool matched = false;
+    TypeId source = 0;
+    CheckFloatParts parts = { 0 };
+    const TypeId evaluation = check_action_fp_evaluation_type(action->context.fp_environment);
+    for (uint32_t side = 0; side < 2 && !matched && values[1] != BUSTER_CHECK_NONE; side += 1)
+    {
+        const CheckValue* literal = action->operands + side;
+        const CheckValue* other = action->operands + 1 - side;
+        const uint32_t leaf = check_constant_enum_leaf(input, values[side]);
+        bool complex = false;
+        const TypeId literal_type = type_is_valid(types, literal->type) ? check_float_element(types, literal->type, &complex) : 0;
+        bool other_complex = false;
+        const TypeId other_type = type_is_valid(types, other->type) ? check_float_element(types, check_float_value_type(types, other->type), &other_complex) : 0;
+        // (Unconverted: the comparison's type is its own, which a wider floating or a complex operand would change, or the
+        // evaluation method's wider type, which `#pragma clang fp eval_method` gives both operands.)
+        const bool unconverted = literal_type != 0 && !complex && !other_complex && (other_type == 0 || check_float_rank(other_type) <= check_float_rank(literal_type)) &&
+                                 (evaluation == 0 || check_float_rank(evaluation) <= check_float_rank(literal_type));
+        const bool written = unconverted && leaf < parser->tokens.count && parser->tokens.kinds[leaf] == PARSE_KIND_NUMBER &&
+                             literal->constant_kind == CHECK_CONSTANT_FLOATING;
+        matched = written && check_constant_float_cast(input, other, values[1 - side], type_unqualified(type_strip_aligned(types, literal->type)), &source);
+        parts = matched ? (literal_type == BUSTER_TYPE_FLOAT128 ? check_float_quad_parts(literal->integer) : check_float_parts(literal->floating)) : parts;
+    }
+    bool source_complex = false;
+    const TypeId format = matched ? check_float_element(types, source, &source_complex) : 0;
+    if (format != 0 && !source_complex && !check_float_fits(format, parts))
+    {
+        const CheckWarningEvent event =
+        {
+            .id = CHECK_WARNING_ID_LITERAL_RANGE,
+            .kind = CHECK_WARNING_EVENT_FLOAT_COMPARE,
+            .token = token,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = token + 1,
+            .payload = { .first_type = format, .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+        };
+        check_input_warning_once(reader, &event);
+    }
 }
 
 // Clang's checkEnumArithmeticConversions for the constant reader's operator at `token` (#1447): a binary or conditional
@@ -805,11 +1213,11 @@ static TypeId check_constant_specifiers(CheckConstantInput* input, uint32_t* cur
             }
             else if (kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM)
             {
-                const TypeId selected = reader->tag_types[i];
+                const TypeId selected = check_input_memo_get(reader, reader->tag_types, i);
                 valid &= selected != 0 && base == 0;
                 base = selected;
                 named_type = true;
-                i = selected != 0 ? reader->tag_ends[i] - 1 : i;
+                i = selected != 0 ? check_input_memo_get(reader, reader->tag_ends, i) - 1 : i;
             }
             else if (kind == PARSE_KIND_TYPE)
             {
@@ -924,7 +1332,7 @@ static TypeId check_constant_specifiers(CheckConstantInput* input, uint32_t* cur
         const uint8_t kind = parser->tokens.kinds[token];
         if (attributes != 0)
         {
-            base = check_input_attribute_type(reader, &attributes->parsed, base, false, false);
+            base = check_input_attribute_type(reader, &attributes->parsed, base, false, false, false);
             frame->noderef = check_input_noderef_attributes(reader, &attributes->parsed, frame->noderef);
             frame->noderef_pending |= check_input_noderef_new_attributes(&attributes->parsed, 0);
             valid = base != 0 && check_constant_type_attribute(frame, links, link_count, capacity, attributes);
@@ -932,7 +1340,8 @@ static TypeId check_constant_specifiers(CheckConstantInput* input, uint32_t* cur
         }
         else if (kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM)
         {
-            token = reader->tag_ends[token] > token ? reader->tag_ends[token] : token + 1;
+            const uint32_t end = check_input_memo_get(reader, reader->tag_ends, token);
+            token = end > token ? end : token + 1;
         }
         else if (kind == PARSE_KIND_L_PAREN && parser->tree.parents[token] > token && parser->tree.parents[token] < i)
         {
@@ -1388,6 +1797,115 @@ static TypeId check_constant_type(CheckConstantInput* input, uint32_t first, uin
     return valid ? result : 0;
 }
 
+static uint32_t check_constant_punctuation(const Parser* parser, uint32_t first, uint32_t end, uint8_t punctuation);
+
+// The duplicates that stopped a selection's walk over its associations in [separator + 1, close) (#2914), as clang
+// gives them: a second default's error alone, with its note at the first (its parser's, which stops there and so leaves
+// Sema none of the rest); or each association's type compatible with a later one's, for each association and then each
+// later one in order, the earlier's -Wunreachable-code-generic-assoc first (CreateGenericSelectionExpr's loop). Only an
+// invalid selection pays for this: its keys (check_generic_key) are compared 16 at a time and only a key's match asks
+// the exact compatibility at the selection's source position. The association types are the expression reader's (selection_types)
+// or, with `input`, the constant reader's (check_constant_type).
+static void check_input_generic_duplicates(CheckInputReader* reader, CheckConstantInput* input, uint32_t separator, uint32_t close)
+{
+    const Parser* parser = reader->parser;
+    const uint64_t mark = reader->scratch->length;
+    const uint32_t capacity = (check_generic_associations(parser, separator + 1, close) + 15u) & ~15u;
+    TypeId* keys = arena_push_array(reader->scratch, capacity + 16u, sizeof(TypeId), 64);
+    TypeId* types = arena_push_array(reader->scratch, capacity, sizeof(TypeId), 4);
+    uint32_t* starts = arena_push_array(reader->scratch, capacity, sizeof(uint32_t), 4);
+    uint32_t* names = arena_push_array(reader->scratch, capacity, sizeof(uint32_t), 4);
+    uint32_t* colons = arena_push_array(reader->scratch, capacity, sizeof(uint32_t), 4);
+    uint32_t* ordinals = arena_push_array(reader->scratch, capacity, sizeof(uint32_t), 4);
+    // (Whether an association's type has its error yet: a later one at its token is another, as clang's is.)
+    bool* reported = arena_push_array(reader->scratch, capacity, sizeof(bool), 1);
+    const bool valid = keys != NULL && types != NULL && starts != NULL && names != NULL && colons != NULL && ordinals != NULL && reported != NULL;
+    reader->output->resource |= !valid;
+    uint32_t count = 0;
+    uint32_t defaults[2] = { BUSTER_CHECK_NONE, BUSTER_CHECK_NONE };
+    uint32_t ordinal = 0;
+    uint32_t association = separator + 1;
+    if (valid)
+    {
+        // (Zero keys pad the last block: check_generic_key gives none.)
+        memset(keys, 0, (uint64_t)(capacity + 16u) * sizeof(TypeId));
+    }
+    while (valid && association < close && defaults[1] == BUSTER_CHECK_NONE)
+    {
+        const uint32_t colon = check_constant_punctuation(parser, association, close, PARSE_KIND_COLON);
+        const uint32_t after = colon < close ? check_constant_punctuation(parser, colon + 1, close, PARSE_KIND_COMMA) : close;
+        const TypeId type = colon >= close ? 0 : input != NULL ? check_constant_type(input, association, colon) : reader->selection_types[colon];
+        if (parser->tokens.kinds[association] == PARSE_KIND_DEFAULT)
+        {
+            defaults[defaults[0] != BUSTER_CHECK_NONE] = association;
+        }
+        else if (type != 0 && count < capacity)
+        {
+            ordinals[count] = ordinal;
+            // (The type name's TypeLoc begins past its qualifiers, as check_generic_unreachable's location does.)
+            uint32_t at = association;
+            while (at + 1 < colon && parser->tokens.kinds[at] == PARSE_KIND_QUALIFIER)
+            {
+                at += 1;
+            }
+            keys[count] = check_generic_key(reader->types, type);
+            types[count] = type;
+            starts[count] = association;
+            names[count] = at;
+            colons[count] = colon;
+            reported[count] = false;
+            count += 1;
+        }
+        ordinal += parser->tokens.kinds[association] != PARSE_KIND_DEFAULT;
+        association = after + 1;
+    }
+    if (defaults[1] != BUSTER_CHECK_NONE)
+    {
+        const uint32_t before = reader->output->report_count;
+        check_input_report(reader, defaults[1], CHECK_INPUT_GENERIC_DEFAULT);
+        if (reader->output->report_count > before)
+        {
+            reader->output->reports[before].note_token = defaults[0];
+            reader->output->reports[before].note_kind = CHECK_INPUT_NOTE_GENERIC_DEFAULT;
+        }
+    }
+    for (uint32_t i = 0; defaults[1] == BUSTER_CHECK_NONE && i < count; i += 1)
+    {
+        check_generic_unreachable(reader, starts[i], colons[i], types[i], close, ordinals[i]);
+        const __m512i key = _mm512_set1_epi32((int)keys[i]);
+        for (uint32_t block = (i + 1) & ~15u; block < count; block += 16)
+        {
+            // (Lanes at or before i are no later association's.)
+            uint32_t candidates = _mm512_cmpeq_epi32_mask(_mm512_loadu_si512(keys + block), key) & (uint32_t)(UINT64_C(0xffffffff) << ((i + 1) > block ? (i + 1) - block : 0));
+            while (candidates != 0)
+            {
+                const uint32_t j = block + (uint32_t)__builtin_ctz(candidates);
+                candidates &= candidates - 1;
+                const TypeAnswer answer = type_compatible_at(reader->types, types[j], types[i], reader->transparent_unions, reader->types->tags.count, close + 1);
+                reader->output->resource |= answer == TYPE_ANSWER_FULL;
+                const uint32_t before = reader->output->report_count;
+                if (answer == TYPE_ANSWER_YES)
+                {
+                    check_input_report_typed(reader, names[j], CHECK_INPUT_GENERIC_COMPATIBLE, types[j], colons[j], types[i]);
+                }
+                if (reader->output->report_count > before)
+                {
+                    CheckInputReport* report = reader->output->reports + before;
+                    report->detail = check_input_typedef_spelling(reader->output, parser, colons[i]);
+                    report->note_token = names[i];
+                    report->note_kind = CHECK_INPUT_NOTE_GENERIC_COMPATIBLE;
+                    report->repeated = reported[j];
+                    reported[j] = true;
+                    // (At the selection's `)`, in clang's order: check_generic_suborder.)
+                    report->completion = close + 1;
+                    report->suborder = check_generic_suborder(ordinals[i], ordinals[j] + 1);
+                }
+            }
+        }
+    }
+    arena_pop_to(reader->scratch, mark);
+}
+
 // Mark only declarator syntax. Array-bound expressions remain ordinary expression nodes and can themselves
 // contain casts/type queries; the increasing source-order pass will refine each nested type range afterward. A C23
 // attribute list's `[[` is no bound (#2293): its arguments stay the type's syntax, as GNU lists' do.
@@ -1496,7 +2014,10 @@ static TypeId check_constant_intrinsic_type(CheckConstantInput* input, uint32_t 
     {
         if (!input->cached)
         {
-            check_input_implicit_function(reader, token);
+            if (reader->output->symbol_pragmas == NULL || (input->scoped_names && reader->declared_types[token] != 0) || !check_input_symbol_unbound_use(reader, token))
+            {
+                check_input_implicit_function(reader, token);
+            }
             type = reader->declared_types[token];
         }
         if (type == 0 && parser->tree.parents[token] < input->end && check_input_intrinsic_call_shape(parser, token))
@@ -1635,12 +2156,13 @@ static uint32_t check_constant_completed_tag(CheckConstantInput* input, uint32_t
     const Parser* parser = reader->parser;
     uint32_t end = token;
     const uint8_t kind = parser->tokens.kinds[token];
-    if (input->syntax[token - input->first] && (kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM) && reader->tag_types[token] != 0)
+    const TypeId tag = input->syntax[token - input->first] && (kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM) ? check_input_memo_get(reader, reader->tag_types, token) : 0;
+    if (tag != 0)
     {
         const uint32_t body = check_input_tag_body(parser, token, input->end);
         const uint32_t close = body < input->end && parser->tokens.kinds[body] == PARSE_KIND_L_BRACE ? parser->tree.parents[body] : input->end;
-        const uint32_t after = reader->tag_ends[token];
-        if (body < close && close < after && after <= input->end && type_is_complete(reader->types, reader->tag_types[token]))
+        const uint32_t after = check_input_memo_get(reader, reader->tag_ends, token);
+        if (body < close && close < after && after <= input->end && type_is_complete(reader->types, tag))
         {
             memset(input->syntax + token - input->first, 1, after - token);
             memset(input->attribute_syntax + token - input->first, 1, after - token);
@@ -1660,7 +2182,7 @@ static bool check_constant_tag_finish(CheckConstantInput* input, uint32_t positi
         const uint32_t token = next - 1;
         const bool definition = input->deferred_tags && position < input->end &&
                                 input->reader->parser->tokens.kinds[position] == PARSE_KIND_L_BRACE;
-        valid = (input->cached ? input->reader->tag_types[token] : check_input_tag_identity(input->reader, token, input->end, definition)) != 0;
+        valid = (input->cached ? check_input_memo_get(input->reader, input->reader->tag_types, token) : check_input_tag_identity(input->reader, token, input->end, definition)) != 0;
         if (valid && definition)
         {
             input->pending_tag = token;
@@ -1940,19 +2462,94 @@ static void check_constant_prototype_open(CheckConstantInput* input, uint32_t to
 static uint32_t check_typo_walk_value(CheckInputReader* reader, uint32_t token);
 static void check_typo_suggestion(const CheckInputReader* reader, uint32_t token, uint32_t* detail, uint32_t* subject);
 
-// Whether the walk has reported `token`'s undeclared name already: a declarator may read its constant again.
-static bool check_constant_name_reported(const CheckInput* output, uint32_t token)
+// A declarator may read its constant again. Index both report lists once, then maintain the index as reports arrive.
+static bool check_constant_name_reported(CheckInputReader* reader, uint32_t token)
 {
-    bool reported = false;
-    for (uint32_t i = 0; !reported && i < output->report_count; i += 1)
+    CheckInput* output = reader->output;
+    if (reader->undeclared_report_counts == NULL)
     {
-        reported = output->reports[i].token == token && output->reports[i].message == CHECK_INPUT_UNDECLARED;
+        uint32_t* const counts = BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint32_t, output->token_count);
+        output->resource |= counts == NULL;
+        if (counts != NULL)
+        {
+            memset(counts, 0, (uint64_t)output->token_count * sizeof(*counts));
+            for (uint32_t list = 0; list < 2; list += 1)
+            {
+                const CheckInputReport* reports = list == 0 ? output->reports : output->recovered_reports;
+                const uint32_t count = list == 0 ? output->report_count : output->recovered_count;
+                for (uint32_t r = 0; r < count; r += 1)
+                {
+                    if (reports[r].message == CHECK_INPUT_UNDECLARED && reports[r].token < output->token_count)
+                    {
+                        counts[reports[r].token] += 1;
+                    }
+                }
+            }
+            reader->undeclared_report_counts = counts;
+        }
     }
-    for (uint32_t i = 0; !reported && i < output->recovered_count; i += 1)
+    return output->resource || reader->undeclared_report_counts[token] != 0;
+}
+
+// The diagnostic reparse marks the original delimiters of the member operand it kept. Match the constant
+// reader's exact slice, so a nested type or another constant in the same declaration cannot consume its error.
+static bool check_constant_recovered_member(const CheckConstantInput* input)
+{
+    const Parser* parser = input->reader->parser;
+    const uint32_t end = input->end;
+    const uint32_t open = input->first - 1;
+    bool member = false;
+    if (input->first != 0 && input->first < end && end < parser->tokens.count)
     {
-        reported = output->recovered_reports[i].token == token && output->recovered_reports[i].message == CHECK_INPUT_UNDECLARED;
+        const bool marked = (parser->tokens.flags[end] & BUSTER_PARSE_MEMBER_RECOVERY) != 0;
+        const bool array = parser->tree.roles[open] == PARSE_ROLE_OPEN_SUBSCRIPT && parser->tree.parents[open] == end;
+        member = (array && (marked || (parser->tokens.flags[open] & BUSTER_PARSE_MEMBER_RECOVERY) != 0)) ||
+                 (marked && parser->tree.roles[open] == PARSE_ROLE_BITFIELD && parser->tokens.kinds[end] == PARSE_KIND_SEMI);
     }
-    return reported;
+    return member;
+}
+
+// Mark only this operand's dependent delimiter. A bad argument still leaves a recovery call, and a statement
+// expression can discard a bad statement. Their errors remain publishable in a repaired record either way.
+static void check_constant_member_error(CheckConstantInput* input, uint32_t report)
+{
+    CheckInput* output = input->reader->output;
+    if (report < output->report_count && !output->resource)
+    {
+        const Parser* parser = input->reader->parser;
+        output->reports[report].member_operand = true;
+        bool unusable = true;
+        for (uint32_t at = output->reports[report].token; unusable && at >= input->first && at < input->end; at = parser->tree.parents[at])
+        {
+            const uint8_t role = parser->tree.roles[at];
+            unusable = role != PARSE_ROLE_CLOSE_CALL && role != PARSE_ROLE_CLOSE_BLOCK;
+        }
+        if (unusable && output->invalid_member_operands == NULL)
+        {
+            output->invalid_member_operands = BUSTER_ARENA_PUSH_ARRAY(input->reader->arena, uint8_t, output->token_count);
+            output->resource |= output->invalid_member_operands == NULL;
+            if (!output->resource)
+            {
+                memset(output->invalid_member_operands, 0, output->token_count);
+            }
+        }
+        if (unusable && !output->resource)
+        {
+            output->invalid_member_operands[input->first] = 1;
+        }
+    }
+}
+
+static void check_constant_literal(CheckConstantInput* input, uint32_t token, CheckLiteral* literal)
+{
+    CheckInputReader* reader = input->reader;
+    check_input_literal(reader, token, literal);
+    if (!literal->valid && check_constant_recovered_member(input))
+    {
+        const uint32_t before = reader->output->report_count;
+        check_input_report(reader, token, check_input_literal_report(literal));
+        check_constant_member_error(input, before);
+    }
 }
 
 // An undeclared name at `token` that a declarator's constant binds (#1447): an enumerator's value, a bit-field's width,
@@ -1962,7 +2559,7 @@ static bool check_constant_name_reported(const CheckInput* output, uint32_t toke
 // it by the declaration's own name, so that the unused declarations' analysis counts it as clang marks it referenced.
 // One with no correction is recovered where the reading's caller recovers the declaration (CHECK_CONSTANT_NAMES_RECOVER),
 // and otherwise ends the walk. None of this is done on a lane or by a deferred reader, whose unit with an undeclared name
-// is read again in source order, nor at a call's callee, whose implicit declaration is the walk's.
+// is read again in source order. Before C23 the walk handles a direct callee as an implicit declaration.
 static void check_constant_name(CheckConstantInput* input, uint32_t token)
 {
     CheckInputReader* reader = input->reader;
@@ -1970,8 +2567,8 @@ static void check_constant_name(CheckConstantInput* input, uint32_t token)
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
     const bool callee = token + 1 < count && parser->tree.roles[token + 1] == PARSE_ROLE_OPEN_CALL;
-    const bool ordered = !reader->lane && reader->deferred == NULL && !callee && !output->resource;
-    if (ordered && output->declarations[token] == BUSTER_CHECK_NONE && !check_constant_name_reported(output, token))
+    const bool ordered = !reader->lane && reader->deferred == NULL && (!callee || parser->language.standard >= 2023) && !output->resource;
+    if (ordered && output->declarations[token] == BUSTER_CHECK_NONE && !check_constant_name_reported(reader, token))
     {
         const uint32_t event = check_typo_walk_value(reader, token);
         const uint32_t declaration = event != BUSTER_CHECK_NONE ? reader->bindings.declaration[event] : BUSTER_CHECK_NONE;
@@ -1994,6 +2591,10 @@ static void check_constant_name(CheckConstantInput* input, uint32_t token)
         else if (reported)
         {
             check_typo_suggestion(reader, token, &output->reports[before].detail, &output->reports[before].subject);
+            if (check_constant_recovered_member(input))
+            {
+                check_constant_member_error(input, before);
+            }
         }
         reader->constant_named += reported ? 1u : 0u;
         reader->constant_missing += reported && !corrected ? 1u : 0u;
@@ -2024,6 +2625,9 @@ static bool check_constant_bind(CheckConstantInput* input, bool type_name)
     {
         check_constant_mark_type(input, input->first, input->end);
     }
+    // The last type query's type name that this walk marked, [specifier_first, specifier_end), or none.
+    uint32_t specifier_first = 0;
+    uint32_t specifier_end = 0;
     for (uint32_t token = input->bind_cursor; valid && token < input->end; token += 1)
     {
         const uint32_t index = token - input->first;
@@ -2134,7 +2738,17 @@ static bool check_constant_bind(CheckConstantInput* input, bool type_name)
                 if (check_constant_type_start(parser, next))
                 {
                     input->type_begin[close - input->first] = next;
-                    check_constant_mark_type(input, next, close);
+                    // A query at the start of the one around it (`typeof(typeof(...))`, `typeof(typeof(...) *)`) has its
+                    // tokens marked by that one's mark, which reached its `(` a token at a time and marked them as its own
+                    // mark would, and the `typeof` between the two writes none: marking them again made a chain of n
+                    // queries mark n^2/2 tokens (#2995).
+                    const bool marked = token == specifier_first + 1 && close < specifier_end && parser->tokens.kinds[token - 1] == PARSE_KIND_TYPEOF;
+                    if (!marked)
+                    {
+                        check_constant_mark_type(input, next, close);
+                    }
+                    specifier_first = next;
+                    specifier_end = close;
                 }
                 else
                 {
@@ -2187,9 +2801,10 @@ static bool check_constant_bind(CheckConstantInput* input, bool type_name)
                     }
                 }
             }
-            else if (valid && (keyword == C_NAME_BUILTIN_CONVERTVECTOR || keyword == C_NAME_BUILTIN_BIT_CAST))
+            else if (valid && (keyword == C_NAME_BUILTIN_CONVERTVECTOR || keyword == C_NAME_BUILTIN_BIT_CAST || keyword == C_NAME_BUILTIN_VA_ARG))
             {
-                valid = check_constant_type_builtin_prepare(input, token, keyword == C_NAME_BUILTIN_BIT_CAST ? CBUILTIN_BIT_CAST : CBUILTIN_CONVERTVECTOR);
+                valid = check_constant_type_builtin_prepare(input, token, keyword == C_NAME_BUILTIN_BIT_CAST ? CBUILTIN_BIT_CAST :
+                                                                         keyword == C_NAME_BUILTIN_VA_ARG ? CBUILTIN_VA_ARG : CBUILTIN_CONVERTVECTOR);
             }
             else if (valid && keyword == C_NAME_BUILTIN_AVAILABLE)
             {
@@ -2236,6 +2851,10 @@ static bool check_constant_bind(CheckConstantInput* input, bool type_name)
                     if (reader->output->overload_heads != 0)
                     {
                         reader->output->overload_heads[token] = reader->output->overload_heads[declaration];
+                    }
+                    if (reader->output->symbol_pragmas != NULL)
+                    {
+                        check_input_symbol_overload_use(reader, token, declaration);
                     }
                     if (c_bindings_use(&reader->bindings, C_BINDING_ORDINARY, name, token, check_input_use_point(reader, token)) == 0)
                     {
@@ -2320,9 +2939,9 @@ static bool check_constant_selection(CheckConstantInput* input, uint32_t keyword
                 const uint32_t root = check_constant_range_root(input, condition ? separator + 1 : next + 1, condition ? next : token);
                 input->abi_origins[token - input->first] = input->abi_origins[root - input->first];
                 check_input_noderef_set(reader->output, token, check_input_noderef_at(reader->output, root));
-                if (reader->selected_tokens != NULL && (reader->selected_tokens[token] & CHECK_INPUT_SOURCE_SELECTION) != 0)
+                if ((check_input_selection_at(reader, token) & CHECK_INPUT_SOURCE_SELECTION) != 0)
                 {
-                    reader->selected_tokens[token] = root | CHECK_INPUT_SOURCE_SELECTION;
+                    check_input_selection_set(reader, token, root | CHECK_INPUT_SOURCE_SELECTION);
                 }
             }
             if (valid && input->proof_values != 0)
@@ -2339,12 +2958,15 @@ static bool check_constant_selection(CheckConstantInput* input, uint32_t keyword
         const uint64_t mark = reader->scratch->length;
         const TypeId control_type = check_constant_control_type(reader, &control);
         CheckGenericSet seen;
-        valid = control_type != 0 && check_generic_initialize(reader, &seen, token - separator, control_type, token + 1);
+        valid = control_type != 0 && check_generic_initialize(reader, &seen, check_generic_associations(parser, separator + 1, token), control_type, token + 1);
         uint32_t chosen_first = BUSTER_CHECK_NONE;
         uint32_t chosen_end = 0;
         uint32_t default_first = BUSTER_CHECK_NONE;
         uint32_t default_end = 0;
         uint32_t association = separator + 1;
+        // A second default or a type compatible with an earlier association's stopped the walk (#2914).
+        bool duplicate = false;
+        uint32_t ordinal = 0;
         while (valid && association < token)
         {
             const uint32_t colon = check_constant_punctuation(parser, association, token, PARSE_KIND_COLON);
@@ -2352,6 +2974,7 @@ static bool check_constant_selection(CheckConstantInput* input, uint32_t keyword
             valid = colon < token && colon + 1 < after;
             if (valid && parser->tokens.kinds[association] == PARSE_KIND_DEFAULT)
             {
+                duplicate = association + 1 == colon && default_first != BUSTER_CHECK_NONE;
                 valid = association + 1 == colon && default_first == BUSTER_CHECK_NONE;
                 default_first = colon + 1;
                 default_end = after;
@@ -2364,10 +2987,13 @@ static bool check_constant_selection(CheckConstantInput* input, uint32_t keyword
                 valid = type != 0 && kind != BUSTER_TYPE_KIND_FUNCTION && (type_inherited_flags(reader->types, type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
                 if (valid)
                 {
-                    check_generic_unreachable(reader, association, colon, type);
+                    check_generic_unreachable(reader, association, colon, type, token, ordinal);
                 }
+                ordinal += 1;
                 bool matches = false;
-                valid = valid && check_generic_association(reader, &seen, type, &matches);
+                const bool listed = valid && check_generic_association(reader, &seen, type, &matches);
+                duplicate = valid && !listed && !reader->output->resource;
+                valid = listed;
                 if (valid)
                 {
                     if (matches)
@@ -2379,6 +3005,10 @@ static bool check_constant_selection(CheckConstantInput* input, uint32_t keyword
                 }
             }
             association = after + 1;
+        }
+        if (duplicate)
+        {
+            check_input_generic_duplicates(reader, input, separator, token);
         }
         if (chosen_first == BUSTER_CHECK_NONE)
         {
@@ -2395,9 +3025,9 @@ static bool check_constant_selection(CheckConstantInput* input, uint32_t keyword
                 const uint32_t root = check_constant_range_root(input, chosen_first, chosen_end);
                 input->abi_origins[token - input->first] = input->abi_origins[root - input->first];
                 check_input_noderef_set(reader->output, token, check_input_noderef_at(reader->output, root));
-                if (reader->selected_tokens != NULL && (reader->selected_tokens[token] & CHECK_INPUT_SOURCE_SELECTION) != 0)
+                if ((check_input_selection_at(reader, token) & CHECK_INPUT_SOURCE_SELECTION) != 0)
                 {
-                    reader->selected_tokens[token] = root | CHECK_INPUT_SOURCE_SELECTION;
+                    check_input_selection_set(reader, token, root | CHECK_INPUT_SOURCE_SELECTION);
                 }
             }
             if (valid && input->proof_values != 0)
@@ -2431,6 +3061,7 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
     TypeId type = valid ? check_constant_type(input, first, separator) : 0;
     valid &= type != 0;
     uint64_t number = 0;
+    bool invalid_layout = false;
     if (valid && name == C_NAME_BUILTIN_TYPES_COMPATIBLE_P)
     {
         const TypeId other = check_constant_type(input, separator + 1, token);
@@ -2458,6 +3089,10 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
             const uint8_t kind = parser->tokens.kinds[i];
             if (member_required && kind == PARSE_KIND_IDENTIFIER)
             {
+                const TypeId record = type_strip_aligned(reader->types, type);
+                const uint8_t record_kind = type_kind(reader->types, record);
+                invalid_layout |= (record_kind == BUSTER_TYPE_KIND_STRUCT || record_kind == BUSTER_TYPE_KIND_UNION) &&
+                                  (reader->types->types.flags[type_index(record)] & BUSTER_TYPE_RECORD_INVALID) != 0;
                 CheckAction action =
                 {
                     .op = CHECK_OP_MEMBER,
@@ -2474,6 +3109,15 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
                 valid &= (uint64_t)checked.value.offset <= UINT64_MAX - number;
                 number += (uint64_t)checked.value.offset;
                 type = checked.value.type;
+                if (checked.diagnostic == CHECK_DIAG_RECOVERED_MEMBER)
+                {
+                    // The field is known, but neither it nor the record has a usable layout for offsetof.
+                    uint64_t offset = 0;
+                    uint32_t qualifiers = 0;
+                    const uint32_t member = type_lookup_member(reader->types, record, action.member, &offset, &qualifiers);
+                    valid = member != 0 && member != BUSTER_TYPE_MEMBER_UNKNOWN;
+                    type = valid ? reader->types->members.type[member] : 0;
+                }
                 member_required = false;
                 i += 1;
             }
@@ -2512,9 +3156,9 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
         {
             .type = name == C_NAME_BUILTIN_TYPES_COMPATIBLE_P ? BUSTER_TYPE_INT : BUSTER_TYPE_ULONG,
             .category = CHECK_RVALUE,
-            .flags = BUSTER_CHECK_ICE,
-            .constant_kind = CHECK_CONSTANT_INTEGER,
-            .integer = number,
+            .flags = invalid_layout ? BUSTER_CHECK_INVALID_RECORD_LAYOUT : BUSTER_CHECK_ICE,
+            .constant_kind = invalid_layout ? CHECK_CONSTANT_NONE : CHECK_CONSTANT_INTEGER,
+            .integer = invalid_layout ? 0 : number,
         };
     }
     return valid;
@@ -2742,6 +3386,91 @@ static CheckConstantRange check_constant_action_source(const CheckConstantInput*
     return result;
 }
 
+// A real/imaginary component remains a designator for address and type queries. Its consuming action may read the
+// whole complex receipt and select the component without changing that stored designator. The parsed reader has
+// the checked base value; raw attribute slices can recover a direct complex object's base from its receipt.
+static bool check_constant_component_operand(CheckConstantInput* input, const CheckAction* action, uint32_t first,
+                                              const CheckConstantRange* ranges, uint32_t slot, CheckValue* value)
+{
+    CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    const CheckValue* operand = action->operands + slot;
+    bool result = false;
+    if (operand->category == CHECK_LVALUE && operand->constant_kind == CHECK_CONSTANT_ADDRESS &&
+        operand->fault == CHECK_FAULT_NONE && (operand->flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_VOLATILE_PART)) == 0 &&
+        (type_qualifiers(operand->type) & BUSTER_TYPE_VOLATILE) == 0)
+    {
+        CheckConstantRange source = { .first = BUSTER_CHECK_NONE, .end = BUSTER_CHECK_NONE };
+        if (!input->raw)
+        {
+            for (uint32_t i = 0; i < slot && first >= input->first && first < input->end; i += 1)
+            {
+                first = input->next_value[first - input->first];
+            }
+            source.first = check_constant_enum_leaf(input, first);
+            source.end = source.first >= input->first && source.first < input->end ? reader->ends[source.first] + 1 : BUSTER_CHECK_NONE;
+        }
+        else
+        {
+            source = check_constant_action_source(input, first, ranges, slot);
+            while (source.first < source.end && source.end <= input->end && parser->tokens.kinds[source.first] == PARSE_KIND_L_PAREN &&
+                   parser->tree.parents[source.first] == source.end - 1)
+            {
+                source.first += 1;
+                source.end -= 1;
+            }
+        }
+        const bool component = source.first >= input->first && source.first < source.end && source.end <= input->end &&
+                               parser->tokens.kinds[source.first] == PARSE_KIND_REAL_IMAG;
+        CheckValue base = { 0 };
+        if (component && !input->raw)
+        {
+            for (uint32_t child = reader->first_child[source.first]; child != BUSTER_CHECK_NONE && base.type == 0; child = reader->next_child[child])
+            {
+                const uint32_t root = child >= input->first && child < input->end ? input->first_value[child - input->first] : BUSTER_CHECK_NONE;
+                if (root >= input->first && root < input->end)
+                {
+                    base = input->values[root - input->first];
+                }
+            }
+        }
+        else if (component)
+        {
+            const CheckConstObject* receipt = check_const_find(action->context.const_values, operand->object, action->context.source_position, NULL);
+            if (receipt != NULL && check_action_kind(reader->types, receipt->type) == BUSTER_TYPE_KIND_COMPLEX)
+            {
+                base = *operand;
+                base.type = receipt->type;
+                base.offset = 0;
+            }
+        }
+        if (base.type != 0 && check_action_kind(reader->types, base.type) == BUSTER_TYPE_KIND_COMPLEX)
+        {
+            const bool imaginary = parser->tokens.names[source.first] == C_NAME_GNU_IMAG || parser->tokens.names[source.first] == C_NAME_GNU_IMAG2;
+            const TypeId element = type_element(reader->types, type_strip_aligned(reader->types, base.type));
+            const uint64_t offset = (uint64_t)base.offset + (imaginary ? type_size(reader->types, element) : 0);
+            const bool matches = base.object == operand->object && offset == (uint64_t)operand->offset &&
+                                 type_unqualified(type_strip_aligned(reader->types, element)) == type_unqualified(type_strip_aligned(reader->types, operand->type));
+            if (matches)
+            {
+                CheckAction read = *action;
+                read.operands[0] = base;
+                read.context.constant_evaluated = true;
+                CheckActionResult converted = { 0 };
+                const CheckValue loaded = check_action_operand(reader->types, &read, &converted, 0);
+                reader->output->resource |= converted.diagnostic == CHECK_DIAG_RESOURCE;
+                result = converted.diagnostic == CHECK_DIAG_NONE && loaded.constant_kind == CHECK_CONSTANT_COMPLEX && check_value_evaluated_constant(&loaded);
+                if (result)
+                {
+                    *value = check_complex_component(reader->types, &loaded, imaginary);
+                    check_action_inherit(value, operand);
+                }
+            }
+        }
+    }
+    return result;
+}
+
 static void check_constant_action(CheckConstantInput* input, const CheckAction* action, uint32_t callee,
                                    const CheckConstantRange* ranges, CheckActionResult* checked)
 {
@@ -2836,6 +3565,7 @@ static void check_constant_action(CheckConstantInput* input, const CheckAction* 
         if (decoded)
         {
             CheckAction typed = *action;
+            typed.vector_member_count = 0;
             typed.vector_member = &member;
             check_action_scalar(reader->types, &typed, checked);
         }
@@ -2898,6 +3628,28 @@ static void check_constant_action(CheckConstantInput* input, const CheckAction* 
         if (valid)
         {
             check_action_scalar(reader->types, &resolved, checked);
+            if (checked->diagnostic == CHECK_DIAG_NONE)
+            {
+                bool loaded = false;
+                for (uint32_t i = 0; i < count; i += 1)
+                {
+                    if ((checked->conversions[i].flags & BUSTER_CHECK_CONVERT_LVALUE) != 0)
+                    {
+                        loaded |= check_constant_component_operand(input, action, callee, ranges, i, resolved.operands + i);
+                    }
+                }
+                if (loaded)
+                {
+                    CheckActionResult proof;
+                    check_action_scalar(reader->types, &resolved, &proof);
+                    check_action_diagnose(checked, proof.diagnostic, proof.diagnostic_operand);
+                    if (proof.diagnostic == CHECK_DIAG_NONE)
+                    {
+                        checked->value = proof.value;
+                        checked->warnings |= proof.warnings;
+                    }
+                }
+            }
             // A call of a plain library builtin's declaration that clang folds (#148) folds here as in the graph.
             if (action->op == CHECK_OP_CALL && callee < reader->parser->tokens.count)
             {
@@ -2981,6 +3733,16 @@ static void check_constant_action(CheckConstantInput* input, const CheckAction* 
         }
         check_input_warning_once(reader, &event);
     }
+    if (action->op == CHECK_OP_LOGICAL_AND || action->op == CHECK_OP_LOGICAL_OR)
+    {
+        // Logical operands are checked as their expression is built, including type/query operands whose graph is erased.
+        CheckAction warning = *action;
+        if (checked->diagnostic == CHECK_DIAG_NONE)
+        {
+            check_constant_component_operand(input, action, callee, ranges, 1, warning.operands + 1);
+        }
+        check_input_constant_logical_warning(reader, &warning, checked, reader->ends[action->node] + 1);
+    }
 }
 
 // These values exist only in constant_p argument closures. Ordinary actions and their diagnostics remain the
@@ -3025,6 +3787,7 @@ static bool check_constant_evaluate(CheckConstantInput* input)
 {
     CheckInputReader* reader = input->reader;
     const Parser* parser = reader->parser;
+    const bool array_bound = input->first != 0 && reader->warning_bound_open == input->first - 1;
     uint32_t before = parser->tokens.count;
     uint32_t after = 0;
     for (uint32_t token = input->first; token < input->end; token += 1)
@@ -3132,7 +3895,7 @@ static bool check_constant_evaluate(CheckConstantInput* input)
         else if (role == PARSE_ROLE_OPERAND && ((kind == PARSE_KIND_NUMBER && !check_input_function_name_token(parser, token)) || kind == PARSE_KIND_CHARACTER))
         {
             CheckLiteral literal;
-            check_input_literal(reader, token, &literal);
+            check_constant_literal(input, token, &literal);
             valid = literal.valid;
             input->values[index] = check_input_literal_value(reader, token, literal);
             produced = true;
@@ -3264,7 +4027,10 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                 case PARSE_KIND_STAR: action.op = CHECK_OP_DEREFERENCE; break;
                 case PARSE_KIND_PLUSPLUS: action.op = CHECK_OP_PRE_INCREMENT; break;
                 case PARSE_KIND_MINUSMINUS: action.op = CHECK_OP_PRE_DECREMENT; break;
-                case PARSE_KIND_EXTENSION: action.op = CHECK_OP_SELECT; break;
+                case PARSE_KIND_EXTENSION:
+                    action.op = CHECK_OP_SELECT;
+                    action.member = BUSTER_CHECK_SELECT_EXTENSION;
+                    break;
                 case PARSE_KIND_REAL_IMAG:
                     action.op = parser->tokens.names[token] == C_NAME_GNU_IMAG || parser->tokens.names[token] == C_NAME_GNU_IMAG2 ? CHECK_OP_IMAGINARY : CHECK_OP_REAL;
                     break;
@@ -3398,6 +4164,14 @@ static bool check_constant_evaluate(CheckConstantInput* input)
             else
             {
                 input->values[index] = check_constant_void_statement(input, first);
+                for (uint32_t child = array_bound && declaration && reader->initializers != NULL ? first : BUSTER_CHECK_NONE;
+                     child != BUSTER_CHECK_NONE; child = input->next_value[child - input->first])
+                {
+                    if (reader->initializers[child] == 1 && !check_action_discard_evaluable(reader->types, &input->values[child - input->first]))
+                    {
+                        input->values[index].flags |= BUSTER_CHECK_DISCARDED_UNEVALUABLE;
+                    }
+                }
                 produced = true;
             }
         }
@@ -3417,6 +4191,13 @@ static bool check_constant_evaluate(CheckConstantInput* input)
             {
                 if (child >= input->first && child < input->end && child != opening)
                 {
+                    // In an array bound, retaining the last statement's value still requires evaluating the preceding
+                    // statements. A local initialized from a runtime value makes the bound variable.
+                    if (array_bound && ((selected.flags & BUSTER_CHECK_DISCARDED_UNEVALUABLE) != 0 ||
+                                        !check_action_discard_evaluable(reader->types, &selected)))
+                    {
+                        effects |= BUSTER_CHECK_DISCARDED_UNEVALUABLE;
+                    }
                     selected = input->present[child - input->first] ? input->values[child - input->first] :
                                (CheckValue){ .type = BUSTER_TYPE_VOID, .category = CHECK_RVALUE };
                     selected_proof = input->proof_values != 0 && input->present[child - input->first] ? input->proof_values[child - input->first] : selected;
@@ -3481,7 +4262,8 @@ static bool check_constant_evaluate(CheckConstantInput* input)
         }
         else if (role == PARSE_ROLE_CLOSE_KEYWORD)
         {
-            if (BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_CONVERTVECTOR || BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_BIT_CAST)
+            if (BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_CONVERTVECTOR || BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_BIT_CAST ||
+                BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_VA_ARG)
             {
                 const uint16_t builtin = reader->builtins[token];
                 const uint32_t type_first = input->type_begin[index];
@@ -3606,10 +4388,9 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                     // Publish once, while this enclosing operand is folded. This is only the operand's type for
                     // VLA routing, not an explicit query type or a substitute for the graph's constraint checks.
                     const TypeId operand = action.type != 0 ? action.type : action.operands[0].type;
-                    if (BUSTER_CHECK_RARE(reader, sizeof_types, token) != operand)
+                    if (check_input_memo_get(reader, reader->sizeof_types, token) != operand)
                     {
-                        check_input_rare_claim(reader, &reader->sizeof_types[token]);
-                        reader->sizeof_types[token] = operand;
+                        check_input_memo_set(reader, reader->sizeof_types, token, operand);
                     }
                 }
                 check_constant_warning_operands(input, &action, first, count);
@@ -3631,9 +4412,19 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                 {
                     check_constant_enum_mix(input, &action, first, count, token);
                 }
+                // (A floating constant operand is rare: the comparison with a literal, -Wliteral-range's, is tested past it.)
+                if (checked.diagnostic == CHECK_DIAG_NONE && (op == CHECK_OP_EQUAL || op == CHECK_OP_NOT_EQUAL) && count == 2 &&
+                    __builtin_expect(action.operands[0].constant_kind == CHECK_CONSTANT_FLOATING || action.operands[1].constant_kind == CHECK_CONSTANT_FLOATING, 0))
+                {
+                    check_constant_float_compare(input, &action, first, token);
+                }
                 if (checked.diagnostic == CHECK_DIAG_NONE && op == CHECK_OP_SHIFT_LEFT && count == 2)
                 {
                     check_constant_shift_sign(input, &action, &checked.value, first, token);
+                }
+                if (checked.diagnostic == CHECK_DIAG_NONE && op == CHECK_OP_CONDITIONAL && count == 3)
+                {
+                    check_constant_bool_conversion(input, &action, first);
                 }
                 if (checked.diagnostic == CHECK_DIAG_NONE && action.op == CHECK_OP_ASSIGN && first >= input->first && first < input->end)
                 {
@@ -3784,6 +4575,7 @@ static bool check_constant_raw_reduce(CheckConstantInput* input, CheckConstantOp
             {
                 .op = operation.op,
                 .type = operation.type,
+                .member = operation.op == CHECK_OP_SELECT && reader->parser->tokens.kinds[operation.token] == PARSE_KIND_EXTENSION ? BUSTER_CHECK_SELECT_EXTENSION : 0,
                 .node = operation.token,
                 .context = check_input_context(reader, input->end, operation.token, true),
             };
@@ -3966,7 +4758,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
         if (operand && ((kind == PARSE_KIND_NUMBER && !check_input_function_name_token(parser, token)) || kind == PARSE_KIND_CHARACTER))
         {
             CheckLiteral literal;
-            check_input_literal(reader, token, &literal);
+            check_constant_literal(input, token, &literal);
             valid = literal.valid;
             ranges[value_count] = (CheckConstantRange){ .first = token, .end = token + 1 };
             values[value_count++] = check_input_literal_value(reader, token, literal);
@@ -3989,7 +4781,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
                 first_argument = check_constant_punctuation(parser, first_argument, close, PARSE_KIND_COMMA) + 1;
             }
             valid = builtin != CBUILTIN_NONE && (builtin < CBUILTIN_COUNT || check_input_complex_builtin((CBuiltinId)builtin) || check_graph_builtin_op((CBuiltinId)builtin) != CHECK_OP_COUNT);
-            const bool type_builtin = builtin == CBUILTIN_CONVERTVECTOR || builtin == CBUILTIN_BIT_CAST;
+            const bool type_builtin = builtin == CBUILTIN_CONVERTVECTOR || builtin == CBUILTIN_BIT_CAST || builtin == CBUILTIN_VA_ARG;
             const TypeId destination = type_builtin ? input->queries[close - input->first] : 0;
             // __builtin_available's specs are no operands (#148): its call takes none, read at its `)`.
             const bool availability = builtin == CBUILTIN_AVAILABLE;
@@ -4185,7 +4977,8 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             {
                 valid = check_constant_raw_reduce(input, operators, &operator_count, values, proofs, ranges, &value_count);
             }
-            const bool destination = operator_count >= 2 && operators[operator_count - 2].builtin == CBUILTIN_CONVERTVECTOR;
+            const bool destination = operator_count >= 2 && (operators[operator_count - 2].builtin == CBUILTIN_CONVERTVECTOR ||
+                                                             operators[operator_count - 2].builtin == CBUILTIN_VA_ARG);
             operand = !destination;
             token = destination ? parser->tree.parents[operators[operator_count - 1].token] : token + 1;
         }
@@ -4404,9 +5197,12 @@ static bool check_constant_raw_bind(CheckConstantInput* input, bool type_name)
             {
                 check_constant_prototype_open(input, token);
             }
-            if (valid && token > input->first && (parser->tokens.names[token - 1] == C_NAME_BUILTIN_CONVERTVECTOR || parser->tokens.names[token - 1] == C_NAME_BUILTIN_BIT_CAST))
+            if (valid && token > input->first && (parser->tokens.names[token - 1] == C_NAME_BUILTIN_CONVERTVECTOR || parser->tokens.names[token - 1] == C_NAME_BUILTIN_BIT_CAST ||
+                                                  parser->tokens.names[token - 1] == C_NAME_BUILTIN_VA_ARG))
             {
-                valid = check_constant_type_builtin_prepare(input, token, parser->tokens.names[token - 1] == C_NAME_BUILTIN_BIT_CAST ? CBUILTIN_BIT_CAST : CBUILTIN_CONVERTVECTOR);
+                const uint32_t keyword = parser->tokens.names[token - 1];
+                valid = check_constant_type_builtin_prepare(input, token, keyword == C_NAME_BUILTIN_BIT_CAST ? CBUILTIN_BIT_CAST :
+                                                                         keyword == C_NAME_BUILTIN_VA_ARG ? CBUILTIN_VA_ARG : CBUILTIN_CONVERTVECTOR);
             }
             else if (valid && token + 1 < close && check_constant_raw_type_start(input, token + 1))
             {
@@ -4458,6 +5254,10 @@ static bool check_constant_raw_bind(CheckConstantInput* input, bool type_name)
                 if (reader->output->overload_heads != 0)
                 {
                     reader->output->overload_heads[token] = reader->output->overload_heads[declaration];
+                }
+                if (reader->output->symbol_pragmas != NULL)
+                {
+                    check_input_symbol_overload_use(reader, token, declaration);
                 }
                 valid = c_bindings_use(&reader->bindings, C_BINDING_ORDINARY, name, token, check_input_use_point(reader, token)) != 0;
                 reader->output->resource |= !valid;
@@ -4579,6 +5379,8 @@ static bool check_constant_raw_prepare(CheckConstantInput* input)
     return valid;
 }
 
+// (check_constant_input_initialize sets these columns of a new reading by two fills of its block: one that sets another
+// here sets it there too.)
 static void check_constant_values_reset(CheckConstantInput* input)
 {
     const uint32_t count = input->end - input->first;
@@ -4651,6 +5453,15 @@ static bool check_constant_proof_initialize(CheckConstantInput* input)
     return valid;
 }
 
+// A column of `bytes` placed in a reading's block of `*size` bytes so far, at the next 16 bytes: its offset; *size grows to
+// its end.
+static inline __attribute__((always_inline)) uint64_t check_constant_column(uint64_t* size, uint64_t bytes)
+{
+    const uint64_t offset = (*size + 15) & ~(uint64_t)15;
+    *size = offset + bytes;
+    return offset;
+}
+
 static bool check_constant_input_initialize(CheckConstantInput* input, CheckInputReader* reader, uint32_t first, uint32_t end, bool cached, uint32_t* failed_token)
 {
     const uint32_t count = end >= first ? end - first : 0;
@@ -4682,44 +5493,73 @@ static bool check_constant_input_initialize(CheckConstantInput* input, CheckInpu
         *failed_token = BUSTER_CHECK_NONE;
     }
     bool valid = count != 0 && end <= reader->parser->tokens.count;
-#define BUSTER_CHECK_CONSTANT_ARRAY(field, element) input->field = valid ? arena_push_array(reader->scratch, count, sizeof(element), 16) : 0; valid &= input->field != 0
-    BUSTER_CHECK_CONSTANT_ARRAY(values, CheckValue);
-    BUSTER_CHECK_CONSTANT_ARRAY(present, uint8_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(syntax, uint8_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(statement_syntax, uint8_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(first_value, uint32_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(last_value, uint32_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(next_value, uint32_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(type_begin, uint32_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(warning_begin, uint32_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(queries, TypeId);
-    BUSTER_CHECK_CONSTANT_ARRAY(abi_origins, uint8_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(attribute_syntax, uint8_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(attribute_starts, CheckConstantAttributes*);
-    BUSTER_CHECK_CONSTANT_ARRAY(attribute_ends, CheckConstantAttributes*);
-    BUSTER_CHECK_CONSTANT_ARRAY(tag_next, uint32_t);
-    BUSTER_CHECK_CONSTANT_ARRAY(prototype_marks, uint32_t);
-    input->tag_finishes = valid ? arena_push_array(reader->scratch, (uint64_t)count + 1, sizeof(uint32_t), 4) : 0;
-    valid &= input->tag_finishes != 0;
-#undef BUSTER_CHECK_CONSTANT_ARRAY
+    // The columns, one entry a token (tag_finishes one more), in one push and two fills (#2694): sqlite3.c's 5,113 readings
+    // average 1.8 tokens, where a push and a fill a column cost more than the reading. Each column starts on 16 bytes, as
+    // its own push started it. Those that start all ones are one run of the block, then those that start zero; values and
+    // tag_next start as the scratch left them, as before.
+    const uint64_t words = (uint64_t)count * sizeof(uint32_t);
+    uint64_t size = 0;
+    const uint64_t first_value = check_constant_column(&size, words);
+    const uint64_t last_value = check_constant_column(&size, words);
+    const uint64_t next_value = check_constant_column(&size, words);
+    const uint64_t warning_begin = check_constant_column(&size, words);
+    const uint64_t type_begin = check_constant_column(&size, words);
+    const uint64_t ones_end = size;
+    const uint64_t present = check_constant_column(&size, count);
+    const uint64_t queries = check_constant_column(&size, (uint64_t)count * sizeof(TypeId));
+    const uint64_t abi_origins = check_constant_column(&size, count);
+    const uint64_t syntax = check_constant_column(&size, count);
+    const uint64_t statement_syntax = check_constant_column(&size, count);
+    const uint64_t attribute_syntax = check_constant_column(&size, count);
+    const uint64_t attribute_starts = check_constant_column(&size, (uint64_t)count * sizeof(CheckConstantAttributes*));
+    const uint64_t attribute_ends = check_constant_column(&size, (uint64_t)count * sizeof(CheckConstantAttributes*));
+    const uint64_t tag_finishes = check_constant_column(&size, words + sizeof(uint32_t));
+    const uint64_t prototype_marks = check_constant_column(&size, words);
+    const uint64_t zeros_end = size;
+    const uint64_t values = check_constant_column(&size, (uint64_t)count * sizeof(CheckValue));
+    const uint64_t tag_next = check_constant_column(&size, words);
+    uint8_t* const block = valid ? arena_push(reader->scratch, size, 16) : NULL;
+    valid &= block != NULL;
+    if (valid)
+    {
+        input->first_value = (uint32_t*)(block + first_value);
+        input->last_value = (uint32_t*)(block + last_value);
+        input->next_value = (uint32_t*)(block + next_value);
+        input->warning_begin = (uint32_t*)(block + warning_begin);
+        input->type_begin = (uint32_t*)(block + type_begin);
+        input->present = block + present;
+        input->queries = (TypeId*)(block + queries);
+        input->abi_origins = block + abi_origins;
+        input->syntax = block + syntax;
+        input->statement_syntax = block + statement_syntax;
+        input->attribute_syntax = block + attribute_syntax;
+        input->attribute_starts = (CheckConstantAttributes**)(block + attribute_starts);
+        input->attribute_ends = (CheckConstantAttributes**)(block + attribute_ends);
+        input->tag_finishes = (uint32_t*)(block + tag_finishes);
+        input->prototype_marks = (uint32_t*)(block + prototype_marks);
+        input->values = (CheckValue*)(block + values);
+        input->tag_next = (uint32_t*)(block + tag_next);
+    }
     valid = valid && check_constant_proof_initialize(input);
     reader->output->resource |= count != 0 && end <= reader->parser->tokens.count && !valid;
     if (valid)
     {
-        check_constant_values_reset(input);
-        memset(input->syntax, 0, count);
-        memset(input->statement_syntax, 0, count);
-        memset(input->type_begin, 0xff, (uint64_t)count * sizeof(uint32_t));
-        memset(input->attribute_syntax, 0, count);
-        memset(input->attribute_starts, 0, (uint64_t)count * sizeof(CheckConstantAttributes*));
-        memset(input->attribute_ends, 0, (uint64_t)count * sizeof(CheckConstantAttributes*));
-        memset(input->tag_finishes, 0, ((uint64_t)count + 1) * sizeof(uint32_t));
-        memset(input->prototype_marks, 0, (uint64_t)count * sizeof(uint32_t));
+        // What check_constant_values_reset sets, and the columns it leaves alone: syntax, statement_syntax, type_begin,
+        // attribute_syntax, attribute_starts, attribute_ends, tag_finishes and prototype_marks.
+        memset(block, 0xff, ones_end);
+        memset(block + present, 0, zeros_end - present);
+        if (input->proof_values != 0)
+        {
+            memset(input->proof_values, 0, (uint64_t)count * sizeof(CheckValue));
+        }
         for (uint32_t token = first; token < end; token += 1)
         {
             const uint8_t kind = reader->parser->tokens.kinds[token];
+            // A prototype's `...`, which the parser reads as its list's last operand, ends a type name's parameter list
+            // the parser structured (`sizeof(int (*)(int, ...))`, #3744): no raw token.
+            const bool variadic = kind == PARSE_KIND_ELLIPSIS && token + 1 < end && reader->parser->tree.roles[token + 1] == PARSE_ROLE_CLOSE_FUNCTION;
             input->raw |= reader->parser->tree.roles[token] == PARSE_ROLE_OPERAND && kind != PARSE_KIND_NUMBER && kind != PARSE_KIND_CHARACTER &&
-                         kind != PARSE_KIND_STRING && kind != PARSE_KIND_IDENTIFIER && kind != PARSE_KIND_DEFAULT;
+                         kind != PARSE_KIND_STRING && kind != PARSE_KIND_IDENTIFIER && kind != PARSE_KIND_DEFAULT && !variadic;
         }
     }
     return valid;
@@ -4827,16 +5667,191 @@ static bool check_input_constant_job_step(CheckConstantInput* input, CheckValue*
     return valid;
 }
 
-static bool check_input_constant_read(CheckInputReader* reader, uint32_t first, uint32_t end, bool type_name, bool cached, bool scoped_names,
-                                      CheckValue* value, TypeId* type, uint32_t* failed_token, CheckConstantFailure* diagnosed)
+// Clang points at the operand whose value a nonconstant bit-field width needed. Follow the evaluated
+// arithmetic through its recorded child values. A grouped lvalue is read at its opening parenthesis.
+static uint32_t check_constant_width_location(const CheckConstantInput* input, uint32_t root)
+{
+    const CheckInputReader* reader = input->reader;
+    uint32_t token = root;
+    uint32_t location = input->first;
+    while (token >= input->first && token < input->end)
+    {
+        const uint32_t index = token - input->first;
+        location = input->warning_begin[index];
+        const uint8_t role = reader->parser->tree.roles[token];
+        const bool arithmetic = role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_PREFIX ||
+                                (role >= PARSE_ROLE_MULTIPLICATIVE && role <= PARSE_ROLE_BITWISE_OR);
+        uint32_t child = arithmetic && input->values[index].category != CHECK_LVALUE ? reader->first_child[token] : BUSTER_CHECK_NONE;
+        while (child >= input->first && child < input->end &&
+               (!input->present[child - input->first] || input->values[child - input->first].constant_kind == CHECK_CONSTANT_INTEGER))
+        {
+            child = reader->next_child[child];
+        }
+        token = child;
+    }
+    return location;
+}
+
+// What a reading of a range tells of reading each node inside it alone (check_input_fallthrough_leaf, #1844), by token
+// from `first` to `end`: each one's state, BUSTER_CHECK_CONSTANT_NODE_*, and a typed one's value, as that reading gives
+// them. Its caller owns the columns, which a reading fills where a state is still unknown (check_constant_nodes_record).
+typedef struct CheckConstantNodes CheckConstantNodes;
+struct CheckConstantNodes
+{
+    uint32_t first;
+    uint32_t end;
+    uint8_t* states;
+    CheckValue* values;
+};
+
+#define BUSTER_CHECK_CONSTANT_NODE_UNKNOWN 0u
+#define BUSTER_CHECK_CONSTANT_NODE_TYPED 1u
+#define BUSTER_CHECK_CONSTANT_NODE_FAILED 2u
+
+// Whether a statement expression's mark of its ignored token `token` (check_constant_source_regions) leaves a reading of
+// a node that holds it as it is without the mark: a token of a cast's type name (whose `(` marks it a type's, as both
+// readings bind it) that the binding takes as nothing but syntax, a type keyword, a qualifier, a `*`, a declarator's or
+// a prototype's parenthesis, comma or `...`, or a typedef's name the reader declared, through such tokens alone up to
+// the cast (`(void (* const)(V, ...))`, the casts of `({ (V)h(); })`): not a bound, a typeof, a tag or an attribute,
+// which the binding reads.
+static bool check_constant_region_inert(const CheckConstantInput* input, uint32_t token)
+{
+    const CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    uint32_t at = token;
+    bool inert = true;
+    bool walking = true;
+    while (walking)
+    {
+        const uint8_t kind = parser->tokens.kinds[at];
+        const uint8_t role = parser->tree.roles[at];
+        const bool parenthesis = (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_R_PAREN) &&
+                                 (role == PARSE_ROLE_OPEN_GROUP || role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_OPEN_FUNCTION ||
+                                  role == PARSE_ROLE_CLOSE_FUNCTION || role == PARSE_ROLE_OPEN_CALL || role == PARSE_ROLE_CLOSE_CALL);
+        inert = parenthesis || kind == PARSE_KIND_TYPE || kind == PARSE_KIND_QUALIFIER || kind == PARSE_KIND_STAR || kind == PARSE_KIND_COMMA ||
+                kind == PARSE_KIND_ELLIPSIS || (kind == PARSE_KIND_IDENTIFIER && role == PARSE_ROLE_SPECIFIER && reader->declared_types[at] != 0);
+        at = inert ? parser->tree.parents[at] : at;
+        walking = inert && at >= input->first && at < input->end && parser->tree.roles[at] != PARSE_ROLE_CLOSE_CAST;
+    }
+    const uint32_t open = inert && at >= input->first && at < input->end ? reader->first_child[at] : BUSTER_CHECK_NONE;
+    return inert && open >= input->first && open < token && token < at && parser->tree.roles[open] == PARSE_ROLE_OPEN_CAST &&
+           check_constant_type_start(parser, open + 1);
+}
+
+// What reading `input` (cached, not raw, its binding done) tells of reading each of its range's nodes alone, written to
+// `nodes` where they know nothing of it yet: a node its evaluation gave a value is typed, as its own reading would give
+// it, whose evaluation of its subtree in postorder is this one's part (every node of it evaluated before it); the node
+// where its evaluation stopped (`stopped`, BUSTER_CHECK_NONE where it didn't) has failed, and so have those above it in
+// the range, whose own readings evaluate it as this one does. A node is evaluated as alone where nothing the range
+// gives it differs from what its own range does. That holds of the range's names' bindings, the casts' and queries'
+// type names, the attributes and the compound literals inside the node, which its own binding marks as this one's
+// does, and of its operations' contexts, at its own end, but not of these, kept apart:
+// - a raw reading, which takes the whole range (`input->raw`), and a name of an overload set, whose address the range's
+//   end resolves (check_constant_address): nothing is recorded;
+// - a node inside a __builtin_constant_p's argument, which the range's proofs speculate on (`proof_active`, its own
+//   token's, which a call that starts before the node covers, and one inside it can't): a node outside every such
+//   argument, which holds whole the calls its subtree holds, gets the value it gets alone, its proofs aside;
+// - a statement expression's tokens (check_constant_source_regions), which mark its ignored tokens as statements' syntax
+//   and its declarations' names as declarations: a node inside one whose such token isn't also inside a statement
+//   expression of its own (whose range doesn't mark it) is left unknown, the nodes from that token up to the innermost
+//   statement expression around it, but for a token of a cast's type name the mark changes nothing of
+//   (check_constant_region_inert);
+// - and a node of an attribute's argument, whose evaluation is the attribute's.
+static void check_constant_nodes_record(CheckConstantInput* input, uint32_t stopped, CheckConstantNodes* nodes)
+{
+    CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    const uint32_t first = input->first;
+    const uint32_t end = input->end;
+    const uint32_t count = end - first;
+    const uint32_t* heads = reader->output->overload_heads;
+    bool recorded = input->cached && !input->raw && nodes->states != NULL && nodes->first <= first && end <= nodes->end;
+    for (uint32_t token = first; recorded && heads != NULL && token < end; token += 1)
+    {
+        recorded = heads[token] == 0;
+    }
+    // The nodes a statement expression's tokens leave unknown, in the scratch above the reading's columns.
+    bool regions = false;
+    for (uint32_t token = first; recorded && !regions && token < end; token += 1)
+    {
+        regions = parser->tree.roles[token] == PARSE_ROLE_OPEN_GROUP && token + 1 < end && parser->tree.roles[token + 1] == PARSE_ROLE_OPEN_BLOCK &&
+                  parser->tree.parents[token] < end;
+    }
+    uint8_t* unknown = regions ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, count) : NULL;
+    recorded &= !regions || unknown != NULL;
+    if (unknown != NULL)
+    {
+        memset(unknown, 0, count);
+    }
+    uint32_t region_end = first;
+    for (uint32_t token = first; recorded && regions && token < end; token += 1)
+    {
+        if (parser->tree.roles[token] == PARSE_ROLE_OPEN_GROUP && token + 1 < end && parser->tree.roles[token + 1] == PARSE_ROLE_OPEN_BLOCK &&
+            parser->tree.parents[token] < end)
+        {
+            const uint32_t after = parser->tree.parents[token] + 1;
+            region_end = after > region_end ? after : region_end;
+        }
+        // check_constant_source_regions' marked tokens, those it changes.
+        const bool marked = token < region_end &&
+                            ((reader->ignored[token] && check_input_intrinsic_type(reader, token) == 0) ||
+                             (parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && reader->output->declarations[token] == token &&
+                              check_sparse_get(reader->output->declaration_bodies, token) == reader->function_body));
+        // Up to the innermost statement expression's `)` around it, or to a node an earlier token left unknown, whose nodes
+        // above it up to that `)` it did too.
+        uint32_t at = marked && !check_constant_region_inert(input, token) ? token : end;
+        bool walking = at < end;
+        while (walking)
+        {
+            const uint32_t open = reader->first_child[at];
+            const bool expression = parser->tree.roles[at] == PARSE_ROLE_CLOSE_GROUP && open < at && parser->tree.roles[open] == PARSE_ROLE_OPEN_GROUP &&
+                                    parser->tree.roles[open + 1] == PARSE_ROLE_OPEN_BLOCK;
+            walking = !expression && unknown[at - first] == 0;
+            unknown[at - first] = walking ? 1 : unknown[at - first];
+            at = walking ? parser->tree.parents[at] : at;
+            walking = walking && at >= first && at < end;
+        }
+    }
+    for (uint32_t token = first; recorded && token < end; token += 1)
+    {
+        const uint32_t index = token - first;
+        const uint32_t at = token - nodes->first;
+        if (input->present[index] && !input->attribute_syntax[index] && (unknown == NULL || unknown[index] == 0) &&
+            (input->proof_values == 0 || !input->proof_active[index]) &&
+            nodes->states[at] == BUSTER_CHECK_CONSTANT_NODE_UNKNOWN)
+        {
+            nodes->states[at] = BUSTER_CHECK_CONSTANT_NODE_TYPED;
+            nodes->values[at] = input->values[index];
+        }
+    }
+    const bool failed = recorded && stopped >= first && stopped < end && input->attribute_ends[stopped - first] == 0 && !input->attribute_syntax[stopped - first];
+    for (uint32_t at = stopped; failed && at >= first && at < end; at = parser->tree.parents[at])
+    {
+        if ((unknown == NULL || unknown[at - first] == 0) && (input->proof_values == 0 || !input->proof_active[at - first]) &&
+            nodes->states[at - nodes->first] == BUSTER_CHECK_CONSTANT_NODE_UNKNOWN)
+        {
+            nodes->states[at - nodes->first] = BUSTER_CHECK_CONSTANT_NODE_FAILED;
+        }
+    }
+}
+
+// check_input_constant_read, which also tells `nodes`, where it isn't NULL, what this reading gives of reading each node
+// of the range alone (check_constant_nodes_record).
+static bool check_input_constant_read_nodes(CheckInputReader* reader, uint32_t first, uint32_t end, bool type_name, bool cached, bool scoped_names,
+                                            CheckValue* value, TypeId* type, uint32_t* failed_token, CheckConstantFailure* diagnosed,
+                                            CheckConstantNodes* nodes)
 {
     const uint64_t mark = reader->scratch->length;
     CheckConstantInput input;
     reader->constant_abi_origin = 0;
     reader->constant_noderef = NULL;
-    bool valid = check_constant_input_initialize(&input, reader, first, end, cached, failed_token);
+    // Where its evaluation stopped, for `nodes`.
+    uint32_t stopped = BUSTER_CHECK_NONE;
+    uint32_t* const failed = failed_token != NULL ? failed_token : nodes != NULL ? &stopped : NULL;
+    bool valid = check_constant_input_initialize(&input, reader, first, end, cached, failed);
     input.diagnosed = diagnosed != NULL ? diagnosed : input.diagnosed;
     input.scoped_names = scoped_names;
+    bool bound = false;
     if (valid)
     {
         if (input.raw)
@@ -4847,8 +5862,13 @@ static bool check_input_constant_read(CheckInputReader* reader, uint32_t first, 
         else
         {
             check_constant_source_regions(&input);
-            valid = check_constant_bind(&input, type_name) && check_constant_evaluate(&input);
+            bound = check_constant_bind(&input, type_name);
+            valid = bound && check_constant_evaluate(&input);
         }
+    }
+    if (nodes != NULL && bound && !type_name)
+    {
+        check_constant_nodes_record(&input, valid ? BUSTER_CHECK_NONE : *failed, nodes);
     }
     if (valid && type_name)
     {
@@ -4859,12 +5879,24 @@ static bool check_input_constant_read(CheckInputReader* reader, uint32_t first, 
     {
         valid = check_constant_range_value(&input, first, end, value) && check_constant_resolve(&input, value, 0, value);
         const uint32_t root = valid ? check_constant_range_root(&input, first, end) : BUSTER_CHECK_NONE;
+        if (input.diagnosed != NULL && input.diagnosed->diagnostic == CHECK_DIAG_NONE && !input.raw && root != BUSTER_CHECK_NONE &&
+            value->constant_kind != CHECK_CONSTANT_INTEGER && end < reader->parser->tokens.count && reader->parser->tokens.kinds[end] == PARSE_KIND_SEMI &&
+            check_constant_recovered_member(&input))
+        {
+            input.diagnosed->token = check_constant_width_location(&input, root);
+        }
         reader->constant_abi_origin = root != BUSTER_CHECK_NONE ? input.abi_origins[root - first] : 0;
         reader->constant_noderef = check_input_noderef_at(reader->output, root);
     }
     reader->prototype_depth = input.prototype_depth;
     arena_pop_to(reader->scratch, mark);
     return valid;
+}
+
+static bool check_input_constant_read(CheckInputReader* reader, uint32_t first, uint32_t end, bool type_name, bool cached, bool scoped_names,
+                                      CheckValue* value, TypeId* type, uint32_t* failed_token, CheckConstantFailure* diagnosed)
+{
+    return check_input_constant_read_nodes(reader, first, end, type_name, cached, scoped_names, value, type, failed_token, diagnosed, NULL);
 }
 
 static bool check_input_evaluate(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value)
@@ -4885,16 +5917,21 @@ static __attribute__((unused)) bool check_input_evaluate_cached_at(CheckInputRea
     return check_input_constant_read(reader, first, end, false, true, false, value, &unused, failed_token, NULL);
 }
 
+static bool check_input_constant_value(CheckInputReader* reader, uint32_t first, uint32_t end, int64_t* number, CheckValue* value)
+{
+    const bool valid = check_input_evaluate(reader, first, end, value) && check_input_const_rvalue(reader, end, value) && check_input_integer_constant(reader, value) &&
+                       check_action_i64(reader->types, value, number);
+    if (valid)
+    {
+        check_input_constant_warning(reader, first, end, value, true);
+    }
+    return valid;
+}
+
 static bool check_input_constant(CheckInputReader* reader, uint32_t first, uint32_t end, int64_t* number)
 {
     CheckValue value = { 0 };
-    const bool valid = check_input_evaluate(reader, first, end, &value) && check_input_const_rvalue(reader, end, &value) && check_input_integer_constant(reader, &value) &&
-                       check_action_i64(reader->types, &value, number);
-    if (valid)
-    {
-        check_input_constant_warning(reader, first, end, &value, true);
-    }
-    return valid;
+    return check_input_constant_value(reader, first, end, number, &value);
 }
 
 static __attribute__((unused)) bool check_input_constant_ice(CheckInputReader* reader, uint32_t first, uint32_t end, int64_t* number)

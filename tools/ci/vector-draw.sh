@@ -7,7 +7,9 @@
 # names carry every fact, so that a job reads them all with one listing of the run's artifacts, and nothing needs write
 # access but the run's own artifacts:
 #
-#   PREFIX-ATTEMPT-probe-LEVEL-CANDIDATE-yes|no    a candidate's probe verdict, which it publishes first
+#   PREFIX-ATTEMPT-probe-LEVEL-CANDIDATE-yesK-tN|no a candidate's probe verdict, which it publishes first, K its CPU's
+#                                                  speed class (vector_speed), N its speed probe's median nanoseconds;
+#                                                  yesK without a measurement and the older yes remain qualified
 #   PREFIX-ATTEMPT-assign-LEVEL[-ITEMxCANDIDATE]... the collector's assignment of the draw's items, the only one
 #   PREFIX-ATTEMPT-draw-LEVEL-CANDIDATE            a candidate's record: its CPU, probe verdict and decision
 #   PREFIX-ATTEMPT-evidence-ITEM                   an item's passing execution: the record, and its build's and run's
@@ -35,7 +37,7 @@
 #   vector-draw.sh assign LEVEL CANDIDATES NEXT
 #       The collector of draw LEVEL, whose CANDIDATES candidates it waits for: until as many have qualified as items
 #       are missing, or every candidate has published its verdict or ended, at most 25 minutes. The qualifying
-#       candidates by rank (their numbers) get the missing items, the costliest first. Writes the assignment's
+#       candidates by measured health, model class and number get the missing items, the costliest first. Writes the assignment's
 #       artifact name (`name`), and the next draw's size, NEXT candidates per item still missing (`count`,
 #       `candidates`), to GITHUB_OUTPUT, and the assignment's table to RUNNER_TEMP/vector-assignment. The first draw
 #       has at least 3 candidates per item (the row's 3; the race fixture's 4).
@@ -49,9 +51,17 @@
 #       fails, as no test does, if its new runner doesn't qualify: rerunning the failed jobs draws again.
 #   vector-draw.sh product CONFIGURATION
 #       An item other than its configuration's first, after its setup: waits for the product that the holder of the
-#       configuration's item 1 publishes (in the attempt that holder last ran in), and writes its artifact's name and
-#       SHA-256 to GITHUB_OUTPUT (`name`, `digest`). Polls every 30 s. Fails, without waiting further, when no candidate
+#       configuration's item 1 publishes (in the attempt that holder last ran in), confirms that the download's own
+#       lookup serves it (#3301), and writes its artifact's name and SHA-256 to GITHUB_OUTPUT (`name`, `digest`).
+#       Polls every 10 s. Fails, without waiting further, when no candidate
 #       can hold item 1 any more, when its holder ended without one, or when the attempt has two; at most 90 minutes.
+#   vector-draw.sh settle
+#       The verdict job's wait, before its download: until the run's listing, the one the download makes, names every
+#       request ledger the verdict requires of the records it lists, this attempt's: a candidate's for its draw's
+#       record, a collector's for its assignment. A ledger is its job's last upload, and the verdict starts as the
+#       last job ends, sooner than the listing names what that job uploaded: on 2026-11-24 a merge-queue verdict listed
+#       31 of the fuzz row's 32 records 6 s after the last candidate had begun uploading its ledger, and failed for
+#       the one it missed. Lists every 2 s, at most 180 s; past that it warns, and the verdict fails what's missing.
 #   vector-draw.sh verdict RECORDS
 #       The row's verdict over the downloaded artifacts (a directory per artifact): exactly one passing qualified
 #       execution of each item, by the candidate its latest assignment names, the configuration's item 1 with the
@@ -111,9 +121,14 @@ next_pause()
 collect_limit=${VECTOR_DRAW_COLLECT_LIMIT:-1500}
 take_limit=${VECTOR_DRAW_TAKE_LIMIT:-1800}
 product_limit=${VECTOR_DRAW_PRODUCT_LIMIT:-5400}
-# An item polls for its product less often than a draw for its assignment: it waits for a build, minutes. A failed
-# listing backs off as a draw's does.
-product_poll=${VECTOR_DRAW_PRODUCT_POLL:-30}
+# An item polls for its product every 10 s: it waits minutes for a build, and every second between the publication and
+# its next poll is on the run's longest path, where the sanitizer rows' items wait (#2658: at 30 s, 15 s on average).
+# The listing is the artifact service's, not the REST quota. A failed listing backs off as a draw's does.
+product_poll=${VECTOR_DRAW_PRODUCT_POLL:-10}
+# Once the listing names the product: how often and how long its download's lookup is asked until it serves it; and
+# how often and how long the verdict's wait lists the run's artifacts until they name the ledgers it requires (settle).
+served_poll=${VECTOR_DRAW_SERVED_POLL:-2}
+served_limit=${VECTOR_DRAW_SERVED_LIMIT:-180}
 levels=${VECTOR_DRAW_LEVELS:-4}
 
 # On standard error, which the runner reads workflow commands from too.
@@ -146,8 +161,11 @@ if [ "$attempt" -gt 1 ]; then rest_budget=6; fi
 if [ "$rest_command" = take ] && [ "$attempt" -eq 1 ]; then rest_budget=0; fi
 if [ "$rest_command" = assign ] && [ "${2:-}" = 1 ]; then rest_budget=$((rest_budget + 1)); fi
 if [ "$rest_command" = verdict ]; then rest_budget=1; fi
-# The probe makes no request and keeps no ledger: it runs before the candidate has anything to account for.
-if [ "$rest_command" != probe ]; then
+# The probe makes no request and keeps no ledger: it runs before the candidate has anything to account for. Nor does
+# the verdict's wait for the listing (settle), which only lists artifacts.
+rest_ledgered=1
+case "$rest_command" in probe | settle) rest_ledgered=0 ;; esac
+if [ "$rest_ledgered" -eq 1 ]; then
     printf 'request\tstatus\tremaining\treset\tendpoint\n' > "$rest_ledger"
     printf '0 -1 0\n' > "$rest_state"
 fi
@@ -196,7 +214,7 @@ rest_summary()
     read -r count remaining reset < "$rest_state"
     summary "REST $rest_command: $count/$rest_budget requests; last shared remaining=$remaining, reset=$reset"
 }
-if [ "$rest_command" != probe ]; then
+if [ "$rest_ledgered" -eq 1 ]; then
     trap 'rest_summary >&2' EXIT
 fi
 
@@ -356,10 +374,39 @@ ended_candidates()
         sed -n "s/.*Vector draw $level, candidate \([0-9][0-9]*\) ${row//[()]/[()]}\$/\1/p"
 }
 
+# This draw's probe facts: candidate, ISA qualification, model class and median nanoseconds (0 means unknown).
+# Timing never qualifies a CPU or excludes a qualified one. Keep legacy verdicts, and treat malformed times as
+# unknown. The two-second bound is the C probe's deadline; canonical integers below it are exact in awk arithmetic.
+# Duplicate artifacts count once; contradictory ISA answers fail closed, and contradictory times become unknown.
+probe_facts()
+{
+    local names=$1 level=$2
+    sed -nE "s/^$prefix-$attempt-probe-$level-([0-9]+)-(no|yes|yes[1-9](-t.*)?)\$/\1 \2/p" <<< "$names" |
+        awk '{
+            candidate = $1; verdict = substr($0, length(candidate) + 2); qualified = verdict != "no";
+            model = verdict ~ /^yes[1-9]/ ? substr(verdict, 4, 1) + 0 : 9;
+            ns = verdict ~ /^yes[1-9]-t/ ? substr(verdict, 7) : "";
+            ns = ns ~ /^[1-9][0-9]*$/ && length(ns) <= 10 && ns + 0 <= 2000000000 ? ns + 0 : 0;
+            if (candidate in qualifies) {
+                qualifies[candidate] = qualifies[candidate] && qualified;
+                if (model > classes[candidate]) classes[candidate] = model;
+                if (ns != times[candidate]) times[candidate] = 0;
+            } else {
+                qualifies[candidate] = qualified;
+                classes[candidate] = model;
+                times[candidate] = ns;
+            }
+        }
+        END {
+            for (candidate in qualifies)
+                printf "%s %d %d %.0f\n", candidate, qualifies[candidate], classes[candidate], times[candidate];
+        }' | sort -k1,1n
+}
+
 assign()
 {
     local level=$1 candidates=$2 next=$3 start=$SECONDS polls=0 names k item pair taken decided count i list='' name
-    local jobs_read=0 ended='' complete assignments
+    local jobs_read=0 ended='' complete assignments facts fastest ranked
     local -a missing qualified pairs
     [[ "$level" =~ ^[1-9]$ && "$candidates" =~ ^[0-9]+$ && "$next" =~ ^[0-9]+$ ]] || die "assign: bad arguments: $*"
     [ "$level" -ne 1 ] || [ "$candidates" -ge $((3 * ${#items[@]})) ] ||
@@ -400,8 +447,17 @@ assign()
                 missing+=("$item")
             fi
         done
-        mapfile -t qualified < <(sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-yes\$/\1/p" <<< "$names" | sort -n -u)
-        decided=$(sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-\(yes\|no\)\$/\1/p" <<< "$names" | sort -n -u | grep -c . || true)
+        facts=$(probe_facts "$names" "$level")
+        fastest=$(awk '$2 == 1 && $4 > 0 && (fastest == 0 || $4 < fastest) { fastest = $4 } END { printf "%.0f\n", fastest }' <<< "$facts")
+        # A short arithmetic loop detects conspicuous degradation, not compiler throughput: preserve the measured
+        # model preference among normal runners. More than twice this draw's fastest median goes after them;
+        # unavailable measurements go last. Every qualified CPU stays eligible, with the old class/number ties.
+        ranked=$(awk -v fastest="$fastest" '$2 == 1 {
+            group = $4 == 0 ? 2 : $4 > 2 * fastest ? 1 : 0;
+            printf "%d %d %s %.0f\n", group, $3, $1, $4;
+        }' <<< "$facts" | sort -k1,1n -k2,2n -k3,3n)
+        mapfile -t qualified < <(awk 'NF == 4 { print $3 }' <<< "$ranked")
+        decided=$(awk 'NF == 4 { count += 1 } END { print count + 0 }' <<< "$facts")
         if [ "${#qualified[@]}" -ge "${#missing[@]}" ] || [ "$decided" -ge "$candidates" ]; then
             break
         fi
@@ -411,7 +467,7 @@ assign()
             ended=$(ended_candidates "$level") || ended=''
             jobs_read=1
         fi
-        decided=$( { sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-\(yes\|no\)\$/\1/p" <<< "$names"
+        decided=$( { awk 'NF == 4 { print $1 }' <<< "$facts"
             printf '%s\n' "$ended"; } | sort -n -u | grep -c . || true)
         if [ "$decided" -ge "$candidates" ]; then break; fi
         if [ $((SECONDS - start)) -ge "$collect_limit" ]; then
@@ -421,7 +477,7 @@ assign()
         fi
         sleep "$pause"
     done
-    # By rank: the i-th qualifying candidate gets the i-th missing item.
+    # By rank: the i-th qualifying candidate gets the i-th missing item, the costliest first.
     pairs=()
     name="$prefix-$attempt-assign-$level"
     for ((i = 0; i < ${#missing[@]} && i < ${#qualified[@]}; i += 1)); do
@@ -443,6 +499,8 @@ assign()
         printf 'decided\t%s\n' "$decided"
         printf 'qualified\t%s\n' "${qualified[*]:-none}"
         printf 'missing\t%s\n' "${missing[*]:-none}"
+        printf 'probe_fastest_ns\t%s\n' "$fastest"
+        awk 'NF == 4 { printf "probe_rank\tcandidate %s class %s median_ns %s %s\n", $3, $2, $4, $1 == 0 ? "normal" : $1 == 1 ? "degraded" : "unknown" }' <<< "$ranked"
         for pair in "${pairs[@]}"; do
             printf 'item %s\tcandidate %s\n' "${pair%x*}" "${pair#*x}"
         done
@@ -536,6 +594,20 @@ take()
     summary "draw $level, candidate $candidate: $decision"
 }
 
+# The speed class of a CPU by its model name, for the collector's rank (#2658): 1 for the model that ran the hosted
+# suites and built the products fastest, 2 for the next, 3 for any other. The cost tables' scales (tools/ci/costs/,
+# 29 November 2026) put an EPYC 9V45 at 0.74 of a Xeon 8573C's time and an EPYC 9V74 at 0.93; the MSan product built in
+# 348-439 s on 9V45s, 488 s on a 9V74 and 510 s on a Xeon 6973P-C (candidate 46336941182, whose 6973P-C, ranked with
+# the 9V45s then, built it), and TSan's longest shard ran 1,239 s on a Xeon 8370C.
+vector_speed()
+{
+    case "$1" in
+        *"EPYC 9V45"*) echo 1 ;;
+        *"EPYC 9V74"* | *"Xeon(R) 6973P"*) echo 2 ;;
+        *) echo 3 ;;
+    esac
+}
+
 # A candidate's first step, before any checkout but its draw's own (the script and the probe): builds
 # tools/ci/vector-probe.c, beside this script, with the explicit vector target's flags (cmake/BusterSettings.cmake's,
 # which tools/ci/changes.c's self-test keeps in step) by the image's cc, the hosted toolchain not yet installed, and runs
@@ -545,7 +617,7 @@ take()
 # BUSTER_VECTOR_PROBE, which a shared product's install runs again (tools/ci/hosted-product.sh).
 probe()
 {
-    local level=$1 candidate=$2 draw="${RUNNER_TEMP:?}/vector-draw" source status=0 verdict=qualified missing cpu
+    local level=$1 candidate=$2 draw="${RUNNER_TEMP:?}/vector-draw" source status=0 verdict=qualified missing cpu speed speed_status=skipped speed_ns=''
     [[ "$level" =~ ^[1-9]$ && "$candidate" =~ ^[1-9][0-9]*$ ]] || die "probe: bad arguments: $*"
     : "${GITHUB_OUTPUT:?}" "${GITHUB_ENV:?}"
     source="$(dirname -- "${BASH_SOURCE[0]}")/vector-probe.c"
@@ -559,6 +631,22 @@ probe()
         missing=${missing:-unknown: the probe stopped}
     fi
     cpu=$(sed -n '/^model name[[:space:]]*:[[:space:]]*/{s///p;q}' "${VECTOR_DRAW_CPUINFO:-/proc/cpuinfo}")
+    speed=$(vector_speed "$cpu")
+    : > "$draw/speed"
+    if [ "$status" -eq 0 ]; then
+        # Product installation reruns the no-argument ISA probe. Timing is a separate, optional invocation so a
+        # stopped clock or an overloaded runner cannot change that qualification or the product's identity.
+        speed_status=0
+        timeout --kill-after=1s 3s "$draw/probe" --speed > "$draw/speed" 2>&1 || speed_status=$?
+        cat "$draw/speed"
+        if [ "$speed_status" -eq 0 ]; then
+            speed_ns=$(awk -F '\t' '$1 == "speed_ns" {
+                count += 1;
+                if (NF == 2 && $2 ~ /^[1-9][0-9]*$/ && length($2) <= 10 && $2 + 0 <= 2000000000) ns = $2;
+            } END { if (count == 1 && ns != "") print ns }' "$draw/speed")
+        fi
+        if [ -n "$speed_ns" ]; then speed+="-t$speed_ns"; fi
+    fi
     {
         printf 'level\t%s\n' "$level"
         printf 'candidate\t%s\n' "$candidate"
@@ -567,14 +655,43 @@ probe()
         printf 'cpus\t%s\n' "$(nproc)"
         printf 'probe\t%s\n' "$verdict"
         printf 'missing\t%s\n' "${missing:-none}"
+        printf 'speed\t%s\n' "$speed"
+        printf 'speed_status\t%s\n' "$speed_status"
+        awk -F '\t' '$1 ~ /^speed_(sample_[123]_ns|rounds|checksum)$/ { print }' "$draw/speed"
+        if [ -n "$speed_ns" ]; then
+            printf 'speed_ns\t%s\n' "$speed_ns"
+        else
+            printf 'speed_ns\tunknown\n'
+        fi
     } > "$draw/record"
-    summary "draw $level, candidate $candidate: $cpu, $verdict"
+    summary "draw $level, candidate $candidate: $cpu, $verdict, speed $speed (measurement status $speed_status)"
     {
         printf 'verdict=%s\n' "${verdict%% *}"
+        printf 'speed=%s\n' "$speed"
         printf 'prefix=%s-%s\n' "$prefix" "$attempt"
         printf 'product=%s-%s\n' "$product_prefix" "$attempt"
     } >> "$GITHUB_OUTPUT"
     printf 'BUSTER_VECTOR_PROBE=%s\n' "$draw/probe" >> "$GITHUB_ENV"
+}
+
+# Wait until the download's own lookup (ListArtifacts by name, the helper's `find`) serves the artifact $1, which the
+# run's listing names, for configuration $2's product. The listing named a finalized product about a second before the
+# lookup served it, and download-artifact asks once (#3301). Polled every $served_poll s, at most $served_limit s;
+# an artifact the lookup never serves fails here, closed, as the download would.
+served()
+{
+    local name=$1 configuration=$2 start=$SECONDS lookups=0 found
+    while true; do
+        lookups=$((lookups + 1))
+        if found=$("$VECTOR_ARTIFACT_NODE" "$VECTOR_ARTIFACT_HELPER" find "$name"); then
+            if [ -n "$found" ]; then
+                [ "$lookups" -eq 1 ] || summary "the download's lookup served $configuration's product after $((SECONDS - start)) s ($lookups lookups)"
+                return 0
+            fi
+        fi
+        [ $((SECONDS - start)) -lt "$served_limit" ] || die "the run's artifacts list $name, but the download's lookup of it found none in $served_limit s ($lookups lookups)"
+        sleep "$served_poll"
+    done
 }
 
 product()
@@ -629,6 +746,7 @@ product()
             found=$(grep -E "^$product_prefix-$selected_attempt-$configuration-[0-9a-f]{64}\$" <<< "$names" || true)
             [ "$(grep -c . <<< "$found" || true)" -le 1 ] || die "attempt $selected_attempt has $(grep -c . <<< "$found") products of $configuration: $(tr '\n' ' ' <<< "$found")"
             if [ "$selected_attempt" -gt 0 ] && [ -n "$found" ]; then
+                served "$found" "$configuration"
                 printf 'name=%s\ndigest=%s\n' "$found" "${found##*-}" >> "$GITHUB_OUTPUT"
                 summary "the product of $configuration: $found, built by draw ${holder% *}'s candidate ${holder#* } in attempt $selected_attempt, after $((SECONDS - start)) s ($polls polls)"
                 return 0
@@ -729,6 +847,55 @@ rest_report()
     [ "$attempt" -ne 1 ] || [ "$total" -le "$bound" ] || die "REST request ceiling exceeded: $total > $bound"
 }
 
+# The ledgers that rest_report requires of the records the artifact names $1 hold, this attempt's, which $1 lacks, a
+# line each: a candidate's for its draw's record, a collector's for its assignment. A product's ledger travels in its
+# candidate's artifact, and an item's evidence uploads before its candidate's ledger, in the same job.
+unlisted_ledgers()
+{
+    local names=$1 name ledger level
+    while IFS= read -r name; do
+        case "$name" in
+            "$prefix-$attempt-draw-"*) ledger="$prefix-$attempt-rest-draw-${name#"$prefix-$attempt-draw-"}" ;;
+            "$prefix-$attempt-assign-"*)
+                level=${name#"$prefix-$attempt-assign-"}
+                ledger="$prefix-$attempt-rest-collect-${level%%-*}"
+                ;;
+            *) continue ;;
+        esac
+        grep -Fxq -- "$ledger" <<< "$names" || printf '%s\n' "$ledger"
+    done <<< "$names"
+}
+
+# The verdict job's wait for the listing (`settle`): until it names every ledger unlisted_ledgers asks for, polled every
+# $served_poll s (a failed listing backs off as a draw's does), at most $served_limit s. Past that, a warning, and the
+# verdict fails what its download still lacks.
+settle()
+{
+    local start=$SECONDS listings=0 names missing='' status
+    while true; do
+        listings=$((listings + 1))
+        status=0
+        names=$(artifact_names) || status=$?
+        next_pause "$status"
+        if [ "$status" -eq 0 ]; then
+            missing=$(unlisted_ledgers "$names")
+            if [ -z "$missing" ]; then
+                [ "$listings" -eq 1 ] || summary "the run's listing named every request ledger the verdict requires after $((SECONDS - start)) s ($listings listings)"
+                return 0
+            fi
+        fi
+        if [ $((SECONDS - start)) -ge "$served_limit" ]; then
+            if [ "$status" -ne 0 ]; then
+                printf '::warning title=Vector draw::no listing of the run'\''s artifacts succeeded at the end of %s s (%s listings); the verdict reads what its download finds\n' "$served_limit" "$listings"
+            else
+                printf '::warning title=Vector draw::after %s s (%s listings), the run'\''s listing still lacks %s; the verdict reads what its download finds\n' "$served_limit" "$listings" "${missing//$'\n'/ }"
+            fi
+            return 0
+        fi
+        sleep "$((status == 0 ? served_poll : pause))"
+    done
+}
+
 verdict()
 {
     local records=$1 latest at name names level holder holders evidence passing item report product built configuration incomplete=() failed=()
@@ -788,7 +955,8 @@ verdict()
             if [ -e "$name" ] && [ "$(field level "$name") $(field candidate "$name")" = "$holder" ] &&
                 [ "$(field probe "$name")" = qualified ] && [ "$(field suite "$name")" = passed ] && [ "$(field item "$name")" = "$item" ] &&
                 [ "$(field configuration "$name")" = "$configuration" ] && [ "$(field shard "$name")" = "${item:1}" ] &&
-                { [ "$row_arch" = job ] || { [ "$(field host-vector "$name")" = 1 ] && [ -n "$(field kernels "$name")" ] &&
+                { [ "$row_arch" = job ] || { [ "$(field host-vector "$name")" = 1 ] && [ -n "$(field target "$name")" ] && [ -n "$(field cpu "$name")" ] &&
+                    [ "$(field kernels "$name")" = "benchmark-lexer x86_64_encoder.c: 0 files differ, 0 files (0.00% of bytes) need the scalar lexer for a part" ] &&
                     [[ "$(field product "$name")" =~ ^$built\ [0-9a-f]{64}$ ]]; }; } &&
                 [[ "$(field decision "$name")" == "took $item"* ]]; then
                 passing=$((passing + 1))
@@ -849,12 +1017,16 @@ case "${1:-}" in
         [ $# -eq 2 ] || { echo 'usage: vector-draw.sh product CONFIGURATION' >&2; exit 2; }
         product "$2"
         ;;
+    settle)
+        [ $# -eq 1 ] || { echo 'usage: vector-draw.sh settle' >&2; exit 2; }
+        settle
+        ;;
     verdict)
         [ $# -eq 2 ] || { echo 'usage: vector-draw.sh verdict RECORDS' >&2; exit 2; }
         verdict "$2"
         ;;
     *)
-        echo 'usage: vector-draw.sh probe LEVEL CANDIDATE | assign LEVEL CANDIDATES NEXT | take LEVEL CANDIDATE VERDICT RECORD | product CONFIGURATION | verdict RECORDS' >&2
+        echo 'usage: vector-draw.sh probe LEVEL CANDIDATE | assign LEVEL CANDIDATES NEXT | take LEVEL CANDIDATE VERDICT RECORD | product CONFIGURATION | settle | verdict RECORDS' >&2
         exit 2
         ;;
 esac

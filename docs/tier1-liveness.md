@@ -9,14 +9,15 @@ its 9700X performance evidence remain separate acceptance work.
 
 ## The stage boundary
 
-Call `tier1_liveness_build(plan, output, scratch, vector, result)` after a
+Call `tier1_liveness_build(plan, output, scratch, result)` after a
 successful `tier1_select_plan`, or `tier1_select_plan_verified` for IR its
 caller has verified with that dominance, as the C driver's `--tier1` plans
 `ir_optimize`'s result. The `Tier1SelectPlan` and its `IrFunction` are
 immutable for the call. Dominance for any cross-block operand has already been
 checked, by the selector or by that caller's verification. The adapter
-validates the IR shape and selected-use
-ranges again, but does not invent a dominance proof or repair an invalid plan.
+checks the selected-use ranges. The C driver supplies the CFG of the same
+verified revision to straight-line and general CFG emission. Standalone callers
+build a fresh CFG. The liveness and allocation results own their data in both paths.
 Recompute the plan and liveness after any IR, CFG or pattern change.
 
 The producer's effective-use CSR is essential. For example, if a shift at node
@@ -123,11 +124,24 @@ textual use.
 
 `cross_block_values`, `iterations`, `matrix_bytes`, `retained_bytes` and
 `scratch_bytes` make the representation cost visible. `scratch_bytes` is a
-bounded storage estimate including the postorder visit stack and alignment
-allowance, not an RSS reading. CFG, dense maps, construction buffers and all
+bounded storage estimate including `dataflow_postorder`'s scratch (its visit
+stack and marks, `dataflow_postorder_scratch_bytes`) and
+alignment allowance, not an RSS reading; `test-dataflow` runs the postorder in
+exactly that bound. CFG, dense maps, construction buffers and all
 four matrices are discarded. Only intervals and exact selected-use CSR survive
 for allocation. Dense grouping, transpose construction, validation and envelope
 publication belong in any measurement of this producer-to-consumer path.
+
+The plan's own validation (`tier1_liveness_validate_plan`) proves 16 nodes at a
+time (`tier1_liveness_batch`, #1379): a node that is no call, asm result,
+unreachable or parameter (or, for the straight-line consumer, phi), with at most
+one cover, an ordered and bounded use slice, a type its consumer takes and a
+pattern of a rule its operation may have, and whose effective uses are each of
+an uncovered, typed value before it in its block or, for the CFG consumer, in a
+later block. A use's node is found by a search of the batch's slice starts in a
+register, and a bit per value marks the usable ones. The other nodes take their
+own checks in order (`tier1_liveness_validate_node`), so the first error is the
+plan's; on sqlite3.c's `--tier1` compile 97.7% of nodes are proven in batches.
 
 ## Validation and remaining evidence
 

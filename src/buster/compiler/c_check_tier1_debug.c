@@ -82,12 +82,29 @@ struct CheckTier1DebugConstants
 
 // Decode exact low-byte copies, not arithmetic or reconstructed SSA values. Each carrier names one admitted
 // immutable parameter; ordinary writes kill the whole carrier. Keeping fewer bytes than that parameter is a kill.
-// GPR and XMM facts never cross classes: the DWARF home describes its source type's register class.
-static CheckTier1DebugTransfer check_tier1_debug_transfer(const X86Instruction* record)
+// GPR and XMM facts never cross classes: the DWARF home describes its source type's register class. At a target with
+// AVX the copies are VEX twins of the legacy ones (#2830, tier1_emit_vex), decoded as those (x86_vex_canonical):
+// `vmovaps x, y` as `movaps x, y`, and `vmovss x, x, y` (its VEX.vvvv the destination) as the merge `movss x, y`.
+// The resources each of the code's records writes (BUSTER_X86_RESOURCE_*), by its index in the code: one
+// x86_instructions_effects call over them all, which the walks below read record by record (#2924: a call per record cost
+// more than the whole column). Null where scratch has no room.
+static const uint64_t* check_tier1_debug_writes(const Tier1EmitResult* emitted, Arena* scratch, bool* valid)
 {
-    uint64_t read = 0;
-    uint64_t written = 0;
-    x86_instruction_effects_scalar(record, &read, &written);
+    const uint32_t count = emitted->code.count;
+    uint64_t* reads = *valid ? ir_allocate(scratch, (uint64_t)count + 1, 8, valid) : NULL;
+    uint64_t* writes = *valid ? ir_allocate(scratch, (uint64_t)count + 1, 8, valid) : NULL;
+    if (*valid)
+    {
+        x86_instructions_effects(emitted->code.records, count, reads, writes);
+    }
+    return *valid ? writes : NULL;
+}
+
+// `written`: the record's write set (check_tier1_debug_writes).
+static CheckTier1DebugTransfer check_tier1_debug_transfer(const X86Instruction* original, uint64_t written)
+{
+    const X86Instruction canonical = x86_vex_canonical(*original);
+    const X86Instruction* record = &canonical;
     CheckTier1DebugTransfer result = {
         .killed = (uint32_t)written,
         .control = (uint8_t)x86_effects_control(x86_effects(record->form)),
@@ -206,6 +223,7 @@ static bool check_tier1_debug_parameters(const Tier0Function* function, const Ir
     }
     bool supported = valid && candidate.count != 0 && count != 0;
     CheckTier1DebugTransfer* transfers = supported ? ir_allocate(scratch, count, sizeof(CheckTier1DebugTransfer), &valid) : NULL;
+    const uint64_t* written = supported && valid ? check_tier1_debug_writes(emitted, scratch, &valid) : NULL;
     uint8_t* cuts = supported && valid ? ir_allocate(scratch, (uint64_t)count + 1, 1, &valid) : NULL;
     uint32_t* targets = supported && valid ? ir_allocate(scratch, (uint64_t)count + 1, 4, &valid) : NULL;
     uint32_t* blocks = supported && valid ? ir_allocate(scratch, (uint64_t)count + 1, 4, &valid) : NULL;
@@ -232,7 +250,7 @@ static bool check_tier1_debug_parameters(const Tier0Function* function, const Ir
     for (uint32_t r = 0; supported && valid && r < count; r += 1)
     {
         const uint32_t old = record_order != NULL ? record_order[r] : r;
-        transfers[r] = check_tier1_debug_transfer(emitted->code.records + old);
+        transfers[r] = check_tier1_debug_transfer(emitted->code.records + old, written[old]);
         const uint32_t control = transfers[r].control;
         const bool branch = control == BUSTER_X86_CONTROL_JUMP || control == BUSTER_X86_CONTROL_BRANCH;
         supported = control != BUSTER_X86_CONTROL_UNKNOWN && control != BUSTER_X86_CONTROL_TRAP && (!branch || targets[r] != BUSTER_IR_NONE);
@@ -519,7 +537,7 @@ static bool check_tier1_debug_frame_base(const Tier1EmitResult* emitted, const u
         const bool plain = record.mode == BUSTER_X86_REGISTER_DIRECT && record.index == 0 && record.vvvv == 0 && record.decorations == 0 && record.displacement == 0;
         uint64_t read = 0;
         uint64_t written = 0;
-        x86_instruction_effects_scalar(&record, &read, &written);
+        x86_instructions_effects(&records[old], 1, &read, &written);
         valid = x86_effects_control(x86_effects(record.form)) == BUSTER_X86_CONTROL_NONE;
         const bool push = plain && record.form == X86_FORM_PUSH_R64 && record.rm < 16 && record.immediate == 0;
         const bool move = plain && record.immediate == 0 && (record.form == X86_FORM_MOV_R64_RM64 || record.form == X86_FORM_MOV_RM64_R64);
@@ -581,7 +599,7 @@ static bool check_tier1_debug_frame_base(const Tier1EmitResult* emitted, const u
         const uint32_t control = x86_effects_control(x86_effects(record.form));
         uint64_t read = 0;
         uint64_t written = 0;
-        x86_instruction_effects_scalar(&record, &read, &written);
+        x86_instructions_effects(&records[old], 1, &read, &written);
         const bool returns = tier1_cert_emitted_exactly(record, (X86Instruction){ .form = X86_FORM_RET });
         terminal = returns || (terminal && emitted->origins[old] == tier1_origin(TIER1_ORIGIN_FRAME, 1) && control == BUSTER_X86_CONTROL_NONE);
         // A call's architectural push is reflected in the callee's frame; the caller's resumed RSP is unchanged.
@@ -662,6 +680,44 @@ static uint32_t check_tier1_debug_instance_of(const IrDebugInfo* debug, uint32_t
     return found != BUSTER_IR_NONE && origin - debug->inlines[found].first < debug->inlines[found].count ? found : BUSTER_IR_NONE;
 }
 
+typedef struct CheckTier1DebugOrigin
+{
+    uint32_t instance;
+    uint32_t entry;
+} CheckTier1DebugOrigin;
+
+// The record's immediate instance and its call in the outer function. All entries of one instance share
+// that call, and successive machine records often belong to the same expansion.
+static CheckTier1DebugOrigin check_tier1_debug_origin(const IrDebugInfo* debug, uint32_t origin, CheckTier1DebugOrigin* previous)
+{
+    if (origin < debug->entry_count || origin == BUSTER_EMISSION_NO_ORIGIN)
+    {
+        return (CheckTier1DebugOrigin){ .instance = BUSTER_IR_NONE, .entry = origin };
+    }
+    if (previous->instance != BUSTER_IR_NONE)
+    {
+        const IrDebugInline* last = &debug->inlines[previous->instance];
+        if (origin >= last->first && origin - last->first < last->count)
+        {
+            return *previous;
+        }
+    }
+    const uint32_t instance = check_tier1_debug_instance_of(debug, origin);
+    if (instance == BUSTER_IR_NONE)
+    {
+        return (CheckTier1DebugOrigin){ .instance = BUSTER_IR_NONE, .entry = BUSTER_EMISSION_NO_ORIGIN };
+    }
+    // ir_verify proves each parent precedes its child and contains the child's call site.
+    uint32_t outer = instance;
+    while (debug->inlines[outer].parent < outer)
+    {
+        outer = debug->inlines[outer].parent;
+    }
+    const uint32_t entry = debug->inlines[outer].parent == BUSTER_IR_NONE ? debug->inlines[outer].call : origin;
+    *previous = (CheckTier1DebugOrigin){ .instance = instance, .entry = entry };
+    return *previous;
+}
+
 static bool check_tier1_debug(const Tier0Function* function, const IrFunction* ir, const Tier1EmitResult* emitted, const uint32_t* record_order, uint32_t epilogue,
                              Arena* output, Arena* scratch, CheckTier1Debug* result)
 {
@@ -704,6 +760,7 @@ static bool check_tier1_debug(const Tier0Function* function, const IrFunction* i
     {
         memset(seen, 0, (uint64_t)count + 1);
     }
+    CheckTier1DebugOrigin previous = { .instance = BUSTER_IR_NONE };
     const uint32_t position_base = valid && emitted->general ? 2 * (emitted->cfg_input.block_count - ir->block_count) : 0;
     for (uint32_t r = 0; valid && r < count; r += 1)
     {
@@ -724,18 +781,14 @@ static bool check_tier1_debug(const Tier0Function* function, const IrFunction* i
             const uint32_t origin_entry = node < nodes ? debug->origins[node] : BUSTER_EMISSION_NO_ORIGIN;
             const uint32_t control = x86_effects_control(x86_effects(emitted->code.records[old].form));
             valid = kind <= TIER1_ORIGIN_OTHER && (!own || node < nodes) && (origin_entry == BUSTER_EMISSION_NO_ORIGIN || origin_entry < ir_debug_origin_limit(debug));
-            uint32_t entry = origin_entry;
-            for (uint32_t depth = 0; valid && entry != BUSTER_EMISSION_NO_ORIGIN && entry >= function->count && depth <= debug->inline_count; depth += 1)
-            {
-                const uint32_t instance = ir_debug_instance(debug, entry);
-                entry = instance != BUSTER_IR_NONE ? debug->inlines[instance].call : BUSTER_EMISSION_NO_ORIGIN;
-            }
+            const CheckTier1DebugOrigin resolved = check_tier1_debug_origin(debug, origin_entry, &previous);
+            const uint32_t entry = resolved.entry;
             valid = valid && (entry == BUSTER_EMISSION_NO_ORIGIN || entry < function->count);
             raw[r] = entry != BUSTER_EMISSION_NO_ORIGIN ? origin_entry : BUSTER_EMISSION_NO_ORIGIN;
             entries[r] = entry;
             if (instances != NULL)
             {
-                instances[r] = raw[r] != BUSTER_EMISSION_NO_ORIGIN ? check_tier1_debug_instance_of(debug, raw[r]) : BUSTER_IR_NONE;
+                instances[r] = resolved.instance;
             }
             safe[r] = entry != BUSTER_EMISSION_NO_ORIGIN && old >= body && r >= body && r < epilogue && kind != TIER1_ORIGIN_FRAME && kind != TIER1_ORIGIN_ENTRY && control != BUSTER_X86_CONTROL_RETURN;
         }
@@ -814,9 +867,8 @@ static bool check_tier1_debug(const Tier0Function* function, const IrFunction* i
     valid = valid && (bindings || check_tier1_debug_constants(debug, scratch, &constants));
     const uint64_t parameter_ranges = valid && !bindings ? check_tier1_debug_parameter_ranges(&parameters, NULL) : 0;
     const uint64_t constant_ranges = valid && !bindings ? check_tier1_debug_constant_ranges(&constants, entries, safe, body, epilogue, NULL) : 0;
-    const uint64_t value_ranges = valid && bindings ? check_tier1_debug_value_ranges(&values, entries, safe, body, epilogue, NULL) : 0;
     const uint64_t object_ranges = valid ? check_tier1_debug_object_ranges(homes, local_slots, locals, spans, span_count, object_clips, NULL) : 0;
-    const uint64_t ranges = object_ranges + parameter_ranges + constant_ranges + value_ranges;
+    const uint64_t ranges = object_ranges + parameter_ranges + constant_ranges;
     valid = valid && ranges <= UINT32_MAX;
     if (valid)
     {
@@ -854,10 +906,10 @@ static bool check_tier1_debug(const Tier0Function* function, const IrFunction* i
         {
             candidate.local_range_count += (uint32_t)check_tier1_debug_constant_ranges(&constants, entries, safe, body, epilogue, candidate.local_ranges + candidate.local_range_count);
         }
-        if (value_ranges != 0)
-        {
-            candidate.local_range_count += (uint32_t)check_tier1_debug_value_ranges(&values, entries, safe, body, epilogue, candidate.local_ranges + candidate.local_range_count);
-        }
+        valid = !bindings || check_tier1_debug_value_ranges(&values, entries, safe, body, epilogue, output, &candidate);
+    }
+    if (valid)
+    {
         *result = candidate;
     }
     else

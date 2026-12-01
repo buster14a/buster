@@ -29,7 +29,8 @@ requirements. [Command index](README.md).
   control flow walked: wide vectors, machine rows (their templates placed by the
   emitter's claimed `Tier1RowPlacement`), realigned frames and by-value
   aggregates among them (#1284). Shapes it doesn't decode yet (dynamic frames,
-  variadic definitions, long doubles, indirect jumps to several labels) leave
+  variadic definitions, long doubles, indirect jumps to several labels and
+  opaque assembled asm spans) leave
   the code uncertified, by reason; `--tier1-report` counts `code_certified` and
   `code_uncertified`, and `test-checker-driver --executable`'s Tier 1 fixtures
   check those counts. `test-tier1-pipeline` corrupts certified functions'
@@ -45,26 +46,48 @@ requirements. [Command index](README.md).
   fixture (#2963) keeps a value in its call-save row across an asm body's `lock
   or dword [rsp], 0`, and must be certified; the barrier aimed at that row, its
   writes that leave the row as it was must be certified and those that change
-  it refused. `test-tier1-masks` corrupts machine rows and wide vectors'
+  it refused. Its forwarded-destination fixtures (#2820) run a call whose
+  aggregate result goes through the hidden pointer to a pointer value, which
+  the call's moves put in rdi in place of a frame object's `lea`, natively and
+  certified, and refuse that move into rdi left out. `test-tier1-masks` corrupts machine rows and wide vectors'
   moves: borrowed masks' reloads left out, staging copies onto live registers,
   claimed placements of roles sharing a register while both hold values, of k0
   for a numbered opmask register or of a corrupted split (#1283's early
   register), and ymm or zmm moves narrowed to xmm; each must be refused. Its
   asm body fixture's code is certified (#1839), and its masks' reloads after
   the body left out and the body's records changed are refused.
-  `test-checker-driver --executable`'s asm body fixtures check `--verify`'s
-  counts: every function with a body certified.
+  #2351's general-register body result is an ORIGINAL definition in its
+  physical register, followed by a checked copy before live-value restores;
+  the result fixture rejects a corrupted copy as well. Whole assembled units
+  are explicitly `opaque-asm`: their reserved records are replaced by bytes
+  after this proof, so emitted-code certification is unsupported while
+  allocation certification still runs. `test-checker-driver --executable`'s
+  asm body fixtures check `--verify`'s record-body counts, including goto exit
+  results and named labels.
   The carried-call-row fixture proves a value in both its
   register and row, then corrupts the owner, predecessor store and supplied
   assertions, with and without a frame pointer and through both emitter paths;
   it also combines a carried row with a by-value aggregate call. `test-tier1-emit`
-  also requires zero repeat stores for a single earlier
-  predecessor, while joins and backward-layout predecessors still store.
+  also requires zero repeat stores for a single earlier predecessor and at a
+  join of earlier predecessors (#2610), while a backward-layout predecessor
+  still stores.
   Its aggregate-copy regression (#1816) runs the real emitter and decoder with
-  a rematerialized address and dead, live, owed, expired, spilled or relocated
+  a rematerialized address, 16 bytes from rsp and at rsp itself (rsp's
+  register copy, #3149), and dead, live, owed, expired, spilled or relocated
   rax ownership. The independent value-flow checker proves the live value
   survives or is repaid, and rejects missing or corrupted preservation and a
-  saved unknown register.
+  saved unknown register. Its frame-copy fixture (#3149,
+  `tier1_code_certificate_frame_copy`) decodes one record recomputing a frame
+  address into rbx, its recipe 0 or 16 bytes from the frame's base, rsp or
+  (under a frame pointer) rbp, and the checker must find the value in rbx: the
+  emitter's copy (`mov rbx, base` at 0, a lea at 16) is certified; `mov rbx,
+  base` for the recipe at 16, `lea rbx, [base]`, a lea at the other
+  displacement and the other register's copy are refused, and so is every
+  record of a value without a recipe. The check certifies that a record is
+  `tier1_rematerialize`'s copy, not what the copy computes;
+  `test-tier1-allocation`'s frame copies check that. `test-checker-driver
+  --executable`'s frame fixture runs C functions whose recomputed address is at
+  rsp itself through `--tier1 --verify`.
   The full driver's `tier1-shapes` fixture covers the original rematerialization
   failure through compilation, linking and execution.
   The debug-definition fixture (#1114) emits the real call program with source
@@ -80,6 +103,27 @@ requirements. [Command index](README.md).
   predecessor-associated phi operands or removing an actual copy into that
   carrier must be refused. Ordinary definitions receive no phi claims, and
   enabling source metadata must leave instructions and branch targets intact.
+  The local-copy fixture (#2818) checks a flagged `v4i32` load's two records
+  (`movsd`/`movhps`, or their VEX forms) as one source definition, followed by
+  one vector store. At x86-64, x86-64-v3, x86-64-v4 and znver5, with and without
+  a frame pointer, it checks both halves' resolved frame displacements and
+  executes the complete function against guarded output bytes. Changing either
+  load's displacement, base or destination, omitting a half, using the wrong
+  VEX merge source, narrowing the store or relabeling the high half as a move
+  must be refused.
+  The upper-vector fixtures (#3625, `tier1_upper_certificate_test.c`) certify
+  real allocations using registers 16 through 31 at 16, 32 and 64 bytes. They
+  corrupt full-width caller saves and restores, with and without a frame
+  pointer, and phi edge copies: narrowing either side, omitting both sides
+  of a save, aliasing a register through four bits, assigning register 32 or
+  using a VEX form with an upper register must be refused. The call proof
+  kills all 32 vector registers. A row scratch consistently renamed onto a
+  distinct live upper value must fail value-flow checking; placing an allocated
+  value in a reserved scratch register must fail the allocation certificate.
+  Row roles are bounded by each actual form's encoding. The decoder validates
+  the original records before VEX canonicalization, so normalization cannot
+  erase an illegal unused operand; a mutation of that operand checks this
+  boundary too.
 
 - The emitter checks its allocations, and the CFG consumer's code, under
   `Tier1EmitOptions.certify`, which its tests and the driver's `--verify` set. A failure is the emission stage's
@@ -117,6 +161,40 @@ requirements. [Command index](README.md).
 - [The certificate guide](../../docs/tier1-certificate.md) records the trust
   boundary, supported forms, the CFG producer, why the checker is scalar and the
   emitted code's certificate, with what it doesn't decode yet.
+
+## Decoder scratch and register writes
+
+The emitted decoder keeps each node kernel's metadata before its counted scratch
+buffers (`Tier1CertEmittedKernel`, #1337). Resetting a kernel clears the metadata
+and restores its sentinels; the instruction, use and result arrays are left
+uninitialized outside their published prefixes. Every producer assigns complete
+elements before advancing the corresponding count. The reset also runs before
+call-step validation, so a refusal cannot expose an uninitialized kernel field.
+
+The decoder computes register and opmask effects for the function's emitted
+instruction stream in one pass. Each checked kernel reads its range from that
+stream. A return reads the instructions before its epilogue and the final
+`ret` separately. One instruction can preserve its own GPR destination through
+a plain 64-bit self move. Longer sequences track register and opmask saves
+and restores across the checked instructions.
+
+`tier1_cert_emitted_clobbers` compacts the written registers' location IDs from
+the effects' bitmasks. Its padded byte table preserves the previous order: each
+register number's GPR, vector and opmask locations, where present. It excludes
+rsp, ignores opmask reads, and admits xmm0–15 in narrow functions or zmm0–31 in
+wide ones. The compacted bytes are widened into bounded batches of at most 16
+locations; only the returned prefix is written. Frame clobbers still precede
+these register clobbers, with unchanged certificate IDs and chunk boundaries.
+
+`test-tier1-emit` checks frozen clobber lists for each resource bit, mixed and
+full masks, narrow/wide boundaries and partial output batches, with canaries
+around the written prefix. Its real call fixture regenerates kernels from two
+differently poisoned scratch buffers and compares their published contents.
+The call, frame, aggregate and wide-vector mutation tests check the complete
+certificate. On the Ryzen 7 9700X, five alternating frozen-SQLite pairs gave
+107.07 to 99.95 ns per IR instruction for decode and 180.62 to 173.37 ns for
+certification. Both builds certified the same 2,109 functions.
+[Profiles, timings and native mutation results](https://github.com/buster14a/buster-performance/tree/53dda6d0b334b50129b62467f71476b266258b5d/docs/measurements/scalar-certificate-decode-1337-2026-11-28).
 
 ## Benchmark
 

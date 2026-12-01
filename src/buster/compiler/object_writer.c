@@ -29,7 +29,7 @@
 // address through its section's symbol would reach the resolver), and not into a string pool with a PC-relative kind or
 // an addend, since linkers split pools by string and the section's symbol would then name the wrong string. The fields
 // are already zero: link_add_code_fixups zeroes code's, and data's are zero, as GNU as writes them. An object that
-// defines an IFUNC, or has a section whose descriptor's flags have SHF_GNU_RETAIN (#147's retain attribute), is
+// defines an IFUNC or GNU unique symbol, or has a section whose descriptor's flags have SHF_GNU_RETAIN (#147's retain attribute), is
 // ELFOSABI_GNU, as GNU as and LLVM mark it (LLVM's markGnuAbi), and others ELFOSABI_SYSV.
 //
 // An absolute symbol (BUSTER_LINK_SOURCE_ABSOLUTE) is in no unit, so no object could define it as the link does:
@@ -152,7 +152,9 @@ struct ObjectDebug
 // slices, not NUL-terminated strings. A non-null table must cover every atom including id 0. A descriptor with
 // SHF_LINK_ORDER names in `link` an atom of its unit and of an earlier class, whose section is its sh_link (#1447:
 // patchable_function_entry's entries, linked to their functions'), and descriptors of other links are other sections, as
-// clang's object has one per function; any other descriptor's `link` is 0.
+// clang's object has one per function; any other descriptor's `link` is 0. An explicit `identity` keeps otherwise
+// equal descriptors in separate sections, as the assembler needs for linked-order sections naming different labels
+// in the same input section.
 typedef struct ObjectAtomSection ObjectAtomSection;
 struct ObjectAtomSection
 {
@@ -161,6 +163,7 @@ struct ObjectAtomSection
     uint64_t flags;
     uint64_t entry_size;
     AtomId link;
+    uint32_t identity;
 };
 
 typedef struct ObjectOptions ObjectOptions;
@@ -186,6 +189,10 @@ struct ObjectOptions
     // For an assembler's objects (#1115): an undefined symbol keeps its type and size, as GNU as writes `.type x,
     // @function` and `.size x, 4` of one; otherwise only TLS's, as compilers write an undefined symbol of every other.
     bool undefined_types;
+    // Position-independent code's (#2101): an unwind table's PC32 to a global or weak symbol the object defines (an FDE's
+    // initial location, its function) refers to the symbol's section symbol, as an assembler writes it from a local label,
+    // so that a link of a shared library, where another module may preempt the symbol, takes it.
+    bool local_unwind;
     // The DWARF of each unit's functions, indexed by unit (debug_count of them, the units' count), or null for none:
     // each object takes its unit's entry (in object_write_units too), and an entry without sections or functions gives
     // it none. A unit's entry describes its functions alone: object_build refuses another unit's.
@@ -216,7 +223,7 @@ struct ObjectUnits
     // names given to its local symbols without one among them.
     uint32_t* symbol_name_bytes;
     uint64_t* unit_name_bytes;
-    // Each unit's object's EI_OSABI: ELFOSABI_GNU if it defines an IFUNC, otherwise ELFOSABI_SYSV (and ELFOSABI_GNU
+    // Each unit's object's EI_OSABI: ELFOSABI_GNU if it defines an IFUNC or UNIQUE, otherwise ELFOSABI_SYSV (and ELFOSABI_GNU
     // where a section's descriptor has SHF_GNU_RETAIN, which object_build finds: ObjectBuilder.retained).
     uint8_t* unit_abi;
     // A TEXT atom's name, for its own section with function sections: its first named symbol at offset 0's, or 0.
@@ -434,6 +441,30 @@ static const uint32_t object_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_DTPOFF64] = R_X86_64_DTPOFF64,
 };
 
+// GNU .reloc's names for the same symbolic fixups. The assembly sink uses this escape where an ordinary data
+// expression would select another relocation (notably signed 32-bit addresses and relaxable GOT references).
+static const char* const object_relocation_names[BUSTER_LINK_FIXUP_KINDS] = {
+    [BUSTER_LINK_FIXUP_NONE] = "R_X86_64_NONE",
+    [BUSTER_LINK_FIXUP_CALL] = "R_X86_64_PLT32",
+    [BUSTER_LINK_FIXUP_CALL_GOT] = "R_X86_64_GOTPCRELX",
+    [BUSTER_LINK_FIXUP_LOAD_GOT] = "R_X86_64_REX_GOTPCRELX",
+    [BUSTER_LINK_FIXUP_GOTPCREL] = "R_X86_64_GOTPCREL",
+    [BUSTER_LINK_FIXUP_PC32] = "R_X86_64_PC32",
+    [BUSTER_LINK_FIXUP_TPOFF32] = "R_X86_64_TPOFF32",
+    [BUSTER_LINK_FIXUP_GOTTPOFF] = "R_X86_64_GOTTPOFF",
+    [BUSTER_LINK_FIXUP_ABS64] = "R_X86_64_64",
+    [BUSTER_LINK_FIXUP_PC64] = "R_X86_64_PC64",
+    [BUSTER_LINK_FIXUP_ABS32] = "R_X86_64_32",
+    [BUSTER_LINK_FIXUP_ABS32S] = "R_X86_64_32S",
+    [BUSTER_LINK_FIXUP_SIZE32] = "R_X86_64_SIZE32",
+    [BUSTER_LINK_FIXUP_SIZE64] = "R_X86_64_SIZE64",
+    [BUSTER_LINK_FIXUP_TLSGD] = "R_X86_64_TLSGD",
+    [BUSTER_LINK_FIXUP_TLSLD] = "R_X86_64_TLSLD",
+    [BUSTER_LINK_FIXUP_DTPOFF32] = "R_X86_64_DTPOFF32",
+    [BUSTER_LINK_FIXUP_TPOFF64] = "R_X86_64_TPOFF64",
+    [BUSTER_LINK_FIXUP_DTPOFF64] = "R_X86_64_DTPOFF64",
+};
+
 // The prefix of a relocation section's name: ".rela" and its section's, which .shstrtab shares.
 #define BUSTER_OBJECT_RELA_PREFIX ".rela"
 #define BUSTER_OBJECT_RELA_PREFIX_BYTES (sizeof(BUSTER_OBJECT_RELA_PREFIX) - 1)
@@ -529,19 +560,23 @@ static bool object_prepare(ObjectUnits* units, const Link* link, uint32_t count,
         prepared = atoms->unit[atom] < unit_count;
     }
     // The symbols' sources and types, 64 at a time: an absolute symbol, which no unit holds, refuses the link, an
-    // IFUNC makes its unit's object ELFOSABI_GNU and a common symbol leaves its atom to the linker (whose atoms and
-    // units are found below, since IFUNCs and commons are rare).
+    // IFUNC or UNIQUE makes its unit's object ELFOSABI_GNU and a common symbol leaves its atom to the linker (whose
+    // atoms and units are found below, since IFUNCs, unique symbols and commons are rare).
     uint64_t absolute = 0;
     uint64_t ifunc = 0;
+    uint64_t unique = 0;
     uint64_t common = 0;
     for (SymbolId first = 1; first < symbols->count; first += 64)
     {
         const uint64_t left = symbols->count - first;
         const __mmask64 valid = left >= 64 ? ~0ull : (1ull << left) - 1;
         const __m512i sources = _mm512_maskz_loadu_epi8(valid, symbols->source + first);
-        const __m512i types = _mm512_and_si512(_mm512_maskz_loadu_epi8(valid, symbols->flags + first), _mm512_set1_epi8(BUSTER_LINK_SYMBOL_TYPE));
+        const __m512i flags = _mm512_maskz_loadu_epi8(valid, symbols->flags + first);
+        const __m512i types = _mm512_and_si512(flags, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_TYPE));
+        const __m512i bindings = _mm512_and_si512(flags, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_BINDING));
         absolute |= _mm512_mask_cmpeq_epi8_mask(valid, sources, _mm512_set1_epi8(BUSTER_LINK_SOURCE_ABSOLUTE));
         ifunc |= _mm512_mask_cmpeq_epi8_mask(valid, types, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_IFUNC));
+        unique |= _mm512_mask_cmpeq_epi8_mask(valid, bindings, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_UNIQUE));
         common |= _mm512_mask_cmpeq_epi8_mask(valid, types, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_COMMON));
     }
     prepared = prepared && absolute == 0;
@@ -679,16 +714,20 @@ static bool object_prepare(ObjectUnits* units, const Link* link, uint32_t count,
                 }
             }
         }
-        // The IFUNCs, if the link has one, 64 symbols' types at a time: each one in an atom makes its unit's object
-        // ELFOSABI_GNU, and a local one's relocations name it (BUSTER_OBJECT_SYMBOL_IFUNC).
-        for (SymbolId first = 1; ifunc != 0 && first < symbols->count; first += 64)
+        // IFUNCs and UNIQUE definitions make their unit's object ELFOSABI_GNU. A local IFUNC's relocations name it
+        // (BUSTER_OBJECT_SYMBOL_IFUNC); unique binding is global, so it never gets that relocation marker.
+        for (SymbolId first = 1; (ifunc | unique) != 0 && first < symbols->count; first += 64)
         {
             const uint64_t left = symbols->count - first;
             const __mmask64 valid = left >= 64 ? ~0ull : (1ull << left) - 1;
-            const __m512i types = _mm512_and_si512(_mm512_maskz_loadu_epi8(valid, symbols->flags + first), _mm512_set1_epi8(BUSTER_LINK_SYMBOL_TYPE));
-            for (uint64_t ifuncs = _mm512_mask_cmpeq_epi8_mask(valid, types, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_IFUNC)); ifuncs != 0; ifuncs &= ifuncs - 1)
+            const __m512i flags = _mm512_maskz_loadu_epi8(valid, symbols->flags + first);
+            const __m512i types = _mm512_and_si512(flags, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_TYPE));
+            const __m512i bindings = _mm512_and_si512(flags, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_BINDING));
+            uint64_t found = _mm512_mask_cmpeq_epi8_mask(valid, types, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_IFUNC)) |
+                             _mm512_mask_cmpeq_epi8_mask(valid, bindings, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_UNIQUE));
+            for (; found != 0; found &= found - 1)
             {
-                const SymbolId symbol = first + (SymbolId)__builtin_ctzll(ifuncs);
+                const SymbolId symbol = first + (SymbolId)__builtin_ctzll(found);
                 const AtomId atom = symbols->atom[symbol];
                 const bool local = (symbols->flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
                 if (atom != 0)
@@ -809,6 +848,10 @@ struct ObjectBuilder
     uint64_t local_count;
     // Original local place -> compact local place, UINT32_MAX for an elided temporary; absent on default writes.
     uint32_t* local_places;
+    // Each fixup's target's code (ObjectSymbols.entries' low half) as object_count_symbols found it, with
+    // BUSTER_OBJECT_FIXUP_SECTION where the relocation refers to the target's section symbol, by FixupId: what
+    // object_fill_relocations reads rather than find again (#3393).
+    uint64_t* fixup_codes;
     uint64_t global_count;
     uint64_t local_base;
     uint64_t global_base;
@@ -843,6 +886,7 @@ struct ObjectBuilder
 // Whether a fixup of `kind` with `addend` refers to its local target (whose code is `code`) through the target's section
 // symbol rather than itself (see the orientation comment): GNU as and LLVM keep the symbol for the GOT, TLS and size
 // kinds and for an IFUNC, and in a string pool for a PC-relative kind or any addend.
+#define BUSTER_OBJECT_FIXUP_SECTION (UINT64_C(1) << 32)
 static bool object_uses_section_symbol(uint8_t kind, uint32_t code, int64_t addend)
 {
     const bool kept = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_TPOFF32 ||
@@ -851,6 +895,14 @@ static bool object_uses_section_symbol(uint8_t kind, uint32_t code, int64_t adde
                       (code & BUSTER_OBJECT_SYMBOL_IFUNC) != 0;
     const bool pool = (code & BUSTER_OBJECT_SYMBOL_IN_POOL) != 0 && (link_fixup_kinds[kind].pc_relative || addend != 0);
     return !kept && !pool;
+}
+
+// Whether a fixup of `kind`, in an atom of an unwind table with ObjectOptions.local_unwind (`unwind`), refers to its
+// target (whose code is `code`) through the target's section symbol: a PC32 to a global or weak symbol the object
+// defines (#2101).
+static bool object_unwind_section_symbol(bool unwind, uint8_t kind, uint32_t code)
+{
+    return unwind && kind == BUSTER_LINK_FIXUP_PC32 && (code & BUSTER_OBJECT_SYMBOL_KIND) == BUSTER_OBJECT_SYMBOL_GLOBAL;
 }
 
 // An empty name is no descriptor; validate every nonempty descriptor before comparing or hashing its name: its class's
@@ -869,16 +921,16 @@ static bool object_section_valid(const ObjectAtomSection* section, uint8_t class
 static bool object_section_is_default(const ObjectAtomSection* section, uint8_t class)
 {
     const ObjectSectionFormat* format = &object_class_sections[class];
-    const uint64_t length = strlen(format->name);
+    const uint64_t length = format->name_length;
     return section->name.length == 0 ||
            (section->name.length == length && memcmp(section->name.pointer, format->name, length) == 0 && section->type == format->type &&
-            section->flags == format->flags && section->entry_size == format->entry_size);
+            section->flags == format->flags && section->entry_size == format->entry_size && section->identity == 0);
 }
 
 static bool object_sections_equal(const ObjectAtomSection* a, const ObjectAtomSection* b)
 {
     return a->name.length == b->name.length && a->type == b->type && a->flags == b->flags && a->entry_size == b->entry_size && a->link == b->link &&
-           memcmp(a->name.pointer, b->name.pointer, a->name.length) == 0;
+           a->identity == b->identity && memcmp(a->name.pointer, b->name.pointer, a->name.length) == 0;
 }
 
 // The class's atoms from `begin` to `end` of the unit's (`unit_atoms`, in id order), written to the same places of
@@ -886,7 +938,7 @@ static bool object_sections_equal(const ObjectAtomSection* a, const ObjectAtomSe
 // descriptor's, in the order of their first atoms, each group in id order. Each group's first place and descriptor (0
 // for the class's own) go to `firsts` and `descriptors`, `*groups` of them, the class's own first even without atoms,
 // and `firsts[*groups]` is `end`. The descriptors are told apart through a table of twice as many slots as atoms, by a
-// hash of their names: a unit has few named sections, and this pass runs only for units with descriptors. Returns false
+// hash of their names: this pass runs only for classes with custom descriptors or group members. Returns false
 // for want of scratch memory.
 static bool object_group_atoms(const ObjectBuilder* builder, uint8_t class, const AtomId* unit_atoms, uint32_t begin, uint32_t end, AtomId* order,
                                uint32_t* firsts, const ObjectAtomSection** descriptors, uint32_t* section_groups, uint32_t* groups, Arena* scratch)
@@ -921,7 +973,8 @@ static bool object_group_atoms(const ObjectBuilder* builder, uint8_t class, cons
             {
                 // (A linked section's atom too: a unit's patchable function entries share a name, one section a function.)
                 const uint64_t hash = (descriptor != 0 ? link_hash((const uint8_t*)descriptor->name.pointer, descriptor->name.length) ^ descriptor->flags ^
-                                       ((uint64_t)descriptor->type << 32) ^ ((uint64_t)descriptor->link * UINT64_C(0xc2b2ae3d27d4eb4f)) : 0) ^
+                                       ((uint64_t)descriptor->type << 32) ^ ((uint64_t)descriptor->link * UINT64_C(0xc2b2ae3d27d4eb4f)) ^
+                                       ((uint64_t)descriptor->identity * UINT64_C(0x165667b19e3779f9)) : 0) ^
                                       ((uint64_t)membership * UINT64_C(0x9e3779b97f4a7c15));
                 uint64_t slot = hash & (capacity - 1);
                 while (slots[slot] != 0)
@@ -966,6 +1019,48 @@ static bool object_group_atoms(const ObjectBuilder* builder, uint8_t class, cons
     return result;
 }
 
+// An ordinary class already has its final atom order. While validating the unit's descriptors, record which classes
+// need grouping and how many entries their shared work tables need.
+static bool object_validate_sections(const ObjectBuilder* builder, const uint32_t* bounds, bool* group_class, uint32_t* largest)
+{
+    const LinkAtoms* atoms = &builder->link->atoms;
+    const ObjectAtomSection* table = builder->options.atom_sections;
+    const uint32_t* memberships = builder->link->groups.count != 0 ? builder->link->groups.atom_groups : 0;
+    bool result = true;
+    for (uint8_t class = 1; result && class < BUSTER_LINK_CLASS_COUNT; class += 1)
+    {
+        const uint32_t count = bounds[class + 1] - bounds[class];
+        bool needs_group = false;
+        for (uint32_t i = bounds[class]; result && i < bounds[class + 1]; i += 1)
+        {
+            const AtomId atom = builder->units->atoms[i];
+            const bool member = memberships != 0 && memberships[atom] != 0;
+            if (table != 0)
+            {
+                const ObjectAtomSection* descriptor = &table[atom];
+                // A linked section's target must be in this unit and an earlier class (#1447).
+                const AtomId linked = descriptor->link;
+                const bool ordered = (descriptor->flags & SHF_LINK_ORDER) != 0;
+                const bool link_valid = ordered ? linked != 0 && linked < atoms->count && atoms->unit[linked] == builder->unit && atoms->class[linked] < class :
+                                                  linked == 0;
+                result = object_section_valid(descriptor, class) && ((descriptor->flags & SHF_GROUP) == 0 || member) && link_valid;
+                needs_group = needs_group || member || (result && !object_section_is_default(descriptor, class));
+            }
+            else if (member)
+            {
+                needs_group = true;
+                break;
+            }
+        }
+        group_class[class] = needs_group;
+        if (needs_group && count > *largest)
+        {
+            *largest = count;
+        }
+    }
+    return result;
+}
+
 // The unit's sections of atoms: a section per class with atoms (with function sections, per TEXT atom), and with
 // ObjectOptions.atom_sections one per other descriptor of the class after it (object_group_atoms); each atom at the next
 // multiple of its alignment there, and each section's size, alignment and fixups.
@@ -973,48 +1068,43 @@ static bool object_count_sections(ObjectBuilder* builder, Arena* scratch)
 {
     const LinkAtoms* atoms = &builder->link->atoms;
     ObjectUnits* units = builder->units;
-    const uint64_t key = (uint64_t)builder->unit * BUSTER_LINK_CLASS_COUNT;
-    const uint32_t unit_begin = units->atom_begin[key];
-    const uint32_t unit_count = units->atom_begin[key + BUSTER_LINK_CLASS_COUNT] - unit_begin;
-    const bool described = builder->options.atom_sections != 0 || builder->link->groups.count != 0;
-    AtomId* order = described ? BUSTER_ARENA_PUSH_ARRAY(scratch, AtomId, (uint64_t)unit_count + 1) : 0;
-    uint32_t* firsts = described ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)unit_count + 2) : 0;
-    const ObjectAtomSection** descriptors = described ? BUSTER_ARENA_PUSH_ARRAY(scratch, const ObjectAtomSection*, (uint64_t)unit_count + 1) : 0;
-    uint32_t* section_groups = described ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)unit_count + 1) : 0;
-    bool memory = !described || (order != 0 && firsts != 0 && descriptors != 0 && section_groups != 0);
-    bool result = memory;
-    builder->atoms = described ? order : units->atoms + unit_begin;
+    const uint32_t* bounds = units->atom_begin + (uint64_t)builder->unit * BUSTER_LINK_CLASS_COUNT;
+    const uint32_t unit_count = bounds[BUSTER_LINK_CLASS_COUNT] - bounds[0];
+    const AtomId* unit_atoms = units->atoms + bounds[0];
+    bool group_class[BUSTER_LINK_CLASS_COUNT];
+    uint32_t largest = 0;
+    bool result = (builder->options.atom_sections == 0 && builder->link->groups.count == 0) || object_validate_sections(builder, bounds, group_class, &largest);
+    const bool reorder = result && largest != 0;
+    AtomId* order = reorder ? BUSTER_ARENA_PUSH_ARRAY(scratch, AtomId, unit_count) : 0;
+    const uint64_t mark = scratch->length;
+    uint32_t* firsts = reorder ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)largest + 2) : 0;
+    const ObjectAtomSection** descriptors = reorder ? BUSTER_ARENA_PUSH_ARRAY(scratch, const ObjectAtomSection*, (uint64_t)largest + 1) : 0;
+    uint32_t* section_groups = reorder ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)largest + 1) : 0;
+    bool memory = !reorder || (order != 0 && firsts != 0 && descriptors != 0 && section_groups != 0);
+    result = result && memory;
+    builder->atoms = reorder ? order : unit_atoms;
     for (uint8_t class = 1; result && class < BUSTER_LINK_CLASS_COUNT; class += 1)
     {
-        const uint32_t begin = units->atom_begin[key + class] - unit_begin;
-        const uint32_t end = units->atom_begin[key + class + 1] - unit_begin;
-        // A class without atoms has no sections, which its groups' pass would only confirm: with descriptors, as every -c
-        // compile's (check_program_sections), most of a small unit's classes (#1629).
+        const uint32_t begin = bounds[class] - bounds[0];
+        const uint32_t end = bounds[class + 1] - bounds[0];
         uint32_t groups = begin != end ? 1 : 0;
-        for (uint32_t i = begin; result && builder->options.atom_sections != 0 && i < end; i += 1)
+        const bool grouped = reorder && group_class[class];
+        if (grouped)
         {
-            const AtomId atom = units->atoms[unit_begin + i];
-            const ObjectAtomSection* descriptor = &builder->options.atom_sections[atom];
-            const bool grouped = builder->link->groups.count != 0 && builder->link->groups.atom_groups[atom] != 0;
-            // A linked section's atom is the unit's, of a class whose sections are already counted (#1447).
-            const AtomId linked = descriptor->link;
-            const bool ordered = (descriptor->flags & SHF_LINK_ORDER) != 0;
-            const bool link_valid = ordered ? linked != 0 && linked < atoms->count && atoms->unit[linked] == builder->unit && atoms->class[linked] < class :
-                                              linked == 0;
-            result = object_section_valid(descriptor, class) && ((descriptor->flags & SHF_GROUP) == 0 || grouped) && link_valid;
-        }
-        if (result && described && begin != end)
-        {
-            memory = object_group_atoms(builder, class, units->atoms + unit_begin, begin, end, order, firsts, descriptors, section_groups, &groups, scratch);
+            memory = object_group_atoms(builder, class, unit_atoms, begin, end, order, firsts, descriptors, section_groups, &groups, scratch);
             result = memory;
+        }
+        else if (order != 0 && begin != end)
+        {
+            memcpy(order + begin, unit_atoms + begin, (uint64_t)(end - begin) * sizeof(*order));
         }
         for (uint32_t g = 0; result && g < groups; g += 1)
         {
             // The class's own section (with function sections, a section per TEXT atom), or another descriptor's.
-            const uint32_t group_begin = described ? firsts[g] : begin;
-            const uint32_t group_end = described ? firsts[g + 1] : end;
-            const ObjectAtomSection* explicit = described ? descriptors[g] : 0;
-            const uint32_t membership = described ? section_groups[g] : 0;
+            const uint32_t group_begin = grouped ? firsts[g] : begin;
+            const uint32_t group_end = grouped ? firsts[g + 1] : end;
+            const ObjectAtomSection* explicit = grouped ? descriptors[g] : 0;
+            const uint32_t membership = grouped ? section_groups[g] : 0;
             const bool apart = explicit == 0 && builder->options.function_sections && class == BUSTER_LINK_CLASS_TEXT;
             builder->retained |= explicit != 0 && (explicit->flags & SHF_GNU_RETAIN) != 0;
             for (uint32_t first = group_begin; result && first < group_end; first = apart ? first + 1 : group_end)
@@ -1046,6 +1136,7 @@ static bool object_count_sections(ObjectBuilder* builder, Arena* scratch)
             }
         }
     }
+    arena_pop_to(scratch, mark);
     if (!result)
     {
         builder->error = memory ? OBJECT_ERROR_RANGE : OBJECT_ERROR_FULL;
@@ -1122,7 +1213,8 @@ static bool object_count_symbols(ObjectBuilder* builder, Arena* scratch)
     const uint64_t declared_count = builder->options.declared_symbol_count;
     const uint64_t undefined_capacity = builder->fixup_count + declared_count + builder->group_count;
     builder->undefined = BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, undefined_capacity);
-    bool result = (builder->undefined != 0 || undefined_capacity == 0) && builder->symbols->count == symbols->count &&
+    builder->fixup_codes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)fixups->count + 1);
+    bool result = (builder->undefined != 0 || undefined_capacity == 0) && builder->fixup_codes != 0 && builder->symbols->count == symbols->count &&
                   (builder->options.temporary_symbols == 0 || builder->local_count == 0 || builder->local_places != 0);
     builder->error = result ? OBJECT_ERROR_NONE : OBJECT_ERROR_FULL;
     builder->symbols->stamp += 1;
@@ -1149,6 +1241,7 @@ static bool object_count_symbols(ObjectBuilder* builder, Arena* scratch)
     const uint64_t* symbol_info = units->symbol_info;
     const uint32_t* symbol_name_bytes = units->symbol_name_bytes;
     uint64_t* entries = builder->symbols->entries;
+    uint64_t* fixup_codes = builder->fixup_codes;
     SymbolId* undefined = builder->undefined;
     ObjectSection* sections = builder->sections;
     const uint64_t stamp = builder->stamp;
@@ -1162,6 +1255,7 @@ static bool object_count_symbols(ObjectBuilder* builder, Arena* scratch)
             const AtomId atom = unit_atoms[i];
             const FixupId first = fixup_begin[atom];
             const FixupId end = first + fixup_count[atom];
+            const bool unwind = builder->options.local_unwind && atoms->class[atom] == BUSTER_LINK_CLASS_EH_FRAME;
             for (FixupId fixup = first; result && fixup < end; fixup += 1)
             {
                 // The first time the object meets a target, what it is: a symbol the unit defines (a local one, which
@@ -1193,21 +1287,26 @@ static bool object_count_symbols(ObjectBuilder* builder, Arena* scratch)
                     }
                 }
                 // A relocation that refers to a local target's section symbol needs that symbol, and the target's offset
-                // in the addend, which has to stay within 64 bits.
+                // in the addend, which has to stay within 64 bits; so does an unwind table's of a global one under
+                // ObjectOptions.local_unwind.
                 const uint32_t code = (uint32_t)entry;
-                if ((code & BUSTER_OBJECT_SYMBOL_KIND) == BUSTER_OBJECT_SYMBOL_LOCAL)
+                const bool local = (code & BUSTER_OBJECT_SYMBOL_KIND) == BUSTER_OBJECT_SYMBOL_LOCAL;
+                fixup_codes[fixup] = code;
+                if (local || unwind)
                 {
                     const uint8_t kind = kinds[fixup];
                     const int64_t addend = (kind & BUSTER_LINK_FIXUP_WIDE) != 0 ? wide_addends[(uint32_t)addends[fixup]] : addends[fixup];
-                    if (object_uses_section_symbol(kind & BUSTER_LINK_FIXUP_KIND, code, addend))
+                    if ((local && object_uses_section_symbol(kind & BUSTER_LINK_FIXUP_KIND, code, addend)) ||
+                        object_unwind_section_symbol(unwind, kind & BUSTER_LINK_FIXUP_KIND, code))
                     {
+                        fixup_codes[fixup] = code | BUSTER_OBJECT_FIXUP_SECTION;
                         const AtomId target_atom = symbols->atom[target];
                         const uint64_t place = units->atom_offset[target_atom] + symbols->value[target];
                         int64_t adjusted = 0;
                         result = place <= INT64_MAX && !__builtin_add_overflow(addend, (int64_t)place, &adjusted);
                         sections[units->atom_section[target_atom]].symbol = 1;
                     }
-                    else if (builder->local_places != 0)
+                    else if (local && builder->local_places != 0)
                     {
                         builder->local_places[code & BUSTER_OBJECT_SYMBOL_PLACE] = 1;
                     }
@@ -1401,10 +1500,8 @@ static bool object_debug_contribution(String8 section, uint64_t at, uint32_t hea
 // debug.c writes, its headers and its contributions' places, which keeps a malformed one's relocations inside its
 // sections, at its own contributions and on the unit's definitions; they don't decode the DIEs past the compile unit
 // DIE's section offsets, the abbreviations' contents, the line programs' opcodes or the range lists' entries.
-static bool object_debug_valid(const ObjectBuilder* builder)
+static bool object_debug_valid(const ObjectDebug* debug, const Link* link, uint32_t owning_unit)
 {
-    const ObjectDebug* debug = builder->debug;
-    const Link* link = builder->link;
     bool valid = true;
     for (uint32_t section = 0; section < BUSTER_OBJECT_DEBUG_SECTIONS; section += 1)
     {
@@ -1491,9 +1588,10 @@ static bool object_debug_valid(const ObjectBuilder* builder)
     for (uint32_t a = 0; valid && a < debug->extra.address_count; a += 1)
     {
         const NativeDebugAddress address = debug->extra.addresses[a];
-        valid = address.symbol < link->symbols.count && builder->units->symbol_info[address.symbol] >> 32 == builder->unit;
+        valid = address.symbol < link->symbols.count;
         const AtomId atom = valid ? link->symbols.atom[address.symbol] : 0;
-        valid = valid && atom != 0 && atom < link->atoms.count && (link->symbols.flags[address.symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_OBJECT &&
+        valid = valid && atom != 0 && atom < link->atoms.count && link->atoms.unit[atom] == owning_unit &&
+                (link->symbols.flags[address.symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_OBJECT &&
                 link->symbols.value[address.symbol] <= link->atoms.size[atom] && address.addend <= link->atoms.size[atom] - link->symbols.value[address.symbol];
     }
     uint64_t previous_end = 0;
@@ -1501,12 +1599,13 @@ static bool object_debug_valid(const ObjectBuilder* builder)
     {
         const SymbolId symbol = debug->functions[function];
         const uint64_t offset = debug->line_addresses[function];
-        valid = symbol != 0 && symbol < link->symbols.count && builder->units->symbol_info[symbol] >> 32 == builder->unit && offset >= 3 && offset >= previous_end &&
+        valid = symbol != 0 && symbol < link->symbols.count && offset >= 3 && offset >= previous_end &&
                 offset + 8 <= line.length;
         if (valid)
         {
             const AtomId atom = link->symbols.atom[symbol];
-            valid = link->atoms.class[atom] == BUSTER_LINK_CLASS_TEXT && (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION &&
+            valid = atom != 0 && atom < link->atoms.count && link->atoms.unit[atom] == owning_unit && link->atoms.class[atom] == BUSTER_LINK_CLASS_TEXT &&
+                    (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION &&
                     link->symbols.value[symbol] < link->atoms.size[atom] && line.pointer[offset - 3] == 0 && line.pointer[offset - 2] == 9 && line.pointer[offset - 1] == 2;
         }
         previous_end = offset + 8;
@@ -1519,7 +1618,7 @@ static bool object_debug_valid(const ObjectBuilder* builder)
 static bool object_count_debug(ObjectBuilder* builder)
 {
     const ObjectDebug* debug = builder->debug;
-    const bool result = debug == 0 || object_debug_valid(builder);
+    const bool result = debug == 0 || object_debug_valid(debug, builder->link, builder->unit);
     memset(builder->debug_relocations, 0, sizeof(builder->debug_relocations));
     memset(builder->debug_symbol, 0, sizeof(builder->debug_symbol));
     if (debug != 0 && result)
@@ -1867,7 +1966,7 @@ static void object_fill_relocations(const ObjectBuilder* builder, uint8_t* bytes
     const int64_t* wide_addends = link->fixups.wide_addends;
     const AtomId* symbol_atoms = link->symbols.atom;
     const uint64_t* symbol_values = link->symbols.value;
-    const uint64_t* entries = builder->symbols->entries;
+    const uint64_t* fixup_codes = builder->fixup_codes;
     const ObjectSection* sections = builder->sections;
     // Each kind of symbol's first index, by its code's top bits.
     const uint64_t bases[4] = {
@@ -1893,7 +1992,8 @@ static void object_fill_relocations(const ObjectBuilder* builder, uint8_t* bytes
                     // What object_count_symbols found the target to be: its index is its kind's first plus its place,
                     // unless the relocation refers to a local target's section symbol.
                     const SymbolId target = targets[fixup];
-                    const uint32_t code = (uint32_t)entries[target];
+                    const uint64_t found = fixup_codes[fixup];
+                    const uint32_t code = (uint32_t)found;
                     const uint8_t kind_bits = kinds[fixup];
                     const uint8_t kind = kind_bits & BUSTER_LINK_FIXUP_KIND;
                     int64_t addend = (kind_bits & BUSTER_LINK_FIXUP_WIDE) != 0 ? wide_addends[(uint32_t)addends[fixup]] : addends[fixup];
@@ -1902,7 +2002,7 @@ static void object_fill_relocations(const ObjectBuilder* builder, uint8_t* bytes
                     {
                         index = builder->local_base + builder->local_places[code & BUSTER_OBJECT_SYMBOL_PLACE];
                     }
-                    if ((code & BUSTER_OBJECT_SYMBOL_KIND) == BUSTER_OBJECT_SYMBOL_LOCAL && object_uses_section_symbol(kind, code, addend))
+                    if ((found & BUSTER_OBJECT_FIXUP_SECTION) != 0)
                     {
                         const AtomId target_atom = symbol_atoms[target];
                         index = sections[atom_section[target_atom]].symbol;

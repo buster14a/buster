@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Selector tests: the cover's frozen digest and its costs' definition, independent maximal munch, exact effective-use handoff and
+// Selector tests: the cover's frozen digest and its costs' definition, exact effective-use handoff and
 // target/form validation. Native execution against independent C arithmetic runs in a child; a bad instruction or
 // address fails the test. The backend unit owns these fixtures. The bottom-up rewrite's common checks stay at their
 // original include point for the checker's code-certificate corpus. No arbitrary external IR or machine code runs.
@@ -16,8 +16,8 @@
 // The digest and count of every plan the fixtures select (tier1_select_test_digest), frozen on a tree where both host
 // paths still agreed on every plan (#2924). A change to any cover shows here; once the change is checked, set them to
 // the values test-tier1-select prints.
-#define BUSTER_TIER1_SELECT_TEST_PLAN_DIGEST UINT64_C(0xc485097574ea77f5)
-#define BUSTER_TIER1_SELECT_TEST_PLANS UINT64_C(5425)
+#define BUSTER_TIER1_SELECT_TEST_PLAN_DIGEST UINT64_C(0xc8a46f4581d7ceb2)
+#define BUSTER_TIER1_SELECT_TEST_PLANS UINT64_C(5957)
 
 typedef struct Tier1SelectTest Tier1SelectTest;
 struct Tier1SelectTest
@@ -179,7 +179,7 @@ static bool tier1_select_test_load_records(Tier1SelectTest* test, const X86Instr
         uint16_t costs[X86_COST_COLUMN_COUNT];
         for (uint32_t column = 0; column < X86_COST_COLUMN_COUNT; column += 1)
         {
-            x86_zen5_lookup_scalar(&id, 1, (X86CostColumn)column, &costs[column]);
+            x86_zen5_lookup(&id, 1, (X86CostColumn)column, &costs[column]);
             test->missing_columns[origin][column] += costs[column] == BUSTER_X86_COST_UNKNOWN;
         }
         if (test->manifest)
@@ -804,7 +804,7 @@ static bool tier1_select_test_plans_equal(const Tier1SelectPlan* a, const Tier1S
 {
     const uint32_t count = a->function->instruction_count;
     bool equal = a->function == b->function && a->function_verified == b->function_verified && a->estimated_cost == b->estimated_cost && a->effective_use_count == b->effective_use_count &&
-                 a->symbol_access == b->symbol_access && a->symbol_count == b->symbol_count;
+                 a->symbol_access == b->symbol_access && a->symbol_count == b->symbol_count && a->unsigned_qword_forms == b->unsigned_qword_forms;
     for (uint32_t node = 0; equal && node < count; node += 1)
     {
         const Tier1SelectPattern* p = &a->patterns[node];
@@ -829,108 +829,52 @@ static bool tier1_select_test_plan_again(const IrFunction* function, const IrDom
     const uint64_t scratch_mark = scratch->length;
     Tier1SelectPlan again;
     uint32_t node = BUSTER_IR_NONE;
-    const Tier1SelectError error = verify ? tier1_select_plan_access(function, dominance, plan->symbol_access, plan->symbol_count, output, scratch, &again, &node) :
-                                            tier1_select_plan_verified(function, dominance, plan->symbol_access, plan->symbol_count, output, scratch, &again, &node);
+    const Tier1SelectError error = verify ? tier1_select_plan_access(function, dominance, plan->symbol_access, plan->symbol_count, plan->unsigned_qword_forms, output, scratch, &again, &node) :
+                                            tier1_select_plan_verified(function, dominance, plan->symbol_access, plan->symbol_count, plan->unsigned_qword_forms, output, scratch, &again, &node);
     const bool equal = error == TIER1_SELECT_OK && scratch->length == scratch_mark && tier1_select_test_plans_equal(plan, &again);
     arena_pop_to(output, mark);
     return equal;
 }
 
-// Maximal munch is an independent reference selection algorithm, not the scalar production path. It shares candidate
-// legality but chooses by coverage and its own switch's priorities, without classifying or reading the BURS tables.
-static Tier1SelectError tier1_select_test_plan_munch(const IrFunction* function, const IrDominance* dominance, Arena* output, Arena* scratch, Tier1SelectPlan* plan, uint32_t* node)
-{
-    return tier1_select_plan_checked(function, dominance, 0, 0, output, scratch, true, false, plan, node);
-}
-
-// The reference cover's costs column (Tier1SelectPlan.costs) against its definition, worked out here from the function alone:
-// each node the code computes costs its pattern's intrinsic cost and the costs of its distinct values that are tree
-// children (a single use, in its block, before it). Returns how many computed nodes' costs differ, or UINT64_MAX without
-// memory.
-static uint64_t tier1_select_test_plan_costs(const Tier1SelectPlan* plan, Arena* scratch)
-{
-    const IrFunction* function = plan->function;
-    const uint64_t mark = scratch->length;
-    const uint32_t count = function->instruction_count;
-    uint32_t* blocks = arena_push_array(scratch, (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t));
-    uint32_t* uses = arena_push_array(scratch, (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t));
-    uint64_t differ = blocks != 0 && uses != 0 ? 0 : UINT64_MAX;
-    for (uint32_t block = 0; differ == 0 && block < function->block_count; block += 1)
-    {
-        for (uint32_t node = function->block_offsets[block]; node < function->block_offsets[block + 1]; node += 1)
-        {
-            blocks[node] = block;
-            uses[node] = 0;
-        }
-    }
-    for (uint32_t node = 0; differ == 0 && node < count; node += 1)
-    {
-        const uint32_t operand_count = (uint32_t)ir_operand_count(function, node);
-        for (uint32_t p = 0; p < operand_count; p += 1)
-        {
-            const uint32_t value = ir_operand(function, node, p, blocks[node]).value;
-            uses[value < count ? value : count] += value < count ? 1 : 0;
-        }
-    }
-    for (uint32_t node = 0; differ != UINT64_MAX && node < count; node += 1)
-    {
-        const Tier1SelectPattern* pattern = &plan->patterns[node];
-        uint64_t expected = pattern->intrinsic_cost;
-        for (uint32_t operand = 0; operand < BUSTER_TIER1_SELECT_VALUES; operand += 1)
-        {
-            const uint32_t value = pattern->values[operand];
-            const bool repeated = (operand > 0 && pattern->values[0] == value) || (operand > 1 && pattern->values[1] == value) || (operand > 2 && pattern->values[2] == value);
-            const bool child = value < node && uses[value] == 1 && blocks[value] == blocks[node];
-            expected += !repeated && child ? plan->costs[value] : 0;
-        }
-        differ += plan->covered[node] == 0 && plan->costs[node] != expected ? 1 : 0;
-    }
-    arena_pop_to(scratch, mark);
-    return differ;
-}
-
 static void tier1_select_test_plan_execute(Tier1SelectTest* test, const IrFunction* function, const uint8_t* registers, Arena* output, Arena* scratch)
 {
     const uint64_t mark = output->length;
-    Tier1SelectPlan vector;
-    Tier1SelectPlan reference;
+    Tier1SelectPlan plan;
     uint32_t node;
-    const Tier1SelectError ve = tier1_select_plan(function, 0, output, scratch, &vector, &node);
-    const Tier1SelectError re = tier1_select_test_plan_munch(function, 0, output, scratch, &reference, &node);
-    tier1_select_test_expect(test, ve == TIER1_SELECT_OK && re == TIER1_SELECT_OK, "real IR produces the costed cover and the independent reference");
-    if (ve == TIER1_SELECT_OK && re == TIER1_SELECT_OK)
+    const Tier1SelectError selected = tier1_select_plan(function, 0, output, scratch, &plan, &node);
+    tier1_select_test_expect(test, selected == TIER1_SELECT_OK, "real IR produces a bottom-up cover");
+    if (selected == TIER1_SELECT_OK)
     {
-        tier1_select_test_digest(test, &vector);
-        tier1_select_test_expect(test, tier1_select_test_plan_again(function, 0, &vector, false, output, scratch), "a verified function's plan without verification is the same");
-        tier1_select_test_expect(test, vector.estimated_cost <= reference.estimated_cost, "bottom-up cover never costs more than maximal munch, in the grammar's cost");
-        tier1_select_test_expect(test, tier1_select_test_plan_costs(&reference, scratch) == 0, "the independent reference's costs are its patterns' subtree costs");
-        const Tier1SelectPlan* plans[] = {&vector, &reference};
-        Tier1SelectCode codes[2] = {0};
-        uint64_t random = UINT64_C(0x7a87b0c525ee96fb);
-        for (uint32_t path = 0; path < BUSTER_ARRAY_LENGTH(plans); path += 1)
+        tier1_select_test_digest(test, &plan);
+        tier1_select_test_expect(test, tier1_select_test_plan_again(function, 0, &plan, false, output, scratch), "a verified function's plan without verification is the same");
+        uint64_t cost = 0;
+        for (uint32_t i = 0; i < function->instruction_count; i += 1)
         {
-            const Tier1SelectError error = tier1_select_emit(plans[path], registers, test->allowed, output, &codes[path], &node);
-            const Tier1SelectCode code = codes[path];
-            tier1_select_test_expect(test, error == TIER1_SELECT_OK, "real plan emits allocated records");
-            if (error == TIER1_SELECT_OK)
+            cost += plan.covered[i] == 0 ? plan.patterns[i].intrinsic_cost : 0;
+        }
+        tier1_select_test_expect(test, plan.estimated_cost == cost, "the plan costs its emitted patterns");
+        uint64_t random = UINT64_C(0x7a87b0c525ee96fb);
+        Tier1SelectCode code = {0};
+        const Tier1SelectError error = tier1_select_emit(&plan, registers, test->allowed, output, &code, &node);
+        tier1_select_test_expect(test, error == TIER1_SELECT_OK, "real plan emits allocated records");
+        if (error == TIER1_SELECT_OK)
+        {
+            uint32_t unknown = 0;
+            for (uint32_t r = 0; r < code.count; r += 1)
             {
-                uint32_t unknown = 0;
-                for (uint32_t r = 0; r < code.count; r += 1)
-                {
-                    tier1_select_test_expect(test, code.cost_ids[r] == x86_zen5_id(&code.records[r]), "actual operand case keeps its exact cost id");
-                    unknown += code.cost_ids[r] == 0;
-                }
-                tier1_select_test_expect(test, unknown == code.unknown_costs, "unknown costs stay explicit");
-                const bool executable = tier1_select_test_load_code(test, code.records, code.count, code.count, true);
-                for (uint32_t sample = 0; executable && sample < 32; sample += 1)
-                {
-                    const uint64_t a = tier1_select_test_random(&random);
-                    const uint64_t b = tier1_select_test_random(&random);
-                    const uint64_t c = tier1_select_test_random(&random);
-                    const uint64_t wanted = tier1_select_test_interpret(function, a, b, c);
-                    const uint64_t actual = tier1_select_test_call(test, a, b, c);
-                    tier1_select_test_expect(test, actual == wanted, "costed covers and independent maximal munch execute like original IR");
-                }
+                tier1_select_test_expect(test, code.cost_ids[r] == x86_zen5_id(&code.records[r]), "actual operand case keeps its exact cost id");
+                unknown += code.cost_ids[r] == 0;
+            }
+            tier1_select_test_expect(test, unknown == code.unknown_costs, "unknown costs stay explicit");
+            const bool executable = tier1_select_test_load_code(test, code.records, code.count, code.count, true);
+            for (uint32_t sample = 0; executable && sample < 64; sample += 1)
+            {
+                const uint64_t a = tier1_select_test_random(&random);
+                const uint64_t b = tier1_select_test_random(&random);
+                const uint64_t c = tier1_select_test_random(&random);
+                const uint64_t wanted = tier1_select_test_interpret(function, a, b, c);
+                const uint64_t actual = tier1_select_test_call(test, a, b, c);
+                tier1_select_test_expect(test, actual == wanted, "selected code executes like the original IR");
             }
         }
     }
@@ -1001,7 +945,7 @@ static void tier1_select_test_plans(Tier1SelectTest* test)
 
 // The IR's intrinsics of BMI (#141): pdep, pext, bzhi and bextr of an I32 and an I64 of the parameters a and b in either
 // order, or of b's bits within 0x3f3f (a bzhi's index and a bextr's start and length within the width, which random
-// values seldom are), into a register of their own or an operand's. Emitted for x86-64-v3 (BMI1 and BMI2), both paths'
+// values seldom are), into a register of their own or an operand's. Emitted for x86-64-v3 (BMI1 and BMI2), the selected
 // code runs natively against the test's evaluator where this machine has both; x86-64's baseline, which has neither,
 // refuses each as the target's.
 // Every form a vector operation's lanes select (#141's element types: tier1_select_lane_forms, _compares and _blends)
@@ -1211,6 +1155,43 @@ static void tier1_select_test_fma(Tier1SelectTest* test)
     }
 }
 
+// #3308: legacy cvtss2sd and cvtsd2ss write their destination's low lane alone, so a resize into another register than its
+// operand's zeroes that register first (xorps), which breaks its dependence on the value it held; in place it doesn't,
+// since the zero would clobber the operand. Every pair of registers, both precisions.
+static void tier1_select_test_resize_zero(Tier1SelectTest* test)
+{
+    static const uint16_t forms[2] = { X86_FORM_CVTSS2SD_X_XM32, X86_FORM_CVTSD2SS_X_XM64 };
+    bool exact = true;
+    for (uint32_t d = 0; d < 2; d += 1)
+    {
+        for (uint8_t x = 0; x < 16; x += 1)
+        {
+            for (uint8_t left = 0; left < 16; left += 1)
+            {
+                const Tier1SelectHoles holes = {
+                    .rule = TIER1_RULE_FLOAT_CONVERT,
+                    .width = (uint8_t)(d == 0 ? 8 : 4),
+                    .source_width = (uint8_t)(d == 0 ? 4 : 8),
+                    .destination = x,
+                    .left = left,
+                    .scale = BUSTER_TIER1_FLOAT_RESIZE,
+                };
+                const Tier1SelectRecords records = tier1_select_expand(&holes);
+                const uint32_t at = x != left ? 1 : 0;
+                const X86Instruction* record = &records.records[at];
+                bool right = records.count == at + 1 && record->form == forms[d] && record->reg == x && record->rm == left && record->mode == BUSTER_X86_REGISTER_DIRECT;
+                if (x != left)
+                {
+                    const X86Instruction* zero = &records.records[0];
+                    right = right && zero->form == X86_FORM_XORPS_X_XM128 && zero->reg == x && zero->rm == x && zero->mode == BUSTER_X86_REGISTER_DIRECT;
+                }
+                exact = exact && right;
+            }
+        }
+    }
+    tier1_select_test_expect(test, exact, "a float resize into another register zeroes it first, and in place doesn't (#3308)");
+}
+
 static void tier1_select_test_intrinsics(Tier1SelectTest* test)
 {
     Arena input = arena_reserve(1u << 20);
@@ -1272,7 +1253,7 @@ static void tier1_select_test_intrinsics(Tier1SelectTest* test)
                             tier1_select_test_node(&function, 4, IR_INTRINSIC, type, shape == 1 ? 1 : 0, shape == 0 ? 1 : shape == 1 ? 0 : 3, operations[k]);
                             tier1_select_test_node(&function, 5, IR_RET, IR_VOID, 4, BUSTER_IR_NONE, BUSTER_IR_NONE);
                             const bool verified = ir_verify(&function, &scratch, 0).error == IR_OK;
-                            tier1_select_test_expect(test, verified, "intrinsic IR fixture verifies by both paths");
+                            tier1_select_test_expect(test, verified, "intrinsic IR fixture passes the IR verifier");
                             uint8_t* const baseline = test->allowed;
                             test->allowed = allowed;
                             test->native_allowed = native;
@@ -1294,7 +1275,7 @@ static void tier1_select_test_intrinsics(Tier1SelectTest* test)
             }
         }
         // The bit operations (#1374), of a parameter or-ed with 1 (never 0, for bsf and bsr), into a destination apart
-        // from its operand's register and into that register (bswap's in place there, moved elsewhere), run by both covers
+        // from its operand's register and into that register (bswap's in place there, moved elsewhere), run natively
         // against the independent evaluator; tzcnt, lzcnt and popcnt refused at x86-64's baseline as the target's.
         static const uint8_t bits[] = { BUSTER_IR_INTRINSIC_TZCNT, BUSTER_IR_INTRINSIC_BSF, BUSTER_IR_INTRINSIC_LZCNT, BUSTER_IR_INTRINSIC_BSR,
                                         BUSTER_IR_INTRINSIC_POPCNT, BUSTER_IR_INTRINSIC_BSWAP };
@@ -1328,7 +1309,7 @@ static void tier1_select_test_intrinsics(Tier1SelectTest* test)
                         tier1_select_test_node(&function, 3, IR_INTRINSIC, type, 2, BUSTER_IR_NONE, bits[k]);
                         tier1_select_test_node(&function, 4, IR_RET, IR_VOID, 3, BUSTER_IR_NONE, BUSTER_IR_NONE);
                         const bool verified = ir_verify(&function, &scratch, 0).error == IR_OK;
-                        tier1_select_test_expect(test, verified, "bit intrinsic IR fixture verifies by both paths");
+                        tier1_select_test_expect(test, verified, "bit intrinsic IR fixture passes the IR verifier");
                         uint8_t* const baseline = test->allowed;
                         test->allowed = allowed;
                         test->native_allowed = native;
@@ -1352,7 +1333,7 @@ static void tier1_select_test_intrinsics(Tier1SelectTest* test)
         }
     }
     // The signed overflows (#1385), of both widths: of the parameters in both orders, of one and the other masked small, and
-    // of one masked value twice, into a destination apart and into either operand's register, run by both covers against
+    // of one masked value twice, into a destination apart and into either operand's register, run natively against
     // the host compiler's builtins; their forms are x86-64's baseline's.
     static const uint8_t overflows[] = { BUSTER_IR_INTRINSIC_SADDO, BUSTER_IR_INTRINSIC_SSUBO, BUSTER_IR_INTRINSIC_SMULO };
     static const uint8_t overflow_destinations[] = { X86_REGISTER_RAX, X86_REGISTER_RDI, X86_REGISTER_RSI, X86_REGISTER_RCX };
@@ -1392,7 +1373,7 @@ static void tier1_select_test_intrinsics(Tier1SelectTest* test)
                         tier1_select_test_node(&function, 4, IR_INTRINSIC, type, left, right, overflows[k]);
                         tier1_select_test_node(&function, 5, IR_RET, IR_VOID, 4, BUSTER_IR_NONE, BUSTER_IR_NONE);
                         const bool verified = ir_verify(&function, &scratch, 0).error == IR_OK;
-                        tier1_select_test_expect(test, verified, "overflow intrinsic IR fixture verifies by both paths");
+                        tier1_select_test_expect(test, verified, "overflow intrinsic IR fixture passes the IR verifier");
                         tier1_select_test_plan_execute(test, &function, registers, &output, &scratch);
                         Tier1SelectPlan plan;
                         uint32_t node = 0;
@@ -1837,7 +1818,7 @@ static void tier1_select_test_atomic_stores(Tier1SelectTest* test)
     arena_release(&input);
 }
 
-// #1059's atomic read/modify/writes of every width, an exchange and an addition, selected by both paths and run on a
+// #1059's atomic read/modify/writes of every width, an exchange and an addition, selected and run on a
 // word of guard bytes: the result and the memory the original IR's, so that a byte's or a short's xchg or lock xadd
 // writes its object's bytes alone, never its 32-bit register's.
 static void tier1_select_test_atomic_rmw_widths(Tier1SelectTest* test)
@@ -1915,7 +1896,7 @@ static void tier1_select_test_atomic_rmw_widths(Tier1SelectTest* test)
     arena_release(&input);
 }
 
-// #1059's atomic compare-exchanges of every width, selected by both paths and run on a word of guard bytes, with the
+// #1059's atomic compare-exchanges of every width, selected and run on a word of guard bytes, with the
 // expected value the object's (the desired value stored) and another (the old value kept): the result and the memory the
 // original IR's. In turn none of its operands and each of them is in rax (a copy's), which cmpxchg takes for the expected
 // value, and the result is in r8 or, for an i64's, in rax, so that each of the expansion's paths around rax runs.
@@ -2948,7 +2929,7 @@ static void tier1_select_test_known_arithmetic(Tier1SelectTest* test)
             Tier1SelectPlan plan;
             uint32_t failed = BUSTER_IR_NONE;
             const Tier1SelectError planned = tier1_select_plan(&function, 0, &output, &scratch, &plan, &failed);
-            tier1_select_test_expect(test, planned == TIER1_SELECT_OK, "bounded arithmetic selects by both paths");
+            tier1_select_test_expect(test, planned == TIER1_SELECT_OK, "bounded arithmetic selects");
             if (planned == TIER1_SELECT_OK)
             {
                 tier1_select_test_expect(test, plan.patterns[converted].rule == TIER1_RULE_COPY && plan.patterns[converted].values[0] == 4,
@@ -3430,7 +3411,7 @@ static void tier1_select_test_unreachable(Tier1SelectTest* test)
         Tier1SelectPlan plan;
         uint32_t failed;
         const Tier1SelectError planned = tier1_select_plan(&function, 0, &output, &scratch, &plan, &failed);
-        tier1_select_test_expect(test, planned == TIER1_SELECT_OK && scratch.length == 0, "unreachable terminal selects on both paths");
+        tier1_select_test_expect(test, planned == TIER1_SELECT_OK && scratch.length == 0, "unreachable terminal selects and restores scratch");
         if (planned == TIER1_SELECT_OK)
         {
             tier1_select_test_expect(test, plan.patterns[0].rule == TIER1_RULE_UNREACHABLE && plan.patterns[0].width == 0 && plan.effective_use_count == 0 && !plan.covered[0], "unreachable has no value, operands or effective uses");
@@ -4004,7 +3985,7 @@ static void tier1_select_test_division_walk(Tier1SelectTest* test, uint8_t op, u
 
 // A division of a by the constant `divisor` at `width` (#141): its reciprocal (TIER1_RULE_DIVIDE_RECIPROCAL) exactly where
 // tier1_select_reciprocal_divisor takes the divisor's bits, with them and the division's in the pattern and the divisor
-// folded, by both paths alike. The reciprocal's fixed-register records (tier1_select_fixed), which the uniform emitter
+// folded into the division. The reciprocal's fixed-register records (tier1_select_fixed), which the uniform emitter
 // refuses, run natively from each dividend register (rdi, rsi and rdx, where the arguments arrive, and rax, through a
 // move before them) to each destination (rax, rdx, rcx, r10 and the dividend's own), on the dividend's edges: 0, ±1, the
 // sign bit and its neighbours, the divisor's magnitude and its neighbours, their negations, the largest multiples of it
@@ -4271,7 +4252,7 @@ static void tier1_select_test_divide_records(Tier1SelectTest* test, uint64_t* ra
 }
 
 // Two divisions of a and b by one constant `divisor` at `width`, whose constant, used twice, folds into neither as a tree
-// child: both costed paths and the independent maximal-munch reference must still choose the constant divisor's rule
+// child. Both divisions must still choose the constant divisor's rule
 // over div and idiv, for a power of two's rules and a reciprocal alike.
 static void tier1_select_test_shared_divisor(Tier1SelectTest* test, uint8_t op, uint32_t width, uint64_t divisor, uint8_t rule, Arena* input, Arena* output, Arena* scratch)
 {
@@ -4300,23 +4281,14 @@ static void tier1_select_test_shared_divisor(Tier1SelectTest* test, uint8_t op, 
         tier1_select_test_node(&function, 4, op, type, 1, 2, BUSTER_IR_NONE);
         tier1_select_test_node(&function, 5, IR_ADD, type, 3, 4, BUSTER_IR_NONE);
         tier1_select_test_node(&function, 6, IR_RET, IR_VOID, 5, BUSTER_IR_NONE, BUSTER_IR_NONE);
-        Tier1SelectPlan plans[2];
-        bool planned = true;
-        for (uint32_t path = 0; path < BUSTER_ARRAY_LENGTH(plans); path += 1)
-        {
-            uint32_t failed = 0;
-            const Tier1SelectError error = path == 1 ? tier1_select_test_plan_munch(&function, 0, output, scratch, &plans[path], &failed) :
-                                                      tier1_select_plan(&function, 0, output, scratch, &plans[path], &failed);
-            planned &= error == TIER1_SELECT_OK;
-        }
+        Tier1SelectPlan plan;
+        uint32_t failed = 0;
+        const bool planned = tier1_select_plan(&function, 0, output, scratch, &plan, &failed) == TIER1_SELECT_OK;
         tier1_select_test_expect(test, planned, "shared divisor fixture selects");
         for (uint32_t node = 3; planned && node <= 4; node += 1)
         {
-            for (uint32_t path = 0; path < BUSTER_ARRAY_LENGTH(plans); path += 1)
-            {
-                tier1_select_test_expect(test, plans[path].patterns[node].rule == rule && plans[path].patterns[node].values[1] == BUSTER_IR_NONE,
-                                         "the costed cover and the reference choose a shared constant divisor's rule over div and idiv");
-            }
+            tier1_select_test_expect(test, plan.patterns[node].rule == rule && plan.patterns[node].values[1] == BUSTER_IR_NONE,
+                                     "both uses of the shared constant divisor select its constant rule");
         }
     }
     arena_pop_to(output, 0);
@@ -4449,7 +4421,7 @@ static uint64_t tier1_select_test_indirect_oracle(uint64_t x, uint64_t y)
 }
 
 // The indirect jump's plan (#789): refused without dominance, its labels' blocks reading the dispatch block's value
-// before its definition in the layout; with it, the jump through the select's register by both paths, the same plan
+// before its definition in the layout; with it, the jump through the select's register, the same plan
 // without the verification, and the uniform-register consumer, which has no labels' symbols, refusing it.
 static void tier1_select_test_indirect(Tier1SelectTest* test)
 {
@@ -4683,8 +4655,8 @@ static bool tier1_select_test_plan_consistent(const Tier1SelectPlan* plan)
     return consistent;
 }
 
-// #1016's review: the chain the labels' blocks read from the dispatch block, each value computed, by both paths, with
-// every computed node's values computed too; and the shared labels' functions select by both paths.
+// #1016's review: the chain the labels' blocks read from the dispatch block, each value computed, with
+// every computed node's values computed too; and the functions with shared labels select successfully.
 static void tier1_select_test_indirect_review(Tier1SelectTest* test)
 {
     Arena input = arena_reserve(1u << 20);
@@ -4847,7 +4819,7 @@ static uint64_t tier1_select_test_variadic_oracle(uint32_t shape, const uint64_t
     return shape == 1 || shape == 2 ? h * 31 + vector : h;
 }
 
-// The variadic definition's plan (#789), by both paths: the overflow area's address a value of its own, its lea
+// The variadic definition's plan (#789): the overflow area's address a value of its own, its lea
 // (TIER1_RULE_STACK_ADDRESS), never folded into a memory operand, whose base is the frame's; the same plan without the
 // verification; and the uniform-register consumer, which has no frame to save the argument registers in, refusing it.
 // With its own ABI records (#789), its parameter's in rdi, it selects; with a record of a shape selection doesn't take, it
@@ -5250,8 +5222,8 @@ static void tier1_select_test_index_walk(Tier1SelectTest* test, const Tier1Selec
 
 // A constant index (#141): `p + c * s + k` with c a constant node. Where c * s + k fits 32 bits, the address is one
 // displacement, folded into its user; where it doesn't (`p[1ull << 30]`), the address is its own lea, the constant in a
-// register as its index and k its displacement, which no user folds, by both paths alike; and an offset k past 32 bits
-// is refused by both. Each runs natively as the IR says, as a load, a store and a pointer, with p placed so that the
+// register as its index and k its displacement, which no user folds. An offset k past 32 bits
+// is refused. Each runs natively as the IR says, as a load, a store and a pointer, with p placed so that the
 // address lands in the memory.
 static const int64_t tier1_select_test_constant_indices[] = {
     3, -3, INT32_MAX - 8, INT32_MAX - 7, INT64_C(1) << 31, (int64_t)INT32_MIN - 8, (int64_t)INT32_MIN - 9, INT64_C(1) << 40, -(INT64_C(1) << 40), (INT64_C(1) << 60) + 5,
@@ -5360,7 +5332,7 @@ static void tier1_select_test_constant_index(Tier1SelectTest* test, int64_t cons
 // stream's conversions, nested addresses, constant indices and additions of constants, in one memory operand or lea; a
 // frame object's address in its users' memory operands, at the object's offset plus the walked displacement (#982);
 // divisions by powers of two as shifts, masks and the signed sequence; and divisions by other constants as
-// multiplications by their reciprocals. Both paths plan each function and must walk alike, and its code runs natively
+// multiplications by their reciprocals. The selected plan's emitted code runs natively
 // against the independent interpreter (or, for a branch, the comparison itself).
 static void tier1_select_test_walks(Tier1SelectTest* test)
 {
@@ -5471,6 +5443,11 @@ static void tier1_select_test_walks(Tier1SelectTest* test)
 }
 
 #include "buster/compiler/tier1_compare_memory_test.c"
+#include "buster/compiler/tier1_float_select_test.c"
+#include "buster/compiler/tier1_float_blend_test.c"
+#include "buster/compiler/tier1_packed_float_test.c"
+#include "buster/compiler/tier1_copy_select_test.c"
+#include "buster/compiler/tier1_select_upper_test.c"
 #endif
 #include "buster/compiler/tier1_select_burs_test.c"
 
@@ -5513,9 +5490,13 @@ static int run_tier1_select_tests(int argc, char** argv)
             tier1_select_test_branches(&test);
             tier1_select_test_plans(&test);
             tier1_select_test_fma(&test);
+            tier1_select_test_packed_float(&test);
+            tier1_select_test_resize_zero(&test);
             tier1_select_test_intrinsics(&test);
             tier1_select_test_lane_forms(&test);
             tier1_select_test_sse_vectors(&test);
+            tier1_copy_select_tests(&test);
+            tier1_select_upper_tests(&test);
             tier1_select_test_memory_plans(&test);
             tier1_select_test_barrier_scan(&test);
             tier1_select_test_load_barriers(&test);
@@ -5536,6 +5517,8 @@ static int run_tier1_select_tests(int argc, char** argv)
             tier1_select_test_narrow_refusals(&test);
             tier1_select_test_unreachable(&test);
             tier1_select_test_walks(&test);
+            tier1_select_test_float_selects(&test);
+            tier1_select_test_float_blends(&test);
             tier1_select_test_room(&test);
             tier1_select_test_overlong(&test);
             tier1_select_test_indirect(&test);

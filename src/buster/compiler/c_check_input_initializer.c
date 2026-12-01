@@ -25,7 +25,76 @@ static __attribute__((noinline, cold)) void check_input_gnu_designator(CheckInpu
     check_input_warning_once(reader, &event);
 }
 
-static bool check_input_initializer_prepare_slow(CheckInputReader* reader, uint32_t assignment)
+// Diagnostics in a rejected initializer cannot stop resolution of later declarations.
+static bool check_input_initializer_recover(CheckInputReader* reader, uint32_t before)
+{
+    CheckInput* const input = reader->output;
+    if (input->report_count > before && !check_input_recover_reports(reader, before))
+    {
+        input->resource = true;
+    }
+    return !input->resource;
+}
+
+typedef struct CheckInputRejectedInitializer CheckInputRejectedInitializer;
+struct CheckInputRejectedInitializer
+{
+    uint32_t first;
+    uint32_t end;
+};
+
+// The malformed compound's body cannot supply an object. Leave its finish link intact so other jobs still run.
+static void check_input_initializer_discard_compound(CheckInputReader* reader, uint32_t closing)
+{
+    const uint32_t declaration = reader->initializer_declarations[closing];
+    if (declaration < reader->parser->tokens.count && check_input_bit(reader->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND))
+    {
+        check_input_invalid_initializer(reader, declaration, declaration);
+        reader->initializer_declarations[closing] = BUSTER_CHECK_NONE;
+        reader->output->declarations[declaration] = BUSTER_CHECK_NONE;
+        reader->declaration_kinds[declaration] = 0;
+        reader->declared_types[declaration] = 0;
+        reader->objects[declaration] = 0;
+        reader->declaration_bits[declaration] = 0;
+        check_sparse_set(reader->output->sparse_pool, reader->output->declaration_bodies, declaration, BUSTER_CHECK_NONE);
+    }
+}
+
+// Preparation and the source walk share recovery for strings in rejected initializers. Skip a refused
+// concatenation and the expressions that need its value, while still checking sibling operands.
+static const CheckInitString* check_input_initializer_string(CheckInputReader* reader, uint32_t token, CheckInputRejectedInitializer rejected)
+{
+    const bool recover = rejected.first <= token && token < rejected.end;
+    const uint32_t before = recover ? reader->output->report_count : 0;
+    const CheckInitString* string = check_input_string(reader, token);
+    if (recover && string == NULL && reader->output->report_count > before)
+    {
+        const Parser* parser = reader->parser;
+        const uint32_t count = parser->tokens.count;
+        const uint8_t* kinds = parser->tokens.kinds;
+        const uint8_t* roles = parser->tree.roles;
+        const uint32_t* parents = parser->tree.parents;
+        const bool literal = kinds[token] == PARSE_KIND_STRING;
+        uint32_t end = token + 1;
+        while (literal && end < count && kinds[end] == PARSE_KIND_STRING)
+        {
+            end += 1;
+        }
+        memset(reader->ignored + token, 1, end - token);
+        for (uint32_t parent = parents[token]; rejected.first <= parent && parent < rejected.end && !reader->ignored[parent]; parent = parents[parent])
+        {
+            reader->ignored[parent] = true;
+            if (roles[parent] == PARSE_ROLE_CLOSE_COMPOUND_BODY)
+            {
+                check_input_initializer_discard_compound(reader, parent);
+            }
+        }
+        check_input_initializer_recover(reader, before);
+    }
+    return string;
+}
+
+static bool check_input_initializer_prepare_slow(CheckInputReader* reader, uint32_t assignment, bool initialize, CheckInputRejectedInitializer rejected)
 {
     const Parser* parser = reader->parser;
     const uint32_t declaration = reader->initializer_declarations[assignment];
@@ -86,7 +155,7 @@ static bool check_input_initializer_prepare_slow(CheckInputReader* reader, uint3
                 check_input_rare_claim(reader, &reader->designator_indices[token]);
                 reader->designator_indices[token] = close;
                 check_input_rare_claim(reader, &reader->designator_valid[token]);
-                reader->designator_valid[token] = 2;
+                reader->designator_valid[token] = initialize ? BUSTER_CHECK_DESIGNATOR_PENDING : BUSTER_CHECK_DESIGNATOR_PENDING_REJECTED;
                 check_input_visit(reader, token, BUSTER_CHECK_RESOLVE_QUERY);
                 check_input_rare_claim(reader, &reader->designator_ranges[token]);
                 reader->designator_ranges[token] = range;
@@ -126,10 +195,20 @@ static bool check_input_initializer_prepare_slow(CheckInputReader* reader, uint3
                 reader->initializers[token] = 3;
             }
             item = false;
-            if (kind == PARSE_KIND_STRING)
+            if (kind == PARSE_KIND_STRING && initialize)
             {
-                valid = check_input_string(reader, token) != 0;
-                string_refused = !valid;
+                const bool accepted = check_input_initializer_string(reader, token, rejected) != NULL;
+                string_refused |= !accepted;
+                valid = accepted || (rejected.first <= token && token < rejected.end && !reader->output->resource);
+                if (!accepted && valid)
+                {
+                    // Recovery consumed this concatenation. Prepare its siblings even though the object cannot finish.
+                    do
+                    {
+                        token += 1;
+                    } while (token < end && parser->tokens.kinds[token] == PARSE_KIND_STRING);
+                    continue;
+                }
             }
             if (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE)
             {
@@ -147,7 +226,8 @@ static bool check_input_initializer_prepare_slow(CheckInputReader* reader, uint3
     // An array whose initializer is parenthesized may be a compound literal's (GNU's, check_input_initializer_finish).
     const bool parenthesized = parser->tokens.kinds[begin] == PARSE_KIND_L_PAREN && type_kind_is_array(type_kind(reader->types, type_strip_aligned(reader->types, type)));
     // (A variable whose type tags register its initializer's value, #1447, c_check_type_safety_input.c, finishes too.)
-    if (valid && (incomplete || parenthesized || check_const_eligible(reader->types, type) || check_input_auto_type(reader->types, type) ||
+    // (A deduced declaration's: its placeholder's marker is a real type too, `restrict int`, #1844.)
+    if (valid && !string_refused && initialize && (incomplete || parenthesized || check_const_eligible(reader->types, type) ||
                   (BUSTER_CHECK_RARE(reader, declaration_flags, declaration) & BUSTER_CHECK_DECLARATION_DEDUCED) != 0 ||
                   (reader->type_tag_attributes && check_type_tags_pending(reader->output, declaration) != NULL)))
     {
@@ -158,7 +238,7 @@ static bool check_input_initializer_prepare_slow(CheckInputReader* reader, uint3
             reader->incomplete_array_types[declaration] = incomplete_type;
         }
         check_input_rare_claim(reader, &reader->initializer_finish_next[declaration]);
-        reader->initializer_finish_next[declaration] = reader->initializer_finish_heads[end];
+        reader->initializer_finish_next[declaration] = check_input_list_head(reader, reader->initializer_finish_heads, end, BUSTER_CHECK_RESOLVE_FINISH);
         reader->initializer_finish_heads[end] = declaration;
         check_input_visit(reader, end, BUSTER_CHECK_RESOLVE_FINISH);
         reader->inference_end = end > reader->inference_end ? end : reader->inference_end;
@@ -167,22 +247,27 @@ static bool check_input_initializer_prepare_slow(CheckInputReader* reader, uint3
     {
         check_input_report(reader, assignment, CHECK_INPUT_DECLARATION);
     }
-    return valid;
+    return valid && !string_refused;
 }
 
-static bool check_input_initializer_prepare(CheckInputReader* reader, uint32_t assignment)
+static bool check_input_initializer_prepare(CheckInputReader* reader, uint32_t assignment, bool initialize, CheckInputRejectedInitializer rejected)
 {
-    const bool compact = check_input_literal_table_prepare(reader, assignment);
-    const bool valid = compact || (!reader->output->resource && check_input_initializer_prepare_slow(reader, assignment));
-    if (valid)
+    const uint32_t before = reader->output->report_count;
+    const bool compact = initialize && check_input_literal_table_prepare(reader, assignment);
+    const bool valid = compact || (!reader->output->resource && check_input_initializer_prepare_slow(reader, assignment, initialize, rejected));
+    if (valid && initialize)
     {
         const uint32_t declaration = reader->initializer_declarations[assignment];
         check_input_noderef_set(reader->output, assignment, check_input_noderef_at(reader->output, declaration));
     }
+    if (!initialize)
+    {
+        check_input_initializer_recover(reader, before);
+    }
     return valid;
 }
 
-static bool check_input_initializer_designator(CheckInputReader* reader, uint32_t token)
+static bool check_input_initializer_designator(CheckInputReader* reader, uint32_t token, bool rejected)
 {
     const uint32_t close = (uint32_t)reader->designator_indices[token];
     const uint32_t range = reader->designator_ranges[token];
@@ -191,6 +276,7 @@ static bool check_input_initializer_designator(CheckInputReader* reader, uint32_
     // Its undeclared names are clang's errors at each one (#1447, check_constant_name), which end the walk; clang drops the
     // initializer list there.
     const uint32_t named = reader->constant_named;
+    const uint32_t before = reader->output->report_count;
     CheckConstantFailure failure = { .token = BUSTER_CHECK_NONE, .callee = BUSTER_CHECK_NONE };
     reader->constant_names = CHECK_CONSTANT_NAMES_REPORT;
     reader->constant_failure = &failure;
@@ -225,6 +311,11 @@ static bool check_input_initializer_designator(CheckInputReader* reader, uint32_
         // Its failure's error in clang's words (#1447).
         check_input_constant_failure_report(reader, &failure, token + 1, token + 1);
     }
+    if (rejected && !valid)
+    {
+        reader->designator_valid[token] = 0;
+        valid = check_input_initializer_recover(reader, before);
+    }
     return valid;
 }
 
@@ -239,7 +330,7 @@ static uint32_t check_input_auto_initializer_spelling(const CheckInputReader* re
     uint32_t root = check_input_range_root(reader, begin, end);
     for (uint32_t steps = 0; root >= begin && root < end && steps < end - begin; steps += 1)
     {
-        const uint32_t chosen = reader->selected_tokens[root];
+        const uint32_t chosen = check_input_selection_at(reader, root);
         const uint32_t selected = chosen & ~CHECK_INPUT_SOURCE_SELECTION;
         const uint8_t role = parser->tree.roles[root];
         const uint8_t kind = parser->tokens.kinds[root];
@@ -277,7 +368,7 @@ static bool check_input_auto_initializer_bit_field(const CheckInputReader* reade
     bool field = false;
     for (uint32_t steps = 0; root >= begin && root < end && steps < end - begin; steps += 1)
     {
-        const uint32_t chosen = reader->selected_tokens[root];
+        const uint32_t chosen = check_input_selection_at(reader, root);
         const uint32_t selected = chosen & ~CHECK_INPUT_SOURCE_SELECTION;
         if (chosen != BUSTER_CHECK_NONE && selected >= begin && selected < end && selected != root)
         {
@@ -300,6 +391,157 @@ static bool check_input_auto_initializer_bit_field(const CheckInputReader* reade
         }
     }
     return field;
+}
+
+// The common specifiers' attributes precede the declarator's. A nullability keyword next to `*` qualifies that
+// pointer, while a keyword in the specifiers checks the type deduced for the placeholder (#1844).
+static bool check_input_auto_nullability(CheckInputReader* reader, const CheckInputAttributes* attributes, uint32_t declaration,
+                                        uint32_t begin, uint32_t end, TypeId base, TypeId* deduced, bool* rejected)
+{
+    const Parser* parser = reader->parser;
+    const CheckInputAttribute* attribute = check_input_attribute_of(attributes, CHECK_ATTRIBUTE_NULLABILITY);
+    const uint32_t at = attribute != NULL ? attribute->name_token : BUSTER_CHECK_NONE;
+    const bool specifier = at < declaration && attribute->keyword && parser->tree.roles[at] == PARSE_ROLE_SPECIFIER;
+    const uint8_t* invalid = reader->output->invalid_declarations;
+    bool invalid_initializer = false;
+    for (uint32_t token = begin; specifier && invalid != NULL && token < end && !invalid_initializer; token += 1)
+    {
+        const uint32_t named = parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER ? reader->output->declarations[token] : BUSTER_CHECK_NONE;
+        invalid_initializer = named < parser->tokens.count && invalid[named] != 0;
+    }
+    const bool non_pointer = specifier && type_kind(reader->types, type_strip_aligned(reader->types, base)) != BUSTER_TYPE_KIND_POINTER;
+    const bool invalid_declaration = non_pointer || invalid_initializer;
+    if (invalid_declaration)
+    {
+        const uint32_t before = reader->output->report_count;
+        if (!invalid_initializer)
+        {
+            check_input_report(reader, at, CHECK_INPUT_AUTO_TYPE_NULLABILITY);
+            if (reader->output->report_count == before + 1)
+            {
+                CheckInputReport* report = reader->output->reports + before;
+                report->type = base;
+                report->type_spelling = check_input_auto_initializer_spelling(reader, begin, end);
+                report->sort = declaration;
+            }
+        }
+        check_input_lane_refuse(reader, reader->lane, "an invalid declaration's uses are quiet in source order");
+        const bool recovered = !reader->lane && (invalid_initializer ||
+                               (reader->output->report_count == before + 1 && check_input_recover_reports(reader, before)));
+        if (recovered)
+        {
+            check_input_invalid_declare(reader, declaration);
+            // A linked __auto_type deduces only when it has no earlier linked declaration to merge. At recovery the
+            // provisional entry belongs to this invalid declaration, whose binding stays visible without its linkage.
+            const uint32_t name = parser->tokens.names[declaration];
+            if (check_input_linkage(reader->declaration_bits, declaration) != 0 && reader->linked_declarations[name] == declaration + 1)
+            {
+                reader->linked_declarations[name] = 0;
+                reader->linked_types[name] = 0;
+                if (reader->deferred != 0)
+                {
+                    check_deferred_linked(reader, name, declaration);
+                }
+            }
+            if (invalid_initializer || !type_is_complete(reader->types, *deduced))
+            {
+                const uint32_t assignment = begin - 1;
+                reader->initializers[assignment] = 0;
+                reader->initializer_declarations[assignment] = BUSTER_CHECK_NONE;
+                reader->query_types[assignment] = 0;
+                reader->ignored[assignment] = true;
+                check_sparse_set(reader->output->sparse_pool, reader->output->initializer_begins, declaration, BUSTER_CHECK_NONE);
+                check_sparse_set(reader->output->sparse_pool, reader->output->initializer_ends, declaration, BUSTER_CHECK_NONE);
+                *rejected = true;
+            }
+        }
+        *deduced = recovered && !*rejected ? *deduced : 0;
+    }
+    return invalid_declaration;
+}
+
+// The __auto_type keyword (`gnu`) or C23's auto among a deduced declaration's specifiers, where clang points the errors of
+// its type: the type's own start (#1844). The specifiers come first, so the first such keyword from the declaration
+// group's first token is theirs; the group's token where none is found.
+static uint32_t check_input_auto_type_keyword(CheckInputReader* reader, uint32_t declaration, bool gnu)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t group = check_input_memo_get(reader, reader->declaration_specifiers, declaration);
+    uint32_t keyword = group < parser->tokens.count ? group : declaration;
+    bool found = false;
+    for (uint32_t token = keyword; !found && token < declaration; token += 1)
+    {
+        const uint32_t name = parser->tokens.names[token];
+        found = gnu ? name == C_NAME_AUTO_TYPE : name == C_NAME_AUTO;
+        keyword = found ? token : keyword;
+    }
+    return keyword;
+}
+
+// A deduced declarator's initializer that doesn't fit it (#1844), clang's "variable 'p' with type '__auto_type *' has
+// incompatible initializer of type 'int'" at the variable's name (CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER, `c23` for
+// C23's auto's): an _Atomic placeholder through any declarator, whose deduction clang's `_Atomic(__auto_type)` never
+// matches, and any other declarator's shape its initializer's type hasn't (`__auto_type *p = 1;`). The declaration is
+// invalid, its uses quiet, and the reader goes on, as clang's does (`*rejected`).
+static void check_input_auto_incompatible(CheckInputReader* reader, uint32_t declaration, uint32_t begin, uint32_t end, TypeId placeholder,
+                                          const CheckValue* value, bool c23, bool* rejected)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t assignment = begin - 1;
+    // The initializer's original type is what clang prints, including lvalue qualifiers, arrays and functions.
+    // No deduction or initializer conversion takes place for this invalid declaration. It stays bound with quiet
+    // uses, while later declarators and independent errors are still checked in source order.
+    const uint32_t before = reader->output->report_count;
+    if ((value->flags & BUSTER_CHECK_BIT_FIELD) != 0 && check_input_auto_initializer_bit_field(reader, begin, end))
+    {
+        // This earlier constraint leaves the same quiet invalid declaration as an incompatible initializer.
+        uint32_t root = reader->first_child[assignment];
+        while (root != BUSTER_CHECK_NONE && root < assignment)
+        {
+            root = reader->next_child[root];
+        }
+        const bool member = root < end && (parser->tokens.kinds[root] == PARSE_KIND_PERIOD || parser->tokens.kinds[root] == PARSE_KIND_ARROW);
+        check_input_report(reader, member ? reader->ends[root] : begin, CHECK_INPUT_AUTO_TYPE_BIT_FIELD);
+    }
+    else
+    {
+        check_input_report_typed(reader, declaration, CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER, placeholder, declaration,
+                                 (uint64_t)value->type | (uint64_t)check_input_auto_initializer_spelling(reader, begin, end) << 32);
+    }
+    if (reader->output->report_count == before + 1)
+    {
+        reader->output->reports[before].completion = end;
+        // The invalid restrict specifier may already have diagnosed this same name.
+        reader->output->reports[before].repeated = true;
+        reader->output->reports[before].detail = c23 ? 1 : 0;
+    }
+    check_input_lane_refuse(reader, reader->lane, "an invalid declaration's uses are quiet in source order");
+    *rejected = !reader->lane && reader->output->report_count == before + 1 && check_input_recover_reports(reader, before);
+    if (*rejected)
+    {
+        check_input_invalid_declare(reader, declaration);
+        reader->initializers[assignment] = 0;
+        reader->initializer_declarations[assignment] = BUSTER_CHECK_NONE;
+        reader->query_types[assignment] = 0;
+        reader->ignored[assignment] = true;
+        check_sparse_set(reader->output->sparse_pool, reader->output->initializer_begins, declaration, BUSTER_CHECK_NONE);
+        check_sparse_set(reader->output->sparse_pool, reader->output->initializer_ends, declaration, BUSTER_CHECK_NONE);
+        // clang gives no extern-initializer warning when the initializer is incompatible. Its earlier reader
+        // event leaves the buffer; note indices of every other event remain unchanged.
+        CheckWarningBuffer* events = &reader->warning_events;
+        bool found = false;
+        for (uint32_t e = events->count; e > 0 && !found; e -= 1)
+        {
+            CheckWarningEvent* event = events->events + (e - 1);
+            found = event->id == CHECK_WARNING_ID_EXTERN_INITIALIZER && event->token == declaration;
+            if (found)
+            {
+                memmove(event, event + 1, (uint64_t)(events->count - e) * sizeof(CheckWarningEvent));
+                events->count -= 1;
+                reader->output->warning_events = check_warning_view(events);
+            }
+        }
+    }
 }
 
 // An __auto_type declaration's type, once the walk has read its initializer (whose uses' declarations it captured:
@@ -329,18 +571,18 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
     const bool evaluated = self == BUSTER_CHECK_NONE && check_input_evaluate_cached_at(reader, begin, end, &value, &failed);
     // The specifiers' _Atomic and restrict, the deduced type's (#1844, check_input_auto_type_qualifiers; their declarators'
     // deductions, check_input_c23_auto_deduce, apply them). Atomic pointees have their own recovered diagnostic below,
-    // and an _Atomic of an atomic value reports clang's incompatible initializer there.
-    // Refused by name: other qualified declarators, and a restrict of a value that is no pointer to an object, whose
-    // `restrict int` the placeholder can't be told from.
-    // The placeholder itself, or under a declarator's pointers and arrays.
+    // and an _Atomic of an atomic value reports clang's incompatible initializer there. A restrict qualifies whatever it
+    // meets, `restrict int` too, as clang's deduction does, but a pointer to a function: clang's error, below.
+    // The placeholder itself, or under a declarator's pointers, arrays and functions (an array's element with the
+    // qualifiers the array holds, as the deduction reads it).
     TypeId marker = type_strip_aligned(types, placeholder);
-    bool pointers = true;
     for (uint32_t steps = 0; marker != 0 && !check_input_auto_type(types, marker) && steps < 64; steps += 1)
     {
         const TypeId level = type_strip_aligned(types, marker);
         const uint8_t kind = type_kind(types, level);
-        pointers &= kind == BUSTER_TYPE_KIND_POINTER;
-        marker = kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind) ? type_strip_aligned(types, types->types.base[type_index(level)]) : 0;
+        marker = kind == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, types->types.base[type_index(level)]) :
+                 type_kind_is_array(kind) ? type_strip_aligned(types, type_element(types, level)) :
+                 kind == BUSTER_TYPE_KIND_FUNCTION ? type_strip_aligned(types, type_return(types, level)) : 0;
     }
     const bool declarator = marker != type_strip_aligned(types, placeholder);
     bool atomic = false;
@@ -348,10 +590,10 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
     const bool restricted = (qualifiers & BUSTER_TYPE_RESTRICT) != 0;
     const TypeId adjusted = evaluated ? type_strip_aligned(types, type_adjust_parameter(types, value.type)) : 0;
     const uint8_t adjusted_kind = adjusted != 0 ? type_kind(types, adjusted) : BUSTER_TYPE_KIND_NONE;
-    const bool object_pointer = adjusted_kind == BUSTER_TYPE_KIND_POINTER && type_kind(types, types->types.base[type_index(adjusted)]) != BUSTER_TYPE_KIND_FUNCTION;
-    const bool refused = (atomic || restricted) && evaluated &&
-                         (declarator || (atomic && adjusted_kind == BUSTER_TYPE_KIND_ATOMIC) || (restricted && !object_pointer));
-    const bool atomic_pointer = gnu && atomic && declarator && pointers;
+    // An _Atomic placeholder through any declarator is never compatible with its initializer, as clang's deduction of
+    // `_Atomic(__auto_type)` fails there (#1844): its error, below, as a declarator's shape that its initializer doesn't fit.
+    const bool atomic_declarator = atomic && declarator;
+    const bool atomic_value = atomic && !declarator && adjusted_kind == BUSTER_TYPE_KIND_ATOMIC;
     const CheckNoderefType* noderef = evaluated ? check_input_noderef_value(reader, value.type, reader->constant_noderef) : NULL;
     TypeId result = 0;
     *rejected = false;
@@ -375,68 +617,15 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
             check_input_report(reader, failed < parser->tokens.count ? failed : begin, undeclared ? CHECK_INPUT_UNDECLARED : CHECK_INPUT_DECLARATION);
         }
     }
-    else if (atomic_pointer)
+    else if (atomic_declarator)
     {
-        // The initializer's original type is what clang prints, including lvalue qualifiers, arrays and functions.
-        // No deduction or initializer conversion takes place for this invalid declaration. It stays bound with quiet
-        // uses, while later declarators and independent errors are still checked in source order.
-        const uint32_t before = reader->output->report_count;
-        if ((value.flags & BUSTER_CHECK_BIT_FIELD) != 0 && check_input_auto_initializer_bit_field(reader, begin, end))
-        {
-            // This earlier constraint leaves the same quiet invalid declaration as an incompatible initializer.
-            uint32_t root = reader->first_child[assignment];
-            while (root != BUSTER_CHECK_NONE && root < assignment)
-            {
-                root = reader->next_child[root];
-            }
-            const bool member = root < end && (parser->tokens.kinds[root] == PARSE_KIND_PERIOD || parser->tokens.kinds[root] == PARSE_KIND_ARROW);
-            check_input_report(reader, member ? reader->ends[root] : begin, CHECK_INPUT_AUTO_TYPE_BIT_FIELD);
-        }
-        else
-        {
-            check_input_report_typed(reader, declaration, CHECK_INPUT_AUTO_ATOMIC_POINTER, placeholder, declaration,
-                                     (uint64_t)value.type | (uint64_t)check_input_auto_initializer_spelling(reader, begin, end) << 32);
-        }
-        if (reader->output->report_count == before + 1)
-        {
-            reader->output->reports[before].completion = end;
-            // The invalid restrict specifier may already have diagnosed this same name.
-            reader->output->reports[before].repeated = true;
-        }
-        check_input_lane_refuse(reader, reader->lane, "an invalid declaration's uses are quiet in source order");
-        *rejected = !reader->lane && reader->output->report_count == before + 1 && check_input_recover_reports(reader, before);
-        if (*rejected)
-        {
-            check_input_invalid_declare(reader, declaration);
-            reader->initializers[assignment] = 0;
-            reader->initializer_declarations[assignment] = BUSTER_CHECK_NONE;
-            reader->query_types[assignment] = 0;
-            reader->ignored[assignment] = true;
-            check_sparse_set(reader->output->sparse_pool, reader->output->initializer_begins, declaration, BUSTER_CHECK_NONE);
-            check_sparse_set(reader->output->sparse_pool, reader->output->initializer_ends, declaration, BUSTER_CHECK_NONE);
-            // clang gives no extern-initializer warning when the initializer is incompatible. Its earlier reader
-            // event leaves the buffer; note indices of every other event remain unchanged.
-            CheckWarningBuffer* events = &reader->warning_events;
-            bool found = false;
-            for (uint32_t e = events->count; e > 0 && !found; e -= 1)
-            {
-                CheckWarningEvent* event = events->events + (e - 1);
-                found = event->id == CHECK_WARNING_ID_EXTERN_INITIALIZER && event->token == declaration;
-                if (found)
-                {
-                    memmove(event, event + 1, (uint64_t)(events->count - e) * sizeof(CheckWarningEvent));
-                    events->count -= 1;
-                    reader->output->warning_events = check_warning_view(events);
-                }
-            }
-        }
+        check_input_auto_incompatible(reader, declaration, begin, end, placeholder, &value, false, rejected);
     }
-    else if (refused)
+    else if (atomic_value)
     {
-        const bool atomic_value = atomic && !declarator && adjusted_kind == BUSTER_TYPE_KIND_ATOMIC;
         const uint32_t before = reader->output->report_count;
-        check_input_report(reader, declaration, atomic_value ? CHECK_INPUT_AUTO_TYPE_ATOMIC_INITIALIZER : CHECK_INPUT_UNSUPPORTED);
-        if (atomic_value && reader->output->report_count > before)
+        check_input_report(reader, declaration, CHECK_INPUT_AUTO_TYPE_ATOMIC_INITIALIZER);
+        if (reader->output->report_count > before)
         {
             CheckInputReport* report = reader->output->reports + before;
             report->type = placeholder;
@@ -510,38 +699,106 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
     else
     {
         TypeId deduced_base = 0;
-        TypeId deduced = deduced_declarator ? check_input_type_result(reader, check_input_c23_auto_deduce(reader, placeholder, value.type, declaration, &deduced_base)) :
+        TypeId raw_base = 0;
+        TypeId restricted_function = 0;
+        TypeId deduced = deduced_declarator ? check_input_type_result(reader, check_input_c23_auto_deduce(reader, placeholder, value.type, &deduced_base, &raw_base,
+                                                                                                          &restricted_function)) :
                                               check_input_type_result(reader, type_strip_aligned(types, type_adjust_parameter(types, value.type)));
-        if (deduced == 0 && !reader->output->resource && reader->output->report_count == 0)
+        if (deduced == 0 && declarator && !reader->output->resource)
         {
-            // A declarator shape its initializer doesn't fit, at clang's name for it.
+            // A declarator's shape its initializer's type hasn't (`__auto_type *p = 1;`, #1844): clang's incompatible
+            // initializer, the declaration invalid and the reader going on.
+            check_input_auto_incompatible(reader, declaration, begin, end, placeholder, &value, c23, rejected);
+        }
+        else if (deduced == 0 && !reader->output->resource && reader->output->report_count == 0)
+        {
             check_input_report(reader, declaration, CHECK_INPUT_DECLARATION);
         }
-        if (deduced_declarator && deduced != 0)
+        if (deduced != 0 && restricted_function != 0)
+        {
+            // The specifiers' restrict of a pointer to a function (#1844): clang's error at the placeholder's keyword, for
+            // each declarator, its function type as the initializer spells it, which then drops the restrict and goes on
+            // with the declaration valid, its uses not quiet (the deduction dropped it).
+            const uint32_t before = reader->output->report_count;
+            check_input_report(reader, check_input_auto_type_keyword(reader, declaration, gnu), CHECK_INPUT_RESTRICT_FUNCTION_POINTEE);
+            if (reader->output->report_count > before)
+            {
+                reader->output->reports[before].type = restricted_function;
+                reader->output->reports[before].type_spelling = check_input_auto_initializer_spelling(reader, begin, end);
+                // Each declarator's, at the one keyword (CheckInputReport.repeated), after its initializer's diagnostics.
+                reader->output->reports[before].repeated = true;
+                reader->output->reports[before].completion = end;
+            }
+            check_input_lane_refuse(reader, reader->lane, "a dropped restrict's error recovers in source order");
+            const bool recovered = !reader->lane && reader->output->report_count == before + 1 && check_input_recover_reports(reader, before);
+            deduced = recovered ? deduced : 0;
+        }
+        CheckInputAttributes* attributes = check_input_attributes_at(reader->output, declaration);
+        const bool nullability_invalid = gnu && deduced != 0 && attributes != NULL &&
+                                         check_input_auto_nullability(reader, attributes, declaration, begin, end, raw_base, &deduced, rejected);
+        if (deduced_declarator && deduced != 0 && !nullability_invalid)
         {
             // C23's later declarators deduce the same type (6.7.9), and __auto_type's as clang deduces them: clang reports
             // the difference at the declaration.
-            const uint32_t group = reader->declaration_specifiers[declaration];
+            const uint32_t group = check_input_memo_get(reader, reader->declaration_specifiers, declaration);
             const TypeId previous = group < parser->tokens.count ? reader->declaration_deduced[group] : 0;
-            if (previous != 0 && type_same_canonical(types, previous, deduced_base) != TYPE_ANSWER_YES)
+            const uint32_t first = previous != 0 ? reader->declaration_deduced_first[group] : BUSTER_CHECK_NONE;
+            if (previous != 0 && first < parser->tokens.count && type_same_canonical(types, previous, deduced_base) != TYPE_ANSWER_YES)
             {
-                // At the declaration's auto, where clang points its two deductions' error.
-                check_input_report(reader, group < parser->tokens.count ? group : declaration, gnu ? CHECK_INPUT_AUTO_TYPE_MISMATCH : CHECK_INPUT_AUTO_DEDUCED_MISMATCH);
-                deduced = 0;
+                // At the declaration's auto, where clang points its two deductions' error: "'__auto_type' deduced as 'int *'
+                // in declaration of 'c' and deduced as 'int' in declaration of 'd'", each type as its initializer spells it
+                // (#1844); once a group, as clang's loop over its declarators breaks there.
+                const uint32_t keyword = check_input_auto_type_keyword(reader, first, gnu);
+                const uint32_t before = reader->output->report_count;
+                check_input_report(reader, keyword, gnu ? CHECK_INPUT_AUTO_TYPE_MISMATCH : CHECK_INPUT_AUTO_DEDUCED_MISMATCH);
+                if (reader->output->report_count > before)
+                {
+                    const uint32_t first_begin = check_sparse_get(reader->output->initializer_begins, first);
+                    const uint32_t first_end = check_sparse_get(reader->output->initializer_ends, first);
+                    CheckInputReport* report = reader->output->reports + before;
+                    // The deduced types alone, as clang's AutoType has them, without the specifiers' qualifiers.
+                    report->type = type_unqualified(previous);
+                    report->type_spelling = first_begin < first_end && first_end <= parser->tokens.count ?
+                                            check_input_auto_initializer_spelling(reader, first_begin, first_end) : 0;
+                    report->value = (uint64_t)type_unqualified(deduced_base) | (uint64_t)check_input_auto_initializer_spelling(reader, begin, end) << 32;
+                    report->subject = first + 1;
+                    report->detail = declaration;
+                    // After the initializer's diagnostics, as clang's FinalizeDeclaratorGroup gives it, and after a
+                    // declarator's restrict error at the same keyword (CheckInputReport.repeated), as clang gives both.
+                    report->completion = end;
+                    for (uint32_t r = 0; r < reader->output->recovered_count; r += 1)
+                    {
+                        report->repeated |= reader->output->recovered_reports[r].token == keyword &&
+                                            reader->output->recovered_reports[r].message == CHECK_INPUT_RESTRICT_FUNCTION_POINTEE;
+                    }
+                }
+                check_input_rare_claim(reader, &reader->declaration_deduced_first[group]);
+                reader->declaration_deduced_first[group] = BUSTER_CHECK_NONE;
+                // clang marks the declarator invalid and goes on: it keeps its own deduction, its uses quiet
+                // (check_input_invalid_declare), and the error doesn't stop the reader. A lane's unit recovers in source order.
+                check_input_lane_refuse(reader, reader->lane, "an invalid declaration's uses are quiet in source order");
+                const bool recovered = !reader->lane && reader->output->report_count == before + 1 && check_input_recover_reports(reader, before);
+                if (recovered)
+                {
+                    check_input_invalid_declare(reader, declaration);
+                }
+                deduced = recovered ? deduced : 0;
             }
             else if (previous == 0 && group < parser->tokens.count)
             {
                 check_input_rare_claim(reader, &reader->declaration_deduced[group]);
                 reader->declaration_deduced[group] = deduced_base;
+                check_input_rare_claim(reader, &reader->declaration_deduced_first[group]);
+                reader->declaration_deduced_first[group] = declaration;
             }
         }
-        CheckInputAttributes* attributes = check_input_attributes_at(reader->output, declaration);
         const uint32_t required = attributes != 0 ? attributes->required_alignment_log2 : 0;
         if (deduced != 0 && !type_is_complete(types, deduced))
         {
-            check_input_report(reader, declaration, CHECK_INPUT_INCOMPLETE_OBJECT);
+            // Its deduced type (`restrict void`), not the placeholder's marker the declaration still has (#1844).
+            check_input_report_typed(reader, declaration, CHECK_INPUT_INCOMPLETE_OBJECT, deduced, BUSTER_CHECK_NONE, 0);
         }
-        else if (deduced != 0 && required != 0 && required - 1 < type_alignment_log2(types, deduced))
+        else if (deduced != 0 && !nullability_invalid && required != 0 && required - 1 < type_alignment_log2(types, deduced))
         {
             for (uint32_t i = 0; i < attributes->count; i += 1)
             {
@@ -562,7 +819,7 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
             check_input_noderef_set(reader->output, declaration, noderef);
             check_input_noderef_set(reader->output, assignment, noderef);
             reader->initializers[assignment] = check_init_aggregate(types, result) ? 2 : 1;
-            if (check_input_linkage(reader->declaration_bits, declaration) != 0)
+            if (!nullability_invalid && check_input_linkage(reader->declaration_bits, declaration) != 0)
             {
                 const uint32_t name = parser->tokens.names[declaration];
                 reader->linked_types[name] = result;
@@ -803,6 +1060,67 @@ static uint32_t check_input_array_literal(const CheckInputReader* reader, uint32
     return array ? group_close + 1 : BUSTER_CHECK_NONE;
 }
 
+// Binding replay can reject an initializer after its declaration staged the warning. An unresolved name
+// leaves Clang's initializer parser with no expression to attach. Use the retained initializer ranges so
+// a missing name elsewhere, including in another declarator of the same group, does not suppress the warning.
+static void check_input_extern_initializer_warnings(CheckInputReader* reader)
+{
+    CheckInput* input = reader->output;
+    CheckWarningBuffer* warnings = &reader->warning_events;
+    const uint64_t mark = reader->scratch->length;
+    uint64_t* missing = NULL;
+    for (uint32_t w = 0; !input->resource && w < warnings->count; w += 1)
+    {
+        CheckWarningEvent* event = warnings->events + w;
+        if (event->kind == CHECK_WARNING_EVENT_EXTERN_INITIALIZER)
+        {
+            if (missing == NULL)
+            {
+                const uint64_t words = ((uint64_t)input->token_count + 63) / 64;
+                for (uint32_t r = 0; !input->resource && r < input->report_count; r += 1)
+                {
+                    const CheckInputReport* report = input->reports + r;
+                    if (report->message == CHECK_INPUT_UNDECLARED && report->token < input->token_count)
+                    {
+                        if (missing == NULL)
+                        {
+                            missing = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint64_t, words);
+                            input->resource |= missing == NULL;
+                            if (missing != NULL)
+                            {
+                                memset(missing, 0, words * sizeof(*missing));
+                            }
+                        }
+                        if (missing != NULL)
+                        {
+                            missing[report->token / 64] |= UINT64_C(1) << (report->token % 64);
+                        }
+                    }
+                }
+                if (missing == NULL)
+                {
+                    break;
+                }
+            }
+            const uint32_t begin = check_sparse_get(input->initializer_begins, event->token);
+            const uint32_t end = check_sparse_get(input->initializer_ends, event->token);
+            // File-scope initializer ranges are disjoint. Each probe tests up to 64 source tokens.
+            for (uint32_t first = begin; begin < end && end <= input->token_count && first < end;)
+            {
+                const uint32_t bit = first % 64;
+                const uint32_t width = end - first < 64 - bit ? end - first : 64 - bit;
+                if (_bzhi_u64(missing[first / 64] >> bit, width) != 0)
+                {
+                    event->flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
+                    break;
+                }
+                first += width;
+            }
+        }
+    }
+    arena_pop_to(reader->scratch, mark);
+}
+
 static bool check_input_initializer_finish(CheckInputReader* reader, uint32_t declaration)
 {
     const Parser* parser = reader->parser;
@@ -854,7 +1172,9 @@ static bool check_input_initializer_finish(CheckInputReader* reader, uint32_t de
     // An array of unknown size whose initializer is no list, recovered (below): it keeps its type and no initializer.
     bool listless = false;
     bool auto_rejected = false;
-    if (valid && (check_input_auto_type(reader->types, type) || (BUSTER_CHECK_RARE(reader, declaration_flags, declaration) & BUSTER_CHECK_DECLARATION_DEDUCED) != 0))
+    // A deduced declaration's (check_input_declaration flags each): its placeholder's marker is a real type too, the type of
+    // `__auto_type restrict c = 1;` and of a typedef of it (#1844), which a declaration without a placeholder may have.
+    if (valid && (BUSTER_CHECK_RARE(reader, declaration_flags, declaration) & BUSTER_CHECK_DECLARATION_DEDUCED) != 0)
     {
         type = check_input_auto_type_finish(reader, declaration, begin, end, type, &auto_rejected);
         valid = type != 0 && check_input_cleanup_deduced(reader, declaration, type);

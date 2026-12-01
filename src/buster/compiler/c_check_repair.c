@@ -4,7 +4,7 @@
 // Diagnostic-only recovery of completed statements in the first malformed declaration. The original parser has
 // already rejected the unit and erased that declaration's tree. Retain tokens through its last complete statement
 // or proven compound opening (an empty prefix can still retain an earlier original pragma),
-// close only original compound statements/function bodies, and reparse with the existing bounded scalar parser.
+// close only original compound statements/function bodies, and build a tree for the retained prefix.
 // An original `do {` additionally needs exactly `while (0);`; a private preprocessor-output view appends that integer
 // token for ordinary literal decoding. A recognized struct/union prefix can instead retain complete original
 // members and receive `};` tails. Only independently diagnosed incomplete members are publishable inside those
@@ -53,6 +53,9 @@ static Preprocessor* check_repair_preprocessor(Preprocessor* original, Arena* ou
     // The view shares the original's expansion history, which its diagnostics read: recorded first, if the unit put it
     // off (PPOptions.defer_history), so that the view never records one of its own.
     pp_history_ensure(original);
+    // The view is a copy of the unit's preprocessor, arenas and counts with it: what it pushes and records, the unit's
+    // own counts don't cover, so a unit bound to a root image gives the root none of it back (#3070, PPRoot).
+    original->root_unrestorable = true;
     Preprocessor* view = BUSTER_ARENA_PUSH_ARRAY(output, Preprocessor, 1);
     if (view != 0)
     {
@@ -143,7 +146,7 @@ static CheckRepairStatus check_repair_make(CheckRepair* repair, const Parser* or
     {
         const uint8_t kind = original->tokens.kinds[token];
         if (kind == PARSE_KIND_END || kind >= PARSE_KIND_COUNT || original->tokens.names[token] >= original->meanings.capacity ||
-            original->tokens.sources[token] >= pp->output.count)
+            parse_source_index(&original->tokens, token) >= pp->output.count)
         {
             repair->status = CHECK_REPAIR_INVALID;
         }
@@ -197,7 +200,14 @@ static CheckRepairStatus check_repair_make(CheckRepair* repair, const Parser* or
                     // there are not postponed until a synthetic close. A DO body still needs its while clause;
                     // retain the preceding statement candidate until that clause's semicolon completes it.
                     const bool awaiting_while = opener != 0 && original->tokens.kinds[opener - 1] == PARSE_KIND_DO;
-                    if (preceding_statement_block && !awaiting_while && depth != 0 && other == 0 && unsafe == 0)
+                    if (depth == 0)
+                    {
+                        // No enclosing original construct still needs this repair cut. Keeping an earlier inner
+                        // statement would repair an already closed declaration and hide later complete declarations
+                        // from the prefix reader. A later unfinished body or record establishes its own cut.
+                        cut = 0;
+                    }
+                    else if (preceding_statement_block && !awaiting_while && other == 0 && unsafe == 0)
                     {
                         cut = token + 1;
                     }
@@ -268,6 +278,7 @@ static CheckRepairStatus check_repair_make(CheckRepair* repair, const Parser* or
         view->tokens.capacity = total;
         view->tokens.kinds = check_prefix_column(output, total, 1);
         view->tokens.names = check_prefix_column(output, total, sizeof(uint32_t));
+        view->tokens.identity_sources = false;
         view->tokens.sources = check_prefix_column(output, total, sizeof(uint32_t));
         view->tokens.flags = check_prefix_column(output, total, 1);
         view->tree.roles = check_prefix_column(output, total, 1);
@@ -291,13 +302,8 @@ static CheckRepairStatus check_repair_make(CheckRepair* repair, const Parser* or
     {
         memcpy(view->tokens.kinds, original->tokens.kinds, cut);
         memcpy(view->tokens.names, original->tokens.names, (uint64_t)cut * sizeof(uint32_t));
-        memcpy(view->tokens.sources, original->tokens.sources, (uint64_t)cut * sizeof(uint32_t));
+        parse_copy_sources(view->tokens.sources, &original->tokens, 0, cut);
         memcpy(view->tokens.flags, original->tokens.flags, cut);
-        memset(view->meanings.meanings, PARSE_MEANING_ORDINARY, view->meanings.capacity);
-        for (uint32_t i = 0; i < BUSTER_PARSE_PREDECLARED_TYPEDEFS; i += 1)
-        {
-            view->meanings.meanings[view->predeclared[i]] = PARSE_MEANING_TYPEDEF;
-        }
         // A directive between the last retained token and the first excluded token belongs to the original
         // prefix. Its insertion position can equal cut, but its complete spelling remains in original PP output.
         while (view->tokens.pragma_count < original->tokens.pragma_count && original->tokens.pragma_positions[view->tokens.pragma_count] <= cut)
@@ -329,9 +335,11 @@ static CheckRepairStatus check_repair_make(CheckRepair* repair, const Parser* or
                 written += 5;
             }
         }
-        const ParseScalarResult parsed = parse_scalar(view->tokens.kinds, view->tokens.names, view->tokens.flags, total, view->language,
-                                                      &view->meanings, &view->tree, scratch, view->diagnostics, view->diagnostic_capacity,
-                                                      &view->diagnostic_count);
+        const ParseDiagnostic* diagnostic = original->diagnostics + repair->diagnostic;
+        const bool final_body = original->completed_body_owner == original && cut == count && total == cut + 1 &&
+                                original->diagnostic_count == 1 && diagnostic->message == PARSE_MESSAGE_EXPECTED_R_BRACE &&
+                                diagnostic->token == count && view->tokens.kinds[cut] == PARSE_KIND_R_BRACE;
+        const ParseScalarResult parsed = parse_repair_tree(view, scratch, final_body ? &original->completed_body : NULL);
         repair->status = parsed.out_of_memory ? CHECK_REPAIR_RESOURCE : parsed.errors != 0 ? CHECK_REPAIR_UNAVAILABLE : CHECK_REPAIR_READY;
     }
     for (uint32_t token = cut; repair->status == CHECK_REPAIR_READY && token < total; token += 1)
@@ -478,7 +486,7 @@ static bool check_repair_input_report(const CheckRepair* repair, const CheckInpu
                                                (report->message == CHECK_INPUT_CONTINUE && kind == PARSE_KIND_CONTINUE))) ||
                  ((report->message == CHECK_INPUT_DECLARATION || report->message == CHECK_INPUT_REGISTER_NAME) && asm_name) ||
                  // An unevaluated string literal's escape sequence (#147) is its own spelling's error, whatever follows.
-                 (report->message == CHECK_INPUT_UNEVALUATED_ESCAPE && kind == PARSE_KIND_STRING) ||
+                 ((report->message == CHECK_INPUT_UNEVALUATED_ESCAPE || report->message == CHECK_INPUT_UNEVALUATED_KEPT) && kind == PARSE_KIND_STRING) ||
                  (report->message == CHECK_INPUT_RETURN && kind == PARSE_KIND_RETURN);
         // A retained ordinary malformed callee's unavailable use and declaration are both original (#2406).
         // Closing a later body cannot change that lookup; keep other availability errors outside this whitelist.
@@ -517,7 +525,7 @@ static bool check_repair_input_report(const CheckRepair* repair, const CheckInpu
             }
             result = ancestor < repair->original_end && view->tree.roles[ancestor] == PARSE_ROLE_CLOSE_BODY;
         }
-        result &= token < repair->record_begin;
+        result = (result && token < repair->record_begin) || report->member_operand;
         if (report->message == CHECK_INPUT_INCOMPLETE_MEMBER || report->message == CHECK_INPUT_INCOMPLETE_OBJECT)
         {
             uint32_t ancestor = token;

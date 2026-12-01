@@ -2,27 +2,31 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // #139's acceptance on real C (test-ir-source --passes): every function -c compiles of a set of files, prepared and
-// lowered as test-ir-source does them (ir_source_prepare), through each of #139's passes by both of its versions, whose
-// results must agree: exactly, or for value numbering semantically, as the issue sets it. Include after
+// lowered as test-ir-source does them (ir_source_prepare), through each of #139's passes and their checks below. Include after
 // ir_source_benchmark.c, with the passes, ir_lower_test.c's and ir_optimize_test.c's comparisons.
 //
 //   build/compiler test-ir-source --passes [preprocessor options] file...
 //
 // For each function, its lowered form L (both lowerings must agree, as test-ir-source requires) and L promoted, P:
-// - SROA on L with Tier 1's options (#1282's simd and flagged), vector and scalar: the same function, or the same
-//   refusal; a split function must promote.
+// - SROA on L with Tier 1's options (#1282's simd and flagged), one path since #2924: a split function must promote.
 // - #866's solver on L: the acyclic numbering against its complete-refinement oracle (IrGvnOptions.complete), which must
-//   give the same function, and against the scalar available-expression twin, which must accept the function and remove
-//   no more instructions than the partition (it doesn't see cyclic congruences): the semantic comparison, as the solver's
-//   guide has it. The numbering's result must promote.
+//   give the same function. The numbered result must promote.
 // - The optimizer on P with SCCP alone, dead-code removal alone, CFG cleanup alone and with its merges, the three, the
 //   three with the merges and Tier 1's layout and identities (c_check_tier1.c's set), value numbering with memory alone
-//   (#2718) and Tier 1's set with it, forced vector and forced scalar: the same function and the same forwarded loads.
-// - LICM on P, vector and scalar: the same function, or the same refusal.
+//   (#2718) and Tier 1's set with it (one path since #2924): the optimizer verifies its result.
+// - LICM on P (#2924: its twin is gone): its result, given to LICM again, moves nothing, since each loop's one walk
+//   reaches the fixed point of its readiness (#2979).
 // - #2755's unroller on P optimized with Tier 1's set and its truth values simplified: an unrolled function must verify
 //   with dominance (#2924: its twin is gone).
 // - The loop vectorizer (#2743) on P optimized with Tier 1's set: a changed function must go through the optimizer,
 //   whose final verification checks dominance.
+// - #3309's loop store motion on L, with every symbol listed as an object of a megabyte (the files have no emission to
+//   say which are the unit's own, and this run executes nothing): a changed function must promote, and its promotion go
+//   through the optimizer, whose final verification checks dominance.
+// - #2719's pressure policies on P as Tier 1 runs them, with the preparation of a verified input (IrLicmOptions and
+//   IrGvnOptions.validated), against the preparation that verifies it: the same function. LICM's (`hoist`) runs where
+//   Tier 1 runs it, in a function without vector or mask values that its screen (ir_licm_pressure_screen) takes; where
+//   the screen passes a function over, the verifying run must move nothing.
 // For each caller among them, the inliner on a unit of it and its direct callees among the file's functions, as the C
 // driver's expansion takes one (every function of internal linkage and #2541's general splice on, so that every such call is
 // a candidate), by both forms of the caller's runs (IrInlineOptions.add_sites: masked adds, or gathers; #2924: its scalar
@@ -50,7 +54,11 @@ typedef enum IrSourcePass
     IR_SOURCE_PASS_LICM,
     IR_SOURCE_PASS_VECTORIZE,
     IR_SOURCE_PASS_UNROLL,
+    IR_SOURCE_PASS_STORE_MOTION,
     IR_SOURCE_PASS_INLINE,
+    // #2719's pressure policies as Tier 1 runs them: LICM (Tier 1's default `hoist`) and value numbering (`+numbering`).
+    IR_SOURCE_PASS_HOIST,
+    IR_SOURCE_PASS_NUMBERING,
     IR_SOURCE_PASS_COUNT,
 } IrSourcePass;
 
@@ -68,7 +76,10 @@ static const char* const ir_source_pass_names[IR_SOURCE_PASS_COUNT] = {
     "licm",
     "vectorize",
     "unroll",
+    "store-motion",
     "inline",
+    "hoist",
+    "numbering",
 };
 
 // The optimizer's pass bits of each of its rows (IR_SOURCE_PASS_SCCP to IR_SOURCE_PASS_TIER1_MEMORY): value numbering
@@ -101,9 +112,8 @@ struct IrSourcePassTotals
     uint64_t refused[IR_SOURCE_PASS_COUNT];
     uint64_t failed[IR_SOURCE_PASS_COUNT];
     // Per pass, its total effect: SROA's split slots, GVN's removed instructions (the partition's), the optimizer rows'
-    // removed instructions, LICM's moved values and the inliner's inlined calls; and the scalar GVN twin's removals.
+    // removed instructions, LICM's moved values and the inliner's inlined calls.
     uint64_t effect[IR_SOURCE_PASS_COUNT];
-    uint64_t gvn_scalar_removed;
 };
 
 // Whether two functions are the same column for column, with every side table: the lowering's comparison and the
@@ -150,41 +160,25 @@ static void ir_source_passes_function(IrSourcePassTotals* totals, const char* fi
         options.simd = true;
         options.flagged = true;
         IrSroaResult vector = { 0 };
-        IrSroaResult scalar = { 0 };
         const IrCheck vector_check = ir_optimize_sroa(lowered, output, scratch, options, &vector);
-        options.scalar = true;
-        const IrCheck scalar_check = ir_optimize_sroa(lowered, twin, scratch, options, &scalar);
-        const bool succeeded = vector_check.error == IR_OK && scalar_check.error == IR_OK;
-        const bool same = succeeded && vector.split_slots == scalar.split_slots && vector.fields == scalar.fields && ir_source_passes_equal(&vector.function, &scalar.function);
         IrFunction split = { 0 };
-        const bool promotes = !same || ssa_ir_promote(&vector.function, promotion, scratch, &split).error == IR_OK;
-        ir_source_passes_record(totals, IR_SOURCE_PASS_SROA, file, name, vector_check, scalar_check, same, promotes, vector.split_slots != 0, vector.split_slots);
+        const bool promotes = vector_check.error != IR_OK || ssa_ir_promote(&vector.function, promotion, scratch, &split).error == IR_OK;
+        ir_source_passes_record(totals, IR_SOURCE_PASS_SROA, file, name, vector_check, vector_check, true, promotes, vector.split_slots != 0, vector.split_slots);
         arena_pop_to(output, output_mark);
-        arena_pop_to(twin, twin_mark);
         arena_pop_to(promotion, promotion_mark);
     }
-    // #866's solver, before promotion: the acyclic numbering, its exact oracle and the scalar semantic twin.
+    // #866's solver, before promotion: acyclic numbering checked against complete refinement.
     {
         IrGvnOptions options = ir_gvn_options();
         IrGvnResult vector = { 0 };
         IrGvnResult complete = { 0 };
-        IrGvnResult scalar = { 0 };
         const IrCheck vector_check = ir_optimize_gvn(lowered, output, scratch, options, &vector);
         options.complete = true;
         const IrCheck complete_check = ir_optimize_gvn(lowered, twin, scratch, options, &complete);
         const bool exact = vector_check.error == IR_OK && complete_check.error == IR_OK && ir_source_passes_equal(&vector.function, &complete.function);
-        arena_pop_to(twin, twin_mark);
-        options.complete = false;
-        options.scalar = true;
-        const IrCheck scalar_check = ir_optimize_gvn(lowered, twin, scratch, options, &scalar);
-        const bool semantic = exact && scalar_check.error == IR_OK && scalar.removed <= vector.removed;
         IrFunction numbered = { 0 };
-        const bool promotes = !semantic || ssa_ir_promote(&vector.function, promotion, scratch, &numbered).error == IR_OK;
-        // The complete oracle must refuse what the numbering refuses, and take what it takes: where they differ, its
-        // check stands for the twin's, so that the record fails.
-        const IrCheck oracle = complete_check.error == vector_check.error ? scalar_check : complete_check;
-        ir_source_passes_record(totals, IR_SOURCE_PASS_GVN, file, name, vector_check, oracle, semantic, promotes, vector.removed != 0, vector.removed);
-        totals->gvn_scalar_removed += vector_check.error == IR_OK && scalar_check.error == IR_OK ? scalar.removed : 0;
+        const bool promotes = !exact || ssa_ir_promote(&vector.function, promotion, scratch, &numbered).error == IR_OK;
+        ir_source_passes_record(totals, IR_SOURCE_PASS_GVN, file, name, vector_check, complete_check, exact, promotes, vector.removed != 0, vector.removed);
         arena_pop_to(output, output_mark);
         arena_pop_to(twin, twin_mark);
         arena_pop_to(promotion, promotion_mark);
@@ -194,37 +188,60 @@ static void ir_source_passes_function(IrSourcePassTotals* totals, const char* fi
     {
         IrOptimizeOptions options = ir_optimize_options();
         options.passes = ir_source_pass_optimizer[row];
-        options.path = BUSTER_IR_OPTIMIZE_VECTOR;
         IrOptimizeResult vector = { 0 };
-        IrOptimizeResult scalar = { 0 };
         const IrCheck vector_check = ir_optimize(promoted, output, scratch, options, &vector);
-        options.path = BUSTER_IR_OPTIMIZE_SCALAR;
-        const IrCheck scalar_check = ir_optimize(promoted, twin, scratch, options, &scalar);
-        const bool same = vector_check.error == IR_OK && scalar_check.error == IR_OK && vector.folded == scalar.folded &&
-                          vector.removed_instructions == scalar.removed_instructions && vector.removed_blocks == scalar.removed_blocks &&
-                          vector.merged_blocks == scalar.merged_blocks && vector.forwarded_loads == scalar.forwarded_loads &&
-                          ir_source_passes_equal(&vector.function, &scalar.function);
         const bool changed = vector.folded != 0 || vector.removed_instructions != 0 || vector.removed_blocks != 0 || vector.forwarded_loads != 0;
         // The merges' row counts its merged blocks, value numbering with memory's its forwarded loads; the others their
         // removed instructions.
         const IrSourcePass pass = (IrSourcePass)(IR_SOURCE_PASS_SCCP + row);
         const uint64_t effect = pass == IR_SOURCE_PASS_MERGE ? vector.merged_blocks : pass >= IR_SOURCE_PASS_MEMORY ? vector.forwarded_loads : vector.removed_instructions;
-        ir_source_passes_record(totals, (IrSourcePass)(IR_SOURCE_PASS_SCCP + row), file, name, vector_check, scalar_check, same, true, changed, effect);
+        ir_source_passes_record(totals, (IrSourcePass)(IR_SOURCE_PASS_SCCP + row), file, name, vector_check, vector_check, true, true, changed, effect);
+        arena_pop_to(output, output_mark);
+    }
+    // LICM on the promoted function. Its result, given to LICM again, moves nothing: each loop's one walk reached the
+    // fixed point of its readiness (#2979).
+    {
+        IrLicmResult moved = { 0 };
+        const IrCheck check = ir_optimize_licm(promoted, output, scratch, ir_licm_options(), &moved);
+        IrLicmResult again = { 0 };
+        const bool settled = check.error != IR_OK || (ir_optimize_licm(&moved.function, twin, scratch, ir_licm_options(), &again).error == IR_OK && again.moved == 0);
+        ir_source_passes_record(totals, IR_SOURCE_PASS_LICM, file, name, check, check, settled, true, moved.moved != 0, moved.moved);
         arena_pop_to(output, output_mark);
         arena_pop_to(twin, twin_mark);
     }
-    // LICM on the promoted function.
+    // #2719's LICM under the pressure policy, as Tier 1 runs it (the screen, then the verified input's preparation), against
+    // the verifying preparation on every function without vector or mask values: the same function, and nothing moved
+    // where the screen passes the function over.
+    if (!ir_function_has_simd(promoted))
     {
         IrLicmOptions options = ir_licm_options();
-        IrLicmResult vector = { 0 };
-        IrLicmResult scalar = { 0 };
-        const IrCheck vector_check = ir_optimize_licm(promoted, output, scratch, options, &vector);
-        // The per-loop walk against its whole-function oracle, the worklist's fixed point (#2979).
-        options.whole = true;
-        options.scalar = true;
-        const IrCheck scalar_check = ir_optimize_licm(promoted, twin, scratch, options, &scalar);
-        const bool same = vector_check.error == IR_OK && scalar_check.error == IR_OK && vector.moved == scalar.moved && ir_source_passes_equal(&vector.function, &scalar.function);
-        ir_source_passes_record(totals, IR_SOURCE_PASS_LICM, file, name, vector_check, scalar_check, same, true, vector.moved != 0, vector.moved);
+        options.pressure = true;
+        IrLicmResult checked = { 0 };
+        const IrCheck checked_check = ir_optimize_licm(promoted, twin, scratch, options, &checked);
+        const bool screened = ir_licm_pressure_screen(promoted, scratch);
+        options.validated = true;
+        IrLicmResult trusted = { 0 };
+        const IrCheck trusted_check = screened ? ir_optimize_licm(promoted, output, scratch, options, &trusted) : checked_check;
+        const bool same = screened ? trusted_check.error == IR_OK && checked_check.error == IR_OK && trusted.moved == checked.moved &&
+                                         ir_source_passes_equal(&trusted.function, &checked.function) :
+                                     checked_check.error != IR_OK || checked.moved == 0;
+        ir_source_passes_record(totals, IR_SOURCE_PASS_HOIST, file, name, trusted_check, checked_check, same, true, screened && trusted.moved != 0, screened ? trusted.moved : 0);
+        arena_pop_to(output, output_mark);
+        arena_pop_to(twin, twin_mark);
+    }
+    // #2719's value numbering under the pressure policy on the promoted function, with the verified input's preparation
+    // and with the verifying one: the same function.
+    {
+        IrGvnOptions options = ir_gvn_options();
+        options.pressure = true;
+        IrGvnResult checked = { 0 };
+        const IrCheck checked_check = ir_optimize_gvn(promoted, twin, scratch, options, &checked);
+        options.validated = true;
+        IrGvnResult trusted = { 0 };
+        const IrCheck trusted_check = ir_optimize_gvn(promoted, output, scratch, options, &trusted);
+        const bool same = trusted_check.error == IR_OK && checked_check.error == IR_OK && trusted.removed == checked.removed &&
+                          ir_source_passes_equal(&trusted.function, &checked.function);
+        ir_source_passes_record(totals, IR_SOURCE_PASS_NUMBERING, file, name, trusted_check, checked_check, same, true, trusted.removed != 0, trusted.removed);
         arena_pop_to(output, output_mark);
         arena_pop_to(twin, twin_mark);
     }
@@ -272,6 +289,34 @@ static void ir_source_passes_function(IrSourcePassTotals* totals, const char* fi
         ir_source_passes_record(totals, IR_SOURCE_PASS_UNROLL, file, name, vector_check, vector_check, verified, true, vector.outcomes[IR_UNROLL_UNROLLED] != 0, vector.copies);
         arena_pop_to(output, output_mark);
         arena_pop_to(twin, twin_mark);
+    }
+    // #3309's loop store motion on the lowered function, every symbol listed. A changed function must promote and its
+    // promotion go through the optimizer (Tier 1's set), whose final verification checks dominance. Its effect is the
+    // keys moved.
+    {
+        const uint64_t scratch_mark = scratch->length;
+        const uint32_t symbols = source->symbol_count <= (UINT32_C(1) << 24) ? source->symbol_count : 0;
+        uint32_t* listed = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)symbols + 1);
+        for (uint32_t k = 0; listed != 0 && k < symbols; k += 1)
+        {
+            listed[k] = UINT32_C(1) << 20;
+        }
+        IrStoreMotionOptions options = ir_store_motion_options();
+        options.symbol_bytes = listed;
+        options.symbol_count = listed != 0 ? symbols : 0;
+        IrStoreMotionResult moved = { 0 };
+        const IrCheck check = ir_store_motion(lowered, &options, output, scratch, &moved);
+        IrFunction taken = { 0 };
+        IrOptimizeOptions cleanup = ir_optimize_options();
+        cleanup.passes = ir_source_pass_optimizer[IR_SOURCE_PASS_TIER1 - IR_SOURCE_PASS_SCCP];
+        IrOptimizeResult cleaned = { 0 };
+        const bool promotes = check.error != IR_OK || !moved.changed ||
+                              (ssa_ir_promote(&moved.function, promotion, scratch, &taken).error == IR_OK && ir_optimize(&taken, twin, scratch, cleanup, &cleaned).error == IR_OK);
+        ir_source_passes_record(totals, IR_SOURCE_PASS_STORE_MOTION, file, name, check, check, true, promotes, moved.changed, moved.keys[IR_STORE_MOTION_KEY_MOVED]);
+        arena_pop_to(output, output_mark);
+        arena_pop_to(twin, twin_mark);
+        arena_pop_to(promotion, promotion_mark);
+        arena_pop_to(scratch, scratch_mark);
     }
 }
 
@@ -509,7 +554,6 @@ static int run_ir_source_passes_tests(int count, char** arguments)
                    totals.ran[pass], totals.changed[pass], totals.refused[pass], totals.failed[pass], totals.effect[pass]);
             failed += totals.failed[pass];
         }
-        printf("ir-source-passes: gvn-scalar removed=%" PRIu64 " (the partition's: %" PRIu64 ")\n", totals.gvn_scalar_removed, totals.effect[IR_SOURCE_PASS_GVN]);
     }
     else
     {
@@ -529,11 +573,10 @@ static int run_ir_source_passes_tests(int count, char** arguments)
     return passed ? 0 : 1;
 }
 
-// #139's compile time per pass for both versions (benchmark-ir-source --passes): the files' functions prepared as
+// #139's compile time per pass (benchmark-ir-source --passes): the files' functions prepared as
 // test-ir-source --passes prepares them, each lowered (L) and promoted (P) once outside the time, and each caller's
-// inlining unit built once; then each pass by its vector and its scalar version over the whole corpus (by its one version,
-// where #2924 left one: the inliner, the unroller, the loop vectorizer and value numbering with memory alone), in
-// BUSTER_TIER0_BENCHMARK_PASSES passes that alternate which of the pair runs first, after a warm-up of each. The passes
+// inlining unit built once. Each public pass runs once per function after warm-up. The pressure policies use
+// Tier 1's verified input preparation and hoisting screen. The passes
 // take the inputs --tier1's pipeline gives them: SROA (Tier 1's options), #866's solver and the inliner the lowered form,
 // the optimizer's rows and LICM the promoted one (the driver's optimizer and LICM take it after the wide integers' halves,
 // truth simplification, threading and if-conversion, which leave most functions as they are). Each run includes what
@@ -563,11 +606,15 @@ struct IrSourcePassCorpus
     uint64_t instructions;
     uint64_t promoted_instructions;
     uint64_t failures;
+    // Loop store motion's list for the corpus (#3309): every symbol below `symbol_count`, the files' largest bound, an
+    // object of a megabyte.
+    uint32_t* listed;
+    uint32_t symbol_count;
 };
 
 // One run of `pass` by one version over the corpus; the output put back after each function. Returns its reading, with
 // the functions it refused (the preparation keeps only the inliner units that the inliner takes).
-static Tier0BenchmarkReading ir_source_passes_run(IrSourcePass pass, bool scalar, const IrSourcePassCorpus* corpus, Arena* output, Arena* scratch, Tier0BenchmarkCounters counters)
+static Tier0BenchmarkReading ir_source_passes_run(IrSourcePass pass, const IrSourcePassCorpus* corpus, Arena* output, Arena* scratch, Tier0BenchmarkCounters counters)
 {
     uint32_t failures = 0;
     const uint64_t mark = output->length;
@@ -581,23 +628,19 @@ static Tier0BenchmarkReading ir_source_passes_run(IrSourcePass pass, bool scalar
             IrSroaOptions options = ir_sroa_options();
             options.simd = true;
             options.flagged = true;
-            options.scalar = scalar;
             IrSroaResult result = { 0 };
             check = ir_optimize_sroa(&corpus->lowered[f], output, scratch, options, &result);
         }
         else if (pass == IR_SOURCE_PASS_GVN)
         {
             IrGvnOptions options = ir_gvn_options();
-            options.scalar = scalar;
             IrGvnResult result = { 0 };
             check = ir_optimize_gvn(&corpus->lowered[f], output, scratch, options, &result);
         }
         else if (pass == IR_SOURCE_PASS_LICM)
         {
-            IrLicmOptions options = ir_licm_options();
-            options.scalar = scalar;
             IrLicmResult result = { 0 };
-            check = ir_optimize_licm(&corpus->promoted[f], output, scratch, options, &result);
+            check = ir_optimize_licm(&corpus->promoted[f], output, scratch, ir_licm_options(), &result);
         }
         else if (pass == IR_SOURCE_PASS_VECTORIZE)
         {
@@ -614,6 +657,33 @@ static Tier0BenchmarkReading ir_source_passes_run(IrSourcePass pass, bool scalar
             IrUnrollResult result = { 0 };
             check = ir_optimize_unroll(&corpus->promoted[f], output, scratch, options, &result);
         }
+        else if (pass == IR_SOURCE_PASS_STORE_MOTION)
+        {
+            IrStoreMotionOptions options = ir_store_motion_options();
+            options.symbol_bytes = corpus->listed;
+            options.symbol_count = corpus->symbol_count;
+            IrStoreMotionResult result = { 0 };
+            check = ir_store_motion(&corpus->lowered[f], &options, output, scratch, &result);
+        }
+        else if (pass == IR_SOURCE_PASS_HOIST)
+        {
+            // As Tier 1 runs it (#2719): in a function without vector or mask values that its screen takes, with the
+            // verified input's preparation.
+            IrLicmOptions options = ir_licm_options();
+            options.pressure = true;
+            options.validated = true;
+            IrLicmResult result = { 0 };
+            const IrFunction* function = &corpus->promoted[f];
+            check = !ir_function_has_simd(function) && ir_licm_pressure_screen(function, scratch) ? ir_optimize_licm(function, output, scratch, options, &result) : check;
+        }
+        else if (pass == IR_SOURCE_PASS_NUMBERING)
+        {
+            IrGvnOptions options = ir_gvn_options();
+            options.pressure = true;
+            options.validated = true;
+            IrGvnResult result = { 0 };
+            check = ir_optimize_gvn(&corpus->promoted[f], output, scratch, options, &result);
+        }
         else if (pass == IR_SOURCE_PASS_INLINE)
         {
             IrInlineOptions options = ir_inline_options();
@@ -626,7 +696,6 @@ static Tier0BenchmarkReading ir_source_passes_run(IrSourcePass pass, bool scalar
         {
             IrOptimizeOptions options = ir_optimize_options();
             options.passes = ir_source_pass_optimizer[pass - IR_SOURCE_PASS_SCCP];
-            options.path = scalar ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
             IrOptimizeResult result = { 0 };
             check = ir_optimize(&corpus->promoted[f], output, scratch, options, &result);
         }
@@ -793,6 +862,7 @@ static int run_ir_source_passes_benchmark(int count, char** arguments)
             const bool lowers = ir_lower_typed_target(source->function, source->result_type, source->symbol_count, source->target_features, &kept, &scratch, lowered).error == IR_OK;
             const bool promotes = lowers && ssa_ir_promote(lowered, &kept_promoted, &scratch, &corpus.promoted[corpus.count]).error == IR_OK;
             corpus.failures += !promotes;
+            corpus.symbol_count = source->symbol_count <= (UINT32_C(1) << 24) && source->symbol_count > corpus.symbol_count ? source->symbol_count : corpus.symbol_count;
             corpus.instructions += lowers ? lowered->instruction_count : 0;
             corpus.promoted_instructions += promotes ? corpus.promoted[corpus.count].instruction_count : 0;
             corpus.count += 1;
@@ -808,6 +878,12 @@ static int run_ir_source_passes_benchmark(int count, char** arguments)
         arena_pop_to(&lowered_arena, 0);
         arena_pop_to(&arena, 0);
     }
+    corpus.listed = valid ? BUSTER_ARENA_PUSH_ARRAY(&tables, uint32_t, (uint64_t)corpus.symbol_count + 1) : 0;
+    for (uint32_t k = 0; corpus.listed != 0 && k < corpus.symbol_count; k += 1)
+    {
+        corpus.listed[k] = UINT32_C(1) << 20;
+    }
+    corpus.symbol_count = corpus.listed != 0 ? corpus.symbol_count : 0;
     bool reported = false;
     if (valid && corpus.failures == 0 && corpus.count != 0)
     {
@@ -826,34 +902,23 @@ static int run_ir_source_passes_benchmark(int count, char** arguments)
             {
                 continue;
             }
-            double values[2][3][BUSTER_TIER0_BENCHMARK_PASSES];
-            memset(values, 0, sizeof(values));
-            // The inliner, the unroller, the loop vectorizer and value numbering with memory alone have one path (#2924):
-            // timed once.
-            const uint32_t versions = pass == IR_SOURCE_PASS_VECTORIZE || pass == IR_SOURCE_PASS_UNROLL || pass == IR_SOURCE_PASS_INLINE || pass == IR_SOURCE_PASS_MEMORY ? 1 : 2;
-            for (uint32_t version = 0; version < versions; version += 1)
-            {
-                failed += ir_source_passes_run((IrSourcePass)pass, version != 0, &corpus, &output, &scratch, counters).failures;
-            }
+            double values[3][BUSTER_TIER0_BENCHMARK_PASSES] = { 0 };
+            failed += ir_source_passes_run((IrSourcePass)pass, &corpus, &output, &scratch, counters).failures;
             for (uint32_t round = 0; round < BUSTER_TIER0_BENCHMARK_PASSES && failed == 0; round += 1)
             {
-                for (uint32_t turn = 0; turn < versions; turn += 1)
-                {
-                    const uint32_t version = (round & 1) != 0 && versions == 2 ? 1 - turn : turn;
-                    const Tier0BenchmarkReading taken = ir_source_passes_run((IrSourcePass)pass, version != 0, &corpus, &output, &scratch, counters);
-                    failed += taken.failures;
-                    values[version][0][round] = (double)taken.nanoseconds;
-                    values[version][1][round] = (double)taken.cycles;
-                    values[version][2][round] = (double)taken.instructions;
-                }
+                const Tier0BenchmarkReading taken = ir_source_passes_run((IrSourcePass)pass, &corpus, &output, &scratch, counters);
+                failed += taken.failures;
+                values[0][round] = (double)taken.nanoseconds;
+                values[1][round] = (double)taken.cycles;
+                values[2][round] = (double)taken.instructions;
             }
-            for (uint32_t version = 0; version < versions && failed == 0; version += 1)
+            if (failed == 0)
             {
-                const double ns = tier0_benchmark_median(values[version][0]);
-                const double cycles = tier0_benchmark_median(values[version][1]);
-                const double instructions = tier0_benchmark_median(values[version][2]);
+                const double ns = tier0_benchmark_median(values[0]);
+                const double cycles = tier0_benchmark_median(values[1]);
+                const double instructions = tier0_benchmark_median(values[2]);
                 const double r = (double)corpus.instructions;
-                printf("%-12s %-7s %12.3f %12.3f %12.3f %12.3f %8.2f\n", ir_source_pass_names[pass], versions == 1 ? "one" : version == 0 ? "vector" : "scalar", ns / 1e6, ns / r, cycles / r, instructions / r,
+                printf("%-12s %-7s %12.3f %12.3f %12.3f %12.3f %8.2f\n", ir_source_pass_names[pass], "one", ns / 1e6, ns / r, cycles / r, instructions / r,
                        cycles != 0 ? instructions / cycles : 0.0);
             }
         }
@@ -877,7 +942,7 @@ static int run_ir_source_passes_benchmark(int count, char** arguments)
     }
     else
     {
-        fprintf(stderr, "usage: compiler benchmark-ir-source --passes [--only sroa|gvn|sccp|dce|cfg|merge|optimizer|tier1|licm|inline|memory|tier1-memory] [preprocessor options] file...\n");
+        fprintf(stderr, "usage: compiler benchmark-ir-source --passes [--only sroa|gvn|sccp|dce|cfg|merge|optimizer|tier1|licm|inline|memory|tier1-memory|vectorize|unroll|store-motion|hoist|numbering] [preprocessor options] file...\n");
     }
     arena_release(&scratch);
     arena_release(&output);

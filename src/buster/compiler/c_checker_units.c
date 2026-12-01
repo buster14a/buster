@@ -66,6 +66,7 @@ struct CheckUnitsUnit
     const char* path;
     CheckDriverInputKind kind;
     bool preprocessed;
+    bool probed;
     uint64_t bytes;
     const char* object;
     int status;
@@ -112,6 +113,13 @@ struct CheckUnitsMemory
     uint32_t most;
 };
 
+// What --time-stages reports of the lanes' root images (#3070): how many were captured, how many units started from
+// one, and how many times one was dropped (PPRoot).
+#define CHECK_UNITS_ROOT_CAPTURES 0
+#define CHECK_UNITS_ROOT_RESUMES 1
+#define CHECK_UNITS_ROOT_DROPS 2
+#define CHECK_UNITS_ROOT_COUNTS 3
+
 // A lane's state, which its units take turns with: the intern table and the file cache they preprocess with, a unit's
 // preprocessor, parser, memory and function lanes, the memory of the links it keeps, the pool of the arenas its units
 // release (arena_pool), and the part of the run's memory it holds (CheckUnitsMemory).
@@ -133,6 +141,8 @@ struct CheckUnitsLane
     ArenaPool pool;
     CheckUnitsMemory* memory;
     uint64_t held;
+    // Estimated bytes of the current unit within held (check_units_admit).
+    uint64_t unit_need;
     // The run whose units the lane takes, which tells its unit's checker whether a unit is left to take
     // (check_units_discard_huge), and the lane's units whose checker gave its scratch's pages back in whole huge pages,
     // for one (--shared-parts' report).
@@ -145,6 +155,13 @@ struct CheckUnitsLane
     bool attested_tried;
     // Its counts, kept past the state's close for --time-stages' report (check_attested_summary).
     uint64_t attested_counts[CHECK_ATTESTED_SUMMARY];
+    // The lane's root image (#3070, PPRoot): its preprocessor's state after the predefines and the command line's -D and
+    // -U, captured by its first unit, which its later units start from, and the preprocessor's arenas, which they give
+    // back at their release. Made with the lane's memory and released with it; null with --root-image=off, or where it
+    // couldn't be reserved, and then every unit starts and releases its preprocessor as a command of one unit does.
+    PPRoot* root;
+    // Its counts, kept past its release for --time-stages' report (check_units_root_counts).
+    uint64_t root_counts[CHECK_UNITS_ROOT_COUNTS];
 };
 
 #include "c_driver_mixed.c"
@@ -154,6 +171,7 @@ typedef struct CheckUnitsRun CheckUnitsRun;
 struct CheckUnitsRun
 {
     const CheckDriverCommand* command;
+    const PPSearchDirectories* search;
     CheckUnitsUnit* units;
     uint32_t count;
     // The units' indices, costliest first.
@@ -344,6 +362,7 @@ static bool check_units_keep(CheckUnitsKept* kept, const Link* link, const Check
         memcpy(copy->priorities.priority + 1, link->priorities.priority + 1, ((uint64_t)priorities - 1) * sizeof(*link->priorities.priority));
         copy->names.count = names;
         copy->atoms.count = atoms;
+        copy->has_section_names = link->has_section_names;
         copy->symbols.count = symbols;
         copy->fixups.count = fixups;
         copy->fixups.wide_count = wides;
@@ -356,7 +375,7 @@ static bool check_units_keep(CheckUnitsKept* kept, const Link* link, const Check
             const uint32_t object = program->symbol_objects[s];
             const uint32_t declaration = object < program->object_count ? program->object_declarations[object] : BUSTER_CHECK_NONE;
             const bool undefined = link->symbols.atom[symbol] == 0 && (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-            kept->system[symbol] = undefined && declaration < parser->tokens.count && check_lazy_system(pp, parser->tokens.sources[declaration]);
+            kept->system[symbol] = undefined && declaration < parser->tokens.count && check_lazy_system(pp, parse_source_index(&parser->tokens, declaration));
         }
     }
     kept->debug = (ObjectDebug){ 0 };
@@ -1051,7 +1070,7 @@ static bool check_units_merge(Link* link, const CheckUnitsUnit* units, uint32_t 
     }
     const bool symbols_added = valid;
     // Every symbol of the program's exists: the runtime joins now, before the program's atoms.
-    if (valid && !bind_begin(binding->bind, link, binding->runtime, binding->path, bytes, count, binding->arena))
+    if (valid && !check_program_bind_begin(binding, link, bytes, count))
     {
         const NameId name = binding->bind->name;
         if (name != 0 && name < link->names.count)
@@ -1767,7 +1786,7 @@ static void check_units_merge_lane(void* argument)
         }
         merge->symbols_added = merge->valid;
         CheckProgramBinding* binding = merge->binding;
-        if (merge->valid && !bind_begin(binding->bind, link, binding->runtime, binding->path, merge->bytes, count, binding->arena))
+        if (merge->valid && !check_program_bind_begin(binding, link, merge->bytes, count))
         {
             const NameId name = binding->bind->name;
             if (name != 0 && name < link->names.count)
@@ -1785,6 +1804,7 @@ static void check_units_merge_lane(void* argument)
         {
             const Link* unit = &units[u].kept.link;
             const LinkCapacity kept = check_units_selected_counts(&merge->selection, u, unit);
+            link->has_section_names |= unit->has_section_names;
             merge->atom_base[u] = atom_at;
             merge->fixup_base[u] = fixup_at;
             merge->wide_base[u] = wide_at;
@@ -2123,6 +2143,24 @@ static uint64_t check_units_estimate(uint32_t tokens)
     return (uint64_t)tokens * BUSTER_CHECK_UNITS_TOKEN_BYTES + BUSTER_CHECK_UNITS_UNIT_BYTES;
 }
 
+// A lane admits its largest unit so far. While a smaller one runs, reuse up to four huge pages of
+// scratch out of the difference already charged to this lane. Round down so that the discard's
+// whole-page boundary fits that credit too. A waiting lane gets the usual release.
+static uint64_t check_units_scratch_floor(const CheckUnitsLane* lane)
+{
+    uint64_t floor = 0;
+    if (lane != NULL && lane->held > lane->unit_need && lane->held <= lane->memory->limit &&
+        __atomic_load_n(&lane->memory->waiting, __ATOMIC_ACQUIRE) == 0)
+    {
+        const uint64_t spare = lane->held - lane->unit_need;
+        const uint64_t limit = 4 * BUSTER_ARENA_HUGE_PAGE_BYTES;
+        const uintptr_t base = (uintptr_t)lane->scratch.base;
+        const uintptr_t end = (base + (spare < limit ? spare : limit)) & ~(BUSTER_ARENA_HUGE_PAGE_BYTES - 1);
+        floor = end > base ? end - base : 0;
+    }
+    return floor;
+}
+
 // Takes `need` bytes of the run's memory for a lane that holds `held` of it, in place of those: true if they fit beside
 // what the other lanes hold, or no other lane holds any.
 static bool check_units_memory_take(CheckUnitsMemory* memory, uint64_t held, uint64_t need)
@@ -2190,6 +2228,7 @@ static void check_units_admit(CheckUnitsLane* lane, uint32_t tokens)
         __atomic_sub_fetch(&memory->waiting, 1, __ATOMIC_ACQ_REL);
     }
     lane->held = memory != NULL && need > lane->held ? need : lane->held;
+    lane->unit_need = need;
 }
 
 // The lanes' setup: the intern table and the file cache a lane's units share, the arenas they take turns with, and the
@@ -2202,13 +2241,41 @@ static bool check_units_lane_ready(CheckUnitsLane* lane, const CheckDriverComman
         lane->arena = arena_reserve(1ull << 36);
         lane->scratch = arena_reserve(1ull << 36);
         lane->output = arena_reserve(1ull << 36);
-        lane->kept = lane->kept.base != 0 ? lane->kept : arena_reserve(1ull << 36);
-        lane->kept_bytes = lane->kept_bytes.base != 0 ? lane->kept_bytes : arena_reserve(1ull << 36);
-        lane->ready = lane->arena.base != 0 && lane->scratch.base != 0 && lane->output.base != 0 && lane->kept.base != 0 && lane->kept_bytes.base != 0 &&
+        // Only a link's bytes and metadata, or a unit's deferred dependency output, outlive the unit.
+        const bool keep = command->link || command->options.dependencies.enabled;
+        if (keep && lane->kept.base == NULL)
+        {
+            lane->kept = arena_reserve(1ull << 36);
+        }
+        if (command->link && lane->kept_bytes.base == NULL)
+        {
+            lane->kept_bytes = arena_reserve(1ull << 36);
+        }
+        lane->ready = lane->arena.base != NULL && lane->scratch.base != NULL && lane->output.base != NULL &&
+                      (!keep || lane->kept.base != NULL) && (!command->link || lane->kept_bytes.base != NULL) &&
                       intern_initialize(&lane->identifiers) && file_cache_initialize(&lane->cache, &lane->identifiers, pp_prepare_options(&command->options));
         lane->failed = !lane->ready;
+        // Its root image, which a lane does without (#3070); --poison-arenas checks what it keeps after each unit.
+        lane->root = lane->ready && command->root_image ? pp_root_make() : NULL;
+        if (lane->root != NULL)
+        {
+            lane->root->verify = command->poison_arenas;
+            lane->root->poison = command->poison_arenas ? BUSTER_CHECK_UNITS_POISON : 0;
+        }
     }
     return lane->ready;
+}
+
+// Adds the lane's root's counts to `counts` (CHECK_UNITS_ROOT_*), if it has one.
+static void check_units_root_counts(const CheckUnitsLane* lane, uint64_t* counts)
+{
+    const PPRoot* root = lane->root;
+    if (root != NULL)
+    {
+        counts[CHECK_UNITS_ROOT_CAPTURES] += root->captures;
+        counts[CHECK_UNITS_ROOT_RESUMES] += root->resumes;
+        counts[CHECK_UNITS_ROOT_DROPS] += root->drops;
+    }
 }
 
 // A lane's memory that the link doesn't read, its file cache, intern table, three arenas and its functions' lane 0's
@@ -2221,6 +2288,10 @@ static bool check_units_lane_ready(CheckUnitsLane* lane, const CheckDriverComman
 // Then it gives back what it held of the run's memory (check_units_memory_give).
 static void check_units_lane_release(CheckUnitsLane* lane)
 {
+    // The root's image names the table's ids and the cache's records: before them.
+    check_units_root_counts(lane, lane->root_counts);
+    pp_root_release(lane->root);
+    lane->root = NULL;
     file_cache_release(&lane->cache);
     intern_release(&lane->identifiers);
     check_attested_summary(lane->attested, lane->attested_counts);
@@ -2253,6 +2324,7 @@ static void check_units_lane_functions(const CheckUnitsRun* run, CheckUnitsLane*
         .tier1_no_lifetimes = command->tier1_no_lifetimes,
         .tier1_no_inline = command->tier1_no_inline,
         .tier1_no_hold = command->tier1_no_hold,
+        .assembly = command->assembly,
         .tier0_no_inline = command->tier0_no_inline,
         .tier0_no_hold = command->tier0_no_hold,
         .tier0_inline_shapes = command->tier0_inline_shapes,
@@ -2297,8 +2369,13 @@ static void check_units_compile(const CheckUnitsRun* run, CheckUnitsLane* lane, 
     {
         PPOptions options = command->options;
         options.files = &lane->cache;
+        options.search = run->search;
+        options.probed_input = unit->probed ? unit->path : NULL;
         options.diagnostics = errors;
         options.preprocessed = unit->preprocessed;
+        // The lane's root image (#3070): its units' options are the command's but for the three above, the only ones
+        // PPOptions.root lets differ.
+        options.root = lane->root;
         unit->kept = (CheckUnitsKept){ .arena = &lane->kept, .bytes = &lane->kept_bytes };
         check_units_lane_functions(run, lane, errors, lane->functions.arenas[0].scratch);
         lane->memory = run->memory;
@@ -2345,6 +2422,14 @@ static void check_units_compile(const CheckUnitsRun* run, CheckUnitsLane* lane, 
             }
         }
         arena_small_floor = 0;
+        // --poison-arenas' check of what the lane's root keeps (PPRoot.verify): a difference from its image fails the unit.
+        if (lane->root != NULL && lane->root->mismatches != 0)
+        {
+            fprintf(errors, "fatal error: the preprocessor's kept state differs from its root image (%u places): %s\n", lane->root->mismatches, lane->root->mismatch);
+            lane->root->mismatches = 0;
+            unit->status = 1;
+            unit->fatal = true;
+        }
         // The unit's helper plan into the command's report (#1059), which the other lanes' units add to too.
         if (command->helper_report != NULL)
         {
@@ -2413,6 +2498,7 @@ static void check_units_compile(const CheckUnitsRun* run, CheckUnitsLane* lane, 
             __atomic_fetch_add(&report->licm_moved, unit_report->licm_moved, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->sroa_split, unit_report->sroa_split, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->gvn_removed, unit_report->gvn_removed, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&report->value_tables, unit_report->value_tables, __ATOMIC_RELAXED);
             for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_VECTORIZE_COUNTS; k += 1)
             {
                 __atomic_fetch_add(&report->vectorize[k], unit_report->vectorize[k], __ATOMIC_RELAXED);
@@ -2424,6 +2510,10 @@ static void check_units_compile(const CheckUnitsRun* run, CheckUnitsLane* lane, 
             __atomic_fetch_add(&report->unroll_copies, unit_report->unroll_copies, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->unroll_reductions, unit_report->unroll_reductions, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->unroll_added, unit_report->unroll_added, __ATOMIC_RELAXED);
+            for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS; k += 1)
+            {
+                __atomic_fetch_add(&report->store_motion[k], unit_report->store_motion[k], __ATOMIC_RELAXED);
+            }
         }
         check_program_lanes_settle(&lane->functions);
         Arena* arenas[] = { &lane->output, &lane->scratch, &lane->arena, &lane->functions.arenas[0].scratch };
@@ -2468,6 +2558,8 @@ static void check_units_lane(void* argument)
     CheckUnitsRun* run = argument;
     const uint32_t index = lane_index();
     CheckUnitsLane* lane = run->lanes + index;
+    // The thread's own pool, if any, back after the lane's (a test's in-process runs keep one, #2658).
+    ArenaPool* const caller_pool = arena_pool;
     arena_pool = &lane->pool;
     for (uint64_t taken = lane_take(run->count); taken < run->count; taken = lane_take(run->count))
     {
@@ -2498,7 +2590,7 @@ static void check_units_lane(void* argument)
         check_units_memory_return(lane);
         __atomic_add_fetch(&run->kept, 1, __ATOMIC_RELAXED);
     }
-    arena_pool = 0;
+    arena_pool = caller_pool;
     // No unit left to take: the lane takes the parts of the units' emissions still running (#777), alone in its group as
     // a unit is, until no lane takes units. The parts it takes run on their sharing lane's arenas, not its own.
     if (run->board != NULL)
@@ -2510,9 +2602,9 @@ static void check_units_lane(void* argument)
     }
 }
 
-// The units' objects' names, -c's (check_driver_object_name's), into `units`; false, after saying why, if two units'
-// are the same, which would write one file twice, or without room for them.
-static bool check_units_objects(CheckUnitsUnit* units, uint32_t count, Arena* arena)
+// The units' objects' names, -c's (check_driver_object_name's, with `extension`: -S's are ".s"), into `units`; false,
+// after saying why, if two units' are the same, which would write one file twice, or without room for them.
+static bool check_units_objects(CheckUnitsUnit* units, uint32_t count, const char* extension, Arena* arena)
 {
     uint64_t slots = 16;
     while (slots < 2 * (uint64_t)count)
@@ -2532,7 +2624,7 @@ static bool check_units_objects(CheckUnitsUnit* units, uint32_t count, Arena* ar
         {
             continue;
         }
-        units[u].object = check_driver_object_name(arena, units[u].path);
+        units[u].object = check_driver_object_name(arena, units[u].path, extension);
         reserved = units[u].object != NULL;
         const uint64_t length = reserved ? strlen(units[u].object) : 0;
         uint64_t slot = reserved ? link_hash((const uint8_t*)units[u].object, length) & (slots - 1) : 0;
@@ -2643,31 +2735,36 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
         // The units in the command line's order, and their costs, their sizes: each a key whose high half is its cost
         // inverted, so that the stable sort puts the costliest first, the command line's order among equals.
         memset(units, 0, (uint64_t)count * sizeof(*units));
+        uint32_t preprocessing_units = 0;
         for (uint32_t u = 0; u < count; u += 1)
         {
-            struct stat status;
-            const uint64_t size = stat(inputs[u], &status) == 0 && status.st_size > 0 ? (uint64_t)status.st_size : 0;
+            uint64_t size;
+            if (command->inputs != NULL && command->inputs[u].probed)
+            {
+                size = command->inputs[u].size;
+                units[u].probed = true;
+            }
+            else
+            {
+                struct stat status;
+                size = stat(inputs[u], &status) == 0 && status.st_size > 0 ? (uint64_t)status.st_size : 0;
+            }
             const uint32_t cost = size < UINT32_MAX ? (uint32_t)size : UINT32_MAX - 1;
             units[u].path = inputs[u];
             units[u].kind = command->inputs != NULL ? command->inputs[u].kind : CHECK_DRIVER_INPUT_C;
             units[u].preprocessed = command->inputs != NULL && command->inputs[u].preprocessed;
+            preprocessing_units += units[u].kind == CHECK_DRIVER_INPUT_C || units[u].kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP;
             units[u].bytes = units[u].kind != CHECK_DRIVER_INPUT_LINK ? size : 0;
             keys[u] = (uint64_t)(UINT32_MAX - cost) << 32 | u;
         }
-        const uint64_t* sorted = c_bindings_sort(keys, sorting, count, !command->scalar, UINT32_MAX);
+        const uint64_t* sorted = c_bindings_sort(keys, sorting, count, UINT32_MAX);
         for (uint32_t i = 0; i < count; i += 1)
         {
             order[i] = (uint32_t)sorted[i];
         }
-        const bool named = !command->emit_object || command->output != NULL || check_units_objects(units, count, &arena);
-        // The tables every unit's code reads, which the first to need them would build: built here, before the lanes,
-        // which then only read them. The parser's are the front end's home's (main.c), which parse_initialize builds.
-        // The parser starts zeroed: a refusal of the units' objects' names skips its initialization, and its release
-        // then releases nothing.
-        Parser tables_parser = { 0 };
-        const ParseOptions tables_options = { .scalar = command->scalar, .tree_only = true };
-        bool ready = named && parse_initialize(&tables_parser, &tables_options, command->options.language);
-        parse_release(&tables_parser);
+        const bool named = !command->emit_object || command->output != NULL || check_units_objects(units, count, command->assembly ? ".s" : ".o", &arena);
+        // Initialize the front end's shared tables before any lane reads them.
+        bool ready = named && parse_tables_initialize();
         const bool emitting = command->emit_object || command->link;
         if (ready && emitting && !tier0_initialized)
         {
@@ -2685,6 +2782,12 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
         if (ready && emitting && !check_asm_index_ready)
         {
             ready = check_asm_index_initialize();
+        }
+        // -S retains the multiversion resolvers' records through the decoder. Its shared tables must be ready before
+        // multiple units can reach their resolvers on different lanes.
+        if (ready && command->assembly)
+        {
+            ready = x86_disassembler_initialize();
         }
         // And the intrinsic catalogue's exact table (#2654), which every unit's intrinsic set-up reads, whatever it emits.
         if (ready && !builtin_intrinsic_table_ready)
@@ -2746,8 +2849,10 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
             CheckUnitsMemory memory = {
                 .limit = command->units_memory != 0 ? command->units_memory : available / 8 * BUSTER_CHECK_UNITS_MEMORY_EIGHTHS,
             };
+            PPSearchDirectories search = { 0 };
             CheckUnitsRun run = {
                 .command = command,
+                .search = preprocessing_units > 1 && pp_prepare_search(&search, &arena, &command->options) ? &search : NULL,
                 .units = units,
                 .count = count,
                 .order = order,
@@ -2766,6 +2871,7 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
             check_units_slots_back(lanes->units_flow, &lease);
             // A unit no lane took compiles on lane 0 alone, whose memory goes as the last lane's does.
             const Lane caller = lane_alone();
+            ArenaPool* const caller_pool = arena_pool;
             arena_pool = &states->pool;
             for (uint32_t i = 0; i < count; i += 1)
             {
@@ -2780,7 +2886,7 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
                 check_units_lane_release(states);
                 arena_pool_release(&states->pool);
             }
-            arena_pool = 0;
+            arena_pool = caller_pool;
             lane_restore(caller);
             lanes->active = active;
             check_clock_mark(stage_clock, CHECK_STAGE_LANES);
@@ -2838,6 +2944,21 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
                         outside != 0 ? 100.0 * (double)counts[CHECK_ATTESTED_SUMMARY_SKIPPED_TOKENS] / (double)outside : 0.0, counts[CHECK_ATTESTED_SUMMARY_VIEWS],
                         counts[CHECK_ATTESTED_SUMMARY_AGAIN],
                         counts[CHECK_ATTESTED_SUMMARY_HASHES], counts[CHECK_ATTESTED_SUMMARY_CONTRADICTIONS], counts[CHECK_ATTESTED_SUMMARY_UNLISTED]);
+            }
+            // The lanes' root images (#3070): those of the lanes that released theirs, and of the last one's state.
+            if (stage_clock != NULL && command->root_image)
+            {
+                uint64_t roots[CHECK_UNITS_ROOT_COUNTS] = { 0 };
+                for (uint32_t l = 0; l < active; l += 1)
+                {
+                    for (uint32_t c = 0; c < CHECK_UNITS_ROOT_COUNTS; c += 1)
+                    {
+                        roots[c] += states[l].root_counts[c];
+                    }
+                    check_units_root_counts(states + l, roots);
+                }
+                fprintf(stderr, "root images: %" PRIu64 " captured, %" PRIu64 " dropped, %" PRIu64 " starts from one\n", roots[CHECK_UNITS_ROOT_CAPTURES],
+                        roots[CHECK_UNITS_ROOT_DROPS], roots[CHECK_UNITS_ROOT_RESUMES]);
             }
             if (command->units_memory != 0)
             {

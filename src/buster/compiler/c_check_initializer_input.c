@@ -70,7 +70,9 @@ static uint32_t check_init_declarations(const CheckInput* input, uint32_t end, u
         {
             const uint32_t token = first + (uint32_t)__builtin_ctz(selected);
             declarations[count] = token;
-            count += check_sparse_get(input->initializer_begins, token) != BUSTER_CHECK_NONE;
+            // (--node-bodies: a declaration in a body the producer took is resolved, and its initializer is its function's
+            // entries, which the lowering writes from the kept tapes: no plan of this stage's.)
+            count += check_sparse_get(input->initializer_begins, token) != BUSTER_CHECK_NONE && !(input->node_bodies && input->deferred_tokens[token] != 0);
         }
     }
     return count;
@@ -178,7 +180,7 @@ static bool check_init_object_retain(CheckInitObjects* objects, const CheckInput
             CheckInitializer constant = { 0 };
             const bool accepted = check_initializer_plan_warnings(types, parser, input->token_nodes, stream, input->strings, input->string_count, input->string_ids,
                                        input->declared_types[token], check_sparse_get(input->initializer_begins, token), check_sparse_get(input->initializer_ends, token),
-                                       true, diagnostic_only, true, output, scratch, &constant, &input->graph, NULL, objects, NULL);
+                                       true, diagnostic_only, true, output, scratch, &constant, &input->graph, NULL, objects, NULL, NULL);
             valid = accepted || constant.status != CHECK_INIT_RESOURCE;
             known = accepted && check_init_object_bytes(types, &constant, bytes, size);
             arena_pop_to(output, output_mark);
@@ -273,6 +275,13 @@ struct CheckInitDiagnostic
     uint32_t failure_count;
     // An event-collecting caller also retains each rejected braced initializer's value completions; zero means not selected.
     uint32_t* rejected_roots;
+    // A rejected compound literal and the expression nodes depending on it have no value. The diagnostic driver
+    // suppresses their derivative reports through this private mask; the original checked stream stays rejected.
+    uint8_t* invalid_nodes;
+    // A file-scope definition whose initializer has no valid value does not get -Wmissing-variable-declarations.
+    // Token-indexed in output, only when that warning is selected and such an initializer was found (#2222).
+    // A nonconstant initializer or a relaxed pointer/integer conversion still permits that warning.
+    uint8_t* invalid_variable_definitions;
     CheckInitStatus status;
     TypeId failed_type;
     TypeId recovered_type;
@@ -300,6 +309,76 @@ static bool check_init_diagnostic_append(CheckInitDiagnostic* result, CheckInitF
         result->token = failure->token;
     }
     return room;
+}
+
+// A compound literal must be diagnosed before an enclosing initializer can decide whether its source exists.
+// Completion order is a postorder of the nested source spans; equal ends take the inner declaration first. The
+// bindings' stable radix sort (c_bindings_sort) retains that tie order, supplied by reversing the declaration list.
+// Initializers without a compound literal keep their original order and pay no extra allocation or sorting.
+static bool check_init_diagnostic_order(const CheckInput* input, uint32_t* declarations, uint32_t count, Arena* scratch, bool* compounds)
+{
+    *compounds = false;
+    for (uint32_t d = 0; !*compounds && d < count; d += 1)
+    {
+        *compounds = check_input_bit(input->declaration_bits, declarations[d], BUSTER_CHECK_BITS_COMPOUND) != 0;
+    }
+    bool valid = true;
+    if (*compounds && count > 1)
+    {
+        const uint64_t mark = scratch->length;
+        uint64_t* keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)count * 2);
+        valid = keys != NULL;
+        uint32_t any = 0;
+        uint32_t every = UINT32_MAX;
+        for (uint32_t d = 0; valid && d < count; d += 1)
+        {
+            const uint32_t declaration = declarations[count - d - 1];
+            const uint32_t end = check_sparse_get(input->initializer_ends, declaration);
+            keys[d] = (uint64_t)end << 32 | declaration;
+            any |= end;
+            every &= end;
+        }
+        if (valid)
+        {
+            const uint64_t* sorted = c_bindings_sort(keys, keys + count, count, any ^ every);
+            for (uint32_t d = 0; d < count; d += 1)
+            {
+                declarations[d] = (uint32_t)sorted[d];
+            }
+        }
+        arena_pop_to(scratch, mark);
+    }
+    return valid;
+}
+
+// A literal's body is checked independently of the VALUE leaf naming its object. Carry a rejected leaf through
+// the graph's existing postorder edges, without making an independent argument or sibling expression invalid.
+static void check_init_diagnostic_dependencies(const CheckGraph* graph, const uint8_t* recovered_void, uint8_t* invalid)
+{
+    for (uint32_t node = 0; node < graph->count; node += 1)
+    {
+        const uint32_t operands[] = {
+            graph->operand0[node],
+            graph->operand1[node],
+            graph->operand2[node],
+        };
+        const bool recovered = recovered_void != NULL && recovered_void[node];
+        for (uint32_t i = 0; !recovered && i < BUSTER_ARRAY_LENGTH(operands); i += 1)
+        {
+            invalid[node] |= operands[i] < node && invalid[operands[i]];
+        }
+        if (!recovered && check_graph_has_arguments(graph->ops[node]) && graph->argument_counts != NULL)
+        {
+            const uint32_t first = graph->argument_offsets != NULL ? graph->argument_offsets[node] : 0;
+            const uint32_t count = graph->argument_counts[node];
+            const bool bounded = first <= graph->argument_count && count <= graph->argument_count - first && graph->argument_nodes != NULL;
+            for (uint32_t i = 0; bounded && i < count; i += 1)
+            {
+                const uint32_t operand = graph->argument_nodes[first + i];
+                invalid[node] |= operand < node && invalid[operand];
+            }
+        }
+    }
 }
 
 // Whether a static object's scalar initializer, whose INITIALIZE (`initialize`, to the declared `target`) failed as one of
@@ -352,10 +431,10 @@ static bool check_init_source_poisons(const Parser* parser, uint32_t begin, uint
 }
 
 // Clang omits an invalid expression statement. A GNU statement expression whose only statement is a rejected
-// atomic literal then has an empty body and a void value. With any earlier statement, its invalid last statement
+// compound literal then has an empty body and a void value. With any earlier statement, its invalid last statement
 // instead invalidates the whole expression. Prove only the single-literal body here, through transparent parentheses;
 // the original graph and its initializer plans keep their actual failure state (#2441).
-static bool check_init_empty_atomic_statement(const CheckInput* input, const Parser* parser, uint32_t begin, uint32_t end, uint32_t literal)
+static bool check_init_empty_compound_statement(const CheckInput* input, const Parser* parser, uint32_t begin, uint32_t end, uint32_t literal)
 {
     uint32_t first = begin;
     uint32_t last = end;
@@ -379,6 +458,90 @@ static bool check_init_empty_atomic_statement(const CheckInput* input, const Par
     }
     empty = empty && first == literal && check_sparse_get(input->initializer_ends, literal) == last;
     return empty;
+}
+
+// The same empty statement expression used directly as one braced element, optionally parenthesized. Its void
+// conversion fails independently, so the other elements still receive their conversions. Larger expressions need
+// expression recovery of their own; the source delimiters bound this case without changing the canonical graph.
+static uint32_t check_init_empty_compound_element(const CheckInput* input, const Parser* parser, uint32_t begin, uint32_t end, uint32_t literal)
+{
+    uint32_t opening = BUSTER_CHECK_NONE;
+    const uint8_t* kinds = parser->tokens.kinds;
+    const uint32_t* parents = parser->tree.parents;
+    for (uint32_t token = begin; token + 1 < literal; token += 1)
+    {
+        const bool statement = kinds[token] == PARSE_KIND_L_PAREN && kinds[token + 1] == PARSE_KIND_L_BRACE && parents[token] > literal;
+        opening = statement ? token : opening;
+    }
+    const uint32_t closing = opening != BUSTER_CHECK_NONE ? parents[opening] : end;
+    const bool empty = closing < end && check_init_empty_compound_statement(input, parser, opening, closing + 1, literal);
+    uint32_t first = empty ? opening : end;
+    uint32_t last = empty ? closing + 1 : end;
+    while (first > begin && last < end && parser->tree.roles[first - 1] == PARSE_ROLE_OPEN_GROUP && parents[first - 1] == last)
+    {
+        first -= 1;
+        last += 1;
+    }
+    uint32_t enclosing = begin;
+    for (uint32_t token = begin; empty && token < first; token += 1)
+    {
+        const bool group = kinds[token] == PARSE_KIND_L_PAREN || kinds[token] == PARSE_KIND_L_BRACE || kinds[token] == PARSE_KIND_L_SQUARE;
+        enclosing = group && parents[token] >= last && parents[token] < end ? token : enclosing;
+    }
+    const uint8_t role = parser->tree.roles[enclosing];
+    const bool braced = role == PARSE_ROLE_OPEN_INITIALIZER || role == PARSE_ROLE_OPEN_COMPOUND_BODY;
+    // A designator's '=' starts an element; an assignment expression's '=' still needs expression recovery.
+    const bool assignment = first > begin && kinds[first - 1] == PARSE_KIND_EQUAL;
+    uint32_t head = enclosing + 1;
+    for (uint32_t token = head; empty && braced && assignment && token < first; token += 1)
+    {
+        const bool group = kinds[token] == PARSE_KIND_L_PAREN || kinds[token] == PARSE_KIND_L_BRACE || kinds[token] == PARSE_KIND_L_SQUARE;
+        head = kinds[token] == PARSE_KIND_COMMA ? token + 1 : head;
+        token = group && parents[token] > token && parents[token] < first ? parents[token] : token;
+    }
+    const bool designated = assignment && head < first && (kinds[head] == PARSE_KIND_PERIOD || kinds[head] == PARSE_KIND_L_SQUARE);
+    const bool element = first > begin && last < end &&
+                         braced && (kinds[first - 1] == PARSE_KIND_L_BRACE || kinds[first - 1] == PARSE_KIND_COMMA || designated) &&
+                         (kinds[last] == PARSE_KIND_COMMA || kinds[last] == PARSE_KIND_R_BRACE);
+    const uint32_t node = element ? input->token_nodes[closing] : BUSTER_CHECK_NONE;
+    return node < input->graph.count && input->graph.ops[node] == CHECK_OP_STATEMENT_VALUE && input->graph.tokens[node] == closing ? node : BUSTER_CHECK_NONE;
+}
+
+// An accepted literal in a rejected initializer still checks its body, even in a discarded excess element. Keep
+// those commas at the literal's completion; the enclosing list's completion would delay warnings past later errors.
+// Skip nested literal bodies in each inner scan: every source token belongs to at most one such scan, while the
+// outer scan still visits nested literal declarations to retain their own sources at their earlier completion.
+static bool check_init_accepted_compound_commas(const CheckInput* input, const uint8_t* complete, const uint8_t* rejected_compounds,
+                                               uint32_t declaration, uint32_t begin, uint32_t end, uint32_t* roots)
+{
+    bool retained = false;
+    for (uint32_t token = begin; token < end; token += 1)
+    {
+        if (token != declaration && !rejected_compounds[token] && check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_COMPOUND) != 0)
+        {
+            const uint32_t first = check_sparse_get(input->initializer_begins, token);
+            const uint32_t last = check_sparse_get(input->initializer_ends, token);
+            for (uint32_t source = first; last <= end && source < last; source += 1)
+            {
+                const uint32_t nested = check_input_bit(input->declaration_bits, source, BUSTER_CHECK_BITS_COMPOUND) != 0 ?
+                                        check_sparse_get(input->initializer_ends, source) : BUSTER_CHECK_NONE;
+                if (nested > source && nested <= last)
+                {
+                    source = nested - 1;
+                }
+                else
+                {
+                    const uint32_t node = input->token_nodes[source];
+                    if (node < input->graph.count && complete[node] && input->graph.ops[node] == CHECK_OP_COMMA && (roots[node] == 0 || roots[node] > last))
+                    {
+                        roots[node] = last;
+                        retained = true;
+                    }
+                }
+            }
+        }
+    }
+    return retained;
 }
 
 static void check_init_listless_drop(CheckInput* input, const Parser* parser, const CheckStream* stream, const TypeTable* types, Arena* scratch)
@@ -475,6 +638,16 @@ static bool check_init_converted_nonconstant(const CheckInput* input, const Chec
     return check_init_value_nonconstant(stream, types, target, input->graph.operand0[initialize]);
 }
 
+// FinalizeDeclaration still checks a file-scope variable after a nonconstant initializer or a conversion clang
+// diagnoses but keeps. An initializer of no valid value instead marks the declaration invalid (#2222).
+static bool check_init_invalid_variable_definition(const TypeTable* types, const CheckStream* stream, CheckInitStatus status, TypeId target,
+                                                   uint32_t source, TypeId recovered)
+{
+    const bool relaxed = status == CHECK_INIT_INVALID && recovered == 0 && source != 0 &&
+                         check_init_recoverable_conversion(types, stream, target, source - 1);
+    return status != CHECK_INIT_OK && status != CHECK_INIT_NON_CONSTANT && !relaxed;
+}
+
 // Diagnose complete roots before before_token (exclusive). A report elsewhere in the unit no longer cuts the
 // scan: the declaration that holds it is excluded by its nodes' completeness instead, so a later declaration's
 // independent warnings survive (#992).
@@ -490,9 +663,9 @@ static bool check_init_converted_nonconstant(const CheckInput* input, const Chec
 // Optional warning sink storage belongs to the caller and precedes both arena suffixes. It receives distinct
 // original token IDs in source order, including warnings before a later semantic failure. capacity == parser->tokens.count is
 // sufficient for an empty sink. Resource/input failure restores its entry count and both arena lengths.
-static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, const CheckInput* input, const CheckStream* stream,
-                                                 const Parser* parser, TypeTable* types, uint32_t before_token, Arena* output, Arena* scratch,
-                                                 CheckInitWarningSink* warnings)
+static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const CheckInput* input, const CheckStream* stream,
+                                             const Parser* parser, TypeTable* types, uint32_t before_token, Arena* output, Arena* scratch,
+                                             CheckInitWarningSink* warnings, CheckInitCounted* counted)
 {
     *result = (CheckInitDiagnostic){
         .token = BUSTER_CHECK_NONE,
@@ -575,6 +748,12 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
         valid = false;
         result->status = CHECK_INIT_RESOURCE;
     }
+    bool compounds = false;
+    if (valid && !check_init_diagnostic_order(input, declarations, declaration_count, scratch, &compounds))
+    {
+        valid = false;
+        result->status = CHECK_INIT_RESOURCE;
+    }
     // At most one conversion report per source token, plus one terminal failure per declaration. The token key
     // deduplicates GNU range repetitions and compound literals reached through an enclosing initializer as well.
     const uint64_t failure_room = (uint64_t)cutoff + declaration_count;
@@ -587,7 +766,16 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
     CheckInitFailure* failures = valid && declaration_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckInitFailure, failure_capacity) : NULL;
     uint8_t* failed_tokens = valid && declaration_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, input->token_count) : NULL;
     uint32_t* rejected_roots = valid && declaration_count != 0 && stream->count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, stream->count) : NULL;
+    uint8_t* rejected_compounds = valid && compounds ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, input->token_count) : NULL;
+    uint8_t* invalid_nodes = valid && compounds && stream->count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, stream->count) : NULL;
+    const bool regions = compounds && input->region_count != 0 && stream->count != 0;
+    uint8_t* recovered_void = valid && regions ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, stream->count) : NULL;
     if (valid && declaration_count != 0 && (failures == NULL || failed_tokens == NULL || (stream->count != 0 && rejected_roots == NULL)))
+    {
+        valid = false;
+        result->status = CHECK_INIT_RESOURCE;
+    }
+    if (valid && compounds && (rejected_compounds == NULL || (stream->count != 0 && invalid_nodes == NULL) || (regions && recovered_void == NULL)))
     {
         valid = false;
         result->status = CHECK_INIT_RESOURCE;
@@ -599,8 +787,22 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
         {
             memset(rejected_roots, 0, (uint64_t)stream->count * sizeof(uint32_t));
         }
+        if (compounds)
+        {
+            memset(rejected_compounds, 0, input->token_count);
+            if (stream->count != 0)
+            {
+                memset(invalid_nodes, 0, stream->count);
+                if (recovered_void != NULL)
+                {
+                    memset(recovered_void, 0, stream->count);
+                }
+            }
+        }
     }
     bool recovered_elements = false;
+    bool rejected_literal = false;
+    uint8_t* invalid_variable_definitions = NULL;
     CheckInitWarningCollector collector = { 0 };
     if (valid && !check_init_warning_collector(&collector, warnings, parser->tokens.count, scratch))
     {
@@ -622,32 +824,73 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
         // tokens: the conversion error it has is clang's one for the initializer, which isn't checked again here (#147).
         const uint32_t initialize = check_sparse_get(input->initializer_nodes, declaration);
         const bool placed = begin < end && end <= cutoff && end <= check_input_diagnostic_limit(input, begin) && type_is_valid(types, input->declared_types[declaration]);
+        const bool static_storage = placed && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) != 0;
         bool eligible = placed && (initialize >= stream->count || complete[initialize]);
-        bool empty_atomic = false;
-        // A compound literal's initializer is diagnosed independently. Keep the enclosing declaration's existing
-        // first-failure boundary until invalid-literal dependencies can suppress its derivative conversions.
-        bool nested_compound = false;
-        for (uint32_t token = begin; eligible && token < end; token += 1)
+        bool empty_compound = false;
+        bool poisoned = false;
+        bool invalid_member = false;
+        bool invalid_layout = false;
+        // The inner initializers have already completed. An invalid literal gives the containing expression no
+        // value, so Clang skips the whole enclosing initializer's conversions while still checking later source
+        // expressions. A statement expression can shield its earlier invalid statement from the final value.
+        for (uint32_t token = begin; placed && token < end; token += 1)
         {
-            const uint32_t node = input->token_nodes[token];
-            eligible = node == BUSTER_CHECK_NONE || (node < stream->count && complete[node]);
-            // An atomic compound literal has no value: its own initializer reports the illegal atomic type at `{`
-            // (#2441). Do not also diagnose the initializer that uses it, except for a separate void value left by an
-            // otherwise-empty statement expression below. The literal's declaration is at `(`, outside its own
-            // initializer span, so that span remains eligible and independent later declarations still run.
-            const bool compound = eligible && check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_COMPOUND) != 0;
-            nested_compound |= compound;
-            const TypeId literal = compound ? input->declared_types[token] : 0;
-            const uint32_t body = compound ? check_sparse_get(input->initializer_begins, token) : BUSTER_CHECK_NONE;
-            const bool atomic_literal = body < end && parser->tree.roles[body] == PARSE_ROLE_OPEN_COMPOUND_BODY &&
-                                        type_is_valid(types, literal) && type_kind(types, type_strip_aligned(types, literal)) == BUSTER_TYPE_KIND_ATOMIC &&
-                                        check_init_source_poisons(parser, begin, token);
-            empty_atomic = atomic_literal && check_init_empty_atomic_statement(input, parser, begin, end, token);
-            eligible &= !atomic_literal;
+            const uint32_t source = input->token_nodes[token];
+            if (source < stream->count)
+            {
+                invalid_member |= stream->diagnostics[source] == CHECK_DIAG_RECOVERED_MEMBER;
+                invalid_layout |= (check_stream_flags(stream, source) & BUSTER_CHECK_INVALID_RECORD_LAYOUT) != 0;
+            }
+            const bool rejected = rejected_compounds != NULL && rejected_compounds[token] && check_init_source_poisons(parser, begin, token);
+            const uint32_t recovered = rejected && recovered_void != NULL && parser->tokens.kinds[begin] == PARSE_KIND_L_BRACE ?
+                                       check_init_empty_compound_element(input, parser, begin, end, token) : BUSTER_CHECK_NONE;
+            if (recovered < stream->count)
+            {
+                recovered_void[recovered] = 1;
+                token = input->graph.tokens[recovered];
+            }
+            else
+            {
+                if (eligible)
+                {
+                    const uint32_t node = input->token_nodes[token];
+                    const bool checked = node == BUSTER_CHECK_NONE || (node < stream->count && complete[node]);
+                    eligible = checked || !check_init_source_poisons(parser, begin, token);
+                }
+                poisoned |= rejected;
+                empty_compound |= rejected && check_init_empty_compound_statement(input, parser, begin, end, token);
+                if (rejected)
+                {
+                    // Its body has already been diagnosed. The later comma-root scan still visits independent
+                    // source expressions, but this enclosing conversion needs no repeated body eligibility scan.
+                    const uint32_t literal_end = check_sparse_get(input->initializer_ends, token);
+                    token = literal_end > token && literal_end <= end ? literal_end - 1 : token;
+                }
+            }
         }
-        if (empty_atomic)
+        eligible &= !poisoned;
+        if (poisoned)
         {
-            // The literal keeps its own atomic-brace error. Its otherwise-empty statement expression is a separate
+            // Keep independently valid comma expressions, even in later elements whose conversions are skipped.
+            // The dependency pass below removes only commas that themselves consume an invalid literal. Inner
+            // initializer roots keep their earlier completion, so the enclosing expression cannot delay them.
+            for (uint32_t token = begin; token < end; token += 1)
+            {
+                const uint32_t node = input->token_nodes[token];
+                if (node < stream->count && complete[node] && input->graph.ops[node] == CHECK_OP_COMMA && rejected_roots[node] == 0)
+                {
+                    rejected_roots[node] = end;
+                    recovered_elements = true;
+                }
+            }
+            if (initialize < stream->count)
+            {
+                invalid_nodes[initialize] = 1;
+            }
+        }
+        if (empty_compound)
+        {
+            // The literal keeps its own initializer error. Its otherwise-empty statement expression is a separate
             // void value, which cannot initialize the enclosing object. Retain that fact solely for diagnostics.
             const CheckInitFailure failure = {
                 .status = CHECK_INIT_INVALID,
@@ -670,7 +913,7 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
                 result->completion = end;
             }
         }
-        if (valid && placed && !eligible && initialize < stream->count && stream->diagnostics[initialize] == CHECK_DIAG_INCOMPATIBLE &&
+        if (valid && placed && !eligible && !poisoned && initialize < stream->count && stream->diagnostics[initialize] == CHECK_DIAG_INCOMPATIBLE &&
             check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) != 0 && begin < result->token &&
             check_init_converted_nonconstant(input, stream, types, input->declared_types[declaration], initialize))
         {
@@ -679,13 +922,28 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
             result->token = begin;
             result->completion = end;
         }
-        if (valid && placed && !eligible && initialize < stream->count && stream->diagnostics[initialize] == CHECK_DIAG_INCOMPATIBLE &&
+        if (valid && placed && !eligible && !poisoned && initialize < stream->count && stream->diagnostics[initialize] == CHECK_DIAG_INCOMPATIBLE &&
             check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) != 0 &&
             check_init_converted_nonconstant(input, stream, types, input->declared_types[declaration], initialize))
         {
             const CheckInitFailure failure = { .status = CHECK_INIT_NON_CONSTANT, .token = begin, .completion = end };
             valid = check_init_diagnostic_append(result, failures, failure_capacity, &failure);
         }
+        // Relaxed pointer/integer conversions keep the declaration for the ordinary warning pass. Only a hard
+        // rejection needs extra literal-body roots; retaining them for a relaxed conversion would warn twice.
+        bool discarded = poisoned || (placed && !eligible && (initialize >= stream->count || stream->diagnostics[initialize] != CHECK_DIAG_INCOMPATIBLE ||
+                         !check_init_recoverable_conversion(types, stream, input->declared_types[declaration], input->graph.operand0[initialize]) ||
+                         (static_storage && check_init_converted_nonconstant(input, stream, types, input->declared_types[declaration], initialize))));
+        // The initializer warning's declaration candidates are file-scope objects with external linkage. Compound
+        // literals never name one, and the counted_by-only walk has no warning publication to retain this for.
+        const bool variable = input->missing_variable_warnings && counted == NULL &&
+                              check_input_linkage(input->declaration_bits, declaration) == 2 &&
+                              !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND);
+        const bool relaxed = variable && placed && !eligible && !poisoned && initialize < stream->count &&
+                             stream->diagnostics[initialize] == CHECK_DIAG_INCOMPATIBLE &&
+                             check_init_recoverable_conversion(types, stream, input->declared_types[declaration], input->graph.operand0[initialize]);
+        bool invalid_variable = variable && (!placed || poisoned || (!eligible && !relaxed));
+        bool initialized = false;
         if (eligible)
         {
             CheckInitializer plan = { 0 };
@@ -700,12 +958,29 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
                 .token_count = input->token_count,
                 .roots = rejected_roots,
                 .root_count = stream->count,
+                .recovered_void = recovered_void,
             };
             check_initializers_noderef(warnings, input, declaration);
             const bool accepted = check_initializer_plan_warnings(types, parser, input->token_nodes, stream, input->strings, input->string_count, input->string_ids,
                                                          input->declared_types[declaration], begin, end, check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) != 0,
                                                          true, true, output, scratch, &plan, &input->graph, warnings != NULL ? &collector : NULL, &objects,
-                                                         nested_compound ? NULL : &sink);
+                                                         &sink, counted);
+            initialized = accepted;
+            if (!accepted)
+            {
+                invalid_variable |= variable && check_init_invalid_variable_definition(types, stream, plan.status, plan.failed_type, plan.failed_source, 0);
+                discarded |= plan.status != CHECK_INIT_INVALID || plan.failed_source == 0 ||
+                             !check_init_recoverable_conversion(types, stream, plan.failed_type, plan.failed_source - 1) ||
+                             (static_storage && check_init_value_nonconstant(stream, types, plan.failed_type, plan.failed_source - 1));
+                for (uint32_t failure = failure_start; failure < sink.count; failure += 1)
+                {
+                    const CheckInitFailure* rejected = failures + failure;
+                    invalid_variable |= variable && check_init_invalid_variable_definition(types, stream, rejected->status, rejected->failed_type,
+                                                                                            rejected->failed_source, rejected->recovered_type);
+                    discarded |= rejected->recovered_type != 0 || !check_init_recoverable_conversion(types, stream, rejected->failed_type, rejected->failed_source - 1) ||
+                                 (static_storage && check_init_value_nonconstant(stream, types, rejected->failed_type, rejected->failed_source - 1));
+                }
+            }
             recovered_elements |= sink.count != result->failure_count;
             result->failure_count = sink.count;
             if (sink.count != failure_start && failures[failure_start].token < result->token)
@@ -759,6 +1034,66 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
             }
             arena_pop_to(output, mark);
         }
+        if (valid && invalid_variable)
+        {
+            if (invalid_variable_definitions == NULL)
+            {
+                invalid_variable_definitions = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, input->token_count);
+                valid = invalid_variable_definitions != NULL;
+                if (valid)
+                {
+                    memset(invalid_variable_definitions, 0, input->token_count);
+                }
+                else
+                {
+                    result->status = CHECK_INIT_RESOURCE;
+                }
+            }
+            if (valid)
+            {
+                invalid_variable_definitions[declaration] = 1;
+            }
+        }
+        if (valid && placed && !initialized && discarded && compounds)
+        {
+            recovered_elements |= check_init_accepted_compound_commas(input, complete, rejected_compounds, declaration, begin, end, rejected_roots);
+        }
+        if (placed && !initialized && discarded && (invalid_member || invalid_layout))
+        {
+            // A recovered field supplies no value, and a recovered layout supplies no constant offset.
+            // Their initializers can still have discarded operands with valid types.
+            for (uint32_t token = begin; token < end; token += 1)
+            {
+                const uint32_t node = input->token_nodes[token];
+                if (node < stream->count && input->graph.ops[node] == CHECK_OP_COMMA && rejected_roots[node] == 0)
+                {
+                    const uint32_t left = input->graph.operand0[node];
+                    if (left < node && complete[left])
+                    {
+                        rejected_roots[node] = end;
+                        recovered_elements = true;
+                    }
+                }
+            }
+        }
+        if (valid && placed && !initialized && discarded && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND) != 0)
+        {
+            rejected_compounds[declaration] = 1;
+            rejected_literal = true;
+            const uint32_t node = input->token_nodes[end - 1];
+            if (node < stream->count)
+            {
+                invalid_nodes[node] = 1;
+            }
+        }
+    }
+    if (valid && rejected_literal && stream->count != 0)
+    {
+        check_init_diagnostic_dependencies(&input->graph, recovered_void, invalid_nodes);
+        for (uint32_t node = 0; node < stream->count; node += 1)
+        {
+            rejected_roots[node] = invalid_nodes[node] ? 0 : rejected_roots[node];
+        }
     }
     if (valid)
     {
@@ -780,7 +1115,34 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
         result->status = CHECK_INIT_RESOURCE;
     }
     result->failures = kept;
-    if (valid && recovered_elements && warnings != NULL && warnings->events != NULL)
+    if (valid && invalid_variable_definitions != NULL)
+    {
+        result->invalid_variable_definitions = BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, input->token_count);
+        if (result->invalid_variable_definitions != NULL)
+        {
+            memcpy(result->invalid_variable_definitions, invalid_variable_definitions, input->token_count);
+        }
+        else
+        {
+            valid = false;
+            result->status = CHECK_INIT_RESOURCE;
+        }
+    }
+    if (valid && rejected_literal && stream->count != 0)
+    {
+        result->invalid_nodes = BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, stream->count);
+        if (result->invalid_nodes != NULL)
+        {
+            memcpy(result->invalid_nodes, invalid_nodes, stream->count);
+        }
+        else
+        {
+            valid = false;
+            result->status = CHECK_INIT_RESOURCE;
+        }
+    }
+    // (An empty graph, whose only rejected initializers skipped their values (#1842), has no roots to keep.)
+    if (valid && recovered_elements && warnings != NULL && warnings->events != NULL && stream->count != 0)
     {
         result->rejected_roots = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, stream->count);
         if (result->rejected_roots != NULL)
@@ -803,6 +1165,8 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
         }
         result->failures = NULL;
         result->rejected_roots = NULL;
+        result->invalid_nodes = NULL;
+        result->invalid_variable_definitions = NULL;
     }
     if (scratch != 0)
     {
@@ -832,10 +1196,54 @@ static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, co
     return valid;
 }
 
+static bool check_initializers_diagnose_warnings(CheckInitDiagnostic* result, const CheckInput* input, const CheckStream* stream,
+                                                 const Parser* parser, TypeTable* types, uint32_t before_token, Arena* output, Arena* scratch,
+                                                 CheckInitWarningSink* warnings)
+{
+    return check_initializers_diagnose_walk(result, input, stream, parser, types, before_token, output, scratch, warnings, NULL);
+}
+
+// The errors of the unit's initializations of counted_by and counted_by_or_null pointer members whose pointee is
+// incomplete (#1842's 3d, CheckInitCounted): a diagnostic walk of the initializers check_initializers_diagnose_warnings
+// walks, which traces their lists, in `counted->arena`. Only for a unit that has such members (check_init_counted_unit).
+static bool check_initializers_counted(CheckInitCounted* counted, const CheckInput* input, const CheckStream* stream, const Parser* parser, TypeTable* types,
+                                       Arena* output, Arena* scratch)
+{
+    counted->tag_count = types->tags.count;
+    counted->tags = counted->tag_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(counted->arena, uint32_t, counted->tag_count) : NULL;
+    counted->failed = counted->tag_count != 0 && counted->tags == NULL;
+    if (counted->tags != NULL)
+    {
+        memset(counted->tags, 0, (uint64_t)counted->tag_count * sizeof(uint32_t));
+    }
+    CheckInitDiagnostic result = { 0 };
+    const bool valid = !counted->failed && check_initializers_diagnose_walk(&result, input, stream, parser, types, BUSTER_CHECK_NONE, output, scratch, NULL, counted);
+    return valid && !counted->failed;
+}
+
 static bool check_initializers_diagnose(CheckInitDiagnostic* result, const CheckInput* input, const CheckStream* stream,
                                         const Parser* parser, TypeTable* types, uint32_t before_token, Arena* output, Arena* scratch)
 {
     return check_initializers_diagnose_warnings(result, input, stream, parser, types, before_token, output, scratch, NULL);
+}
+
+// The reader already owns these source facts, including suppressed ones. Seed the initializer publisher with them
+// before either its ordinary or diagnostic walk, so replay does not publish a second record for the same fact.
+// A selected undefined-use witness has its own key space: ordinary message events at that token remain distinct.
+static bool check_initializers_warning_seed(CheckWarningSet* keys, const CheckWarningEvents* events)
+{
+    bool valid = true;
+    for (uint32_t i = 0; valid && i < events->count; i += 1)
+    {
+        const CheckWarningEvent* event = events->events + i;
+        const bool selected = event->kind == CHECK_WARNING_EVENT_MESSAGE && event->id == CHECK_WARNING_ID_UNDEFINED_INTERNAL && event->payload.first_type != 0;
+        if (event->kind == CHECK_WARNING_EVENT_NON_LITERAL_NULL || event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION || selected)
+        {
+            const uint64_t key = (uint64_t)(selected ? CHECK_WARNING_EVENT_KIND_COUNT : event->kind) << 32 | ((uint64_t)event->token + 1);
+            valid = check_warning_set_add(keys, key);
+        }
+    }
+    return valid;
 }
 
 static bool check_initializers_run_events(CheckInitializers* result, const CheckInput* input, const CheckStream* stream,
@@ -925,7 +1333,8 @@ static bool check_initializers_run_events(CheckInitializers* result, const Check
             check_initializers_noderef(&warnings, input, token);
             valid = check_initializer_plan_warnings(types, parser, input->token_nodes, stream, input->strings, input->string_count, input->string_ids,
                                       input->declared_types[token], check_sparse_get(input->initializer_begins, token), check_sparse_get(input->initializer_ends, token),
-                                      check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_STATIC) != 0, false, true, output, scratch, plan, &input->graph, &collector, &objects, NULL);
+                                      check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_STATIC) != 0, false, true, output, scratch, plan, &input->graph, &collector, &objects, NULL,
+                                      NULL);
         }
         if (valid && !check_init_object_retain(&objects, input, stream, parser, types, token, plan, false, output, scratch))
         {

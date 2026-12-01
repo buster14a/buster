@@ -15,7 +15,10 @@ no unit left to take (#777: the lanes are a board, `CheckEmitBoard`, on which a
 unit's emission that starts while a lane takes no units shares its parts, cut as
 function lanes cut them, with the lanes that take none,
 `check_program_emit_help`; its outputs one lane's). Each lane keeps an
-intern table and a file cache that its units share; no lane shares anything a
+intern table and a file cache that its units share. The command resolves the
+include search order once before its lanes start. Each unit keeps its own
+file-cache entries for those directories. The source stream preflight also
+supplies the sizes used to schedule units. No lane shares anything a
 unit writes (#776 measured one cache and table for all the lanes, filled by
 #150's walk before the units and copied by each lane, and found it slower:
 the guide's "One cache for all the lanes, measured"). Each unit's diagnostics
@@ -75,13 +78,25 @@ two units define an error) before `check_driver_executable` binds and writes
 it as it does one unit's; on more than one lane the vector path merges them on
 the units' lanes into the same link (`check_units_merge_lanes`, #778: rule 4's
 exchange of the global names by their hashes' partitions, then the records
-copied at places that prefix sums give), whose exact twin `check_units_merge`
-is, and checks the bound link on them (`link_check_lanes`); with `-g`, each
+copied at places that prefix sums give; `check_units_merge` merges them on
+one lane, which `test-check-units` compares by `--lanes` 1 against 2, 3 and 8),
+and checks the bound link on them (`link_check_lanes`); with `-g`, each
 unit keeps its DWARF as `-c -g` writes it, and the merge joins them
 (`check_units_merge_debug`, #779). `--id-order N` primes each unit's lane-owned
 intern table before its real compile; the output must match an unprimed run.
 `-c -o`, the dumps and two
 units of one object's name are refused.
+
+A lane's later units start their preprocessor from its **root image** (#3070,
+`PPRoot`): the state after the predefines and the command line's `-D` and
+`-U`, which the lane's first unit captures, in arenas that stay the lane's
+and that each unit's release restores to the image
+([the guide's "The root image"](../../docs/translation-units.md#the-root-image)).
+`--root-image=off` runs the command without them, for comparisons;
+`--poison-arenas` also checks every byte a root keeps against its image after
+each unit (a difference fails the unit) and fills what the preprocessor's
+stacks keep with the lanes' pattern; and `--time-stages` reports `root images:
+N captured, N dropped, N starts from one`.
 
 `./build/compiler test-check-units [--executable PATH] [--clang PATH]
 [--seed N] [--programs N] [--keep] [--corpus DIR [--option ARG]...]
@@ -115,7 +130,13 @@ and without it, `BUSTER_TEST_NO_UNITS_BOARD`, at most one unit giving back
 its scratch's pages in whole huge pages by 8 lanes, and by one the large
 unit alone); every reservation of two units' `-c` failed in turn, each run
 reported and its memory released (a lane's partial setup among them); the
-jobserver's tokens held while the link writes; lanes that don't start; and
+jobserver's tokens held while the link writes; lanes that don't start; the
+lanes' root images (#3070: units that change the predefined macros and leave
+their own, by `--lanes` 1 and 3, with `--root-image=off`, beside preprocessed
+inputs, with a forced header, with a command line that warns, with the time,
+with a file of predefines and after a unit the root is dropped for, each
+object and the diagnostics as alone and the captures, drops and starts
+`--time-stages` reports); and
 `benchmark-check-units` by `--lanes` 1 and 2, and its refusals of counts it
 can't take (no lanes, a ninth lane count, runs past 1,000 or 64 bits, a count
 with more than its digits), of forwarded options that set the lanes, and of a
@@ -128,7 +149,11 @@ resolved before compiler children change to their output directories. At least
 one file must compile alone: an empty or all-failing corpus is a failed test,
 even when the failures match. The default suite checks relative and absolute
 paths on a mix of valid and invalid files, and rejects empty, all-invalid,
-missing and non-directory corpora. With `--generate DIR` it writes a program
+missing and non-directory corpora. CI's inventory runs it on
+`tests/units/root-image` with `--option --lanes --option 1` (#3070): units
+that each leave the preprocessor's starting state another way, compiled one
+after another from one lane's root image, and those with syntax errors
+(`errors/`) with default attestation. With `--generate DIR` it writes a program
 of synth's shape (512 units of 200 functions by default) for measurements,
 and tests nothing.
 [docs/translation-units.md](../../docs/translation-units.md) has the design and the
@@ -239,10 +264,12 @@ the census below measures, run in the compile). `--attested=MODE` picks:
 As the reader ends, while it has its binding events, it tests each reading's
 file-scope `DECLARE` and `USE` events and its tags' completions against the
 declaration's list (`check_attested_events`, a declaration's list marked by key
-as its events start). At the unit's end (`check_attested_after`) the memo
-learns the misses read silently (no diagnostic placed at their tokens by output
-position, or by location for one published past the last token, as
-`-Wunused-function`'s), purely and listed, in a unit without an error. A unit
+as its events start; an event in a function body by the identifier at its own
+token, and only where that doesn't spell the name, by the body's names
+marked). At the unit's end (`check_attested_after`) the memo learns the misses
+read silently (no diagnostic placed at their tokens by output position, or by
+location for one published past the last token, as `-Wunused-function`'s),
+purely and listed, in a unit without an error. A unit
 that skipped is read again from its start with nothing skipped, into its stream
 from its start and its arenas emptied (`check_units_compile`), where its first
 reading may have depended on what it skipped: an error or the failure of any
@@ -290,16 +317,28 @@ sets, at two places: its reader's call and its unit's end.
   declaration's tokens of its kind, role, system level and name or literal at
   its place), the chain (each declaration's semantic hash from its own, the
   pragmas before it and the current hash of every name it lists; the memo's
-  probe; its declared names' new hashes), the reach and the marks. On the
+  probe; its declared names' new hashes; and at a tag's completion, which
+  the lists mark, the completed tag's hash into every name declared through
+  the tag, found by the listers the open names keep: #3494, the design's "A
+  tag's completion", whose counts the report's `completions=` line gives),
+  the reach and the marks. On the
   vector path the declarations' bounds go 64 tokens at a time, then the own
   hashes eight a register (a function definition's is zero, its body unread),
   then each declaration's list from the lane's cache by its own hash, or made
-  a token at a time and kept; `--scalar` runs the lists' walk over the unit,
-  their twin, and the own hashes' scalar loop after it. A body's list holds
-  each key and class once. `--twins` makes each unit's lists, own hashes and
+  a step a token with a part (64 tokens' parts at a time by masks) and kept;
+  `--scalar` runs the lists' walk over the unit, their twin, and the own
+  hashes' scalar loop after it, and a command of one source file, which keeps
+  no cache, walks the unit too, its own hashes the vector path's after the
+  lists. A function body's names make no list (#2769): a definition is a root
+  of every unit, so the reach and the chain take them by key, the last body
+  that names a key (`CheckAttested.namings`, a store a name) and the first
+  that may declare it (`declarings`), and the binding events find them at the
+  events' own tokens. `--twins` makes each unit's lists, own hashes and
   literals again by the other path and counts the units whose results differ,
-  and makes the reader's tree columns whole too and counts each unit whose
-  cached columns differ as a contradiction. Each pass is timed by the thread's user-mode cycles, branch
+  tests each event in a body by the body's names marked and by a search of
+  them too, and makes the reader's tree columns whole and counts each unit
+  whose cached columns differ as a contradiction. Each pass is timed by the
+  thread's user-mode cycles, branch
   misses and L1D read misses (`rdpmc`) and TSC ticks: the first run's, the
   one inside the compile, and with `--passes N` the least of N runs. The
   report gives them a token of the units' tokens.

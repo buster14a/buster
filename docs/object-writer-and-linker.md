@@ -798,34 +798,35 @@ static executable's) in `$XDG_CACHE_HOME/buster`, or `$HOME/.cache/buster`
 without it, made private (mode 0700) when it is missing. Each holds its
 kind, which the loader checks: the other kind's file at its name is stale.
 
-- **The file** is the runtime's records as the compiler lays them out in
-  memory, each region of the directory at a multiple of 64 bytes and each
-  of the pieces' records at its elements' alignment, in two parts:
+- **The file** keeps the runtime's record widths and global ids, with each
+  directory region at a multiple of 64 bytes and each piece's packet and
+  columns at a multiple of 8 bytes (format 9, #2546), in two parts:
   - **the directory,** what every link reads: a header (the counts, the paths
     and each region's place), then from the second page the probes,
     `libc.so.6`'s versions, the members, the strings, the pieces (the crt
     objects and the members, each a range of every table's records), each
     piece's hash, the global names with their index and filter, the exports,
     and the pieces' references and COMDAT groups;
-  - **the pieces' records,** of which a link reads those of the pieces it
-    joins. Every link joins the crt objects, and most join no member, so
-    their records come first and together (#490, format 6): each column
-    binding reads (the link's and the symbols' global names) over the crt
-    objects' records, from each table's record 0; then the data, the crt
-    objects' names, every piece's atoms' bytes and the members' names; then
-    the same columns over the members' records; then the columns nothing
-    reads of a loaded runtime (the atoms' addresses, the symbols' GOT slots,
-    dynamic indices, versions and references, and the bindings), whole. A
-    loaded runtime's `link` points at the crt objects' regions, and its
-    `member_link` at the members', placed so that the runtime's ids index
-    both; binding reads each piece through `runtime_piece_link` and each
-    symbol through `runtime_symbol_link`.
+  - **the pieces' packets,** of which a link reads those it joins. Each
+    holds the piece's 24 binding columns (including the symbols' global
+    names), followed by its name bytes and atom bytes. The crt objects'
+    packets come first and together, preserving #490's compact prefix for
+    dynamic links; archive members follow in their existing order. The
+    first packet owns every table's record 0. After the packets are the
+    columns nothing reads of a loaded runtime (the atoms' addresses, the
+    symbols' GOT slots, dynamic indices, versions and references, and the
+    bindings), whole. `runtime_piece_view` constructs a checked piece's
+    columns once per join, biased so that the runtime's unchanged global
+    ids index them. A join keeps its symbol remap in scratch space for
+    that piece alone, through its fixups, instead of a sparse array over
+    all the runtime's symbols.
 
-  The dynamic runtime's is 198 KB on the 9700X: 2,685 global names with their
-  index and filter, and `libc.so.6`'s 2,630 exports and the loader's 38. The
+  Earlier measurements on the 9700X put the dynamic runtime's snapshot at
+  198 KB: 2,685 global names with their index and filter, and `libc.so.6`'s
+  2,630 exports and the loader's 38. The
   "few tens of kilobytes" this
   section first expected were the exports' columns alone. The static
-  runtime's is 8.6 MB, 5 MB of it the members' bytes.
+  runtime's was 8.6 MB, 5 MB of it the members' bytes.
 - **Loading** maps it privately. The runtime's columns point into the mapping
   and are used where they are, which is why the global names hold their bytes
   as offsets into one string pool rather than as pointers. The probes and
@@ -833,14 +834,17 @@ kind, which the loader checks: the other kind's file at its name is stale.
   rebased where they are, which copies their page alone. The members' names
   and the link's names' and atoms' bytes hold such offsets too, but stay as
   they are: the runtime's deltas make them pointers where binding reads them
-  (`runtime_name_bytes`, `runtime_atom_bytes` and `runtime_member_name`), so
-  loading writes none of those columns' pages.
+  (`runtime_view_name_bytes`, `runtime_view_atom_bytes` and
+  `runtime_member_name`), so loading writes none of those columns' pages.
 - **It is trusted a piece at a time:**
   - the directory, whole, when it loads: its magic, version and size must be
     right, its 128-bit hash (the build ID's chunk hash, over the file up to
     the pieces' records with the hash's field as zeros) must be its bytes',
     the executable that wrote it must be this one, its kind the one asked for,
-    and every probe as it was;
+    and every probe as it was. The authenticated directory's packet bounds
+    must be aligned, monotone and within the data region; their contiguous
+    record ranges must cover the tables, and each packet must hold all its
+    columns and names. These checks read no packet bytes;
   - each piece when binding first reads it (`runtime_piece_current`, in
     `bind_join`, and in `bind_begin` for `crtend.o`'s and `crtn.o`'s, whose
     symbols binding reads before they join): its records must hash as the
@@ -854,11 +858,13 @@ kind, which the loader checks: the other kind's file at its name is stale.
     whose caller discards the file (`snapshot_discard`) and opens the runtime
     again.
 
-  The piece hash takes what binding reads, 26 slices of the piece's columns
-  and data, each a 64-byte block at a time, through masked loads, into eight
-  accumulators that rotate after every block. Each block is two AES rounds,
-  as the chunk hash takes them. The chunk hash's stream with a carry would
-  copy every slice's tail. The columns nothing reads of a loaded runtime are
+  The piece hash takes one contiguous packet, including its internal and
+  trailing padding, into eight accumulators. Whole 512-byte strides update
+  all eight without rotations or masked loads; the tail uses bounded masked
+  loads, and the packet length participates in the final fold. Each block is
+  two AES rounds, as the chunk hash takes them. This replaces format 6's
+  26 separately padded slices per piece and their repeated accumulator
+  rotations. The columns nothing reads of a loaded runtime are
   in no piece's hash: the atoms' addresses, the symbols' GOT slots, dynamic
   indices, versions and references (the linker's, which the runtime leaves
   0), and the bindings, which only the import uses.
@@ -876,7 +882,28 @@ kind, which the loader checks: the other kind's file at its name is stale.
   snapshot. Explicit cache paths passed to `runtime_open` retain recursive
   directory creation.
 
-On the 9700X (`benchmark-snapshot`, one CPU, medians of 41 runs, on tmpfs; on
+**Contiguous piece packets (#2546).** Two balanced local campaigns compared
+format 9 with `cde94d260`, using the same real `printf` object, borrowed
+binding, `link_check` and regular-file writes. On the EPYC Zen 4 workspace,
+the first campaign's 80 fresh processes per kind gave these medians:
+
+| Kind | Previous link stages | Packet link stages | Binding's minor faults |
+| --- | ---: | ---: | ---: |
+| static | 1.598 ms | 1.412 ms | 215 → 187 |
+| static PIE | 1.684 ms | 1.494 ms | 216 → 187 |
+
+The second campaign's 48 processes per kind repeated the 10–12% improvement.
+The totals include runtime loading, binding/checking and writing, with
+preparation measured separately. Binding/checking improved about 18%; the
+extra directory bounds checks cost roughly 10–25 µs in most static cases.
+Warm dynamic linking cost about 0.9 µs more. These are local internal-stage
+diagnostics, not full-driver timings or the issue's 9700X acceptance result.
+The [record](https://github.com/buster14a/buster-performance/tree/1539e0e958220902edc7159b9ee8ca021afe6ecb/docs/measurements/static-link-packets-2546-2026-11-30)
+keeps every sample, identical-output witnesses, sanitizer and corruption
+checks, larger-program follow-up, and an unlanded staging-population trial
+whose small fresh-process gain came with extra warm-path cost.
+
+Earlier on the 9700X (`benchmark-snapshot`, one CPU, medians of 41 runs, on tmpfs; on
 btrfs, the cache directory's file system there, within 0.4 µs but for the
 write), in µs, with a program of one worker bound against each. The static
 PIE's runtime (`runtime_open_static_pie`, in `runtime-static-pie.snapshot`)
@@ -1065,9 +1092,7 @@ and `crtn.o`. No name binds to a shared library.
   members don't depend on the order the walk visits them in. They are the
   members GNU ld 2.47 and lld 23.1 load for the same objects, which
   `test-bind --cross-check` reads from their traces.
-- **Two paths.** The exact path is a queue of members, each reference tested
-  against the link's symbols and the members needed so far, one at a time.
-  The vector path works in rounds over a bitset of the members. A round takes
+- **The closure** works in rounds over a bitset of the members. A round takes
   each member of its frontier and the member each of its references loads,
   16 references at a time (the first 16 of a member's without a branch:
   most members have fewer). That member comes from a column made at import
@@ -1075,15 +1100,19 @@ and `crtn.o`. No name binds to a shared library.
   loaded are compressed onto the round's list, which is marked after the
   round, a byte per member; the marks, 64 at a time, less the members needed
   already, are the next frontier's word. A name the program defines that a
-  member defines too must not load the member: the vector path compares each
+  member defines too must not load the member: the closure compares each
   batch's references with up to 16 such names in registers, and with more
-  leaves the closure to the exact path's. The generated programs define
-  none.
+  leaves the walk to a queue of members (`bind_closure_queue`), each
+  reference tested against the link's symbols and the members needed so far,
+  one at a time. The generated programs define none. #2924 deleted the exact
+  twin, which took every closure through the queue
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-linker-bind));
+  the tables below that name an exact path are dated measurements of it.
 - **COMDAT groups:** the first group of each signature in link order joins. A
   later one's atoms don't, its definitions join as references of their names,
   and a fixup of an atom that joins to one of its local symbols is an error
   (`BIND_ERROR_DISCARDED`), as GNU ld's reference to a discarded section is.
-  A member with a group to discard joins a record at a time on either path.
+  A member with a group to discard joins a record at a time.
 - **What nothing defines:** `__tls_get_addr`, which the PIC members' general-
   and local-dynamic accesses call, stays undefined for the writer, whose
   relaxation to local-exec consumes the call. Any other strong reference to a
@@ -1161,9 +1190,9 @@ against the dynamic runtime with two of GNU ld's and lld's `-shared` rules:
   objects' and `libc_nonshared.a`'s global names are all hidden, and so are
   `libgcc.a`'s but for its decimal floating-point and split-stack members',
   so the exports are the program's (and those members', as GNU ld and lld
-  export them). The vector path takes 16 symbols at a time, a mask of their
+  export them). They are taken 16 symbols at a time, a mask of their
   flags', atoms' and sources' columns, compressed in a register and stored
-  with a mask of its count; its exact twin takes a symbol at a time.
+  with a mask of its count.
 
 `test-bind --cross-check` compiles three C libraries with `-fPIC` and compares
 binding with lld's `-shared` link of each: the same `.dynsym`, with the
@@ -1390,7 +1419,7 @@ and binds every name before any layout:
   mask of both bits set sends about one miss in a hundred, and every hit, to
   the index. Gathers pay here where the patch kernel's didn't: the alternative
   is two dependent scalar loads a symbol, and the filter's words stay in L1.
-- **Each object joins as a block** (the vector path). Its names' bytes are
+- **Each object joins as a block.** Its names' bytes are
   one run in the runtime's name arena, copied at once, with their pointers
   moved eight at a time. Its atoms' units and fixup ranges move sixteen at a
   time and their bytes are copied one atom at a time: an executable patches
@@ -1398,8 +1427,7 @@ and binds every name before any layout:
   new are compressed into place eight at a time, their ids an expand of
   consecutive ones, and the rest merge with the link's symbol of their name by
   scalar rules. Its fixups' targets move through the symbols' new ids by
-  scalar loads, in a pass of their own. The exact path adds the same records
-  one at a time through `link.c`'s checked adds.
+  scalar loads, in a pass of their own.
 - **Two definitions of a name** resolve as GNU ld and lld resolve them: a
   strong one takes a weak one's place, of two weak ones the first in link
   order stays (`Scrt1.o`'s, `crti.o`'s and `crtbeginS.o`'s come before the
@@ -1450,8 +1478,7 @@ target, and one of 102,400 workers in 117 µs, against 4 to 10 ms for its
 whole link.
 
 The dynamic PIE, the third part, is "The dynamic PIE" below: its stubs,
-dynamic symbols, relocations and RELR, each pass with its vector path and
-its exact twin. Where it differs from the plan here before it: the dynamic
+dynamic symbols, relocations and RELR, each pass data-parallel. Where it differs from the plan here before it: the dynamic
 symbols are found in bitsets, 64 symbols at a time, rather than compressed;
 the stubs and refusals come from a filter in registers that every fixup's
 target is tested against; RELR is encoded per atom, so that its size is known
@@ -1532,8 +1559,8 @@ takes vectors. The count adds its sizes, padded to their alignment, and its
 pieces; the placement scans them into its atoms' addresses, and when its
 atoms are all in the file, or none, interleaves their pieces' records with
 permutes, two to a vector. A block with a bucket's change, or an atom of the
-classes that keep id order or are entries, goes one atom at a time, as the
-exact twins do every block, which also finds any atom the layout refuses.
+classes that keep id order or are entries, goes one atom at a time, which
+also finds any atom the layout refuses.
 Then each symbol's reference, 16 at a time: a block whose symbols are all in
 atoms that aren't thread-local gathers their atoms' classes and addresses.
 On `benchmark-executable`'s 180,000 workers (185,457 atoms and 182,728
@@ -2025,9 +2052,10 @@ cost of the feature, not a throughput improvement. Raw logs remain at
   counting sort) after the undefined symbols. The versions are numbered from
   2 in the libraries' order of them, `libc.so.6`'s first.
 
-Every pass is data-parallel and vectorized, with an exact twin, scalar, that
-`ExecutableOptions.exact` selects; the tests write each program both ways and
-compare the files byte for byte:
+Every pass is data-parallel and vectorized. Each had an exact twin, scalar,
+that `ExecutableOptions.exact` selected and the tests compared byte for byte,
+until #2924 deleted them once the vector passes were at least as fast at every
+size ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-linker-executable)); the table keeps the twins' names as they were:
 
 | Pass (phase) | Vector path | Exact twin |
 | --- | --- | --- |
@@ -2182,8 +2210,8 @@ link of the same object runs, and with `--cross-check` as lld's.
   checked path, which refuses the fixup, as GNU ld says the relocation is
   truncated to fit.
 
-The passes it adds, each data-parallel with an exact twin that
-`ExecutableOptions.exact` selects, which the tests compare byte for byte:
+The passes it adds, each data-parallel; the table keeps the exact twins'
+names that `ExecutableOptions.exact` selected until #2924 deleted them:
 
 | Pass (phase) | Vector path | Exact twin |
 | --- | --- | --- |
@@ -2384,7 +2412,7 @@ slots), a `GOTTPOFF`, or a load of an IFUNC.
   out of the same bitset. lld's non-PIC immediates for `test` and binops
   through the GOT (`R_RELAX_GOT_PC_NOPIC`) aren't taken: the import gives
   those instructions `GOTPCREL`, and the count doesn't read the code.
-- **The passes,** data-parallel with exact twins: `executable_mark_relaxable`
+- **The passes,** data-parallel: `executable_mark_relaxable`
   makes the bitset of the relaxable symbols 64 at a time, a PIE's from its
   RELATIVE bitset and a static executable's from compares of the source and
   type columns, 2 bytes a symbol, less the IFUNCs (the static runtime's
@@ -2469,6 +2497,68 @@ copying its code as a compiler's link does:
   (`GOTTPOFF`), whose slots stay, 3 in hello world's static PIE and 4 in the
   decimal program's; and in a static executable, the non-PIC immediates for
   `test` and binops through the GOT, 5 slots in the decimal program.
+
+#### The position-dependent dynamic executable (`-no-pie`)
+
+#1503: `-no-pie` asks for a dynamically linked executable that isn't a PIE,
+which Clang's and GCC's drivers link with `crt1.o`, `crtbegin.o` and
+`crtend.o` around the program, with the dynamic loader and the shared libc,
+and GNU ld writes as an `ET_EXEC` at `0x400000`. Neither driver changes the
+code it generates for it: Clang's `-no-pie` objects are `-fPIE` objects. The
+runtime has a kind of its own (`RUNTIME_KIND_NO_PIE`: those crt objects with
+the dynamic PIE's libraries) and a snapshot of its own
+(`runtime-no-pie.snapshot`), and `dynamic_inputs` gives the writer a dynamic
+PIE's `ExecutableDynamic` with `position_dependent` and without RELR.
+
+The writer keeps two things apart that a PIE has together: whether the image
+has dynamic metadata (`ExecutableLayout.dynamic`: `.interp`, `.dynamic`,
+`.dynsym`, the stubs and the libraries) and whether it is position independent
+(`ExecutableLayout.pie`, `ExecutableShared.pie`: base 0, `ET_DYN`, `DF_1_PIE`,
+and the image's own symbols relocated by the loader). A position-dependent
+image is laid out at `BUSTER_EXECUTABLE_BASE` as a static executable is, so its
+own symbols' addresses are the link's: the symbols' classes stay the PIE's
+(the RELATIVE bitset is the image's symbols, which the GOT's relaxation and the
+filters read), and only the relocations change, `executable_slots_of_class`
+and `executable_abs64_class` giving the RELATIVE class none, so no slot or
+`ABS64` field has a `RELATIVE` relocation, `.relr.dyn` is empty and
+`GLIBC_ABI_DT_RELR` isn't needed. The fields a PIE refuses because the loader
+moves the image (an `ABS32` or `ABS32S` to it, which `crt1.o` and
+`crtbegin.o` have, a text `ABS64` to it, a `PC32` or `PC64` to address 0, and
+a call, `PC32` or `PC64` to an absolute symbol) take their values as a static
+executable's do, the absolute symbols' references joining the patch's range
+proof. What needs the loader is refused as a PIE refuses it: a fixup to an
+import other than through the GOT, a call or an `ABS64` in an atom the loader
+writes (the foreign path makes copies first; the direct path's code reaches
+imports through the GOT).
+
+A weak reference to nothing of default visibility stays a dynamic symbol, as
+lld keeps it (GNU ld makes it dynamic only for a GOT or PLT reference), with a
+`GLOB_DAT` slot for its loads through the GOT and a stub for its calls, as in a
+PIE. A field the loader doesn't relocate takes it at address 0, as both
+linkers resolve it there: `crtbegin.o`'s `ABS32`s to `_ITM_deregisterTMCloneTable`
+and `_ITM_registerTMCloneTable`, GCC's `-fno-pie` `mov $f, %eax` of a weak
+function and clang's `-O0` `movabs $f`. A stub would stand for the symbol's
+address in an `ABS32`, `PC32` or `PC64` field, so a symbol that one of those
+takes (`executable_check_direct` marks it in `zero_marks`) loses its stub, and
+its slot unless a GOT kind reads it (`executable_reduce_got` marks a dynamic
+symbol's slot for each stub that stays): its calls reach address 0, as GNU ld's
+do. An `ABS64` field to a dynamic symbol is patched with address 0
+(`ExecutablePatch.zero_abs64`): the loader's `R_X86_64_64` fills one in an
+atom it writes whatever it holds, and one elsewhere is a weak reference's,
+which keeps its stub for its calls, as lld links clang's `-O0` code. Only an
+`ABS64` to a dynamic symbol outside the written atoms sends lane 0 through
+the refusal walk: the count tests the `ABS64` targets against the filter 16 at
+a time and compares their dynamic ones with those `executable_classify` found
+in the written atoms.
+
+The driver takes `-no-pie` as Clang's does (`-static-pie` over `-static`,
+either over `-pie` and `-no-pie`, the last of those two between them, and
+`-no-pie` with `-static-pie` refused), and the mixed path and `link-foreign`
+(`-no-pie`, `--no-pie`, `--no-pic-executable`) write the same image from
+foreign objects, copies included. `test-checker-driver`'s compatibility cases
+compare the compiler's `-no-pie` links with clang and GNU ld's as `readelf
+-hlrd` shows them, and `test-dynamic` checks the writer's own cases
+(`dynamic_no_pie_test.c`).
 
 #### The shared library
 
@@ -2574,9 +2664,9 @@ the timed region. The distinct symbols cycle over at most 64 backing TLS
 objects, keeping the existing initial-exec workload within `dlopen`'s static
 TLS reserve. This measures GOT-pair and fixup scaling, not initialization of
 a large TLS storage block. The output records both counts.
-`--exact` selects the scalar writer twin and
 `--after-scalar MS` conditions each lane with a bounded scalar kind-column
-scan before the timed write.
+scan before the timed write. (`--exact`, which selected the scalar writer twin,
+went with the twin in #2924.)
 
 At source `8002d88`, on the locked 9700X with Clang 23.1.1, the complete
 `test-executable`, `test-dynamic --cross-check` and `test-static --cross-check`
@@ -2669,7 +2759,7 @@ find libB without `V1`: "version `V1' not found"), and against one whose `foo` h
 unversioned reference binds only to a default export. `import_library` keeps each reference's `.gnu.version` index and
 the exports at versions other than their names' defaults, which its vector path compresses beside the exports, and the
 import walks `.gnu.version_r`'s few entries, by `vn_next` and `vna_next` as the loader does, into a table by index,
-which gives each reference its version and the file it requires it of in one load (`runtime_libraries_versions`). A
+which gives each reference its version and the file it requires it of in one load (`runtime_library_versions`). A
 first version of the reader made a second pass over `.dynsym` for them, which took libm's import from 183,603 to
 443,241 instructions (86.2 to 97.7 µs) on the 9700X; this one takes it to 213,478 (89.1 µs, the 9700X job of
 [run 40116992018](https://github.com/buster14a/buster/actions/runs/40116992018)), the reader's own work being a walk
@@ -3152,8 +3242,7 @@ with `BUSTER_SPLIT_MAIN`, in `dynamic_test_libgcc_s`), whose
 `generic-morestack.o` has general- and local-dynamic accesses, and an
 assembly fixture with each sequence through the PLT and the GOT, to its own
 thread-locals and to `libc.so.6`'s `errno` (`dynamic_test_tls_program`:
-status 53), on 1, 2, 3 and 8 lanes and by the exact twins into the same
-bytes, and without RELR; every access's bytes in the file must be the
+status 53), on 1, 2, 3 and 8 lanes into the same bytes, and without RELR; every access's bytes in the file must be the
 relaxation's (`dynamic_test_tls`), the PIE must need `libgcc_s.so.1`, both
 are compared with lld's links with `--cross-check`, and both run. A call of
 `__tls_get_addr` that no access makes (one whose fixup doesn't follow a
@@ -3164,7 +3253,7 @@ fixture calls it both ways with the executable's own module and offset,
 beside an access whose call the relaxation consumes (status 120). Only a
 static executable, where nothing defines it, still refuses such a call
 (`EXECUTABLE_ERROR_UNSUPPORTED`). `dynamic_test_tls_refusals` writes what a
-PIE refuses, by every lane count and the exact twins, without an output: the
+PIE refuses, by every lane count, without an output: the
 fixture without `__tls_get_addr` named (`EXECUTABLE_ERROR_RELOCATION` at its
 first access to `errno`); a local-dynamic access to `errno` binds, and
 `link_check` refuses it (`LINK_ERROR_BINDING`), before any write. `test-checker-driver` links a
@@ -3222,7 +3311,7 @@ Other records fail the link (`EXECUTABLE_ERROR_UNWIND`, naming the atom), and
 so does an initial location farther from the header than an int32 reaches,
 which GNU ld and lld refuse too.
 
-Three passes, each with an exact twin:
+Three passes (each had an exact twin until #2924 deleted them):
 
 - **The count, before the layout**, in the count phase. The lanes share the
   `.eh_frame` atoms by cost, an atom's fixups plus one, each lane taking a
@@ -3238,7 +3327,7 @@ Three passes, each with an exact twin:
   fixups must all be `PC32`s of an addend in the column, and the last must end
   at the atom's end or its terminator's start. An atom laid out otherwise
   (other CIEs or fixups among its records, a CIE with a personality) goes to
-  the exact walk, record by record, which is also what `exact` runs.
+  the walk, record by record.
 - **The table, once every symbol's reference is known**, in the dynamic
   phase (a static executable now has one too): each lane writes its share's
   entries, in `.eh_frame`'s order, from the lanes' counts before it. For an
@@ -3254,7 +3343,7 @@ Three passes, each with an exact twin:
   addresses go in their FDEs' order, as in a link of a compiler's objects
   without cold parts (a static executable's libc has them: "The static
   executable with libc"). Only if they aren't does it sort them, by an LSD
-  radix sort, stable, 8 bits a pass; the exact twin always sorts.
+  radix sort, stable, 8 bits a pass.
 
 On the 9700X (`benchmark-executable --only links`), each program in place,
 medians in µs, main's and then this one's (the median of three rounds,
@@ -3801,10 +3890,15 @@ up, so it chooses forms that let the linker decide:
 | other TLS | initial-exec | `GOTTPOFF` |
 | a pointer in data | | `R_X86_64_64` |
 
-`-fPIC` sends data references through the GOT, and TLS through the
-general-dynamic and local-dynamic sequences. The addends are the fixups' (A
-relative to the field, "Fixups from the encoder"), and the fields themselves
-are zero, as GNU as writes them.
+`-fPIC` (#2101, [the checker's guide](c-checker.md)'s "Position-independent
+code") sends the references to a symbol another module may preempt, the
+unit's own definitions of default visibility among them, through the GOT
+(`REX_GOTPCRELX`) and their calls through `PLT32` against the symbol, and
+thread-locals through clang's general-dynamic and local-dynamic sequences
+(`TLSGD`, or `TLSLD` and `DTPOFF32`, each with its `PLT32` to
+`__tls_get_addr`), in a small function of the unit's per thread-local that the
+bodies call. The addends are the fixups' (A relative to the field, "Fixups from
+the encoder"), and the fields themselves are zero, as GNU as writes them.
 
 **Which symbol a relocation names.** Where GNU as and LLVM name a local
 target's section symbol instead of the target, so does the object writer,
@@ -3821,7 +3915,14 @@ with the target's offset in its section added to the addend:
     pool into its strings and send a reference through the section's symbol
     to the string its offset and addend land in, which is the target's only
     for an absolute reference without an addend: `lea rax, [rip + .LC0]`'s
-    addend is −4, which would land in the string before.
+    addend is −4, which would land in the string before;
+- and with `ObjectOptions.local_unwind` (`-fPIC`'s objects, #2101), an unwind
+  table's `PC32` to a global or weak symbol the object defines, an FDE's
+  initial location, is named through its section's symbol too, as GNU as
+  writes it from the function's local label: GNU ld refuses a shared object's
+  `PC32` to a symbol another module may preempt, in `.eh_frame` as in code.
+  `-S` prints a local label of its own at such a function for the FDE's
+  `.long` (`AssemblyView.local_unwind`).
 
 An object that defines an IFUNC, or has a section whose descriptor's flags
 have `SHF_GNU_RETAIN` (a retain attribute's, #147), is `ELFOSABI_GNU`, as
@@ -4202,8 +4303,9 @@ The pass does not modify the input or its borrowed bytes. Map entry zero
 and every discarded entry are zero; retained IDs follow original order.
 
 Root classification, frontier seeding and map emission have scalar and
-AVX-512 paths. Two atom queues and mark-before-append bound the irregular
-walk to one visit per atom. Target lookup and live-bit updates remain
+AVX-512 paths. The walk uses the output atom map as a queue until map
+emission. Marking before each append bounds the queue to one slot per live
+atom. Target lookup and live-bit updates remain
 scalar. This is a single-lane closure, not the planned per-lane frontier
 exchange; representative scaling and complete-link measurements remain
 separate acceptance work.
@@ -4487,7 +4589,14 @@ are the later parts.
     GNU ld decides it left to right (`foreign_needed_library`). Lane 0 marks
     the needs, and the members not loaded before and the newly needed
     libraries' objects of references are the next round's objects, in
-    position order.
+    position order. A needed library's versioned reference does not establish
+    the bare name's earliest strong-reference position (#2911): `foo@V1`
+    cannot extract an archive member defining only `foo`. `foreign_fold`
+    reads the existing `ImportReferences.version` index for library records
+    on both paths, without adding columns or changing the record format.
+    It keeps their bare names and reference classes for winner accounting
+    and exports, so `foreign_link_dynamic_finish` still exports a definition
+    already loaded when a needed library refers to its name.
 - **COMDAT groups** (step 5). A group's record goes through the exchange with
   the symbols', and its partition's group table keeps each signature's
   earliest group by position. After the last round each object's sections in
@@ -4653,6 +4762,68 @@ it. It writes every kind the direct path writes: static executables (with
   visibilities; and lld's regular symbol table. A dynamic PIE's own IFUNCs get
   stubs beside its imports' and `IRELATIVE` relocations, last in `.rela.dyn`,
   as lld's `.iplt` entries have them.
+- **The libraries' versions in mixed source links (#1590).** The source
+  driver's mixed links (a positional object, assembly or a selected archive
+  beside its C) go through this resolver, which by itself, as GNU ld and lld,
+  checks no library's versions: the direct path's refusals of a versioned
+  reference no library exports and of a version need the loader refuses
+  linked there, and a program with a weak need of a version that only an
+  `--as-needed` library exported failed to load (exit 127). With
+  `ForeignCommand.library_versions`, which the driver sets, each library's
+  file is read beside its import by the direct path's own readers
+  (`runtime_library_dependencies`, `runtime_library_versions`, which no
+  longer take `RuntimeLibraries`' fixed slots), and the resolution does what
+  `bind_needed_libraries` and `bind_library_versions` do for the direct path,
+  with no limit on the libraries: each round, lane 0 follows the newly needed
+  libraries' versioned strong references to the first library that exports
+  each at its version (default or not), and keeps an `--as-needed` one for it
+  unless the referring library's `DT_NEEDED` names it; after the last round,
+  such a reference that no library exports is refused, unless the library's
+  `DT_NEEDED` names a library the link doesn't have, and then the version
+  needs of the libraries the program loads, each against the library its
+  entry's file names. Unversioned references also retain providers and are
+  checked as described below (#2910). The names stay unversioned in the
+  resolution, and a library's versioned reference loads no archive member by
+  its bare name (`foreign_fold`, #2911): GNU ld and lld key it as
+  `name@VERSION`, which no unversioned definition, an archive member's or the
+  executable's, satisfies.
+  Both passes are scalar on lane 0, shared by both paths, over the needed
+  libraries' versioned references and the loaded libraries' needs: a lookup is
+  two probes of an index per library before its provider (the exports' and
+  the hidden exports', which each library's read indexes on the lanes), and
+  each reference is looked up once. Before #2910's unversioned extension,
+  on the 9700X a C program's mixed link with `-lm` (21 and
+  26 references of `libc.so.6` and `libm.so.6`, 9 needs) takes 104,000 more
+  instructions than main's (26.24 to 26.35 million, +0.40%) and 1.5 to 1.9%
+  more user cycles (main again: -0.05 to +0.75%); the first version, which
+  scanned each library's version definitions and hidden exports for every
+  lookup (`libc.so.6` has 537) and looked every reference up twice, took
+  307,000 more ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/library-versions-1590-2026-11-17)).
+  The direct link of the same program is unchanged.
+- **Unversioned library references in mixed source links (#2910).** Under
+  the same source-driver flag, a needed library's strong unversioned
+  reference binds to a default library export or a surviving strong, common
+  or weak executable definition with default/protected visibility. A hidden
+  or internal definition cannot satisfy the loader. The provider lookup
+  accepts a default version but never a non-default-only export.
+  Provider IDs are cached beside the existing library metadata, one lookup
+  per strong reference. Unversioned retention waits for the ordinary
+  archive rounds and COMDAT/winner selection, then adds one frontier of
+  needed providers and resumes resolution. This prevents an unnecessary
+  provider from pulling in archive members before an executable definition
+  is known. After the last frontier, retention is rebuilt from regular
+  roots, excluding executable-satisfied edges; a provider already kept for
+  a library can also become a root through a later regular reference.
+  Extracted archive members remain, as in the resolver's existing monotone
+  loading rule. Output name columns grow geometrically across frontiers.
+  A library's own `DT_NEEDED` suppresses direct retention of that provider.
+  Every unmatched strong reference of a finally needed library is refused,
+  unless its dependencies include a library absent from the link; weak
+  references are ignored. These checks follow the final winners and precede
+  conversion, so refusal leaves an existing output untouched. Both paths
+  share the index probes and closure decisions; raw `link-foreign` leaves
+  the flag off. The #1590 measurements above predate this extension; they
+  do not measure its additional work.
 - **The static kinds and shared libraries (#394).** A static executable and a
   static PIE get what `dynamic.c` gives the direct path's: the start file's
   ABI note and the link's `__tls_get_addr`, which `libc.a` doesn't define and
@@ -5379,7 +5550,7 @@ Where the decisions stand:
 | Every executable's loads and calls through the GOT that relax (the count, and the patch) | which of a link's reads of slots may relax, and which targets need a slot | compares of 64 kinds and addends find the candidates, marked in a bitset of their own that the reduction ANDs with the relaxable symbols 64 at a time (those a symbols' pass finds 64 at a time from the source and type columns, or a PIE's RELATIVE bitset); each is rewritten in the patch's path for the other kinds, a byte or two (done: the count 2.01 against 2.40 ms with gathers of the bitset's words for 180,000 workers; "The static PIE" and "GOT relaxation in every executable") |
 | Ordering prioritized init and fini arrays | a few entries | scalar on lane 0, a stable radix sort: six entries take 0.24 µs of a 99.5 µs write |
 | Decompressing foreign objects' zlib debug sections (DEFLATE) | each code's table lookup, which waits for the one before: a stream is one chain | scalar within a stream, the streams over the lanes, costliest first; the fast loop keeps its state in registers, takes up to three literals per refill and leaves codes past 11 bits to a cold function (done: SQLite's shell at `-g`, the DWARF's build 6.84 against 9.68 ms on one lane; "Foreign executables, as built") |
-| Their Adler-32 | arithmetic | 64 bytes at a time, `vpsadbw` for the bytes' sums and `vpdpbusd` for the weighted ones, with the byte loop as the twin (done) |
+| Their Adler-32 | arithmetic | 64 bytes at a time, `vpsadbw` for the bytes' sums and `vpdpbusd` for the weighted ones (done; its byte-loop twin was deleted by #2924) |
 | Applying foreign debug relocations | each relocation's symbol, its section's place and the link's symbol | 8 at a time with one gather from a table of what each object's symbols mean, scatters for the fields and compresses for the writer's records, the exact pass for a batch with a rare relocation: four dependent gathers per batch were barely faster than the exact pass (1.30 against 1.41 ms), and plain stores in lane order lost to the scatters (done: 0.96 against 1.40 ms for SQLite's uncompressed DWARF) |
 
 So on the direct path, most of the output is produced by a vector kernel that

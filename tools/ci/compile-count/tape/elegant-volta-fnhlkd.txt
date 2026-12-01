@@ -1,0 +1,1 @@
++0.26 #3820, step 1's fourth part: integers made pointers and back, and pointers to types that aren't compatible, behind the conversion table and one type test (function types compared to their parameters' own); step 1 stated +1.34, -0.08 and +0.17 before

@@ -4,6 +4,176 @@
 // Sparse semantic facts to atomic diagnostic groups. The located token governs source policy and system-header
 // visibility; the independent completion governs ordering. The collector copies all temporary text and notes.
 
+// c_check_semantic_diagnostic.c's, included after this file: an expression's tokens as a highlighted range (#2376).
+static void check_semantic_range(const Parser* parser, Preprocessor* pp, uint32_t node, bool parentheses);
+static PPDiagnosticRange check_semantic_token_range(const Parser* parser, uint32_t node, bool parentheses);
+
+// An operator's left or right parse child, including a parenthesized operand. Query operands may have no retained graph
+// node; their original parse subtree still supplies the exact source range of a warning and its remove-operand note.
+static uint32_t check_warning_operand(const Parser* parser, uint32_t token, bool right)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t operand = token < count && (right || token != 0) ? right ? token + 1 : token - 1 : count;
+    for (uint32_t steps = 0; operand < count && parser->tree.parents[operand] != token && steps < count; steps += 1)
+    {
+        const uint32_t parent = parser->tree.parents[operand];
+        operand = parent != operand ? parent : count;
+    }
+    return operand < count && operand != token && parser->tree.parents[operand] == token ? operand : BUSTER_CHECK_NONE;
+}
+
+// The highlighted ranges clang's diagnostic of a warning event has (#2376), before its publication; the caller clears
+// them. A folded shift's count: the shift's right operand. An unknown attribute: its name, from its scope where it has
+// one (`gnu::bar`, the `::` one token in C23 and two colons before it).
+static void check_warning_event_ranges(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckWarningEvent* event)
+{
+    const uint32_t count = parser->tokens.count;
+    if (event->range_begin < event->range_end && event->range_end <= count)
+    {
+        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, event->range_begin), parse_source_index(&parser->tokens, event->range_end - 1));
+    }
+    if (event->kind == CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES && event->payload.token < count)
+    {
+        const uint32_t or_source = parse_source_index(&parser->tokens, event->payload.token);
+        pp_diagnostic_range_tokens(pp, or_source, or_source);
+    }
+    if (event->kind == CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE && event->token < count)
+    {
+        const uint32_t first = event->token;
+        const bool scoped = (event->payload.data & ~BUSTER_CHECK_WARNING_STANDARD_ATTRIBUTE) != 0 && first + 2 < count;
+        const bool colons = scoped && parser->tokens.kinds[first + 1] == PARSE_KIND_COLON && parser->tokens.kinds[first + 2] == PARSE_KIND_COLON;
+        const uint32_t last = !scoped ? first : colons ? first + 3 : first + 2;
+        if (last < count)
+        {
+            pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, first), parse_source_index(&parser->tokens, last));
+        }
+    }
+    const bool shift = event->id == CHECK_WARNING_ID_SHIFT_COUNT_OVERFLOW || event->id == CHECK_WARNING_ID_SHIFT_COUNT_NEGATIVE;
+    const CheckGraph* graph = &input->graph;
+    const uint32_t node = shift && input->token_nodes != NULL && event->token < input->token_count ? input->token_nodes[event->token] : BUSTER_CHECK_NONE;
+    const uint32_t right = node < graph->count ? graph->operand1[node] : BUSTER_CHECK_NONE;
+    if (right < graph->count)
+    {
+        check_semantic_range(parser, pp, graph->tokens[right], true);
+    }
+    if (event->kind == CHECK_WARNING_EVENT_CONSTANT_LOGICAL_OPERAND || event->kind == CHECK_WARNING_EVENT_DIVISION_BY_ZERO)
+    {
+        check_semantic_range(parser, pp, check_warning_operand(parser, event->token, true), true);
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_UNUSED_RESULT && event->payload.data >= BUSTER_CHECK_UNUSED_EQUALITY)
+    {
+        check_semantic_range(parser, pp, event->token, false);
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_VOID_PTR_DEREFERENCE)
+    {
+        check_semantic_range(parser, pp, event->token, false);
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_ORDERED_POINTER_INTEGER)
+    {
+        check_semantic_range(parser, pp, check_warning_operand(parser, event->token, false), true);
+        check_semantic_range(parser, pp, check_warning_operand(parser, event->token, true), true);
+    }
+    else if (event->token < count && (event->kind == CHECK_WARNING_EVENT_UNUSED_FUNCTION ||
+             (event->kind == CHECK_WARNING_EVENT_UNUSED_VARIABLE && event->payload.data == 0) || event->kind == CHECK_WARNING_EVENT_UNUSED_LABEL))
+    {
+        const bool colon = event->kind == CHECK_WARNING_EVENT_UNUSED_LABEL && event->token + 1 < count &&
+                           parser->tokens.kinds[event->token + 1] == PARSE_KIND_COLON;
+        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, event->token), parse_source_index(&parser->tokens, event->token + (colon ? 1u : 0u)));
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_CHAR_SUBSCRIPT)
+    {
+        check_semantic_range(parser, pp, event->payload.token, true);
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_EMPTY_DECLARATION && event->token < event->completion && event->completion < count &&
+             parser->tokens.kinds[event->completion] == PARSE_KIND_SEMI)
+    {
+        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, event->token), parse_source_index(&parser->tokens, event->completion - 1));
+    }
+    else if (event->token < count && (event->kind == CHECK_WARNING_EVENT_INT_TO_POINTER_CAST || event->kind == CHECK_WARNING_EVENT_POINTER_TO_INT_CAST ||
+             event->kind == CHECK_WARNING_EVENT_NONSCALAR_SAME_CAST))
+    {
+        const uint32_t close = parser->tree.parents[event->token];
+        if (close < count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_CAST)
+        {
+            const bool operand = event->kind == CHECK_WARNING_EVENT_NONSCALAR_SAME_CAST;
+            check_semantic_range(parser, pp, operand ? check_warning_operand(parser, close, true) : close, operand);
+        }
+    }
+}
+
+// Notes own their edits: they must neither inherit the primary's ranges nor give their replacements to a following
+// note. Pending token coordinates let the collector decide whether a macro's complete invocation is editable.
+static void check_warning_note_edits(const Parser* parser, const CheckWarningEvent* event, const CheckWarningNote* note, PPOutputDiagnosticNote* output)
+{
+    const uint32_t source = output->token;
+    PPDiagnosticFixIt fixit = { .range = { .begin = source, .end = source, .pending = PP_RANGE_TOKENS } };
+    if (note->kind == CHECK_WARNING_NOTE_INLINE_LINKAGE)
+    {
+        fixit.range.pending = PP_RANGE_INSERT_BEFORE;
+        fixit.text = "static ";
+    }
+    else if (note->kind == CHECK_WARNING_NOTE_COMPARISON_ASSIGNMENT)
+    {
+        fixit.text = note->payload.data == BUSTER_CHECK_UNUSED_EQUALITY ? "=" : "|=";
+    }
+    else if (note->kind == CHECK_WARNING_NOTE_LOGICAL_BITWISE)
+    {
+        fixit.text = note->payload.data != 0 ? "|" : "&";
+    }
+    else if (note->kind == CHECK_WARNING_NOTE_LOGICAL_OP_PARENTHESES &&
+             event->range_begin < event->range_end && event->range_end <= parser->tokens.count)
+    {
+        const uint32_t first = parse_source_index(&parser->tokens, event->range_begin);
+        const uint32_t last = parse_source_index(&parser->tokens, event->range_end - 1);
+        output->fixits[output->fixit_count++] = (PPDiagnosticFixIt){
+            .range = { .begin = first, .end = first, .pending = PP_RANGE_INSERT_BEFORE },
+            .text = "(",
+        };
+        output->fixits[output->fixit_count++] = (PPDiagnosticFixIt){
+            .range = { .begin = last, .end = last, .pending = PP_RANGE_INSERT_AFTER },
+            .text = ")",
+        };
+    }
+    else if (note->kind == CHECK_WARNING_NOTE_LOGICAL_REMOVE_CONSTANT)
+    {
+        const uint32_t operand = check_warning_operand(parser, note->token, true);
+        const PPDiagnosticRange range = check_semantic_token_range(parser, operand, true);
+        if (range.pending == PP_RANGE_TOKENS)
+        {
+            fixit.range.end = range.end;
+            fixit.text = "";
+        }
+    }
+    else if (note->kind == CHECK_WARNING_NOTE_ABSOLUTE_REMOVE)
+    {
+        fixit.text = "";
+    }
+    else if (note->kind == CHECK_WARNING_NOTE_ABSOLUTE_REPLACE)
+    {
+        const uint32_t index = note->payload.data & BUSTER_CHECK_ABSOLUTE_FUNCTION;
+        if (index < BUSTER_ARRAY_LENGTH(check_absolute_functions))
+        {
+            const CheckAbsoluteFunction* function = check_absolute_functions + index;
+            fixit.text = (note->payload.data & BUSTER_CHECK_ABSOLUTE_BUILTIN) != 0 ? function->builtin : function->name;
+        }
+    }
+    if (note->kind == CHECK_WARNING_NOTE_ABSOLUTE_REMOVE || note->kind == CHECK_WARNING_NOTE_ABSOLUTE_REPLACE)
+    {
+        const uint32_t count = parser->tokens.count;
+        const uint32_t callee = note->token < count && parser->tree.roles[note->token] == PARSE_ROLE_OPEN_GROUP ?
+                                parser->tree.parents[note->token] : note->token;
+        const PPDiagnosticRange range = check_semantic_token_range(parser, callee, false);
+        if (range.pending == PP_RANGE_TOKENS)
+        {
+            fixit.range = range;
+        }
+    }
+    if (fixit.text != NULL)
+    {
+        output->fixits[output->fixit_count++] = fixit;
+    }
+}
+
 static const char* check_warning_text(Arena* arena, const char* format, ...) __attribute__((format(printf, 2, 3)));
 static const char* check_warning_text(Arena* arena, const char* format, ...)
 {
@@ -84,6 +254,36 @@ static String8 check_driver_warning_name(const Preprocessor* pp, uint32_t name)
     return result;
 }
 
+// The event's own edits. Qualifier duplication has no removal in clang, unlike a duplicate storage/type specifier;
+// a GNU designation either replaces its old-style name and colon or inserts the missing equals before its value.
+static void check_warning_event_fixits(const Parser* parser, Preprocessor* pp, const CheckWarningEvent* event, Arena* scratch)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint32_t token = event->token;
+    const uint32_t source = event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parse_source_index(&parser->tokens, token);
+    if (event->kind == CHECK_WARNING_EVENT_DUPLICATE_DECLSPEC)
+    {
+        const uint32_t name = event->payload.name;
+        const bool qualifier = name == C_NAME_CONST || name == C_NAME_VOLATILE || name == C_NAME_RESTRICT || name == C_NAME_ATOMIC;
+        if (!qualifier)
+        {
+            pp_diagnostic_fixit_tokens(pp, source, source, "");
+        }
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_GNU_DESIGNATOR && event->payload.data == BUSTER_CHECK_GNU_DESIGNATOR_MISSING_EQUAL)
+    {
+        pp_diagnostic_fixit_insert(pp, source, false, "= ");
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_GNU_DESIGNATOR && event->payload.data == BUSTER_CHECK_GNU_DESIGNATOR_OLD_STYLE &&
+             token + 1 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_COLON)
+    {
+        const String8 name = check_driver_warning_name(pp, parser->tokens.names[token]);
+        const char* text = check_warning_text(scratch, ".%.*s = ", (int)name.length, name.pointer);
+        pp->diagnostic_collection_failed |= text == NULL;
+        pp_diagnostic_fixit_tokens(pp, source, parse_source_index(&parser->tokens, token + 1), text);
+    }
+}
+
 // The name a use at `token` took, where its spelling `name` is a typo's that the reader corrected (#1447,
 // CHECK_INPUT_UNDECLARED_CORRECTED): its declaration's, as clang's diagnostics after the correction spell it. Only a
 // unit with an error report has a correction, so a valid unit's warnings read nothing more.
@@ -101,7 +301,7 @@ static uint32_t check_driver_corrected_name(const Parser* parser, const CheckInp
 static String8 check_warning_string_spelling(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch)
 {
     String8 result = { 0 };
-    const uint32_t source = token < parser->tokens.count ? parser->tokens.sources[token] : UINT32_MAX;
+    const uint32_t source = token < parser->tokens.count ? parse_source_index(&parser->tokens, token) : UINT32_MAX;
     const PPTokens* output = &pp->output;
     if (source < output->count)
     {
@@ -140,7 +340,7 @@ static String8 check_warning_string_value(const Parser* parser, Preprocessor* pp
 
 // A run of string literals from `token`, decoded and concatenated, as clang's messages print an attribute's string
 // (#1447: a TCB's, an aspect's), in `scratch`; empty where it decodes to nothing.
-static String8 check_warning_strings_value(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch)
+static String8 check_warning_strings_value_by(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch, bool* recovered)
 {
     const uint32_t count = parser->tokens.count;
     uint32_t end = token;
@@ -156,14 +356,86 @@ static String8 check_warning_strings_value(const Parser* parser, Preprocessor* p
         parts[i - token] = (CheckStringPart){ .bytes = (const uint8_t*)spelling.pointer, .length = spelling.length };
         valid = spelling.length != 0;
     }
-    const CheckStringLiteral decoded = valid ? check_literal_strings(parts, end - token, pp->options.language.standard >= 2023, scratch) : (CheckStringLiteral){ 0 };
+    CheckStringLiteral decoded = valid ? check_literal_strings(parts, end - token, pp->options.language.standard >= 2023, scratch) : (CheckStringLiteral){ 0 };
+    bool repaired = false;
+    if (valid && !decoded.valid && !decoded.resource)
+    {
+        decoded = check_literal_strings_unevaluated(parts, end - token, pp->options.language.standard >= 2023, scratch, scratch, &repaired);
+    }
+    if (recovered != NULL)
+    {
+        *recovered = repaired && decoded.valid;
+    }
     return decoded.valid && decoded.byte_count != 0 ? (String8){ (char*)decoded.bytes, decoded.byte_count - 1 } : (String8){ "", 0 };
+}
+
+static String8 check_warning_strings_value(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch)
+{
+    return check_warning_strings_value_by(parser, pp, token, scratch, NULL);
+}
+
+// The diagnostic formatter takes C strings. A recovered \x contributes an embedded NUL, which Clang shows explicitly
+// instead of ending the message there. Keep the remaining decoded bytes, including concatenated tokens, intact.
+static String8 check_warning_message_nuls(String8 text, Arena* scratch)
+{
+    uint64_t zeros = 0;
+    uint64_t at = 0;
+    while (at < text.length)
+    {
+        const char* zero = memchr(text.pointer + at, 0, text.length - at);
+        zeros += zero != NULL;
+        at = zero != NULL ? (uint64_t)(zero - text.pointer) + 1 : text.length;
+    }
+    String8 result = text;
+    if (zeros != 0)
+    {
+        const bool fits = text.length < UINT64_MAX && zeros <= (UINT64_MAX - text.length - 1) / 7;
+        const uint64_t length = fits ? text.length + 7 * zeros : 0;
+        char* bytes = fits ? arena_push(scratch, length + 1, 1) : NULL;
+        uint64_t written = 0;
+        at = 0;
+        while (bytes != NULL && at < text.length)
+        {
+            const char* zero = memchr(text.pointer + at, 0, text.length - at);
+            const uint64_t end = zero != NULL ? (uint64_t)(zero - text.pointer) : text.length;
+            memcpy(bytes + written, text.pointer + at, end - at);
+            written += end - at;
+            if (zero != NULL)
+            {
+                memcpy(bytes + written, "<U+0000>", 8);
+                written += 8;
+            }
+            at = end + (zero != NULL);
+        }
+        if (bytes != NULL)
+        {
+            bytes[written] = 0;
+        }
+        result = (String8){ bytes, bytes != NULL ? written : 0 };
+    }
+    return result;
+}
+
+// Retain the existing spelling policy except for the malformed-hex recovery, whose value contains a real NUL.
+static String8 check_warning_attribute_message(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch)
+{
+    bool recovered = false;
+    const String8 decoded = check_warning_strings_value_by(parser, pp, token, scratch, &recovered);
+    return recovered ? check_warning_message_nuls(decoded, scratch) : check_warning_string_text(parser, pp, token, scratch);
 }
 
 // One publication pass's name views for type_print (#992): the identifier table's spelling columns and, where
 // the unit has unnamed tags, a `file:line:col` or typedef-name text by tag index. Both are built once before the
 // pass's events take their marks, so per-event release cannot invalidate them; `anonymous` stays empty where
 // the unit's tags are all named or the input keeps no declaration columns.
+typedef struct CheckWarningTagPlace
+{
+    uint32_t source;
+    uint32_t declaration;
+    bool member;
+    bool available;
+} CheckWarningTagPlace;
+
 typedef struct CheckWarningSpelling CheckWarningSpelling;
 struct CheckWarningSpelling
 {
@@ -171,6 +443,7 @@ struct CheckWarningSpelling
     uint32_t* lengths;
     uint32_t count;
     String8* anonymous;
+    CheckWarningTagPlace* tag_places;
     uint32_t anonymous_count;
     // The target address spaces a macro writes throughout the unit (check_driver_space_macros, #1447).
     uint32_t* space_macro_spaces;
@@ -181,6 +454,9 @@ struct CheckWarningSpelling
     // The macro that writes each calling convention throughout the unit, by TypeFunctionABI (check_driver_convention_macros).
     String8 convention_macros[TYPE_FUNCTION_ABI_COUNT];
     bool built;
+    // The checked stream of the events a pass renders, where its caller gives it, or NULL: an event finds its operands' nodes
+    // in it, for the counted_by family sugar of a member they read (#1842's 3c).
+    const CheckStream* stream;
 };
 
 // Each unnamed tag's diagnostic name (#992): the first typedef naming it, as clang's `T`/`T *` and `T2 *`'s
@@ -196,22 +472,23 @@ static bool check_driver_typedef_qualified(const TypeTable* types, TypeId type)
     return type_unqualified(type) != type || type_unqualified(type_strip_aligned(types, type)) != type_strip_aligned(types, type);
 }
 
-static bool check_driver_spelling_build(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
-                                        CheckWarningSpelling* spell, Arena* scratch)
+// A tag and any later naming typedef share this table. Record its first written place until a diagnostic
+// actually needs the file, line and column. Its name and either kind of anonymous tag need no preprocessing history.
+static bool check_driver_spelling_tags(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                       CheckWarningSpelling* spell, Arena* scratch)
 {
     bool valid = true;
-    if (input != NULL && input->declaration_kinds != NULL && input->declared_types != NULL)
+    if (spell->tag_places == NULL && input != NULL && input->declaration_kinds != NULL && input->declared_types != NULL)
     {
         const uint32_t tag_count = types->tags.count;
         const uint32_t named_words = tag_count / 64 + 1;
         uint64_t* named = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, named_words);
         String8* anonymous = named != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, String8, tag_count) : NULL;
-        valid = anonymous != NULL;
-        if (anonymous != NULL)
+        CheckWarningTagPlace* places = anonymous != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckWarningTagPlace, tag_count) : NULL;
+        valid = places != NULL;
+        if (valid)
         {
-            // The history is already ensured for the diagnostic the pass is about to publish; an expanded
-            // tag's location is the expansion's then, not the definition's (#992).
-            const bool history = pp_history_ensure(pp);
+            memset(places, 0, (uint64_t)tag_count * sizeof(*places));
             memset(named, 0, (uint64_t)named_words * sizeof(*named));
             memset(anonymous, 0, (uint64_t)tag_count * sizeof(*anonymous));
             const uint32_t count = input->token_count < parser->tokens.count ? input->token_count : parser->tokens.count;
@@ -240,8 +517,13 @@ static bool check_driver_spelling_build(const Parser* parser, Preprocessor* pp, 
                     {
                         const uint8_t kind = type_kind(types, declared);
                         const uint32_t tag = types->types.index[index];
-                        if ((kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM) &&
-                            tag < tag_count && types->tags.name[tag] == 0)
+                        const bool tag_type = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM;
+                        if (tag_type && tag < tag_count && types->tags.name[tag] != 0 && binding == C_BINDING_TAG_KIND &&
+                            input->declarations != NULL && input->declarations[i] == i && parser->tokens.names[i] == types->tags.name[tag] && places[tag].declaration == 0)
+                        {
+                            places[tag].declaration = i + 1;
+                        }
+                        if (tag_type && tag < tag_count && types->tags.name[tag] == 0)
                         {
                             if (binding == C_BINDING_TYPEDEF)
                             {
@@ -258,20 +540,8 @@ static bool check_driver_spelling_build(const Parser* parser, Preprocessor* pp, 
                                     }
                                 }
                             }
-                            else if (anonymous[tag].length == 0)
+                            else if (anonymous[tag].length == 0 && !places[tag].available)
                             {
-                                const uint32_t source = parser->tokens.sources[i];
-                                const uint32_t origin = history ? pp_history_at(pp, source) : 0;
-                                const uint32_t location = source < pp->output.count ? pp_expansion_location(pp, source, origin) : 0;
-                                const char* file = NULL;
-                                uint32_t file_length = 0;
-                                const uint32_t line = pp_presumed(pp, location, &file, &file_length);
-                                const uint32_t range = pp_find_range(pp, location);
-                                uint32_t column = 1;
-                                if (range != BUSTER_PP_NONE)
-                                {
-                                    (void)pp_line_of(pp, range, location, &column);
-                                }
                                 // clang's anonymous member's record (a definition with no declarator in a record's
                                 // body) is "anonymous", any other "unnamed".
                                 const uint32_t body = check_input_skip_attributes(parser, i + 1, parser->tokens.count);
@@ -280,19 +550,53 @@ static bool check_driver_spelling_build(const Parser* parser, Preprocessor* pp, 
                                                        parser->tokens.count;
                                 const bool member = after < parser->tokens.count && parser->tokens.kinds[after] == PARSE_KIND_SEMI && open_count != 0 &&
                                                     opens[open_count - 1];
-                                const char* text = check_warning_text(scratch, "(%s at %.*s:%u:%u)", member ? "anonymous" : "unnamed", (int)file_length, file, line, column);
-                                valid = text != NULL;
-                                if (valid)
-                                {
-                                    anonymous[tag] = (String8){ .pointer = (char*)text, .length = (uint64_t)strlen(text) };
-                                }
+                                places[tag] = (CheckWarningTagPlace){ .source = parse_source_index(&parser->tokens, i), .member = member, .available = true };
                             }
                         }
                     }
                 }
             }
-            spell->anonymous = anonymous;
-            spell->anonymous_count = tag_count;
+            if (valid)
+            {
+                spell->tag_places = places;
+                spell->anonymous = anonymous;
+                spell->anonymous_count = tag_count;
+            }
+        }
+    }
+    return valid;
+}
+
+// Only full diagnostic printing needs file, line and column. An enum-mix policy check can share the
+// typedef and unnamed-tag classification without asking the preprocessor to replay its history.
+static bool check_driver_spelling_build(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                        CheckWarningSpelling* spell, Arena* scratch)
+{
+    bool valid = check_driver_spelling_tags(parser, pp, input, types, spell, scratch);
+    for (uint32_t tag = 0; valid && tag < spell->anonymous_count; tag += 1)
+    {
+        const CheckWarningTagPlace place = spell->tag_places[tag];
+        if (place.available && spell->anonymous[tag].length == 0)
+        {
+            const uint32_t source = place.source;
+            const uint32_t origin = pp_history_ensure(pp) ? pp_history_at(pp, source) : 0;
+            const uint32_t location = pp_expansion_location(pp, source, origin);
+            const char* file = NULL;
+            uint32_t file_length = 0;
+            const uint32_t line = pp_presumed(pp, location, &file, &file_length);
+            const uint32_t range = pp_find_range(pp, location);
+            uint32_t column = 1;
+            if (range != BUSTER_PP_NONE)
+            {
+                (void)pp_line_of(pp, range, location, &column);
+            }
+            const char* text = check_warning_text(scratch, "(%s at %.*s:%u:%u)", place.member ? "anonymous" : "unnamed",
+                                                  (int)file_length, file, line, column);
+            valid = text != NULL;
+            if (valid)
+            {
+                spell->anonymous[tag] = (String8){ .pointer = (char*)text, .length = (uint64_t)strlen(text) };
+            }
         }
     }
     return valid;
@@ -326,8 +630,8 @@ static uint32_t check_driver_macro_root(const Preprocessor* pp, uint32_t origin)
 // empty for none. The caller has ensured the token histories.
 static String8 check_driver_attribute_macro(const Parser* parser, Preprocessor* pp, uint32_t t, uint32_t close)
 {
-    const uint32_t first = parser->tokens.sources[t];
-    const uint32_t last = parser->tokens.sources[close];
+    const uint32_t first = parse_source_index(&parser->tokens, t);
+    const uint32_t last = parse_source_index(&parser->tokens, close);
     const uint32_t root = check_driver_macro_root(pp, pp_history_at(pp, first));
     const uint32_t range = root != 0 && first < pp->output.count ? pp_find_range(pp, pp->output.locations[first]) : BUSTER_PP_NONE;
     const bool builtin = range != BUSTER_PP_NONE && pp->files[pp->ranges[range].file].data == pp->predefines_data;
@@ -578,7 +882,9 @@ static bool check_driver_warning_promoted(Preprocessor* pp, const CheckInput* in
         const bool open_parameter = repair != NULL && event->kind == CHECK_WARNING_EVENT_UNUSED_PARAMETER &&
                                     event->completion_kind == CHECK_WARNING_COMPLETE_AFTER_DELIMITER && event->completion >= repair->original_closed;
         promoted = !unit_end && !open_parameter && event->kind != CHECK_WARNING_EVENT_MESSAGE && event->kind != CHECK_WARNING_EVENT_ENUM_MIX &&
-                   event->kind != CHECK_WARNING_EVENT_SHIFT_SIGN && (repair == NULL || check_repair_warning_event(repair, event)) &&
+                   event->kind != CHECK_WARNING_EVENT_SHIFT_SIGN && event->kind != CHECK_WARNING_EVENT_BOOL_CONVERSION &&
+                   event->kind != CHECK_WARNING_EVENT_FLOAT_COMPARE &&
+                   (repair == NULL || check_repair_warning_event(repair, event)) &&
                    check_driver_warning_severity(pp, input, event) >= CHECK_WARNING_ERROR;
     }
     return promoted;
@@ -830,12 +1136,19 @@ static bool check_driver_spelling_level(const TypeTable* types, TypeId type, Typ
     return found;
 }
 
+static uint32_t check_driver_warning_typedef_base(const Parser* parser, const CheckInput* input, uint32_t spelling, const uint32_t* typedefs)
+{
+    const uint32_t indexed = typedefs != NULL && spelling < input->token_count ? typedefs[spelling] : BUSTER_CHECK_NONE;
+    return typedefs == NULL ? check_input_typedef_spelling(input, parser, spelling) : indexed < spelling ? indexed : 0;
+}
+
 // The typedef of `spelling`'s chain that names one of `type`'s levels (#1447), as clang's sugar keeps it through
 // dereferences and subscripts: a declaration's levels sit over its specifier's typedef, whose own levels sit over its
 // specifier's, and so on, so the first typedef along that chain whose type is a level of `type` is the one clang's type
 // names there (`*p` of a `pv p`, `typedef v4si *pv`, is `v4si`; `**b` of a `VPP b`, `typedef VP *VPP`, is `VP`). A
 // chain's types only shrink, so no later one can be a level above it. `spelling` where none is.
-static uint32_t check_driver_spelling_chain(const Parser* parser, const CheckInput* input, const TypeTable* types, TypeId type, uint32_t spelling)
+static uint32_t check_driver_spelling_chain(const Parser* parser, const CheckInput* input, const TypeTable* types, TypeId type, uint32_t spelling,
+                                            const uint32_t* typedefs)
 {
     uint32_t result = spelling;
     uint32_t at = spelling;
@@ -844,7 +1157,7 @@ static uint32_t check_driver_spelling_chain(const Parser* parser, const CheckInp
     {
         found = check_driver_spelling_level(types, type, input->declared_types[at]);
         result = found ? at : result;
-        at = found ? at : check_input_typedef_spelling(input, parser, at);
+        at = found ? at : check_driver_warning_typedef_base(parser, input, at, typedefs);
     }
     return result;
 }
@@ -916,9 +1229,13 @@ static bool check_driver_atomic_value(const TypeTable* types, TypeId type, TypeI
 // BUSTER_CHECK_NONE prints `__size_t` for a sizeof/alignof operand's own type. The anonymous map prints an
 // unnamed tag's typedef name or its `(unnamed at file:line:col)`. Where the typedef's own type isn't one of the
 // type's levels, a typedef its own declaration spells may be (check_driver_spelling_chain).
-static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
-                                            CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t spelling,
-                                            uint32_t declaration, TypeId declared)
+// (A placeholder's spelling, c_check_semantic_diagnostic.c, after this file.)
+static String8 check_semantic_auto_type_spelling(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                                CheckWarningSpelling* spell, TypeId type, uint32_t declaration, bool c23, Arena* scratch);
+
+static String8 check_driver_warning_type_written(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                                 CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t spelling,
+                                                 uint32_t written, uint32_t declaration, TypeId declared, const uint32_t* typedefs)
 {
     String8 result = { 0 };
     if (type != 0 && type_is_valid(types, type))
@@ -926,7 +1243,7 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
         // Builtin scalar types carry no tag or typedef name when there is no source spelling. Printing one
         // needs neither the interned-name columns nor the unit-wide anonymous-tag map.
         const uint32_t index = type_index(type);
-        if (spelling == 0 && index >= BUSTER_TYPE_CODE_BOOL && index <= BUSTER_TYPE_CODE_FLOAT128)
+        if (spelling == 0 && written == BUSTER_CHECK_NONE && index >= BUSTER_TYPE_CODE_BOOL && index <= BUSTER_TYPE_CODE_FLOAT128)
         {
             const uint32_t options = pp->options.language.standard >= 2023 ? BUSTER_TYPE_PRINT_C23 : 0;
             const String8 text = type_print(types, scratch, type, (String8){ 0 }, NULL, options);
@@ -969,12 +1286,13 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
                 alias_name = type_is_valid(types, declared) ? check_driver_typeof_text(parser, pp, input, types, scratch, &names, spelling, options) : (String8){ 0 };
                 alias_type = alias_name.length != 0 ? declared : 0;
             }
-            else if (spelling != 0 && input != NULL && input->declared_types != NULL && spelling < input->token_count)
+            else if ((spelling != 0 || written != BUSTER_CHECK_NONE) && input != NULL && input->declared_types != NULL && spelling < input->token_count)
             {
                 // A typedef's use (check_input_typedef_sugar) is its declaration, with the qualifiers written again
                 // beside it (`const CI`, #1447).
-                const uint32_t direct = check_input_sugar_declaration(input, parser, spelling, &alias_written);
-                spelling = check_driver_spelling_chain(parser, input, types, type, direct);
+                const uint32_t direct = written != BUSTER_CHECK_NONE ? spelling : check_input_sugar_declaration(input, parser, spelling, &alias_written);
+                alias_written = written != BUSTER_CHECK_NONE ? written : alias_written;
+                spelling = check_driver_spelling_chain(parser, input, types, type, direct, typedefs);
                 alias_written = spelling == direct ? alias_written : 0;
                 const TypeId declared = input->declared_types[spelling];
                 const uint32_t name = spelling < parser->tokens.count ? parser->tokens.names[spelling] : spell->count;
@@ -1043,14 +1361,14 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
                 // Clang doesn't desugar inside an atomic: `_Atomic(I) *` has no a.k.a. Keep its first value typedef
                 // even when the displayed alias names the whole atomic: `typedef _Atomic(S) AS` keeps S (#2441).
                 atomic_name = atomic_name == 0 && check_driver_atomic_value(types, type, input->declared_types[chain]) ? chain : atomic_name;
-                chain = check_input_typedef_spelling(input, parser, chain);
+                chain = check_driver_warning_typedef_base(parser, input, chain, typedefs);
             }
             const uint32_t retained_name = atomic_name != 0 ? atomic_name : vector_name;
             TypeId retained_type = retained_name != 0 ? input->declared_types[retained_name] : 0;
             const uint32_t retained_identifier = retained_name != 0 ? parser->tokens.names[retained_name] : 0;
             String8 retained_alias = retained_name != 0 ? (String8){ .pointer = (char*)intern_bytes(pp->table, retained_identifier),
                                                                      .length = intern_length(pp->table, retained_identifier) } : (String8){ 0 };
-            if (names.alias_count != 0 && vector_name != spelling)
+            if (names.alias_count != 0 && (vector_name == 0 || vector_name != spelling))
             {
                 // clang's `(aka '...')`: the same type with the typedef sugar expanded — an anonymous record's
                 // typedef stays, since it is that record's own name; a vector's own typedef stays too. Where the
@@ -1064,7 +1382,8 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
                                      types->types.index[type_index(alias_tag)] : names.anonymous_count;
                 const bool naming = tag < names.anonymous_count && names.anonymous[tag].length == alias_name.length &&
                                     memcmp(names.anonymous[tag].pointer, alias_name.pointer, alias_name.length) == 0;
-                expand.anonymous_keyword = spelling != BUSTER_CHECK_NONE && !naming && (typeof_spelling || check_input_typedef_spelling(input, parser, spelling) == 0);
+                expand.anonymous_keyword = spelling != BUSTER_CHECK_NONE && !naming &&
+                                            (typeof_spelling || check_driver_warning_typedef_base(parser, input, spelling, typedefs) == 0);
                 expand.alias_count = retained_name != 0 ? 1 : 0;
                 expand.alias_types = &retained_type;
                 expand.alias_names = &retained_alias;
@@ -1107,6 +1426,13 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
         }
     }
     return result;
+}
+
+static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                            CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t spelling,
+                                            uint32_t declaration, TypeId declared)
+{
+    return check_driver_warning_type_written(parser, pp, input, types, spell, scratch, type, spelling, BUSTER_CHECK_NONE, declaration, declared, NULL);
 }
 
 static String8 check_driver_warning_type(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
@@ -1449,21 +1775,116 @@ static const char* const check_driver_counted_names[] = { "counted_by", "sized_b
 // 'int *')`, `'int[] __counted_by(n)' (aka 'int[]')`, `&b->p`'s `'int * __counted_by(n)*' (aka 'int **')`. As clang's
 // printer places it, the attribute follows a pointer's before the placeholder and an array's after it. Empty for any
 // other operand, which prints as before.
+static String8 check_driver_counted_member_type(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types, CheckWarningSpelling* spell,
+                                                Arena* scratch, uint32_t selected, uint32_t addresses, TypeId type);
+
+// Whether the unit has a member a counted_by family attribute counts (#1842's 3c), which few units have.
+static bool check_driver_counted_unit(const TypeTable* types)
+{
+    bool result = false;
+    for (uint32_t m = 1; !result && m < types->members.count; m += 1)
+    {
+        result = (types->members.flags[m] & BUSTER_TYPE_MEMBER_COUNT_MASK) != 0;
+    }
+    return result;
+}
+
+// The node at which the value of `node` takes its type from, as clang's expressions keep a type's sugar (#1842's 3c):
+// through implicit conversions (an lvalue's, an array's decay), `*&`, a comma's right operand, an assignment's or an
+// increment's operand, and a statement expression's value; `*addresses` counts the `&`s passed, and `*conditional` is a
+// conditional the walk stops at.
+static uint32_t check_driver_counted_walk(const CheckGraph* graph, uint32_t node, uint32_t* addresses, uint32_t* conditional)
+{
+    *conditional = BUSTER_CHECK_NONE;
+    bool walking = true;
+    for (uint32_t steps = 0; walking && node < graph->count && steps < 32; steps += 1)
+    {
+        const CheckOp op = graph->ops[node];
+        const uint32_t operand = graph->operand0[node];
+        const bool cancelled = op == CHECK_OP_DEREFERENCE && operand < graph->count && graph->ops[operand] == CHECK_OP_ADDRESS;
+        const bool kept = op == CHECK_OP_CONVERT || op == CHECK_OP_ADDRESS || op == CHECK_OP_ASSIGN || (op >= CHECK_OP_ADD_ASSIGN && op <= CHECK_OP_BIT_XOR_ASSIGN) ||
+                          op == CHECK_OP_PRE_INCREMENT || op == CHECK_OP_PRE_DECREMENT || op == CHECK_OP_POST_INCREMENT || op == CHECK_OP_POST_DECREMENT ||
+                          op == CHECK_OP_STATEMENT_VALUE;
+        *addresses += op == CHECK_OP_ADDRESS ? 1 : 0;
+        *conditional = op == CHECK_OP_CONDITIONAL ? node : BUSTER_CHECK_NONE;
+        walking = kept || cancelled || op == CHECK_OP_COMMA;
+        node = cancelled && operand < graph->count ? graph->operand0[operand] : op == CHECK_OP_COMMA ? graph->operand1[node] : walking ? operand : node;
+    }
+    return node;
+}
+
+// The counted_by family member whose sugar the value of `node` carries (check_driver_counted_walk), a conditional's where
+// both its arms carry the same (the same count of the same type); 0 for none.
+static uint32_t check_driver_counted_operand(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types, uint32_t node,
+                                             uint32_t* addresses)
+{
+    const CheckGraph* graph = stream->graph;
+    uint32_t conditional = BUSTER_CHECK_NONE;
+    uint32_t outer = 0;
+    node = check_driver_counted_walk(graph, node, &outer, &conditional);
+    uint32_t arms[2] = { node, BUSTER_CHECK_NONE };
+    uint32_t levels[2] = { 0, 0 };
+    if (conditional != BUSTER_CHECK_NONE)
+    {
+        uint32_t inner = BUSTER_CHECK_NONE;
+        arms[0] = check_driver_counted_walk(graph, graph->operand1[conditional], levels, &inner);
+        arms[1] = check_driver_counted_walk(graph, graph->operand2[conditional], levels + 1, &inner);
+    }
+    uint32_t members[2] = { 0, 0 };
+    for (uint32_t a = 0; a < 2; a += 1)
+    {
+        const bool member = arms[a] < graph->count && (graph->ops[arms[a]] == CHECK_OP_MEMBER || graph->ops[arms[a]] == CHECK_OP_ARROW);
+        members[a] = member ? check_semantic_member_of(parser, input, stream, types, arms[a]) : 0;
+    }
+    const uint32_t first = members[0];
+    const uint32_t second = members[1];
+    const bool same = conditional == BUSTER_CHECK_NONE ||
+                      (first != 0 && second != 0 && levels[0] == levels[1] && types->members.count_name[first] == types->members.count_name[second] &&
+                       (types->members.flags[first] & BUSTER_TYPE_MEMBER_COUNT_MASK) == (types->members.flags[second] & BUSTER_TYPE_MEMBER_COUNT_MASK) &&
+                       type_unqualified(types->members.type[first]) == type_unqualified(types->members.type[second]));
+    *addresses = outer + levels[0];
+    return same ? first : 0;
+}
+
 static String8 check_driver_counted_type(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
                                          CheckWarningSpelling* spell, Arena* scratch, uint32_t node, TypeId type)
 {
-    const CheckGraph* graph = stream->graph;
-    String8 result = { 0 };
     uint32_t addresses = 0;
-    for (uint32_t steps = 0; node < graph->count && steps < 8 && (graph->ops[node] == CHECK_OP_CONVERT || graph->ops[node] == CHECK_OP_ADDRESS); steps += 1)
-    {
-        addresses += graph->ops[node] == CHECK_OP_ADDRESS ? 1 : 0;
-        node = graph->operand0[node];
-    }
-    const bool member = node < graph->count && addresses <= 1 && (graph->ops[node] == CHECK_OP_MEMBER || graph->ops[node] == CHECK_OP_ARROW) && type != 0;
-    const uint32_t selected = member ? check_semantic_member_of(parser, input, stream, types, node) : 0;
+    const uint32_t selected = node < stream->graph->count && type != 0 ? check_driver_counted_operand(parser, input, stream, types, node, &addresses) : 0;
+    return addresses <= 1 ? check_driver_counted_member_type(parser, pp, input, types, spell, scratch, selected, addresses, type) : (String8){ 0 };
+}
+
+// An operand's type with the counted_by family sugar of the member it carries (#1842's 3c, check_driver_counted_type),
+// quoted with its a.k.a., where `type` is that member's own (or its address's); empty for any other.
+static String8 check_driver_counted_operand_type(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
+                                                 CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t node)
+{
+    uint32_t addresses = 0;
+    const uint32_t selected = stream != NULL && node < stream->graph->count && type != 0 ? check_driver_counted_operand(parser, input, stream, types, node, &addresses) : 0;
+    const TypeId own = selected != 0 ? type_unqualified(type_strip_aligned(types, types->members.type[selected])) : 0;
+    const TypeId bare = type != 0 ? type_unqualified(type_strip_aligned(types, type)) : 0;
+    const bool pointer = bare != 0 && type_kind(types, bare) == BUSTER_TYPE_KIND_POINTER;
+    const bool matches = own != 0 && (addresses == 0 ? bare == own : addresses == 1 && pointer && type_unqualified(type_strip_aligned(types, type_element(types, bare))) == own);
+    return matches ? check_driver_counted_member_type(parser, pp, input, types, spell, scratch, selected, addresses, type) : (String8){ 0 };
+}
+
+// An operand's type as a diagnostic quotes it: check_driver_counted_operand_type's, else as check_driver_warning_type
+// spells it by `spelling`.
+static String8 check_driver_operand_type(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
+                                         CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t node, uint32_t spelling)
+{
+    const String8 counted = check_driver_counted_operand_type(parser, pp, input, stream, types, spell, scratch, type, node);
+    return counted.length != 0 ? counted : check_driver_warning_type(parser, pp, input, types, spell, scratch, type, spelling);
+}
+
+// Member `selected`'s type with its CountAttributedType sugar, as check_driver_counted_type gives an operand's: under
+// `addresses` (0 or 1) of `&`, its a.k.a. `type`'s canonical spelling. Empty where the member counts nothing.
+static String8 check_driver_counted_member_type(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types, CheckWarningSpelling* spell,
+                                                Arena* scratch, uint32_t selected, uint32_t addresses, TypeId type)
+{
+    String8 result = { 0 };
     // The member's count, which the reader kept (TypeMember.count_kind, count_name).
-    const uint32_t kind = selected != 0 && selected < types->members.count ?
+    const uint32_t kind = selected != 0 && selected < types->members.count && type != 0 ?
                           (uint32_t)((types->members.flags[selected] & BUSTER_TYPE_MEMBER_COUNT_MASK) >> BUSTER_TYPE_MEMBER_COUNT_SHIFT) : BUSTER_TYPE_COUNT_NONE;
     const bool counted = kind != BUSTER_TYPE_COUNT_NONE && kind <= BUSTER_ARRAY_LENGTH(check_driver_counted_names) && types->members.count_name[selected] != 0 &&
                          check_driver_spelling_ready(parser, pp, input, types, spell, scratch);
@@ -1623,6 +2044,53 @@ static String8 check_driver_warning_type_sugared(const Parser* parser, Preproces
     return sugared.length != 0 ? sugared : check_driver_warning_type(parser, pp, input, types, spell, scratch, type, spelling);
 }
 
+// Array parameter adjustment discards its outer bracket qualifiers and `static` from the canonical type. Restore
+// those written modifiers only for this warning's original type; the retained TypeId still supplies bounds, nested
+// arrays, element qualifiers and typedef spelling through the ordinary diagnostic printer.
+static String8 check_driver_parameter_array_type(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                                  CheckWarningSpelling* spell, Arena* scratch, const CheckWarningPayload* payload)
+{
+    String8 text = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->second_type, payload->data);
+    uint32_t at = payload->token + 1;
+    const uint32_t count = parser->tokens.count;
+    while (at < count && parser->tokens.kinds[at] == PARSE_KIND_R_PAREN)
+    {
+        at += 1;
+    }
+    bool static_bound = false;
+    uint32_t qualifiers = 0;
+    if (at < count && parser->tokens.kinds[at] == PARSE_KIND_L_SQUARE)
+    {
+        at += 1;
+        while (at < count && (parser->tokens.kinds[at] == PARSE_KIND_QUALIFIER || parser->tokens.names[at] == C_NAME_STATIC))
+        {
+            static_bound |= parser->tokens.names[at] == C_NAME_STATIC;
+            check_input_qualifier(parser, at, &qualifiers);
+            at += 1;
+        }
+    }
+    if (text.length != 0 && (qualifiers != 0 || static_bound))
+    {
+        // Insert the qualifiers into both the written type and its optional desugared spelling.
+        const char* extra = check_warning_text(scratch, "%s%s%s%s", (qualifiers & BUSTER_TYPE_CONST) != 0 ? "const " : "",
+                                                (qualifiers & BUSTER_TYPE_VOLATILE) != 0 ? "volatile " : "",
+                                                (qualifiers & BUSTER_TYPE_RESTRICT) != 0 ? "restrict " : "", static_bound ? "static " : "");
+        const char* first = memchr(text.pointer, '[', text.length);
+        if (first != NULL && extra != NULL)
+        {
+            const char* rest = first + 1;
+            const char* end = text.pointer + text.length;
+            const char* aka = memchr(rest, '(', (size_t)(end - rest));
+            const char* second = aka != NULL ? memchr(aka, '[', (size_t)(end - aka)) : NULL;
+            const char* split = second != NULL ? second + 1 : end;
+            const char* changed = check_warning_text(scratch, "%.*s%s%.*s%s%.*s", (int)(rest - text.pointer), text.pointer, extra,
+                                                      (int)(split - rest), rest, second != NULL ? extra : "", (int)(end - split), split);
+            text = changed != NULL ? (String8){ .pointer = (char*)changed, .length = strlen(changed) } : (String8){ 0 };
+        }
+    }
+    return text;
+}
+
 // An attribute's spelling without a keyword's surrounding underscores (__packed__ as packed), as clang normalizes one.
 static String8 check_warning_attribute_normalized(String8 name)
 {
@@ -1744,13 +2212,46 @@ static const char* check_warning_objc_macro(const Parser* parser, Preprocessor* 
     const bool strong = word != 0 && intern_length(pp->table, word) == 6 && memcmp(intern_bytes(pp->table, word), "strong", 6) == 0;
     const bool weak = word != 0 && intern_length(pp->table, word) == 4 && memcmp(intern_bytes(pp->table, word), "weak", 4) == 0;
     const char* macro = strong ? "__strong" : weak ? "__weak" : NULL;
-    const uint32_t source = event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parser->tokens.sources[event->token];
+    const uint32_t source = event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parse_source_index(&parser->tokens, event->token);
     const bool lifted = pp_output_macro_place(pp, source, event->kind == CHECK_WARNING_EVENT_OBJC_WEAK_TYPE ? NULL : macro != NULL ? macro : "", location, origin);
     return lifted && event->kind != CHECK_WARNING_EVENT_OBJC_WEAK_TYPE ? macro : NULL;
 }
 
 // c_check_semantic_diagnostic.c's: a record's name as clang's -Wodr and incompatible-definition errors spell it.
 static String8 check_semantic_tag_spelling(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch);
+
+static uint32_t check_semantic_operator_spelling(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types, uint32_t node);
+static TypeId check_semantic_value_type(const TypeTable* types, TypeId type, bool value_only);
+
+// -Wcompare-distinct-pointer-types's or -Wpointer-integer-compare's text (`warning`) at a comparison's operator `token`,
+// with its two operands' types, "('A' and 'B')", as clang names them (#2914, Sema's diagnoseDistinctPointerComparison and
+// pointer-integer comparison): each after its lvalue conversion (an array's decay, a qualified lvalue's), not the
+// comparison's to their common type, its typedef's sugar kept where the conversion kept the type. The bare text where the token is no comparison's.
+static const char* check_driver_comparison_message(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
+                                                   CheckWarningSpelling* spell, uint32_t token, uint32_t warning, Arena* scratch)
+{
+    const CheckGraph* graph = &input->graph;
+    const uint32_t node = stream != NULL && stream->graph == graph && input->token_nodes != NULL && token < input->token_count ? input->token_nodes[token] :
+                          BUSTER_CHECK_NONE;
+    const bool compared = node < graph->count && node < stream->count && graph->ops[node] >= CHECK_OP_LESS && graph->ops[node] <= CHECK_OP_NOT_EQUAL &&
+                          graph->operand0[node] < stream->count && graph->operand1[node] < stream->count;
+    const char* result = check_diagnostic_message(warning);
+    if (compared)
+    {
+        String8 sides[2];
+        for (uint32_t side = 0; side < 2; side += 1)
+        {
+            const uint32_t operand = side == 0 ? graph->operand0[node] : graph->operand1[node];
+            const TypeId written = check_stream_type(stream, operand);
+            const TypeId converted = check_semantic_value_type(types, written, true);
+            const uint32_t spelling = converted == written ? check_semantic_operator_spelling(parser, input, stream, types, operand) : 0;
+            sides[side] = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, converted, operand, spelling);
+        }
+        result = sides[0].length != 0 && sides[1].length != 0 ?
+                 check_warning_text(scratch, "%s (%.*s and %.*s)", result, (int)sides[0].length, sides[0].pointer, (int)sides[1].length, sides[1].pointer) : result;
+    }
+    return result;
+}
 
 static const char* check_driver_warning_message(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
                                                 CheckWarningSpelling* spell, const CheckWarningEvent* event, Arena* scratch)
@@ -1760,6 +2261,16 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
     const char* result = event->id < BUSTER_ARRAY_LENGTH(check_warning_descriptions) ? check_warning_descriptions[event->id].message : NULL;
     switch (event->kind)
     {
+        case CHECK_WARNING_EVENT_CONSTANT_LOGICAL_OPERAND:
+            result = payload->data != 0 ? "use of logical '||' with constant operand" : "use of logical '&&' with constant operand";
+            break;
+        case CHECK_WARNING_EVENT_ALIGN_MISMATCH:
+        {
+            const String8 function = check_driver_warning_name(pp, payload->name);
+            result = check_warning_text(scratch, "passing %u-byte aligned argument to %u-byte aligned parameter 1 of '%.*s' may result in an unaligned pointer access",
+                                        1u << (payload->data & 63u), 1u << ((payload->data >> 8) & 63u), (int)function.length, function.pointer);
+            break;
+        }
         case CHECK_WARNING_EVENT_DUPLICATE_DECLSPEC:
             // _Complex is "complex" in clang's words (DeclSpec::getSpecifierName), as its other errors name it.
             result = payload->name == C_NAME_COMPLEX_C99 ? "duplicate 'complex' declaration specifier" :
@@ -1805,6 +2316,9 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                                 function ? "function" : "variable", (int)name.length, name.pointer);
                 }
             }
+            // An unknown STDC pragma (#1970): clang's ext_stdc_pragma_ignored, of the STDC states' policy.
+            const bool plain = record == NULL && layout == NULL && packing == NULL;
+            result = plain && event->id == CHECK_WARNING_ID_UNKNOWN_PRAGMA ? "unknown pragma in STDC namespace" : result;
             break;
         }
         case CHECK_WARNING_EVENT_GNU_INLINE_WITHOUT_INLINE:
@@ -1818,8 +2332,28 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             break;
         case CHECK_WARNING_EVENT_NON_LITERAL_NULL:
         {
-            // payload.data is the destination operand's typedef-specifier declaration, or NONE for `__size_t` (#992).
-            const String8 type = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, payload->data);
+            // payload.data is the destination operand's typedef-specifier declaration, or NONE for `__size_t` (#992). An
+            // assignment of the value at the event's token to a counted_by family member keeps the member's sugar (#1842's 3c):
+            // a scan of the unit's nodes for it, only where the unit has counted members.
+            const bool looked = spell->stream != NULL && input->token_nodes != NULL && event->token < input->token_count && check_driver_counted_unit(types);
+            const uint32_t value = looked ? input->token_nodes[event->token] : BUSTER_CHECK_NONE;
+            uint32_t node = BUSTER_CHECK_NONE;
+            for (uint32_t n = 0; value < input->graph.count && node == BUSTER_CHECK_NONE && n < input->graph.count; n += 1)
+            {
+                const uint32_t assigned = input->graph.ops[n] == CHECK_OP_ASSIGN ? input->graph.operand1[n] : BUSTER_CHECK_NONE;
+                const bool converted = assigned < input->graph.count && input->graph.ops[assigned] == CHECK_OP_CONVERT && input->graph.operand0[assigned] == value;
+                node = assigned == value || converted ? n : BUSTER_CHECK_NONE;
+            }
+            const bool assigned = node < input->graph.count;
+            // An initializer's member is the event's detail, plus one (check_init_value's).
+            const uint32_t member = event->detail != 0 && event->detail - 1 < types->members.count && payload->first_type != 0 &&
+                                    type_unqualified(type_strip_aligned(types, types->members.type[event->detail - 1])) ==
+                                    type_unqualified(type_strip_aligned(types, payload->first_type)) ? event->detail - 1 : 0;
+            const String8 initialized = member != 0 ? check_driver_counted_member_type(parser, pp, input, types, spell, scratch, member, 0, payload->first_type) :
+                                        (String8){ 0 };
+            const String8 type = initialized.length != 0 ? initialized :
+                                 check_driver_operand_type(parser, pp, input, spell->stream, types, spell, scratch, payload->first_type,
+                                                           assigned ? input->graph.operand0[node] : BUSTER_CHECK_NONE, payload->data);
             result = type.length != 0 ? check_warning_text(scratch, "expression which evaluates to zero treated as a null pointer constant of type %.*s",
                 (int)type.length, type.pointer) : NULL;
             break;
@@ -1844,9 +2378,15 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         }
         case CHECK_WARNING_EVENT_ORDERED_POINTER_INTEGER:
         {
-            // payload.name/payload.data are the operands' own typedef-specifier declarations, or NONE (#992).
-            const String8 first = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, payload->name);
-            const String8 second = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->second_type, payload->data);
+            // payload.name/payload.data are the operands' own typedef-specifier declarations, or NONE (#992). The comparison at
+            // the event's token reads a counted_by family member's sugar where an operand is one (#1842's 3c).
+            const uint32_t node = spell->stream != NULL && input->token_nodes != NULL && event->token < input->token_count ? input->token_nodes[event->token] :
+                                  BUSTER_CHECK_NONE;
+            const bool compared = node < input->graph.count && input->graph.ops[node] >= CHECK_OP_LESS && input->graph.ops[node] <= CHECK_OP_GREATER_EQUAL;
+            const String8 first = check_driver_operand_type(parser, pp, input, spell->stream, types, spell, scratch, payload->first_type,
+                                                            compared ? input->graph.operand0[node] : BUSTER_CHECK_NONE, payload->name);
+            const String8 second = check_driver_operand_type(parser, pp, input, spell->stream, types, spell, scratch, payload->second_type,
+                                                             compared ? input->graph.operand1[node] : BUSTER_CHECK_NONE, payload->data);
             result = first.length != 0 && second.length != 0 ? check_warning_text(scratch, "ordered comparison between pointer and integer (%.*s and %.*s)",
                 (int)first.length, first.pointer, (int)second.length, second.pointer) : NULL;
             break;
@@ -1874,11 +2414,25 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                                               (int)spelled.length, spelled.pointer, payload->data != 0 ? "a member with an attribute" : "an attribute") : NULL;
             break;
         }
+        case CHECK_WARNING_EVENT_NON_PROTOTYPE_REDECLARATION:
+        {
+            static const char* const endings[] = {
+                [CHECK_NON_PROTOTYPE_PREVIOUS] = "is treated as a zero-parameter prototype in C23, conflicting with a previous declaration",
+                [CHECK_NON_PROTOTYPE_SUBSEQUENT] = "is treated as a zero-parameter prototype in C23, conflicting with a subsequent declaration",
+                [CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION] = "is treated as a zero-parameter prototype in C23, conflicting with a subsequent definition",
+                [CHECK_NON_PROTOTYPE_HAS_PARAMETERS] = "is not supported in C23",
+            };
+            result = payload->data < BUSTER_ARRAY_LENGTH(endings) ?
+                check_warning_text(scratch, "a function declaration without a prototype is deprecated in all versions of C and %s", endings[payload->data]) : NULL;
+            break;
+        }
         case CHECK_WARNING_EVENT_LIBRARY_REDECLARATION:
             result = check_warning_text(scratch, "incompatible redeclaration of library function '%.*s'", (int)name.length, name.pointer);
             break;
         case CHECK_WARNING_EVENT_BUILTIN_HEADER:
-            result = check_warning_text(scratch, "declaration of built-in function '%.*s' requires inclusion of its header", (int)name.length, name.pointer);
+            // Clang names the row's header. Only FILE rows reach here: every jmp_buf or ucontext_t library row has attribute T,
+            // which clang's allowTypeMismatch declares without this warning (check_input_implicit_function), so <stdio.h>.
+            result = check_warning_text(scratch, "declaration of built-in function '%.*s' requires inclusion of the header <stdio.h>", (int)name.length, name.pointer);
             break;
         case CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE:
         {
@@ -1950,8 +2504,12 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         }
         case CHECK_WARNING_EVENT_FUNCTION_TYPE_ATTRIBUTE:
         {
-            const String8 type = check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
-                                                              payload->token, payload->second_type);
+            // A placeholder's type is clang's undeduced one (#1844, BUSTER_CHECK_WARNING_PLACEHOLDER).
+            const bool placeholder = payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 1u || payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u;
+            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, payload->first_type, BUSTER_CHECK_NONE,
+                                                                                 payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u, scratch) :
+                                               check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
+                                                                            payload->token, payload->second_type);
             result = type.length != 0 ? check_warning_text(scratch, "'%.*s' only applies to function types; type here is %.*s", (int)name.length, name.pointer,
                                                            (int)type.length, type.pointer) : NULL;
             break;
@@ -1960,8 +2518,11 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_OBJC_OBJECT_TYPE:
         case CHECK_WARNING_EVENT_OBJC_WEAK_TYPE:
         {
-            const String8 type = check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
-                                                              payload->token, payload->second_type);
+            const bool placeholder = payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 1u || payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u;
+            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, payload->first_type, BUSTER_CHECK_NONE,
+                                                                                 payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u, scratch) :
+                                               check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
+                                                                            payload->token, payload->second_type);
             uint32_t location = 0;
             uint32_t origin = 0;
             const char* macro = check_warning_objc_macro(parser, pp, event, &location, &origin);
@@ -2079,7 +2640,7 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         }
         case CHECK_WARNING_EVENT_UNAVAILABLE_USE:
         {
-            const String8 message = check_warning_string_text(parser, pp, payload->token, scratch);
+            const String8 message = check_warning_attribute_message(parser, pp, payload->token, scratch);
             result = message.length != 0 ? check_warning_text(scratch, "'%.*s' is unavailable: %.*s", (int)name.length, name.pointer, (int)message.length, message.pointer) :
                                           check_warning_text(scratch, "'%.*s' is unavailable", (int)name.length, name.pointer);
             break;
@@ -2149,6 +2710,43 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                      "function with attribute 'no_caller_saved_registers' should only call a function with attribute 'no_caller_saved_registers' or be compiled with "
                      "'-mgeneral-regs-only'";
             break;
+        case CHECK_WARNING_EVENT_ABSOLUTE_VALUE:
+        {
+            // -Wabsolute-value's four messages (#2914, clang's CheckAbsoluteValueFunction, check_warning_graph_absolute).
+            static const char* const kinds[] = { "integer", "floating point", "complex", "" };
+            static const char* const pointers[] = { "pointer", "function", "array" };
+            const uint32_t data = payload->data;
+            const uint32_t index = data & BUSTER_CHECK_ABSOLUTE_FUNCTION;
+            const uint32_t form = (data >> BUSTER_CHECK_ABSOLUTE_FORM_SHIFT) & 0xfu;
+            const char* function = index >= BUSTER_ARRAY_LENGTH(check_absolute_functions) ? NULL :
+                                   (data & BUSTER_CHECK_ABSOLUTE_BUILTIN) != 0 ? check_absolute_functions[index].builtin : check_absolute_functions[index].name;
+            const String8 argument = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, payload->name);
+            const String8 parameter = form == BUSTER_CHECK_ABSOLUTE_TOO_SMALL ? check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->second_type, 0) :
+                                      (String8){ "", 0 };
+            const bool spelled = function != NULL && argument.length != 0 && (form != BUSTER_CHECK_ABSOLUTE_TOO_SMALL || parameter.length != 0);
+            result = !spelled ? NULL :
+                     form == BUSTER_CHECK_ABSOLUTE_UNSIGNED ?
+                     check_warning_text(scratch, "taking the absolute value of unsigned type %.*s has no effect", (int)argument.length, argument.pointer) :
+                     form >= BUSTER_CHECK_ABSOLUTE_POINTER && form <= BUSTER_CHECK_ABSOLUTE_ARRAY ?
+                     check_warning_text(scratch, "taking the absolute value of %s type %.*s is suspicious", pointers[form - BUSTER_CHECK_ABSOLUTE_POINTER],
+                                        (int)argument.length, argument.pointer) :
+                     form == BUSTER_CHECK_ABSOLUTE_TOO_SMALL ?
+                     check_warning_text(scratch, "absolute value function '%s' given an argument of type %.*s but has parameter of type %.*s which may cause truncation of value",
+                                        function, (int)argument.length, argument.pointer, (int)parameter.length, parameter.pointer) :
+                     form == BUSTER_CHECK_ABSOLUTE_WRONG_KIND ?
+                     check_warning_text(scratch, "using %s absolute value function '%s' when argument is of %s type", kinds[(data >> BUSTER_CHECK_ABSOLUTE_PARAMETER_SHIFT) & 3u],
+                                        function, kinds[(data >> BUSTER_CHECK_ABSOLUTE_ARGUMENT_SHIFT) & 3u]) : NULL;
+            break;
+        }
+        case CHECK_WARNING_EVENT_INT_TO_POINTER_CAST:
+        {
+            const String8 target = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->second_type, payload->data);
+            const String8 source = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, payload->name);
+            result = target.length != 0 && source.length != 0 ?
+                     check_warning_text(scratch, "cast to %.*s from smaller integer type %.*s", (int)target.length, target.pointer, (int)source.length, source.pointer) :
+                     NULL;
+            break;
+        }
         case CHECK_WARNING_EVENT_POINTER_TO_INT_CAST:
         {
             const String8 target = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->second_type, payload->data);
@@ -2156,6 +2754,18 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             result = target.length != 0 && source.length != 0 ?
                      check_warning_text(scratch, "cast to smaller integer type %.*s from %.*s", (int)target.length, target.pointer, (int)source.length, source.pointer) :
                      NULL;
+            break;
+        }
+        case CHECK_WARNING_EVENT_CHAR_SUBSCRIPT:
+            result = "array subscript is of type 'char'";
+            break;
+        case CHECK_WARNING_EVENT_SIZEOF_ARRAY_ARGUMENT:
+        {
+            const String8 adjusted = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, payload->data);
+            const String8 original = check_driver_parameter_array_type(parser, pp, input, types, spell, scratch, payload);
+            result = adjusted.length != 0 && original.length != 0 ?
+                     check_warning_text(scratch, "sizeof on array function parameter will return size of %.*s instead of %.*s", (int)adjusted.length,
+                                        adjusted.pointer, (int)original.length, original.pointer) : NULL;
             break;
         }
         case CHECK_WARNING_EVENT_VOID_PTR_DEREFERENCE:
@@ -2167,7 +2777,8 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_DIAGNOSE_IF:
         {
             // diagnose_if's message, its string literals decoded and joined, as clang prints it (#1447).
-            const String8 message = check_warning_strings_value(parser, pp, payload->token, scratch);
+            const String8 value = check_warning_strings_value(parser, pp, payload->token, scratch);
+            const String8 message = check_warning_message_nuls(value, scratch);
             result = check_warning_text(scratch, "%.*s", (int)message.length, message.pointer);
             break;
         }
@@ -2175,7 +2786,7 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         {
             // The message is the attribute's string as written, without its quotes or prefix. An anonymous tag's name is its
             // type's spelling, with its own quotes (BUSTER_CHECK_DEPRECATED_TYPE_NAME).
-            const String8 message = check_warning_string_text(parser, pp, payload->token, scratch);
+            const String8 message = check_warning_attribute_message(parser, pp, payload->token, scratch);
             const bool typed = payload->data == BUSTER_CHECK_DEPRECATED_TYPE_NAME;
             const char* quotes = typed ? "" : "'";
             const String8 used = typed ? check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, 0) : name;
@@ -2212,9 +2823,10 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             {
                 shown -= 1;
             }
+            const String8 version = { text.pointer != NULL ? text.pointer + start : "", shown };
+            const String8 displayed = check_warning_message_nuls(version, scratch);
             result = check_warning_text(scratch, "unsupported%s '%.*s' in the 'target_clones' attribute string; 'target_clones' attribute ignored",
-                                        (payload->data & BUSTER_CHECK_TARGET_CLONES_CPU) != 0 ? " CPU" : "", (int)shown,
-                                        text.pointer != NULL ? text.pointer + start : "");
+                                        (payload->data & BUSTER_CHECK_TARGET_CLONES_CPU) != 0 ? " CPU" : "", (int)displayed.length, displayed.pointer);
             break;
         }
         case CHECK_WARNING_EVENT_TARGET_CLONES_DUPLICATE:
@@ -2346,7 +2958,19 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                 event->kind == CHECK_WARNING_EVENT_ARGUMENT_UNSUPPORTED_QUOTED || event->kind == CHECK_WARNING_EVENT_OBJC_UNSUPPORTED ||
                                 event->kind == CHECK_WARNING_EVENT_CAPTURE_DEPRECATED ||
                                 event->kind == CHECK_WARNING_EVENT_UNKNOWN_SANITIZER || event->kind == CHECK_WARNING_EVENT_SANITIZER_GLOBAL;
-            for (uint32_t token = payload->token; argued && token < count &&
+            bool recovered = false;
+            const String8 decoded = argued && !target && payload->token < count && parser->tokens.kinds[payload->token] == PARSE_KIND_STRING ?
+                                    check_warning_strings_value_by(parser, pp, payload->token, scratch, &recovered) : (String8){ 0 };
+            if (recovered)
+            {
+                const String8 displayed = check_warning_message_nuls(decoded, scratch);
+                length = displayed.length < sizeof(argument) - 1 ? (uint32_t)displayed.length : (uint32_t)sizeof(argument) - 1;
+                if (length != 0)
+                {
+                    memcpy(argument, displayed.pointer, length);
+                }
+            }
+            for (uint32_t token = payload->token; argued && !recovered && token < count &&
                  (parser->tokens.kinds[token] == PARSE_KIND_STRING || (token == payload->token && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER));
                  token += 1)
             {
@@ -2354,7 +2978,11 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                 const String8 text = string ? (target ? check_warning_string_value(parser, pp, token, scratch) : check_warning_string_text(parser, pp, token, scratch)) :
                                               check_warning_attribute_normalized(check_driver_warning_name(pp, parser->tokens.names[token]));
                 const uint32_t copied = text.length < sizeof(argument) - 1 - length ? (uint32_t)text.length : (uint32_t)(sizeof(argument) - 1 - length);
-                memcpy(argument + length, text.pointer, copied);
+                // Invalid decoded strings can be empty with a null pointer.
+                if (copied != 0)
+                {
+                    memcpy(argument + length, text.pointer, copied);
+                }
                 length += copied;
                 token = string ? token : count;
             }
@@ -2364,6 +2992,8 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             const uint32_t offset = (payload->data >> 4) & 0x3fffu;
             const uint32_t piece = offset <= whole.length ? ((payload->data >> 18) & 0x3fffu) : 0u;
             const uint32_t shown = offset <= whole.length ? (piece < whole.length - offset ? piece : (uint32_t)whole.length - offset) : 0u;
+            const String8 target_piece = { whole.pointer + (offset <= whole.length ? offset : 0), shown };
+            const String8 target_displayed = target ? check_warning_message_nuls(target_piece, scratch) : (String8){ "", 0 };
             static const char* const target_cases[] = { "unsupported", "duplicate", "unknown", "unknown" };
             static const char* const target_places[] = { "", " CPU", " tune CPU", "" };
             // An identifier's or a keyword's spelling as written, which swift_newtype's warning quotes (#1447).
@@ -2396,7 +3026,7 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                    event->kind == CHECK_WARNING_EVENT_CONSUMED_OBJECT ? "Objective-C object" : "pointer") :
                 event->kind == CHECK_WARNING_EVENT_TARGET_UNSUPPORTED ?
                 check_warning_text(scratch, "%s%s '%.*s' in the 'target' attribute string; 'target' attribute ignored", target_cases[payload->data & 3u],
-                                   target_places[(payload->data >> 2) & 3u], (int)shown, whole.pointer + (offset <= whole.length ? offset : 0)) :
+                                   target_places[(payload->data >> 2) & 3u], (int)target_displayed.length, target_displayed.pointer) :
                 event->kind == CHECK_WARNING_EVENT_UNKNOWN_SANITIZER ? check_warning_text(scratch, "unknown sanitizer '%s' ignored", argument) :
                 event->kind == CHECK_WARNING_EVENT_SANITIZER_GLOBAL ?
                 check_warning_text(scratch, "'%.*s%s%.*s' attribute argument '%s' not supported on a global variable", (int)scope.length, scope.pointer,
@@ -2526,6 +3156,9 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_TENTATIVE_ARRAY:
             result = "tentative array definition assumed to have one element";
             break;
+        case CHECK_WARNING_EVENT_MISSING_VARIABLE_DECLARATIONS:
+            result = check_warning_text(scratch, "no previous extern declaration for non-static variable '%.*s'", (int)name.length, name.pointer);
+            break;
         case CHECK_WARNING_EVENT_DEFAULT_CONST_INIT:
         {
             // The object's type as declared, with its typedef (#2168): 'volatile CI[2]' (aka 'const volatile int[2]').
@@ -2610,6 +3243,27 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
     return result;
 }
 
+// Whether absolute value function `index`'s library name (check_absolute_functions) is declared before `before`, as clang's
+// emitReplacement looks it up (#2914): 0 not at all; 1 its latest declaration there is the library's function (a library
+// builtin of the unit, with external linkage and its prototype); 2 another declaration. In C a block's function declaration
+// is the unit's and so counts too.
+static uint32_t check_driver_absolute_declared(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types, uint32_t index,
+                                               uint32_t before)
+{
+    const uint8_t* name = (const uint8_t*)check_absolute_functions[index].name;
+    const uint32_t length = (uint32_t)strlen(check_absolute_functions[index].name);
+    const IdentId identifier = intern_find_hashed(pp->table, name, length, intern_hash_bytes(name, length));
+    uint32_t latest = BUSTER_CHECK_NONE;
+    for (uint32_t token = 0; identifier != 0 && input->declarations != NULL && token < before && token < input->token_count; token += 1)
+    {
+        latest = parser->tokens.names[token] == identifier && input->declarations[token] == token ? token : latest;
+    }
+    const bool library = latest < input->token_count && input->declaration_kinds[latest] == C_BINDING_FUNCTION &&
+                         check_input_linkage(input->declaration_bits, latest) == 2 && pp_library_builtin(&pp->options, name, length) &&
+                         check_absolute_prototype(types, input->declared_types[latest], index);
+    return latest >= input->token_count ? 0u : library ? 1u : 2u;
+}
+
 static const char* check_driver_warning_note(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
                                              CheckWarningSpelling* spell, const CheckWarningNote* note, Arena* scratch)
 {
@@ -2628,6 +3282,35 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
             result = check_warning_text(scratch, "use 'static' to give inline function '%.*s' internal linkage", (int)name.length, name.pointer);
             break;
         case CHECK_WARNING_NOTE_USED_HERE: result = "used here"; break;
+        case CHECK_WARNING_NOTE_LOGICAL_BITWISE:
+            result = note->payload.data != 0 ? "use '|' for a bitwise operation" : "use '&' for a bitwise operation";
+            break;
+        case CHECK_WARNING_NOTE_LOGICAL_REMOVE_CONSTANT:
+            result = "remove constant to silence this warning";
+            break;
+        case CHECK_WARNING_NOTE_LOGICAL_OP_PARENTHESES:
+            result = "place parentheses around the '&&' expression to silence this warning";
+            break;
+        case CHECK_WARNING_NOTE_ABSOLUTE_REMOVE:
+        case CHECK_WARNING_NOTE_ABSOLUTE_REPLACE:
+        case CHECK_WARNING_NOTE_ABSOLUTE_HEADER:
+        {
+            // -Wabsolute-value's notes (#2914): a library function's replacement as clang's emitReplacement looks it up
+            // (check_driver_absolute_declared): undeclared, "use function" and the header's note; declared as the library's
+            // function, "use function" alone; declared otherwise, neither (an empty text drops a note).
+            const uint32_t index = note->payload.data & BUSTER_CHECK_ABSOLUTE_FUNCTION;
+            const bool builtin = (note->payload.data & BUSTER_CHECK_ABSOLUTE_BUILTIN) != 0;
+            const CheckAbsoluteFunction* function = index < BUSTER_ARRAY_LENGTH(check_absolute_functions) ? check_absolute_functions + index : NULL;
+            const uint32_t declared = function != NULL && !builtin && note->kind != CHECK_WARNING_NOTE_ABSOLUTE_REMOVE ?
+                                      check_driver_absolute_declared(parser, pp, input, types, index, note->token) : 1u;
+            const char* name = function == NULL ? NULL : builtin ? function->builtin : function->name;
+            result = name == NULL ? NULL :
+                     note->kind == CHECK_WARNING_NOTE_ABSOLUTE_REMOVE ? check_warning_text(scratch, "remove the call to '%s' since unsigned values cannot be negative", name) :
+                     note->kind == CHECK_WARNING_NOTE_ABSOLUTE_REPLACE ? (declared == 2 ? "" : check_warning_text(scratch, "use function '%s' instead", name)) :
+                     declared != 0 ? "" : check_warning_text(scratch, "include the header <%s> or explicitly provide a declaration for '%s'", function->header, name);
+            break;
+        }
+        case CHECK_WARNING_NOTE_CONFLICTING_PROTOTYPE: result = "conflicting prototype is here"; break;
         case CHECK_WARNING_NOTE_PREVIOUS_DEFINITION: result = "previous definition is here"; break;
         case CHECK_WARNING_NOTE_CONFLICTING_ATTRIBUTE: result = "conflicting attribute is here"; break;
         case CHECK_WARNING_NOTE_PREVIOUS_ATTRIBUTE: result = "previous attribute is here"; break;
@@ -2663,8 +3346,14 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
         case CHECK_WARNING_NOTE_DECLARED_HERE:
             result = check_warning_text(scratch, "'%.*s' declared here", (int)name.length, name.pointer);
             break;
+        case CHECK_WARNING_NOTE_PARAMETER_DECLARED_HERE:
+            result = "declared here";
+            break;
         case CHECK_WARNING_NOTE_CONST_MEMBER:
             result = check_warning_text(scratch, "member '%.*s' declared 'const' here", (int)name.length, name.pointer);
+            break;
+        case CHECK_WARNING_NOTE_DECLARE_STATIC:
+            result = "declare 'static' if the variable is not intended to be used outside of this translation unit";
             break;
         case CHECK_WARNING_NOTE_ATTRIBUTE_HERE:
             result = check_warning_text(scratch, "attribute '%.*s' here", (int)name.length, name.pointer);
@@ -2696,8 +3385,18 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
     return result;
 }
 
+static bool check_driver_warning_events_from(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types, const CheckStream* stream,
+                                              const CheckWarningEvents* view, const CheckRepair* repair, uint32_t publication_end, Arena* scratch);
+
 static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
                                             const CheckWarningEvents* view, const CheckRepair* repair, uint32_t publication_end, Arena* scratch)
+{
+    return check_driver_warning_events_from(parser, pp, input, types, NULL, view, repair, publication_end, scratch);
+}
+
+// check_driver_warning_events_at, its events' operands found in `stream` where it isn't NULL (CheckWarningSpelling.stream).
+static bool check_driver_warning_events_from(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types, const CheckStream* stream,
+                                              const CheckWarningEvents* view, const CheckRepair* repair, uint32_t publication_end, Arena* scratch)
 {
     bool valid = view != NULL && (view->count == 0 || view->events != NULL) && (view->note_count == 0 || view->notes != NULL);
     // A pass with no event publishes nothing and builds nothing (#992): an empty view returns before any
@@ -2706,6 +3405,28 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
     {
         return valid;
     }
+#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
+    // #2850's producer against the diagnostics (BUSTER_TEST_NODE_BODIES_LOG): a warning's place among the diagnostics may
+    // be the unit's end, so its event's token and its notes' say where it is.
+    for (uint32_t i = 0; __builtin_expect(node_bodies_checking, 0) && i < view->count; i += 1)
+    {
+        const CheckWarningEvent* event = view->events + i;
+        char named[48];
+        snprintf(named, sizeof(named), "event id %u kind %u", event->id, event->kind);
+        if (event->token < parser->tokens.count)
+        {
+            node_bodies_check_token(parse_origin(parser, event->token), "a-warning's-event", named);
+        }
+        for (uint32_t n = 0; n < event->note_count && event->note_first + n < view->note_count; n += 1)
+        {
+            const uint32_t note_token = view->notes[event->note_first + n].token;
+            if (note_token < parser->tokens.count)
+            {
+                node_bodies_check_token(parse_origin(parser, note_token), "a-warning's-note", named);
+            }
+        }
+    }
+#endif
     // Only these facts render a type (#992, and #147's function-type attributes); a pass of typeless messages, pragmas or
     // notes needs no spelling rows at all.
     bool renders = false;
@@ -2730,7 +3451,7 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
     // rendered type pays nothing for what the pass already scanned. A unit with no unnamed tag skips the
     // spelling rows entirely.
     const uint64_t spelling_mark = scratch->length;
-    CheckWarningSpelling spell = { 0 };
+    CheckWarningSpelling spell = { .stream = stream != NULL && stream->graph == &input->graph ? stream : NULL };
     if (renders)
     {
         valid = check_driver_spelling_ready(parser, pp, input, types, &spell, scratch);
@@ -2750,7 +3471,8 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
         const CheckWarningEvent* event = view->events + i;
         const bool late = event->kind == CHECK_WARNING_EVENT_UNUSED_PARAMETER && event->completion_kind != CHECK_WARNING_COMPLETE_TU_END;
         const bool retained = late == (step >= view->count) && event->kind != CHECK_WARNING_EVENT_MESSAGE && event->kind != CHECK_WARNING_EVENT_ENUM_MIX &&
-                              event->kind != CHECK_WARNING_EVENT_SHIFT_SIGN &&
+                              event->kind != CHECK_WARNING_EVENT_SHIFT_SIGN && event->kind != CHECK_WARNING_EVENT_BOOL_CONVERSION &&
+                   event->kind != CHECK_WARNING_EVENT_FLOAT_COMPARE &&
                               (event->token < parser->tokens.count || (event->kind == CHECK_WARNING_EVENT_PRAGMA && event->token == parser->tokens.count)) &&
                               (repair == NULL || check_repair_warning_event(repair, event)) &&
                               (input->interrupt_range_count == 0 || check_driver_interrupt_kept(input, event->token));
@@ -2770,15 +3492,20 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
                 const char* message = check_driver_warning_message(parser, pp, input, types, &spell, event, scratch);
                 PPOutputDiagnosticNote* notes = event->note_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, PPOutputDiagnosticNote, event->note_count) : NULL;
                 valid = message != NULL && (event->note_count == 0 || notes != NULL);
+                // (A note whose text is empty is one its event doesn't give here: -Wabsolute-value's header note where the
+                // replacement is declared, #2914.)
+                uint32_t note_total = 0;
                 for (uint32_t n = 0; valid && n < event->note_count; n += 1)
                 {
                     const CheckWarningNote* note = view->notes + event->note_first + n;
                     const bool located = note->token < parser->tokens.count && (note->source == BUSTER_CHECK_WARNING_NO_SOURCE || note->source < pp->output.count);
                     const char* text = located ? check_driver_warning_note(parser, pp, input, types, &spell, note, scratch) : NULL;
                     valid = text != NULL;
-                    if (valid)
+                    if (valid && text[0] != 0)
                     {
-                        notes[n] = (PPOutputDiagnosticNote){ .token = note->source != BUSTER_CHECK_WARNING_NO_SOURCE ? note->source : parser->tokens.sources[note->token], .message = text };
+                        notes[note_total] = (PPOutputDiagnosticNote){ .token = note->source != BUSTER_CHECK_WARNING_NO_SOURCE ? note->source : parse_source_index(&parser->tokens, note->token), .message = text };
+                        check_warning_note_edits(parser, event, note, notes + note_total);
+                        note_total += 1;
                     }
                 }
                 // A grouped diagnose_if's option is its group's; one that is an error by default has no -Werror (#1447).
@@ -2792,7 +3519,7 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
                 if (valid)
                 {
                     const PPDiagnosticRecord* previous = pp->diagnostic_last;
-                    const uint32_t source = event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parser->tokens.sources[event->token];
+                    const uint32_t source = event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parse_source_index(&parser->tokens, event->token);
                     // A retained scope closer may be at the repair's cut. Its following original token, rather than
                     // the view's synthetic outer closer, is where clang pops that scope (#2515).
                     const bool scope_pop = event->completion_kind == CHECK_WARNING_COMPLETE_AFTER_DELIMITER &&
@@ -2805,9 +3532,12 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
                         check_driver_publication_position(publication_parser, pp, event->completion + (event->completion_kind == CHECK_WARNING_COMPLETE_AFTER_DELIMITER ? 1u : 0u), publication_end);
                     const PPSeverity disposition = severity == CHECK_WARNING_FATAL ? PP_SEVERITY_MAPPED_FATAL :
                                                    severity == CHECK_WARNING_ERROR ? PP_SEVERITY_MAPPED_ERROR : PP_SEVERITY_WARNING;
-                    if (event->kind == CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE)
+                    check_warning_event_ranges(parser, pp, input, event);
+                    check_warning_event_fixits(parser, pp, event, scratch);
+                    if (event->kind == CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE || event->kind == CHECK_WARNING_EVENT_BIT_INT_SUFFIX)
                     {
-                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_LEXICAL, notes, event->note_count, "%s%s", message, suffix);
+                        // A literal suffix is diagnosed before its enclosing semantic action at the same boundary.
+                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_LEXICAL, notes, note_total, "%s%s", message, suffix);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_PRAGMA)
                     {
@@ -2868,8 +3598,19 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
                             // next pack directive, whose line it lexes only after.
                             const bool directive = packing != NULL && semantic && event->completion_kind != CHECK_WARNING_COMPLETE_TU_END && !packing->align;
                             const uint32_t following = directive ? check_input_pack_following(parser, input->pack_pragmas, packing) : UINT32_MAX;
-                            pp_diagnose_output_phase(pp, disposition, source, directive && following < boundary ? following : semantic ? boundary : event->payload.token,
-                                                     semantic ? PP_DIAGNOSTIC_SEMANTIC : PP_DIAGNOSTIC_LEXICAL, "%s%s", message, suffix);
+                            const uint32_t position = directive && following < boundary ? following : semantic ? boundary : event->payload.token;
+                            const PPDiagnosticPhase phase = semantic ? PP_DIAGNOSTIC_SEMANTIC : PP_DIAGNOSTIC_LEXICAL;
+                            // An unknown pragma's line without a name past its namespace: at the line's end (#1970,
+                            // c_check_ignored_pragma.c's payload.data).
+                            const uint32_t line_end = record == NULL && layout == NULL && packing == NULL ? event->payload.data : 0;
+                            if (line_end != 0)
+                            {
+                                pp_diagnose_output_location_at(pp, disposition, source, line_end, position, phase, "%s%s", message, suffix);
+                            }
+                            else
+                            {
+                                pp_diagnose_output_phase(pp, disposition, source, position, phase, "%s%s", message, suffix);
+                            }
                         }
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_UNEVALUATED_PREFIX || event->kind == CHECK_WARNING_EVENT_DELIMITED_ESCAPE)
@@ -2881,9 +3622,12 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_UNKNOWN_ESCAPE || event->kind == CHECK_WARNING_EVENT_NONSTANDARD_ESCAPE)
                     {
-                        // At its backslash inside the literal's token (#1447), with the macro argument it came from.
+                        // At its backslash inside the literal's token (#1447), with the macro argument it came from, the
+                        // backslash and its character highlighted (#2376, clang's MakeCharSourceRange).
                         pp->diagnostic_arguments = true;
+                        pp_diagnostic_range_offsets(pp, source, event->payload.data, 2);
                         pp_diagnose_output_offset_at(pp, disposition, source, event->payload.data, boundary, "%s%s", message, suffix);
+                        pp_diagnostic_ranges_clear(pp);
                         pp->diagnostic_arguments = false;
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_TARGET_CLONES_UNSUPPORTED || event->kind == CHECK_WARNING_EVENT_TARGET_CLONES_DUPLICATE ||
@@ -2895,7 +3639,7 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
                     else if ((event->flags & BUSTER_CHECK_WARNING_UNLOCATED) != 0)
                     {
                         // An implicit attribute's warning, which clang gives no location (#147: interrupt's used).
-                        pp_diagnose_unlocated_notes(pp, disposition, boundary, notes, event->note_count, "%s%s", message, suffix);
+                        pp_diagnose_unlocated_notes(pp, disposition, boundary, notes, note_total, "%s%s", message, suffix);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_OBJC_POINTER_TYPE || event->kind == CHECK_WARNING_EVENT_OBJC_OBJECT_TYPE ||
                              event->kind == CHECK_WARNING_EVENT_OBJC_WEAK_TYPE)
@@ -2905,13 +3649,14 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
                         uint32_t location = 0;
                         uint32_t origin = 0;
                         (void)check_warning_objc_macro(parser, pp, event, &location, &origin);
-                        pp_diagnose_placed_notes_phase(pp, disposition, location, origin, boundary, PP_DIAGNOSTIC_TYPE, notes, event->note_count, "%s%s", message, suffix);
+                        pp_diagnose_placed_notes_phase(pp, disposition, location, origin, boundary, PP_DIAGNOSTIC_TYPE, notes, note_total, "%s%s", message, suffix);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_FUNCTION_TYPE_ATTRIBUTE || event->kind == CHECK_WARNING_EVENT_CONVENTION_UNSUPPORTED ||
-                             event->kind == CHECK_WARNING_EVENT_OBJC_UNSUPPORTED)
+                             event->kind == CHECK_WARNING_EVENT_OBJC_UNSUPPORTED || event->kind == CHECK_WARNING_EVENT_NON_PROTOTYPE_REDECLARATION)
                     {
+                        // A prototype merge warning precedes a conflicting-types error at the same declarator's completion.
                         // A declarator's type's warnings precede its declaration's attributes' checks at the same boundary.
-                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_TYPE, notes, event->note_count, "%s%s", message, suffix);
+                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_TYPE, notes, note_total, "%s%s", message, suffix);
                     }
                     else if ((event->kind == CHECK_WARNING_EVENT_UNUSED_VARIABLE || event->kind == CHECK_WARNING_EVENT_UNUSED_PARAMETER ||
                               event->kind == CHECK_WARNING_EVENT_UNUSED_LABEL) &&
@@ -2921,14 +3666,16 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
                         // body's deferred diagnostics at that boundary. At the translation unit's end the
                         // scope rule no longer applies — every unused warning shares one boundary, and a
                         // lexical phase would order file-scope objects ahead of earlier declarations.
-                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_LEXICAL, notes, event->note_count, "%s%s", message, suffix);
+                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_LEXICAL, notes, note_total, "%s%s", message, suffix);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_UNUSED_RESULT && event->completion_kind == CHECK_WARNING_COMPLETE_AT_TOKEN &&
                              event->completion > event->token + 1)
                     {
                         // A constant bound's comma in a function body (#2202, check_input_unused_completion): with the body's
-                        // queued runtime diagnostics, at its end.
-                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_DEFERRED, notes, event->note_count, "%s%s", message, suffix);
+                        // queued runtime diagnostics, at its end, in source order among them as clang queues it (#2252), though
+                        // the reader finds it before them.
+                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_DEFERRED, notes, note_total, "%s%s", message, suffix);
+                        pp_diagnostic_source_order(pp, previous);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_ZERO_LENGTH_ARRAY)
                     {
@@ -2936,13 +3683,29 @@ static bool check_driver_warning_events_at(const Parser* parser, Preprocessor* p
                         // single token is silent, including an object-like macro that expands to one zero.
                         const bool arguments = pp->diagnostic_arguments;
                         pp->diagnostic_arguments |= event->payload.data != 0;
-                        pp_diagnose_output_notes_at(pp, disposition, source, boundary, notes, event->note_count, "%s%s", message, suffix);
+                        pp_diagnose_output_notes_at(pp, disposition, source, boundary, notes, note_total, "%s%s", message, suffix);
+                        pp->diagnostic_arguments = arguments;
+                    }
+                    else if (event->kind == CHECK_WARNING_EVENT_MISSING_VARIABLE_DECLARATIONS && event->completion_kind != CHECK_WARNING_COMPLETE_TU_END)
+                    {
+                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_DECLARATION, notes, note_total, "%s%s", message, suffix);
+                    }
+                    else if (event->kind == CHECK_WARNING_EVENT_CONSTANT_LOGICAL_OPERAND || event->kind == CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES)
+                    {
+                        // Construction precedes the completed expression's boolean-conversion checks, which use
+                        // the deferred phase at the same boundary. The event's suborder keeps its notes together
+                        // ahead of those checks and of an enclosing assertion failure.
+                        const bool arguments = pp->diagnostic_arguments;
+                        pp->diagnostic_arguments |= event->kind == CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES;
+                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_DEFERRED, notes, note_total, "%s%s", message, suffix);
                         pp->diagnostic_arguments = arguments;
                     }
                     else
                     {
-                        pp_diagnose_output_notes_at(pp, disposition, source, boundary, notes, event->note_count, "%s%s", message, suffix);
+                        pp_diagnose_output_notes_at(pp, disposition, source, boundary, notes, note_total, "%s%s", message, suffix);
                     }
+                    pp_diagnostic_ranges_clear(pp);
+                    pp_diagnostic_fixits_clear(pp);
                     pp_diagnostic_suborder(pp, previous, event->suborder);
                     valid = !pp->diagnostic_collection_failed;
                 }

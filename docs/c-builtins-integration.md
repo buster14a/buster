@@ -904,7 +904,7 @@ the floating environment among the read/modify/writes; a math builtin's facts).
 | `fence` (thread, signal, `__sync_synchronize`) | orders, barrier | none | a constant order: the typed stream's `FENCE` |
 | `terminal` (`trap`, `unreachable`) | terminates | none | none |
 | `flt-rounds` | floating environment, barrier | none | none |
-| `math` (sqrt to rint, copysign) | floating environment, exceptions, errno (sqrt), barrier | none | none |
+| `math` (sqrt to rint; copysign's helper is no runtime's since #1373, which computes it in place) | floating environment, exceptions, errno (sqrt), barrier | none | none |
 | `x86-leaf` (`c_builtin_x86_helpers.c`) | memory, orders, floating environment, may not return, unmodeled, barrier | features, fixed registers | none |
 | `asm` (`c_check_program_asm.c`) | memory, orders, floating environment and exceptions, may not return, unmodeled, barrier | fixed registers (a template's instructions are its author's: the assembler takes every form whatever the target, as GNU as and clang's do, so no feature the compiler gates) | a statement of register, memory and constant operands whose records name no register but its operands' and whose forms a Tier 0 row takes: an `X86` entry in its caller (`check_asm_row`, [the inline assembly guide](c-inline-assembly.md)'s "Placed in the caller") |
 | `unmodeled` (a helper no other family names) | every one as a bound: memory, atomic, orders, floating environment and exceptions, errno, may not return, unmodeled, barrier | features, fixed registers | none |
@@ -1956,23 +1956,50 @@ object p points to, as clang's `PaddingClearer` does.
 
   `check_lower_padding_entries` (`c_check_program_padding.c`) walks the
   element's type with an explicit stack before the function lanes run, once a
-  call, each held piece an interval of bits; an inner array's first element is
-  walked and its intervals copied for the others, or merged into one where the
-  element has no padding (#1842). The intervals are sorted and merged.
+  call, each held piece an interval of bits. The intervals are sorted and
+  merged.
+  - **Arrays inside the element** (#1842). Outside any union, an inner array is
+    held whole where it is, and its elements' padding is a task of its own,
+    walked after its parent's. That task's entries carry the array's
+    dimensions, after its parent's, as repeats. So the plan grows with the
+    type's description, not its layout.
+  - **A union's arrays.** A union's members' bits overlap, so an array inside
+    one has its first element walked and its intervals copied for the others,
+    or merged into one where the element has no padding.
 - **Stores.** A byte with no bit held is a zero, in runs stored 8, 4, 2 and 1
   bytes at a time. A byte with some is its load ANDed with their mask. An
   array's elements, through arrays of arrays, are cleared in a loop by their
   element's stores. A variable length array is left as it is, as clang's code
-  leaves it. Where an element's stores would pass about 460 of a builtin's
-  entries (some 40 runs), its entries (offset, bytes and mask, 8 bytes each)
-  are a read-only pool of the unit's, which the recipe's loop reads
-  (`cbuiltin_misc_lower_padding_table`): the same bytes cleared, by a few
-  dozen typed entries whatever the element's size (#1842).
-- **Limits.** An element past 4 GiB, whose entries keep 32-bit offsets, or
-  of more than 1,048,576 intervals or entries is refused by name. The walk's
-  stack grows with the type's nesting, which no limit of its own bounds
-  (#1842; before, a type nested past 64 levels was refused, and its frame
-  written past the stack).
+  leaves it.
+- **In place, or a table** (#1842). The call's recipe makes the element's
+  stores itself where they cost at most about 460 of a builtin's entries:
+  - a plain entry's stores;
+  - a small inner array's repeats unrolled into entries of their own, sorted
+    by offset, adjacent runs of zeros joined (`check_lower_padding_unroll`),
+    where all their instances fit;
+  - else each repeat a nest of loops of its stores, at most four levels (its
+    outer repeats' and its innermost's), one nest for the entries that share
+    it (`cbuiltin_misc_lower_padding_stores`). Each level costs about 20
+    entries, so the code grows with the type's description, not its size.
+
+  Past that (a description of some 40 runs or more, or a repeat of more than
+  four levels), the entries are a read-only pool of the unit's, which
+  `cbuiltin_misc_lower_padding_table`'s loop reads (`CBuiltinMiscLowerCall.padding`):
+  - a header, the repeat of an entry that doesn't repeat;
+  - each entry's 64-bit offset and its bytes and mask, 16 bytes;
+  - a repeated entry's six more words: its innermost repeat's count and
+    stride, its outer repeats' combinations, and where their pairs (a count
+    and a stride each) are.
+
+  The loop takes each combination's address from its index's digits, then
+  each instance of the innermost repeat: the same bytes cleared, by about 150
+  typed entries whatever the element's size.
+- **Limits.** None of the element's size or its runs' count: an element past
+  4 GiB, and one of millions of runs, have their tables (before, both were
+  refused). A union's arrays' copied intervals, the arena's alone, and a
+  table past 4 GiB are refused by name. The walk's stack grows with the
+  type's nesting, which no limit of its own bounds (before, a type nested past
+  64 levels was refused, and its frame written past the stack).
 - **Sugared arrays** (#1842's 1b). Clang's walk doesn't look through an
   array type's sugar (`dyn_cast<ConstantArrayType>` of the sugared type). So
   it treats as one scalar, and clears nothing inside:
@@ -1986,8 +2013,17 @@ object p points to, as clang's `PaddingClearer` does.
   A complex typedef's padding and an array of a typedef's struct are
   cleared. The plan does the same with the declarations' sugar.
   - **The argument** (`check_lower_padding_argument`): the call's argument is
-    followed through implicit conversions, `&`, `*` and subscripts to the
-    declaration it points into, at the level of that declaration's type.
+    followed through implicit conversions, `&`, `*` and subscripts to what it
+    points into, at that level of its type:
+    - a declaration's, or a member's (through `.` and `->`), declarator's
+      sugar;
+    - a cast's type name, or a call's result: an array that a pointer there
+      points to is always written with sugar (a declarator's parentheses, a
+      typedef or `typeof`), so clang keeps it; an element subscripted out of
+      it, it clears, unless the cast's typedef specifier writes that level
+      (an array of a typedef's arrays, `&(*(R (*)[2])p)[1]` with
+      `typedef struct S R[3]`), whose own declaration answers below it
+      (`check_lower_padding_cast_typedef`, #1842).
   - **The sugar** (`check_lower_padding_sugared`):
     - a group's `PAREN` node, which the reader makes over an array in a unit
       that names the builtin (`docs/c-types.md`'s "Type sugar");
@@ -1998,8 +2034,10 @@ object p points to, as clang's `PaddingClearer` does.
   - **The walk:** a frame's `opaque` count makes the array it reaches all
     occupied (`check_lower_padding_entries`).
 
-  **Still cleared:** an array that a cast's type name, a member access, or a
-  call's result points to, which clang keeps.
+  **Still cleared:** an array of a `typeof` specifier's arrays subscripted out
+  of a cast's pointer (`&(*(__typeof__(r) (*)[2])p)[1]`), and of a call's
+  result's (`&(*f())[1]` with `R (*f(void))[2]`), whose specifier this
+  doesn't read.
 
 `__builtin_invoke(f, a...)` (0x455, #148) is the call `f(a...)` in C, as
 clang's Sema builds it.
@@ -2457,8 +2495,15 @@ record dump, as `BuiltinDumpStruct` checks it.
   the variadic part as itself; an `_Atomic` aggregate's parameter takes the
   argument's value, a plain or an `_Atomic` one, in an object of the atomic
   type's padded bytes; a transparent union's parameter takes a member's value
-  (or the union's), passed as its first member is
-  (`check_lower_transparent_value`). Each line's call evaluates the rest again,
+  (or the union's), passed as its first member is, with the union's own stack
+  slot where its alignment or size requires one (`check_lower_transparent_value`).
+  A later transparent attribute keeps the first ABI arrangement of each
+  complete printer signature (#1844). The immutable signature directory
+  includes each generated line's promoted tail, string pointers, `size_t`
+  widths and qualified field addresses, so an earlier source call can arrange
+  a later printer line and an earlier printer line can arrange a later source
+  call. Deferred or unevaluated dumps do not freeze an earlier convention.
+  Each line's call evaluates the rest again,
   so an `_Atomic` object's read among them takes an atomic plan a line, which
   the lowering's room counts (`CheckLowerInitializers.extra_atomics`, and
   os_log's items alike); before, a dump of an `_Atomic` argument wrote past the
@@ -3446,9 +3491,9 @@ subnormals among them, at x86-64, x86-64-v2, x86-64-v3 and x86-64-v4
 x86-64-v4.
 
 **Memory functions, absolute values and signs** (#1373). The reader marks a
-plain call of `memcpy`, `memmove`, `memset`, `abs`, `labs`, `llabs`, `fabs`,
+plain call of `memcpy`, `memmove`, `memset`, `memcmp`, `abs`, `labs`, `llabs`, `fabs`,
 `fabsf`, `fabsl`, `copysign`, `copysignf` and `copysignl` by the same rules as
-`fmax`'s (`cbuiltin_library_plain_folds`' rows of no fold, each with its
+`fmax`'s (`cbuiltin_library_plain_folds`' rows, each with its
 `computed` kind, `CBuiltinLibraryComputed`), and the lowering computes it in
 the call's place (`check_program_call_computed`, `check_lower_library_computed`)
 at both tiers, as clang -O0's code computes `llvm.memcpy`, `llvm.memmove`,
@@ -3456,19 +3501,46 @@ at both tiers, as clang -O0's code computes `llvm.memcpy`, `llvm.memmove`,
 function, and an asm label, `-fno-builtin`, `-fno-builtin-NAME`,
 `-ffreestanding` and `no_builtin` keep it a call:
 
-- `memcpy`, `memmove` and `memset` of a constant size of at most 32 bytes
-  (`BUSTER_CBUILTIN_LIBRARY_INLINE_BYTES`): `memcpy` by a `COPY` of the size,
-  as `__builtin_memcpy`'s recipe copies; `memmove` by pieces of 8 bytes, the
-  last ending at the size (below 8 bytes, the widest that fits and one ending
-  at the size), all loaded before any is stored, so that ranges that overlap
-  in either direction move right; `memset` by stores of those pieces of its
-  value's byte repeated, a constant value's computed by the compiler. The
-  value is the destination. A larger size, or one that is no constant, calls
-  the library's function, as clang's code calls `memcpy` past 32 bytes.
-  clang's `memmove` stores up to 8 of its widest vectors inline (128 bytes at
-  x86-64, 256 at x86-64-v3) and its `memset` calls the library whatever the
-  size, so this code calls `memmove` of 33 to 128 bytes where clang's doesn't,
-  and stores a small `memset`'s bytes where clang's code calls it.
+- `memcpy` and `memset` of a constant size of at most 32 bytes
+  (`BUSTER_CBUILTIN_LIBRARY_INLINE_BYTES`), and `memmove` of up to eight target-width pieces
+  (`BUSTER_CBUILTIN_LIBRARY_MOVE_INLINE_BYTES`, `cbuiltin_library_inline_bytes`):
+  `memcpy` by a `COPY` of the size, as `__builtin_memcpy`'s recipe copies;
+  `memmove` to 32 bytes by pieces of 8 bytes, the last ending at the size
+  (below 8 bytes, the widest that fits and one ending at the size), all loaded
+  before any is stored, so that ranges that overlap in either direction move
+  right, and from 33 bytes by `COPY`'s move form (below); `memset` by stores of
+  those pieces of its value's byte repeated, a constant value's computed by the
+  compiler. The value is the destination. A larger size, or one that is no
+  constant, calls the library's function, as clang's code calls `memcpy` past
+  32 bytes. clang's `memmove` stores up to 8 of its widest pieces inline, 4 in
+  a function with `minsize` (`MaxStoresPerMemmove` and its `OptSize` twin): 32
+  bytes with AVX (256 at x86-64-v3 and x86-64-v4, 512 at znver5, which prefers
+  512-bit vectors); 8 where the function's tuning CPU has `TuningSlowUAMem16`
+  (`-mtune`'s, else `-march`'s, or a `target` attribute's `tune=`, else its
+  `arch=`: core2, penryn, nocona, bonnell, k8 and the older CPUs,
+  `predefines_slow_unaligned`) and its instruction set has no SSE4.2, which
+  makes LLVM take unaligned 16-byte accesses as fast; else 16. This code
+  moves up to 128 bytes inline at x86-64, 64 for core2's tuning or with
+  `minsize`, 32 for both (`check_program_move_bytes`, from
+  `X86Target.slow_unaligned_16` and `CheckProgram.object_move`, which the
+  references' pass and the lowering read alike), and up to 256 with AVX or 512 with AVX-512F when the tuning prefers
+  512-bit vectors. Each clone uses its own target. Explicit `__builtin_memmove` shares this
+  inline expansion and uses its existing loop for larger or dynamic sizes. clang's `memset` calls the library
+  whatever the size, so this code stores a small `memset`'s bytes where
+  clang's code calls it.
+- `COPY`'s move form (`tier0_copy_moves`, `tier0_move_value`): a value
+  past `BUSTER_TIER0_MAX_COPY_BYTES`, to `BUSTER_TIER0_MAX_COPY_VALUE`, is a
+  move of 33 to 512 bytes whose ranges may overlap either way. Tier 0 loads its
+  16-, 32- or 64-byte pieces, the last ending at the end, into the floating stack's free vector
+  registers from the first (`tier0_copy_move`: past the table, the deep
+  window's), then stores them, as clang -O0's code moves `llvm.memmove`'s bytes;
+  the IR loads them as vectors of the same width before the first store (`ir_typed_move`), and
+  the typed interpreter moves the bytes and their definedness as `memmove`
+  does. Held in the stack's vector slots or in vector locals instead, Tier 0's
+  pieces each took a store and a load more, which made a chain of overlapping
+  moves 1.6 to 3.6 times as slow as the library's call on the 9700X, and eight
+  addresses on the integer stack spilled all fifteen registers
+  (buster-performance's `memmove-copysign-1373-2026-11-22`).
 - `abs`, `labs` and `llabs`, and their `__builtin_` forms, which were calls
   of the library's functions: the argument's sign spread by an arithmetic
   shift, s, then `(x ^ s) - s`, where clang's code has `neg` and `cmovns`.
@@ -3477,17 +3549,35 @@ function, and an asm label, `-fno-builtin`, `-fno-builtin-NAME`,
   its sign bit cleared or replaced by the second's, as `__builtin_fabs`'s
   recipe clears it; a `long double`'s sign is bit 15 of its exponent word,
   which no x87 operation reads, so that a signaling NaN stays one, as clang's
-  `fabs` and `fchs` leave it. `__builtin_copysign` and `__builtin_copysignf`
-  keep their math helper.
+  `fabs` and `fchs` leave it. `__builtin_copysign` and `__builtin_copysignf`,
+  which went through their math helper, are computed the same way at both
+  tiers: the helper planner checks their actions as the helper's and plans none
+  (`check_program_helpers`), and the lowering takes `check_lower_library_sign`.
 
-`memcmp` stays a call, as clang's code makes it. The node machine and its
+For a constant size up to 32 bytes, `memcmp` and `__builtin_memcmp` compare bounded
+words in address order. On the first unequal pair, `bsf` or `tzcnt` on its XOR
+locates the first differing byte. The result is the difference of those two unsigned
+bytes. A zero size still evaluates both pointers and performs zero loads. The
+existing literal folds take precedence. Larger and dynamic plain calls go to libc.
+
+The node machine and its
 census leave a computed call to the pipeline, and take a marked one that stays a
-call as any call (`check_program_call_library`). `test-checker
+call as any call (`check_program_call_library`). At reader time the node
+machine sees no function's tuning or `minsize`, so its shadow counts a
+`memmove` of 33 to 512 bytes that those keep a call as a difference
+(`node_machine_reader_call_library`). `test-checker
 --program-library`'s `library-computed-inline` program runs each size to 33,
-overlapping both ways, and the signs of the harness's special values against
-clang -O0's build, and `test-checker-driver`'s library runs define `memcpy`,
-`memmove`, `abs`, `labs`, `fabs` and `copysign` in the unit, counting their
-calls, which must be clang's under each option.
+overlapping both ways, `memmove` of each size from 34 to 129 between unaligned
+ranges that overlap by up to 65 bytes both ways, and the signs of the harness's
+special values, through the plain names and `__builtin_copysign`,
+`__builtin_copysignf` and `__builtin_copysignl`, against clang -O0's build; and
+`test-checker-driver`'s library runs define `memcpy`, `memmove`, `abs`, `labs`,
+`fabs` and `copysign` in the unit, counting their calls (`memmove` of 64, 128
+and 129 bytes among them), which must be clang's under each option; and the
+tuning program's functions, plain, `minsize`, `target("arch=core2")`,
+`target("tune=core2")`, both and `target("tune=x86-64")`, move 32 to 129 bytes
+under the default target, `-march=core2`, `-mtune=core2`, `-march=x86-64-v2`
+and `-march=nehalem`, counting the calls against clang's.
 
 **Folds.** The rows with attribute `E` that clang's constant evaluator folds,
 this folds too, in constant contexts (static initializers, `_Static_assert`,
@@ -3617,12 +3707,14 @@ The signaling NaNs and the `_Float128` and
 functions too, whose prototypes take the unit's `FILE` (clang's prototype code
 `P`): the type of the last typedef named `FILE` at file scope before the call,
 as clang's `ASTContext` keeps it (`setFILEDecl`), whatever its type
-(`check_input_file_type`, `BuiltinIntrinsicTypeInput.file_type`). A local
-object named `FILE` doesn't hide it, and a block-scope typedef of the name is
-none; a unit without one refuses the call, as clang does ("use of unknown
-builtin"). A deferred body's lane leaves a call of one to source order, as its
-bindings hold only the names the body spells. Their plain names (`fopen`,
-`fprintf`, `fread`, `fscanf`, `fwrite`, `vfprintf` and `vfscanf`) are plain
+(`check_input_file_type`, `BuiltinIntrinsicTypeInput.file_type`). Only a
+file-scope typedef supplies this type. Before C23, a direct call made before
+that typedef uses an implicit function declaration under its written name.
+`-Wimplicit-function-declaration` controls the unknown-builtin diagnostic.
+The first implicit declaration also warns that the builtin needs `<stdio.h>`.
+In C23 the undeclared name is an error. A deferred body's lane leaves such
+calls to source order because its bindings hold only the names the body spells.
+Their plain names (`fopen`, `fprintf`, `fread`, `fscanf`, `fwrite`, `vfprintf` and `vfscanf`) are plain
 library builtins too, of the implicit declarations' rules: undeclared, a call
 declares the function with its row's prototype where the unit has a `FILE`
 (C99's error, C89's warning), and warns that it needs `<stdio.h>` where it

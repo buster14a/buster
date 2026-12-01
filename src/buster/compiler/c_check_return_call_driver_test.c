@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Original direct-call return-flow regressions. Expected return-warning counts are independent of the implementation;
-// Clang supplies the reference for the ordinary cases and identifies the explicitly retained conservative boundaries.
+// Original return-flow regressions of calls (#1393). Expected return-warning counts are independent of the
+// implementation; Clang supplies the reference for the ordinary cases and identifies the explicitly retained
+// conservative boundaries.
 
 static uint32_t check_test_return_call_count(const char* text)
 {
@@ -28,6 +29,9 @@ static void check_test_driver_return_calls(CheckTest* test, const char* clang, c
         { "ordinary int call on the falling path", "int g(int); int f(int x){if(x)return 1;g(x);}\n", 1, 1 },
         { "ordinary calls on both paths", "void g(void); int f(int x){if(x){g();return 1;}g();}\n", 1, 1 },
         { "call followed by another statement", "void g(void); int f(int x){if(x)return 1;g();x++;}\n", 1, 1 },
+        { "conditional branch targets implicit end after return", "int f(int x){if(x)return 1;}\n", 1, 1 },
+        { "switch can miss a returning case", "int f(int x){switch(x){case 1:return 1;}}\n", 1, 1 },
+        { "goto reaches a label after return", "int f(int x){if(x)goto tail;return 1;tail:;}\n", 1, 1 },
         { "both branches return after calls", "void g(void); int f(int x){if(x){g();return 1;}g();return 2;}\n", 0, 0 },
         { "unreachable call", "void g(void); int f(void){return 1;g();}\n", 0, 0 },
         { "declared noreturn call", "_Noreturn void die(void); int f(void){die();}\n", 0, 0 },
@@ -54,21 +58,23 @@ static void check_test_driver_return_calls(CheckTest* test, const char* clang, c
         { "noreturn condition", "_Noreturn int die(void); int f(void){if(die())return 1;}\n", 0, 0 },
         { "noreturn argument", "_Noreturn int die(void); void g(int); int f(void){g(die());}\n", 0, 0 },
         { "ordinary builtin operand call", "int g(void); int f(void){(void)__builtin_expect(g(),1);}\n", 1, 1 },
-        { "conditional classifier stop remains conservative", "_Noreturn int die(void); int f(double x){(void)__builtin_fpclassify(die(),1,2,3,4,x);}\n", 0, 0 },
+        { "fpclassify visits its selector arguments", "_Noreturn int die(void); int f(double x){(void)__builtin_fpclassify(die(),1,2,3,4,x);}\n", 0, 0 },
+        { "fpclassify selector stops only its branch", "_Noreturn int g(void);int f(double x){if(x)(void)__builtin_fpclassify(g(),1,2,3,4,x);}", 1, 1 },
+        { "fpclassify visits selectors even for a constant", "_Noreturn int g(void);int f(void){(void)__builtin_fpclassify(0,1,2,3,g(),3.0);}", 0, 0 },
         { "terminating builtin", "int f(void){__builtin_trap();}\n", 0, 0 },
         { "unreachable builtin", "int f(void){__builtin_unreachable();}\n", 0, 0 },
         { "builtin stop on one branch", "int f(int x){if(x)__builtin_trap();}\n", 1, 1 },
-        { "conservative query contract", "_Noreturn int die(void); int f(void){(void)__builtin_constant_p(die());}\n", 0, 0 },
-        { "ordinary indirect call remains conservative", "void (*p)(void); int f(void){p();}\n", 0, 1 },
-        { "ordinary indirect initializer remains conservative", "int (*p)(void); int f(void){int n=p();(void)n;}\n", 0, 1 },
-        { "qualified indirect initializer remains conservative", "int (*p)(void) __attribute__((noreturn)); int f(void){int n=p();(void)n;}\n", 0, 0 },
-        { "qualified typedef initializer remains conservative", "typedef int (*NR)(void) __attribute__((noreturn)); NR p; int f(void){int n=p();(void)n;}\n", 0, 0 },
-        { "qualified indirect call remains conservative", "void (*p)(void) __attribute__((noreturn)); int f(void){p();}\n", 0, 0 },
-        { "qualified typedef call remains conservative", "typedef void (*NR)(void) __attribute__((noreturn)); NR p; int f(void){p();}\n", 0, 0 },
-        { "analyzer noreturn remains conservative", "void die(void) __attribute__((analyzer_noreturn)); int f(void){die();}\n", 0, 0 },
-        { "inherited analyzer contract remains conservative", "void die(void) __attribute__((analyzer_noreturn)); void die(void); int f(void){die();}\n", 0, 0 },
-        { "wrapped analyzer contract remains conservative", "void die(void) __attribute__((__analyzer_noreturn__)); int f(void){die();}\n", 0, 0 },
-        { "inherited wrapped analyzer remains conservative", "void die(void) __attribute__((__analyzer_noreturn__)); void die(void); int f(void){die();}\n", 0, 0 },
+        { "constant_p operand noreturn call ends the path", "_Noreturn int die(void); int f(void){(void)__builtin_constant_p(die());}\n", 0, 0 },
+        { "ordinary indirect call returns", "void (*p)(void); int f(void){p();}\n", 1, 1 },
+        { "ordinary indirect initializer returns", "int (*p)(void); int f(void){int n=p();(void)n;}\n", 1, 1 },
+        { "qualified indirect initializer stops", "int (*p)(void) __attribute__((noreturn)); int f(void){int n=p();(void)n;}\n", 0, 0 },
+        { "qualified typedef initializer stops", "typedef int (*NR)(void) __attribute__((noreturn)); NR p; int f(void){int n=p();(void)n;}\n", 0, 0 },
+        { "qualified indirect call stops", "void (*p)(void) __attribute__((noreturn)); int f(void){p();}\n", 0, 0 },
+        { "qualified typedef call stops", "typedef void (*NR)(void) __attribute__((noreturn)); NR p; int f(void){p();}\n", 0, 0 },
+        { "analyzer noreturn stops", "void die(void) __attribute__((analyzer_noreturn)); int f(void){die();}\n", 0, 0 },
+        { "inherited analyzer contract stops", "void die(void) __attribute__((analyzer_noreturn)); void die(void); int f(void){die();}\n", 0, 0 },
+        { "wrapped analyzer contract stops", "void die(void) __attribute__((__analyzer_noreturn__)); int f(void){die();}\n", 0, 0 },
+        { "inherited wrapped analyzer stops", "void die(void) __attribute__((__analyzer_noreturn__)); void die(void); int f(void){die();}\n", 0, 0 },
     };
     static const char* const flags[] = { NULL, "-Werror=return-type", "-Wno-return-type", "-w" };
     char path[PATH_MAX];

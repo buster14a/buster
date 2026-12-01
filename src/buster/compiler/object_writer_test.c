@@ -13,8 +13,8 @@
 //     for what the programs don't have) and a link without atoms, each unit's object built in memory with and without
 //     function sections, and again over bytes set to BUSTER_OBJECT_TEST_POISON, which must come out the same
 //     (object_build writes every byte). object_view_open reads each one back and checks the rules every object keeps:
-//     the header's fixed fields (EI_OSABI ELFOSABI_GNU exactly when a symbol is an STT_GNU_IFUNC or a section has
-//     SHF_GNU_RETAIN), section headers
+//     the header's fixed fields (EI_OSABI ELFOSABI_GNU exactly when a symbol is an STT_GNU_IFUNC or STB_GNU_UNIQUE,
+//     or a section has SHF_GNU_RETAIN), section headers
 //     and contents inside the file, aligned and apart, names in .shstrtab, one symbol table with its locals before
 //     sh_info, symbols inside their sections, extended indices exactly where st_shndx is SHN_XINDEX, and relocation
 //     sections tied to the symbol table and a section with contents, in offset order, against a symbol, over zero
@@ -506,7 +506,7 @@ static bool object_view_open(ObjectView* view, const uint8_t* file, uint64_t len
         }
     }
 
-    // Each symbol: locals before sh_info and globals and weaks from it, a name inside .strtab, and a section index that
+    // Each symbol: locals before sh_info and globals, weaks and uniques from it, a name inside .strtab, and a section index that
     // is reserved or names a section, through .symtab_shndx exactly when st_shndx is SHN_XINDEX.
     if (valid)
     {
@@ -527,7 +527,7 @@ static bool object_view_open(ObjectView* view, const uint8_t* file, uint64_t len
         // Reserved by st_shndx itself: an index read from .symtab_shndx can be any number, SHN_COMMON's among them.
         const bool extended = symbol->st_shndx == SHN_XINDEX;
         const bool reserved = !extended && (section == SHN_UNDEF || section == SHN_ABS || section == SHN_COMMON);
-        bool symbol_valid = i < first_global ? binding == STB_LOCAL : binding == STB_GLOBAL || binding == STB_WEAK;
+        bool symbol_valid = i < first_global ? binding == STB_LOCAL : binding == STB_GLOBAL || binding == STB_WEAK || binding == STB_GNU_UNIQUE;
         symbol_valid = symbol_valid && object_view_string(view->symbol_names, view->symbol_names_size, symbol->st_name) != 0 && (symbol->st_other & ~3u) == 0;
         symbol_valid = symbol_valid && extended == (view->extended_indices != 0 && view->extended_indices[i] != 0) &&
                        (!extended || view->extended_indices[i] >= SHN_LORESERVE);
@@ -549,22 +549,23 @@ static bool object_view_open(ObjectView* view, const uint8_t* file, uint64_t len
                      symbol->st_shndx, (unsigned long long)section, (unsigned long long)symbol->st_value, (unsigned long long)symbol->st_size);
         }
     }
-    // EI_OSABI: ELFOSABI_GNU exactly when a symbol is an STT_GNU_IFUNC or a section has SHF_GNU_RETAIN, as GNU as and
+    // EI_OSABI: ELFOSABI_GNU for STT_GNU_IFUNC, STB_GNU_UNIQUE or SHF_GNU_RETAIN, as GNU as and
     // LLVM mark it.
     bool ifunc = false;
+    bool unique = false;
     for (uint64_t i = 1; valid && i < view->symbol_count; i += 1)
     {
         ifunc = ifunc || ELF64_ST_TYPE(view->symbols[i].st_info) == STT_GNU_IFUNC;
+        unique = unique || ELF64_ST_BIND(view->symbols[i].st_info) == STB_GNU_UNIQUE;
     }
     bool retained = false;
     for (uint64_t i = 1; valid && i < view->section_count; i += 1)
     {
         retained = retained || (view->sections[i].sh_flags & SHF_GNU_RETAIN) != 0;
     }
-    if (valid && header->e_ident[EI_OSABI] != (ifunc || retained ? ELFOSABI_GNU : ELFOSABI_SYSV))
+    if (valid && header->e_ident[EI_OSABI] != (ifunc || unique || retained ? ELFOSABI_GNU : ELFOSABI_SYSV))
     {
-        snprintf(error, error_size, "EI_OSABI is %u, and the object has %s STT_GNU_IFUNC symbol and %s SHF_GNU_RETAIN section", header->e_ident[EI_OSABI],
-                 ifunc ? "an" : "no", retained ? "an" : "no");
+        snprintf(error, error_size, "EI_OSABI is %u, with IFUNC=%u, UNIQUE=%u, RETAIN=%u", header->e_ident[EI_OSABI], ifunc, unique, retained);
         valid = false;
     }
 
@@ -1382,6 +1383,7 @@ static const ObjectTestName readelf_bindings[] = {
     { "LOCAL", STB_LOCAL },
     { "GLOBAL", STB_GLOBAL },
     { "WEAK", STB_WEAK },
+    { "UNIQUE", STB_GNU_UNIQUE },
 };
 
 static const ObjectTestName readelf_visibilities[] = {
@@ -2215,6 +2217,74 @@ static bool object_test_overflow_link(Link* link, Arena* arena)
     return result;
 }
 
+// The hand link's first TEXT atom (entry, symbol 2) is in a COMDAT. Unit 2 has atoms but no member, and its explicit
+// .text descriptor is its class's own. Counting its sections needs only its prepared atom order.
+static void object_test_default_classes(ObjectTestTally* tally, const Link* hand, ObjectUnits* units, ObjectSymbols* symbols, Arena* arena)
+{
+    const uint32_t count = hand->atoms.count;
+    ObjectAtomSection* table = BUSTER_ARENA_PUSH_ARRAY(arena, ObjectAtomSection, count);
+    uint32_t* members = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
+    ObjectSection* sections = BUSTER_ARENA_PUSH_ARRAY(arena, ObjectSection, count);
+    const bool room = table != 0 && members != 0 && sections != 0;
+    object_test_expect(tally, room, "room for default-class controls", 0);
+    if (room)
+    {
+        memset(table, 0, count * sizeof(*table));
+        memset(members, 0, count * sizeof(*members));
+        members[1] = 1;
+        for (AtomId atom = 1; atom < count; atom += 1)
+        {
+            if (hand->atoms.class[atom] == BUSTER_LINK_CLASS_TEXT)
+            {
+                table[atom] = (ObjectAtomSection){
+                    .name = BUSTER_S8(".text"),
+                    .type = SHT_PROGBITS,
+                    .flags = SHF_ALLOC | SHF_EXECINSTR,
+                };
+            }
+        }
+        const LinkGroup groups[] = {
+            { 0 },
+            {
+                .name = hand->symbols.name[2],
+                .signature = 2,
+                .flags = BUSTER_LINK_GROUP_COMDAT,
+            },
+        };
+        Link link = *hand;
+        link.groups = (LinkGroups){
+            .data = groups,
+            .atom_groups = members,
+            .count = BUSTER_ARRAY_LENGTH(groups),
+            .atom_count = count,
+        };
+        object_test_expect(tally, link_check(&link) == LINK_ERROR_NONE, "valid hand-built COMDAT", 0);
+        for (uint32_t separate = 0; separate <= 1; separate += 1)
+        {
+            const ObjectOptions implicit = { .function_sections = separate != 0 };
+            const ObjectOptions described = {
+                .function_sections = separate != 0,
+                .atom_sections = table,
+                .atom_section_count = count,
+            };
+            ObjectBuilder builder = {
+                .link = &link,
+                .units = units,
+                .unit = 2,
+                .options = described,
+                .sections = sections,
+            };
+            Arena empty = { 0 };
+            object_test_expect(tally, object_count_sections(&builder, &empty) && builder.atoms == units->atoms + units->atom_begin[2 * BUSTER_LINK_CLASS_COUNT],
+                               "ordinary classes use their prepared order without scratch", separate);
+            const Object first = object_build(&link, units, symbols, 0, implicit, BUSTER_S8("group.c"), arena);
+            const Object second = object_build(&link, units, symbols, 0, described, BUSTER_S8("group.c"), arena);
+            object_test_expect(tally, first.error == OBJECT_ERROR_NONE && second.error == OBJECT_ERROR_NONE && first.size == second.size &&
+                               memcmp(first.bytes, second.bytes, first.size) == 0, "a group member with an implicit or explicit default section", separate);
+        }
+    }
+}
+
 static bool object_test_objects(uint64_t seed, Arena* arena)
 {
     ObjectTestTally tally = {
@@ -2302,6 +2372,10 @@ static bool object_test_objects(uint64_t seed, Arena* arena)
     const bool prepared = made && object_prepare(&units, &hand, BUSTER_OBJECT_TEST_HAND_UNITS, arena) && object_map_symbols(&symbols, &hand, arena);
     object_test_expect(&tally, !made || (prepared && units.count == BUSTER_OBJECT_TEST_HAND_UNITS), "object_prepare on the link made by hand", 0);
     const ObjectAtomSection* hand_named = prepared ? object_test_named_descriptors(&hand, arena) : 0;
+    if (prepared)
+    {
+        object_test_default_classes(&tally, &hand, &units, &symbols, arena);
+    }
     // Invalid names must reject before the grouping hashes or compares them. A huge count has only one byte behind
     // it, so checking the declared limit after a name read would cross the slice (the null cases also reach .text's
     // default-descriptor comparison or the custom-name hash). Empty names remain the documented absent descriptor.
@@ -2319,7 +2393,14 @@ static bool object_test_objects(uint64_t seed, Arena* arena)
         for (uint32_t i = 0; bad != 0 && i < BUSTER_ARRAY_LENGTH(invalid); i += 1)
         {
             memset(bad, 0, (uint64_t)hand.atoms.count * sizeof(ObjectAtomSection));
-            bad[1] = (ObjectAtomSection){ .name = invalid[i], .type = SHT_PROGBITS, .flags = SHF_ALLOC | SHF_EXECINSTR };
+            // The last two invalid names follow an already custom TEXT atom: the rest of its class still validates.
+            bad[1] = (ObjectAtomSection){
+                .name = BUSTER_S8(".text.custom"),
+                .type = SHT_PROGBITS,
+                .flags = SHF_ALLOC | SHF_EXECINSTR,
+            };
+            bad[2] = bad[1];
+            bad[i < 2 ? 1 : 2].name = invalid[i];
             const ObjectOptions object_options = { .atom_sections = bad, .atom_section_count = hand.atoms.count };
             const uint64_t before = arena->length;
             const Object rejected = object_build(&hand, &units, &symbols, 0, object_options, BUSTER_S8("invalid.c"), arena);
@@ -3094,18 +3175,71 @@ static uint64_t object_test_section_named(const ObjectView* view, const char* na
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool object_test_same_section_identity(const ObjectView* a, uint64_t i, const ObjectView* b, uint64_t j)
 {
-    return a->sections[i].sh_type == b->sections[j].sh_type &&
-           object_test_same_string(object_view_section_name(a, i), object_view_section_name(b, j)) &&
-           object_test_same_string(object_test_section_group(a, i), object_test_section_group(b, j));
+    const Elf64_Shdr* a_section = &a->sections[i];
+    const Elf64_Shdr* b_section = &b->sections[j];
+    const uint64_t a_data = a_section->sh_type == SHT_RELA ? a_section->sh_info : i;
+    const uint64_t b_data = b_section->sh_type == SHT_RELA ? b_section->sh_info : j;
+    const bool a_ordered = a_data < a->section_count && (a->sections[a_data].sh_flags & SHF_LINK_ORDER) != 0;
+    const bool b_ordered = b_data < b->section_count && (b->sections[b_data].sh_flags & SHF_LINK_ORDER) != 0;
+    bool same = a_section->sh_type == b_section->sh_type && a_section->sh_flags == b_section->sh_flags && a_section->sh_entsize == b_section->sh_entsize &&
+                a_data < a->section_count && b_data < b->section_count && a->sections[a_data].sh_type == b->sections[b_data].sh_type &&
+                a->sections[a_data].sh_flags == b->sections[b_data].sh_flags && a->sections[a_data].sh_entsize == b->sections[b_data].sh_entsize &&
+                object_test_same_string(object_view_section_name(a, i), object_view_section_name(b, j)) &&
+                object_test_same_string(object_test_section_group(a, i), object_test_section_group(b, j)) &&
+                a_ordered == b_ordered;
+    if (same && a_ordered)
+    {
+        const uint32_t a_link = a->sections[a_data].sh_link;
+        const uint32_t b_link = b->sections[b_data].sh_link;
+        same = a_link != 0 && b_link != 0 && a_link < a->section_count && b_link < b->section_count &&
+               a->sections[a_link].sh_type == b->sections[b_link].sh_type &&
+               object_test_same_string(object_view_section_name(a, a_link), object_view_section_name(b, b_link)) &&
+               object_test_same_string(object_test_section_group(a, a_link), object_test_section_group(b, b_link));
+    }
+    return same;
+}
+#endif
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+// A named symbol defined in the section (the data section for relocations): the first when `name` is null, otherwise
+// that exact name. Such a definition identifies equal descriptors even when two writers order their sections apart.
+static const char* object_test_section_anchor(const ObjectView* view, uint64_t index, const char* name)
+{
+    const uint64_t data = view->sections[index].sh_type == SHT_RELA ? view->sections[index].sh_info : index;
+    const char* result = NULL;
+    for (uint64_t s = 1; result == NULL && s < view->symbol_count; s += 1)
+    {
+        const Elf64_Sym* symbol = &view->symbols[s];
+        const uint32_t type = ELF64_ST_TYPE(symbol->st_info);
+        const bool defined = symbol->st_shndx != SHN_UNDEF && symbol->st_shndx != SHN_ABS && symbol->st_shndx != SHN_COMMON;
+        if (defined && type != STT_SECTION && type != STT_FILE && !object_test_unnamed(view, s) && object_view_symbol_section(view, s) == data)
+        {
+            const char* candidate = object_view_string(view->symbol_names, view->symbol_names_size, view->symbols[s].st_name);
+            result = candidate != NULL && candidate[0] != 0 && (name == NULL || strcmp(name, candidate) == 0) ? candidate : NULL;
+        }
+    }
+    return result;
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
 static uint64_t object_test_matching_section(const ObjectView* view, const ObjectView* source, uint64_t index)
 {
+    // Repeated names with explicit unique IDs can have identical ELF attributes, as linked-order sections can even
+    // refer to the same code section. A named definition pairs them independently of section order; without one,
+    // pair only unanchored occurrences. A missing named definition must not fall back to another section.
+    const char* anchor = object_test_section_anchor(source, index, NULL);
+    uint64_t occurrence = 0;
+    for (uint64_t i = 1; anchor == NULL && i < index; i += 1)
+    {
+        occurrence += object_test_same_section_identity(source, i, source, index) && object_test_section_anchor(source, i, NULL) == NULL;
+    }
     uint64_t result = 0;
     for (uint64_t i = 1; result == 0 && i < view->section_count; i += 1)
     {
-        result = object_test_same_section_identity(view, i, source, index) ? i : 0;
+        if (object_test_same_section_identity(view, i, source, index) && (anchor != NULL || object_test_section_anchor(view, i, NULL) == NULL))
+        {
+            result = anchor != NULL ? (object_test_section_anchor(view, i, anchor) != NULL ? i : 0) : occurrence == 0 ? i : 0;
+            occurrence -= anchor == NULL && occurrence != 0;
+        }
     }
     return result;
 }

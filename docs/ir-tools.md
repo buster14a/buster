@@ -102,7 +102,9 @@ IDs, separated by commas. Compare instructions add a predicate (`eq`, `ne`,
 `param` takes its parameter index; `stack_addr` a slot; `symbol_addr` a symbol.
 `address` takes `%base + %index * SCALE offset=DISPLACEMENT`, with the index
 term optional. Loads and stores carry `align=N`, optional `volatile` and, for an atomic access (#1059), `atomic ORDER`
-(a fence's order names).
+(a fence's order names). After any segment name, `copy_piece` carries the
+nonsemantic local-copy selection hint (#2818). The parser, printer and
+interpreter preserve the ordinary access semantics of that flag.
 Calls take `@SYMBOL(%ARGS) fixed=(TYPES) variadic=0|1`; indirect calls use
 `%TARGET` instead. A phi lists `[%VALUE, bPREDECESSOR]` pairs. Branches name
 blocks, conditional branches take `%CONDITION, bTRUE, bFALSE`, and switches
@@ -116,9 +118,10 @@ carry the shared verifier's diagnostic and source instruction location.
 ## Parser contract
 
 `ir_parse(source, output, scratch, result)` consumes one function and returns
-`IrParseResult`; `ir_parse_scalar` is its exact scalar twin. `consumed` lets a
+`IrParseResult`. `consumed` lets a
 caller advance through a sequence. Whitespace-only input returns `IR_PARSE_END`.
-The vector path classifies bounded 64-byte newline chunks with masked tails;
+It classifies bounded 64-byte newline chunks with masked tails (#2924 removed
+the scalar twin, which the newline scan beat by 7% on `tests/`' fixtures);
 the ordered grammar uses an explicit state and no recursion. Geometric scratch
 builders retain parsed rows and metadata during the single text pass. Final
 publication uses the same exact-size `ir_create` constructor as lowering.
@@ -156,8 +159,8 @@ CI step is needed.
 
 For each pair, the test reads both files, requires that they differ (a pair that
 tests no transformation fails), and requires each file to be exactly one
-function that both parser paths accept, consume the same bytes of and agree on
-column for column (`ir_parse` and `ir_parse_scalar`), and whose canonical print
+function that the parser accepts and that a second parse into the twin arena
+gives again, and whose canonical print
 is the file's bytes. It then runs the pass on the parsed before
 function by both optimizer twins, requires the vector twin's non-zero
 transformation counter, prints the vector result and requires its bytes to equal
@@ -258,6 +261,90 @@ first in `InterpreterRuntime.recent`: the memory that an earlier access at its
 address's hashed entry found, checked before it is trusted. Only then does the
 search run from the newest memory down, which reached a global or the heap last
 when a step alternated between them and a frame's locals.
+
+The step loops keep in registers what they read at every step (#2758, second
+part). Neither takes the address of its status, its step count or its stack
+top, so none of them lives in memory, where MemorySanitizer instruments each
+access: the IR front's helpers that write them through a pointer are inlined
+(the operation, a block's entry, a static chain), and the typed front's write a
+local of the run's own (its arithmetic's status, its mask helper's top). The
+current frame's position, its function's columns and its values are loaded when
+the frame changes, at a call or a return, not at every step; a call stores the
+position back. The IR front works out a step's undefined operands only when the
+run asks (`check_undefined`), takes `ir_value_mask` without its branch (from
+its decoded step since the third part, below), masks a value by a two-word table
+(`interpreter_value_masks`) rather than a 128-bit shift, and sign-extends only
+for the signed predicates. The typed front reads a kind's operand counts, its
+refusal and whether it may be VOID from one table (`interpreter_typed_kinds`)
+and checks an entry's shape by one switch: each compare of a chain on the kind
+was checked again by the sanitizer. Each front keeps the symbols its run named
+(`IrInterpreterSymbol`, `InterpreterTypedSymbol`: 256 entries by a hash of the
+symbol, each checked before it is trusted), so that a global's address, a
+GLOBAL's binding and a direct call's target are a search of the program once a
+run, not at every step that names them. A function's SIMD scan is kept with its
+verification. Frames, registered memories and typed DUP and STORE values are
+written field by field or word by word, as a compound literal with padding was a
+`memset` and a 16-byte copy a `memcpy`, calls into the runtime; and a frame's
+return no longer copies the memories it keeps onto themselves. Under the vector
+MSan build in a 4-CPU container (medians of three runs), `00040.c` alone went
+from 113.2 s to 66.8 s, and CI's command on the subset's 220 programs from
+140.0 s to 91.2 s; under the vector ASan build, from 114.6 s to 46.9 s and from
+127.8 s to 57.3 s, as its fake stacks for each step's address-taken locals went
+too.
+
+A step reads what it would otherwise work out again at every step, decoded once
+(#2758, third part). The IR front decodes a function's instructions at its first
+verification in a run, into an array `ir_interpret` keeps for the run: two words
+each (`IrInterpreterStep`), the operation, its type, its operands,
+`ir_value_mask`'s bits for them, and whether the type is a vector's and the
+instruction a scalar load or store of its frame's own slot. The typed front
+decodes every function's entries at the run's start (`InterpreterTypedEntry`):
+the value without the volatile mark the step ignores, and the kind and the class
+as bytes, a kind or class past the tables taken as one the step refuses at the
+same check. An IR step loads its two words whole, not five columns and two
+tables, nor a field at a time: ThreadSanitizer's build makes each load a call
+into its runtime, and a field at a time made the IR forms slower under it than
+the columns had been (a typed entry's kind and class in one word instead made
+the typed form slower under MemorySanitizer). Each front then loads a table row
+at an address made of the operation, or of the kind and the class
+(`ir_operand_table`, `interpreter_typed_kinds`,
+`interpreter_typed_class_traits`): MemorySanitizer checks an address's shadow,
+and past that check the optimizations it runs after its instrumentation know the
+shadow clean and drop the shadow arithmetic of each later compare of the
+operation, which the switches make for many of their cases. Without that load
+the decoded IR steps were slower under MemorySanitizer than the columns (memory
+form 58.5 to 68.9 s of CPU, SSA form 39.4 to 54.3 s), the time in the switches'
+dispatch, as #3009 had found of a precomputed operand mask. A run without
+`check_undefined` (test-ssa-source's) doesn't search the registered memories for
+an access that finds its own: an IR load or store whose address is a
+`stack_addr` of its frame's slot (not an anchor area) and whose scalar bytes fit
+in it, and a typed LOCAL, STORE_LOCAL or SET_LOCAL of a local's own cell; each
+is the memory its frame registered, writable, for its whole life. A memory that
+starts where every memory of the disjoint prefix has ended joins it without
+being compared with each (`InterpreterRuntime.prefix_end`), as a frame's locals
+after its first do. In a 4-CPU container, with the vector builds and medians of
+three runs (two under TSan), `00040.c` alone went from 55.4 s to 39.3 s under
+MSan, from 38.5 s to 28.2 s under ASan, from 90.8 s to 55.2 s under TSan and
+from 19.8 s to 16.7 s without a sanitizer. CI's command on the subset's 220
+programs went from 64.5 s to 50.9 s, 40.5 s to 30.8 s, 100.2 s to 69.3 s and
+20.3 s to 16.3 s. Every program's status, output and each form's step count
+stayed the same. Under MSan, `00040.c` now ends well before the command does,
+whose time is its CPU over its 4 CPUs. Most of the other programs' CPU there is
+Tier 1's tables, built in each compile's process (`tier1_select_initialize`'s
+`bcmp` calls, each of which MSan's interceptor checks by scanning both ranges'
+shadow), not the interpreters.
+
+Static locals, copied aggregate parameters and variadic anchor areas allocate
+byte-definedness maps only when the run enables `check_undefined`, as dynamic
+stack and native heap allocations already do. Without that check, their memory
+registrations carry a null map, so stores and representation copies maintain
+only the payload. Unwritten local storage is still zero-initialized, every
+object retains its exact registered extent and permissions, and memory checking
+remains independent.
+The option is fixed for the run; a later run with checking enabled creates fresh
+empty maps. IR instruction-definedness and simultaneous phi snapshots keep their
+existing representation.
+
 Callable program mappings share one symbol namespace: IDs zero and UINT32_MAX
 are reserved, and function, data and native IDs must be distinct. Different IDs
 may intentionally refer to the same address.
@@ -290,7 +377,7 @@ prototype, which passes its arguments as a variadic call does).
 supported data fixups, resolves global names across units and preserves local
 symbol identity. Unsupported data forms are reported rather than guessed.
 
-Heap definedness uses a byte map per allocation. Native free/realloc maintain it;
+With undefined-byte checking enabled, heap definedness uses a byte map per allocation. Native free/realloc maintain it;
 execution teardown releases those maps while preserving any unfreed program
 allocation, whose ownership remains with the caller. Memory bindings remain
 caller-owned. The generated-program comparison disables undefined-byte checks
@@ -301,11 +388,12 @@ representation, including overlapping moves, without consuming a scalar value.
 The typed stream's `COPY` is the same representation transfer without a scalar
 value: it carries the source's definedness, or defines the destination when the
 source has no tracked map, accepts identical or disjoint ranges only, refuses
-partial overlap, and leaves both bytes and metadata unchanged when either range
+partial overlap but in its move form (#1373, `tier0_copy_moves`), whose ranges
+may overlap as `memmove`'s, and leaves both bytes and metadata unchanged when either range
 fails its bound or permission check. Typed object locals (`local_classes ==
 VOID`, nonzero `local_sizes`, address-taken and with a validated alignment) own
 separate frame storage. Their registered extents exclude alignment padding,
-and their defined-byte maps start empty. Scalar views use the same object
+and their defined-byte maps start empty when checking is enabled. Scalar views use the same object
 width rules as Tier 0. A callee's objects are reclaimed on return; failed frame
 entry rolls back both the arena and memory registry without removing caller
 objects. Dynamic-stack restore cannot discard the static objects preceding it.
@@ -493,8 +581,8 @@ renaming, independent constant reordering, unused pure-value insertion, CFG edge
 splitting with phi predecessor repair, commutative operand exchange, and an
 unreachable block. Rebuilding validates the original and replacement. Its
 bounded SIMD ID-remap kernel has a scalar twin; canonical texts must match
-exactly. The complete verifier checks reachable dominance. Both text-parser
-paths must stabilize print/parse/print. For each variant, SCCP, DCE, CFG cleanup,
+exactly. The complete verifier checks reachable dominance. The text parser
+must stabilize print/parse/print. For each variant, SCCP, DCE, CFG cleanup,
 their combination with CFG cleanup's merges (Tier 1's, #139), GVN, LICM and
 scalar replacement run through their scalar and vector paths. Optimized arrays may differ; checked execution must preserve the
 independent result and guarded global-memory observations.

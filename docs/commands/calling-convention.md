@@ -9,12 +9,13 @@ requirements. [Command index](README.md).
 - `src/buster/compiler/calling_convention.c` is the System V AMD64 calling
   convention (#137, contract 3 for #136): every `TypeId`'s classes as clang 23
   classifies them, a row of 16 offsets per type, records and arrays folded
-  four at a time in vectors, with the scalar classification as the fallback
-  for a fold without scratch room; arguments' and results' registers and stack
+  four at a time in vectors with no memory but the stack (#2957); arguments'
+  and results' registers and stack
   slots as clang and LLVM's `CC_X86_64_C` give them, by prefix sums 16
-  arguments at a time, with a per-call fallback (`abi_assign_call`) for the
-  calls the sums can't place; and `va_arg`'s plan. The scalar twins went in
-  #2924; the fallbacks stay until they are vectorized.
+  arguments at a time, with a per-call vector kernel (`abi_assign_lanes`, a
+  call's arguments 16 at a time, #3375) for the calls the sums can't place;
+  and `va_arg`'s plan. The scalar twins went in #2924, the scalar
+  classification in #2957 and the per-call assignment in #2958.
   `calling_convention_test.c` holds its tests (`main.c` includes both;
   `./build/compiler test-calling-convention` runs them) and
   `calling_convention_benchmark.c` provides `benchmark-calling-convention`.
@@ -30,8 +31,8 @@ its compiled runs) checks
 own and never against the other, at 16-, 32- and 64-byte vectors:
 
 - merge: clang's merge and post-merge, written again as clang writes them,
-  against the module's 64-entry merge table and post-merge, on every pair of
-  classes;
+  against the module's merge, its 64-entry merge table and the fold's vector
+  merge and post-merge, on every pair of classes;
 - fixtures: types whose classes, pass bits and results clang's IR shows
   (scalars, vectors, complex types, `_BitInt`s, records with unaligned and
   zero-size members, bit-fields, flexible array members, `_Atomic` and
@@ -82,13 +83,15 @@ own and never against the other, at 16-, 32- and 64-byte vectors:
   hold a struct of 128 bytes by an array of none, which wait for what its
   alignment reads), the walk without scratch memory for its stack, after which
   every type must be classified and an `_Atomic` it aligns be right or
-  refused, a chain of 80 records against the table's order, by the levels
-  and by the scan they fall back to with 64 bytes of scratch, and the walk
+  refused, a chain of 80 records against the table's order, by the levels,
+  by the scans that take every level with 64 bytes of scratch, and by the
+  scan alone, and the walk
   over 64 unions of two members of the one before, 2^64
   paths, under an alarm;
 - worlds: random worlds of `--count` types (2,000 by default), classified by
-  the vector path into one table and by the fallback, the scalar
-  classification as `abi_classify_all`'s scan drives it, into another, each
+  `abi_classify_all` into one table and by its scan alone
+  (`abi_classify_scan`, the route without scratch for the levels) into
+  another, each
   checked alone: every classifiable type classified, every type at every
   offset it can be at compared with an oracle of the test's own, clang's
   `classify` transcribed with an explicit stack of frames, and seed 1's
@@ -104,8 +107,9 @@ own and never against the other, at 16-, 32- and 64-byte vectors:
   clang lay one out apart, and clang's worlds from the same seeds, which must
   hold some;
 - assignment: random calls over a world's types, named and variadic, by the
-  vector path and by its fallback (`abi_assign` with every scratch arena
-  exhausted, which assigns each call alone), each checked alone: seed 1's
+  vector path and by its per-call kernel over every call
+  (`abi_assign_lanes`, with every scratch arena exhausted), each checked
+  alone: seed 1's
   locations and totals against frozen digests, every call within the
   registers there are with its stack arguments in order, and a call assigned
   again alone as in its batch; the vector path with its columns ending at a
@@ -113,7 +117,31 @@ own and never against the other, at 16-, 32- and 64-byte vectors:
   65,542 `long`s and of 32,767 and 32,768 two-register arguments, around the
   most the vector path's 16-bit register sums count
   (`BUSTER_ABI_COUNTED_ARGUMENTS`), past which it leaves a call to
-  `abi_assign_call`.
+  `abi_assign_lanes`.
+
+The ordinary fixture checks also cover transparent unions with a larger
+slot or different alignment whose first member is a wide vector or an
+atomic value (#1844, `abi_test_transparent_values`). The matrix uses
+16/32/64-byte target registers, unions aligned to 128 or packed and aligned
+to 2, available and exhausted argument registers, named variadic values
+and unnamed arguments. It checks exact 24/40/48/56-byte payloads as well as
+32/64-byte vectors, atomic integer and floating values, the x87 stack
+value, and atomic vectors supported by that target, through both assignment
+routes.
+
+The corresponding original runtime fixtures live in
+`tests/checker/programs/transparent-union-members/` and run from
+`test-checker`'s transparent-union section at x86-64, x86-64-v3 and x86-64-v4
+(`c_check_program_transparent_members_test.c`). They call Clang's harness,
+receive calls from it through pointers, and pass both converted member
+values and union objects. Every transported payload byte and the following
+arguments contribute to the result; the union's padding does not. The
+cases include packed wide members, atomic char, long, double, long
+double, 128-bit integer and vector members, and members of no size: an
+empty struct, which clang ignores, and a struct of a flexible array alone,
+byval while a general register is left. Unsupported target profiles are
+still compiled for the ordinary wide records; atomic vector cases are
+enabled only where their register width is supported.
 
 With `--cross-check`, two fixtures first check #2113's SSE/SSEUP records of
 sizes no vector register has against clang in both directions, with Tier 0
@@ -127,12 +155,15 @@ aligned to 16, a 56-byte one aligned to 8, records of one alone), and checks
 arguments and results in ymm and zmm registers, byval copies once vector
 registers run out, a variadic call's named ones in their register's width on
 the stack, ones LLVM has no vector register left for after `_Atomic` doubles,
-and `va_arg`'s overflow copies; Tier 1 leaves its records' functions to Tier
-0 (#2798), without `--tier1-strict`. Register transport compares the payload clang
-defines (`<size / 8 x double>`); byval and overflow copies compare every C
-byte, and following scalars check the strides. Every target is compiled and
+`va_arg`'s overflow copies, and records that end before a `PROT_NONE` page,
+returned from their address and passed by value from it, so that a payload's
+load that reads past its record faults; with strict Tier 1 too since #2798.
+Register transport compares the payload clang defines (`<size / 8 x
+double>`); byval and overflow copies compare every C byte, and following
+scalars check the strides. Every target is compiled and
 linked; execution is skipped only when the host lacks its features. Run from
 the repository root so the fixture paths resolve.
+
 
 The remaining `--cross-check` runs need clang 23 and GCC 15 or later on `PATH` (or
 `--clang PATH` and `--gcc PATH`; 16.2.1 is the qualified 9700X version) and
@@ -235,11 +266,15 @@ gave it:
   typedefs their members have, classified from nothing by `abi_classify_all`
   at 16-, 32- and 64-byte vectors, per type and per record member; then by
   `abi_classify` on the batches a front end hands it: windows of the 1, 4 or
-  16 types made since its last call, a call per dependency level;
+  16 types made since its last call, a call per dependency level; then
+  `abi_classify_all` at 16 bytes with no scratch (`no-scratch`, its first
+  scratch arena of no room, which must classify as with scratch), and a chain
+  of 1,024 records against the table's order, with scratch (`chain`, by the
+  levels after 16 scans) and without (`chain-starved`, a scan per link);
 - assignment: `--count` calls over those types at 16 bytes, most of 0 to 6
   arguments, some of 4 to 14 and a few of 15 to 22, one in four variadic, by
   `abi_assign` per argument, with the share of arguments the vector path left
-  to `abi_assign_call` and why (from a mirror of its rules,
+  to the per-call kernel (`abi_assign_lanes`) and why (from a mirror of its rules,
   `abi_benchmark_deferred`, to keep in step with `abi_assign`); then the same
   shapes with integers, pointers and doubles alone (`assign-simple`).
 

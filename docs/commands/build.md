@@ -32,7 +32,7 @@ the binutils `nm` and `readelf`. CI stages the official Clang 23.1.4, CMake
 ./build.sh check-call-graph [--config C] [--jobs N]
 ./build.sh lexer-variant [--config C] [--jobs N] NAME=SOURCE...
 ./build.sh lexer-variant-assembly NAME SOURCE OUTPUT.s
-./build.sh shifts [--config C] [--jobs N] DIRECTORY SOURCE SHIFT...
+./build.sh shifts [--checker-placements] [--config C] [--jobs N] DIRECTORY SOURCE SHIFT...
 ```
 
 - **build** (the default) builds Develop, the edit loop's configuration
@@ -82,6 +82,9 @@ each, the longest first, 32.3 s and 233 s; with the homes, 25.3 s and 200 s
 (#270). Under `cores`, that is the grant. A build reports the units it
 compiled, its time and the three longest compiles, from Ninja's log.
 
+For per-step build timings and verbose Clang traces of units and IR partitions,
+see [measuring build latency](profiling.md#build-latency-and-clang-passes).
+
 ## Configurations
 
 One tree holds **Release**, **Debug** and **Develop**, in `CONFIG/`
@@ -124,6 +127,8 @@ date. Release is for the product and every timing, Develop for edits and tests
   the edit loop's configuration. Its executable runs the compile path about 1%
   to 2% slower than Release's, writes the same outputs, and has lines, not
   variables, for a debugger. The bake and the canary check run on it too.
+  With `BUSTER_SELF_BUILT`, the units it names are the previous stage's,
+  compiled by the compiler itself ([Self-built units](#self-built-units)).
 
 The flags differ from a direct clang command only in the build's mechanics:
 CMake's depfile options, `CMAKE_INTDIR`, a definition no source reads, the
@@ -250,9 +255,12 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 | `BUSTER_BAKE` | `1` | `0` leaves the tables to be built when the executable runs |
 | `BUSTER_PGO` | `0` | `1` builds Release with a profile of the compiler's own compiles (below): a `-pgo` tree, Release alone |
 | `BUSTER_PGO_TRAIN` | none | with `BUSTER_PGO=1`, a bash script that trains the profile in place of those compiles |
+| `BUSTER_PGO_CORPUS` | none | with `BUSTER_PGO=1`, the frozen corpus `tools/ci/fetch-corpus.sh` writes, whose `sqlite3.c` trains the direct path's own profile (below) |
 | `BUSTER_TOOLCHAIN` | `ci` | `build.sh`'s alone: `ci` builds with CI's clang, CMake and Ninja ([The toolchain](#the-toolchain)), staged once where `PATH` hasn't them; `path` with `PATH`'s as found |
 | `BUSTER_PARALLEL_CODEGEN` | `auto` | CHECKER's and BACKEND's Release native code (a sanitizer build's too), and Develop's `main.c` units, in parallel parts (below): `auto` where the tools are, `1` requires them, `0` never |
 | `BUSTER_RELEASE_PARTS` | `0` | `1` builds Release's `main.c` units in parts before the optimizer, as Develop's, for a short edit with Release's optimization: a `-parts` tree, outside the 9700X job's floor ([Release in parts](#release-in-parts)) |
+| `BUSTER_SELF_BUILT` | none | `tests`, or units' file names: Develop compiles them with the previous stage, at Tier 1 ([Self-built units](#self-built-units), #2630); Release and Debug stay clang's |
+| `BUSTER_SELF_COMPILER` | the tree's Release executable | `BUSTER_SELF_BUILT`'s previous stage, an absolute path; never the Develop executable the build makes |
 
 An empty value is the default, but for `BUSTER_DEBUG_INFO` and `BUSTER_LINKER`,
 which reject it; the incompatible combinations fail as they always have
@@ -352,12 +360,18 @@ built (`bake-tables`, `baked.c`, #590): the state that `x86_encoder_initialize`,
 `unwind_initialize`, `tier1_select_initialize`,
 `check_lower_runtime_names_initialize` (the lowering's runtime functions' names'
 lengths and hashes, #442), `check_asm_index_initialize` (the asm matcher's
-index of every form, #2532) and `builtin_intrinsic_table_initialize` (the
-intrinsic catalogue's exact table, #2654) write is in a section of its own (`buster_baked`:
+index of every form, #2532), `builtin_intrinsic_table_initialize` (the
+intrinsic catalogue's exact table, #2654) and `x86_disassembler_initialize` (the
+disassembler's decoder and formatter tables, #3451) write is in a section of its own (`buster_baked`:
 `BUSTER_BAKED` for state main.c's units share, `BUSTER_BAKED_UNIT` for a
 module's statics, baked in the checker's unit, the C driver's), so a compile
 starts with them built; the file's build ID is recomputed over the baked
-bytes. A new table those initializers write goes there too: the bake fails
+bytes. Where lld's start order script placed the section in a segment of its
+own (["The executable in huge pages"](#the-executable-in-huge-pages)), the
+bake also makes that segment read-only (`bake_seal`, #2886): a compile only
+reads the tables, and every other command makes their pages writable as it
+starts (`main_baked_writable`, `main.c`), since tests and benchmarks build
+them again or reset them. A new table those initializers write goes there too: the bake fails
 the build when they write anything outside it, including when its own
 tracking arrays fill. PIEs (the sanitizers' builds) and `BUSTER_BAKE=0` build
 them when they run; `test-baked-tables` checks either kind and fails, rather
@@ -376,16 +390,35 @@ time (clang 18, locally).
 
 ### Unity test dependencies
 
-**Regression programs are runtime data** (#2053): a suite's ordinary inputs,
+**Regression programs are runtime data** (#2053, #3629): a suite's ordinary inputs,
 expected outputs and case list live under `tests/`, which the tests read when
 they run, so that editing a case or adding one compiles, links and bakes
 nothing. A new ordinary regression program goes there, not into a C string.
 The checker's suites are its shared source fixtures, `tests/checker/sources/`,
-and ten test files' own tables beside them ([the checker
-guide](checker.md#runtime-fixtures)).
+and thirteen test files' own tables beside them ([the checker
+guide](checker.md#runtime-fixtures)); Tier 1's mask IR is `tests/tier1/masks/`
+and the IR parser's canonical, invalid, overflow, reachability and diagnostic
+fixtures live under `tests/ir/`. The warning driver reads its case inventories
+and source bytes under `tests/driver/warnings/`; specialized driver programs
+and their frozen expectations live under `tests/driver/programs/`. Named-UCN
+preprocessor cases and their diagnostic goldens are under
+`tests/preprocessor/named-ucns/`.
 C keeps what isn't data: independent oracles, generated inputs, guarded
 memory and the checks themselves. Nothing under `tests/` is a build input:
 no generated C array, `#include` or `#embed` brings it back.
+
+The checker, checker driver, preprocessor, IR parser and mask commands accept
+`--fixtures DIR`. The selected root supplies inputs, catalogs and recorded
+expectations, including the checker and preprocessor digest tables. An absolute
+root works from another working directory. Catalogs reject malformed metadata,
+duplicate identities, missing inputs, orphan files and empty inventories.
+Special structural checks require their named cases; they do not freeze a
+catalog's total. `tools/ci/runtime-fixtures.c`, run by the correctness inventory,
+tests these contracts against an already built compiler using private copies
+of the data. A fixture edit or added ordinary case must leave Ninja with no
+compile, link or table-bake work; editing a runner still rebuilds its owner.
+The hosted producer checks those build dependencies synchronously before
+packing its product or starting runtime suites, using the focused mode below.
 
 The eleven `main.c` units share the compiler interfaces and the fixtures
 used across test families. Production bodies are limited to their consumers,
@@ -627,12 +660,17 @@ guarded. A root that is also preprocessed as a standalone input must keep its
 complete source when `BUSTER_UNIT` is undefined.
 
 The build regression's `--ownership-only [COMPILER]` mode reads all active
-repository paths in the selected compiler's Ninja graph. Test/benchmark/measure
+repository paths in the selected compiler's Ninja graph: each unit's record is
+that of the object the configuration's link takes, its object library's
+compile or, for a unit `BUSTER_SELF_BUILT` names, the previous stage's
+(`Develop/self/NAME.c.o`, [Self-built units](#self-built-units)). Test/benchmark/measure
 names, fixture names and explicit nonstandard roots seed a literal quoted-include
 closure. Every active descendant is checked regardless of suffix, extension or
 directory, including headers, `.inc` files and generated fixture data. The
 default is exactly one unity owner. A shared root never exempts a new child or
-prefix. Important nonstandard paths also assert the command's exact owner.
+prefix. Any `tests/` path in those unity dependency records fails even with
+one owner: runtime data must not enter the compiler through an include or
+embedding. Important nonstandard paths also assert the command's exact owner.
 Production implementation boundaries have separate exact path/owner rows even
 when their filenames do not identify fixtures. A boundary may name several
 consumers; missing, added or substituted owners all fail. Configuration-specific
@@ -685,6 +723,31 @@ rebuild the compiler. The ordinary correctness inventory runs it against its
 own compiler, including on source-only PRs that do not trigger the separate
 build-regression workflow. Representative edit-plan checks remain in the full
 build regression to verify Ninja's actual invalidation behavior.
+
+`--runtime-fixtures-only [COMPILER]` first runs those ownership checks, then
+temporarily edits a runtime source, expected-output file and catalog, and adds
+a source/expected pair with its catalog row. After each edit, both Ninja's dry
+run and a real invocation must report no work; Ninja's command log and the
+compiler's inode, size and modification time must stay unchanged. The positive
+control edits the IR parser's C runner and requires a dry-run plan for BACKEND
+alone, followed by the link and bake, including configurations that generate
+the unit's native code in parts. That positive control builds nothing. The
+check restores every original byte and access/modification timestamp and
+removes its added files, including on ordinary failures and handled interrupts.
+It finally requires a clean graph again.
+
+Run this mutating mode on an **exclusive, already built checkout**:
+
+```sh
+/tmp/buster-build-regression --runtime-fixtures-only "$(./build.sh print-output --config Release)"
+```
+
+`tools/ci/hosted-product.sh ownership` runs it synchronously after the inventory's
+read-only ownership heading, before `pack` or any parallel correctness suites.
+Its complete log is retained in the product's ownership record. A failed check
+removes any earlier pass, so that product cannot be packed. The ordinary
+correctness inventory keeps its ownership heading read-only. The full build
+regression runs the fixture dependency probes after its own clean Release build.
 
 The [cleanup inventory](../build-dependency-cleanup.md) records completed packets,
 necessary sharing, remaining production boundaries and validation limits.
@@ -1238,6 +1301,129 @@ function appended to `c_check_input.c` optimizes one part of the checker's unit
 and one before its first line a few, that a header's time alone optimizes none,
 and that the executable after those edits is a clean build's, byte for byte.
 
+## Self-built units
+
+`BUSTER_SELF_BUILT` has Develop compile the units it names with the compiler
+itself (#2630, [A faster stage 1 build](../stage1-build-design.md)'s lever 6):
+a previous stage, a clang-built executable, compiles them at Tier 1 in place
+of clang's front end, optimizer and parts. It is for the units whose speed a
+compile doesn't depend on:
+
+- **`tests`** names them (`BUSTER_SELF_BUILT_TESTS` in
+  `cmake/BusterSettings.cmake`). They are `main.c`'s units of the tests and
+  tools (the backend's, the check builtins', the types', the x86's, the
+  assembler's, the link's and the executable's), and `floors_benchmark.c`,
+  `tier1_model_measure.c` and the two test units.
+  - **No compile runs their code.** The driver's, the front end's, the dynamic
+    PIEs' (the linker's home) and the checker's units call into them only for
+    their own commands (`main_unit_x86` and the others, and the test units'
+    entry points), as the Release objects' symbols show.
+  - **Their commands** are the tests, the benchmarks Develop keeps, the
+    measurements and the tools (`assemble`, `link-foreign`, `interpret-c`,
+    `reduce-ir`).
+- **Other units** by their file names, separated by spaces or commas, `tests`
+  among them: any unit Develop builds, but not the benchmark units it leaves
+  out. The compile path's units are allowed too. The design measured the
+  checker's unit self-built as the fastest edit loop (1.75 s for the unit),
+  for a compile path 3.4 times slower.
+- **Where it applies:** Develop alone. Release and Debug compile every unit
+  with clang, so the product that the 9700X job builds and measures, a
+  `BUSTER_PGO` tree (Release alone) and every timing stay clang's. A
+  sanitizer or fuzzing tree, whose Develop is instrumented, refuses the
+  setting, as configuring does an unknown name.
+
+**The previous stage** is `BUSTER_SELF_COMPILER`, an absolute path, or by
+default the tree's own Release executable,
+`build/cmake/VARIANT/Release/compiler`. It is never the Develop executable the
+build makes: `build.sh` refuses that, so that a wrong edit can't compile the
+next build.
+
+- **Develop's graph reads the file but has no rule for it.** `build.sh` builds
+  Release first where it is missing. An edit's units are then compiled by the
+  Release built before the edit, and a new Release (`./build.sh --config
+  Release`) compiles them again at the next Develop build.
+- **A failing test of a self-built unit can be the previous stage's code** and
+  not the edit. Run it again on a clang-built executable (Release, or Develop
+  with the setting off) before believing it. #3424, a Tier 1 miscompile of a
+  struct field, was found this way.
+
+**How they compile** (`CMakeLists.txt`'s `buster_self_unit`): the previous
+stage's `--tier1 -c` of each unit into `Develop/self/NAME.c.o`, which
+Develop's link takes in place of the unit's clang object or parts.
+
+- **The flags** are the units' less clang's warnings (`-Wall -Werror`, which
+  Release and CI keep checking), the start order's `-ffunction-sections` and
+  the debug information.
+- **Absolute paths**, which its dependency file names for Ninja. So `__FILE__`,
+  which `assert` reads, is absolute, where clang's `-fmacro-prefix-map` makes
+  it relative: the compiler doesn't follow that option.
+- **The headers of the clang that builds the tree:** `BUSTER_CLANG_RESOURCE_DIR`
+  is its resource directory, where the compiler would take `/usr/lib/clang`'s
+  newest version.
+- **That clang's predefined macros** for the units' flags and `-O3`
+  (`Develop/self/predefines.h`, passed as `--predefines`). The compiler's own
+  differ in clang's patch release (`__clang_patchlevel__`) and in
+  `__BUSTER__`, and the integer builtins' tests compare the macros they were
+  compiled with to their clang oracle's (#2630's step 1).
+- **Each compile waits for its own inputs alone** (CMake 3.27's
+  `DEPENDS_EXPLICIT_ONLY`), not for clang's units, and takes the previous
+  stage's lanes as its bodies pay for them.
+
+The configure step names the units and the previous stage (`Develop's units by
+the previous stage (PATH): ...`), and `build.sh`'s report counts them among
+the units compiled. Develop's compile commands (`build/compile_commands.json`)
+have no entry for them, as for the benchmark units Develop leaves out.
+
+**Measured** on the 9700X with CI's toolchain, eight jobs, each build its own
+hold of the lock, the previous stage built before ([the
+record](https://github.com/buster14a/buster-performance/tree/60a1bc493/docs/measurements/self-built-units-2630-2026-11-23),
+medians):
+
+| Develop build | Without the setting | `BUSTER_SELF_BUILT=tests` |
+| --- | ---: | ---: |
+| Clean | 31.9 s | 27.7 s |
+| Nothing changed | 0.04 s | 0.03 s |
+| A function appended to `differential.c` (the backend's unit alone) | 6.55 s | 2.86 s |
+| ... to `x86_64_encoder.c` (12 units) | 14.75 s | 14.17 s |
+| ... to `tier0.c` (the checker's and the backend's units) | 14.17 s | 13.84 s |
+| ... to `c_check_input.c` (the checker's unit alone, clang's either way) | 15.65 s | 15.33 s |
+
+- **The gain is the edit of a file only those units read**: the previous stage
+  compiles the backend's unit in 2.4 s, where clang's build of it took 6.5 s
+  (its front end alone 3.4 s, then its split, a part and the link). A clean
+  build saves 4.2 s, 13%. An edit that the checker's unit reads waits for its
+  clang compile as before, and gains 0.3 to 0.6 s.
+- **The compile path doesn't change.** `-c sqlite3.c` ran the same
+  instructions within 50 of 1.31 billion, and 0.19% fewer user cycles;
+  `-fsyntax-only` of the checker's unit 0.04% fewer (`time-runs`, 11 runs a
+  list on one CPU).
+- **The units' own commands run 5.8% longer** (16 test commands: 18.0 s against
+  19.05 s, two rounds). `test-tier0` takes 4.65 s against 3.74 s,
+  `test-branch-sizing` 1.47 s against 1.08 s and `test-x86-encoder` 2.58 s
+  against 2.38 s, while `test-ssa` and `test-ir` run faster (2.10 s against
+  2.70 s): Develop compiles the tests' own functions `optnone` with clang, and
+  Tier 1 optimizes them. The other 12 commands of the list take the same 49.5 s.
+- **The correctness inventory passes on the hybrid**: every block in a cloud
+  container, and on the 9700X the five blocks that container's tools couldn't
+  judge (its GNU as, binutils 2.42, relaxes as the clang-built Release's checks
+  don't expect either; no perf; no Tcl) and the ownership check, fixed for the
+  previous stage's records.
+
+**Checks.** `build-regression --self-built-only` (and the full regression)
+builds Develop with `BUSTER_SELF_BUILT=tests` beside Release and checks that:
+
+- every unit the configuration names is compiled by the previous stage, and the
+  backend's unit has no parts;
+- Release's executable doesn't change, and both executables write the same
+  objects at both tiers;
+- `test-link`, `test-types` and `test-emission-metadata` pass on the hybrid,
+  and so does the ownership check, by the previous stage's dependency records;
+- a build with nothing changed runs nothing, `differential.c`'s time
+  recompiles the backend's unit alone, and a new previous stage recompiles
+  every unit;
+- the Develop executable can't be its own previous stage, and a name Develop
+  doesn't build fails configuring.
+
 ## A profile-guided build
 
 `BUSTER_PGO=1` builds the Release executable, and `shifts`' executables, with a
@@ -1247,7 +1433,10 @@ sources compiled with `-fprofile-instr-generate`, without debug information,
 into an executable left unbaked, since its counters are writable memory outside
 `buster_baked`, which `bake-tables` refuses; that executable compiles each
 source as `-E -P`, `-fsyntax-only` and `-c` (a Ninja step per source, one per
-core at a time), a profile per process; and the `llvm-profdata` beside `clang`
+core at a time), a profile per process, with the units' flags but
+`-ffunction-sections`, which is the host compiler's alone
+([the start's code order](#the-starts-code-order)) and which the compiler
+refuses; and the `llvm-profdata` beside `clang`
 (or on `PATH`) merges them into `pgo/compiler.profdata`, with which every unit
 then compiles (`-fprofile-instr-use`). Each step reruns when its inputs
 change: an edited source retrains the profile, and a new profile recompiles
@@ -1257,6 +1446,32 @@ of your own, run in `pgo/` with `BUSTER_PGO_COMPILER` naming the instrumented
 executable. On the 9700X, the compiler's own sources gave a better profile
 than the frozen `sqlite3.c`, musl and c-testsuite of buster-performance#182
 ("The compiler's own code and a profile", `docs/compile-time.md`).
+
+The direct path's unit (`c_direct.c`, the compiler a plain `-c` of one file
+takes) has a profile of its own (#3582). None of the training's compiles takes
+the direct path: their `-Wall` and `-Werror` keep every unit off it, and
+without them every unit but one 12 KB test leaves it at the `#pragma clang
+diagnostic` lines of clang's intrinsic headers. In the compiler's profile
+every count of its code is zero, which made `sqlite3.c`'s `-c` take 4.8% more
+user cycles than without a profile. So the unit compiles without a profile,
+as in a plain Release build, unless `BUSTER_PGO_CORPUS` names the frozen
+corpus (`tools/ci/fetch-corpus.sh DIR`; the 9700X keeps it in
+`/var/lib/buster-9700x/corpora/preprocessor-391e729af658`): then the
+instrumented executable's plain `-c` of its `sqlite3.c`, with its headers,
+trains `pgo/direct.profdata`, which that unit compiles with. The
+other units' profile is the same either way. On the 9700X, against the same
+source without a profile, every object the same ([buster-performance
+`pgo-direct-3582-2026-11-25`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/pgo-direct-3582-2026-11-25)):
+
+| user cycles | `BUSTER_PGO=1` before #3582 | without the corpus | with it |
+| --- | ---: | ---: | ---: |
+| `sqlite3.c`'s `-c`, the direct path | +4.8% | -0.1% | -3.2% |
+| Lua 5.4.8's 34 units without `-Wall -Wextra`, 29 direct | +0.1% | -3.4% | -5.0% |
+| musl's 1,336 units by `-std=gnu99`, 663 direct | -4.9% | -7.6% | -8.8% |
+| `sqlite3.c`'s `-c --no-direct` | -3.8% | -3.6% | -3.7% |
+| Lua's units with `-Wall -Wextra`, none direct | -8.4% | -8.3% | -8.3% |
+
+The corpus's training adds one compile of about a second.
 
 The mode isn't the default, and no CI job builds with it. Sanitizer builds and
 `lexer-variant` refuse it (the lexer variants change
@@ -1445,6 +1660,18 @@ once, and the instruction TLB holds it in one entry (#2873).
   its place in the file, and the kernel could never map it by huge pages. The
   segments' contents are the same; the file is up to 2 MB longer, and the
   addresses between segments skip to the next 2 MB.
+- **The data a compile only reads** (#2886): the baked tables
+  (`buster_baked`, 6.5 MB) and the compiler's own objects' `.data.rel.ro`
+  (12.4 MB, pointers that a static link at a fixed address relocates in the
+  file) are never written by a compile, but a static link puts them with
+  writable data, which the kernel maps privately: no huge page maps such a
+  mapping. The script places the two (`.data.rel.ro.buster`) in a segment of
+  their own, from a 2 MB boundary before the code, and the bake makes it
+  read-only (`bake_seal`, `baked.c`), so that the look below asks for its
+  ranges as for the code's. The C library's `.data.rel.ro` (18 KB), which its
+  start writes, stays in the RELRO segment. Every command but a compile's
+  makes the tables' pages writable as it starts (`main_baked_writable`,
+  `main.c`); a compile that wrote them would fault.
 - **The asking:** the kernel makes a huge page of a file's pages for a process
   that lives long enough for `khugepaged` to reach it, which a compile
   doesn't, or when asked (`MADV_COLLAPSE`, Linux 6.1, of a kernel with
@@ -1527,6 +1754,52 @@ same bytes. What the executable still takes is its data: of `-c sqlite3.c`'s
 80 faults in it, 20 are in `.data.rel.ro`, 21 in the baked tables and 22 in
 `.bss`, where the text took 121 and the read-only data 29 before.
 
+## Read-only startup tables
+
+The static lld start-order script places the direct path's, frontend's and
+checker's relocated read-only data first in `.data.rel.ro.buster` (#2886),
+before the other units' tables and test fixtures. Each of those three input
+groups starts on a 64 KB boundary, the kernel's file fault-around window:
+the preceding group's size cannot shift its tables partway across a window.
+The selectors cover both whole-unit objects and the units in parts' `native.o`;
+the ordinary compiler-object selectors still collect every remaining input.
+
+This changes placement alone. The baked tables keep their existing order and
+2 MB alignment, the C library's writable relocation state stays outside the
+sealed section, and `bake_seal` still checks the segment before making it
+read-only. The exit helper uses its existing threshold of 64 mapped base pages
+per 2 MB range; ordering gathers the compile's tables without lowering that
+threshold.
+
+## Compact writable startup state
+
+The small globals a compile reads or writes belong together, away from the
+driver's and tests' large arrays (#2886). `BUSTER_START_DATA` (`lane.c`) puts
+the driver and checker units' zero-initialized arena policy, reservation and
+exit-helper state and small driver controls in `.bss.buster_start`. The static
+lld start-order script places that section after `.bss`, on a 4 KB boundary,
+and refuses a link whose collected state exceeds one page. It is `NOBITS`:
+the executable gains no file-backed zero array. Both sections remain inside
+`__bss_start` and `_end`, so `arena_static_base_pages` gives the new page the
+same base-page advice as the rest. Each marked object begins on a cache line,
+so the mutable atomic objects share no line with another object's controls.
+
+`CheckProgramLanes` also keeps every control field before its large array of
+per-lane arenas. The driver page-aligns its static instance, and a compile-time
+assertion keeps the controls within its first page. A command that needs no
+lane arena can initialize its controls without touching a page beyond the
+unused array. The record's size, the arenas' ownership and the reset for a
+reused command stay the same.
+
+The marker applies only to the static driver and checker units. Other units'
+private test/benchmark state stays in ordinary `.bss`; dynamic and sanitizer
+builds use ordinary declarations. A static link by another linker collects
+the inputs as ordinary `.bss` subsections, without the one-page guarantee.
+`test-lanes` checks the marked objects' placement and base-page advice when
+the lld script's bounds are present. `test-baked-tables` still checks the
+separate read-only tables and their bake. This layout does not change the
+exit helper's huge-page threshold or ask for more huge pages.
+
 ## Experiments
 
 `./build.sh lexer-variant NAME=SOURCE...` builds `build/compiler` with other
@@ -1556,10 +1829,15 @@ shift moves code to other pages and 4 KB offsets but not within its 64-byte
 lines, where a function's place can change a small benchmark's time by more:
 the same main moved `run_c_environment_benchmark` by 16 to 48 bytes and ran
 `benchmark-environments` up to 1.5% slower, and `benchmark-unwind` up to 4.8%
-(#2728). The padding moves units' code, never the page-aligned
-`.text.buster_checker` that holds the checker's own code. To place that code, build with
-`BUSTER_BUILD_DEFINES=-DBUSTER_CHECKER_OFFSET=N` (`main.c`, a multiple of 16 below
-4,096), one full build per offset (#1233).
+(#2728).
+
+With `--checker-placements`, a static lld link instead adds SHIFT bytes at
+the page boundary of `main_unit_checker.c`'s input in `.text.buster_checker`.
+Use multiples of 16 below 4,096. The zero placement uses the ordinary link
+layout, and the post-link check verifies `check_input_run` moves by the
+requested amount within its page. The command reuses the same objects for
+every placement. `BUSTER_BUILD_DEFINES=-DBUSTER_CHECKER_OFFSET=N` remains
+available for source-level placement of every unit's checker section.
 
 ## Regressions and timings
 
@@ -1594,3 +1872,53 @@ contents match, changed and missing databases, copy fallback, and staging
 failures that must preserve both published files. The full harness runs these
 checks too. Keep these behavioral checks when changing the wrapper's fixed
 overhead; no-op timing thresholds would be sensitive to runner load.
+
+### Versioned build scenarios
+
+The hosted product build runs `build-regression --runtime-fixtures-only`
+on its configured tree before packing the compiler. It exercises C and
+standalone IR inputs, expectations, catalogs and a data-only case addition.
+Each check requires zero Ninja commands and the same compiler SHA-256.
+The runner-source control must schedule its owning unit, link and bake.
+The correctness inventory also uses the compiler to check runtime fixture
+behavior, including added cases, wrong expectations and missing inputs.
+
+`tools/ci/build-scenarios.sh stage NEW_DIRECTORY` stages the exact reviewed
+[version 2 harness](https://github.com/buster14a/buster-performance/tree/ae8d331e8a2cbc3e6cd8f512b736d981d08d358b/docs/measurements/build-scenarios-2040).
+The hosted policy job qualifies its Ninja observer and all nine scenarios
+against a small real CMake/Ninja graph, including stale-output rejection and
+failure restoration. These functional checks run on standard hosted runners.
+The harness's
+`profile author` command lists the trusted author-request cases. The
+`profile nightly` command includes those cases plus the shared header
+and checker roots, the generated input, the bake option and the link-only
+input. Prepare each paired block from exact source commits before
+requesting the Benchpress lock. The harness guide gives the commands,
+core allocation, cache modes and evidence fields.
+
+The version 2 preparation seal covers the source inventories, modes and link
+targets as well as file contents, source/tree identities and the observer.
+`bash "$harness/run.sh" verify PREPARED_DIRECTORY` rejects altered input or
+an existing build tree before a block starts. Generated-input qualification
+reorders existing functions and requires a changed executable, zero compiles,
+one relink and one bake. The observer distinguishes the dry run's potentially
+partial regenerated plan from executed work and records visible compiler
+invocations, including tools compiled and linked in a single command.
+
+After building the [performance readers](../performance/readers.md), use
+`build/performance/build-work report MANIFEST.bmf.json` for offline comparison.
+It verifies every resource's size/hash and both sides' identities, work counts,
+output digests, cache observations, no-op/clean-reference/restoration controls
+and budget before reporting absolute values, signed deltas and full rebuilt
+object identities. A complete single pair stays `inconclusive`; failed,
+interrupted, corrupt or incomplete evidence is `invalid_incomplete`. Its
+lock-occupation receipt separately reports harness elapsed time and the
+explicitly excluded final envelope refresh and caller release. No compiler
+build timing or hardware qualification is inferred from synthetic fixtures.
+
+The existing nightly suite retains its complete inventory. The scenario
+profiles can run through the documented Benchpress command. Automatic
+requests and continuation depend on [#1432](https://github.com/buster14a/buster/issues/1432)
+and [#2036](https://github.com/buster14a/buster/issues/2036). The block
+records descriptive observations with an inconclusive verdict until
+there is a calibrated build-timing plan.

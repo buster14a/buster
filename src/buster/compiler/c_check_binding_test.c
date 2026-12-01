@@ -40,25 +40,22 @@ static void check_test_binding_parser_columns(CheckTest* test, Parser* parser, c
     if (direct != 0)
     {
         memcpy(direct, parsed.declarations, (uint64_t)count * sizeof(uint32_t));
-        for (uint32_t path = 0; path < 2; path += 1)
+        const bool resolved = parse_bindings_resolve(&parsed, scratch);
+        check_test_expect(test, resolved, "checker binding parser-column independent resolution");
+        for (uint32_t token = 0; resolved && token < count; token += 1)
         {
-            const bool resolved = parse_bindings_resolve(&parsed, path == 0, scratch);
-            check_test_expect(test, resolved, "checker binding parser-column independent resolution");
-            for (uint32_t token = 0; resolved && token < count; token += 1)
+            check_test_expect(test, parsed.declarations[token] == direct[token], "checker parser replay differs from direct source column");
+            if (parsed.token_events[token] != 0 && input->declared_types[token] != 0)
             {
-                check_test_expect(test, parsed.declarations[token] == direct[token], "checker parser replay differs from direct source column");
-                if (parsed.token_events[token] != 0 && input->declared_types[token] != 0)
+                const uint32_t declaration = parsed.declarations[token];
+                if (parsed.namespaces[token] == C_BINDING_ORDINARY)
                 {
-                    const uint32_t declaration = parsed.declarations[token];
-                    if (parsed.namespaces[token] == C_BINDING_ORDINARY)
-                    {
-                        check_test_expect(test, input->declarations[token] == declaration, "checker ordinary identity differs from parser column");
-                    }
-                    else if (parsed.namespaces[token] == C_BINDING_TAG && declaration < count)
-                    {
-                        check_test_expect(test, input->declarations[token] == input->declarations[declaration],
-                                          "checker tag identity differs from canonical parser declaration");
-                    }
+                    check_test_expect(test, input->declarations[token] == declaration, "checker ordinary identity differs from parser column");
+                }
+                else if (parsed.namespaces[token] == C_BINDING_TAG && declaration < count)
+                {
+                    check_test_expect(test, input->declarations[token] == input->declarations[declaration],
+                                      "checker tag identity differs from canonical parser declaration");
                 }
             }
         }
@@ -90,20 +87,17 @@ static void check_test_binding_parser_columns(CheckTest* test, Parser* parser, c
                 .declared_types = types,
                 .ignored = ignored,
             };
-            // The published history has no `previous` column, so DIRECT is not a mode here: both resolvers rebuild
+            // The published history has no `previous` column, so DIRECT is not a mode here: the batch sort rebuilds
             // the answers from the retained events alone.
-            for (uint32_t mode = CHECK_INPUT_BINDINGS_STACKS; mode <= CHECK_INPUT_BINDINGS_BATCH; mode += 1)
+            memcpy(declarations, input->declarations, ((uint64_t)count + 1) * sizeof(uint32_t));
+            memcpy(types, input->declared_types, ((uint64_t)count + 1) * sizeof(TypeId));
+            oracle.report_count = 0;
+            oracle.resource = false;
+            const bool resolved = check_input_binding_events(&reader, CHECK_INPUT_BINDINGS_BATCH);
+            check_test_expect(test, resolved, "checker retained semantic history replay");
+            for (uint32_t token = 0; resolved && token < count; token += 1)
             {
-                memcpy(declarations, input->declarations, ((uint64_t)count + 1) * sizeof(uint32_t));
-                memcpy(types, input->declared_types, ((uint64_t)count + 1) * sizeof(TypeId));
-                oracle.report_count = 0;
-                oracle.resource = false;
-                const bool resolved = check_input_binding_events(&reader, (CheckInputBindingMode)mode);
-                check_test_expect(test, resolved, "checker retained semantic history replay");
-                for (uint32_t token = 0; resolved && token < count; token += 1)
-                {
-                    check_test_expect(test, declarations[token] == input->declarations[token], "binding handoff differs from semantic history");
-                }
+                check_test_expect(test, declarations[token] == input->declarations[token], "binding handoff differs from semantic history");
             }
         }
     }
@@ -119,27 +113,24 @@ static void check_test_binding_parser_capacity(CheckTest* test, const Parser* pa
     const uint64_t temporary = scratch->length;
     const Parser original = *parser;
     const uint64_t parser_hash = check_test_binding_parser_hash(parser);
-    for (uint32_t path = 0; path < 2; path += 1)
+    for (uint32_t exhausted = 0; exhausted < 2; exhausted += 1)
     {
-        for (uint32_t exhausted = 0; exhausted < 2; exhausted += 1)
-        {
-            uint32_t declaration = 12345;
-            CheckInput input = { .declarations = &declaration };
-            CheckInputReader reader = {
-                .output = &input,
-                .parser = parser,
-                .arena = arena,
-                .scratch = scratch,
-                .bindings = { .valid = true },
-            };
-            arena->capacity = exhausted == 0 ? mark : output_capacity;
-            scratch->capacity = exhausted == 1 ? temporary : scratch_capacity;
-            const bool valid = check_input_binding_parser(&reader, path == 0);
-            check_test_expect(test, !valid && input.resource && declaration == 12345 && arena->length == mark && scratch->length == temporary,
-                              "parser binding allocation failure published results or retained temporary memory");
-            check_test_expect(test, memcmp(&original, parser, sizeof(Parser)) == 0 && parser_hash == check_test_binding_parser_hash(parser),
-                              "failed parser binding consumer changed its borrowed parser");
-        }
+        uint32_t declaration = 12345;
+        CheckInput input = { .declarations = &declaration };
+        CheckInputReader reader = {
+            .output = &input,
+            .parser = parser,
+            .arena = arena,
+            .scratch = scratch,
+            .bindings = { .valid = true },
+        };
+        arena->capacity = exhausted == 0 ? mark : output_capacity;
+        scratch->capacity = exhausted == 1 ? temporary : scratch_capacity;
+        const bool valid = check_input_binding_parser(&reader);
+        check_test_expect(test, !valid && input.resource && declaration == 12345 && arena->length == mark && scratch->length == temporary,
+                          "parser binding allocation failure published results or retained temporary memory");
+        check_test_expect(test, memcmp(&original, parser, sizeof(Parser)) == 0 && parser_hash == check_test_binding_parser_hash(parser),
+                          "failed parser binding consumer changed its borrowed parser");
     }
     arena->capacity = output_capacity;
     scratch->capacity = scratch_capacity;
@@ -161,7 +152,7 @@ static void check_test_binding_modes(CheckTest* test, const Parser* parser, Prep
         if (ready)
         {
             const bool adapted = check_input_bindings_mode(&input, parser, pp, &types.table, &storage, &scratch, (CheckInputBindingMode)mode);
-            const bool parser_mode = mode == CHECK_INPUT_BINDINGS_PARSER_STACKS || mode == CHECK_INPUT_BINDINGS_PARSER_BATCH;
+            const bool parser_mode = mode == CHECK_INPUT_BINDINGS_PARSER_BATCH;
             char description[128];
             snprintf(description, sizeof(description), "binding mode %s differs from the default handoff", check_input_binding_mode_names[mode]);
             bool equal = adapted == accepted && !input.resource && scratch.length == 0 && input.report_count == reference->report_count &&
@@ -561,12 +552,12 @@ static void check_test_binding_guards(CheckTest* test)
             ready &= columns[column] != 0;
         }
         check_test_expect(test, ready, "guarded binding handoff fixture");
-        uint32_t results[3][64];
-        TypeId types[3][64];
-        uint32_t reports[3][64];
-        uint32_t report_counts[3] = { 0 };
-        bool valid[3] = { 0 };
-        for (uint32_t mode = 0; ready && mode < 3; mode += 1)
+        uint32_t results[2][64];
+        TypeId types[2][64];
+        uint32_t reports[2][64];
+        uint32_t report_counts[2] = { 0 };
+        bool valid[2] = { 0 };
+        for (uint32_t mode = 0; ready && mode < 2; mode += 1)
         {
             CBindings events = source;
             uint32_t* const sources[] = { source.key, source.declaration, source.point, source.end, source.previous, source.depth };
@@ -655,7 +646,7 @@ static void check_test_binding_guards(CheckTest* test)
                 check_test_expect(test, equal && input.report_count == expected_reports, "a partial binding batch changed earlier answers or reports");
             }
         }
-        for (uint32_t mode = 1; ready && mode < 3; mode += 1)
+        for (uint32_t mode = 1; ready && mode < 2; mode += 1)
         {
             const bool equal = valid[mode] == valid[0] && report_counts[mode] == report_counts[0] &&
                                memcmp(results[mode], results[0], (uint64_t)count * 4) == 0 && memcmp(types[mode], types[0], (uint64_t)count * 4) == 0 &&
@@ -861,6 +852,40 @@ static void check_test_binding_compatibility_capacity(CheckTest* test)
 
 // A declaration can bind before a constant job publishes its attributes. The later attribute consumers must still
 // distinguish a closed block's redeclaration from a block's first declaration of an otherwise invisible entity.
+// A first-declaration query after a scope closes must discard the root for the old entity,
+// including when a sibling scope uses the same ordinary name immediately afterward.
+static void check_test_binding_linkage_roots(CheckTest* test)
+{
+    Arena storage = arena_reserve(UINT64_C(1) << 16);
+    Parser parser = { .tokens = { .count = 8 } };
+    CheckInput input = { 0 };
+    uint32_t roots[2] = { 0 };
+    CheckInputReader reader = { .parser = &parser, .output = &input, .internal_linkage_roots = roots };
+    CBindings* bindings = &reader.bindings;
+    const bool ready = storage.base != NULL && c_bindings_initialize(bindings, &storage, BUSTER_ARRAY_LENGTH(roots), 8) &&
+                       check_sparse_reserve_wide(&storage, &input.sparse_pool, NULL, 0, &input.attributes, 1, parser.tokens.count, true, false);
+    check_test_expect(test, ready, "first internal_linkage declaration fixture");
+    if (ready)
+    {
+        CheckInputAttribute record = { .kind = CHECK_ATTRIBUTE_INTERNAL_LINKAGE };
+        CheckInputAttributes attributes = { .records = &record, .count = 1, .capacity = 1 };
+        check_input_set_attributes_at(&input, 0, &attributes);
+        const uint32_t first = c_bindings_declare(bindings, C_BINDING_ORDINARY, 1, C_BINDING_FUNCTION, 0, 0, 1);
+        const uint32_t nested = c_bindings_declare(bindings, C_BINDING_ORDINARY, 1, C_BINDING_FUNCTION, 1, 1, 2);
+        check_test_expect(test, nested != 0 && check_input_first_internal_linkage(&reader, 1, nested) && roots[1] == first,
+                          "redeclaration finds its attributed first declaration");
+        const bool restored = c_bindings_restore(bindings, 0, 2);
+        const uint32_t sibling = c_bindings_declare(bindings, C_BINDING_ORDINARY, 1, C_BINDING_FUNCTION, 3, 3, 1);
+        const uint32_t last = c_bindings_declare(bindings, C_BINDING_ORDINARY, 1, C_BINDING_FUNCTION, 4, 4, 2);
+        check_test_expect(test, restored && last != 0 && !check_input_first_internal_linkage(&reader, 1, last) && roots[1] == sibling,
+                          "new scope finds its unannotated root after the old root closes");
+        reader.internal_linkage_roots = NULL;
+        check_test_expect(test, last != 0 && !check_input_first_internal_linkage(&reader, 1, last),
+                          "a reader with remapped handles walks its own declaration chain");
+    }
+    arena_release(&storage);
+}
+
 static void check_test_binding_attribute_scope(CheckTest* test)
 {
     CheckTestTypes types = { 0 };
@@ -1008,9 +1033,94 @@ static void check_test_binding_recovery_limits(CheckTest* test)
     arena_release(&storage);
 }
 
-// Typo correction's distances (#1447, c_check_typo.c): the vector path's bit-parallel Myers, against the scalar path's
-// dynamic-programming table, its twin, for random spellings of 1 to 64 bytes from small alphabets (many matches), with
-// the textbook cases among them.
+static uint32_t check_test_typo_draw(uint64_t* state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    return (uint32_t)(*state >> 32);
+}
+
+// Typo correction's length filter (c_check_typo.c) against its definition (#2924): every name from `begin` to `end` in
+// order whose key is below the name capacity and whose length differs from the typo's by at most a third of it, as
+// positions. Every count to 300 from four starts, so that the 16-name blocks end at every lane, for typos of 0 to 40
+// bytes, each column ending at a protected page; nothing is written past the names taken.
+static void check_test_typo_prefilter(CheckTest* test)
+{
+    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    uint8_t* key_mapping = mmap(NULL, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t* length_mapping = mmap(NULL, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool ready = key_mapping != MAP_FAILED && length_mapping != MAP_FAILED && page >= 320 * sizeof(uint32_t);
+    ready = ready && mprotect(key_mapping + page, page, PROT_NONE) == 0 && mprotect(length_mapping + page, page, PROT_NONE) == 0;
+    check_test_expect(test, ready, "typo prefilter: guarded columns");
+    static const uint32_t starts[] = { 0, 1, 7, 16 };
+    const uint32_t name_capacity = 1000;
+    uint64_t state = UINT64_C(0x8f3a5d2c71b4e609);
+    uint32_t candidates[320 + 16];
+    uint32_t expected[320];
+    bool same = true;
+    uint64_t taken = 0;
+    for (uint32_t count = 0; ready && count <= 300; count += 1)
+    {
+        for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(starts); s += 1)
+        {
+            const uint32_t begin = starts[s];
+            const uint32_t end = begin + count;
+            uint32_t* keys = (uint32_t*)(key_mapping + page) - end;
+            uint32_t* lengths = (uint32_t*)(length_mapping + page) - end;
+            const uint32_t length = check_test_typo_draw(&state) % 41;
+            for (uint32_t i = 0; i < end; i += 1)
+            {
+                // A key past the capacity one name in eight; a length within 20 bytes of the typo's, not below zero.
+                keys[i] = check_test_typo_draw(&state) % 8 == 0 ? name_capacity + check_test_typo_draw(&state) % 3 : check_test_typo_draw(&state) % name_capacity;
+                const uint32_t spread = check_test_typo_draw(&state) % 41;
+                lengths[i] = length + spread >= 20 ? length + spread - 20 : spread;
+            }
+            uint32_t want = 0;
+            for (uint32_t i = begin; i < end; i += 1)
+            {
+                const uint32_t difference = lengths[i] > length ? lengths[i] - length : length - lengths[i];
+                if (keys[i] < name_capacity && 3 * difference <= length)
+                {
+                    expected[want] = i;
+                    want += 1;
+                }
+            }
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(candidates); i += 1)
+            {
+                candidates[i] = UINT32_MAX;
+            }
+            const CheckTypoScope scope = {
+                .keys = keys,
+                .lengths = lengths,
+            };
+            const uint32_t got = check_typo_prefilter(&scope, begin, end, name_capacity, length, candidates);
+            same &= got == want;
+            for (uint32_t i = 0; same && i < want; i += 1)
+            {
+                same = candidates[i] == expected[i];
+            }
+            for (uint32_t i = want; same && i < BUSTER_ARRAY_LENGTH(candidates); i += 1)
+            {
+                same = candidates[i] == UINT32_MAX;
+            }
+            taken += want;
+        }
+    }
+    check_test_expect(test, same && taken != 0, "typo prefilter: the names taken differ from the definition's");
+    if (key_mapping != MAP_FAILED)
+    {
+        munmap(key_mapping, page * 2);
+    }
+    if (length_mapping != MAP_FAILED)
+    {
+        munmap(length_mapping, page * 2);
+    }
+}
+
+// Typo correction's distances (#1447, c_check_typo.c): Myers's bit-parallel path, taken for spellings of 1 to 64 bytes,
+// against the dynamic-programming table, Levenshtein's definition and the path for longer ones, for random spellings of
+// 1 to 64 bytes from small alphabets (many matches), with the textbook cases among them.
 static void check_test_typo_distances(CheckTest* test)
 {
     static const struct { const char* a; const char* b; uint32_t distance; } known[] =
@@ -1049,13 +1159,14 @@ static void check_test_typo_distances(CheckTest* test)
         }
         const uint32_t table = check_typo_distance_table(a, a_length, b, b_length, row);
         const uint32_t bits = check_typo_distance_bits(a, a_length, b, b_length);
-        check_test_expect(test, table == bits, "typo bit-parallel distance differs from its scalar twin");
+        check_test_expect(test, table == bits, "typo bit-parallel distance differs from the table's");
     }
 }
 
 static __attribute__((noinline)) void check_test_bindings(CheckTest* test)
 {
     check_test_typo_distances(test);
+    check_test_typo_prefilter(test);
     check_test_binding_source(test, "", "x", 0, 0, true, false);
     const uint32_t shadow[] = {
         0,
@@ -1266,6 +1377,7 @@ static __attribute__((noinline)) void check_test_bindings(CheckTest* test)
     check_test_binding_column_failures(test);
     check_test_binding_compatibility_capacity(test);
     check_test_binding_attribute_scope(test);
+    check_test_binding_linkage_roots(test);
     check_test_binding_recovery_limits(test);
 }
 

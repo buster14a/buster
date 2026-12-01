@@ -11,6 +11,11 @@
 // Layout: IrTypedPlan/ir_typed_plan; ir_typed_classify; IrTypedSink and count/fill replay in ir_lower_emit.c;
 // ir_lower_typed_target_path.
 
+// Build the Tier 1 private-value experiment with BUSTER_BUILD_DEFINES=-DBUSTER_TIER1_PRIVATE_VALUES=1.
+#ifndef BUSTER_TIER1_PRIVATE_VALUES
+#define BUSTER_TIER1_PRIVATE_VALUES 0
+#endif
+
 // Preserve the typed validator's width-qualified stack classes. The byte classifier remains unchanged for scalar
 // entries; only VECTOR entries need this sparse metadata lookup. DUP and control-only entries inherit their stack.
 static uint32_t ir_typed_vector_bytes(const Tier0Function* input, uint32_t entry)
@@ -76,8 +81,9 @@ static bool ir_typed_access_valid(uint8_t kind, uint8_t class, uint64_t value)
     const bool integer = class >= BUSTER_TYPED_CLASS_I8 && class <= BUSTER_TYPED_CLASS_U64;
     const uint32_t orders = kind == BUSTER_TYPED_LOAD ? 0x27u : 0x29u;
     const uint64_t order = value & BUSTER_TYPED_FENCE_ORDER;
-    // A segment override (#1447) goes to the access's flags (ir_typed_access); the rest is the class's.
-    value &= ~BUSTER_TYPED_ACCESS_SEGMENT;
+    // A segment override (#1447) and a volatile access's mark (#3310) go to the access's flags (ir_typed_access); the rest
+    // is the class's.
+    value &= ~(BUSTER_TYPED_ACCESS_SEGMENT | (integer ? BUSTER_TYPED_ACCESS_VOLATILE : 0));
     return !integer || value == 0 || ((value & ~(uint64_t)(BUSTER_TYPED_ACCESS_ATOMIC | BUSTER_TYPED_FENCE_ORDER)) == 0 && (value & BUSTER_TYPED_ACCESS_ATOMIC) != 0 && (orders >> order & 1) != 0);
 }
 
@@ -120,15 +126,14 @@ struct IrTypedPlan
     // so the stores at a block's end and its successors' loads agree on each depth's type.
     uint32_t* depth_slots;
     uint32_t depth_slot_count;
+    const uint8_t* direct_local;
+    uint32_t* direct_value;
     const IrSimdTypedOperation* operations;
     // The goto *s (the JUMP_INDIRECT entries no jump table has, #785), which all go through the function's one dispatch
     // block (the emitter's last); a jump table's goes to its table's labels from its own block.
     uint32_t indirect;
     // Whether a call argument is one the convention ignores (#141, ir_typed_ignored_arguments).
     bool ignored_arguments;
-    // Whether a call passes the function's own hidden pointer on (#2684, BUSTER_TIER0_RESULT_HIDDEN): its result goes to
-    // a slot of its own, after the dispatch slot (IrTypedSink.forward_slot), then where parameter 0 points.
-    bool forwarded;
     // The vectors' widths a whole-vector aggregate parameter's entry copy may take (#1282, ir_typed_vector_whole): bit 0
     // 16 bytes, bit 1 32, bit 2 64; none in a function without vectors, or for a target without AVX-512.
     uint8_t vector_copies;
@@ -264,10 +269,6 @@ static IrTypedPlan ir_typed_plan(const Tier0Function* input, Arena* scratch)
         {
             const uint32_t bytes = input->classes[i] == BUSTER_TYPED_CLASS_VECTOR ? ir_typed_vector_bytes(input, i) : tier0_class_memory(input->classes[i]) ? 16 : 8;
             plan.spill_bytes = bytes > plan.spill_bytes ? bytes : plan.spill_bytes;
-        }
-        for (uint32_t c = 0; input->call_result_objects != 0 && c < input->call_count; c += 1)
-        {
-            plan.forwarded |= input->call_result_objects[c] == BUSTER_TIER0_RESULT_HIDDEN;
         }
         for (uint32_t i = 0; i <= count && ok; i += 1)
         {
@@ -623,8 +624,6 @@ struct IrTypedSink
     IrSizes sizes;
     // The plan's ignored_arguments: whether a call's arguments' locations need reading (ir_typed_aggregate_call).
     bool ignored_arguments;
-    // The slot a call that passes the function's own hidden pointer on returns into (#2684, IrTypedPlan.forwarded).
-    uint32_t forward_slot;
 };
 
 // Keep constructor updates visible in both replay instantiations: count erases column writes and fill erases null
@@ -650,7 +649,8 @@ static __attribute__((always_inline)) inline uint32_t ir_typed_emit(IrTypedSink*
 // BUSTER_IR_ATOMIC and its order, and its natural alignment, which the checker's direct access has proven and the
 // verifier requires of an atomic access. The flags column starts zeroed, which an ordinary access keeps.
 // A segment override (#1447, BUSTER_TYPED_ACCESS_SEGMENT) of any class it admits (ir_typed_segment_class) goes to
-// BUSTER_IR_SEGMENT, numbered as the typed stream numbers it.
+// BUSTER_IR_SEGMENT, numbered as the typed stream numbers it, and a volatile access's mark (#3310, #3329: any class's,
+// BUSTER_TYPED_ACCESS_VOLATILE) to BUSTER_IR_VOLATILE.
 static __attribute__((always_inline)) inline void ir_typed_access(IrTypedSink* sink, uint32_t id, uint8_t class, uint64_t value)
 {
     const bool integer = class >= BUSTER_TYPED_CLASS_I8 && class <= BUSTER_TYPED_CLASS_U64;
@@ -663,6 +663,10 @@ static __attribute__((always_inline)) inline void ir_typed_access(IrTypedSink* s
     if (sink->output != 0 && __builtin_expect(segment != 0, 0))
     {
         sink->output->flags[id] |= segment;
+    }
+    if (sink->output != 0 && __builtin_expect((value & BUSTER_TYPED_ACCESS_VOLATILE) != 0, 0))
+    {
+        sink->output->flags[id] |= BUSTER_IR_VOLATILE;
     }
 }
 
@@ -2364,7 +2368,8 @@ static __attribute__((always_inline)) inline uint32_t ir_typed_offset(IrTypedSin
 // 16 ending at the end, and below 16 bytes as integers. The typed stream's ranges are the same or apart, so each piece's
 // load before its store reads the source's bytes either way, overlapping pieces too. Their alignment is unknown, as
 // LOAD's is.
-static __attribute__((always_inline)) inline void ir_typed_copy_pointers(IrTypedSink* sink, uint32_t destination, uint32_t source, uint64_t bytes, bool wide)
+static __attribute__((always_inline)) inline void ir_typed_copy_pointers(IrTypedSink* sink, uint32_t destination, uint32_t source, uint64_t bytes, bool wide,
+                                                                         uint8_t flags)
 {
     uint64_t offset = 0;
     while (offset < bytes)
@@ -2375,7 +2380,12 @@ static __attribute__((always_inline)) inline void ir_typed_copy_pointers(IrTyped
         const uint32_t piece = vector ? 16 : remaining >= 8 ? 8 : remaining >= 4 ? 4 : remaining >= 2 ? 2 : 1;
         const IrType type = piece == 16 ? IR_V4I32 : piece == 8 ? IR_I64 : piece == 4 ? IR_I32 : piece == 2 ? IR_I16 : IR_I8;
         const uint32_t loaded = ir_typed_emit(sink, IR_LOAD, type, ir_typed_offset(sink, source, at), BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
-        ir_typed_emit(sink, IR_STORE, IR_VOID, ir_typed_offset(sink, destination, at), loaded, BUSTER_IR_NONE, 0);
+        const uint32_t stored = ir_typed_emit(sink, IR_STORE, IR_VOID, ir_typed_offset(sink, destination, at), loaded, BUSTER_IR_NONE, 0);
+        if (sink->output != 0 && __builtin_expect(flags != 0, 0))
+        {
+            sink->output->flags[loaded] = flags;
+            sink->output->flags[stored] = flags;
+        }
         offset = at + piece;
     }
 }
@@ -2389,17 +2399,45 @@ static IrType ir_typed_vector_whole(AbiLocation location, uint64_t size, uint8_t
 {
     const bool whole = location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[0] != BUSTER_ABI_REGISTER_NONE &&
                        (location.registers[0] & 0xe0) == BUSTER_ABI_REGISTER_VECTOR && location.registers[1] == BUSTER_ABI_REGISTER_NONE &&
-                       (location.flags & (BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW)) == 0;
+                       (abi_location_flags(location) & (BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW)) == 0;
     const uint32_t width = size == 16 ? 0 : size == 32 ? 1 : size == 64 ? 2 : 3;
     const IrType types[4] = { IR_V4I32, IR_V8I32, IR_V16I32, IR_VOID };
     return whole && width < 3 && ((allowed >> width) & 1) != 0 ? types[width] : IR_VOID;
 }
 
-static __attribute__((always_inline)) inline void ir_typed_copy(IrTypedSink* sink, uint32_t destination_bits, uint32_t source_bits, uint64_t bytes, bool wide)
+// COPY's move form. All unaligned loads precede the first store, including the overlapping final piece.
+static void ir_typed_move(IrTypedSink* sink, uint32_t destination_bits, uint32_t source_bits, uint64_t value)
 {
     const uint32_t destination = ir_typed_emit(sink, IR_INTTOPTR, IR_PTR, destination_bits, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
     const uint32_t source = ir_typed_emit(sink, IR_INTTOPTR, IR_PTR, source_bits, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
-    ir_typed_copy_pointers(sink, destination, source, bytes, wide);
+    const uint32_t bytes = tier0_copy_bytes(value);
+    const uint32_t width = 1u << tier0_move_shift(value);
+    const IrType type = width == 64 ? IR_V16I32 : width == 32 ? IR_V8I32 : IR_V4I32;
+    const uint32_t pieces = tier0_move_pieces(value);
+    uint32_t loaded[BUSTER_TIER0_MOVE_PIECES];
+    for (uint32_t p = 0; p < pieces; p += 1)
+    {
+        const uint32_t at = p + 1 < pieces ? width * p : bytes - width;
+        loaded[p] = ir_typed_emit(sink, IR_LOAD, type, ir_typed_offset(sink, source, at), BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
+    }
+    for (uint32_t p = 0; p < pieces; p += 1)
+    {
+        const uint32_t at = p + 1 < pieces ? width * p : bytes - width;
+        ir_typed_emit(sink, IR_STORE, IR_VOID, ir_typed_offset(sink, destination, at), loaded[p], BUSTER_IR_NONE, 0);
+    }
+}
+
+// A COPY's `value`: its bytes, and a volatile copy's mark (#3329, BUSTER_TYPED_ACCESS_VOLATILE), which makes each piece's
+// load and store volatile and the pieces apart (no 16-byte piece overlaps the one before it, which would read and write
+// bytes twice).
+static __attribute__((always_inline)) inline void ir_typed_copy(IrTypedSink* sink, uint32_t destination_bits, uint32_t source_bits, uint64_t value, bool wide)
+{
+    const bool marked = (value & BUSTER_TYPED_ACCESS_VOLATILE) != 0;
+    const uint32_t destination = ir_typed_emit(sink, IR_INTTOPTR, IR_PTR, destination_bits, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
+    const uint32_t source = ir_typed_emit(sink, IR_INTTOPTR, IR_PTR, source_bits, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
+    const uint64_t bytes = value & ~BUSTER_TYPED_ACCESS_VOLATILE;
+    const uint8_t flags = marked ? BUSTER_IR_VOLATILE : !wide && bytes > BUSTER_TIER0_COPY_NARROW_BYTES ? BUSTER_IR_COPY_PIECE : 0;
+    ir_typed_copy_pointers(sink, destination, source, bytes, wide && !marked, flags);
 }
 
 // Whether the function takes or returns an aggregate by value (an object parameter, a result in registers from its bytes
@@ -2475,7 +2513,7 @@ static bool ir_typed_aggregate_call(const Tier0Function* input, uint32_t call, b
 // reads no block), and whose others are its call row's, its register operands' values (#2144), each in its register
 // (IrAsmBody.locations), a narrow integer extended as a call's argument is. Every pass takes the call as an unknown
 // callee's of that pointer: the block escapes into it, its stores stay before it, and no access moves across it.
-static __attribute__((always_inline)) inline uint32_t ir_typed_asm_body(IrTypedSink* sink, const Tier0Function* input, uint32_t call, uint32_t* arguments)
+static __attribute__((always_inline)) inline uint32_t ir_typed_asm_body(IrTypedSink* sink, const Tier0Function* input, uint32_t call, IrType result_type, uint32_t* arguments)
 {
     const Tier0AsmBody* body = &input->asm_bodies[input->call_asm[call] - 1];
     const uint32_t descriptor = (uint32_t)sink->sizes.call_count;
@@ -2485,6 +2523,11 @@ static __attribute__((always_inline)) inline uint32_t ir_typed_asm_body(IrTypedS
     const uint32_t block = body->block != BUSTER_TIER0_ASM_NO_BLOCK ? 1 : 0;
     const uint32_t passed = input->call_argument_counts[call];
     const uint32_t count = block + passed;
+    // Tier 0's asm goto uses eax as the call result without a register-output group. Give Tier 1 an explicit
+    // result register and mask, just as for older single-result producers that only name a primary register.
+    const uint8_t result = body->result != 0 ? body->result : result_type != IR_VOID ? X86_REGISTER_RAX + 1 : 0;
+    const uint32_t results = body->result_registers != 0 ? body->result_registers : result != 0 ? 1u << (result - 1u) : 0;
+    const uint32_t wide = body->result_registers != 0 ? body->result_wide : result_type == IR_I64 || result_type == IR_F64 ? results : 0;
     for (uint32_t a = 0; a < passed; a += 1)
     {
         const uint8_t class = input->argument_classes[input->call_first[call] + a];
@@ -2502,15 +2545,22 @@ static __attribute__((always_inline)) inline uint32_t ir_typed_asm_body(IrTypedS
             .touched = body->touched,
             .masks = body->masks,
             .stack = body->stack,
+            .opaque = body->opaque,
+            .label_records = body->label_records,
+            .label_names = body->label_names,
+            .label_count = body->label_count,
             .locations = passed != 0 ? input->argument_locations + input->call_first[call] : 0,
             .passed = passed,
+            .result = result,
+            .result_registers = results,
+            .result_wide = wide,
         };
         output->calls[descriptor] = (IrCall){
             .argument_first = first,
             .argument_count = count,
             .type_first = type_first,
             .parameter_count = count,
-            .result_type = IR_VOID,
+            .result_type = (uint8_t)result_type,
             .body = index + 1,
         };
         if (block != 0)
@@ -2528,50 +2578,7 @@ static __attribute__((always_inline)) inline uint32_t ir_typed_asm_body(IrTypedS
     sink->sizes.extra_count += count;
     sink->sizes.call_type_count += count;
     sink->sizes.asm_body_count += 1;
-    return ir_typed_emit(sink, IR_CALL, IR_VOID, 0, descriptor, BUSTER_IR_NONE, 0);
-}
-
-// The copy of a forwarded call's result (#2684) from the forwarding slot `source` to where the hidden pointer points
-// (`destination`, a ptr): past BUSTER_TIER0_MAX_COPY_BYTES a call of the front end's memmove (Tier0Function.hidden_copy,
-// its arguments the two pointers and the size, its result the destination, a ptr nothing reads, as the interpreters'
-// memmove binding has it), as the lowering's copy of a call's object calls it; else the pieces of a typed COPY of a
-// local source, 8 bytes at a time (#2693): the callee's stores built the slot's bytes just before it, as they build a
-// call object's.
-static __attribute__((always_inline)) inline void ir_typed_forward_copy(IrTypedSink* sink, const Tier0Function* input, uint32_t destination, uint32_t source)
-{
-    const uint64_t bytes = input->hidden_size;
-    if (bytes > BUSTER_TIER0_MAX_COPY_BYTES && input->hidden_copy != 0)
-    {
-        const uint32_t descriptor = (uint32_t)sink->sizes.call_count;
-        const uint32_t first = (uint32_t)sink->sizes.extra_count;
-        const uint32_t type_first = (uint32_t)sink->sizes.call_type_count;
-        const uint32_t size = ir_typed_constant(sink, IR_I64, bytes);
-        if (sink->output != 0)
-        {
-            IrFunction* output = sink->output;
-            output->calls[descriptor] = (IrCall){
-                .argument_first = first,
-                .argument_count = 3,
-                .type_first = type_first,
-                .parameter_count = 3,
-                .result_type = IR_PTR,
-            };
-            output->extra[first] = destination;
-            output->extra[first + 1] = source;
-            output->extra[first + 2] = size;
-            output->call_types[type_first] = IR_PTR;
-            output->call_types[type_first + 1] = IR_PTR;
-            output->call_types[type_first + 2] = IR_I64;
-        }
-        sink->sizes.call_count += 1;
-        sink->sizes.extra_count += 3;
-        sink->sizes.call_type_count += 3;
-        ir_typed_emit(sink, IR_CALL, IR_PTR, input->hidden_copy, descriptor, BUSTER_IR_NONE, 0);
-    }
-    else
-    {
-        ir_typed_copy_pointers(sink, destination, source, bytes, false);
-    }
+    return ir_typed_emit(sink, IR_CALL, result_type, 0, descriptor, BUSTER_IR_NONE, 0);
 }
 
 // Call `call` of the calls table: a direct one of its target's symbol, or with `callee` a pointer value (not
@@ -2579,10 +2586,9 @@ static __attribute__((always_inline)) inline void ir_typed_forward_copy(IrTypedS
 // place in `arguments` (the stack's, which the call pops), and a call that passes or returns an aggregate has its ABI
 // records: each argument's location and size, the call's totals and result, and its result object's slot address as the
 // destination (c) of an aggregate result, its bytes the object's. A call that passes the function's own hidden pointer
-// on (#2684, BUSTER_TIER0_RESULT_HIDDEN) returns into the function's forwarding slot (IrTypedSink.forward_slot), of the
-// function's result's bytes (Tier0Function.hidden_size), which are then copied where parameter 0 points, as the lowering's
-// copy of a result object would (ir_typed_forward_copy): Tier 1 takes a call's destination as a frame object's address
-// alone (tier1_select_call_abi), so its code keeps the copy that Tier 0's and the interpreter's leave out.
+// on (#2684, BUSTER_TIER0_RESULT_HIDDEN) returns where parameter 0 points, of the function's result's bytes
+// (Tier0Function.hidden_size): its destination is that pointer, as Tier 0's and the interpreter's is, and Tier 1 moves
+// it into rdi with the call's arguments (#2820, tier1_select_call_abi).
 static __attribute__((always_inline)) inline uint32_t ir_typed_call(IrTypedSink* sink, const Tier0Function* input, uint32_t call, IrType result_type, uint32_t* arguments, uint32_t callee)
 {
     const uint32_t descriptor = (uint32_t)sink->sizes.call_count;
@@ -2594,7 +2600,13 @@ static __attribute__((always_inline)) inline uint32_t ir_typed_call(IrTypedSink*
     const uint32_t passed = (uint32_t)sink->sizes.passed_count;
     const uint32_t object = input->call_result_objects != 0 ? input->call_result_objects[call] : 0;
     const bool forwarded = object == BUSTER_TIER0_RESULT_HIDDEN;
-    const uint32_t into = forwarded ? sink->forward_slot : object != 0 ? object - 1 : BUSTER_IR_NONE;
+    // Parameter 0, the hidden pointer, is a U64 local's value: its slot's, loaded before the arguments are converted.
+    uint32_t into = object != 0 && !forwarded ? object - 1 : BUSTER_IR_NONE;
+    if (forwarded)
+    {
+        const uint32_t hidden = ir_typed_emit(sink, IR_LOAD, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE, ir_typed_alignment(BUSTER_TYPED_CLASS_U64));
+        into = ir_typed_emit(sink, IR_INTTOPTR, IR_PTR, hidden, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
+    }
     // An aggregate's argument is its address; a narrow one is extended to 32 bits by its class (ir_typed_narrow).
     for (uint32_t a = 0; a < count; a += 1)
     {
@@ -2649,17 +2661,8 @@ static __attribute__((always_inline)) inline uint32_t ir_typed_call(IrTypedSink*
     sink->sizes.call_type_count += count;
     sink->sizes.abi_call_count += aggregate;
     sink->sizes.passed_count += aggregate ? count : 0;
-    // The result object's slot address is its local's preheader instruction, as the forwarding slot's is.
-    const uint32_t result = ir_typed_emit(sink, callee == BUSTER_IR_NONE ? IR_CALL : IR_CALL_INDIRECT, result_type, callee == BUSTER_IR_NONE ? input->call_targets[call] : callee,
-                                          descriptor, into, 0);
-    if (forwarded)
-    {
-        // Parameter 0, the hidden pointer, is a U64 local's value: its slot's.
-        const uint32_t hidden = ir_typed_emit(sink, IR_LOAD, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE, ir_typed_alignment(BUSTER_TYPED_CLASS_U64));
-        const uint32_t destination = ir_typed_emit(sink, IR_INTTOPTR, IR_PTR, hidden, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
-        ir_typed_forward_copy(sink, input, destination, into);
-    }
-    return result;
+    // The result object's slot address is its local's preheader instruction.
+    return ir_typed_emit(sink, callee == BUSTER_IR_NONE ? IR_CALL : IR_CALL_INDIRECT, result_type, callee == BUSTER_IR_NONE ? input->call_targets[call] : callee, descriptor, into, 0);
 }
 
 // A br_indirect's labels (#785), into extra: jump table t's for `owner` 1 + t, or with 0 those of no table; the count. A
@@ -3151,10 +3154,78 @@ static bool ir_typed_debug_scalars(const Tier0Function* input, const IrTypedPlan
     return ok;
 }
 
+// A read throughout a function can use the preheader's
+// parameter definition if nothing rebinds it. A mutable slot can travel as
+// values when every read has an earlier write in the same basic block and
+// lifetime. All its stores are then private to the construction of those values.
+static bool ir_typed_direct_plan(const Tier0Function* input, IrTypedPlan* plan, Arena* scratch)
+{
+    const uint32_t count = input->local_count;
+    uint8_t* eligible = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1);
+    uint8_t* assigned = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1);
+    uint8_t* exposed = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1);
+    uint32_t* written = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1);
+    uint32_t* versions = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1);
+    const bool ok = eligible && assigned && exposed && written && versions;
+    if (ok)
+    {
+        memset(assigned, 0, count);
+        memset(exposed, 0, count);
+        memset(written, 0, (size_t)count * sizeof(*written));
+        for (uint32_t local = 0; local < count; ++local)
+        {
+            const uint8_t cls = input->local_classes[local];
+            eligible[local] = input->local_flags[local] == 0 && cls >= BUSTER_TYPED_CLASS_I8 &&
+                              cls <= BUSTER_TYPED_CLASS_F64;
+        }
+        uint32_t life = 0;
+        for (uint32_t i = 0; i < input->count; ++i)
+        {
+            while (life < input->lifetime_count && input->lifetime_entries[life] == i)
+            {
+                const uint32_t local = input->lifetime_locals[life++] & ~BUSTER_TIER0_LIFETIME_END;
+                written[local] = 0;
+                assigned[local] = 1;
+            }
+            const uint8_t kind = input->kinds[i];
+            if (kind == BUSTER_TYPED_LOCAL || kind == BUSTER_TYPED_SET_LOCAL || kind == BUSTER_TYPED_STORE_LOCAL ||
+                kind == BUSTER_TYPED_LOCAL_ADDRESS)
+            {
+                const uint32_t local = (uint32_t)input->values[i];
+                const uint32_t block = plan->entry_blocks[i] + 1;
+                if (kind == BUSTER_TYPED_LOCAL_ADDRESS || input->classes[i] != input->local_classes[local])
+                {
+                    eligible[local] = 0;
+                }
+                else if (kind == BUSTER_TYPED_LOCAL)
+                {
+                    exposed[local] |= written[local] != block;
+                }
+                else
+                {
+                    written[local] = block;
+                    assigned[local] = 1;
+                }
+            }
+            else if (kind == BUSTER_TYPED_ATOMIC_CAS)
+            {
+                eligible[input->values[i] >> BUSTER_TYPED_CAS_LOCAL_SHIFT] = 0;
+            }
+        }
+        for (uint32_t local = 0; local < count; ++local)
+        {
+            eligible[local] &= !exposed[local] || (local < input->parameter_count && !assigned[local]);
+        }
+        plan->direct_local = eligible;
+        plan->direct_value = versions;
+    }
+    return ok;
+}
+
 // `pieces`: a vector wider than the target moves whole (ir_typed_vector_piece) is taken as its pieces' moves would be, for
 // a caller that splits it into them before selection (#1624, ir_vector_split.c); otherwise it is refused.
 static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType result_type, uint32_t symbol_count, Arena* output, Arena* scratch, IrFunction* result, uint64_t target_features,
-                                          bool pieces, bool sources)
+                                          bool pieces, bool sources, bool direct_input)
 {
 
     const uint64_t output_mark = output->length;
@@ -3192,8 +3263,8 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
     bool leaves = false;
     for (uint32_t k = 0; check.error == IR_OK && k < input->asm_body_count && input->asm_bodies != 0; k += 1)
     {
-        // A body's labels (#1839), which the IR's body call doesn't carry, are Tier 0's too.
-        leaves |= input->asm_bodies[k].leaves || input->asm_bodies[k].label_count != 0;
+        // The IR carries named labels and scalar results. Leaving the function still requires Tier 0.
+        leaves |= input->asm_bodies[k].leaves;
     }
     if (check.error == IR_OK && (input->unwind_init || input->returns_twice || tier0_preserving(input) || input->realign_stack || leaves))
     {
@@ -3215,11 +3286,6 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
         {
             check.error = IR_ERROR_STRUCTURE;
             check.instruction = typed.node;
-        }
-        else if (input->hidden_copy >= symbol_count)
-        {
-            // The memmove of a forwarded result's copy (#2684, ir_typed_forward_copy), a call's symbol as any other's.
-            check.error = IR_ERROR_OPERAND;
         }
     }
     IrSimdTypedOperation* operations = 0;
@@ -3261,7 +3327,7 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
             check.error = IR_ERROR_UNSUPPORTED;
             check.instruction = i;
         }
-        else if (kind == BUSTER_TYPED_X86)
+        else if (kind == BUSTER_TYPED_X86 && input->operations[value].asm_result == 0)
         {
             if (operations == 0)
             {
@@ -3358,6 +3424,15 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
     IrFunction candidate = {0};
     if (check.error == IR_OK)
     {
+        if (BUSTER_TIER1_PRIVATE_VALUES && direct_input && !sources && input->local_count != 0 && input->hidden_size == 0 &&
+            input->result_size == 0 && input->result.kind != BUSTER_ABI_RESULT_MEMORY && input->incoming_variadic == NULL && input->asm_body_count == 0)
+        {
+            const uint64_t mark = scratch->length;
+            if (!ir_typed_direct_plan(input, &plan, scratch))
+            {
+                arena_pop_to(scratch, mark);
+            }
+        }
         ir_typed_classify(input, ops, types);
         if (input->vectors)
         {
@@ -3398,7 +3473,7 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
             candidate.symbol_count = symbol_count;
             if (check.error == IR_OK)
             {
-                check = ir_verify(&candidate, scratch, 0);
+                check = ir_verify_path(&candidate, scratch, NULL, true);
             }
         }
     }
@@ -3425,7 +3500,7 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
 // scratch. Output, scratch, and input storage must be disjoint.
 static __attribute__((unused)) IrCheck ir_lower_typed(const Tier0Function* input, IrType result_type, uint32_t symbol_count, Arena* output, Arena* scratch, IrFunction* result)
 {
-    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, 0, false, false);
+    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, 0, false, false, false);
 }
 
 // Output features are explicit. The old entry points intentionally grant none: a vector producer must retain its
@@ -3433,7 +3508,7 @@ static __attribute__((unused)) IrCheck ir_lower_typed(const Tier0Function* input
 // unsupported forms from missing target features on IR_ERROR_UNSUPPORTED.
 static __attribute__((unused)) IrCheck ir_lower_typed_target(const Tier0Function* input, IrType result_type, uint32_t symbol_count, uint64_t target_features, Arena* output, Arena* scratch, IrFunction* result)
 {
-    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, target_features, false, false);
+    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, target_features, false, false, false);
 }
 
 // ir_lower_typed_target's replay with source identity columns: #2541 step 3's summaries under -g, whose expansions
@@ -3441,7 +3516,7 @@ static __attribute__((unused)) IrCheck ir_lower_typed_target(const Tier0Function
 static __attribute__((unused)) IrCheck ir_lower_typed_target_sources(const Tier0Function* input, IrType result_type, uint32_t symbol_count, uint64_t target_features, Arena* output, Arena* scratch,
                                                                      IrFunction* result)
 {
-    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, target_features, false, true);
+    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, target_features, false, true, false);
 }
 
 // The C driver's --tier1 (#1624): ir_lower_typed_target, but a vector wider than the target moves whole is taken, for
@@ -3449,7 +3524,7 @@ static __attribute__((unused)) IrCheck ir_lower_typed_target_sources(const Tier0
 static __attribute__((unused)) IrCheck ir_lower_typed_target_pieces(const Tier0Function* input, IrType result_type, uint32_t symbol_count, uint64_t target_features, Arena* output, Arena* scratch,
                                                                     IrFunction* result)
 {
-    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, target_features, true, false);
+    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, target_features, true, false, false);
 }
 
 // The same code-producing replay, with optional source identity columns. The ordinary entry points keep their
@@ -3457,5 +3532,5 @@ static __attribute__((unused)) IrCheck ir_lower_typed_target_pieces(const Tier0F
 static __attribute__((unused)) IrCheck ir_lower_typed_target_pieces_sources(const Tier0Function* input, IrType result_type, uint32_t symbol_count, uint64_t target_features, Arena* output, Arena* scratch,
                                                                             IrFunction* result)
 {
-    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, target_features, true, true);
+    return ir_lower_typed_target_path(input, result_type, symbol_count, output, scratch, result, target_features, true, true, false);
 }

@@ -175,6 +175,7 @@ static void check_builtin_library_fold_call(TypeTable* types, CBuiltinLibraryFol
 {
     const uint32_t count = action->argument_count;
     CheckValue converted[3] = { 0 };
+    uint32_t invalid_constant = 0;
     bool clean = fold != CBUILTIN_LIBRARY_FOLD_NONE && count <= 3 && (count == 0 || (action->arguments != NULL && conversions != NULL)) &&
                  result->diagnostic == CHECK_DIAG_NONE;
     for (uint32_t i = 0; clean && i < count; i += 1)
@@ -188,6 +189,7 @@ static void check_builtin_library_fold_call(TypeTable* types, CBuiltinLibraryFol
         // (BUSTER_CHECK_DISCARDED_UNEVALUABLE: `(s, -3)`); folding would rebuild the value's flags and lose it.
         clean = temporary.diagnostic == CHECK_DIAG_NONE && converted[i].fault == CHECK_FAULT_NONE &&
                 (converted[i].flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT | BUSTER_CHECK_DISCARDED_UNEVALUABLE)) == 0;
+        invalid_constant |= converted[i].flags & BUSTER_CHECK_INVALID_CONSTANT;
     }
     const CheckConstValues* values = action->context.const_values;
     const uint32_t position = action->context.source_position;
@@ -252,7 +254,7 @@ static void check_builtin_library_fold_call(TypeTable* types, CBuiltinLibraryFol
     {
         // An integer fold is an integer constant expression, whatever its operands were (a string's address isn't
         // one), as clang's ICE check takes a constexpr builtin's evaluated call; a floating one never is.
-        folded.flags = folded.constant_kind == CHECK_CONSTANT_INTEGER ? BUSTER_CHECK_ICE : 0;
+        folded.flags = (folded.constant_kind == CHECK_CONSTANT_INTEGER ? BUSTER_CHECK_ICE : 0) | invalid_constant;
         result->value = folded;
     }
 }
@@ -300,9 +302,8 @@ static bool check_library_plain_type(const TypeTable* types, TypeId type, const 
 
 // Whether a declaration's type is a plain library builtin's prototype, as clang requires for the declaration to be the
 // builtin (hasSameFunctionTypeIgnoringExceptionSpec): its result and each parameter, and a prototype without "...".
-static bool check_library_plain_prototype(const TypeTable* types, TypeId declared, uint32_t index)
+static bool check_library_matches_prototype(const TypeTable* types, TypeId declared, const char* prototype)
 {
-    const char* prototype = cbuiltin_library_plain_folds[index].prototype;
     const TypeId function = type_strip_aligned(types, declared);
     bool result = type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION;
     const uint8_t flags = result ? types->types.flags[type_index(function)] : 0;
@@ -316,6 +317,11 @@ static bool check_library_plain_prototype(const TypeTable* types, TypeId declare
         result = prototype[position] != 0 && check_library_plain_type(types, parameters[i], prototype, &position);
     }
     return result && prototype[position] == 0;
+}
+
+static bool check_library_plain_prototype(const TypeTable* types, TypeId declared, uint32_t index)
+{
+    return check_library_matches_prototype(types, declared, cbuiltin_library_plain_folds[index].prototype);
 }
 
 // A CALL node's member (CheckGraph.members), or an ordinary overload candidate's library_call, with this bit set and

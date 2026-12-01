@@ -187,7 +187,7 @@ static void check_input_counted_division(CheckInputReader* reader, uint32_t firs
         const uint32_t reports = reader->output->report_count;
         const bool zero = divides && stop > t + 1 && check_input_constant_read(reader, t + 1, stop, false, false, true, &value, &unused, NULL, NULL) &&
                           value.constant_kind == CHECK_CONSTANT_INTEGER && value.fault == CHECK_FAULT_NONE && value.integer == 0;
-        reader->output->report_count = reports;
+        check_input_discard_reports(reader, reports, reader->output->recovered_count);
         if (zero)
         {
             const CheckWarningEvent event =
@@ -238,7 +238,7 @@ static TypeId check_input_counted_argument_type(CheckInputReader* reader, const 
         uint32_t failed = BUSTER_CHECK_NONE;
         const bool read = check_input_constant_read(reader, first, end, false, false, true, &value, &unused, &failed, &failure);
         type = read || value.type != 0 ? value.type : 0;
-        reader->output->report_count = reports;
+        check_input_discard_reports(reader, reports, reader->output->recovered_count);
         check_input_counted_division(reader, first, end);
         // A member access clang's Sema refuses in the expression (#1842): its error, as an attribute expression's
         // (check_constant_failure_error); the caller then gives clang's integer error.
@@ -340,6 +340,24 @@ static bool check_input_counted_by_member(CheckInputReader* reader, const CheckT
                                      check_input_counted_argument_type(reader, frames, depth, members, member_count, attribute, first, attribute->argument_end,
                                                                        &undeclared, &expression_error) : 0;
         const bool integer_argument = expression_error ? false : argument_type != 0 ? check_input_counted_integer(types, argument_type) : literal_integer;
+        // A second argument's `,` (CheckInputAttribute.counted_paren, #1842): clang's parser expects the `)` there, after the
+        // argument's own errors and before the attribute's, but not where a name in the argument names nothing, whose
+        // error ends the attribute.
+        uint32_t paren_report = BUSTER_CHECK_NONE;
+        if (kind != BUSTER_TYPE_COUNT_NONE && attribute->counted_paren != 0 && !(named != BUSTER_CHECK_NONE && count == BUSTER_CHECK_NONE && handle == 0) &&
+            undeclared == BUSTER_CHECK_NONE)
+        {
+            const uint32_t before = reader->output->report_count;
+            check_input_report(reader, attribute->counted_paren, CHECK_INPUT_COUNTED_PAREN);
+            if (reader->output->report_count > before)
+            {
+                reader->output->reports[before].note_token = first - 1;
+                reader->output->reports[before].note_kind = CHECK_INPUT_NOTE_MATCH_PAREN;
+                reader->output->reports[before].attribute = attribute->first;
+                reader->output->reports[before].repeated = true;
+                paren_report = before;
+            }
+        }
         if (kind == BUSTER_TYPE_COUNT_NONE)
         {
         }
@@ -433,6 +451,10 @@ static bool check_input_counted_by_member(CheckInputReader* reader, const CheckT
             CheckInputReport* report = reader->output->reports + r;
             const bool parsed = report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT || report->message == CHECK_INPUT_UNDECLARED;
             report->completion = !parsed && report->completion < completion ? completion : report->completion;
+            // The attribute's errors after the `)` it expected, though at its argument's earlier tokens.
+            const bool after = paren_report != BUSTER_CHECK_NONE && r > paren_report && report->token < attribute->counted_paren;
+            report->sort = after ? attribute->counted_paren : report->sort;
+            report->repeated |= after;
         }
     }
     return valid;

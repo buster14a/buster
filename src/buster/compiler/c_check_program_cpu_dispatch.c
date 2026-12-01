@@ -442,7 +442,11 @@ static bool check_program_cpu_symbols(CheckProgramCode* code, const CheckProgram
             continue;
         }
         const uint8_t binding = group->internal ? BUSTER_LINK_SYMBOL_LOCAL : BUSTER_LINK_SYMBOL_WEAK;
-        valid = check_program_cpu_add(link, check_program_cpu_name(program, group->first, -1, ".resolver", output), binding | BUSTER_LINK_SYMBOL_FUNCTION, true) != 0;
+        // The resolver has f.ifunc's visibility, which -fvisibility= gives a definition (#3576) as clang gives every
+        // symbol of the function.
+        const uint8_t visibility = group->internal ? BUSTER_LINK_SYMBOL_DEFAULT : link->symbols.flags[alias] & BUSTER_LINK_SYMBOL_VISIBILITY;
+        valid = check_program_cpu_add(link, check_program_cpu_name(program, group->first, -1, ".resolver", output),
+                                      binding | visibility | BUSTER_LINK_SYMBOL_FUNCTION, true) != 0;
         const uint32_t cpus = check_program_cpu_rows(program, dispatch, rows, BUSTER_CHECK_PROGRAM_CPU_LIST);
         for (uint32_t c = 0; valid && c < cpus; c += 1)
         {
@@ -463,6 +467,16 @@ static bool check_program_cpu_symbols(CheckProgramCode* code, const CheckProgram
         code->reason = "a cpu_specific or cpu_dispatch function's symbols couldn't be added";
     }
     return valid;
+}
+
+// Whether a resolver reaches `symbol`, a version it returns, by its address (lea, a PC32) rather than its GOT slot: one
+// the unit defines that no other module may preempt, a local or non-default-visibility one under -fPIC (#2101), as
+// check_program_object_access's column has it for the bodies.
+static bool check_program_resolver_local(const Link* link, const CheckProgram* program, SymbolId symbol)
+{
+    const uint8_t flags = link->symbols.flags[symbol];
+    const bool preemptible = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL && (flags & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_DEFAULT;
+    return link->symbols.source[symbol] == BUSTER_LINK_SOURCE_PROGRAM && !(program->pic && preemptible);
 }
 
 // The groups' code once the functions' atoms exist (after check_program_cpu_symbols): each version's other CPUs' names
@@ -599,7 +613,7 @@ static bool check_program_cpu_atoms(CheckProgramCode* code, const CheckProgram* 
                     branches[branch_count++] = length - 4;
                 }
             }
-            const bool local = link->symbols.source[option->symbol] == BUSTER_LINK_SOURCE_PROGRAM;
+            const bool local = check_program_resolver_local(link, program, option->symbol);
             const uint8_t address[] = { 0x48, local ? 0x8d : 0x8b, 0x05, 0, 0, 0, 0, 0x59, 0xc3 };
             check_program_cpu_bytes(text, &length, address, sizeof(address));
             fixup_offsets[fixups] = length - 6;

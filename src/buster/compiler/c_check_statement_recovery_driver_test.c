@@ -18,19 +18,23 @@
 #include "c_check_attribute_call_recovery_driver_test.c"
 #include "c_check_malformed_call_driver_test.c"
 
+// The warning catalogue reader is defined later in this unit. Each runtime row keeps its own driver's deal.
+static void check_test_driver_warning_suite(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* suite, bool deal);
+
 // #2406: a malformed block item must not hide the complete statements after its semicolon. These are runtime data,
 // compared as complete diagnostic streams, including each first error, keyword correction, later name and error limit.
 static void check_test_driver_parse_statement_recovery(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char* const sources[] =
     {
-        "tests/checker/parse-recovery/stray-else.c",
-        "tests/checker/parse-recovery/missing-head.c",
-        "tests/checker/parse-recovery/missing-declarator.c",
-        "tests/checker/parse-recovery/mixed.c",
-        "tests/checker/parse-recovery/operand-context.c",
+        "checker/parse-recovery/stray-else.c",
+        "checker/parse-recovery/missing-head.c",
+        "checker/parse-recovery/missing-declarator.c",
+        "checker/parse-recovery/mixed.c",
+        "checker/parse-recovery/operand-context.c",
+        "checker/parse-recovery/member-operands.c",
     };
-    static const uint32_t later_errors[] = { 4, 6, 3, 4, 0 };
+    static const uint32_t later_errors[] = { 4, 6, 3, 4, 0, 1 };
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const policies[] = { "-Wall", "-w", "-ferror-limit=2" };
     enum { LINES = 16384 };
@@ -41,13 +45,14 @@ static void check_test_driver_parse_statement_recovery(CheckTest* test, const ch
     check_test_expect(test, expected_lines != NULL && actual_lines != NULL, "parse statement recovery: diagnostic buffers allocated");
     for (uint32_t f = 0; expected_lines != NULL && actual_lines != NULL && f < BUSTER_ARRAY_LENGTH(sources); f += 1)
     {
-        const bool present = access(sources[f], R_OK) == 0;
+        char source[PATH_MAX];
+        const bool present = check_test_fixture_path(source, sizeof(source), sources[f]) && access(source, R_OK) == 0;
         check_test_expect(test, present, "parse statement recovery: runtime fixture available");
         for (uint32_t s = 0; present && s < BUSTER_ARRAY_LENGTH(standards); s += 1)
         {
             for (uint32_t p = 0; p < BUSTER_ARRAY_LENGTH(policies); p += 1)
             {
-                char* reference[] = { (char*)clang, (char*)standards[s], "-fsyntax-only", "-fno-caret-diagnostics", (char*)policies[p], (char*)sources[f], NULL };
+                char* reference[] = { (char*)clang, (char*)standards[s], "-fsyntax-only", "-fno-caret-diagnostics", (char*)policies[p], source, NULL };
                 char* expected = NULL;
                 const int oracle = check_test_driver_spawn(reference, &expected);
                 const bool read = expected != NULL && check_test_diagnostic_lines(expected, expected_lines, LINES);
@@ -69,7 +74,7 @@ static void check_test_driver_parse_statement_recovery(CheckTest* test, const ch
                         compile ? "-c" : "-fsyntax-only",
                         "-fno-caret-diagnostics",
                         (char*)policies[p],
-                        (char*)sources[f],
+                        source,
                     };
                     uint32_t count = 6;
                     if (mode == 1)
@@ -105,10 +110,21 @@ static void check_test_driver_parse_statement_recovery(CheckTest* test, const ch
     free(actual_lines);
 }
 
+// A long sweep (62 s on a 4-CPU Xeon VM, #3399): each fixture, and each of the checks before and after them, is a unit of
+// test-checker-driver's deal (check_test_driver_takes).
 static void check_test_driver_statement_recovery(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
-    check_test_driver_parse_statement_recovery(test, clang, executable, directory);
-    check_test_driver_attribute_calls(test, clang, executable, directory);
+    check_test_driver_warning_suite(test, clang, executable, directory, "checker/query-operand-recovery", true);
+    check_test_driver_warning_suite(test, clang, executable, directory, "checker/choose-statement-recovery", true);
+    if (check_test_driver_takes())
+    {
+        check_test_driver_parse_statement_recovery(test, clang, executable, directory);
+    }
+    if (check_test_driver_takes_weighing(630))
+    {
+        check_test_driver_attribute_calls(test, clang, executable, directory);
+    }
+    // A long sweep that deals its own cases.
     check_test_driver_malformed_calls(test, clang, executable, directory);
     static const char* const fixtures[] = {
         // #2438: a case operand's non-integer type is diagnosed before its constant value, on ordinary and wide
@@ -461,8 +477,13 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
     char source[PATH_MAX];
     char object[PATH_MAX];
     snprintf(object, sizeof(object), "%s/statement-recovery.o", directory);
-    for (uint32_t f = 0; expected_lines != NULL && actual_lines != NULL && f < BUSTER_ARRAY_LENGTH(fixtures); f += 1)
+    for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(fixtures); f += 1)
     {
+        // Dealt whatever the buffers' allocation, so that every part deals the same units.
+        if (!check_test_driver_takes() || expected_lines == NULL || actual_lines == NULL)
+        {
+            continue;
+        }
         snprintf(source, sizeof(source), "%s/statement-recovery-%u.c", directory, f);
         const bool made = parse_test_write(source, fixtures[f], strlen(fixtures[f]));
         for (uint32_t s = 0; made && s < BUSTER_ARRAY_LENGTH(standards); s += 1)
@@ -564,6 +585,10 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
     };
     for (uint32_t w = 0; w < BUSTER_ARRAY_LENGTH(walk_ended); w += 1)
     {
+        if (!check_test_driver_takes())
+        {
+            continue;
+        }
         snprintf(source, sizeof(source), "%s/statement-recovery-pragmas.c", directory);
         const bool pragmas_made = expected_lines != NULL && actual_lines != NULL && parse_test_write(source, walk_ended[w], strlen(walk_ended[w]));
         check_test_expect(test, pragmas_made, "statement recovery: the pragma fixture is written");
@@ -632,8 +657,12 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
     snprintf(source, sizeof(source), "%s/statement-recovery-capped.c", directory);
     const bool capped_made = expected_lines != NULL && actual_lines != NULL && parse_test_write(source, capped, sizeof(capped) - 1);
     check_test_expect(test, capped_made, "statement recovery: the capped fixture is written");
-    for (uint32_t l = 0; capped_made && l < BUSTER_ARRAY_LENGTH(limits); l += 1)
+    for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(limits); l += 1)
     {
+        if (!check_test_driver_takes() || !capped_made)
+        {
+            continue;
+        }
         for (uint32_t mode = 0; mode < 3; mode += 1)
         {
             char* arguments[12] = { (char*)clang, "-std=gnu17", "-fsyntax-only", "-fno-caret-diagnostics", "-Wall", source, NULL };

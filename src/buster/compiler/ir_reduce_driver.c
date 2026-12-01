@@ -165,7 +165,7 @@ static IrReducePublication ir_reduce_driver_replay(const char* path, IrReduceOra
         String8 source = { 0 };
         IrFunction function = { 0 };
         const bool read = ir_reduce_driver_read(path, &text, &source);
-        const IrParseResult parsed = read ? ir_parse_scalar(source, &output, &checks, &function) : (IrParseResult){ .error = IR_PARSE_MEMORY };
+        const IrParseResult parsed = read ? ir_parse(source, &output, &checks, &function) : (IrParseResult){ .error = IR_PARSE_MEMORY };
         if (parsed.error != IR_PARSE_MEMORY && parsed.error != IR_PARSE_LIMIT)
         {
             result = IR_REDUCE_PUBLICATION_REFUSED;
@@ -249,8 +249,6 @@ static IrReducePublication ir_reduce_driver_bundle(const char* directory, const 
                 limits->execution_steps, limits->call_frames, oracle->passes, seed);
         fprintf(replay, " --expect-kind %u --expect-pass %u --expect-detail %u", reduced->failure.kind,
                 reduced->failure.pass, reduced->failure.detail);
-        // The independent publication check reparses with the scalar parser; replay that validated path.
-        fputs(" --scalar", replay);
         if (oracle->verifier)
         {
             fputs(" --verify", replay);
@@ -327,7 +325,6 @@ static int run_ir_reduce(int argc, char** argv)
     const char* demo = NULL;
     const char* directory = NULL;
     const char* revision = NULL;
-    bool scalar = false;
     bool valid = true;
     for (int i = 0; valid && i < argc; i += 1)
     {
@@ -335,10 +332,6 @@ static int run_ir_reduce(int argc, char** argv)
         if (strcmp(option, "--verify") == 0)
         {
             oracle.verifier = true;
-        }
-        else if (strcmp(option, "--scalar") == 0)
-        {
-            scalar = true;
         }
         else if (option[0] == '-' && i + 1 < argc)
         {
@@ -458,8 +451,7 @@ static int run_ir_reduce(int argc, char** argv)
         bool ready = source.base != NULL && input.base != NULL && output.base != NULL && scratch.base != NULL &&
                      (demo != NULL || ir_reduce_driver_read(path, &source, &text));
         IrFunction function = { 0 };
-        const IrParseResult parsed = ready ? (scalar ? ir_parse_scalar(text, &input, &scratch, &function) :
-                                                        ir_parse(text, &input, &scratch, &function)) : (IrParseResult){ .error = IR_PARSE_MEMORY };
+        const IrParseResult parsed = ready ? ir_parse(text, &input, &scratch, &function) : (IrParseResult){ .error = IR_PARSE_MEMORY };
         ready = ready && parsed.error == IR_PARSE_OK && parsed.consumed == text.length;
         if (ready && oracle.argument_count == 0 && function.parameter_count <= BUSTER_ARRAY_LENGTH(oracle.arguments))
         {
@@ -503,7 +495,7 @@ static int run_ir_reduce(int argc, char** argv)
     {
         fprintf(stderr, "usage: reduce-ir --revision COMMIT --output NEWDIR [--verify] [--passes 0..7] [--arg LOW[:HIGH]] "
                         "[--max-candidates N] [--milliseconds N] [--predicate-ms N] [--memory BYTES] [--steps N] [--frames N] "
-                        "[--seed N] [--scalar] [--expect-binary-hash N --expect-binary-bytes N] "
+                        "[--seed N] [--expect-binary-hash N --expect-binary-bytes N] "
                         "[--inject verify-phi|result-phi|memory-store] FILE.ir\n");
     }
     return result;

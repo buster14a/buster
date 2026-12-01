@@ -653,10 +653,17 @@ callees" above has it, cached a cut expansion that the lane's later bodies took,
 and the lanes take bodies in an order their timing decides. #1770's review found
 it: a chain of 20 wrappers made several different objects by `--lanes 4`. Each
 lane now finds the graph's strongly connected components by an iterative Tarjan
-search (`check_tier0_inline_prepare`). A callee in a cycle isn't inlined, and its
-own calls of the cycle stay calls, whichever member a lane met first. That is
-fewer inlined calls than clang's, which unrolls a cycle once. Every other callee
-is settled after the callees it calls. Its height is one more than the highest
+search (`check_tier0_inline_prepare`). For a component with mutually recursive
+callees, count the call sites inside the component that target each member.
+A member with two or more such sites stays out of line, so two branches cannot
+double the copied code at every link. These members break every cycle inside
+a larger component. In a ring with one call per link, keep calls to the member
+with the largest body index. This leaves one recursive call per trip around
+the ring, within the splice's usual limits. Direct self-calls stay calls.
+The counts reuse Tarjan's low links. Its iterative search can then prepare
+the remaining members as it would any acyclic chain.
+
+Each remaining callee is settled after the callees it can expand. Its height is one more than the highest
 of those that expand, and one past `BUSTER_CHECK_TIER0_INLINE_DEPTH` (16) isn't
 inlined (its own calls are). A callee also needs a target its caller's includes,
 and a body with a planned naked function isn't one. `test-checker-driver`'s
@@ -706,9 +713,8 @@ was refused, and where the id named another symbol the call went there. Every
 part is renumbered now where either tier inlines; the driver fixture's
 `__int128` division is the regression.
 
-The callees that stay are those whose call Tier 0 keeps where clang inlines it:
-a cycle's members (clang unrolls a cycle once) and the shapes the splice
-refuses. Those are, by default, several returns and a result in memory (step 5's
+At step 3, Tier 0 kept every member of a cycle and the shapes the splice
+refuses. Those shapes include, by default, several returns and a result in memory (step 5's
 shapes, below); and always labels or a jump table (a dense `switch`), `ALLOCA` (a
 variable-length array), a by-value aggregate argument past 256 bytes, and the
 others "Eligibility" lists. On step 3's driver fixture the object defined 5 local
@@ -749,8 +755,50 @@ functions where it defined 37; clang -O0's defines 3.
     each variant with its own 290 KB copy of `tokenize_chunks`. Its `-c` takes
     0.6 to 0.8% more cycles; `sqlite3.c`'s doesn't move.
 
-  #2841 is the gate: homes that weigh a reference by its loop depth, then the
-  shapes by default if the lexer is no slower.
+  The later loop-weight experiment (#3322) did not remove the lexer gap and
+  regressed some Lua workloads. It was closed without merging
+  ([the findings](https://github.com/buster14a/buster/issues/2841#issuecomment-7096130278)).
+
+**Preserving loop homes with the shapes (#2841).** A speculative splice now
+checks the actual register allocation before accepting loop-bearing callees.
+The check runs only with `--tier0-inline-shapes`; the default splice and home
+ranking are unchanged.
+
+`tier0_inline_homes_preserved` runs Tier 0's existing front, selection and home
+passes on the forwarded result and on each distinct expanded callee with a
+back edge. It emits no machine code. The passes include the real expression
+depths, fixed clobbers, frame restrictions, hidden-pointer references and
+direct asm-goto adjustments. A whole function's deepest expression can consume
+registers that no reference weight could make available to its loop locals.
+Segment and volatile decorations are stripped as in the actual compile.
+
+The protected locals are the callee's register homes referenced anywhere in
+the union of backward-edge ranges. Branches and referring entries are found
+64 at a time. Descending edge ends let each range scan only its uncovered
+prefix, visiting each covered entry once, without a loop-depth column or a
+weighting heuristic. At most 32 register homes form the comparison list.
+
+The producer is the existing splice plan: its distinct callee's local base and
+argument-nesting levels map the list into the flattened result. Forwarding
+preserves local IDs. Every level must keep each surviving protected local in
+a register; a local with zero references was eliminated and needs no home.
+The exact register number may change. This also protects a loop already
+expanded into a scalar-return wrapper when that wrapper is inlined again.
+
+If a protected local would acquire a frame home, or its allocation cannot be
+analyzed, the speculative result is discarded. One bounded retry keeps every
+loop-bearing callee out of line and still splices straight-line wrappers.
+Keeping only the first failing callee would need another check: restoring a
+call can consume caller-saved registers that another candidate was using.
+If the retry has no site or cannot be built, the caller keeps its original
+stream, as for any failed optional splice. Only the accepted result's columns
+and caller-entry mapping survive; the home analysis uses temporary scratch.
+
+This preserves existing register homes in spliced callee loops; it does not
+prove a runtime improvement or protect every caller local from changed
+pressure. The shapes remain opt-in. Enabling them by default still requires
+the self-built lexer, SQLite and Lua runtime comparisons and the `sqlite3.c`
+and `main.c` compile-time comparisons on the 9700X specified in #2841.
 
 ### First measurements
 

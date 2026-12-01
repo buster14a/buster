@@ -133,10 +133,11 @@ declarations (each a subtree whose root is the parser's root's child):
 1. **A semantic hash for each declaration.** A hash of its own tokens, of the
    current hash of every name its reading looks up or declares (ordinary names
    and tags apart), and of the pragmas before it. A name's current hash is
-   made from the hashes of the declarations that declared it so far. So two
-   declarations with one hash are the same tokens, read where every name they
-   depend on was declared by the same tokens in the same way, back to the
-   unit's start.
+   made from the hashes of the declarations that declared it so far, and of
+   each tag's completion that reached it since ("A tag's completion" below).
+   So two declarations with one hash are the same tokens, read where every
+   name they depend on was declared by the same tokens in the same way, back
+   to the unit's start.
 2. **The memo.** The lane keeps the set of semantic hashes of the declarations
    that its earlier units read *silently* (no diagnostic of the unit, from any
    stage, lies in their tokens, and no recovery) and *purely* (nothing changed
@@ -191,7 +192,10 @@ for the units that don't.
   pragmas in force, the options, which a command's units share). The
   semantic hash covers each, the bindings through their own hashes. So a
   reading with the same hash does the same thing: no diagnostic, and the same
-  changes up to where they are in the unit.
+  changes up to where they are in the unit. A binding's type is a value but
+  for the tags in it: a tag's type is an identity, whose content its
+  completion changes for every binding made through it, so a completion goes
+  into those names' hashes when it happens ("A tag's completion").
 - **A pure reading changes only what a name can reach.** By the memo's test,
   D's reading changed the bindings of D's declared names and the type table,
   and nothing else: no object or function to emit, no alias, no tentative
@@ -254,9 +258,9 @@ outside a parameter list, a body's members and an expression), and **the
 reader checks it at every reading**: each `DECLARE` event of file scope that a
 declaration's reading appends, and each tag it declares or completes, must be
 for a listed name. A declaration that declares anything else is never
-attested, and the name's hash is poisoned for the rest of the unit (set to a
-value no other unit computes), so that nothing depending on it is attested or
-hits. The emulation met this failure once, in its own rules: its list of type
+attested; its unit is read again with nothing skipped where it skipped, and
+teaches the memo nothing, since the chain's hashes of its later declarations
+didn't cover the name. The emulation met this failure once, in its own rules: its list of type
 keywords held `_Float128`, which glibc declares by typedef for a compiler
 without the keyword; the typedef then declared nothing, was skipped, and one
 unit failed with `unknown type name '_Float128'`. The parser has no such list
@@ -286,6 +290,65 @@ selection numbers only the objects its selected code references, a reading's
 that spells the name or its builtin, which reaches the declaration. A runtime
 call of a name whose declaration nothing read takes the lowering's own symbol
 whether the declaration was skipped or not.
+
+### A tag's completion
+
+A name's hash is made from the declarations of **that name**. That leaves out
+one thing a later reading depends on (#3494):
+
+```c
+typedef struct shape Shape;                  /* D1: declares Shape, mentions the tag */
+struct shape { int width; };                 /* D2: completes the tag */
+_Static_assert(sizeof(Shape) == 4, "shape"); /* D3: lists Shape alone */
+```
+
+D2 changes the tag's hash and not `Shape`'s, so D3 had one hash in a unit
+whose `struct shape` is four bytes and in one whose `struct shape` is sixteen:
+the second unit skipped an assertion that fails there, and compiled. The same
+holds through any binding whose type mentions the tag: a function that returns
+a pointer to it (`sizeof(*make_shape())`), a typedef of the typedef, a struct
+with a member of it, and every `p->member` once function bodies are attested.
+
+The chain closes it before any reading, as the rest of the rule:
+
+- **The lists mark a completion.** A tag's entry takes a class bit
+  (`BUSTER_ATTESTED_COMPLETES`) where its body follows at its level, past
+  its attributes, or an enum's fixed type follows its name. A superset, and
+  the reader checks it like the declared names: each tag a reading completes
+  must be one its list marks, or the declaration is unlisted, and its unit
+  then teaches the memo nothing. A second bit (`BUSTER_ATTESTED_CLOSES`)
+  says the completion is the file scope's for sure: no parameter list comes
+  before it in the declaration (a tag defined in one has its scope), and it
+  is no anonymous bit-field's `enum E : 3`.
+- **A name is open** while a tag in what its declarations listed isn't
+  complete: a declaration that mentions a tag before any completion of it, or
+  lists an open name, makes the names it declares open (a bit of the name's
+  hash, `BUSTER_ATTESTED_OPEN`). The tag a declaration completes itself, and
+  its mentions in its own body (`struct node { struct node *next; }`), open
+  nothing. Open is kept once given, but for a tag that a declaration with
+  nothing else open completes for sure.
+- **Open names keep their listers**: each declaration that listed one while
+  it was open, or mentioned a tag before any declaration of it
+  (`check_attested_listers`). A declaration that lists no open name keeps
+  nothing, and tests one bit a listed name.
+- **At a completion**, every name declared by a declaration that listed the
+  tag, and by one that listed such a name, in turn, takes the completed tag's
+  new hash into its own, once (`check_attested_complete`: a walk over the
+  listers, each declaration and each name passed once a completion). The
+  declarations after the completion then hash what their readings depend on.
+  Those before it were read before it, and keep their hashes.
+
+Only a tag's completion acts at a distance. A redeclaration that changes a
+binding (an array's bound, a function's composite type, an attribute) declares
+the name itself, and the name's hash takes it as before.
+
+On musl's command the chain meets 952 completions of a tag that earlier
+declarations listed (0.7 a unit), which reach 15,275 names, from 37,316
+listers kept (28 a unit). Its memo learns 3,256 hashes where it learned 2,994,
+and 274,392 declarations hit where 274,654 did. Lua's 34 units over glibc's
+headers, which declare more through tags they complete later, meet 184
+completions that reach 6,909 names from 10,513 listers (309 a unit): 17,604
+declarations hit where 17,959 did (`measure-attested`, a container).
 
 ### Where it sits
 
@@ -329,7 +392,7 @@ no columns, and the passes after the walk read what the walk wrote.
 | --- | --- | --- |
 | lists | each identifier's class from kinds, roles and the brackets' nesting; the declarations' ranges | 64 tokens' masks at a time, with a stack for the nesting |
 | own hashes | each declaration's tokens, two an AES round, keyed | four declarations at a time |
-| chain | each declaration's semantic hash from its own and its names' current hashes; the memo's probe; its declared names' new hashes | source order |
+| chain | each declaration's semantic hash from its own and its names' current hashes; the memo's probe; its declared names' new hashes; a completed tag's hash into the names declared through it | source order |
 | reach | from the roots, by two cursors a name | a worklist |
 | marks | the skipped ranges' visit and ignored marks | 64 tokens at a time |
 
@@ -366,7 +429,13 @@ reach doesn't run.
   the names no token spells: a library function's prototype in a unit that
   spells only its builtin (`__builtin_memcpy`), and one with an asm label.
   For the lists: an enumerator a body names, and a tag first mentioned in a
-  prototype's return type. For the memo's silence: a declaration that warns
+  prototype's return type. For a tag's completion: two units that complete
+  the same tags otherwise (a struct, a struct in a cycle with another, an
+  enum, a struct named after its attribute), with assertions that list only
+  names declared through them (a typedef, a function's return type, a typedef
+  of the typedef, a member), each of which must be read where its tag's
+  completion is another, and a command whose second unit's assertions fail.
+  For the memo's silence: a declaration that warns
   (`int f();` under `-Wstrict-prototypes`), which every unit must report
   again. And the corpora as many-unit commands (musl, the libc corpus, Lua,
   `sqlite3.c` with `shell.c`, the compiler's own units), each unit's object
@@ -797,10 +866,22 @@ every token of the unit, skipped or not. Seven changes, each exact:
   over musl's 1,336 units and the glibc units' 512.
 - **The reader's system tokens take the levels the passes mapped**
   (`check_attested_token_levels`), 64 tokens at a time, instead of mapping the
-  preprocessor's levels again; the passes' map goes 16 tokens at a time.
-- **A body's list holds each name and class once**, so that the reach and the
-  events' test take a name once however often the body spells it (the first
-  entry, on both paths).
+  preprocessor's levels again; the passes' map goes 16 tokens at a time, and a
+  unit whose tokens are the output's one to one (`identity_sources`, nearly
+  every unit) takes the preprocessor's levels themselves (#2769).
+- **A function body's names make no list** (#2769). A definition is a root of
+  every unit and its hash is the lane's own, so what the passes take from a
+  body's names is by key, whichever bodies name it: the reach rises from the
+  last body that names a key (`CheckAttested.namings`, a store a name, the
+  last one standing) and falls from the first that may declare it
+  (`declarings`, the bodies' declared keys from the last definition back), and
+  the chain makes the name's hash the lane's own there, once; any later body
+  would leave every later declaration that lists the name a miss all the same.
+  The binding events find a body's names at the events' own tokens
+  (`check_attested_body_holds`), and only where those don't spell the name,
+  in the body's names marked (none in musl's or sqlite's commands: the
+  definition's own name is its declarator's list's). `--twins` tests every
+  event in a body by the marks and by a search of the body too.
 - **The chain fetches a name's state eight entries ahead**, and the lists'
   cache a slot four declarations ahead.
 - **The expressions' walk gives a skipped declaration's tokens no class**
@@ -1111,6 +1192,35 @@ symbol):
 
 The passes are what `sqlite3.c` still pays for its skip: the lists, the chain
 and the reach over its 710,061 tokens, about 2% of its user cycles.
+
+### The passes on a large unit (#2769)
+
+Main's profile of `-c sqlite3.c` with the memo warm put most of the passes'
+2.4% in its function bodies: each body's 147,602 identifiers listed and
+deduplicated by key, then walked one by one by the reach, the chain (each
+callee a declarer) and the events. A function body's names make no list now
+(the bullet in step 3's second part says how), and the rest each had a cost of
+its own: a `memcpy` call a name's and a literal's last bytes in their hashes
+(now the intern table's, `intern_hash_bytes`), a 16-lane gather a 16 tokens
+for the system levels (now the preprocessor's own, where the tokens are its
+output's one to one), and for a command of one source file, which keeps no
+lists' cache, a bounds pass and a loop of declarations before its walk (now
+the walk alone). On the 9700X (15 interleaved rounds; the record's
+`attested-bodies-by-key-2769-2026-11-23`), every build the same toolchain's:
+
+| `-c sqlite3.c` | main | #2769 |
+| --- | ---: | ---: |
+| the attested symbols' share of the user cycles | 2.38% | 1.39% |
+| … the issue's table's passes alone | 2.27% | 1.30% |
+| with the memo warm, M cycles | 564.8 | 561.1 |
+| with `--attested=off`, M cycles | 554.6 | 554.1 |
+
+musl's command on one lane is main's (2,805 and 2,779 M cycles with the skip).
+Every unit's hits, reach and file-scope lists are main's on musl's 1,336 units
+and `sqlite3.c` with `shell.c`, and every object and diagnostic is
+`--attested=off`'s. Short of #2769's half: the walk's scalar step a file-scope
+token with a part (about 95,000 on `sqlite3.c`), the chain's per-name work, and
+the own hashes and literals.
 
 ## Expected gains
 

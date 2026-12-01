@@ -31,15 +31,27 @@ struct IrOptimizeTest
     // Value numbering with memory's generated programs' and overflow fixture's results (ir_optimize_memory_test.c), in
     // order, frozen where the pass's vector path and its scalar twin agreed: with the default seed, which generates them.
     uint64_t memory_digest;
+    // test-ir-licm's: every fixture's moved function and counts by LICM's per-loop walk (ir_licm_test_fold), in order,
+    // frozen where the walk and its whole-function oracle agreed (#2979): with the default seed, which generates the chains.
+    // Refrozen for #3479's merge of equal values moved to one preheader (ir_licm_merge): without it the result is the
+    // earlier digest's, and only the generated loops of repeated values merge any (eight results), each verifying whole.
+    uint64_t licm_digest;
+    // The verified optimizer's results by ir_optimize_test_compare, in order, by its scalar passes, the ones #2924 kept:
+    // frozen while the vector passes were still beside them, with the default seed.
+    uint64_t optimize_digest;
+    uint64_t gvn_digest;
 };
 
 #define BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS UINT64_C(0xcbf29ce484222325)
-#define BUSTER_IR_OPTIMIZE_TEST_IF_CONVERT_DIGEST UINT64_C(0x08b48b9d3a2b7413)
-#define BUSTER_IR_OPTIMIZE_TEST_THREAD_DIGEST UINT64_C(0xdf6ed6b7ef142f23)
-#define BUSTER_IR_OPTIMIZE_TEST_SINK_DIGEST UINT64_C(0x9f4d956b5e0b38fc)
-#define BUSTER_IR_OPTIMIZE_TEST_UNROLL_DIGEST UINT64_C(0xc92a6941c51cf4e2)
+#define BUSTER_IR_OPTIMIZE_TEST_IF_CONVERT_DIGEST UINT64_C(0x75253a506ea076dd)
+#define BUSTER_IR_OPTIMIZE_TEST_THREAD_DIGEST UINT64_C(0x3eb6c488a41e3c42)
+#define BUSTER_IR_OPTIMIZE_TEST_SINK_DIGEST UINT64_C(0x63f6c4e655e9e7c8)
+#define BUSTER_IR_OPTIMIZE_TEST_UNROLL_DIGEST UINT64_C(0x2973ec359d5b4b06)
 #define BUSTER_IR_OPTIMIZE_TEST_SEED UINT64_C(139)
-#define BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST UINT64_C(0x5d860cd5f67a13ce)
+#define BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST UINT64_C(0x74c13bdafd078a9f)
+#define BUSTER_IR_OPTIMIZE_TEST_LICM_DIGEST UINT64_C(0x1634a695908084f9)
+#define BUSTER_IR_OPTIMIZE_TEST_GVN_DIGEST UINT64_C(0x1a6c715c7d33b026)
+#define BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST UINT64_C(0x292b130a5600b0e5)
 
 static void ir_optimize_test_expect(IrOptimizeTest* test, bool condition, const char* description)
 {
@@ -181,7 +193,6 @@ static void ir_optimize_test_fold_guards(IrOptimizeTest* test)
         uint64_t* left = (uint64_t*)((char*)mapping + 5 * page_size - count * sizeof(uint64_t));
         uint64_t* right = (uint64_t*)((char*)mapping + 7 * page_size - count * sizeof(uint64_t));
         uint64_t* scalar = (uint64_t*)((char*)mapping + 9 * page_size - count * sizeof(uint64_t));
-        uint64_t* vector = (uint64_t*)((char*)mapping + 11 * page_size - count * sizeof(uint64_t));
         for (uint32_t iteration = 0; iteration < 512; iteration += 1)
         {
             for (uint32_t i = 0; i < count; i += 1)
@@ -191,7 +202,6 @@ static void ir_optimize_test_fold_guards(IrOptimizeTest* test)
                 left[i] = ir_optimize_test_random(test);
                 right[i] = ir_optimize_test_random(test);
                 scalar[i] = UINT64_C(0xfedcba9876543210);
-                vector[i] = scalar[i];
             }
             IrOptimizeFoldBatch batch = {
                 .count = count,
@@ -202,10 +212,7 @@ static void ir_optimize_test_fold_guards(IrOptimizeTest* test)
                 .result = scalar,
             };
             const uint16_t active = iteration == 0 ? UINT16_MAX : ir_optimize_test_random(test);
-            const uint16_t scalar_folded = ir_optimize_fold_scalar(batch, active);
-            batch.result = vector;
-            const uint16_t vector_folded = ir_optimize_fold_vector(batch, active);
-            ir_optimize_test_expect(test, scalar_folded == vector_folded, "guarded scalar/vector fold masks");
+            const uint16_t scalar_folded = ir_optimize_fold_batch(batch, active);
             for (uint32_t i = 0; i < count; i += 1)
             {
                 uint64_t expected = UINT64_C(0xfedcba9876543210);
@@ -214,7 +221,7 @@ static void ir_optimize_test_fold_guards(IrOptimizeTest* test)
                 {
                     expected_folded = ir_optimize_test_fold_oracle(operation[i], width[i], left[i], right[i], &expected);
                 }
-                ir_optimize_test_expect(test, scalar[i] == vector[i] && vector[i] == expected && ((scalar_folded >> i) & 1) == expected_folded, "guarded folds and inactive stores");
+                ir_optimize_test_expect(test, scalar[i] == expected && ((scalar_folded >> i) & 1) == expected_folded, "guarded folds and inactive stores");
             }
         }
     }
@@ -223,7 +230,7 @@ static void ir_optimize_test_fold_guards(IrOptimizeTest* test)
         munmap(mapping, (uint64_t)page_size * 12);
     }
     const IrOptimizeFoldBatch invalid = { .count = BUSTER_IR_OPTIMIZE_BATCH + 1 };
-    ir_optimize_test_expect(test, ir_optimize_fold_scalar(invalid, UINT16_MAX) == 0 && ir_optimize_fold_vector(invalid, UINT16_MAX) == 0, "invalid count without column access");
+    ir_optimize_test_expect(test, ir_optimize_fold_batch(invalid, UINT16_MAX) == 0, "invalid count without column access");
 }
 
 static void ir_optimize_test_instruction(IrFunction* f, uint32_t i, uint8_t op, uint8_t type, uint32_t a, uint32_t b, uint32_t c)
@@ -422,16 +429,32 @@ struct IrOptimizeExecution
 
 // The fixtures' producer defines label k's symbol as BUSTER_IR_OPTIMIZE_TEST_LABEL + k (#131's labels).
 #define BUSTER_IR_OPTIMIZE_TEST_LABEL 64
+#define BUSTER_IR_OPTIMIZE_TEST_SYMBOLS 16
+
+// A read-only table a fixture's symbol names (#3298's switches of constants): a load whose address is the symbol's
+// (IR_SYMBOL_ADDR's value, the symbol in the high 32 bits) plus an offset inside `size` reads `bytes`.
+typedef struct IrOptimizeTestTable IrOptimizeTestTable;
+struct IrOptimizeTestTable
+{
+    const uint8_t* bytes;
+    uint64_t size;
+    uint32_t symbol;
+};
 
 // Independent bounded interpreter used only by the original fixtures. It does not use optimizer opcode tables,
-// use enumeration, lattice, CFG, or fold code. Integer arithmetic goes through the independent wide-C oracle.
-static IrOptimizeExecution ir_optimize_test_execute(const IrFunction* f, Arena* scratch, uint64_t parameter, uint64_t unspecified)
+// use enumeration, lattice, CFG, or fold code. Integer arithmetic goes through the independent wide-C oracle. `table`,
+// null for none, is a symbol's read-only bytes.
+static IrOptimizeExecution ir_optimize_test_execute_table(const IrFunction* f, Arena* scratch, uint64_t parameter, uint64_t unspecified, const IrOptimizeTestTable* table)
 {
     const uint64_t mark = scratch->length;
     uint64_t* values = arena_push_array(scratch, f->instruction_count, sizeof(uint64_t), _Alignof(uint64_t));
     uint64_t* phis = arena_push_array(scratch, f->instruction_count, sizeof(uint64_t), _Alignof(uint64_t));
     IrOptimizeExecution execution = { 0 };
-    uint8_t memory[256] = { 0 };
+    // Slot k's bytes are at k * 64 + 1 (IR_STACK_ADDR); SROA's roots fixture has 34 slots.
+    uint8_t memory[4096] = { 0 };
+    // A data symbol's bytes (#2826): symbol k below BUSTER_IR_OPTIMIZE_TEST_SYMBOLS has 32 of its own at its address,
+    // k << 32 (a label's symbol, from BUSTER_IR_OPTIMIZE_TEST_LABEL, has none).
+    uint8_t symbol_memory[BUSTER_IR_OPTIMIZE_TEST_SYMBOLS * 32] = { 0 };
     uint32_t block = 0;
     uint32_t predecessor = BUSTER_IR_NONE;
     bool active = f->block_count != 0 && values != 0 && phis != 0;
@@ -502,6 +525,8 @@ static IrOptimizeExecution ir_optimize_test_execute(const IrFunction* f, Arena* 
                 case IR_UREM: operation = IROPT_FOLD_UREM; break;
                 case IR_NEG: value = -values[a]; break;
                 case IR_NOT: value = ~values[a]; break;
+                // A floating negation's sign bit (#2842's if-conversion moves it): the IR's values are bits.
+                case IR_FNEG: value = values[a] ^ (UINT64_C(1) << (ir_type_bits[f->type[i]] - 1)); break;
                 case IR_TRUNC:
                 case IR_ZEXT:
                 case IR_BITCAST:
@@ -513,6 +538,33 @@ static IrOptimizeExecution ir_optimize_test_execute(const IrFunction* f, Arena* 
                     const __int128 modulus = (__int128)1 << width;
                     const __int128 signed_value = values[a] >= modulus / 2 ? (__int128)values[a] - modulus : (__int128)values[a];
                     value = (uint64_t)signed_value;
+                } break;
+                case IR_SITOFP:
+                case IR_UITOFP:
+                {
+                    const uint32_t width = ir_type_bits[f->type[a]];
+                    if (width > 64 || (f->type[i] != IR_F32 && f->type[i] != IR_F64))
+                    {
+                        execution.status = 4;
+                        folded = false;
+                    }
+                    else
+                    {
+                        const __int128 modulus = (__int128)1 << width;
+                        const int64_t signed_value = (int64_t)(values[a] >= modulus / 2 ? (__int128)values[a] - modulus : (__int128)values[a]);
+                        if (f->type[i] == IR_F32)
+                        {
+                            const float number = op == IR_SITOFP ? (float)signed_value : (float)values[a];
+                            uint32_t bits = 0;
+                            memcpy(&bits, &number, sizeof(bits));
+                            value = bits;
+                        }
+                        else
+                        {
+                            const double number = op == IR_SITOFP ? (double)signed_value : (double)values[a];
+                            memcpy(&value, &number, sizeof(value));
+                        }
+                    }
                 } break;
                 case IR_ICMP:
                 {
@@ -547,14 +599,24 @@ static IrOptimizeExecution ir_optimize_test_execute(const IrFunction* f, Arena* 
                 {
                     const uint64_t address = values[a];
                     const uint32_t bytes = (ir_type_bits[op == IR_LOAD ? f->type[i] : f->type[b]] + 7) / 8;
-                    folded = address != 0 && address - 1 <= sizeof(memory) && bytes <= sizeof(memory) - (address - 1);
-                    if (folded)
+                    const uint64_t offset = address - ((uint64_t)(table != NULL ? table->symbol : 0) << 32);
+                    const bool tabled = op == IR_LOAD && table != NULL && offset < table->size && bytes <= table->size - offset;
+                    for (uint32_t byte = 0; tabled && byte < bytes; byte += 1)
+                    {
+                        value |= (uint64_t)table->bytes[offset + byte] << (byte * 8);
+                    }
+                    const uint64_t symbol = address >> 32;
+                    const uint64_t within = address & UINT32_MAX;
+                    const bool symbolic = !tabled && symbol != 0 && symbol < BUSTER_IR_OPTIMIZE_TEST_SYMBOLS && within + bytes <= 32;
+                    folded = tabled || symbolic || (address != 0 && address - 1 <= sizeof(memory) && bytes <= sizeof(memory) - (address - 1));
+                    uint8_t* bank = !folded || tabled ? NULL : symbolic ? symbol_memory + symbol * 32 + within : memory + address - 1;
+                    if (folded && !tabled)
                     {
                         if (op == IR_STORE)
                         {
                             for (uint32_t byte = 0; byte < bytes; byte += 1)
                             {
-                                memory[address - 1 + byte] = values[b] >> (byte * 8);
+                                bank[byte] = values[b] >> (byte * 8);
                             }
                             execution.effects = execution.effects * 65537 + address * 17 + values[b];
                         }
@@ -562,7 +624,7 @@ static IrOptimizeExecution ir_optimize_test_execute(const IrFunction* f, Arena* 
                         {
                             for (uint32_t byte = 0; byte < bytes; byte += 1)
                             {
-                                value |= (uint64_t)memory[address - 1 + byte] << (byte * 8);
+                                value |= (uint64_t)bank[byte] << (byte * 8);
                             }
                             if ((f->flags[i] & BUSTER_IR_VOLATILE) != 0)
                             {
@@ -663,43 +725,42 @@ static IrOptimizeExecution ir_optimize_test_execute(const IrFunction* f, Arena* 
     return execution;
 }
 
-static void ir_optimize_test_compare(IrOptimizeTest* test, const IrFunction* f, Arena* vector_arena, Arena* scalar_arena, Arena* scratch, uint32_t passes)
+static IrOptimizeExecution ir_optimize_test_execute(const IrFunction* f, Arena* scratch, uint64_t parameter, uint64_t unspecified)
 {
-    const uint64_t vm = vector_arena->length;
-    const uint64_t sm = scalar_arena->length;
+    return ir_optimize_test_execute_table(f, scratch, parameter, unspecified, NULL);
+}
+
+static void ir_optimize_test_compare(IrOptimizeTest* test, const IrFunction* f, Arena* output, Arena* scratch, uint32_t passes)
+{
+    const uint64_t om = output->length;
     const uint64_t tm = scratch->length;
     IrOptimizeOptions options = ir_optimize_options();
     options.passes = passes;
-    options.path = BUSTER_IR_OPTIMIZE_VECTOR;
-    IrOptimizeResult vector = { 0 };
-    IrOptimizeResult scalar = { 0 };
-    const IrCheck vc = ir_optimize(f, vector_arena, scratch, options, &vector);
-    options.path = BUSTER_IR_OPTIMIZE_SCALAR;
-    const IrCheck sc = ir_optimize(f, scalar_arena, scratch, options, &scalar);
-    if ((vc.error != IR_OK || sc.error != IR_OK) && test->failures < 8)
+    IrOptimizeResult result = { 0 };
+    const IrCheck check = ir_optimize(f, output, scratch, options, &result);
+    if (check.error != IR_OK && test->failures < 8)
     {
-        fprintf(stderr, "ir-optimize: vector error=%u at=%u detail=%u, scalar error=%u at=%u detail=%u passes=%u\n", vc.error, vc.instruction, vc.detail, sc.error, sc.instruction, sc.detail, passes);
+        fprintf(stderr, "ir-optimize: error=%u at=%u detail=%u passes=%u\n", check.error, check.instruction, check.detail, passes);
     }
-    ir_optimize_test_expect(test, vc.error == IR_OK && sc.error == IR_OK, "optimizers accept constructed SSA");
+    ir_optimize_test_expect(test, check.error == IR_OK, "optimizers accept constructed SSA");
     ir_optimize_test_expect(test, scratch->length == tm, "optimization restores scratch");
-    if (vc.error == IR_OK && sc.error == IR_OK)
+    if (check.error == IR_OK)
     {
-        ir_optimize_test_expect(test, ir_optimize_test_equal(&vector.function, &scalar.function), "exact vector/worklist rewritten IR agreement");
         for (uint32_t trial = 0; trial < 9; trial += 1)
         {
             const uint64_t parameter = trial == 8 ? UINT64_MAX : trial;
             const IrOptimizeExecution before = ir_optimize_test_execute(f, scratch, parameter, trial & 1);
-            const IrOptimizeExecution after = ir_optimize_test_execute(&vector.function, scratch, parameter, trial & 1);
+            const IrOptimizeExecution after = ir_optimize_test_execute(&result.function, scratch, parameter, trial & 1);
             ir_optimize_test_expect(test, before.status != 4 && before.status == after.status && before.effects == after.effects && (before.status != 1 || before.value == after.value), "independent execution, effects and faults preserved");
         }
-        arena_pop_to(scalar_arena, sm);
-        options.path = BUSTER_IR_OPTIMIZE_VECTOR;
-        options.sweep_limit = 0;
-        const IrCheck fallback = ir_optimize(f, scalar_arena, scratch, options, &scalar);
-        ir_optimize_test_expect(test, fallback.error == IR_OK && ir_optimize_test_equal(&vector.function, &scalar.function), "forced worklist completion is exact");
+        ir_optimize_test_fold_function(&test->optimize_digest, &result.function);
+        const uint64_t counts[] = { result.folded, result.removed_instructions, result.removed_blocks, result.merged_blocks, result.forwarded_loads };
+        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(counts); k += 1)
+        {
+            ir_optimize_test_fold(&test->optimize_digest, counts[k]);
+        }
     }
-    arena_pop_to(vector_arena, vm);
-    arena_pop_to(scalar_arena, sm);
+    arena_pop_to(output, om);
 }
 
 static bool ir_optimize_test_diamond(Arena* arena, IrFunction* f, uint32_t kind)
@@ -984,7 +1045,7 @@ static void ir_optimize_test_joins(IrOptimizeTest* test, Arena* input, Arena* ve
             // The three passes' masks, each also with the merges (#139).
             for (uint32_t passes = 0; created && passes < 16; passes += 1)
             {
-                ir_optimize_test_compare(test, &function, vector, scalar, scratch, (passes & 7) | ((passes & 8) != 0 ? BUSTER_IR_OPTIMIZE_MERGE : 0));
+                ir_optimize_test_compare(test, &function, vector, scratch, (passes & 7) | ((passes & 8) != 0 ? BUSTER_IR_OPTIMIZE_MERGE : 0));
             }
             arena_pop_to(input, 0);
         }
@@ -992,11 +1053,10 @@ static void ir_optimize_test_joins(IrOptimizeTest* test, Arena* input, Arena* ve
         IrFunction function = { 0 };
         const bool created = ir_optimize_test_chain(input, &function, arms, kind);
         ir_optimize_test_expect(test, created, "long join chain fixture allocation");
-        for (uint32_t path = BUSTER_IR_OPTIMIZE_VECTOR; created && path <= BUSTER_IR_OPTIMIZE_SCALAR; path += 1)
+        if (created)
         {
             const uint64_t mark = vector->length;
-            IrOptimizeOptions options = ir_optimize_options();
-            options.path = path;
+            const IrOptimizeOptions options = ir_optimize_options();
             IrOptimizeResult result = { 0 };
             const IrCheck check = ir_optimize(&function, vector, scratch, options, &result);
             ir_optimize_test_expect(test, check.error == IR_OK, "long join chain optimizes");
@@ -1020,8 +1080,7 @@ static void ir_optimize_test_joins(IrOptimizeTest* test, Arena* input, Arena* ve
 static void ir_optimize_test_threading(IrOptimizeTest* test, Arena* scratch)
 {
     uint32_t direct[129];
-    uint32_t scalar[129];
-    uint32_t vector[129];
+    uint32_t targets[129];
     const uint64_t mark = scratch->length;
     for (uint32_t count = 0; count <= 129; count += 1)
     {
@@ -1031,9 +1090,8 @@ static void ir_optimize_test_threading(IrOptimizeTest* test, Arena* scratch)
             {
                 direct[i] = trial == 0 ? (i + 1) % count : trial == 1 ? count - 1 : ir_optimize_test_random(test) % count;
             }
-            const bool a = ir_optimize_thread_targets(scratch, direct, count, scalar, true);
-            const bool b = ir_optimize_thread_targets(scratch, direct, count, vector, false);
-            ir_optimize_test_expect(test, a && b && scratch->length == mark && memcmp(scalar, vector, count * sizeof(uint32_t)) == 0, "functional CFG scalar/vector canonical cycles");
+            const bool threaded = ir_optimize_thread_targets(scratch, direct, count, targets);
+            ir_optimize_test_expect(test, threaded && scratch->length == mark, "functional CFG targets restore scratch");
             for (uint32_t i = 0; i < count; i += 1)
             {
                 uint32_t node = i;
@@ -1047,7 +1105,7 @@ static void ir_optimize_test_threading(IrOptimizeTest* test, Arena* scratch)
                     node = direct[node];
                     minimum = node < minimum ? node : minimum;
                 }
-                ir_optimize_test_expect(test, vector[i] == minimum, "jump threading versus independent orbit traversal");
+                ir_optimize_test_expect(test, targets[i] == minimum, "jump threading versus independent orbit traversal");
             }
         }
     }
@@ -1108,16 +1166,7 @@ static void ir_optimize_test_limits(IrOptimizeTest* test, Arena* input, Arena* o
         f.op[2] = IR_SHL;
         f.constants[0] = (IrConstant){ .low = 128 };
         f.constants[1] = (IrConstant){ .low = 256 };
-        Arena reference = arena_reserve(1ull << 20);
-        if (reference.base != 0)
-        {
-            ir_optimize_test_compare(test, &f, output, &reference, scratch, 7);
-        }
-        else
-        {
-            ir_optimize_test_expect(test, false, "mixed-width fixture arena");
-        }
-        arena_release(&reference);
+        ir_optimize_test_compare(test, &f, output, scratch, 7);
     }
     arena_pop_to(input, 0);
 }
@@ -1144,19 +1193,15 @@ static void ir_optimize_test_entry_phi(IrOptimizeTest* test, Arena* input, Arena
         ir_optimize_test_expect(test, verified.error == IR_ERROR_PHI && verified.instruction == 0, "shared IR rejects phi with unreachable entry predecessor");
         for (uint32_t passes = 0; passes < 32; passes += 1)
         {
-            for (uint32_t scalar = 0; scalar < 2; scalar += 1)
-            {
-                const uint64_t om = output->length;
-                const uint64_t sm = scratch->length;
-                IrOptimizeOptions options = ir_optimize_options();
-                options.passes = passes;
-                options.path = scalar != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
-                IrOptimizeResult result = { .folded = 139 };
-                const IrOptimizeResult saved = result;
-                const IrCheck check = ir_optimize(&f, output, scratch, options, &result);
-                ir_optimize_test_expect(test, check.error == IR_ERROR_PHI && check.instruction == 0 && output->length == om && scratch->length == sm && memcmp(&result, &saved, sizeof(result)) == 0, "entry phi explicitly refused without output mutation for every pass mask");
-                ir_optimize_test_expect(test, f.op[0] == IR_PHI && f.b[0] == 1 && f.extra[0] == 1 && f.extra[1] == 2, "entry phi input remains intact");
-            }
+            const uint64_t om = output->length;
+            const uint64_t sm = scratch->length;
+            IrOptimizeOptions options = ir_optimize_options();
+            options.passes = passes;
+            IrOptimizeResult result = { .folded = 139 };
+            const IrOptimizeResult saved = result;
+            const IrCheck check = ir_optimize(&f, output, scratch, options, &result);
+            ir_optimize_test_expect(test, check.error == IR_ERROR_PHI && check.instruction == 0 && output->length == om && scratch->length == sm && memcmp(&result, &saved, sizeof(result)) == 0, "entry phi explicitly refused without output mutation for every pass mask");
+            ir_optimize_test_expect(test, f.op[0] == IR_PHI && f.b[0] == 1 && f.extra[0] == 1 && f.extra[1] == 2, "entry phi input remains intact");
         }
     }
     arena_pop_to(input, 0);
@@ -1339,13 +1384,12 @@ static void ir_optimize_test_records(IrOptimizeTest* test, Arena* input, Arena* 
         ir_optimize_test_expect(test, created && ir_verify(&f, scratch, 0).error == IR_OK, "labels and ABI records fixtures verify");
         for (uint32_t passes = 0; created && passes < 64; passes += 1)
         {
-            ir_optimize_test_compare(test, &f, vector, scalar, scratch, passes);
+            ir_optimize_test_compare(test, &f, vector, scratch, passes);
         }
-        for (uint32_t path = 0; created && path < 2; path += 1)
+        if (created)
         {
             const uint64_t mark = vector->length;
             IrOptimizeOptions options = ir_optimize_options();
-            options.path = path != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
             IrOptimizeResult result = { 0 };
             const IrCheck check = ir_optimize(&f, vector, scratch, options, &result);
             const IrFunction* out = &result.function;
@@ -1505,10 +1549,67 @@ static uint32_t ir_optimize_test_identities_left(const IrFunction* f)
     return count;
 }
 
-// #2554's identities through every pass mask with and without BUSTER_IR_OPTIMIZE_IDENTITY (both twins, executed), then
-// their shapes: with it, the thirteen identities are gone and their users read their operands (the call's argument and
-// the phi's input from b0 are the first parameter itself, the extension's the second), and the subtraction from zero, the
-// shift by three and the and with one stay; without it, all thirteen are still there.
+static void ir_optimize_test_identity_masks(IrOptimizeTest* test)
+{
+    const long page = sysconf(_SC_PAGESIZE);
+    uint8_t* storage = page > 0 ? mmap(NULL, (uint64_t)page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
+    const bool guarded = storage != MAP_FAILED && mprotect(storage + page, (uint64_t)page, PROT_NONE) == 0;
+    ir_optimize_test_expect(test, guarded, "identity candidate mask guard page setup");
+    if (guarded)
+    {
+        ir_optimize_test_expect(test, ir_optimize_identity_candidates(storage + page, 0) == 0, "an empty identity packet reads no bytes");
+        for (uint32_t width = 1; width <= 64; width += 1)
+        {
+            uint8_t* operations = storage + page - width;
+            const uint64_t active = UINT64_MAX >> (64 - width);
+            for (uint32_t op = 0; op < BUSTER_IR_OP_TABLE; op += 1)
+            {
+                memset(operations, (int)op, width);
+                const uint64_t expected = ir_optimize_identity_kinds[op] != 0 ? active : 0;
+                ir_optimize_test_expect(test, ir_optimize_identity_candidates(operations, width) == expected,
+                                        "identity lookup matches every opcode's descriptor at a guarded packet end");
+            }
+        }
+    }
+    if (storage != MAP_FAILED)
+    {
+        munmap(storage, (uint64_t)page * 2);
+    }
+}
+
+// An identity at each place of a 64-instruction batch of candidates: a chain of additions of a parameter whose link
+// `at` adds a zero instead, which the identities forward and dead-code removal then drops with the zero.
+static void ir_optimize_test_identity_places(IrOptimizeTest* test, Arena* input, Arena* output, Arena* scratch)
+{
+    for (uint32_t at = 2; at < 66; at += 1)
+    {
+        static char text[8192];
+        int length = snprintf(text, sizeof(text), "function (i64) -> i64 {\nb0:\n  %%0 = param.i64 0\n  %%1 = const.i64 0x00000000000000000000000000000000\n");
+        for (uint32_t k = 2; k < 67 && length > 0 && (size_t)length < sizeof(text); k += 1)
+        {
+            length += snprintf(text + length, sizeof(text) - (size_t)length, "  %%%u = add.i64 %%%u, %%%u\n", k, k - 1 == 1 ? 0 : k - 1, k == at ? 1 : 0);
+        }
+        length += snprintf(text + length, sizeof(text) - (size_t)length, "  %%67 = ret.void %%66\n}\n");
+        const uint64_t input_mark = input->length;
+        const uint64_t output_mark = output->length;
+        IrFunction f = { 0 };
+        const IrParseResult parsed = ir_parse((String8){ .pointer = text, .length = (uint64_t)length }, input, scratch, &f);
+        bool ok = parsed.error == IR_PARSE_OK && parsed.check.error == IR_OK;
+        if (ok)
+        {
+            IrOptimizeOptions options = ir_optimize_options();
+            options.passes |= BUSTER_IR_OPTIMIZE_IDENTITY;
+            IrOptimizeResult result = { 0 };
+            ok = ir_optimize(&f, output, scratch, options, &result).error == IR_OK && result.function.instruction_count == f.instruction_count - 2;
+        }
+        ir_optimize_test_expect(test, ok, "an identity at every place of a candidates' batch is forwarded");
+        arena_pop_to(output, output_mark);
+        arena_pop_to(input, input_mark);
+    }
+}
+
+// Execute #2554's fixtures with and without BUSTER_IR_OPTIMIZE_IDENTITY. With it, thirteen identities forward their
+// operands to the call, phi and extension. The subtraction from zero, shift by three and and with one stay.
 static void ir_optimize_test_identities(IrOptimizeTest* test, Arena* input, Arena* vector, Arena* scalar, Arena* scratch)
 {
     IrFunction f = { 0 };
@@ -1517,51 +1618,47 @@ static void ir_optimize_test_identities(IrOptimizeTest* test, Arena* input, Aren
     ir_optimize_test_expect(test, created && ir_optimize_test_identities_left(&f) == 13, "identities fixture has its thirteen identities");
     for (uint32_t passes = 0; created && passes < 64; passes += 1)
     {
-        ir_optimize_test_compare(test, &f, vector, scalar, scratch, passes);
+        ir_optimize_test_compare(test, &f, vector, scratch, passes);
     }
     for (uint32_t identity = 0; created && identity < 2; identity += 1)
     {
-        for (uint32_t path = 0; path < 2; path += 1)
+        const uint64_t mark = vector->length;
+        IrOptimizeOptions options = ir_optimize_options();
+        options.passes |= identity != 0 ? BUSTER_IR_OPTIMIZE_IDENTITY : 0;
+        IrOptimizeResult result = { 0 };
+        const IrCheck check = ir_optimize(&f, vector, scratch, options, &result);
+        const IrFunction* out = &result.function;
+        bool expected = check.error == IR_OK;
+        if (expected && identity != 0)
         {
-            const uint64_t mark = vector->length;
-            IrOptimizeOptions options = ir_optimize_options();
-            options.passes |= identity != 0 ? BUSTER_IR_OPTIMIZE_IDENTITY : 0;
-            options.path = path != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
-            IrOptimizeResult result = { 0 };
-            const IrCheck check = ir_optimize(&f, vector, scratch, options, &result);
-            const IrFunction* out = &result.function;
-            bool expected = check.error == IR_OK;
-            if (expected && identity != 0)
+            uint32_t parameters[2] = { BUSTER_IR_NONE, BUSTER_IR_NONE };
+            uint32_t call = BUSTER_IR_NONE;
+            uint32_t phi = BUSTER_IR_NONE;
+            uint32_t extension = BUSTER_IR_NONE;
+            uint32_t counts[IR_OP_COUNT] = { 0 };
+            for (uint32_t i = 0; i < out->instruction_count; i += 1)
             {
-                uint32_t parameters[2] = { BUSTER_IR_NONE, BUSTER_IR_NONE };
-                uint32_t call = BUSTER_IR_NONE;
-                uint32_t phi = BUSTER_IR_NONE;
-                uint32_t extension = BUSTER_IR_NONE;
-                uint32_t counts[IR_OP_COUNT] = { 0 };
-                for (uint32_t i = 0; i < out->instruction_count; i += 1)
+                if (out->op[i] == IR_PARAM && out->a[i] < 2)
                 {
-                    if (out->op[i] == IR_PARAM && out->a[i] < 2)
-                    {
-                        parameters[out->a[i]] = i;
-                    }
-                    call = out->op[i] == IR_CALL ? i : call;
-                    phi = out->op[i] == IR_PHI ? i : phi;
-                    extension = out->op[i] == IR_ZEXT ? i : extension;
-                    counts[out->op[i]] += 1;
+                    parameters[out->a[i]] = i;
                 }
-                expected = ir_optimize_test_identities_left(out) == 0 && counts[IR_SHL] == 1 && counts[IR_LSHR] == 0 && counts[IR_ASHR] == 0 && counts[IR_SUB] == 1 && counts[IR_MUL] == 0 &&
-                           counts[IR_UDIV] == 0 && counts[IR_SDIV] == 0 && counts[IR_AND] == 1 && counts[IR_OR] == 0 && counts[IR_XOR] == 0 && parameters[0] != BUSTER_IR_NONE &&
-                           parameters[1] != BUSTER_IR_NONE && call != BUSTER_IR_NONE && phi != BUSTER_IR_NONE && extension != BUSTER_IR_NONE &&
-                           out->extra[out->calls[out->b[call]].argument_first] == parameters[0] && out->a[extension] == parameters[1] && out->b[phi] == 2 &&
-                           (out->extra[out->a[phi] + 1] == parameters[0] || out->extra[out->a[phi] + 3] == parameters[0]);
+                call = out->op[i] == IR_CALL ? i : call;
+                phi = out->op[i] == IR_PHI ? i : phi;
+                extension = out->op[i] == IR_ZEXT ? i : extension;
+                counts[out->op[i]] += 1;
             }
-            else if (expected)
-            {
-                expected = ir_optimize_test_identities_left(out) == 13;
-            }
-            ir_optimize_test_expect(test, expected, identity != 0 ? "identities forward their operands to calls, extensions, additions and phis" : "identities stay without the option");
-            arena_pop_to(vector, mark);
+            expected = ir_optimize_test_identities_left(out) == 0 && counts[IR_SHL] == 1 && counts[IR_LSHR] == 0 && counts[IR_ASHR] == 0 && counts[IR_SUB] == 1 && counts[IR_MUL] == 0 &&
+                       counts[IR_UDIV] == 0 && counts[IR_SDIV] == 0 && counts[IR_AND] == 1 && counts[IR_OR] == 0 && counts[IR_XOR] == 0 && parameters[0] != BUSTER_IR_NONE &&
+                       parameters[1] != BUSTER_IR_NONE && call != BUSTER_IR_NONE && phi != BUSTER_IR_NONE && extension != BUSTER_IR_NONE &&
+                       out->extra[out->calls[out->b[call]].argument_first] == parameters[0] && out->a[extension] == parameters[1] && out->b[phi] == 2 &&
+                       (out->extra[out->a[phi] + 1] == parameters[0] || out->extra[out->a[phi] + 3] == parameters[0]);
         }
+        else if (expected)
+        {
+            expected = ir_optimize_test_identities_left(out) == 13;
+        }
+        ir_optimize_test_expect(test, expected, identity != 0 ? "identities forward their operands to calls, extensions, additions and phis" : "identities stay without the option");
+        arena_pop_to(vector, mark);
     }
     arena_pop_to(input, 0);
 }
@@ -1597,11 +1694,9 @@ static void ir_optimize_test_vector_compares(IrOptimizeTest* test, Arena* input,
         f.flags[7] = IR_SIMD_LANE_I16;
         ir_optimize_test_instruction(&f, 8, IR_RET, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
         ir_optimize_test_expect(test, ir_verify(&f, scratch, 0).error == IR_OK, "vector comparisons fixture verifies");
-        for (uint32_t path = 0; path < 2; path += 1)
         {
             const uint64_t mark = output->length;
             IrOptimizeOptions options = ir_optimize_options();
-            options.path = path != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
             IrOptimizeResult result = { 0 };
             const IrCheck check = ir_optimize(&f, output, scratch, options, &result);
             const IrFunction* out = &result.function;
@@ -1615,8 +1710,7 @@ static void ir_optimize_test_vector_compares(IrOptimizeTest* test, Arena* input,
                 additions += out->op[i] == IR_FADD ? 1 : out->op[i] == IR_ADD ? 16 : 0;
             }
             ir_optimize_test_expect(test, check.error == IR_OK && floating == 2 && integer == 0 && additions == 1,
-                                    path == 0 ? "the vector path keeps an unused floating comparison and drops an integer one" :
-                                                "the scalar path keeps an unused floating comparison and drops an integer one");
+                                    "the optimizer keeps an unused floating comparison and drops an integer one");
             arena_pop_to(output, mark);
         }
     }
@@ -1676,10 +1770,9 @@ static void ir_optimize_test_debug_bindings(IrOptimizeTest* test, Arena* input, 
         ready = ir_debug_create(input, &function, &seed);
     }
     ir_optimize_test_expect(test, ready, "source assignment optimizer fixture allocated");
-    for (uint32_t path = 0; ready && path < 2; path += 1)
+    if (ready)
     {
         IrOptimizeOptions options = ir_optimize_options();
-        options.path = path != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
         IrOptimizeResult described = { 0 };
         IrOptimizeResult plain = { 0 };
         IrFunction plain_input = function;
@@ -1722,12 +1815,11 @@ static void ir_optimize_test_merges(IrOptimizeTest* test, Arena* input, Arena* v
         IrFunction f = { 0 };
         const bool created = ir_optimize_test_diamond(input, &f, kind);
         ir_optimize_test_expect(test, created, "merge diamond fixture allocation");
-        for (uint32_t run = 0; created && run < 4; run += 1)
+        for (uint32_t run = 0; created && run < 2; run += 1)
         {
             const bool sccp = (run & 1) != 0;
             IrOptimizeOptions options = ir_optimize_options();
             options.passes = (sccp ? BUSTER_IR_OPTIMIZE_SCCP : 0) | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG | BUSTER_IR_OPTIMIZE_MERGE;
-            options.path = (run & 2) != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
             const uint64_t mark = vector->length;
             IrOptimizeResult result = { 0 };
             const IrCheck check = ir_optimize(&f, vector, scratch, options, &result);
@@ -1787,13 +1879,12 @@ static void ir_optimize_test_merges(IrOptimizeTest* test, Arena* input, Arena* v
         ir_optimize_test_expect(test, built && ir_verify(&join, scratch, 0).error == IR_OK, "merged identity join fixture verifies");
         for (uint32_t passes = 0; built && passes < 64; passes += 1)
         {
-            ir_optimize_test_compare(test, &join, vector, scalar, scratch, passes);
+            ir_optimize_test_compare(test, &join, vector, scratch, passes);
         }
-        for (uint32_t path = 0; built && path < 2; path += 1)
+        if (built)
         {
             IrOptimizeOptions options = ir_optimize_options();
             options.passes = BUSTER_IR_OPTIMIZE_PASSES;
-            options.path = path != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
             const uint64_t mark = vector->length;
             IrOptimizeResult result = { 0 };
             const IrCheck check = ir_optimize(&join, vector, scratch, options, &result);
@@ -1821,11 +1912,10 @@ static void ir_optimize_test_merges(IrOptimizeTest* test, Arena* input, Arena* v
         ready = ir_debug_create(input, &chain, &seed);
     }
     ir_optimize_test_expect(test, ready, "merge chain fixture allocated");
-    for (uint32_t run = 0; ready && run < 4; run += 1)
+    for (uint32_t run = 0; ready && run < 2; run += 1)
     {
         IrOptimizeOptions options = ir_optimize_options();
         options.passes = (run & 1) != 0 ? BUSTER_IR_OPTIMIZE_MERGE : BUSTER_IR_OPTIMIZE_CFG | BUSTER_IR_OPTIMIZE_MERGE;
-        options.path = (run & 2) != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
         const uint64_t vm = vector->length;
         const uint64_t sm = scalar->length;
         IrOptimizeResult described = { 0 };
@@ -1873,10 +1963,9 @@ static void ir_optimize_test_debug_blocks(IrOptimizeTest* test, Arena* input, Ar
         ready = ir_debug_create(input, &function, &seed);
     }
     ir_optimize_test_expect(test, ready, "source-region block threading fixture allocated");
-    for (uint32_t path = 0; ready && path < 2; path += 1)
+    if (ready)
     {
         IrOptimizeOptions options = ir_optimize_options();
-        options.path = path != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
         IrOptimizeResult described = { 0 };
         IrOptimizeResult plain = { 0 };
         IrFunction control = function;
@@ -1915,7 +2004,7 @@ static void ir_optimize_test_ir(IrOptimizeTest* test)
             ir_optimize_test_expect(test, created, "diamond fixture allocation");
             for (uint32_t passes = 0; created && passes < 64; passes += 1)
             {
-                ir_optimize_test_compare(test, &function, &vector, &scalar, &scratch, passes);
+                ir_optimize_test_compare(test, &function, &vector, &scratch, passes);
             }
             arena_pop_to(&input, 0);
         }
@@ -1924,7 +2013,7 @@ static void ir_optimize_test_ir(IrOptimizeTest* test)
         ir_optimize_test_expect(test, loop_created, "loop fixture allocation");
         for (uint32_t passes = 0; loop_created && passes < 64; passes += 1)
         {
-            ir_optimize_test_compare(test, &loop, &vector, &scalar, &scratch, passes);
+            ir_optimize_test_compare(test, &loop, &vector, &scratch, passes);
         }
         arena_pop_to(&input, 0);
         for (uint32_t kind = 0; kind < 2; kind += 1)
@@ -1934,7 +2023,7 @@ static void ir_optimize_test_ir(IrOptimizeTest* test)
             ir_optimize_test_expect(test, effects_created, "effects fixture allocation");
             for (uint32_t passes = 0; effects_created && passes < 64; passes += 1)
             {
-                ir_optimize_test_compare(test, &effects, &vector, &scalar, &scratch, passes);
+                ir_optimize_test_compare(test, &effects, &vector, &scratch, passes);
             }
             arena_pop_to(&input, 0);
             IrFunction switch_function = { 0 };
@@ -1942,7 +2031,7 @@ static void ir_optimize_test_ir(IrOptimizeTest* test)
             ir_optimize_test_expect(test, switch_created, "switch fixture allocation");
             for (uint32_t passes = 0; switch_created && passes < 64; passes += 1)
             {
-                ir_optimize_test_compare(test, &switch_function, &vector, &scalar, &scratch, passes);
+                ir_optimize_test_compare(test, &switch_function, &vector, &scratch, passes);
             }
             arena_pop_to(&input, 0);
             IrFunction jumps = { 0 };
@@ -1950,16 +2039,18 @@ static void ir_optimize_test_ir(IrOptimizeTest* test)
             ir_optimize_test_expect(test, jumps_created, "jump chain fixture allocation");
             if (jumps_created)
             {
-                ir_optimize_test_compare(test, &jumps, &vector, &scalar, &scratch, 7);
-                ir_optimize_test_compare(test, &jumps, &vector, &scalar, &scratch, 15);
-                ir_optimize_test_compare(test, &jumps, &vector, &scalar, &scratch, 7 | BUSTER_IR_OPTIMIZE_MERGE);
-                ir_optimize_test_compare(test, &jumps, &vector, &scalar, &scratch, 15 | BUSTER_IR_OPTIMIZE_MERGE);
+                ir_optimize_test_compare(test, &jumps, &vector, &scratch, 7);
+                ir_optimize_test_compare(test, &jumps, &vector, &scratch, 15);
+                ir_optimize_test_compare(test, &jumps, &vector, &scratch, 7 | BUSTER_IR_OPTIMIZE_MERGE);
+                ir_optimize_test_compare(test, &jumps, &vector, &scratch, 15 | BUSTER_IR_OPTIMIZE_MERGE);
             }
             arena_pop_to(&input, 0);
         }
         ir_optimize_test_threading(test, &scratch);
         ir_optimize_test_records(test, &input, &vector, &scalar, &scratch);
         ir_optimize_test_identities(test, &input, &vector, &scalar, &scratch);
+        ir_optimize_test_identity_places(test, &input, &vector, &scratch);
+        ir_optimize_test_identity_masks(test);
         ir_optimize_test_vector_compares(test, &input, &vector, &scratch);
         ir_optimize_test_debug_bindings(test, &input, &vector, &scalar, &scratch);
         ir_optimize_test_debug_blocks(test, &input, &vector, &scalar, &scratch);
@@ -1973,8 +2064,8 @@ static void ir_optimize_test_ir(IrOptimizeTest* test)
             ir_optimize_test_expect(test, created, "random DAG fixture allocation");
             if (created)
             {
-                ir_optimize_test_compare(test, &function, &vector, &scalar, &scratch, 7);
-                ir_optimize_test_compare(test, &function, &vector, &scalar, &scratch, 7 | BUSTER_IR_OPTIMIZE_MERGE);
+                ir_optimize_test_compare(test, &function, &vector, &scratch, 7);
+                ir_optimize_test_compare(test, &function, &vector, &scratch, 7 | BUSTER_IR_OPTIMIZE_MERGE);
             }
             arena_pop_to(&input, 0);
         }
@@ -1997,9 +2088,77 @@ static void ir_optimize_memory_tests(IrOptimizeTest* test);
 #endif
 #include "ir_if_convert_test.c"
 #include "ir_thread_test.c"
+#include "ir_switch_table_test.c"
 #include "tier1_sink_ir_test.c"
 
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+
+#include "tier1_schedule_ir_test.c"
+
+// A newly executable block can land on either side of the ring's wrap, with some of its
+// instructions already in the main or deferred queue. A second edge activates only leading phis.
+static void ir_optimize_test_sccp_queue(IrOptimizeTest* test)
+{
+    const uint32_t sizes[] = {1, 2, 15, 16, 17, 31, 32, 33, 64, 65};
+    for (uint32_t size = 0; size < BUSTER_ARRAY_LENGTH(sizes); size += 1)
+    {
+        const uint32_t count = sizes[size];
+        uint32_t offsets[] = {0, 3, 3 + count};
+        const uint32_t capacity = offsets[2];
+        uint8_t operations[68] = {0};
+        const IrFunction function = {.block_count = 2, .instruction_count = capacity, .block_offsets = offsets, .op = operations};
+        for (uint32_t phis = 0; phis <= count; phis += 1)
+        {
+            memset(operations + 3, IR_PHI, phis);
+            memset(operations + 3 + phis, IR_COPY, count - phis);
+            for (uint32_t tail = 0; tail < capacity; tail += 1)
+            {
+                for (uint32_t phi_only = 0; phi_only < 2; phi_only += 1)
+                {
+                    uint8_t queued[69] = {0};
+                    uint32_t queue[69];
+                    memset(queue, 0xff, sizeof(queue));
+                    uint32_t active = 0;
+                    for (uint32_t i = 0; i < capacity; i += 1)
+                    {
+                        queued[i] = i % 5 == 2 || (i < 3 + phis && i >= 3 && i % 7 == 4);
+                        active += i % 5 == 2;
+                    }
+                    const uint32_t head = (tail + capacity - active) % capacity;
+                    uint32_t at = head;
+                    for (uint32_t i = 0; i < capacity; i += 1)
+                    {
+                        if (i % 5 == 2)
+                        {
+                            queue[at] = i;
+                            at = (at + 1) % capacity;
+                        }
+                    }
+                    uint8_t expected_queued[69];
+                    uint32_t expected_queue[69];
+                    memcpy(expected_queue, queue, sizeof(queue));
+                    memcpy(expected_queued, queued, sizeof(queued));
+                    uint32_t added = 0;
+                    for (uint32_t i = 3; i < (phi_only ? 3 + phis : capacity); i += 1)
+                    {
+                        if (expected_queued[i] == 0)
+                        {
+                            expected_queued[i] = 1;
+                            expected_queue[at] = i;
+                            at = (at + 1) % capacity;
+                            added += 1;
+                        }
+                    }
+                    IrOptimizeWork work = {.function = &function, .queued = queued, .queue = queue, .head = head, .tail = tail, .queued_count = active};
+                    ir_optimize_enqueue_block(&work, 1, phi_only != 0);
+                    ir_optimize_test_expect(test, work.tail == at && work.head == head && work.queued_count == active + added &&
+                                            memcmp(queued, expected_queued, sizeof(queued)) == 0 && memcmp(queue, expected_queue, sizeof(queue)) == 0,
+                                            "SCCP enqueues eligible instructions once in order and stays inside the ring");
+                }
+            }
+        }
+    }
+}
 
 static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
 {
@@ -2009,6 +2168,7 @@ static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
         .thread_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS,
         .sink_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS,
         .memory_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS,
+        .optimize_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS,
     };
     bool arguments_valid = true;
     bool print_text = false;
@@ -2040,11 +2200,15 @@ static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
         const uint64_t seed = test.random;
         ir_optimize_test_folds(&test);
         ir_optimize_test_fold_guards(&test);
+        ir_optimize_test_sccp_queue(&test);
         ir_optimize_test_ir(&test);
         ir_optimize_test_layout(&test);
         ir_optimize_test_simd(&test);
         ir_if_convert_tests(&test);
         ir_thread_tests(&test);
+        ir_switch_table_tests(&test);
+        tier1_schedule_ir_test_empty_segments(&test);
+        tier1_schedule_ir_test_segment(&test);
         tier1_sink_ir_tests(&test);
         const bool digests = test.if_convert_digest == BUSTER_IR_OPTIMIZE_TEST_IF_CONVERT_DIGEST && test.thread_digest == BUSTER_IR_OPTIMIZE_TEST_THREAD_DIGEST &&
                              test.sink_digest == BUSTER_IR_OPTIMIZE_TEST_SINK_DIGEST;
@@ -2062,6 +2226,11 @@ static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
             if (test.memory_digest != BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST)
             {
                 fprintf(stderr, "ir-optimize: memory digest %#018" PRIx64 "\n", test.memory_digest);
+            }
+            ir_optimize_test_expect(&test, test.optimize_digest == BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST, "the verified optimizer's results have their frozen digest");
+            if (test.optimize_digest != BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST)
+            {
+                fprintf(stderr, "ir-optimize: optimize digest %#018" PRIx64 "\n", test.optimize_digest);
             }
         }
         printf("ir-optimize: %" PRIu64 " checks, %" PRIu64 " failures\n", test.checks, test.failures);

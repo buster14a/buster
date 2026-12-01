@@ -643,13 +643,7 @@ static bool check_target_feature_library_noreturn(const CheckProgram* program, c
 // __builtin_eh_return, __builtin_verbose_trap; __builtin_trap and __builtin_unreachable go by CHECK_OP_BUILTIN_MISC).
 static bool check_target_feature_intrinsic_noreturn(const CheckProgram* program, uint32_t node)
 {
-    const CheckInput* input = program->input;
-    const uint32_t closing = input->graph.tokens[node];
-    const uint32_t id = input->intrinsic_ids != NULL && closing < input->token_count ? input->intrinsic_ids[closing] : 0;
-    const CheckInputIntrinsicCall* call = id != 0 && id <= input->intrinsic_call_count ? input->intrinsic_calls + id - 1 : NULL;
-    const BuiltinIntrinsicInfo* info = call != NULL && call->declaration < input->intrinsic_declaration_count ?
-                                       input->intrinsic_declarations[call->declaration].info :
-                                       NULL;
+    const BuiltinIntrinsicInfo* info = check_program_intrinsic_info(program, node);
     return info != NULL && memchr(info->attributes, 'r', info->attributes_length) != NULL;
 }
 
@@ -875,7 +869,7 @@ static bool check_target_feature_join(CheckTargetFeatureEmission* emission, Chec
     const uint32_t region = op == CHECK_OP_STATEMENT_VALUE && graph->tokens[node] < input->token_count ?
                             input->expression_regions[graph->tokens[node]] : 0;
     const bool statements = region != 0 && (region > program->region_count || program->regions[region - 1].count != 1);
-    return (decided && !select && (labeled || !check_program_runtime_truth(program, node, graph->operand0[node], &truth))) ||
+    return (decided && !select && (labeled || !check_program_emission_truth(program, node, graph->operand0[node], &truth))) ||
            op == CHECK_OP_VARARGS || statements;
 }
 
@@ -902,7 +896,7 @@ static uint32_t check_target_feature_operand(CheckTargetFeatureEmission* emissio
         const uint32_t region = graph->tokens[node] < input->token_count ? input->expression_regions[graph->tokens[node]] : 0;
         result = k == 0 && region != 0 && region <= program->region_count ? program->regions[region - 1].result : BUSTER_CHECK_NONE;
     }
-    else if (decided && !labeled && check_program_runtime_truth(program, node, operands[0], &truth))
+    else if (decided && !labeled && check_program_emission_truth(program, node, operands[0], &truth))
     {
         // `1 && x` and `0 || x` emit x alone, `0 && x` and `1 || x` nothing; `c ? a : b` the arm c selects — a label
         // inside the condition keeps the fold out, so every operand's code goes.
@@ -1827,7 +1821,7 @@ static void check_target_feature_control(CheckX86DiagnosticWalk* walk, CheckTarg
         // whatever its value; a constant one has no branch where it can't go: back from `do ... while (0)`, out of
         // `while (1)`. A label inside the condition keeps clang's ConstantFoldsToSimpleInteger from folding it.
         bool truth = false;
-        const bool known = check_program_runtime_truth(program, entry->node, entry->node, &truth) &&
+        const bool known = check_program_emission_truth(program, entry->node, entry->node, &truth) &&
                            !(entry->node < program->input->graph.count && emission->node_labeled[entry->node] != 0);
         const bool branch = entry->kind == CHECK_CONTROL_BRANCH_TRUE ? !known || truth : loop == 2 || !known || !truth;
         check_x86_diagnostic_push(walk, entry->node, false);
@@ -1843,7 +1837,7 @@ static void check_target_feature_control(CheckX86DiagnosticWalk* walk, CheckTarg
         // holds a label, or a case of a switch outside it (ConstantFoldsToSimpleInteger and ContainsLabel, which also
         // keeps the condition itself from folding where it holds a label).
         bool truth = false;
-        const bool known = check_program_runtime_truth(program, entry->node, entry->node, &truth) &&
+        const bool known = check_program_emission_truth(program, entry->node, entry->node, &truth) &&
                            !(entry->node < program->input->graph.count && emission->node_labeled[entry->node] != 0);
         check_x86_diagnostic_push(walk, entry->node, false);
         uint32_t body = BUSTER_CHECK_NONE;
@@ -1899,26 +1893,25 @@ static void check_target_feature_expression(CheckX86DiagnosticWalk* walk, CheckT
         // A label inside the condition keeps clang's ConstantFoldsToSimpleInteger from folding it: every operand's
         // code emits, whichever the constant would have left out.
         const bool labeled_condition = check_target_feature_labeled(emission, program, operands[0]);
-        if (labeled_condition)
-        {
-            for (uint32_t k = 1; k < BUSTER_ARRAY_LENGTH(operands); k += 1)
-            {
-                if (operands[k] < graph->count)
-                {
-                    check_x86_diagnostic_push(walk, operands[k], false);
-                }
-            }
-        }
         bool truth = false;
-        if (!labeled_condition && check_program_runtime_truth(program, node, operands[0], &truth))
+        const CheckEmissionTruth known = labeled_condition ? CHECK_EMISSION_UNKNOWN : check_program_emission_truth(program, node, operands[0], &truth);
+        if (known != CHECK_EMISSION_UNKNOWN && (op == CHECK_OP_CONDITIONAL || truth == (op == CHECK_OP_LOGICAL_OR)))
         {
-            const uint32_t skipped = op == CHECK_OP_CONDITIONAL ? operands[truth ? 2 : 1] :
-                                    truth == (op == CHECK_OP_LOGICAL_OR) ? operands[1] : BUSTER_CHECK_NONE;
-            if (skipped < graph->count && check_target_feature_labeled(emission, program, skipped))
+            const uint32_t skipped = op == CHECK_OP_CONDITIONAL && truth ? 2 : 1;
+            if (!check_target_feature_labeled(emission, program, operands[skipped]))
             {
-                check_x86_diagnostic_push(walk, skipped, false);
+                operands[skipped] = BUSTER_CHECK_NONE;
             }
         }
+        if (known == CHECK_EMISSION_INITIALIZER)
+        {
+            operands[0] = BUSTER_CHECK_NONE;
+        }
+        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(operands); k += 1)
+        {
+            check_x86_diagnostic_push(walk, operands[k], false);
+        }
+        return;
     }
     else if (op == CHECK_OP_STATEMENT_VALUE && graph->tokens[node] < program->input->token_count)
     {
@@ -2027,8 +2020,8 @@ static void check_target_feature_emitted_fill(CheckX86DiagnosticWalk* walk, Chec
     }
     if (index->ready)
     {
-        index->tokens = c_bindings_sort(tokens, index->buffers[1], token_count, true, token_varying);
-        index->joins = c_bindings_sort(joins, index->buffers[3], join_count, true, join_varying);
+        index->tokens = c_bindings_sort(tokens, index->buffers[1], token_count, token_varying);
+        index->joins = c_bindings_sort(joins, index->buffers[3], join_count, join_varying);
         uint32_t reach = 0;
         for (uint32_t j = 0; j < join_count; j += 1)
         {
@@ -2354,7 +2347,7 @@ static bool check_target_feature_calls(CheckProgram* program, CheckTargetFeature
 // `output`, as clang reports them: the first function's to have any of those it emits where the unit defines them
 // (CheckProgram.body_eager, by the declarations up to each definition), or else every deferred one's. Returns false
 // without room in either arena.
-static __attribute__((unused)) bool check_program_target_features(CheckProgram* program, const PPOptions* pp, const PredefinesOptions* options, bool scalar,
+static __attribute__((unused)) bool check_program_target_features(CheckProgram* program, const PPOptions* pp, const PredefinesOptions* options,
                                                                   Arena* output, Arena* scratch, CheckTargetFeatureError** errors, uint32_t* count)
 {
     *errors = 0;
@@ -2621,7 +2614,7 @@ static __attribute__((unused)) bool check_program_target_features(CheckProgram* 
                             keys[c] = ((uint64_t)end << 32) | c;
                             varying |= end ^ (uint32_t)(keys[0] >> 32);
                         }
-                        uint64_t* by_end = c_bindings_sort(keys, temporary, item_count, !scalar, varying);
+                        uint64_t* by_end = c_bindings_sort(keys, temporary, item_count, varying);
                         uint64_t* other = by_end == keys ? temporary : keys;
                         varying = 0;
                         for (uint32_t j = 0; j < item_count; j += 1)
@@ -2630,7 +2623,7 @@ static __attribute__((unused)) bool check_program_target_features(CheckProgram* 
                             other[j] = ((uint64_t)statement << 32) | (uint32_t)by_end[j];
                             varying |= statement ^ (uint32_t)(calls[(uint32_t)by_end[0]] >> 32);
                         }
-                        sorted = c_bindings_sort(other, by_end, item_count, !scalar, varying);
+                        sorted = c_bindings_sort(other, by_end, item_count, varying);
                         for (uint32_t j = 0; j < item_count; j += 1)
                         {
                             const uint32_t place = (uint32_t)sorted[j];

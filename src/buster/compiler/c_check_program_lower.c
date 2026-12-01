@@ -175,6 +175,12 @@ typedef enum CheckLowerRuntime
     CHECK_LOWER_RUNTIME_CPU_INDICATOR_INIT,
     CHECK_LOWER_RUNTIME_CPU_MODEL,
     CHECK_LOWER_RUNTIME_CPU_FEATURES2,
+    // The dynamic linker's thread-local address, which a thread-local's general- or local-dynamic access calls in
+    // position-independent code (#2101, check_lower_tls): the emission's accessors call it, not the bodies.
+    CHECK_LOWER_RUNTIME_TLS_GET_ADDR,
+    // The C library's report of a smashed stack, which a guarded function calls where its guard has changed (#3558,
+    // Tier0Function.stack_check_fail).
+    CHECK_LOWER_RUNTIME_STACK_CHK_FAIL,
     CHECK_LOWER_RUNTIME_LIBRARY,
     CHECK_LOWER_RUNTIMES = CHECK_LOWER_RUNTIME_LIBRARY + CBUILTIN_LIBRARY_COUNT,
 } CheckLowerRuntime;
@@ -229,6 +235,7 @@ static const char* const check_lower_runtime_names[CHECK_LOWER_RUNTIMES] = {
     BUSTER_CHECK_LOWER_LIBM(BUSTER_CHECK_LOWER_LIBM_NAME)
 #undef BUSTER_CHECK_LOWER_LIBM_NAME
     "fmaxl", "fminl", "ldexpl", "__powidf2", "__powisf2", "__powixf2", "__cpu_indicator_init", "__cpu_model", "__cpu_features2",
+    "__tls_get_addr", "__stack_chk_fail",
 #define BUSTER_CBUILTIN_LIBRARY_CALL(id, name) name,
 #include "c_builtin_library_calls.inc"
 #undef BUSTER_CBUILTIN_LIBRARY_CALL
@@ -328,6 +335,11 @@ struct CheckLowerTable
 #define BUSTER_CHECK_LOWER_TYPE_VOLATILE_COPY 0x20u
 #define BUSTER_CHECK_LOWER_TYPE_ATOMIC 0x40u
 #define BUSTER_CHECK_LOWER_TYPE_KIND 0x80u
+
+// A thread-local's access model in position-independent code (#2101, CheckLowerShared.tls_models): general-dynamic for
+// one another module may preempt, local-dynamic for the unit's own.
+#define BUSTER_CHECK_LOWER_TLS_GENERAL 1u
+#define BUSTER_CHECK_LOWER_TLS_LOCAL 2u
 // KIND marks check_lower_kind_facts' entries alone, and no type's facts hold it (check_lower_classify_types drops it): a
 // _BitInt's facts, which the rules alone give (check_lower_type_facts), take its bit.
 #define BUSTER_CHECK_LOWER_TYPE_BIT_INT BUSTER_CHECK_LOWER_TYPE_KIND
@@ -411,8 +423,12 @@ typedef enum CheckLowerTaskKind
     // A condition's `!`, `&&` or `||` (or a statement's CONDITION over one) evaluated as branches (check_lower_branch, #2883):
     // `node` the operator, `value` the label it branches to where its truth is `address`, the next entry where it isn't.
     CHECK_LOWER_BRANCH,
+    // Emit the conditional branch of kind node to label value and mark its typed entry.
+    CHECK_LOWER_PREDICTABLE_BRANCH,
     CHECK_LOWER_BUILTIN,
     CHECK_LOWER_BUILTIN_MISC,
+    // Constant-size memcmp after argument evaluation: node is the byte count, type and value the pointer locals.
+    CHECK_LOWER_COMPARE_MEMORY,
     CHECK_LOWER_BUILTIN_FLOAT,
     CHECK_LOWER_BUILTIN_FLOAT_STRICT,
     CHECK_LOWER_CONSTANT,
@@ -442,6 +458,9 @@ typedef enum CheckLowerTaskKind
     CHECK_LOWER_ATOMIC,
     // A contracted product's wrappers and operands: `node` the wrapper, `type` the product, `value` its negation.
     CHECK_LOWER_CONTRACT,
+    // A wrapper's expansion (#2983, check_lower_wrapper_call): `node` its frame, whose parameters' temporaries its
+    // expression reads from here (`address` false) or no longer (`address` true).
+    CHECK_LOWER_WRAPPER,
     // Expression `node`'s operation on complex values (check_lower_complex_emit), its operands in the temporaries `value`
     // holds (the first's in its low 32 bits), or with `address` its compound assignment's (check_lower_complex_update_emit),
     // the value's and the destination's address's.
@@ -544,9 +563,10 @@ struct CheckLowerAtomic
     bool native;
     bool postfix;
     bool discard;
-    // An _Atomic lvalue's object's segment override (#1447, BUSTER_TYPED_ACCESS_SEGMENT), which its direct accesses take
-    // (its LOAD, SET, ATOMIC_RMW and ATOMIC_CAS); a library call takes its address as it is, as clang's does.
+    // The object's segment override (#1447, BUSTER_TYPED_ACCESS_SEGMENT), which native accesses take; a library call
+    // takes its address as it is, as clang's does. Generic values/results and CAS's expected pointer keep their own.
     uint64_t segment;
+    uint8_t pointer_segments[3];
 };
 
 struct CheckLowerAbi
@@ -695,6 +715,25 @@ struct CheckLowerOwners
     bool overflow;
 };
 
+// How deep wrappers' expansions nest (#2983, check_lower_wrapper_call): a wrapper's call in another's expression, or in
+// its own arguments. A call past it stays a call.
+#define BUSTER_CHECK_LOWER_WRAPPER_DEPTH 4u
+
+// A wrapper's expansion in progress (#2983, check_lower_wrapper_call): its CheckProgram.wrappers index; its parameters'
+// temporaries, which its expression reads (CheckLowerWriter.local_map, from when its arguments are bound until it ends),
+// and their objects' locals before; and each argument's object size by __builtin_object_size's mode
+// (check_lower_wrapper_size), which its expression's queries of the parameter answer.
+typedef struct CheckLowerWrapperFrame CheckLowerWrapperFrame;
+struct CheckLowerWrapperFrame
+{
+    uint64_t sizes[BUSTER_CHECK_WRAPPER_PARAMETERS][4];
+    uint32_t temporaries[BUSTER_CHECK_WRAPPER_PARAMETERS];
+    uint32_t saved[BUSTER_CHECK_WRAPPER_PARAMETERS];
+    uint32_t wrapper;
+    bool bound;
+};
+
+typedef struct CheckLowerTransparent CheckLowerTransparent;
 typedef struct CheckLowerWriter CheckLowerWriter;
 struct CheckLowerWriter
 {
@@ -705,6 +744,10 @@ struct CheckLowerWriter
     uint8_t* kinds;
     uint8_t* classes;
     uint64_t* values;
+    // Bits of the emitted conditional branches whose expectations favor keeping them. Only the
+    // first predictable_words have been initialized for this body.
+    uint64_t* predictable_branches;
+    uint32_t predictable_words;
     // Each entry's source token (CheckProgramLowered.entry_tokens), when `sources` asks for them: the entries before
     // `filled` have theirs, and the ones after it take `source` when it next changes (check_lower_settle).
     uint32_t* tokens;
@@ -778,6 +821,9 @@ struct CheckLowerWriter
     // __builtin_call_with_static_chain's node while its call lowers (#148): check_lower_call_body passes its chain, the
     // builtin's second argument, as the call's argument 0 in r10 (check_lower_chain_location).
     uint32_t chain;
+    // The wrappers' expansions in progress (#2983, check_lower_wrapper_call), `wrapper_depth` of them, innermost last.
+    CheckLowerWrapperFrame wrapper_frames[BUSTER_CHECK_LOWER_WRAPPER_DEPTH];
+    uint32_t wrapper_depth;
     CBuiltinLowerCall* builtins;
     CheckLowerBuiltinOperands* builtin_operands;
     CBuiltinLowerScratch builtin_scratch;
@@ -875,8 +921,10 @@ struct CheckLowerWriter
     // (Tier0Function.unwind_init).
     bool unwind_init;
     // Whether the body calls __builtin_setjmp, whose function keeps nothing in a callee-saved register
-    // (Tier0Function.returns_twice).
+    // (Tier0Function.returns_twice); and under indirect branch tracking (#3570), its leaf's symbol, after whose calls
+    // the longjmp's indirect jump comes back (Tier0Function.twice_symbols), or 0.
     bool returns_twice;
+    SymbolId setjmp_symbol;
     // Whether the body calls another function that returns twice (#1847, Tier0Function.calls_returns_twice), and
     // whether the unit may have one (CheckLowerShared.twice): a call asks then alone.
     bool calls_returns_twice;
@@ -894,6 +942,9 @@ struct CheckLowerWriter
     // node of the expression statement being lowered (BUSTER_CHECK_NONE for another control), the only place of one.
     bool eh_return;
     uint32_t statement;
+    // Whether a parameter or a declared local of the body is -fstack-protector's buffer (#3558, check_lower_guard_buffer),
+    // read only under that option.
+    bool guard_buffer;
     bool vectors;
     // Whether the function's x86 builtins take or give masks in Tier 0's mask class (Tier0Function.masks, #179).
     bool masks;
@@ -932,6 +983,8 @@ struct CheckLowerWriter
     bool segments;
     // Whether the function has a LOAD, STORE or SET with a segment's override (Tier0Function.segments).
     bool segment_entries;
+    // Whether the function has a LOAD, STORE or SET of a volatile lvalue (#3310, Tier0Function.volatiles).
+    bool volatile_entries;
     // A function whose result is a 128-bit integer returns it from this frame object's 16 bytes (Tier0Function.result_size,
     // as a struct of two INTEGER eightbytes returns), BUSTER_CHECK_NONE for any other.
     uint32_t result_object;
@@ -979,12 +1032,17 @@ struct CheckLowerWriter
     // `runtime_mask` their bits in words), which check_lower_finish numbers in source order's order (#151).
     const SymbolId* declared_runtimes;
     SymbolId provisional_runtimes;
+    // Position-independent code's thread-locals (#2101, CheckLowerShared.tls_models and provisional_tls): each symbol's
+    // access model, null for a unit that has none, and the first of their accessors' provisional symbols.
+    const uint8_t* tls_models;
+    SymbolId provisional_tls;
     uint64_t runtime_mask[(CHECK_LOWER_RUNTIMES + 63) / 64];
     uint32_t runtime_count;
     uint16_t* runtimes;
-    // The first token where clang's code may classify a function's type (check_lower_first_classification), plus one: 0
-    // until the writer first asks.
-    uint64_t first_classification;
+    // Immutable signature emission points and ordinary-union ABI rows (#1844); the body's own codegen point is
+    // separate from a signature's cached first arrangement, and decides va_arg's view of a late attribute.
+    const CheckLowerTransparent* transparent;
+    uint32_t emission_point;
     // #1048's inventory: each entry's owner in place of its token (CheckLowerOwners), with `sources`; null otherwise.
     CheckLowerOwners* owners;
     // #1048's node templates (c_check_program_templates.c): whether the writer takes them (`templates`, its columns
@@ -1268,22 +1326,54 @@ static uint64_t check_lower_access_value(const TypeTable* types, uint8_t class, 
 // its 36 and keeps the space apart from the flat one, as the override does here.
 static uint64_t check_lower_segment_override(const TypeTable* types, TypeId type)
 {
-    const uint32_t space = type_address_space(type_object_qualifiers(types, type));
-    const uint32_t target = space - BUSTER_TYPE_SPACE_TARGET;
-    static const uint8_t segments[3] = { BUSTER_TYPED_SEGMENT_GS, BUSTER_TYPED_SEGMENT_FS, BUSTER_TYPED_SEGMENT_SS };
-    const uint64_t segment = space >= BUSTER_TYPE_SPACE_TARGET && target >= 256 && target <= 258 ? segments[target - 256] : 0;
-    return segment << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT;
+    return (uint64_t)check_program_segment(types, type) << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT;
+}
+
+// Whether an access of a class's value at an object of `type` is a volatile one the typed stream marks (#3310,
+// BUSTER_TYPED_ACCESS_VOLATILE): a volatile-qualified lvalue's, of any class (#3329: a vector's or a mask's too, whose
+// bytes in its value's low bits the mark leaves as they are).
+static bool check_lower_volatile(uint8_t class, TypeId type)
+{
+    return (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) != 0 && class != BUSTER_TYPED_CLASS_VOID;
+}
+
+// A volatile access's mark (check_lower_volatile), which marks the function (CheckLowerWriter.volatile_entries); 0 for any
+// other access.
+static uint64_t check_lower_volatile_mark(CheckLowerWriter* writer, uint8_t class, TypeId type)
+{
+    const bool marked = check_lower_volatile(class, type);
+    writer->volatile_entries = writer->volatile_entries || marked;
+    return marked ? BUSTER_TYPED_ACCESS_VOLATILE : 0;
+}
+
+// Whether lvalue `node` is a volatile object's, as the checker reads it (check_action_lvalue_conversion's volatile read): of
+// a volatile-qualified type, or a part of a volatile complex object (`__real__ vc`), whose type the checker leaves
+// unqualified and marks BUSTER_CHECK_VOLATILE_PART (#3329).
+static bool check_lower_node_volatile(const CheckLowerWriter* writer, uint32_t node)
+{
+    const CheckStream* stream = writer->program->stream;
+    return node < stream->count &&
+           ((type_qualifiers(check_stream_type(stream, node)) & BUSTER_TYPE_VOLATILE) != 0 || (check_stream_flags(stream, node) & BUSTER_CHECK_VOLATILE_PART) != 0);
+}
+
+// The volatile mark of an access of a class's value at lvalue `node` (check_lower_node_volatile), which marks the
+// function; 0 for any other.
+static uint64_t check_lower_node_mark(CheckLowerWriter* writer, uint8_t class, uint32_t node)
+{
+    const bool marked = class != BUSTER_TYPED_CLASS_VOID && check_lower_node_volatile(writer, node);
+    writer->volatile_entries = writer->volatile_entries || marked;
+    return marked ? BUSTER_TYPED_ACCESS_VOLATILE : 0;
 }
 
 // The value of a LOAD, STORE or SET of a class's value at an object of `type` (an lvalue's type, with its address space):
-// check_lower_access_value's, and in a unit with a segment's space its override (check_lower_segment_override), which
-// marks the function (CheckLowerWriter.segment_entries).
+// check_lower_access_value's, in a unit with a segment's space its override (check_lower_segment_override), which marks
+// the function (CheckLowerWriter.segment_entries), and a volatile lvalue's mark (check_lower_volatile_mark).
 static uint64_t check_lower_access(CheckLowerWriter* writer, uint8_t class, TypeId type)
 {
     const TypeTable* types = writer->program->types;
     const uint64_t segment = __builtin_expect(writer->segments, 0) ? check_lower_segment_override(types, type) : 0;
     writer->segment_entries = writer->segment_entries || segment != 0;
-    return check_lower_access_value(types, class, type) | segment;
+    return check_lower_access_value(types, class, type) | segment | check_lower_volatile_mark(writer, class, type);
 }
 
 // A vector's element's segment override (#1447): where `node` is an element of a vector lvalue in %fs or %gs, which its
@@ -1293,6 +1383,7 @@ static uint64_t check_lower_access(CheckLowerWriter* writer, uint8_t class, Type
 // the same access of a vector that isn't volatile (an element of a volatile one is refused by name). So does a complex
 // lvalue's part (`__real__ *p`, `__imag__ *p`), whose type has lost its complex object's space as well, and whose read,
 // store or update clang's code makes through the complex object's override.
+// A complex lvalue's part of a volatile object (BUSTER_CHECK_VOLATILE_PART, #3329) takes the volatile mark as well.
 static uint64_t check_lower_element_segment(CheckLowerWriter* writer, uint32_t node)
 {
     const CheckProgram* program = writer->program;
@@ -1306,7 +1397,9 @@ static uint64_t check_lower_element_segment(CheckLowerWriter* writer, uint32_t n
     const bool element = operand && (part || (op == CHECK_OP_SUBSCRIPT && (check_stream_flags(stream, node) & BUSTER_CHECK_VECTOR_ELEMENT) != 0));
     const uint64_t segment = element ? check_lower_segment_override(program->types, check_stream_type(stream, vector)) : 0;
     writer->segment_entries = writer->segment_entries || segment != 0;
-    return segment;
+    const bool volatile_part = node < stream->count && (check_stream_flags(stream, node) & BUSTER_CHECK_VOLATILE_PART) != 0;
+    writer->volatile_entries = writer->volatile_entries || volatile_part;
+    return segment | (volatile_part ? BUSTER_TYPED_ACCESS_VOLATILE : 0);
 }
 
 // The widest vector register the convention passes a vector in (abi_initialize's vector_bytes), as clang's x86-64 ABI
@@ -1317,7 +1410,7 @@ static uint32_t check_lower_vector_register_bytes(uint64_t features)
 }
 
 // The non-asm machine-operation allowance (CheckLowerWriter.operations), and vector constants. Each lane also
-// reserves one operation per placed asm statement in the largest body (CheckProgramAsms.row_capacity, #1359).
+// reserves placed asm rows and secondary result projections in the largest body (CheckProgramAsms.row_capacity).
 #define BUSTER_CHECK_LOWER_OPERATIONS 4096u
 #define BUSTER_CHECK_LOWER_VECTOR_CONSTANTS 4096u
 
@@ -1728,22 +1821,11 @@ static const uint8_t check_lower_kind_classes[64] __attribute__((aligned(64))) =
     [BUSTER_TYPE_KIND_UNION] = UINT8_MAX,
 };
 
-// Every type's class and facts by the rules, `count` of each from index 0: check_lower_classify_types' twin.
-static void check_lower_classify_types_scalar(const TypeTable* types, uint32_t count, uint8_t* classes, uint8_t* facts)
-{
-    for (uint32_t index = 0; index < count; index += 1)
-    {
-        const TypeId type = (TypeId)index << BUSTER_TYPE_INDEX_SHIFT;
-        classes[index] = check_lower_type_class(types, type);
-        facts[index] = check_lower_type_facts(types, type);
-    }
-}
-
 // The builtin types' classes and facts by the rules (check_lower_type_class and check_lower_type_facts), at their codes,
 // with plain char signed: every unit's type table has the same builtins, the first BUSTER_TYPE_BUILTIN_COUNT types, whose
 // rows differ only in plain char's class, U8 where TypeTable.char_unsigned makes it unsigned. So check_lower_classify_types
-// copies them rather than classify each unit's builtins by the rules again (#442), and its twin classifies them by the
-// rules, which test-checker compares with the copy in both char modes (check_test_program_type_facts). A code without a
+// copies them rather than classify each unit's builtins by the rules again (#442), which test-checker compares with the
+// rules' classes in both char modes (check_test_program_type_facts). A code without a
 // type, as _Complex bool's, __fp16's and the codes past the complex types, has no class (UINT8_MAX) and no facts.
 static const uint8_t check_lower_builtin_classes[BUSTER_TYPE_BUILTIN_COUNT] __attribute__((aligned(64))) = {
     // none, void, bool, char, signed char, unsigned char, short, unsigned short
@@ -1790,8 +1872,7 @@ static const uint8_t check_lower_builtin_facts[BUSTER_TYPE_BUILTIN_COUNT] __attr
 #undef BUSTER_CHECK_LOWER_COMPLEX_FACTS
 _Static_assert(BUSTER_TYPE_BUILTIN_COUNT == 64, "the builtins' rows are one 64-byte vector each");
 
-// Every type's class and facts, `count` of each from index 0, as check_lower_classify_types_scalar makes them, before the
-// bodies, which ask them of each node's types (check_lower_class): the builtins' copied from their rows
+// Every type's class and facts by the rules, `count` of each from index 0, before the bodies, which ask them of each node's types (check_lower_class): the builtins' copied from their rows
 // (check_lower_builtin_classes and check_lower_builtin_facts), then 64 types at a time, each one's by its kind from the
 // kinds' tables, and by the rules the few whose kind the tables don't answer for. Reads the types' kinds alone (the last
 // 64 masked to the `count` types), and writes `count` bytes of each column.
@@ -1828,26 +1909,16 @@ static void check_lower_classify_types(const TypeTable* types, uint32_t count, u
 // A record's volatile subobjects are computed once before bodies share this immutable column. Pointer pointees are
 // not contained storage. The explicit memoized DFS visits each type and by-value edge once, with no depth cap.
 // A bounded member scan avoids the graph and its scratch when the unit has no volatile member.
-static bool check_lower_copy_type_facts(const TypeTable* types, uint32_t count, uint8_t* facts, Arena* scratch, bool scalar)
+static bool check_lower_copy_type_facts(const TypeTable* types, uint32_t count, uint8_t* facts, Arena* scratch)
 {
     bool needed = false;
     const uint32_t members = types->members.count;
-    if (scalar)
+    for (uint32_t m = 1; !needed && m < members; m += 16)
     {
-        for (uint32_t m = 1; !needed && m < members; m += 1)
-        {
-            needed = (type_qualifiers(types->members.type[m]) & BUSTER_TYPE_VOLATILE) != 0;
-        }
-    }
-    else
-    {
-        for (uint32_t m = 1; !needed && m < members; m += 16)
-        {
-            const uint32_t left = members - m;
-            const __mmask16 active = left < 16 ? (__mmask16)((1u << left) - 1) : UINT16_MAX;
-            const __m512i values = _mm512_maskz_loadu_epi32(active, types->members.type + m);
-            needed = _mm512_test_epi32_mask(values, _mm512_set1_epi32(BUSTER_TYPE_VOLATILE)) != 0;
-        }
+        const uint32_t left = members - m;
+        const __mmask16 active = left < 16 ? (__mmask16)((1u << left) - 1) : UINT16_MAX;
+        const __m512i values = _mm512_maskz_loadu_epi32(active, types->members.type + m);
+        needed = _mm512_test_epi32_mask(values, _mm512_set1_epi32(BUSTER_TYPE_VOLATILE)) != 0;
     }
     const uint64_t mark = scratch->length;
     uint8_t* state = needed ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
@@ -2149,122 +2220,49 @@ static uint8_t check_lower_transparent_class(const CheckLowerWriter* writer, Typ
     return value && class >= BUSTER_TYPED_CLASS_I8 && class <= BUSTER_TYPED_CLASS_U64 ? class : UINT8_MAX;
 }
 
-// Whether static object declaration `token`'s initializer names a function (check_lower_first_classification): one of
-// its tokens bound to a function's declaration.
-static bool check_lower_initializer_names_function(const CheckInput* input, uint32_t token)
-{
-    const uint32_t count = input->token_count;
-    const uint32_t end = check_sparse_get(input->initializer_ends, token) < count ? check_sparse_get(input->initializer_ends, token) : count;
-    bool named = false;
-    for (uint32_t use = check_sparse_get(input->initializer_begins, token); use < end && !named; use += 1)
-    {
-        const uint32_t declaration = input->declarations[use];
-        named = declaration < count && input->declaration_kinds[declaration] == C_BINDING_FUNCTION;
-    }
-    return named;
-}
-
-// The first token where clang's code may classify a function's type, which it keeps for the type's every use
-// (check_lower_transparent_late), or UINT32_MAX for a unit with none: the first function definition's body, or a static
-// object's initializer before it that names a function, whose address clang's code takes where it emits the object, at
-// its definition. clang 23.1.4 passes a union to `int f(union U)` as the union after `int (*p)(union U) = f;`, though a
-// later declaration makes it transparent before any definition. Every such initializer counts, though clang's code
-// emits a static object's when a function first uses it, and so does every function, though only the function's own
-// type keeps its classification: the earliest place clang's code may classify, so that a union it may pass either way
-// is refused. A lane's writer finds it the first time it asks (CheckLowerWriter.first_classification), which only a
-// transparent union whose first member passes otherwise than it makes it do. AVX-512 finds the static objects'
-// declarations with initializers 16 tokens at a time; the rest and the `scalar` path test every token.
-static __attribute__((noinline)) uint32_t check_lower_first_classification(CheckLowerWriter* writer)
-{
-    if (writer->first_classification == 0)
-    {
-        const CheckProgram* program = writer->program;
-        const CheckInput* input = program->input;
-        const uint32_t limit = program->body_count != 0 ? program->bodies[0].opening : input->token_count;
-        const uint32_t none = program->body_count != 0 ? limit : UINT32_MAX;
-        const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-        uint32_t found = none;
-        uint32_t token = 0;
-        for (; !BUSTER_SCALAR_PATH(writer->scalar) && found == none && limit - token >= BUSTER_CHECK_PROGRAM_LANES; token += BUSTER_CHECK_PROGRAM_LANES)
-        {
-            const __m512i tokens = _mm512_add_epi32(_mm512_set1_epi32((int)token), lanes);
-            const __mmask16 initialized = _mm512_cmpeq_epi32_mask(_mm512_loadu_si512(input->declarations + token), tokens) &
-                                          _mm_test_epi8_mask(_mm_loadu_si128((const __m128i*)(input->declaration_bits + token)), _mm_set1_epi8((char)BUSTER_CHECK_BITS_STATIC)) &
-                                          _mm512_cmplt_epu32_mask(check_sparse_vector(input->initializer_begins, token), check_sparse_vector(input->initializer_ends, token));
-            for (uint32_t bits = initialized; bits != 0 && found == none; bits &= bits - 1)
-            {
-                const uint32_t declaration = token + (uint32_t)__builtin_ctz(bits);
-                found = check_lower_initializer_names_function(input, declaration) ? declaration : none;
-            }
-        }
-        for (; found == none && token < limit; token += 1)
-        {
-            if (input->declarations[token] == token && check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_STATIC) && check_sparse_get(input->initializer_begins, token) < check_sparse_get(input->initializer_ends, token) &&
-                check_lower_initializer_names_function(input, token))
-            {
-                found = token;
-            }
-        }
-        writer->first_classification = (uint64_t)found + 1;
-    }
-    return (uint32_t)(writer->first_classification - 1);
-}
-
-// Whether a transparent union was made so, by a later declaration's attribute (CheckGraph.transparent_unions has its
-// activation's token), after clang's code may have classified a function's type (check_lower_first_classification).
-// clang's code classifies a function's type the first time it meets it and keeps that for the type's every use: a type
-// met before the attribute passes the union as the union, after it too.
-static bool check_lower_transparent_late(CheckLowerWriter* writer, TypeId type)
-{
-    const CheckProgram* program = writer->program;
-    const CheckGraph* graph = &program->input->graph;
-    const uint32_t tag = program->types->types.index[type_index(type_strip_aligned(program->types, type))];
-    return graph->transparent_unions != NULL && tag < graph->tag_completion_count && graph->transparent_unions[tag] > check_lower_first_classification(writer);
-}
+// Source-time ABI arrangements shared by every lowering lane (#1844).
+#include "c_check_program_transparent.c"
 
 // Why a struct or a union can't pass as a transparent union's first member (check_lower_passed_as), or NULL (another's
 // passes as itself). A transparent union passes so where it has that member's size and alignment; one that an aligned
 // or packed attribute of its own sizes or aligns otherwise passes as clang's code passes it, its registers the member's
-// and its stack slot the union's (getIndirectResult, AbiTable.transparent, #1844), where the member is a scalar of
-// eightbytes, and is refused for another member (an aggregate, a pair, a vector, a value in memory). And where the union
-// was made transparent after clang's code may have classified a function's type (check_lower_transparent_late) and its
-// first member passes otherwise than it (its registers, its stack or its extension), clang's code may pass it as either.
+// and its stack slot the union's (getIndirectResult, AbiTable.transparent, #1844), including wide vectors, atomic
+// members supported by the target and members of no size. A signature arranged before the attribute keeps the ordinary union's ABI row.
 // Out of line: only aggregates ask.
-static __attribute__((noinline)) const char* check_lower_transparent_passed(CheckLowerWriter* writer, TypeId type)
+static __attribute__((noinline)) const char* check_lower_transparent_passed(CheckLowerWriter* writer, TypeId type, uint32_t point)
 {
     const AbiTable* table = writer->abi_table;
     const uint32_t places = BUSTER_ABI_PASS_REGISTER_CLASSES | BUSTER_ABI_PASS_VECTOR | BUSTER_ABI_PASS_WIDE | BUSTER_ABI_PASS_MEMORY | BUSTER_ABI_PASS_UNCOUNTED |
-                            BUSTER_ABI_PASS_IGNORE | BUSTER_ABI_PASS_PAIR | BUSTER_ABI_PASS_SIGN | BUSTER_ABI_PASS_ZERO | BUSTER_ABI_PASS_LOW_GENERAL;
+                            BUSTER_ABI_PASS_IGNORE | BUSTER_ABI_PASS_PAIR | BUSTER_ABI_PASS_SIGN | BUSTER_ABI_PASS_ZERO | BUSTER_ABI_PASS_LOW_GENERAL |
+                            BUSTER_ABI_PASS_END_MEMORY | BUSTER_ABI_PASS_GROWN | BUSTER_ABI_PASS_LARGER | BUSTER_ABI_PASS_SMALLER;
     const uint32_t own = type_index(type);
     const TypeId member = check_lower_transparent(writer, type);
     const uint32_t first = member != 0 ? type_index(member) : own;
     const bool own_slot = table->transparent[own] != 0;
     const char* feature = NULL;
-    if (!own_slot && (table->stack_bytes[own] != table->stack_bytes[first] || table->alignment_log2[own] != table->alignment_log2[first]))
+    if (member != 0 && check_lower_transparent_active(writer, type, point) && !own_slot &&
+        (table->stack_bytes[own] != table->stack_bytes[first] || table->alignment_log2[own] != table->alignment_log2[first]))
     {
-        feature = "transparent unions sized or aligned otherwise than their first member, an aggregate, a pair, a vector or a value in memory";
+        feature = "transparent unions with a first member unsupported by the target calling convention";
     }
-    else if (own_slot && check_lower_transparent_late(writer, type))
+    else if (member != 0 && writer->transparent != NULL && writer->transparent->unmodeled_attributes &&
+             ((table->pass[own] ^ table->pass[first]) & places) != 0 && !check_lower_transparent_active(writer, type, writer->transparent->first))
     {
-        feature = "unions made transparent after a function definition or an initializer naming a function, of a stack slot of their own";
-    }
-    else if (first != own && ((table->pass[own] ^ table->pass[first]) & places) != 0 && check_lower_transparent_late(writer, type))
-    {
-        feature = "unions made transparent after a function definition or an initializer naming a function, whose first members pass otherwise";
+        feature = "late transparent unions with noescape, object-size or retained-result function attributes";
     }
     return feature;
 }
 
 // Why an argument or a parameter of this type can't be passed, or NULL: a value of a class, or a struct or a union (and a
 // transparent union as its first member, check_lower_transparent_passed).
-static const char* check_lower_passed(CheckLowerWriter* writer, TypeId type)
+static const char* check_lower_passed_at(CheckLowerWriter* writer, TypeId type, uint32_t point)
 {
     const TypeTable* types = writer->program->types;
     const char* feature = NULL;
     if (check_lower_aggregate(writer, type))
     {
         feature = check_lower_by_value(writer, type, false);
-        feature = feature == NULL ? check_lower_transparent_passed(writer, type) : feature;
+        feature = feature == NULL ? check_lower_transparent_passed(writer, type, point) : feature;
     }
     else if (check_lower_class(writer, type) == UINT8_MAX)
     {
@@ -2273,18 +2271,23 @@ static const char* check_lower_passed(CheckLowerWriter* writer, TypeId type)
     return feature;
 }
 
+static const char* check_lower_passed(CheckLowerWriter* writer, TypeId type)
+{
+    return check_lower_passed_at(writer, type, writer->emission_point);
+}
+
 // check_lower_passed's for a call's parameters and arguments (check_lower_call_body), but a half-precision type's is
 // check_lower_half_passed: a call that passes one is check_lower_call_halves', which a call without one doesn't reach.
 static const char check_lower_half_passed[] = "half-precision arguments";
 
-static const char* check_lower_call_passed(CheckLowerWriter* writer, TypeId type)
+static const char* check_lower_call_passed(CheckLowerWriter* writer, TypeId type, uint32_t point)
 {
     const TypeTable* types = writer->program->types;
     const char* feature = NULL;
     if (check_lower_aggregate(writer, type))
     {
         feature = check_lower_by_value(writer, type, false);
-        feature = feature == NULL ? check_lower_transparent_passed(writer, type) : feature;
+        feature = feature == NULL ? check_lower_transparent_passed(writer, type, point) : feature;
     }
     else if (check_lower_class(writer, type) >= BUSTER_TYPED_CLASSES)
     {
@@ -2319,7 +2322,7 @@ static uint8_t check_lower_track_bytes(const CheckLowerWriter* writer, uint8_t k
                 kind == BUSTER_TYPED_CONST ? (value < writer->vector_constant_count ? writer->vector_constant_bytes[value] : 0) :
                 kind == BUSTER_TYPED_LOCAL || kind == BUSTER_TYPED_STORE_LOCAL ? (value < writer->local_count && writer->local_sizes != NULL ? writer->local_sizes[value] : 0) :
                 kind == BUSTER_TYPED_DUP   ? (top != 0 ? writer->stack_bytes[top] : 0) :
-                                             value;
+                                             value & ~(BUSTER_TYPED_ACCESS_SEGMENT | BUSTER_TYPED_ACCESS_VOLATILE);
     }
     return bytes <= UINT8_MAX ? (uint8_t)bytes : 0;
 }
@@ -2545,14 +2548,65 @@ static uint32_t check_lower_vector_of(const CheckLowerWriter* writer, TypeId typ
     return vector ? check_lower_vector_bytes(writer->program->types, type) : 0;
 }
 
+static __attribute__((noinline)) void check_lower_tls(CheckLowerWriter* writer, uint8_t kind, uint8_t class, uint64_t value);
+
+// Whether an entry of `kind` and `value` names a thread-local of position-independent code (#2101,
+// CheckLowerWriter.tls_models): GLOBAL, GLOBAL_ADDRESS, STORE_GLOBAL or SET_GLOBAL of one, which check_lower_tls writes.
+static inline __attribute__((always_inline)) bool check_lower_tls_entry(const CheckLowerWriter* writer, uint8_t kind, uint64_t value)
+{
+    const bool global = kind == BUSTER_TYPED_GLOBAL || kind == BUSTER_TYPED_GLOBAL_ADDRESS || kind == BUSTER_TYPED_STORE_GLOBAL || kind == BUSTER_TYPED_SET_GLOBAL;
+    return global && value <= writer->program->symbol_count && writer->tls_models[value] != 0;
+}
+
+// Appends an entry as it is (check_lower_append's, and check_lower_tls's entries).
+static inline __attribute__((always_inline)) void check_lower_append_entry(CheckLowerWriter* writer, uint8_t kind, uint8_t class, uint64_t value)
+{
+    const uint32_t count = writer->count;
+    if (count >= writer->capacity || count >= BUSTER_TIER0_MAX_ENTRIES)
+    {
+        check_lower_resource(writer, count >= BUSTER_TIER0_MAX_ENTRIES ? "Tier 0 per-function entry limit" : "lowering entry storage");
+    }
+    else if (writer->track)
+    {
+        check_lower_emit_tracked(writer, kind, class, value);
+    }
+    else if (writer->output->status == CHECK_PROGRAM_OK)
+    {
+        writer->kinds[count] = kind;
+        writer->classes[count] = class;
+        writer->values[count] = value;
+        writer->count = count + 1;
+    }
+}
+
+// An append of a writer that has thread-locals of position-independent code (CheckLowerWriter.tls_models): a
+// thread-local's entry is check_lower_tls's, and any other is written as it is, through check_lower_emit_tracked where
+// the writer tracks its stacks.
+static __attribute__((noinline)) void check_lower_append_slow(CheckLowerWriter* writer, uint8_t kind, uint8_t class, uint64_t value)
+{
+    if (writer->tls_models != NULL && check_lower_tls_entry(writer, kind, value))
+    {
+        check_lower_tls(writer, kind, class, value);
+    }
+    else
+    {
+        check_lower_append_entry(writer, kind, class, value);
+    }
+}
+
 // Appends an entry of a class the function takes: check_lower_emit's, and the entries of the half-precision classes'
-// (check_lower_half_entry), which check_lower_emit writes through it.
+// (check_lower_half_entry), which check_lower_emit writes through it. A writer that tracks its stacks appends through
+// check_lower_emit_tracked, and one with thread-locals of position-independent code through check_lower_append_slow.
 static inline __attribute__((always_inline)) void check_lower_append(CheckLowerWriter* writer, uint8_t kind, uint8_t class, uint64_t value)
 {
     const uint32_t count = writer->count;
     if (count >= writer->capacity || count >= BUSTER_TIER0_MAX_ENTRIES)
     {
         check_lower_resource(writer, count >= BUSTER_TIER0_MAX_ENTRIES ? "Tier 0 per-function entry limit" : "lowering entry storage");
+    }
+    else if (__builtin_expect(writer->tls_models != NULL, 0))
+    {
+        check_lower_append_slow(writer, kind, class, value);
     }
     else if (writer->track)
     {
@@ -2586,15 +2640,12 @@ static void check_lower_emit(CheckLowerWriter* writer, uint8_t kind, uint8_t cla
 
 // Which memory classes a function's `count` entries' classes have (Tier0Function.x87, int128 and vectors):
 // BUSTER_CHECK_LOWER_ENTRIES_X87 where one is F80, BUSTER_CHECK_LOWER_ENTRIES_WIDE where one is I128 or U128, and
-// BUSTER_CHECK_LOWER_ENTRIES_VECTOR where one is VECTOR. 64 classes at a time (the last 64 masked to the count);
-// check_lower_entry_classes_scalar is its twin.
+// BUSTER_CHECK_LOWER_ENTRIES_VECTOR where one is VECTOR. 64 classes at a time (the last 64 masked to the count).
 #define BUSTER_CHECK_LOWER_ENTRIES_X87 1u
 #define BUSTER_CHECK_LOWER_ENTRIES_WIDE 2u
 #define BUSTER_CHECK_LOWER_ENTRIES_VECTOR 4u
 
 _Static_assert(BUSTER_TYPED_CLASS_U128 == (BUSTER_TYPED_CLASS_I128 | 1), "the 128-bit integers' classes differ in their low bit alone");
-
-static uint32_t check_lower_entry_classes_scalar(const uint8_t* classes, uint32_t count);
 
 static uint32_t check_lower_entry_classes(const uint8_t* classes, uint32_t count)
 {
@@ -2614,41 +2665,13 @@ static uint32_t check_lower_entry_classes(const uint8_t* classes, uint32_t count
            (vector != 0 ? BUSTER_CHECK_LOWER_ENTRIES_VECTOR : 0);
 }
 
-static uint32_t check_lower_entry_classes_scalar(const uint8_t* classes, uint32_t count)
-{
-    uint32_t result = 0;
-    for (uint32_t i = 0; i < count; i += 1)
-    {
-        result |= classes[i] == BUSTER_TYPED_CLASS_F80 ? BUSTER_CHECK_LOWER_ENTRIES_X87 : 0;
-        result |= check_lower_wide_class(classes[i]) ? BUSTER_CHECK_LOWER_ENTRIES_WIDE : 0;
-        result |= classes[i] == BUSTER_TYPED_CLASS_VECTOR ? BUSTER_CHECK_LOWER_ENTRIES_VECTOR : 0;
-    }
-    return result;
-}
-
-// A body's branches' targets (BRANCH_FALSE to JUMP_VALUE's values), its labels, to their entries through `labels`, in
-// entry order, until the first whose label is out of `label_count` or has no entry: whether every one has one. The
-// scalar twin of check_lower_resolve_labels.
-static bool check_lower_resolve_labels_scalar(const uint8_t* kinds, uint64_t* values, uint32_t count, const uint32_t* labels, uint32_t label_count)
-{
-    bool valid = true;
-    for (uint32_t i = 0; valid && i < count; i += 1)
-    {
-        if (kinds[i] >= BUSTER_TYPED_BRANCH_FALSE && kinds[i] <= BUSTER_TYPED_JUMP_VALUE)
-        {
-            const uint64_t label = values[i];
-            valid = label < label_count && labels[label] != BUSTER_CHECK_NONE;
-            values[i] = valid ? labels[label] : values[i];
-        }
-    }
-    return valid;
-}
-
 _Static_assert(BUSTER_TYPED_BRANCH_FALSE < BUSTER_TYPED_JUMP_VALUE && BUSTER_TYPED_JUMP_VALUE - BUSTER_TYPED_BRANCH_FALSE == 3,
                "the branches' kinds are four, in a row");
 _Static_assert(BUSTER_TYPED_JUMP_VALUE <= UCHAR_MAX, "the branches' kinds are bytes, as the kinds' compares take them");
 
-// The same, the kinds 64 at a time: a mask of the branches among them, whose entries then take their targets in order,
+// A body's branches' targets (BRANCH_FALSE to JUMP_VALUE's values), its labels, to their entries through `labels`, in
+// entry order, until the first whose label is out of `label_count` or has no entry: whether every one has one. The kinds
+// 64 at a time: a mask of the branches among them, whose entries then take their targets in order,
 // rather than a compare and a branch an entry, which the branches' places in the entries make mispredicted. The loads
 // are masked to the entries.
 static bool check_lower_resolve_labels(const uint8_t* kinds, uint64_t* values, uint32_t count, const uint32_t* labels, uint32_t label_count)
@@ -2690,12 +2713,16 @@ static void check_lower_instruction(CheckLowerWriter* writer, uint8_t kind, uint
     check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_INSTRUCTION, .node = kind, .type = class, .value = value });
 }
 
-// Whether a conversion from `from` to `to` (check_lower_conversion) writes no entry and can't fail: neither type is
-// complex, both have one class on the stack, a value's or both an aggregate's address, and `to` isn't _Bool, whose
-// conversion normalizes even a _Bool's value, nor a _BitInt, whose conversion extends a value from its width
-// (check_lower_scalar_conversion), and `from` is a _BitInt only where `to` is one: a _BitInt past 128 bits, an
-// aggregate, converts to another aggregate, a __float128 (check_lower_limb_conversion). An array's decay to a pointer, a
-// pointer's to another and a change of qualifiers are such conversions, which need no task.
+// A qualifier change preserves a _Bool value. Other U8 values still need the nonzero test when converted to
+// _Bool. Atomic loads normalize their raw bytes separately in check_lower_atomic_buffer_value.
+static inline __attribute__((always_inline)) bool check_lower_conversion_empty_by_class(uint8_t source, uint8_t from_facts, uint8_t target, uint8_t to_facts)
+{
+    return source == target && source < BUSTER_TYPED_CLASSES && ((from_facts ^ to_facts) & BUSTER_CHECK_LOWER_TYPE_AGGREGATE) == 0 &&
+           ((from_facts | to_facts) & (BUSTER_CHECK_LOWER_TYPE_COMPLEX | BUSTER_CHECK_LOWER_TYPE_BIT_INT)) == 0 &&
+           (to_facts & ~from_facts & BUSTER_CHECK_LOWER_TYPE_BOOL) == 0;
+}
+
+// Whether a conversion writes no entry and can't fail. Aggregates occupy the address class on the stack.
 static inline __attribute__((always_inline)) bool check_lower_conversion_empty(const CheckLowerWriter* writer, TypeId from, TypeId to)
 {
     uint32_t from_info = 0;
@@ -2716,8 +2743,7 @@ static inline __attribute__((always_inline)) bool check_lower_conversion_empty(c
     const uint8_t to_facts = (uint8_t)(to_info >> 8);
     const uint8_t source = (from_facts & BUSTER_CHECK_LOWER_TYPE_AGGREGATE) != 0 ? BUSTER_TYPED_CLASS_U64 : (uint8_t)from_info;
     const uint8_t target = (to_facts & BUSTER_CHECK_LOWER_TYPE_AGGREGATE) != 0 ? BUSTER_TYPED_CLASS_U64 : (uint8_t)to_info;
-    return source == target && source < BUSTER_TYPED_CLASSES && ((from_facts ^ to_facts) & (BUSTER_CHECK_LOWER_TYPE_AGGREGATE | BUSTER_CHECK_LOWER_TYPE_BIT_INT)) == 0 &&
-           ((from_facts | to_facts) & BUSTER_CHECK_LOWER_TYPE_COMPLEX) == 0 && (to_facts & (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_BIT_INT)) == 0;
+    return check_lower_conversion_empty_by_class(source, from_facts, target, to_facts);
 }
 
 static void check_lower_convert(CheckLowerWriter* writer, TypeId from, TypeId to)
@@ -3239,6 +3265,56 @@ static void check_lower_vector_half_chain(CheckLowerWriter* writer, TypeId vecto
     }
 }
 
+// -fstack-protector's buffer (#3558, LLVM's StackProtector::ContainsProtectableArray outside its strong mode, which
+// clang's -fstack-protector asks for on x86-64 Linux): an array of 8 bytes or more whose elements are bytes (char,
+// signed char, unsigned char, _Bool, a one-byte enum or _BitInt), the object's own type or a member's of its structs and
+// unions at any depth, but not an element of an array of another type (char[2][8] isn't one, as an array of [8 x i8]
+// isn't LLVM's). The nested records wait in a bounded list rather than a recursion; past its room the type counts as a
+// buffer, so that no function is left unguarded for a deep type. clang's IR also lays a union out as one member and an
+// array of bytes for the rest, and an over-aligned struct's tail as one: those padding arrays aren't the C type's, and
+// don't count here (docs/c-checker.md's "The stack protector").
+#define BUSTER_CHECK_LOWER_GUARD_RECORDS 32u
+
+static bool check_lower_guard_bytes(const TypeTable* types, TypeId array)
+{
+    const TypeId element = type_strip_aligned(types, type_element(types, array));
+    const uint8_t kind = type_kind(types, element);
+    const bool bytes = (kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM || kind == BUSTER_TYPE_KIND_BIT_INT) && type_size(types, element) == 1;
+    return bytes && type_size(types, array) >= 8;
+}
+
+static bool check_lower_guard_buffer(const TypeTable* types, TypeId type)
+{
+    TypeId records[BUSTER_CHECK_LOWER_GUARD_RECORDS];
+    const TypeId bare = type_strip_aligned(types, type);
+    const uint8_t kind = type_kind(types, bare);
+    bool found = kind == BUSTER_TYPE_KIND_ARRAY && check_lower_guard_bytes(types, bare);
+    uint32_t count = 0;
+    if (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION)
+    {
+        records[count++] = bare;
+    }
+    while (count != 0 && !found)
+    {
+        count -= 1;
+        const uint32_t tag = types->types.index[type_index(records[count])];
+        const uint32_t begin = types->tags.member_begin[tag];
+        const uint32_t end = begin + types->tags.member_count[tag];
+        for (uint32_t m = begin; !found && m < end; m += 1)
+        {
+            const TypeId member = type_strip_aligned(types, types->members.type[m]);
+            const uint8_t member_kind = type_kind(types, member);
+            const bool record = member_kind == BUSTER_TYPE_KIND_STRUCT || member_kind == BUSTER_TYPE_KIND_UNION;
+            found = (member_kind == BUSTER_TYPE_KIND_ARRAY && check_lower_guard_bytes(types, member)) || (record && count == BUSTER_CHECK_LOWER_GUARD_RECORDS);
+            if (record && !found)
+            {
+                records[count++] = member;
+            }
+        }
+    }
+    return found;
+}
+
 // A frame object (an array, a struct or a union, or a value that must live in memory): a local of class VOID, reached
 // through LOCAL_ADDRESS, but a value's, which LOCAL, STORE_LOCAL and SET_LOCAL of its class reach too
 // (tier0_value_object): a memory class's, and one aligned past 8 bytes. One of no size (a GNU empty struct, a
@@ -3585,7 +3661,7 @@ static bool check_lower_copy_forward_volatile(CheckLowerWriter* writer, uint32_t
             else if (op == CHECK_OP_CONDITIONAL)
             {
                 bool truth = false;
-                if (check_program_runtime_truth(program, at, graph->operand0[at], &truth))
+                if (check_program_emission_truth(program, at, graph->operand0[at], &truth))
                 {
                     next = truth ? graph->operand1[at] : graph->operand2[at];
                 }
@@ -3633,17 +3709,18 @@ static bool check_lower_copy_node_volatile(CheckLowerWriter* writer, uint32_t no
 // `keep` (an assignment's value). Small copies use Tier 0's bounded COPY; larger nonvolatile ones call memmove through the ordinary
 // runtime-symbol and ABI path, preserving live values and returning the destination without a temporary. memmove permits
 // the same source and destination, which C aggregate assignment does too. The nonvolatile stream never grows with size.
-// Volatile copies retain the previous inline pieces: a library may skip accesses when the ranges are the same.
+// Volatile copies retain the previous inline pieces: a library may skip accesses when the ranges are the same. Their COPY
+// entries carry a volatile access's mark (#3329, BUSTER_TYPED_ACCESS_VOLATILE), which the IR's pieces keep.
 // A kept small destination goes in a temporary: its consumer's class is read from the entry before it (tier0_validate),
 // which a COPY, of class VOID, can't give.
 // Always inlined into both copies of the tasks' loop (check_lower_drain_body).
-static void check_lower_copy_segmented(CheckLowerWriter* writer, uint64_t size, bool keep, uint8_t segments);
+static void check_lower_copy_segmented(CheckLowerWriter* writer, uint64_t size, bool keep, bool volatile_copy, uint8_t segments);
 
 static inline __attribute__((always_inline)) void check_lower_copy(CheckLowerWriter* writer, uint64_t size, bool keep, bool volatile_copy, uint8_t segments)
 {
     if (__builtin_expect(segments != 0, 0))
     {
-        check_lower_copy_segmented(writer, size, keep, segments);
+        check_lower_copy_segmented(writer, size, keep, volatile_copy, segments);
     }
     else if (size == 0)
     {
@@ -3655,7 +3732,8 @@ static inline __attribute__((always_inline)) void check_lower_copy(CheckLowerWri
     }
     else if (!keep && size <= BUSTER_TIER0_MAX_COPY_BYTES)
     {
-        check_lower_emit(writer, BUSTER_TYPED_COPY, BUSTER_TYPED_CLASS_VOID, size);
+        writer->volatile_entries = writer->volatile_entries || volatile_copy;
+        check_lower_emit(writer, BUSTER_TYPED_COPY, BUSTER_TYPED_CLASS_VOID, size | (volatile_copy ? BUSTER_TYPED_ACCESS_VOLATILE : 0));
     }
     else if (size > BUSTER_TIER0_MAX_COPY_BYTES && !volatile_copy)
     {
@@ -3674,6 +3752,7 @@ static inline __attribute__((always_inline)) void check_lower_copy(CheckLowerWri
     {
         const uint32_t source = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
         const uint32_t destination = keep ? check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64) : BUSTER_CHECK_NONE;
+        writer->volatile_entries = writer->volatile_entries || volatile_copy;
         check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, source);
         if (keep)
         {
@@ -3689,7 +3768,7 @@ static inline __attribute__((always_inline)) void check_lower_copy(CheckLowerWri
             check_lower_offset(writer, offset);
             check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, source);
             check_lower_offset(writer, offset);
-            check_lower_emit(writer, BUSTER_TYPED_COPY, BUSTER_TYPED_CLASS_VOID, piece);
+            check_lower_emit(writer, BUSTER_TYPED_COPY, BUSTER_TYPED_CLASS_VOID, piece | (volatile_copy ? BUSTER_TYPED_ACCESS_VOLATILE : 0));
         }
         if (keep)
         {
@@ -3716,8 +3795,9 @@ static uint8_t check_lower_piece_class(uint32_t piece)
 // that hold the addresses. Clang lowers such a copy (llvm.memcpy in a segment's address space, which no library function
 // takes) inline, as at most 8 stores of its widest vector (4 at -Os), and stops with "cannot lower memory intrinsic in
 // address space" past that: so this compiles up to 8 of the target's widest vector registers' bytes (128 for SSE, 256
-// for AVX and 512 for AVX-512, never fewer than clang takes) and refuses a larger copy by name.
-static __attribute__((noinline)) void check_lower_copy_segmented(CheckLowerWriter* writer, uint64_t size, bool keep, uint8_t segments)
+// for AVX and 512 for AVX-512, never fewer than clang takes) and refuses a larger copy by name. A volatile copy's pieces
+// (`volatile_copy`, #3329) are volatile accesses, both the LOAD and the SET, as a flat copy's marked COPY pieces are.
+static __attribute__((noinline)) void check_lower_copy_segmented(CheckLowerWriter* writer, uint64_t size, bool keep, bool volatile_copy, uint8_t segments)
 {
     const uint64_t limit = 8 * (uint64_t)check_lower_vector_register_bytes(writer->target.features);
     if (size > limit)
@@ -3729,7 +3809,9 @@ static __attribute__((noinline)) void check_lower_copy_segmented(CheckLowerWrite
     {
         const uint64_t from = (uint64_t)(segments & 3) << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT;
         const uint64_t to = (uint64_t)((segments >> 2) & 3) << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT;
+        const uint64_t mark = volatile_copy ? BUSTER_TYPED_ACCESS_VOLATILE : 0;
         writer->segment_entries = true;
+        writer->volatile_entries = writer->volatile_entries || volatile_copy;
         const uint32_t source = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
         const uint32_t destination = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
         check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, source);
@@ -3743,8 +3825,8 @@ static __attribute__((noinline)) void check_lower_copy_segmented(CheckLowerWrite
             check_lower_offset(writer, offset);
             check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, source);
             check_lower_offset(writer, offset);
-            check_lower_emit(writer, BUSTER_TYPED_LOAD, class, from);
-            check_lower_emit(writer, BUSTER_TYPED_SET, class, to);
+            check_lower_emit(writer, BUSTER_TYPED_LOAD, class, from | mark);
+            check_lower_emit(writer, BUSTER_TYPED_SET, class, to | mark);
             offset += piece;
         }
         if (keep)
@@ -3847,12 +3929,13 @@ static void check_lower_fill(CheckLowerWriter* writer, const CheckInitPart* part
     }
 }
 
-// A bit-field's place: `width` bits, `shift` bits up from the start of its unit, the `bytes` bytes (1 to 8) from
+// A bit-field's place: `width` bits, `shift` bits up from the start of its unit, the `bytes` bytes (1 to 16) from
 // `first` bytes into its record that it is read and written through, never another member's (C11 makes those other
 // memory locations), as pieces (check_lower_piece) that make up one little-endian unit. A member access's unit is
 // clang's (check_lower_bit_unit_place, #1372), which the bit-fields of its run share, so that a read after a store to
-// any of them takes its bytes from that store; other places (an initializer's parts, __builtin_dump_struct's reads)
-// take the bytes that hold the field's bits, from the one its first bit is in. Its value is in `class`, sign-extended
+// any of them takes its bytes from that store. Ordinary initializer and dump_struct accesses use the same units.
+// A field of at most 64 bits can touch two consecutive eight-byte chunks, the last possibly short. Only a field crossing
+// the boundary needs more than eight bytes (check_lower_bit_wide). Its value is in `class`, sign-extended
 // from its width when its type is signed (plain int bit-fields are, as in clang and GCC; an enum's are as its
 // underlying type is).
 typedef struct CheckLowerBitField CheckLowerBitField;
@@ -3867,10 +3950,13 @@ struct CheckLowerBitField
     // Its record's segment override (#1447, BUSTER_TYPED_SEGMENT_FS or _GS; 0 for none), which its unit's LOADs and SETs
     // take (check_lower_bit_unit, check_lower_bit_store).
     uint8_t segment;
+    // Whether it is a volatile lvalue's (#3310), whose unit's LOADs and SETs are volatile accesses (check_lower_bit_override).
+    bool is_volatile;
 };
 
 // The place of a bit-field of `width` bits and type `type` at bit `offset`; false for one that has no integer class or
-// whose bits are spread over more than 8 bytes (a packed 64-bit one off a byte boundary).
+// is wider than 64 bits. A packed one of up to 64 bits off a byte boundary may lie in 9 bytes (#2999), which its read
+// and its store take as their first 8 and their ninth (check_lower_bit_wide).
 static bool check_lower_bit_place(const TypeTable* types, uint64_t offset, uint32_t width, TypeId type, CheckLowerBitField* field)
 {
     uint32_t bits = 0;
@@ -3883,27 +3969,44 @@ static bool check_lower_bit_place(const TypeTable* types, uint64_t offset, uint3
     field->class = check_lower_type_class(types, type);
     field->is_signed = sign && bits != 1;
     field->segment = 0;
-    return integer && width != 0 && width <= bits && field->shift + width <= 64 && field->class < BUSTER_TYPED_CLASSES &&
-           field->class != BUSTER_TYPED_CLASS_VOID;
+    field->is_volatile = false;
+    return integer && width != 0 && width <= bits && width <= 64 && field->class < BUSTER_TYPED_CLASSES && field->class != BUSTER_TYPED_CLASS_VOID;
 }
 
-// A bit-field's unit in CheckLowerWriter.bit_units: BUSTER_CHECK_LOWER_BIT_UNIT, the member's bit in its unit (0 to 63)
-// and the unit's bytes (1 to 8) from BUSTER_CHECK_LOWER_BIT_UNIT_BYTES; 0 for a member that keeps the bytes that hold
-// its bits.
-#define BUSTER_CHECK_LOWER_BIT_UNIT 0x8000u
-#define BUSTER_CHECK_LOWER_BIT_UNIT_SHIFT 0x3fu
+// A nonzero entry packs the field's shift within its first eight-byte chunk and the byte count of its touched
+// chunks (1 to 16). Volatile accesses to units wider than 16 bytes retain their original per-field footprint.
+#define BUSTER_CHECK_LOWER_BIT_UNIT_WIDE 0x8000u
 #define BUSTER_CHECK_LOWER_BIT_UNIT_BYTES 6
 
+static uint16_t check_lower_bit_unit_entry(uint64_t own, uint64_t first, uint32_t width, uint64_t bytes)
+{
+    const uint64_t bit = own - first;
+    const uint64_t chunk = bit / 64 * 8;
+    const uint32_t shift = (uint32_t)(bit % 64);
+    const uint32_t limit = width <= 64 - shift ? 8 : 16;
+    const uint64_t remaining = chunk < bytes ? bytes - chunk : 0;
+    const uint32_t span = remaining < limit ? (uint32_t)remaining : limit;
+    const bool fits = first % 8 == 0 && own >= first && width <= 64 && shift + width <= span * 8;
+    return fits ? (uint16_t)((bytes > 16 ? BUSTER_CHECK_LOWER_BIT_UNIT_WIDE : 0) | span << BUSTER_CHECK_LOWER_BIT_UNIT_BYTES | shift) : 0;
+}
+
 // Each member's access unit (#1372), made once, before the bodies, into `*units` from `arena` (left null where no member
-// is a bit-field): for a bit-field of a struct, the unit clang reads and writes it through, of its run of bit-fields
-// (CGRecordLowering::accumulateBitFields, which abi_bit_field_unit computes for the calling convention, from `abi`'s
-// classification). That is the integer of the run's bytes, and of the runs after it while the span fits 8 bytes, that
-// fits before the next member clang stores or the record's end; in the issue's `struct { unsigned x : 3, y : 7, z : 13,
-// w : 9; }` 4 bytes at 0 for every field, where the bytes that hold each field's bits overlap the others' without
-// matching. Each record's units are chained from its first member, as abi_storage chains them; an anonymous struct's
-// are its own, as clang's. A union's bit-fields, an ms_struct record's (clang's discrete units, which
-// abi_bit_field_unit doesn't model) and one in a unit of more than 8 bytes keep 0. A scalar pass over the members, once
-// per unit; false where the arena can't hold the column.
+// is a bit-field): the unit clang reads and writes a bit-field through.
+//   - A struct's: of its run of bit-fields (CGRecordLowering::accumulateBitFields, which abi_bit_field_unit computes for
+//     the calling convention, from `abi`'s classification). That is the integer of the run's bytes, and of the runs after
+//     it while the span fits 8 bytes, that fits before the next member clang stores or the record's end; in the issue's
+//     `struct { unsigned x : 3, y : 7, z : 13, w : 9; }` 4 bytes at 0 for every field, where the bytes that hold each
+//     field's bits overlap the others' without matching. Each record's units are chained from its first member, as
+//     abi_storage chains them; an anonymous struct's are its own, as clang's.
+//   - An ms_struct record's: clang's discrete units (isDiscreteBitFieldABI), each its run's declared type at the run's
+//     first field, which the fields after it share while they start before its end; a member that isn't a bit-field, or
+//     a zero-width one, ends the run. `struct { unsigned x : 3, y : 7; unsigned short z : 5; }` stores an i32 at 0 and an
+//     i16 at 4.
+//   - A union's: at 0, the integer of the field's width rounded up to a power of two bytes (getUIntNType), or for an
+//     ms_struct union its declared type's, and no more than the union's bytes (an array of them then): `unsigned x : 17`
+//     is an i32, an i24 in a packed union of 3 bytes.
+// A wide unit is divided into eight-byte chunks relative to its start and a bounded tail (i72 ends in an i8, i96
+// in an i32). Each member's entry describes just the chunks its bits touch. False where the arena can't hold the column.
 static bool check_lower_bit_units(const TypeTable* types, const AbiTable* abi, Arena* arena, uint16_t** units)
 {
     const uint32_t count = types->members.count;
@@ -3923,7 +4026,11 @@ static bool check_lower_bit_units(const TypeTable* types, const AbiTable* abi, A
         const uint32_t begin = types->tags.member_begin[tag];
         const uint32_t end = begin + types->tags.member_count[tag];
         const uint64_t size = types->types.size[index];
-        const bool record = types->types.kind[index] == BUSTER_TYPE_KIND_STRUCT && type_is_complete(types, types->tags.type[tag]) && types->tags.ms_struct[tag] == 0;
+        const uint8_t kind = types->types.kind[index];
+        const bool complete = type_is_complete(types, types->tags.type[tag]);
+        const bool discrete = types->tags.ms_struct[tag] != 0;
+        const bool is_union = kind == BUSTER_TYPE_KIND_UNION && complete;
+        const bool record = (kind == BUSTER_TYPE_KIND_STRUCT && complete) || is_union;
         AbiUnit unit = {
             .offset = 0,
             .bytes = 0,
@@ -3931,23 +4038,59 @@ static bool check_lower_bit_units(const TypeTable* types, const AbiTable* abi, A
             .storage = 0,
             .clipped = false,
         };
+        // A discrete run's first bit and the bit past its unit (0 for no run).
+        uint64_t start = 0;
+        uint64_t tail = 0;
         for (uint32_t m = begin; record && m < end; m += 1)
         {
             const uint32_t width = types->members.bit_width[m];
             const bool in_unit = (types->members.flags[m] & BUSTER_TYPE_MEMBER_BIT_FIELD) != 0 && width != 0;
-            if (in_unit && m >= unit.end)
-            {
-                unit = abi_bit_field_unit(abi, types, m, end, size);
-            }
-            // The member's bit in its record, and its unit's.
             const uint64_t own = types->members.offset[m];
-            const uint64_t first = unit.offset * 8;
-            const bool fits = in_unit && unit.bytes != 0 && unit.bytes <= 8 && own >= first && own - first + width <= unit.bytes * 8;
-            column[m] = fits ? (uint16_t)(BUSTER_CHECK_LOWER_BIT_UNIT | (own - first) | unit.bytes << BUSTER_CHECK_LOWER_BIT_UNIT_BYTES) : 0;
+            const uint64_t declared = in_unit ? type_size(types, types->members.type[m]) : 0;
+            uint64_t first = own;
+            uint64_t bytes = 0;
+            if (!in_unit)
+            {
+                tail = 0;
+            }
+            else if (is_union)
+            {
+                const uint64_t rounded = width <= 8 ? 1 : UINT64_C(1) << (64 - __builtin_clzll((uint64_t)width - 1) - 3);
+                const uint64_t natural = discrete ? declared : rounded;
+                bytes = natural > size ? size : natural;
+            }
+            else if (discrete)
+            {
+                start = own >= tail ? own : start;
+                tail = own >= tail ? own + declared * 8 : tail;
+                first = start;
+                bytes = declared;
+            }
+            else
+            {
+                unit = m >= unit.end ? abi_bit_field_unit(abi, types, m, end, size) : unit;
+                first = unit.offset * 8;
+                bytes = unit.bytes;
+            }
+            column[m] = in_unit ? check_lower_bit_unit_entry(own, first, width, bytes) : 0;
         }
     }
     *units = column;
     return !any || column != NULL;
+}
+
+// A field's place in the unit of column entry `unit` (check_lower_bit_units), the field `at` bits into the object its
+// address is relative to. Subtracting the chunk-relative shift preserves the offset of a nested record or array element.
+static void check_lower_bit_unit_apply(uint32_t unit, uint64_t at, CheckLowerBitField* field)
+{
+    const uint32_t shift = unit & 63;
+    const bool narrow = field->is_volatile && (unit & BUSTER_CHECK_LOWER_BIT_UNIT_WIDE) != 0;
+    if (unit != 0 && !narrow && at >= shift && (at - shift) % 8 == 0)
+    {
+        field->first = (at - shift) / 8;
+        field->shift = shift;
+        field->bytes = (unit & ~BUSTER_CHECK_LOWER_BIT_UNIT_WIDE) >> BUSTER_CHECK_LOWER_BIT_UNIT_BYTES;
+    }
 }
 
 // The unit clang reads and writes the bit-field that MEMBER or ARROW node `node` designates through (#1372), put in
@@ -3973,14 +4116,68 @@ static void check_lower_bit_unit_place(const CheckLowerWriter* writer, uint32_t 
     const uint32_t member = lookup ? type_lookup_member(types, record, name, &offset, &qualifiers) : 0;
     const bool found = member != 0 && member < types->members.count && offset == at && (types->members.flags[member] & BUSTER_TYPE_MEMBER_BIT_FIELD) != 0 &&
                        types->members.bit_width[member] == field->width;
-    const uint32_t unit = found ? writer->bit_units[member] : 0;
-    const uint32_t shift = unit & BUSTER_CHECK_LOWER_BIT_UNIT_SHIFT;
     const uint64_t own = found ? types->members.offset[member] : 0;
-    if ((unit & BUSTER_CHECK_LOWER_BIT_UNIT) != 0 && at >= own && (at - own) % 8 == 0)
+    if (found && at >= own && (at - own) % 8 == 0)
     {
-        field->first = (at - shift) / 8;
-        field->shift = shift;
-        field->bytes = unit >> BUSTER_CHECK_LOWER_BIT_UNIT_BYTES & 15;
+        check_lower_bit_unit_apply(writer->bit_units[member], at, field);
+    }
+}
+
+// The unit of an initializer's bit-field part (check_lower_object_part), `field`, which check_lower_bit_place made of the
+// part's bit `offset` in its object of type `object` and its width: the member it writes, found by going down the
+// object's arrays' elements and records' members that hold its bits to a bit-field of its offset and width, takes its
+// unit (check_lower_bit_units), as clang's initialization stores the field through it. A part no member is found for
+// keeps the bytes that hold its bits. A union's first member that holds the part is the one gone down; any unit found
+// lies in the object, whose bytes a store through it keeps. A walk per bit-field part, as deep as the object's nesting.
+static void check_lower_bit_init_unit(const CheckLowerWriter* writer, TypeId object, uint64_t offset, CheckLowerBitField* field)
+{
+    const TypeTable* types = writer->program->types;
+    TypeId type = object;
+    // The bit the current aggregate starts at in the object.
+    uint64_t base = 0;
+    uint32_t member = 0;
+    bool walking = writer->bit_units != NULL;
+    for (uint32_t depth = 0; walking && depth < 64; depth += 1)
+    {
+        const TypeId current = type_unqualified(type_strip_aligned(types, type));
+        const uint8_t kind = type_kind(types, current);
+        const uint64_t at = offset - base;
+        TypeId next = 0;
+        uint64_t next_base = base;
+        if (type_kind_is_array(kind))
+        {
+            const TypeId element = type_element(types, current);
+            const uint64_t size = type_size(types, element);
+            const uint64_t index = size != 0 && size <= UINT64_MAX / 8 ? at / (size * 8) : 0;
+            next = size != 0 && size <= UINT64_MAX / 8 ? element : 0;
+            next_base = base + index * size * 8;
+        }
+        else if ((kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && type_is_complete(types, current))
+        {
+            const uint32_t tag = types->types.index[type_index(current)];
+            const uint32_t begin = types->tags.member_begin[tag];
+            const uint32_t end = begin + types->tags.member_count[tag];
+            for (uint32_t m = begin; member == 0 && m < end; m += 1)
+            {
+                const uint64_t own = types->members.offset[m];
+                const bool bit_field = (types->members.flags[m] & BUSTER_TYPE_MEMBER_BIT_FIELD) != 0;
+                const TypeId member_type = types->members.type[m];
+                const uint8_t member_kind = type_kind(types, type_strip_aligned(types, member_type));
+                const uint64_t bits = bit_field ? 0 : type_size(types, member_type) * 8;
+                const bool holds = !bit_field && next == 0 && own <= at && at - own + field->width <= bits &&
+                                   (type_kind_is_array(member_kind) || member_kind == BUSTER_TYPE_KIND_STRUCT || member_kind == BUSTER_TYPE_KIND_UNION);
+                member = bit_field && own == at && types->members.bit_width[m] == field->width ? m : 0;
+                next = holds ? member_type : next;
+                next_base = holds ? base + own : next_base;
+            }
+        }
+        walking = member == 0 && next != 0;
+        type = next;
+        base = next_base;
+    }
+    if (member != 0)
+    {
+        check_lower_bit_unit_apply(writer->bit_units[member], offset, field);
     }
 }
 
@@ -3996,6 +4193,7 @@ static bool check_lower_bit_member(const CheckLowerWriter* writer, uint32_t node
                         check_lower_bit_place(program->types, stream->member_offsets[node], check_stream_value(stream, node).bit_width, type, field);
     if (placed)
     {
+        field->is_volatile = (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) != 0;
         check_lower_bit_unit_place(writer, node, field);
     }
     field->segment = placed && __builtin_expect(writer->segments, 0) ? (uint8_t)(check_lower_segment_override(program->types, type) >> BUSTER_TYPED_ACCESS_SEGMENT_SHIFT) : 0;
@@ -4033,12 +4231,12 @@ static void check_lower_bit_constant_address(CheckLowerWriter* writer, uint32_t 
 }
 
 // A place in a task's `type`: the shift in bits 0 to 5, the width less one in bits 6 to 11, the class in bits 12 to 15,
-// the sign in bit 16, the segment in bits 17 and 18 and the unit's bytes less one in bits 19 to 21. Its unit's first
-// byte is in the address the task finds.
+// the sign in bit 16, the segment in bits 17 and 18, the unit's bytes less one (0 to 15) in bits 19 to 22 and whether it
+// is volatile in bit 23. Its unit's first byte is in the address the task finds.
 static uint32_t check_lower_bit_pack(const CheckLowerBitField* field)
 {
     return field->shift | (field->width - 1) << 6 | (uint32_t)field->class << 12 | (uint32_t)field->is_signed << 16 | (uint32_t)field->segment << 17 |
-           (field->bytes - 1) << 19;
+           (field->bytes - 1) << 19 | (uint32_t)field->is_volatile << 23;
 }
 
 static CheckLowerBitField check_lower_bit_unpack(uint32_t packed)
@@ -4046,20 +4244,29 @@ static CheckLowerBitField check_lower_bit_unpack(uint32_t packed)
     return (CheckLowerBitField){
         .shift = packed & 63,
         .width = (packed >> 6 & 63) + 1,
-        .bytes = (packed >> 19 & 7) + 1,
+        .bytes = (packed >> 19 & 15) + 1,
         .class = (uint8_t)(packed >> 12 & 15),
         .is_signed = (packed >> 16 & 1) != 0,
         .segment = (uint8_t)(packed >> 17 & 3),
+        .is_volatile = (packed >> 23 & 1) != 0,
     };
 }
 
-// A bit-field's unit from the address of its first byte on top of the stack: each of its `bytes` bytes' pieces loaded,
-// widened and put in place, as a U64, with its record's segment override (`segment`, #1447). More than one piece reads
-// the address from a temporary.
-static void check_lower_bit_unit(CheckLowerWriter* writer, uint32_t bytes, uint32_t segment)
+// The value of each LOAD and SET of a bit-field's unit: its record's segment override (#1447) and a volatile field's mark
+// (#3310, BUSTER_TYPED_ACCESS_VOLATILE), each of which marks the function (CheckLowerWriter.segment_entries,
+// .volatile_entries).
+static uint64_t check_lower_bit_override(CheckLowerWriter* writer, const CheckLowerBitField* field)
 {
-    const uint64_t override = (uint64_t)segment << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT;
-    writer->segment_entries = writer->segment_entries || segment != 0;
+    writer->segment_entries = writer->segment_entries || field->segment != 0;
+    writer->volatile_entries = writer->volatile_entries || field->is_volatile;
+    return (uint64_t)field->segment << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT | (field->is_volatile ? BUSTER_TYPED_ACCESS_VOLATILE : 0);
+}
+
+// A bit-field's unit from the address of its first byte on top of the stack: each of its `bytes` bytes' pieces loaded,
+// widened and put in place, as a U64, each LOAD's value `override` (check_lower_bit_override). More than one piece reads
+// the address from a temporary.
+static void check_lower_bit_unit(CheckLowerWriter* writer, uint32_t bytes, uint64_t override)
+{
     const bool whole = (bytes & (bytes - 1)) == 0;
     const uint32_t address = whole ? BUSTER_CHECK_NONE : check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
     if (!whole)
@@ -4117,11 +4324,121 @@ static void check_lower_bit_extract(CheckLowerWriter* writer, const CheckLowerBi
     }
 }
 
+// The U64 on top of the stack written as the `bytes` bytes (1 to 8) `offset` bytes past the address local `address`
+// holds, by their pieces (check_lower_piece), each SET's value `override`, its low bytes first.
+static void check_lower_bit_set_pieces(CheckLowerWriter* writer, uint32_t address, uint32_t offset, uint32_t bytes, uint64_t override)
+{
+    const uint32_t unit = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, unit);
+    uint32_t done = 0;
+    while (done < bytes && writer->output->status == CHECK_PROGRAM_OK)
+    {
+        const uint32_t piece = check_lower_piece(bytes - done);
+        const uint8_t class = check_lower_piece_class(piece);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, address);
+        check_lower_offset(writer, offset + done);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, unit);
+        if (done != 0)
+        {
+            check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 8 * done);
+            check_lower_emit(writer, BUSTER_TYPED_SHR, BUSTER_TYPED_CLASS_U64, 0);
+        }
+        if (class != BUSTER_TYPED_CLASS_U64)
+        {
+            check_lower_emit(writer, BUSTER_TYPED_CONVERT, class, 0);
+        }
+        check_lower_emit(writer, BUSTER_TYPED_SET, class, override);
+        done += piece;
+    }
+}
+
+// A bit-field of up to 64 bits across the two parts of its unit of `bytes` 9 to 16 bytes (check_lower_bit_unit_apply),
+// whose first byte's address is on top of the stack (a read) or in local `address` (a store): its first 8 bytes and the
+// rest's pieces, as LLVM's -O0 code moves an i72 to an i128. A packed field of up to 64 bits off a byte boundary may lie
+// in 9 bytes of its own (#2999), which are such a unit. A read leaves a U64 that holds the field's bits from bit 0: the
+// first 8 bytes' `64 - shift` bits above the field's first, the rest's below them. A store takes the value on top of the
+// stack, in the field's class, as check_lower_bit_store does, and puts its low `width` bits into both parts, each byte
+// outside the field kept, then leaves the value as the field now reads it unless `discard`. Out of line: a few
+// bit-fields of a few packed records take it.
+static __attribute__((noinline)) void check_lower_bit_wide(CheckLowerWriter* writer, const CheckLowerBitField* field, uint32_t address, bool store, bool discard)
+{
+    const uint64_t override = check_lower_bit_override(writer, field);
+    const uint64_t mask = field->width == 64 ? UINT64_MAX : (UINT64_C(1) << field->width) - 1;
+    const uint32_t low = 64 - field->shift;
+    // The bytes after the first 8.
+    const uint32_t rest = field->bytes - 8;
+    const uint32_t first = store ? address : check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    if (!store)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, first);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, first);
+        check_lower_emit(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, override);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, field->shift);
+        check_lower_emit(writer, BUSTER_TYPED_SHR, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, first);
+        check_lower_offset(writer, 8);
+        check_lower_bit_unit(writer, rest, override);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, low);
+        check_lower_emit(writer, BUSTER_TYPED_SHL, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_OR, BUSTER_TYPED_CLASS_U64, 0);
+    }
+    else
+    {
+        const uint32_t value = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+        if (field->class != BUSTER_TYPED_CLASS_U64)
+        {
+            check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U64, 0);
+        }
+        if (field->width != 64)
+        {
+            check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, mask);
+            check_lower_emit(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_U64, 0);
+        }
+        check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, value);
+        // The first 8 bytes, the field's bits from bit `shift`, then the rest's, the field's bits from bit 0.
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, first);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, first);
+        check_lower_emit(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, override);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, ~(mask << field->shift));
+        check_lower_emit(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, value);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, field->shift);
+        check_lower_emit(writer, BUSTER_TYPED_SHL, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_OR, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_SET, BUSTER_TYPED_CLASS_U64, override);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, first);
+        check_lower_offset(writer, 8);
+        check_lower_bit_unit(writer, rest, override);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, ~(mask >> low));
+        check_lower_emit(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, value);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, low);
+        check_lower_emit(writer, BUSTER_TYPED_SHR, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_OR, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_bit_set_pieces(writer, first, 8, rest, override);
+        if (!discard)
+        {
+            check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, value);
+        }
+    }
+    if (!store || !discard)
+    {
+        check_lower_bit_extract(writer, field, 0);
+    }
+}
+
 static void check_lower_bit_read(CheckLowerWriter* writer, uint32_t packed)
 {
     const CheckLowerBitField field = check_lower_bit_unpack(packed);
-    check_lower_bit_unit(writer, field.bytes, field.segment);
-    check_lower_bit_extract(writer, &field, field.shift);
+    if (field.bytes > 8)
+    {
+        check_lower_bit_wide(writer, &field, BUSTER_CHECK_NONE, false, false);
+    }
+    else
+    {
+        check_lower_bit_unit(writer, field.bytes, check_lower_bit_override(writer, &field));
+        check_lower_bit_extract(writer, &field, field.shift);
+    }
 }
 
 // The value on top of the stack, in the field's class, stored into the bit-field whose first byte's address local
@@ -4134,7 +4451,7 @@ static inline __attribute__((always_inline)) void check_lower_bit_store(CheckLow
     const uint32_t bytes = field.bytes;
     const bool whole = (bytes & (bytes - 1)) == 0;
     const uint64_t mask = field.width == 64 ? UINT64_MAX : (UINT64_C(1) << field.width) - 1;
-    const uint64_t override = (uint64_t)field.segment << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT;
+    const uint64_t override = check_lower_bit_override(writer, &field);
     const uint32_t value = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
     if (field.class != BUSTER_TYPED_CLASS_U64)
     {
@@ -4152,7 +4469,7 @@ static inline __attribute__((always_inline)) void check_lower_bit_store(CheckLow
         check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, address);
     }
     check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, address);
-    check_lower_bit_unit(writer, bytes, field.segment);
+    check_lower_bit_unit(writer, bytes, override);
     check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, ~(mask << field.shift));
     check_lower_emit(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_U64, 0);
     check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, value);
@@ -4173,28 +4490,7 @@ static inline __attribute__((always_inline)) void check_lower_bit_store(CheckLow
     }
     else
     {
-        const uint32_t unit = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
-        check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, unit);
-        uint32_t offset = 0;
-        while (offset < bytes && writer->output->status == CHECK_PROGRAM_OK)
-        {
-            const uint32_t piece = check_lower_piece(bytes - offset);
-            const uint8_t class = check_lower_piece_class(piece);
-            check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, address);
-            check_lower_offset(writer, offset);
-            check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, unit);
-            if (offset != 0)
-            {
-                check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 8 * offset);
-                check_lower_emit(writer, BUSTER_TYPED_SHR, BUSTER_TYPED_CLASS_U64, 0);
-            }
-            if (class != BUSTER_TYPED_CLASS_U64)
-            {
-                check_lower_emit(writer, BUSTER_TYPED_CONVERT, class, 0);
-            }
-            check_lower_emit(writer, BUSTER_TYPED_SET, class, override);
-            offset += piece;
-        }
+        check_lower_bit_set_pieces(writer, address, 0, bytes, override);
     }
     if (!discard)
     {
@@ -4355,16 +4651,35 @@ static bool check_lower_integer_constant(uint8_t class, uint8_t facts, CheckCons
 // and facts `target_facts`, converts each arm to the target instead, where an arm is an integer constant
 // (check_lower_integer_constant, #2678): a conversion of the joined value follows the label where the arms meet, so it
 // can't fold into either arm's CONST, as it can in the arm. It goes there where it would fold into a constant of the
-// joined class (check_lower_constant_conversion's classes and facts) and the target is an integer's or _Bool's. A
-// floating target keeps the join's conversion: Tier 1 has no select of floating values, so its arms' constants would
-// take a branch where the join's integer select is a cmov (on the 9700X, `s += p[i] > 0 ? 3 : 1` into a double, a
-// coin's condition: 223.4 ms for 40.5 with the conversion after the join, in constant-arms-2678-2026-11-15), and Tier 0
-// writes each arm's floating CONST as a movabs and a movq, no fewer than its constant and the join's cvtsi2sd.
+// joined class (check_lower_constant_conversion's classes and facts). Floating targets additionally need the callers'
+// exactness proof below: Tier 1 selects floating values (#2842), but cannot speculate a conversion that may round.
 static bool check_lower_conditional_sinks(uint8_t joined, uint8_t joined_facts, uint8_t target, uint8_t target_facts)
 {
     uint8_t class = 0;
     uint64_t bits = 0;
-    return target >= BUSTER_TYPED_CLASS_I8 && target <= BUSTER_TYPED_CLASS_U64 && check_lower_constant_conversion(joined, joined_facts, target, target_facts, &class, &bits);
+    return check_lower_constant_conversion(joined, joined_facts, target, target_facts, &class, &bits);
+}
+
+// Whether every value of the joined integer class converts exactly, or the target is not floating. A floating sink
+// whose variable arm can round would leave an unsafe conversion in that arm and prevent if-conversion, replacing
+// an integer select and one conversion with a branch. Keep those joins unless both arms are exact constants. Logical
+// operators supply their own proof: both arms are 0 or 1, regardless of their promoted integer class.
+static bool check_lower_conditional_exact(uint8_t joined, uint8_t target)
+{
+    const bool floating = target == BUSTER_TYPED_CLASS_F32 || target == BUSTER_TYPED_CLASS_F64;
+    const uint8_t limit = target == BUSTER_TYPED_CLASS_F64 ? BUSTER_TYPED_CLASS_U32 : BUSTER_TYPED_CLASS_U16;
+    return !floating || (joined >= BUSTER_TYPED_CLASS_I8 && joined <= limit);
+}
+
+// Normalize the checked payload as the source's CONST does, then prove both conversions fold before a wider integer
+// join moves to a floating class. A narrow signed constant's payload need not be sign-extended yet. Preserve the
+// conditional's common type: `c ? -1 : 2u` converts -1 to unsigned before double, yielding 4294967295.0, not -1.0.
+static bool check_lower_conditional_constant(uint8_t source, uint8_t source_facts, uint8_t joined, uint8_t joined_facts, uint8_t target, uint8_t target_facts, uint64_t bits)
+{
+    uint8_t class = 0;
+    return check_lower_constant_conversion(source, source_facts, source, source_facts, &class, &bits) &&
+           check_lower_constant_conversion(class, source_facts, joined, joined_facts, &class, &bits) &&
+           check_lower_constant_conversion(class, joined_facts, target, target_facts, &class, &bits);
 }
 
 // The entries of a signed division or remainder (`kind` DIV or MOD) by 2^k (`shift` k, 1 to the class's bits less 2) of
@@ -4808,7 +5123,7 @@ static inline __attribute__((always_inline)) void check_lower_scalar_conversion_
             check_lower_emit(writer, BUSTER_TYPED_DISCARD, source, 0);
         }
     }
-    else if ((check_lower_facts(writer, to) & BUSTER_CHECK_LOWER_TYPE_BOOL) != 0)
+    else if ((check_lower_facts(writer, to) & BUSTER_CHECK_LOWER_TYPE_BOOL) != 0 && (check_lower_facts(writer, from) & BUSTER_CHECK_LOWER_TYPE_BOOL) == 0)
     {
         if (check_lower_narrow(source))
         {
@@ -6705,9 +7020,39 @@ static void check_lower_complex_constant(CheckLowerWriter* writer, const CheckVa
     // A _Complex __float128's parts are their bits (#1250, check_quad_complex_set), four words a store each; a real one's
     // imaginary part +0.
     const bool quad = element == BUSTER_TYPE_FLOAT128;
-    if (value->constant_kind != CHECK_CONSTANT_COMPLEX && value->constant_kind != real)
+    // An integer element past 64 bits' parts are limbs (#2219, c_check_complex.c): their object representation's words, a
+    // store each, the bits past the width extended as the ABI keeps them, as a part read from memory is extended from it.
+    uint32_t width = 0;
+    bool sign = false;
+    const bool wide = integer && check_complex_wide_element(types, element, &width, &sign);
+    if ((value->constant_kind != CHECK_CONSTANT_COMPLEX && value->constant_kind != real) || (wide && value->constant_kind != CHECK_CONSTANT_COMPLEX))
     {
         check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+    }
+    else if (wide)
+    {
+        const uint32_t count = check_wide_count(width);
+        const uint64_t* parts[2] = { check_complex_wide_limbs(value, false, count), check_complex_wide_limbs(value, true, count) };
+        const uint32_t result = parts[0] != NULL && parts[1] != NULL && size % 8 == 0 && size >= (uint64_t)count * 8 ?
+                                check_lower_object(writer, 2 * size, type_alignment_log2(types, element)) : BUSTER_CHECK_NONE;
+        if (result == BUSTER_CHECK_NONE)
+        {
+            check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+        }
+        for (uint32_t part = 0; part < 2 && result != BUSTER_CHECK_NONE && writer->output->status == CHECK_PROGRAM_OK; part += 1)
+        {
+            const bool negative = check_wide_negative(parts[part], width, sign);
+            for (uint64_t word = 0; word < size / 8 && writer->output->status == CHECK_PROGRAM_OK; word += 1)
+            {
+                check_lower_complex_place(writer, result, (uint32_t)(part * (size / 8) + word), 8);
+                check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, check_complex_wide_word(parts[part], count, width, negative, word));
+                check_lower_emit(writer, BUSTER_TYPED_SET, BUSTER_TYPED_CLASS_U64, 0);
+            }
+        }
+        if (result != BUSTER_CHECK_NONE)
+        {
+            check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, result);
+        }
     }
     else if (quad)
     {
@@ -6844,13 +7189,29 @@ static TypeId check_lower_transparent_argument(const CheckLowerWriter* writer, c
 // argument's type: the union's, whose value is its object's address, or the member's that a conversion to the union
 // selects, whose value is the union's first bytes, as every member has the first's size. An integer's or a pointer's bits
 // are the first member's value; a struct's, a union's or a complex value's bytes are at its address; any other value's go
-// through a temporary, whose bytes are the union's.
-static void check_lower_transparent_value(CheckLowerWriter* writer, uint32_t node, uint32_t operand, TypeId member, TypeId first)
+// through a temporary, whose bytes are the union's. `own` is the union where its stack slot is its own (#1844,
+// AbiTable.transparent) and the member passes by its bytes: a member's value then goes through a zeroed object of the
+// union's size and alignment, which the call's slot copies whole, as clang's code makes it (a memset and a memcpy).
+static void check_lower_transparent_value(CheckLowerWriter* writer, uint32_t node, uint32_t operand, TypeId member, TypeId first, TypeId own)
 {
+    const TypeTable* types = writer->program->types;
     const uint8_t first_class = check_lower_transparent_class(writer, first);
     const uint8_t member_class = check_lower_class(writer, member);
     const bool address = check_lower_aggregate(writer, member);
-    // The tasks run last pushed first: the operand, then what passes it.
+    const bool widened = own != 0 && first_class == UINT8_MAX && type_index(type_strip_aligned(types, member)) != type_index(type_strip_aligned(types, own));
+    const uint64_t own_bytes = widened ? type_size(types, own) : 0;
+    const uint32_t widened_local = widened ? check_lower_object(writer, own_bytes, type_alignment_log2(types, own)) : 0;
+    const CheckGraph* graph = &writer->program->input->graph;
+    const uint32_t argument = graph->argument_nodes[graph->argument_offsets[node] + operand - 3];
+    const bool volatile_copy = widened && address && check_lower_copy_node_volatile(writer, argument, member);
+    // The tasks run last pushed first: the union's object cleared, its address, the operand's bytes' address, the copy,
+    // then the object's address the call passes.
+    if (widened)
+    {
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, widened_local);
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = type_size(types, member), .volatile_copy = volatile_copy });
+    }
+    // The operand, then what passes it.
     if (!address && first_class != UINT8_MAX && member_class >= BUSTER_TYPED_CLASS_I8 && member_class <= BUSTER_TYPED_CLASS_U64)
     {
         if (member_class != first_class)
@@ -6874,6 +7235,11 @@ static void check_lower_transparent_value(CheckLowerWriter* writer, uint32_t nod
         check_lower_instruction(writer, BUSTER_TYPED_LOAD, first_class, 0);
     }
     check_lower_operand(writer, node, operand, false, member);
+    if (widened)
+    {
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, widened_local);
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_CLEAR, .type = (TypeId)own_bytes, .value = widened_local });
+    }
 }
 
 static SymbolId check_lower_runtime(CheckLowerWriter* writer, CheckLowerRuntime runtime);
@@ -6910,7 +7276,13 @@ static void check_lower_eh_return(CheckLowerWriter* writer, uint32_t node)
     CheckLowerAbi* abi = writer->abi;
     // The statement's node, or its conversion (to void) or cast of the call.
     const uint32_t root = writer->statement;
-    const bool alone = node == root || (root < graph->count && (graph->ops[root] == CHECK_OP_CONVERT || graph->ops[root] == CHECK_OP_CAST) && graph->operand0[root] == node);
+    const CheckInput* input = writer->program->input;
+    // A retained root is itself the operand of the statement's implicit void cast. If that root
+    // is an explicit cast, its child call is two conversions away from the original statement.
+    const bool retained = root < graph->count && input->discard_roots != NULL &&
+                          (input->discard_roots[root / 64] & (UINT64_C(1) << (root % 64))) != 0;
+    const bool alone = node == root || (!retained && root < graph->count && (graph->ops[root] == CHECK_OP_CONVERT || graph->ops[root] == CHECK_OP_CAST) &&
+                                       graph->operand0[root] == node);
     if (!alone && !writer->track)
     {
         check_lower_fail(writer, CHECK_PROGRAM_INVALID);
@@ -7011,26 +7383,15 @@ static bool check_lower_indirect_twice(const CheckLowerWriter* writer, const Typ
 // Whether a direct call's callee, `object`, returns twice (#1847, Tier0Function.calls_returns_twice): a declaration
 // gives it returns_twice, or its name is one of the catalogue's library functions that do (check_lower_twice_entries),
 // as clang marks setjmp's declaration in <setjmp.h>, which spells no attribute. The names are compared at once, the
-// eight interned ids against the callee's (its 32-bit lanes), and one at a time on the scalar path.
+// eight interned ids against the callee's (its 32-bit lanes).
 static bool check_lower_calls_twice(const CheckLowerWriter* writer, uint32_t object)
 {
     const CheckProgram* program = writer->program;
     const uint32_t declaration = program->object_declarations != NULL ? program->object_declarations[object] : BUSTER_CHECK_NONE;
     const IdentId name = program->parser != NULL && program->input != NULL && declaration < program->input->token_count ? program->parser->tokens.names[declaration] : 0;
     const bool declared = program->object_returns_twice != NULL && program->object_returns_twice[object] != 0;
-    bool named = false;
-    if (BUSTER_SCALAR_PATH(writer->scalar))
-    {
-        for (uint32_t k = 0; k < BUSTER_CHECK_LOWER_TWICE_NAMES; k += 1)
-        {
-            named |= name != 0 && writer->twice_names[k] == name;
-        }
-    }
-    else
-    {
-        const __m256i names = _mm256_loadu_si256((const __m256i*)writer->twice_names);
-        named = name != 0 && _mm256_movemask_epi8(_mm256_cmpeq_epi32(names, _mm256_set1_epi32((int)name))) != 0;
-    }
+    const __m256i names = _mm256_loadu_si256((const __m256i*)writer->twice_names);
+    const bool named = name != 0 && _mm256_movemask_epi8(_mm256_cmpeq_epi32(names, _mm256_set1_epi32((int)name))) != 0;
     return declared || named;
 }
 
@@ -7091,8 +7452,9 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     const char* passed = check_lower_convention_call(types, type, writer->target.features);
     // A plain call: a source call whose parameters and arguments are all plain scalars (check_lower_plain_scalar), none a
     // transparent union's, and whose result is one or void, which passes every check below and records its arguments by
-    // their packed classes and facts alone, on the vector path (#1048: 0.05 ms of sqlite3.c's lowering on the 9700X,
-    // docs/c-lowering.md's "Plain calls and compact locals"). Any other takes each type's helpers, the scalar path's too.
+    // their packed classes and facts alone, but in the source rows' lowering (#1048: 0.05 ms of sqlite3.c's lowering on
+    // the 9700X, docs/c-lowering.md's "Plain calls and compact locals"). Any other takes each type's helpers, as the source
+    // rows' lowering does.
     const TypeId result = check_stream_type(stream, node);
     bool plain = writer->type_templates != NULL && !halves && !builtin && omitted == 0 && check_lower_plain_scalar(check_lower_type_info(writer, result), true);
     for (uint32_t a = 0; plain && a < parameters; a += 1)
@@ -7104,15 +7466,16 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
         const CheckConversion* conversion = stream->argument_conversions + first + a;
         plain = check_lower_plain_scalar(check_lower_type_info(writer, conversion->type), false) && (conversion->flags & BUSTER_CHECK_CONVERT_TRANSPARENT_UNION) == 0;
     }
+    const uint32_t signature_point = !plain ? check_lower_transparent_point(writer, type, node) : BUSTER_CHECK_NONE;
     for (uint32_t a = 0; !plain && a < parameters && passed == NULL; a += 1)
     {
-        passed = halves ? check_lower_passed(writer, parameter_types[a]) : check_lower_call_passed(writer, parameter_types[a]);
+        passed = halves ? check_lower_passed_at(writer, parameter_types[a], signature_point) : check_lower_call_passed(writer, parameter_types[a], signature_point);
     }
     for (uint32_t kept = 0; !plain && kept < count && passed == NULL; kept += 1)
     {
         const uint32_t a = kept + (kept >= omit ? omitted : 0);
         const TypeId argument = stream->argument_conversions[first + a].type;
-        passed = halves ? check_lower_passed(writer, argument) : check_lower_call_passed(writer, argument);
+        passed = halves ? check_lower_passed_at(writer, argument, signature_point) : check_lower_call_passed(writer, argument, signature_point);
     }
     // A struct or union result lands in a frame object whose address is the call's value: its own, unless a whole-object
     // initializer supplies its unaliased destination, or the call passes the function's own hidden pointer on
@@ -7209,21 +7572,23 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
             const TypeId member = aggregate || (conversion->flags & BUSTER_CHECK_CONVERT_TRANSPARENT_UNION) != 0
                                       ? check_lower_transparent_argument(writer, conversion, a < parameters ? parameter_types[a] : 0)
                                       : 0;
+            bool ordinary_union = false;
             if (member != 0)
             {
                 const uint8_t member_class = check_lower_transparent_class(writer, member);
                 // The union itself where its stack slot is its own (check_lower_passed_as), its value the member's.
                 const TypeId transparent_union = (conversion->flags & BUSTER_CHECK_CONVERT_TRANSPARENT_UNION) != 0 && a < parameters ? parameter_types[a] : argument;
-                passed_type = check_lower_passed_as(writer, transparent_union) == transparent_union ? transparent_union : member;
+                ordinary_union = !check_lower_transparent_active(writer, transparent_union, signature_point);
+                passed_type = ordinary_union || check_lower_passed_as(writer, transparent_union) == transparent_union ? transparent_union : member;
                 // Its locations reach the IR's call, whose slots its own one may move (ir_typed_aggregate_call).
                 writer->aggregates |= passed_type == transparent_union;
-                aggregate = member_class == UINT8_MAX;
+                aggregate = ordinary_union || member_class == UINT8_MAX;
                 vector = 0;
                 wide = false;
                 class = aggregate ? BUSTER_TYPED_CLASS_U64 : member_class;
                 transparent = true;
             }
-            abi->arguments[abi->argument_count++] = passed_type;
+            abi->arguments[abi->argument_count++] = check_lower_transparent_abi(writer, passed_type, ordinary_union);
             writer->argument_sizes[writer->argument_count] = aggregate ? (uint32_t)type_size(types, passed_type) : vector != 0 ? vector : wide ? 16 : 0;
             writer->aggregates |= aggregate || wide || vector != 0;
             writer->argument_classes[writer->argument_count++] = class;
@@ -7254,7 +7619,12 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
             const TypeId member = transparent ? check_lower_transparent_argument(writer, conversion, a < parameters ? parameter_types[a] : 0) : 0;
             if (member != 0)
             {
-                check_lower_transparent_value(writer, node, a + 3, argument, member);
+                // A signature arranged before the attribute still passes an ordinary union. A later member conversion
+                // builds its complete object before the cached convention reads it, including any byval padding.
+                const TypeId union_type = a < parameters && (conversion->flags & BUSTER_CHECK_CONVERT_TRANSPARENT_UNION) != 0 ? parameter_types[a] : argument;
+                const bool ordinary_union = !check_lower_transparent_active(writer, union_type, signature_point);
+                const TypeId own = ordinary_union || check_lower_passed_as(writer, union_type) == union_type ? union_type : 0;
+                check_lower_transparent_value(writer, node, a + 3, argument, ordinary_union ? union_type : member, own);
             }
             else if (atomic && check_lower_aggregate(writer, argument))
             {
@@ -7325,12 +7695,520 @@ static void check_lower_call_to(CheckLowerWriter* writer, uint32_t node, CheckLo
 
 static void check_lower_library_computed(CheckLowerWriter* writer, uint32_t node, uint32_t row);
 
+// The wrapper (#2983, CheckProgram.wrappers' index) whose expansion call `node` takes in place of its call, or none: a
+// direct call of a wrapper's object with an argument for each parameter, not a musttail return's, a static chain's or
+// one inside the same wrapper's expansion (its own call within its expression), and within the expansions' depth.
+static uint32_t check_lower_wrapper_of(const CheckLowerWriter* writer, uint32_t node)
+{
+    const CheckProgram* program = writer->program;
+    const CheckGraph* graph = &program->input->graph;
+    const CheckStream* stream = program->stream;
+    const uint32_t callee = graph->operand0[node];
+    CheckValue value = callee < stream->count ? check_stream_value(stream, callee) : (CheckValue){ 0 };
+    const uint32_t overload = check_program_builtin_index(stream->overloads, stream->overload_count, sizeof(CheckOverloadEffect), node);
+    if (overload != BUSTER_CHECK_NONE)
+    {
+        const CheckOverloadResult* selected = &stream->overloads[overload].selected;
+        value = (CheckValue){ .category = CHECK_FUNCTION, .constant_kind = CHECK_CONSTANT_ADDRESS, .object = selected->object };
+    }
+    const bool direct = value.category != CHECK_LVALUE && value.constant_kind == CHECK_CONSTANT_ADDRESS && value.object != 0 && value.offset == 0 &&
+                        (value.flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0;
+    uint32_t low = 0;
+    uint32_t high = direct ? program->wrapper_count : 0;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2;
+        low = program->wrappers[middle].object < value.object ? middle + 1 : low;
+        high = program->wrappers[middle].object < value.object ? high : middle;
+    }
+    bool valid = direct && low < program->wrapper_count && program->wrappers[low].object == value.object &&
+                 graph->argument_counts[node] == program->wrappers[low].parameter_count && node != writer->tail && writer->chain == BUSTER_CHECK_NONE &&
+                 writer->wrapper_depth < BUSTER_CHECK_LOWER_WRAPPER_DEPTH;
+    for (uint32_t d = 0; valid && d < writer->wrapper_depth; d += 1)
+    {
+        valid = !writer->wrapper_frames[d].bound || writer->wrapper_frames[d].wrapper != low;
+    }
+    return valid ? low : BUSTER_CHECK_NONE;
+}
+
+// Whether `node`'s value, a pointer or an array that decays to one, points into a named object or a string literal at a
+// constant byte offset from its start (#2983): its object in *object and the offset in *offset. The checker's value says
+// so for an array (`buf`, `s.name`) and for a static object's address constant; for an automatic object's address it
+// keeps no constant, so `&x`, `&a[i]` and `p + i` (or `p - i`) of a constant i and a cast of a pointer are taken apart
+// here, down their one pointer operand at most `steps` operators, each one's move added to the offset. Where `node`
+// itself is an array, *own is its bytes, the closest subobject that a query of mode 1 or 3 bounds by; else UINT64_MAX.
+static bool check_lower_wrapper_address(const CheckLowerWriter* writer, uint32_t node, uint32_t steps, uint32_t* object, int64_t* offset, uint64_t* own)
+{
+    const CheckProgram* program = writer->program;
+    const CheckGraph* graph = &program->input->graph;
+    const CheckStream* stream = program->stream;
+    const TypeTable* types = program->types;
+    int64_t moved = 0;
+    bool found = false;
+    bool walking = true;
+    for (uint32_t step = 0; walking && step <= steps; step += 1)
+    {
+        const CheckValue value = node < stream->count ? check_stream_value(stream, node) : (CheckValue){ 0 };
+        const uint8_t kind = value.type != 0 ? check_action_kind(types, value.type) : 0;
+        const bool designated = value.object != 0 && value.constant_kind == CHECK_CONSTANT_ADDRESS && value.fault == CHECK_FAULT_NONE &&
+                                ((value.category == CHECK_LVALUE && type_kind_is_array(kind)) || value.category == CHECK_RVALUE);
+        const CheckOp op = node < stream->count ? graph->ops[node] : CHECK_OP_COUNT;
+        const bool last = step == steps;
+        uint32_t next = BUSTER_CHECK_NONE;
+        if (step == 0)
+        {
+            const bool array = value.category == CHECK_LVALUE && type_kind_is_array(kind) && type_is_complete(types, value.type) &&
+                               (type_inherited_flags(types, value.type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
+            *own = array ? type_size(types, value.type) : UINT64_MAX;
+        }
+        if (designated)
+        {
+            *object = value.object;
+            *offset = value.offset + moved;
+            found = true;
+        }
+        else if (!last && (op == CHECK_OP_ADDRESS || op == CHECK_OP_CAST || op == CHECK_OP_CONVERT) && graph->operand0[node] < stream->count)
+        {
+            // `&x`, an lvalue's address that its value designates; `&a[i]`; or a pointer's or an array's conversion to a
+            // pointer.
+            const uint32_t operand = graph->operand0[node];
+            const CheckValue lvalue = check_stream_value(stream, operand);
+            const uint8_t from = lvalue.type != 0 ? check_action_kind(types, lvalue.type) : 0;
+            const bool designator = op == CHECK_OP_ADDRESS && lvalue.category == CHECK_LVALUE && lvalue.object != 0 &&
+                                    lvalue.constant_kind == CHECK_CONSTANT_ADDRESS && lvalue.fault == CHECK_FAULT_NONE;
+            if (designator)
+            {
+                *object = lvalue.object;
+                *offset = lvalue.offset + moved;
+                found = true;
+            }
+            else if (op == CHECK_OP_ADDRESS ? graph->ops[operand] == CHECK_OP_SUBSCRIPT :
+                                              kind == BUSTER_TYPE_KIND_POINTER && (from == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(from)))
+            {
+                next = operand;
+            }
+        }
+        else if (!last && (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_SUBSCRIPT) && graph->operand0[node] < stream->count &&
+                 graph->operand1[node] < stream->count)
+        {
+            // A pointer and an integer constant, in either order for `+` and `[]`: the pointer's place moved by the
+            // constant's elements (the pointer's, or an array's that decays). Each move is under 2^56 bytes (fewer than
+            // 2^24 elements of at most 2^32 bytes), so `steps` of them don't overflow.
+            const uint32_t a = graph->operand0[node];
+            const uint32_t b = graph->operand1[node];
+            const TypeId a_type = check_stream_type(stream, a);
+            const bool a_pointer = a_type != 0 && (check_action_kind(types, a_type) == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(check_action_kind(types, a_type)));
+            const uint32_t pointer = a_pointer || op == CHECK_OP_SUBTRACT ? a : b;
+            const uint32_t index = a_pointer || op == CHECK_OP_SUBTRACT ? b : a;
+            const CheckValue count = check_stream_value(stream, index);
+            const TypeId pointer_type = type_strip_aligned(types, check_stream_type(stream, pointer));
+            const TypeId element = pointer_type != 0 ? type_element(types, pointer_type) : 0;
+            const bool constant = count.constant_kind == CHECK_CONSTANT_INTEGER && count.fault == CHECK_FAULT_NONE && element != 0 && type_is_complete(types, element) &&
+                                  (type_inherited_flags(types, element) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0 && type_size(types, element) <= UINT32_MAX;
+            const int64_t elements = (int64_t)count.integer;
+            if (constant && elements > -(INT64_C(1) << 24) && elements < (INT64_C(1) << 24))
+            {
+                const int64_t bytes = elements * (int64_t)type_size(types, element);
+                moved += op == CHECK_OP_SUBTRACT ? -bytes : bytes;
+                next = pointer;
+            }
+        }
+        walking = !found && next != BUSTER_CHECK_NONE;
+        node = next;
+    }
+    return found;
+}
+
+// __builtin_object_size's answer in mode `mode` (__builtin_dynamic_object_size's too) for `argument`, a call's, which a
+// wrapper's query of the parameter it binds reads (#2983), as clang's code answers it, of a parameter `declared` with
+// pass_object_size (CheckProgramWrapper.sizes) or not. Where the argument points into a named object of a complete,
+// fixed type (as the checker's own bound of a named object, check_input_builtin_evidence) or a string literal
+// (check_lower_wrapper_address), at a constant offset: the bytes from there to its end, 0 past it.
+// - A parameter without the attribute: clang's code generation leaves the query to LLVM's objectsize once the wrapper
+//   is inlined, which knows objects, not subobjects, so modes 1 and 3 answer as 0 and 2 do (through glibc 2.39's
+//   wrappers `strcpy (s.a, ...)` is bounded by `s`).
+// - One with pass_object_size(M) whose mode the query's takes (clang's areBOSTypesCompatible: the same one, 0's for a
+//   query of 1, 3's for a query of 2): the bound clang's caller computes in mode M and passes, where modes 1 and 3 know
+//   the closest subobject, an array argument's own bytes (glibc 2.40's Clang overloads bound `s.a` by `a`). Mode 3
+//   knows no other subobject. A query of another mode is LLVM's again.
+// Anything else is unknown: (size_t)-1 for modes 0 and 1, 0 for 2 and 3, as the checker's unknown answers are.
+static uint64_t check_lower_wrapper_size(const CheckLowerWriter* writer, uint32_t argument, uint32_t mode, uint8_t declared)
+{
+    const CheckProgram* program = writer->program;
+    const CheckInput* input = program->input;
+    const TypeTable* types = program->types;
+    uint32_t object = 0;
+    int64_t offset = 0;
+    uint64_t own = UINT64_MAX;
+    const bool address = check_lower_wrapper_address(writer, argument, 8, &object, &offset, &own) && object - 1 < input->token_count && offset >= 0;
+    const uint32_t string = address && check_sparse_present(input->string_ids) ? check_sparse_get(input->string_ids, object - 1) : BUSTER_CHECK_NONE;
+    const uint32_t found = address && object < program->object_count && program->object_declarations != NULL ? program->object_declarations[object] : BUSTER_CHECK_NONE;
+    const uint32_t declaration = found != BUSTER_CHECK_NONE ? found : object - 1;
+    const TypeId type = address && string >= input->string_count && declaration < input->token_count ? input->declared_types[declaration] : 0;
+    const bool named = type != 0 && check_action_kind(types, type) != BUSTER_TYPE_KIND_FUNCTION && type_is_complete(types, type) &&
+                       (type_inherited_flags(types, type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
+    const bool known = string < input->string_count || named;
+    const uint64_t size = string < input->string_count ? input->strings[string].byte_count : named ? type_size(types, type) : 0;
+    const uint64_t rest = (uint64_t)offset <= size ? size - (uint64_t)offset : 0;
+    const uint32_t passed = declared != 0 ? (uint32_t)(declared - 1) & 3 : 0;
+    const bool caller = declared != 0 && (passed == mode || (passed == 0 && mode == 1) || (passed == 3 && mode == 2));
+    const uint32_t asked = caller ? passed : mode & 2;
+    const bool subobject = (asked & 1) != 0;
+    const uint64_t closest = own < rest ? own : rest;
+    const bool answered = known && (!subobject || asked == 1 || own != UINT64_MAX);
+    return !answered ? (asked < 2 ? UINT64_MAX : 0) : subobject ? closest : rest;
+}
+
+// The answer of query `node` (__builtin_object_size or __builtin_dynamic_object_size) where its operand is a parameter of
+// a wrapper whose expansion has bound its arguments (#2983, CheckLowerWrapperFrame): the parameter's argument's object
+// size in the query's mode, in *size; false for any other query.
+static bool check_lower_wrapper_query(const CheckLowerWriter* writer, uint32_t node, uint32_t mode, uint64_t* size)
+{
+    const CheckProgram* program = writer->program;
+    const CheckGraph* graph = &program->input->graph;
+    const CBuiltinId id = (CBuiltinId)graph->members[node];
+    const bool sized = (id == CBUILTIN_OBJECT_SIZE || id == CBUILTIN_DYNAMIC_OBJECT_SIZE) && graph->argument_counts[node] == 2 && mode < 4;
+    const uint32_t operand = sized ? graph->argument_nodes[graph->argument_offsets[node]] : BUSTER_CHECK_NONE;
+    const CheckValue value = operand < program->stream->count && graph->ops[operand] == CHECK_OP_VALUE ? check_stream_value(program->stream, operand) : (CheckValue){ 0 };
+    bool found = false;
+    for (uint32_t d = writer->wrapper_depth; value.category == CHECK_LVALUE && value.object != 0 && !found && d-- > 0;)
+    {
+        const CheckLowerWrapperFrame* frame = writer->wrapper_frames + d;
+        const CheckProgramWrapper* wrapper = program->wrappers + frame->wrapper;
+        for (uint32_t p = 0; frame->bound && !found && p < wrapper->parameter_count; p += 1)
+        {
+            found = program->wrapper_parameters[wrapper->parameter_first + p] == value.object;
+            *size = found ? frame->sizes[p][mode] : *size;
+        }
+    }
+    return found;
+}
+
+static void check_lower_part_value(CheckLowerWriter* writer, const CheckInitPart* write);
+
+// How many of a wrapper's nodes its guards' evaluation in the caller's context takes (#2983, check_lower_wrapper_guards):
+// glibc's longest wrappers have about a hundred.
+#define BUSTER_CHECK_LOWER_WRAPPER_NODES 512u
+
+// `value` as a value of integer type `type` of at most 64 bits (truncated, then extended by its sign; _Bool's 0 or 1), in
+// *result; false for another type.
+static bool check_lower_fold_integer(const TypeTable* types, TypeId type, int64_t value, int64_t* result)
+{
+    uint32_t width = 0;
+    bool sign = false;
+    const bool boolean = type != 0 && type_unqualified(type_strip_aligned(types, type)) == BUSTER_TYPE_BOOL;
+    const bool integer = type != 0 && !boolean && check_action_integer_type(types, type, &width, &sign) && width <= 64;
+    const uint64_t mask = width >= 64 ? UINT64_MAX : (UINT64_C(1) << width) - 1;
+    const uint64_t bits = (uint64_t)value & mask;
+    const uint64_t high = width != 0 && width < 64 && sign && (bits >> (width - 1)) != 0 ? ~mask : 0;
+    *result = boolean ? value != 0 : (int64_t)(bits | high);
+    return boolean || integer;
+}
+
+// The decisions of wrapper `index`'s guards at call `node` (#2983), whose arguments' object sizes are `sizes`, as GCC's
+// and clang's code makes them once the wrapper is inlined: each guard's condition evaluated in the caller's context, where
+// a parameter's value is its argument's constant, a local's its initializer's, an object-size query of a parameter its
+// argument's bound, and __builtin_constant_p of an expression whether that is constant here (glibc's guards test
+// `__builtin_constant_p (sz)` and of their length). In `decisions`, a guard's is 1 where its condition is true, 2 where
+// it is false, and 0 where it depends on the run. The body's own checking answered each such __builtin_constant_p false,
+// so a run's condition lowers as the body's only where none of them answers true here: returns false otherwise, and the
+// call is then not expanded. The wrapper's nodes are evaluated in their order (postorder: each one's operands before it).
+static __attribute__((noinline)) bool check_lower_wrapper_guards(const CheckLowerWriter* writer, uint32_t node, uint32_t index, const uint64_t (*sizes)[4],
+                                                                 uint8_t* decisions)
+{
+    const CheckProgram* program = writer->program;
+    const CheckGraph* graph = &program->input->graph;
+    const CheckStream* stream = program->stream;
+    const TypeTable* types = program->types;
+    const CheckProgramWrapper* wrapper = program->wrappers + index;
+    const uint32_t* objects = program->wrapper_parameters + wrapper->parameter_first;
+    const uint32_t arguments = graph->argument_offsets[node];
+    const uint32_t first = wrapper->first;
+    uint32_t last = wrapper->node;
+    for (uint32_t g = 0; g < wrapper->guard_count; g += 1)
+    {
+        last = wrapper->guards[g][0] > last ? wrapper->guards[g][0] : last;
+    }
+    const bool room = last >= first && last - first < BUSTER_CHECK_LOWER_WRAPPER_NODES && last < stream->count;
+    int64_t values[BUSTER_CHECK_LOWER_WRAPPER_NODES];
+    uint8_t known[BUSTER_CHECK_LOWER_WRAPPER_NODES];
+    bool differs = false;
+    for (uint32_t n = first; room && n <= last; n += 1)
+    {
+        const CheckOp op = graph->ops[n];
+        const TypeId type = check_stream_type(stream, n);
+        const CheckValue value = check_stream_value(stream, n);
+        const uint32_t a = graph->operand0[n] - first < n - first ? graph->operand0[n] - first : BUSTER_CHECK_LOWER_WRAPPER_NODES;
+        const uint32_t b = graph->operand1[n] - first < n - first ? graph->operand1[n] - first : BUSTER_CHECK_LOWER_WRAPPER_NODES;
+        const uint32_t c = graph->operand2[n] - first < n - first ? graph->operand2[n] - first : BUSTER_CHECK_LOWER_WRAPPER_NODES;
+        const bool has_a = a < BUSTER_CHECK_LOWER_WRAPPER_NODES && known[a] != 0;
+        const bool has_b = b < BUSTER_CHECK_LOWER_WRAPPER_NODES && known[b] != 0;
+        const TypeId type_a = stream->conversions[n].operands[0].type;
+        const TypeId type_b = stream->conversions[n].operands[1].type;
+        int64_t x = 0;
+        int64_t y = 0;
+        const bool left = has_a && check_lower_fold_integer(types, type_a != 0 ? type_a : check_stream_type(stream, graph->operand0[n]), values[a], &x);
+        const bool right = has_b && check_lower_fold_integer(types, type_b != 0 ? type_b : check_stream_type(stream, graph->operand1[n]), values[b], &y);
+        uint32_t width = 0;
+        bool sign = false;
+        const bool signed_operands = type_a != 0 && check_action_integer_type(types, type_a, &width, &sign) && sign;
+        const bool constant = value.category == CHECK_RVALUE && value.constant_kind == CHECK_CONSTANT_INTEGER && value.fault == CHECK_FAULT_NONE &&
+                              (value.flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0;
+        bool result_known = false;
+        int64_t result = 0;
+        if (op == CHECK_OP_VALUE && value.category == CHECK_LVALUE && value.object != 0)
+        {
+            // A parameter's argument, a constant of the caller's, converted to the parameter's type; or a local's value.
+            for (uint32_t p = 0; p < wrapper->parameter_count + wrapper->local_count; p += 1)
+            {
+                const bool parameter = p < wrapper->parameter_count;
+                const uint32_t argument = parameter ? graph->argument_nodes[arguments + p] : BUSTER_CHECK_NONE;
+                const CheckValue given = parameter && argument < stream->count ? check_stream_value(stream, argument) : (CheckValue){ 0 };
+                const bool fixed = given.category == CHECK_RVALUE && given.constant_kind == CHECK_CONSTANT_INTEGER && given.fault == CHECK_FAULT_NONE &&
+                                   (given.flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0;
+                const CheckInitPart* part = parameter ? NULL : program->initializers->plans[wrapper->plans[p - wrapper->parameter_count]].parts;
+                const uint32_t initial = part != NULL && part->node - first < n - first ? part->node - first : BUSTER_CHECK_LOWER_WRAPPER_NODES;
+                int64_t own = 0;
+                const bool read = objects[p] == value.object &&
+                                  (parameter ? fixed && check_lower_fold_integer(types, given.type, (int64_t)given.integer, &own) &&
+                                                   check_lower_fold_integer(types, stream->argument_conversions[arguments + p].type, own, &own) :
+                                               initial < BUSTER_CHECK_LOWER_WRAPPER_NODES && known[initial] != 0 &&
+                                                   check_lower_fold_integer(types, part->conversion.type, values[initial], &own));
+                result_known |= read;
+                result = read ? own : result;
+            }
+        }
+        else if (op == CHECK_OP_VALUE || op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF)
+        {
+            result_known = constant && check_lower_fold_integer(types, type, (int64_t)value.integer, &result);
+        }
+        else if (op == CHECK_OP_CONVERT || op == CHECK_OP_CAST || op == CHECK_OP_CONDITION || op == CHECK_OP_POSITIVE)
+        {
+            result_known = left && check_lower_fold_integer(types, type, op == CHECK_OP_CONDITION ? x != 0 : x, &result);
+        }
+        else if (op == CHECK_OP_NEGATIVE || op == CHECK_OP_BIT_NOT || op == CHECK_OP_NOT)
+        {
+            result_known = left && check_lower_fold_integer(types, type, op == CHECK_OP_NEGATIVE ? (int64_t)(0 - (uint64_t)x) : op == CHECK_OP_BIT_NOT ? ~x : x == 0,
+                                                            &result);
+        }
+        else if (op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR)
+        {
+            // The first operand decides, or both do.
+            const bool decides = left && (op == CHECK_OP_LOGICAL_OR) == (x != 0);
+            result_known = decides || (left && right);
+            result = decides ? op == CHECK_OP_LOGICAL_OR : y != 0;
+        }
+        else if (op == CHECK_OP_CONDITIONAL)
+        {
+            const uint32_t arm = left ? (x != 0 ? b : c) : BUSTER_CHECK_LOWER_WRAPPER_NODES;
+            result_known = arm < BUSTER_CHECK_LOWER_WRAPPER_NODES && known[arm] != 0 && check_lower_fold_integer(types, type, values[arm], &result);
+        }
+        else if (op >= CHECK_OP_ADD && op <= CHECK_OP_BIT_XOR && left && right)
+        {
+            const uint64_t u = (uint64_t)x;
+            const uint64_t v = (uint64_t)y;
+            const bool divided = op == CHECK_OP_DIVIDE || op == CHECK_OP_REMAINDER;
+            const bool shifted = op == CHECK_OP_SHIFT_LEFT || op == CHECK_OP_SHIFT_RIGHT;
+            const bool defined = (!divided || (y != 0 && !(signed_operands && x == INT64_MIN && y == -1))) && (!shifted || v < 64);
+            int64_t computed = 0;
+            switch (op)
+            {
+                case CHECK_OP_ADD: computed = (int64_t)(u + v); break;
+                case CHECK_OP_SUBTRACT: computed = (int64_t)(u - v); break;
+                case CHECK_OP_MULTIPLY: computed = (int64_t)(u * v); break;
+                case CHECK_OP_DIVIDE: computed = !defined ? 0 : signed_operands ? x / y : (int64_t)(u / v); break;
+                case CHECK_OP_REMAINDER: computed = !defined ? 0 : signed_operands ? x % y : (int64_t)(u % v); break;
+                case CHECK_OP_SHIFT_LEFT: computed = !defined ? 0 : (int64_t)(u << v); break;
+                case CHECK_OP_SHIFT_RIGHT: computed = !defined ? 0 : signed_operands ? x >> v : (int64_t)(u >> v); break;
+                case CHECK_OP_LESS: computed = signed_operands ? x < y : u < v; break;
+                case CHECK_OP_LESS_EQUAL: computed = signed_operands ? x <= y : u <= v; break;
+                case CHECK_OP_GREATER: computed = signed_operands ? x > y : u > v; break;
+                case CHECK_OP_GREATER_EQUAL: computed = signed_operands ? x >= y : u >= v; break;
+                case CHECK_OP_EQUAL: computed = x == y; break;
+                case CHECK_OP_NOT_EQUAL: computed = x != y; break;
+                case CHECK_OP_BIT_AND: computed = x & y; break;
+                case CHECK_OP_BIT_OR: computed = x | y; break;
+                default: computed = x ^ y; break;
+            }
+            result_known = defined && check_lower_fold_integer(types, type, computed, &result);
+        }
+        else if (op == CHECK_OP_BUILTIN_QUERY)
+        {
+            const uint32_t selected = check_program_builtin_index(stream->queries, stream->query_count, sizeof(CheckBuiltinQueryEffect), n);
+            const CBuiltinId id = (CBuiltinId)graph->members[n];
+            const uint32_t operand = graph->argument_counts[n] != 0 ? graph->argument_nodes[graph->argument_offsets[n]] : BUSTER_CHECK_NONE;
+            const uint32_t at = operand - first < n - first ? operand - first : BUSTER_CHECK_LOWER_WRAPPER_NODES;
+            const uint32_t mode = selected != BUSTER_CHECK_NONE ? stream->queries[selected].mode : 4;
+            const CheckValue queried = operand < stream->count && graph->ops[operand] == CHECK_OP_VALUE ? check_stream_value(stream, operand) : (CheckValue){ 0 };
+            bool sized = false;
+            for (uint32_t p = 0; (id == CBUILTIN_OBJECT_SIZE || id == CBUILTIN_DYNAMIC_OBJECT_SIZE) && mode < 4 && queried.category == CHECK_LVALUE && p < wrapper->parameter_count;
+                 p += 1)
+            {
+                const bool found = !sized && queried.object != 0 && objects[p] == queried.object;
+                result = found ? (int64_t)sizes[p][mode] : result;
+                sized |= found;
+            }
+            if (id == CBUILTIN_CONSTANT_P && graph->argument_counts[n] == 1)
+            {
+                // Whether its operand is constant here; where it is, the body's checking answered differently.
+                result_known = true;
+                result = at < BUSTER_CHECK_LOWER_WRAPPER_NODES && known[at] != 0;
+                differs |= result != 0;
+            }
+            else
+            {
+                result_known = sized || (constant && check_lower_fold_integer(types, type, (int64_t)value.integer, &result));
+            }
+        }
+        known[n - first] = result_known;
+        values[n - first] = result;
+    }
+    bool runtime = false;
+    for (uint32_t g = 0; g < wrapper->guard_count; g += 1)
+    {
+        const uint32_t condition = wrapper->guards[g][0];
+        const bool decided = room && condition >= first && known[condition - first] != 0;
+        decisions[g] = !decided ? 0 : values[condition - first] != 0 ? 1 : 2;
+        runtime |= !decided;
+    }
+    return room && !(runtime && differs);
+}
+
+
+// Call `node` of wrapper `index` (#2983, check_lower_wrapper_of) expanded in place, as clang's AlwaysInliner expands it:
+// its arguments, each converted to its parameter's type, into temporaries in their order; then, with the parameters'
+// objects at those temporaries (the WRAPPER tasks' frame), its locals' values into theirs, and the wrapper's expression,
+// converted to the call's type, which a void wrapper's is; or its guards' conditionals and its last return's expression.
+// Each argument's object sizes are taken now, for the queries of its parameter. The tasks run in reverse. Returns false,
+// and writes nothing, where the guards can't be decided as the caller's code would (check_lower_wrapper_guards): the call
+// then stays a call.
+static bool check_lower_wrapper_call(CheckLowerWriter* writer, uint32_t node, uint32_t index)
+{
+    const CheckProgram* program = writer->program;
+    const CheckGraph* graph = &program->input->graph;
+    const CheckStream* stream = program->stream;
+    const CheckProgramWrapper* wrapper = program->wrappers + index;
+    const uint32_t first = graph->argument_offsets[node];
+    uint64_t sizes[BUSTER_CHECK_WRAPPER_PARAMETERS][4];
+    for (uint32_t p = 0; p < wrapper->parameter_count; p += 1)
+    {
+        for (uint32_t mode = 0; mode < 4; mode += 1)
+        {
+            sizes[p][mode] = check_lower_wrapper_size(writer, graph->argument_nodes[first + p], mode, wrapper->sizes[p]);
+        }
+    }
+    uint8_t decisions[BUSTER_CHECK_WRAPPER_GUARDS] = { 0 };
+    const bool expanded = wrapper->guard_count == 0 || check_lower_wrapper_guards(writer, node, index, (const uint64_t (*)[4])sizes, decisions);
+    // The guards the run tests, and the last one a constant condition takes, whose return is then the expansion's last.
+    uint32_t taken = wrapper->guard_count;
+    for (uint32_t g = wrapper->guard_count; g-- > 0;)
+    {
+        taken = decisions[g] == 1 ? g : taken;
+    }
+    if (expanded)
+    {
+        const uint32_t depth = writer->wrapper_depth;
+        CheckLowerWrapperFrame* frame = writer->wrapper_frames + depth;
+        writer->wrapper_depth += 1;
+        frame->wrapper = index;
+        frame->bound = false;
+        check_lower_source(writer, graph->tokens[graph->operand0[node]]);
+        for (uint32_t p = 0; p < wrapper->parameter_count; p += 1)
+        {
+            frame->temporaries[p] = check_lower_temporary(writer, check_lower_class(writer, stream->argument_conversions[first + p].type));
+            memcpy(frame->sizes[p], sizes[p], sizeof(sizes[p]));
+        }
+        for (uint32_t l = 0; l < wrapper->local_count; l += 1)
+        {
+            const CheckInitPart* part = program->initializers->plans[wrapper->plans[l]].parts;
+            frame->temporaries[wrapper->parameter_count + l] = check_lower_temporary(writer, check_lower_class(writer, part->conversion.type));
+        }
+        const TypeId type = check_stream_type(stream, node);
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_WRAPPER, .node = depth, .address = true });
+        // `if (C) return E;`s, then `return E;`: as many conditionals' arms, each run guard's E's value joined at `end`
+        // (check_lower_logical's), C's branch past it to the next one's. A guard whose condition is constant here
+        // (check_lower_wrapper_guards) is no test: a false one's statement is left out, and a true one's E ends the chain.
+        uint32_t tested = 0;
+        for (uint32_t g = 0; g < taken; g += 1)
+        {
+            tested += decisions[g] == 0;
+        }
+        const uint8_t class = check_lower_class(writer, type);
+        const uint32_t end = tested != 0 ? check_lower_label(writer) : BUSTER_CHECK_NONE;
+        if (tested != 0)
+        {
+            check_lower_mark(writer, end);
+        }
+        check_lower_expression(writer, taken < wrapper->guard_count ? wrapper->guards[taken][1] : wrapper->node, false, type);
+        for (uint32_t g = taken; g-- > 0;)
+        {
+            if (decisions[g] == 0)
+            {
+                const uint32_t next = check_lower_label(writer);
+                check_lower_mark(writer, next);
+                check_lower_instruction(writer, BUSTER_TYPED_JUMP_VALUE, class, end);
+                check_lower_expression(writer, wrapper->guards[g][1], false, type);
+                check_lower_instruction(writer, BUSTER_TYPED_BRANCH_FALSE, BUSTER_TYPED_CLASS_I32, next);
+                check_lower_expression(writer, wrapper->guards[g][0], false, 0);
+            }
+        }
+        // Its locals' values, in their order, each in its temporary.
+        for (uint32_t l = wrapper->local_count; l-- > 0;)
+        {
+            const CheckInitPart* part = program->initializers->plans[wrapper->plans[l]].parts;
+            check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, check_lower_class(writer, part->conversion.type), frame->temporaries[wrapper->parameter_count + l]);
+            check_lower_part_value(writer, part);
+        }
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_WRAPPER, .node = depth });
+        for (uint32_t p = wrapper->parameter_count; p-- > 0;)
+        {
+            const TypeId argument = stream->argument_conversions[first + p].type;
+            check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, check_lower_class(writer, argument), frame->temporaries[p]);
+            check_lower_operand(writer, node, p + 3, false, argument);
+        }
+    }
+    return expanded;
+}
+
+// A WRAPPER task (#2983): frame `depth`'s parameters' objects at its temporaries from here (`end` false: its arguments
+// are bound), or at their locals before again, the frame done (`end` true).
+static __attribute__((noinline)) void check_lower_wrapper_task(CheckLowerWriter* writer, uint32_t depth, bool end)
+{
+    const CheckProgram* program = writer->program;
+    CheckLowerWrapperFrame* frame = depth < writer->wrapper_depth ? writer->wrapper_frames + depth : NULL;
+    if (frame == NULL || (end && depth + 1 != writer->wrapper_depth) || frame->bound != end)
+    {
+        check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+    }
+    else
+    {
+        const CheckProgramWrapper* wrapper = program->wrappers + frame->wrapper;
+        for (uint32_t p = 0; p < wrapper->parameter_count + wrapper->local_count; p += 1)
+        {
+            const uint32_t object = program->wrapper_parameters[wrapper->parameter_first + p];
+            if (object != 0 && object < program->object_count)
+            {
+                frame->saved[p] = end ? frame->saved[p] : writer->local_map[object];
+                writer->local_map[object] = end ? frame->saved[p] : frame->temporaries[p];
+            }
+        }
+        frame->bound = !end;
+        writer->wrapper_depth -= end ? 1 : 0;
+    }
+}
+
 // A call, or the instructions that compute check_program_call_computed's plain library builtin in its place (#967,
-// #1373).
+// #1373), or a wrapper's expansion (#2983, check_lower_wrapper_call), which glibc's fortified functions are.
 static void check_lower_call(CheckLowerWriter* writer, uint32_t node)
 {
-    const uint32_t computed = check_program_call_computed(writer->program, node);
-    if (computed != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS)
+    const uint32_t wrapper = writer->program->wrapper_count != 0 ? check_lower_wrapper_of(writer, node) : BUSTER_CHECK_NONE;
+    const bool expanded = wrapper != BUSTER_CHECK_NONE && check_lower_wrapper_call(writer, node, wrapper);
+    const uint32_t computed = !expanded ? check_program_call_computed(writer->program, node, &writer->target) : BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
+    if (expanded)
+    {
+        // The wrapper's expansion (#2983).
+    }
+    else if (computed != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS)
     {
         check_lower_library_computed(writer, node, computed);
     }
@@ -7484,9 +8362,11 @@ static void check_lower_atomic_cas_direct(CheckLowerWriter* writer, uint32_t nod
         const uint32_t old = check_lower_temporary(writer, class);
         const uint32_t success = check_lower_temporary(writer, BUSTER_TYPED_CLASS_I32);
         const uint32_t end = check_lower_label(writer);
+        const uint64_t expected_segment = __builtin_expect(writer->segments, 0) ? (uint64_t)check_program_argument_segment(program, node, 1) << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT : 0;
+        writer->segment_entries = writer->segment_entries || expected_segment != 0;
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_I32, success);
         check_lower_mark(writer, end);
-        check_lower_instruction(writer, BUSTER_TYPED_SET, class, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_SET, class, expected_segment);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, old);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, expected);
         check_lower_instruction(writer, BUSTER_TYPED_BRANCH_TRUE, BUSTER_TYPED_CLASS_I32, end);
@@ -7505,7 +8385,7 @@ static void check_lower_atomic_cas_direct(CheckLowerWriter* writer, uint32_t nod
         check_lower_instruction(writer, BUSTER_TYPED_ATOMIC_CAS, class, cas);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, desired);
         check_lower_instruction(writer, BUSTER_TYPED_STORE_LOCAL, class, kept);
-        check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, expected_segment);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, expected);
         check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, class, desired);
         check_lower_convert(writer, desired_type, object);
@@ -7890,6 +8770,45 @@ static SymbolId check_lower_runtime(CheckLowerWriter* writer, CheckLowerRuntime 
     return symbol;
 }
 
+// A thread-local's access in position-independent code (#2101, check_lower_tls_entry): a call of its accessor, which
+// returns its address (the emission's code of the general- or local-dynamic sequence, check_program_emit_tls_atoms), and the
+// access through that address, in place of GLOBAL, GLOBAL_ADDRESS, STORE_GLOBAL or SET_GLOBAL of the symbol `value`:
+//
+//     GLOBAL x            CALL x's accessor, LOAD
+//     GLOBAL_ADDRESS x    CALL x's accessor
+//     STORE_GLOBAL x      SET_LOCAL t, CALL x's accessor, LOCAL t, STORE
+//     SET_GLOBAL x        SET_LOCAL t, CALL x's accessor, LOCAL t, SET
+//
+// A store's value waits in a temporary of its class while the call runs, as STORE and SET take the address under the
+// value. Every other entry of the lowering's is the same, so that a thread-local's accesses need nothing of the code
+// generators but calls. The accessor's call takes its provisional symbol (CheckLowerShared.provisional_tls), and the
+// part marks __tls_get_addr as called, which the accessors call (check_lower_finish numbers it).
+static __attribute__((noinline)) void check_lower_tls(CheckLowerWriter* writer, uint8_t kind, uint8_t class, uint64_t value)
+{
+    const bool store = kind == BUSTER_TYPED_STORE_GLOBAL || kind == BUSTER_TYPED_SET_GLOBAL;
+    const uint32_t temporary = store ? check_lower_temporary(writer, class) : BUSTER_CHECK_NONE;
+    const uint32_t call = check_lower_native_call(writer, writer->provisional_tls + (SymbolId)value, BUSTER_TYPE_ULONG, NULL, 0);
+    (void)check_lower_runtime(writer, CHECK_LOWER_RUNTIME_TLS_GET_ADDR);
+    static const uint8_t accesses[4] = { BUSTER_TYPED_LOAD, BUSTER_TYPED_NONE, BUSTER_TYPED_STORE, BUSTER_TYPED_SET };
+    const uint8_t access = accesses[kind == BUSTER_TYPED_GLOBAL ? 0 : kind == BUSTER_TYPED_GLOBAL_ADDRESS ? 1 : kind == BUSTER_TYPED_STORE_GLOBAL ? 2 : 3];
+    if (writer->output->status == CHECK_PROGRAM_OK && store)
+    {
+        check_lower_append_entry(writer, BUSTER_TYPED_SET_LOCAL, class, temporary);
+    }
+    if (writer->output->status == CHECK_PROGRAM_OK)
+    {
+        check_lower_append_entry(writer, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_U64, call);
+    }
+    if (writer->output->status == CHECK_PROGRAM_OK && store)
+    {
+        check_lower_append_entry(writer, BUSTER_TYPED_LOCAL, class, temporary);
+    }
+    if (writer->output->status == CHECK_PROGRAM_OK && access != BUSTER_TYPED_NONE)
+    {
+        check_lower_append_entry(writer, access, class, 0);
+    }
+}
+
 // A call of runtime function `runtime` (check_lower_runtime), of `count` arguments of `arguments`' types and a result of
 // `result`'s: its row of the calls table and its signature for abi_assign. A 128-bit integer argument is a 16-byte
 // object's address, as Tier 0 takes one, and a 128-bit result comes back into frame object `object`, BUSTER_CHECK_NONE
@@ -8234,7 +9153,9 @@ static void check_lower_update(CheckLowerWriter* writer, uint32_t node)
     // A global of a memory class goes through its address, as memory does (a local's object takes LOCAL and STORE_LOCAL),
     // and a postfix one's old value through a temporary, a frame object of its own.
     // So does a global in a segment's space (#1447), whose accesses take its override (check_lower_access).
-    const bool memory = check_lower_memory_class(stored_class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(program->types, stored) != 0);
+    // And so does a volatile one (#3310), whose accesses take its mark.
+    const bool memory = check_lower_memory_class(stored_class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(program->types, stored) != 0) ||
+                        check_lower_volatile(stored_class, stored);
     const bool direct = local != BUSTER_CHECK_NONE || (!memory && symbol != 0);
     const uint8_t get = local != BUSTER_CHECK_NONE ? BUSTER_TYPED_LOCAL : BUSTER_TYPED_GLOBAL;
     const uint64_t destination = local != BUSTER_CHECK_NONE ? local : symbol;
@@ -8600,7 +9521,12 @@ static void check_lower_limb_elements_emit(CheckLowerWriter* writer, CheckLowerT
 // override to a frame object of its own (check_lower_copy_segmented), the update runs on that, and its bytes are copied
 // back through the override after: the expression's value, an address or a value, is then the frame object's or of it,
 // kept in a temporary across the copy, so that its consumer reads its class from the entry before it (tier0_validate).
-static __attribute__((noinline)) void check_lower_segment_update(CheckLowerWriter* writer, CheckLowerTask task, uint8_t segment)
+// A volatile destination's (#3329: of a volatile type, or a volatile complex object's part) takes the same route: its
+// bytes are read once into the frame object and written back once, each copy's pieces volatile accesses (a marked COPY,
+// check_lower_copy), as C's one read and one write of the object, which the emitters would otherwise make through
+// unmarked accesses of their own; in a segment's space as well, whose copies' pieces carry both marks
+// (check_lower_copy_segmented).
+static __attribute__((noinline)) void check_lower_segment_update(CheckLowerWriter* writer, CheckLowerTask task, uint8_t segment, bool marked)
 {
     const CheckProgram* program = writer->program;
     const TypeTable* types = program->types;
@@ -8613,7 +9539,7 @@ static __attribute__((noinline)) void check_lower_segment_update(CheckLowerWrite
     check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, original);
     check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, object);
     check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, original);
-    check_lower_copy_segmented(writer, size, false, segment);
+    check_lower_copy(writer, size, false, marked, segment);
     check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, object);
     check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, destination);
     check_lower_complex_task_body(writer, task);
@@ -8622,7 +9548,7 @@ static __attribute__((noinline)) void check_lower_segment_update(CheckLowerWrite
     check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, class, value);
     check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, original);
     check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, object);
-    check_lower_copy_segmented(writer, size, false, (uint8_t)(segment << 2));
+    check_lower_copy(writer, size, false, marked, (uint8_t)(segment << 2));
     check_lower_emit(writer, BUSTER_TYPED_LOCAL, class, value);
 }
 
@@ -8633,13 +9559,14 @@ static __attribute__((noinline)) void check_lower_complex_task(CheckLowerWriter*
                                 (uint8_t)(check_lower_segment_override(writer->program->types, check_stream_type(writer->program->stream, writer->program->input->graph.operand0[task.node])) >>
                                           BUSTER_TYPED_ACCESS_SEGMENT_SHIFT) :
                                 0;
+    const bool marked = update && check_lower_node_volatile(writer, writer->program->input->graph.operand0[task.node]);
     if (task.kind == CHECK_LOWER_LIMB_ELEMENTS)
     {
         check_lower_limb_elements_emit(writer, task);
     }
-    else if (segment != 0)
+    else if (segment != 0 || marked)
     {
-        check_lower_segment_update(writer, task, segment);
+        check_lower_segment_update(writer, task, segment, marked);
     }
     else
     {
@@ -8708,7 +9635,7 @@ static void check_lower_bit_assign(CheckLowerWriter* writer, uint32_t node, bool
     CheckLowerBitField field = { 0 };
     if (destination == BUSTER_CHECK_NONE || !check_lower_bit_member(writer, destination, &field))
     {
-        check_lower_unsupported(writer, "bit-fields of this type or spread over more than 8 bytes");
+        check_lower_unsupported(writer, "bit-fields of this type or wider than 64 bits");
     }
     else
     {
@@ -8742,7 +9669,7 @@ static void check_lower_bit_update(CheckLowerWriter* writer, uint32_t node, bool
     const bool half = check_lower_class_half(calculated_class) != CHECK_HALF_NONE;
     if (destination == BUSTER_CHECK_NONE || !check_lower_bit_member(writer, destination, &field) || (calculated_class >= BUSTER_TYPED_CLASSES && !half))
     {
-        check_lower_unsupported(writer, "bit-fields of this type or spread over more than 8 bytes");
+        check_lower_unsupported(writer, "bit-fields of this type or wider than 64 bits");
     }
     else
     {
@@ -9427,13 +10354,15 @@ static void check_lower_varargs_prepare(CheckLowerWriter* writer, uint32_t node)
             // A transparent union's as its first member's (check_lower_transparent), into the union's object; one of a slot
             // of its own (AbiTable.transparent, #1844) from the overflow area as the union, its alignment and its bytes, as
             // clang's EmitX86_64VAArgFromMemory reads it.
-            const TypeId first = aggregate ? check_lower_transparent(writer, requested) : 0;
+            const TypeId first = aggregate && check_lower_transparent_active(writer, requested, writer->emission_point) ? check_lower_transparent(writer, requested) : 0;
             call->plan = abi_va_arg(writer->abi_table, types, first != 0 ? first : requested);
             if (first != 0 && writer->abi_table->transparent[type_index(requested)] != 0)
             {
                 const uint32_t own_log2 = type_alignment_log2(types, requested);
                 call->plan.overflow_alignment_log2 = (uint8_t)(own_log2 > BUSTER_ABI_SLOT_LOG2 ? own_log2 : BUSTER_ABI_SLOT_LOG2);
                 call->plan.stack_bytes = (uint32_t)((size + BUSTER_ABI_SLOT_BYTES - 1) & ~(uint64_t)(BUSTER_ABI_SLOT_BYTES - 1));
+                // Past 16 bytes, its member's registers are its first 16 bytes' (BUSTER_ABI_FLAG_FIRST).
+                call->plan.flags |= call->plan.kind == BUSTER_ABI_LOCATION_REGISTERS && size > BUSTER_ABI_REGISTER_BYTES ? BUSTER_ABI_FLAG_FIRST : 0;
             }
             call->result_class = bytes ? BUSTER_TYPED_CLASS_U64 : check_lower_storage_class(writer, requested);
             // (An empty one, which the call ignores, still names its object: 1 byte, as its frame object takes.)
@@ -9996,6 +10925,7 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
     // copied into it, as a call's (`sources`: the parameter's operand type, an _Atomic argument's value's after its lvalue
     // conversion too).
     TypeId targets[32] = { 0 };
+    TypeId unions[32] = { 0 };
     TypeId members[32] = { 0 };
     TypeId sources[32] = { 0 };
     bool addresses[32] = { false };
@@ -10003,18 +10933,22 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
     bool valid = dump != NULL && callable && rest + 1 <= 31;
     for (uint32_t r = 0; valid && refused == NULL && r < rest; r += 1)
     {
-        const TypeId type = type_unqualified(type_strip_aligned(types, check_stream_type(stream, graph->argument_nodes[first + 2 + r])));
+        const CheckValue argument = check_stream_value(stream, graph->argument_nodes[first + 2 + r]);
+        const TypeId raw = type_unqualified(type_strip_aligned(types, argument.type));
+        const TypeId type = argument.category == CHECK_LVALUE && type_kind(types, raw) == BUSTER_TYPE_KIND_ATOMIC ? type_unqualified(type_element(types, raw)) : raw;
         const uint8_t kind = type_kind(types, type);
         addresses[r] = type_kind_is_array(kind) || kind == BUSTER_TYPE_KIND_FUNCTION;
         targets[r] = addresses[r] ? BUSTER_TYPE_ULONG : r < parameters ? parameter_types[r] :
+                     (argument.flags & BUSTER_CHECK_BIT_FIELD) != 0 ? type_promote_bit_field(types, type, argument.bit_width) :
                      type == BUSTER_TYPE_FLOAT || type == BUSTER_TYPE_HALF ? BUSTER_TYPE_DOUBLE :
                      kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM ? type_promote(types, type) : type;
         const TypeId parameter = r < parameters ? parameter_types[r] : 0;
-        members[r] = parameter != 0 && type_kind(types, type_strip_aligned(types, parameter)) == BUSTER_TYPE_KIND_UNION ? check_lower_transparent(writer, parameter) : 0;
+        unions[r] = parameter != 0 ? parameter : targets[r];
+        members[r] = check_lower_transparent(writer, unions[r]);
         const bool atomic = parameter != 0 && check_action_kind(types, parameter) == BUSTER_TYPE_KIND_ATOMIC && check_lower_aggregate(writer, parameter);
         sources[r] = members[r] != 0 ? type : atomic ? type_conversion_operand(types, parameter) : 0;
         refused = members[r] != 0 && addresses[r] ? "__builtin_dump_struct of an array or a function for a printer's transparent union" :
-                  addresses[r] ? NULL : check_lower_dump_passed(writer, members[r] != 0 ? members[r] : targets[r]);
+                  addresses[r] || members[r] != 0 ? NULL : check_lower_dump_passed(writer, targets[r]);
     }
     const TypeId format = rest < parameters ? parameter_types[rest] : BUSTER_TYPE_ULONG;
     if (valid && refused == NULL && type_kind(types, type_strip_aligned(types, format)) != BUSTER_TYPE_KIND_POINTER && format != BUSTER_TYPE_ULONG)
@@ -10029,10 +10963,6 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
     const char* returned = !returns ? NULL : aggregate_result ? check_lower_by_value(writer, result, true) :
                                              check_lower_class(writer, result) == UINT8_MAX ? check_lower_type_feature(types, result) : NULL;
     refused = refused == NULL ? returned : refused;
-    for (uint32_t p = 0; valid && refused == NULL && p < parameters; p += 1)
-    {
-        refused = check_lower_dump_passed(writer, parameter_types[p]);
-    }
     // A record in a segment's space (#1447), whose fields' loads would take no override (its first argument's pointee).
     refused = refused == NULL && __builtin_expect(writer->segments, 0) && check_lower_segment(types, check_lower_atomic_pointee(writer, node))
                   ? "__builtin_dump_struct of a record in a segment's address space (256, 257 or 258: %gs, %fs or %ss)"
@@ -10040,11 +10970,21 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
     for (uint32_t o = 0; valid && refused == NULL && dump != NULL && o < dump->line_count; o += 1)
     {
         const CheckLowerDumpLine* line = dump->lines + o;
+        const CheckLowerTransparentUse use = { .function = function, .node = node, .dump = dump, .line = o };
+        const uint32_t point = check_lower_transparent_use_point(writer, use);
+        for (uint32_t p = 0; refused == NULL && p < parameters; p += 1)
+        {
+            refused = check_lower_passed_at(writer, parameter_types[p], point);
+        }
+        for (uint32_t r = 0; refused == NULL && r < rest; r += 1)
+        {
+            refused = members[r] != 0 ? check_lower_passed_at(writer, unions[r], point) : NULL;
+        }
         for (uint32_t k = 0; refused == NULL && k < line->count; k += 1)
         {
             const CheckLowerDumpOperand* operand = dump->operands + line->first + k;
             refused = operand->kind == CHECK_LOWER_DUMP_VALUE ? check_lower_dump_passed(writer, operand->promoted) : NULL;
-            refused = refused == NULL && operand->kind == CHECK_LOWER_DUMP_VALUE && operand->width == BUSTER_TYPE_NOT_BIT_FIELD &&
+            refused = refused == NULL && operand->kind == CHECK_LOWER_DUMP_VALUE && operand->bit_member == 0 &&
                       check_lower_class(writer, operand->type) >= BUSTER_TYPED_CLASSES ? "__builtin_dump_struct of a field this compiler doesn't load" : refused;
         }
     }
@@ -10071,6 +11011,8 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
         for (uint32_t l = dump->line_count; l-- > 0 && writer->output->status == CHECK_PROGRAM_OK;)
         {
             const CheckLowerDumpLine* line = dump->lines + l;
+            const CheckLowerTransparentUse use = { .function = function, .node = node, .dump = dump, .line = l };
+            const uint32_t signature_point = check_lower_transparent_use_point(writer, use);
             const uint32_t arguments = rest + 1 + line->count;
             if (abi->count >= abi->capacity || arguments > abi->argument_capacity - abi->argument_count)
             {
@@ -10093,8 +11035,23 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
                 const CheckLowerDumpOperand* operand = a > rest ? dump->operands + line->first + (a - rest - 1) : NULL;
                 const TypeId type = a < rest ? (members[a] != 0 ? members[a] : targets[a]) : a == rest ? format :
                                     operand->kind == CHECK_LOWER_DUMP_VALUE ? operand->promoted : BUSTER_TYPE_ULONG;
-                abi->arguments[abi->argument_count++] = type;
-                check_lower_dump_argument(writer, type);
+                if (a < rest && members[a] != 0)
+                {
+                    const TypeId transparent = unions[a];
+                    const bool ordinary = !check_lower_transparent_active(writer, transparent, signature_point);
+                    const TypeId passed = ordinary || check_lower_passed_as(writer, transparent) == transparent ? transparent : members[a];
+                    const uint8_t member_class = check_lower_transparent_class(writer, members[a]);
+                    const bool aggregate = ordinary || member_class == UINT8_MAX;
+                    abi->arguments[abi->argument_count++] = check_lower_transparent_abi(writer, passed, ordinary);
+                    writer->argument_sizes[writer->argument_count] = aggregate ? (uint32_t)type_size(types, passed) : 0;
+                    writer->argument_classes[writer->argument_count++] = aggregate ? BUSTER_TYPED_CLASS_U64 : member_class;
+                    writer->aggregates |= aggregate || passed == transparent;
+                }
+                else
+                {
+                    abi->arguments[abi->argument_count++] = type;
+                    check_lower_dump_argument(writer, type);
+                }
             }
             if (result_class != BUSTER_TYPED_CLASS_VOID)
             {
@@ -10116,16 +11073,21 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
                 {
                     check_lower_dump_field_address(writer, base, operand->value / 8);
                 }
-                else if (operand->width != BUSTER_TYPE_NOT_BIT_FIELD)
+                else if (operand->bit_member != 0)
                 {
-                    // A bit-field's value, read from the address of its first byte.
+                    const uint32_t member = operand->bit_member;
                     CheckLowerBitField field = { 0 };
-                    if (!check_lower_bit_place(types, operand->value, operand->width, operand->type, &field))
+                    if (!check_lower_bit_place(types, operand->value, types->members.bit_width[member], operand->type, &field))
                     {
                         check_lower_unsupported(writer, "__builtin_dump_struct of a bit-field this compiler doesn't read");
                     }
                     else
                     {
+                        field.is_volatile = check_lower_volatile(field.class, operand->type);
+                        if (writer->bit_units != NULL && !field.is_volatile)
+                        {
+                            check_lower_bit_unit_apply(writer->bit_units[member], operand->value, &field);
+                        }
                         check_lower_convert(writer, operand->type, operand->promoted);
                         check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_BIT_READ, .type = check_lower_bit_pack(&field) });
                         check_lower_dump_field_address(writer, base, field.first);
@@ -10147,7 +11109,7 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
                     {
                         check_lower_convert(writer, operand->type, operand->promoted);
                     }
-                    check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, check_lower_access_value(types, class, operand->type));
+                    check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, check_lower_access(writer, class, operand->type));
                     check_lower_dump_field_address(writer, base, operand->value / 8);
                 }
             }
@@ -10156,7 +11118,10 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
             {
                 if (members[r] != 0)
                 {
-                    check_lower_transparent_value(writer, node, 3 + 2 + r, sources[r], members[r]);
+                    const TypeId transparent = unions[r];
+                    const bool ordinary = !check_lower_transparent_active(writer, transparent, signature_point);
+                    const TypeId own = ordinary || check_lower_passed_as(writer, transparent) == transparent ? transparent : 0;
+                    check_lower_transparent_value(writer, node, 3 + 2 + r, sources[r], ordinary ? transparent : members[r], own);
                 }
                 else if (sources[r] != 0)
                 {
@@ -10395,6 +11360,7 @@ static void check_lower_miscellaneous_prepare(CheckLowerWriter* writer, uint32_t
             {
                 call->padding = plan->entries;
                 call->padding_count = plan->count;
+                call->padding_words = plan->words;
                 call->padding_elements = plan->elements;
                 call->padding_stride = plan->stride;
                 padding_pool = plan->pool;
@@ -11829,18 +12795,34 @@ static __attribute__((noinline)) TypeId check_lower_conditional_target(CheckLowe
         {
             const CheckStream* stream = writer->program->stream;
             const CheckGraph* graph = &writer->program->input->graph;
+            const uint8_t joined = check_lower_value_class(writer, type);
+            const uint8_t joined_facts = check_lower_facts(writer, type);
+            const uint8_t converted = check_lower_value_class(writer, below.type);
+            const uint8_t converted_facts = check_lower_facts(writer, below.type);
+            const bool bounded = constant || check_lower_conditional_exact(joined, converted);
+            bool exact = true;
             for (uint32_t k = 0; k < 2; k += 1)
             {
                 const uint32_t arm = k == 0 ? b : c;
-                if (arm < stream->count && check_stream_constant_kind(stream, arm) == CHECK_CONSTANT_INTEGER)
+                if (arm < stream->count)
                 {
-                    const CheckValue value = check_stream_value(stream, arm);
-                    constant |= check_lower_integer_constant(check_lower_value_class(writer, value.type), check_lower_facts(writer, value.type), value.constant_kind,
-                                                             value.fault, value.flags, value.category, graph->ops[arm]);
+                    bool folds = false;
+                    if (check_stream_constant_kind(stream, arm) == CHECK_CONSTANT_INTEGER)
+                    {
+                        const CheckValue value = check_stream_value(stream, arm);
+                        const uint8_t source = check_lower_value_class(writer, value.type);
+                        const uint8_t source_facts = check_lower_facts(writer, value.type);
+                        folds = check_lower_integer_constant(source, source_facts, value.constant_kind, value.fault, value.flags, value.category, graph->ops[arm]);
+                        constant |= folds;
+                        if (!bounded && folds)
+                        {
+                            folds = check_lower_conditional_constant(source, source_facts, joined, joined_facts, converted, converted_facts, (uint64_t)value.integer);
+                        }
+                    }
+                    exact &= folds;
                 }
             }
-            if (constant && check_lower_conditional_sinks(check_lower_value_class(writer, type), check_lower_facts(writer, type), check_lower_value_class(writer, below.type),
-                                                          check_lower_facts(writer, below.type)))
+            if (constant && (bounded || exact) && check_lower_conditional_sinks(joined, joined_facts, converted, converted_facts))
             {
                 target = below.type;
                 writer->depth -= 1;
@@ -11943,7 +12925,7 @@ static bool check_lower_branch_operator(const CheckProgram* program, uint32_t no
                               (value.flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0;
         bool truth = false;
         result = !constant && value.category == CHECK_RVALUE && (op == CHECK_OP_CONDITION || type_unqualified(value.type) == BUSTER_TYPE_INT) &&
-                 (!logical || !check_program_runtime_truth(program, node, graph->operand0[node], &truth));
+                 (!logical || !check_program_emission_truth(program, node, graph->operand0[node], &truth));
     }
     return result;
 }
@@ -11981,6 +12963,76 @@ static bool check_lower_branch_condition(const CheckProgram* program, uint32_t n
     return found;
 }
 
+static bool check_lower_expect_node(const CheckGraph* graph, uint32_t node)
+{
+    return graph->ops[node] == CHECK_OP_BUILTIN_MISC && (graph->members[node] == CBUILTIN_EXPECT || graph->members[node] == CBUILTIN_EXPECT_WITH_PROBABILITY);
+}
+
+// A test of an expectation, directly or as one side of an integer comparison to a constant.
+// A frequent value predicts any such test. A rare value predicts its own equality test, or
+// any test of a boolean when the rare value is one of its two alternatives.
+static bool check_lower_predictable(const CheckProgram* program, uint32_t node)
+{
+    const CheckGraph* graph = &program->input->graph;
+    const CheckStream* stream = program->stream;
+    while (graph->ops[node] == CHECK_OP_CONDITION || graph->ops[node] == CHECK_OP_NOT)
+    {
+        node = graph->operand0[node];
+    }
+    const CheckOp op = graph->ops[node];
+    bool equality = true;
+    uint64_t compared = 0; // A direct truth test compares the result to zero.
+    if (op >= CHECK_OP_LESS && op <= CHECK_OP_NOT_EQUAL)
+    {
+        const uint32_t left = graph->operand0[node];
+        const uint32_t right = graph->operand1[node];
+        const bool first = check_lower_expect_node(graph, left);
+        if (first || check_lower_expect_node(graph, right))
+        {
+            CheckValue other = check_stream_value(stream, first ? right : left);
+            check_action_convert_value(program->types, &other, stream->conversions[node].operands[first ? 1 : 0].type, node);
+            if (other.constant_kind == CHECK_CONSTANT_INTEGER && other.fault == CHECK_FAULT_NONE && (other.flags & BUSTER_CHECK_SIDE_EFFECT) == 0)
+            {
+                node = first ? left : right;
+                compared = (uint64_t)other.integer;
+                equality = op == CHECK_OP_EQUAL || op == CHECK_OP_NOT_EQUAL;
+            }
+        }
+    }
+    bool predictable = false;
+    if (check_lower_expect_node(graph, node))
+    {
+        const uint32_t index = check_program_builtin_index(stream->misc, stream->misc_count, sizeof(CheckBuiltinMiscEffect), node);
+        if (index != BUSTER_CHECK_NONE)
+        {
+            const CheckBuiltinMiscEffect* hint = stream->misc + index;
+            predictable = hint->expect_bias == CHECK_EXPECT_FREQUENT;
+            if (hint->expect_bias == CHECK_EXPECT_RARE)
+            {
+                const uint32_t argument = graph->argument_nodes[graph->argument_offsets[node]];
+                const CheckOp producer = graph->ops[argument];
+                const bool boolean = type_unqualified(check_stream_type(stream, argument)) == BUSTER_TYPE_BOOL ||
+                                     (producer >= CHECK_OP_LESS && producer <= CHECK_OP_NOT_EQUAL) || producer == CHECK_OP_NOT ||
+                                     producer == CHECK_OP_LOGICAL_AND || producer == CHECK_OP_LOGICAL_OR;
+                predictable = (equality && hint->expected_value == compared) || (boolean && hint->expected_value <= 1);
+            }
+        }
+    }
+    return predictable;
+}
+
+static void check_lower_conditional_branch(CheckLowerWriter* writer, uint32_t condition, uint8_t kind, uint32_t target)
+{
+    if (writer->predictable_branches != NULL && condition < writer->program->stream->count && check_lower_predictable(writer->program, condition))
+    {
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_PREDICTABLE_BRANCH, .node = kind, .value = target });
+    }
+    else
+    {
+        check_lower_instruction(writer, kind, BUSTER_TYPED_CLASS_I32, target);
+    }
+}
+
 // Operand `operand` of `node`, of converted type `type`, as a condition: a branch to `target` where its truth is `sense`.
 // A `!`, `&&` or `||` is a BRANCH task of its own (check_lower_branch); any other operand is its value, its truth and the
 // branch, as check_lower_logical tests its operands.
@@ -11994,7 +13046,7 @@ static void check_lower_branch_operand(CheckLowerWriter* writer, uint32_t node, 
     }
     else
     {
-        check_lower_instruction(writer, sense ? BUSTER_TYPED_BRANCH_TRUE : BUSTER_TYPED_BRANCH_FALSE, BUSTER_TYPED_CLASS_I32, target);
+        check_lower_conditional_branch(writer, child, sense ? BUSTER_TYPED_BRANCH_TRUE : BUSTER_TYPED_BRANCH_FALSE, target);
         check_lower_truth(writer, type, false);
         check_lower_operand(writer, node, operand, false, type);
     }
@@ -12058,7 +13110,7 @@ static inline __attribute__((always_inline)) void check_lower_logical(CheckLower
 {
     const bool reuse = op == CHECK_OP_CONDITIONAL && a == b;
     bool truth = false;
-    const bool known = check_program_runtime_truth(program, node, a, &truth);
+    const CheckEmissionTruth known = check_program_emission_truth(program, node, a, &truth);
     const bool conditional = op == CHECK_OP_CONDITIONAL;
     const bool decided = known && !conditional && (op == CHECK_OP_LOGICAL_OR) == truth;
     // Whether the task under this node's EXPRESSION is its consumer's conversion (check_lower_convert_operand's, tagged
@@ -12086,7 +13138,7 @@ static inline __attribute__((always_inline)) void check_lower_logical(CheckLower
             check_lower_truth(writer, type_b, false);
             check_lower_operand(writer, node, 1, false, type_b);
         }
-        if ((!reuse || !truth) && check_program_runtime_effects(program, a))
+        if (known == CHECK_EMISSION_CHECKED && (!reuse || !truth) && check_program_runtime_effects(program, a))
         {
             check_lower_operand(writer, node, 0, false, BUSTER_TYPE_VOID);
         }
@@ -12145,7 +13197,7 @@ static inline __attribute__((always_inline)) void check_lower_logical(CheckLower
         }
         else
         {
-            check_lower_instruction(writer, op == CHECK_OP_LOGICAL_OR ? BUSTER_TYPED_BRANCH_TRUE : BUSTER_TYPED_BRANCH_FALSE, BUSTER_TYPED_CLASS_I32, alternate);
+            check_lower_conditional_branch(writer, a, op == CHECK_OP_LOGICAL_OR ? BUSTER_TYPED_BRANCH_TRUE : BUSTER_TYPED_BRANCH_FALSE, alternate);
             check_lower_truth(writer, type_a, false);
             if (reuse)
             {
@@ -12953,47 +14005,143 @@ static void check_lower_piece_address(CheckLowerWriter* writer, uint32_t pointer
     check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, pointer);
 }
 
-// memcpy, memmove and memset of a constant size of at most BUSTER_CBUILTIN_LIBRARY_INLINE_BYTES, plain (#1373,
+// Compare in address order, using overlapping end pieces to stay within both objects. On little-endian x86 the
+// least set bit of the first unequal XOR identifies the byte to subtract. BSF is only reached for a nonzero XOR.
+static void check_lower_compare_memory(CheckLowerWriter* writer, uint32_t bytes, uint32_t left, uint32_t right)
+{
+    const uint32_t pointers[2] = { left, right };
+    const uint32_t piece = bytes >= 8 ? 8 : bytes >= 4 ? 4 : bytes >= 2 ? 2 : 1;
+    const uint8_t class = check_lower_piece_class(piece);
+    const uint8_t wide = piece == 8 ? BUSTER_TYPED_CLASS_U64 : BUSTER_TYPED_CLASS_U32;
+    if (bytes < 2)
+    {
+        if (bytes == 1)
+        {
+            for (uint32_t i = 0; i < 2; i += 1)
+            {
+                check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, pointers[i]);
+                check_lower_emit(writer, BUSTER_TYPED_LOAD, class, 0);
+                check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_I32, 0);
+            }
+            check_lower_emit(writer, BUSTER_TYPED_SUB, BUSTER_TYPED_CLASS_I32, 0);
+        }
+        else
+        {
+            check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I32, 0);
+        }
+    }
+    else
+    {
+        const uint32_t words[2] = {
+            check_lower_temporary(writer, wide),
+            check_lower_temporary(writer, wide),
+        };
+        const uint32_t shift = check_lower_temporary(writer, wide);
+        const uint32_t different = check_lower_label(writer);
+        const uint32_t end = check_lower_label(writer);
+        for (uint32_t p = 0; p < bytes; p += piece)
+        {
+            const uint32_t at = p + piece <= bytes ? p : bytes - piece;
+            for (uint32_t i = 0; i < 2; i += 1)
+            {
+                check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, pointers[i]);
+                if (at != 0)
+                {
+                    check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, at);
+                    check_lower_emit(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, 1);
+                }
+                check_lower_emit(writer, BUSTER_TYPED_LOAD, class, 0);
+                if (class != wide)
+                {
+                    check_lower_emit(writer, BUSTER_TYPED_CONVERT, wide, 0);
+                }
+                check_lower_emit(writer, BUSTER_TYPED_STORE_LOCAL, wide, words[i]);
+            }
+            check_lower_emit(writer, BUSTER_TYPED_NE, BUSTER_TYPED_CLASS_I32, 0);
+            check_lower_emit(writer, BUSTER_TYPED_BRANCH_TRUE, BUSTER_TYPED_CLASS_I32, different);
+        }
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_emit(writer, BUSTER_TYPED_JUMP_VALUE, BUSTER_TYPED_CLASS_I32, end);
+        check_lower_place(writer, different);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, wide, words[0]);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, wide, words[1]);
+        check_lower_emit(writer, BUSTER_TYPED_XOR, wide, 0);
+        check_lower_emit(writer, BUSTER_TYPED_X86, wide, check_lower_bits_operation(writer, CBUILTIN_CTZ, wide, wide));
+        // Round the bit index (0..63) down to the first bit of its byte.
+        check_lower_emit(writer, BUSTER_TYPED_CONST, wide, 56);
+        check_lower_emit(writer, BUSTER_TYPED_AND, wide, 0);
+        check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, wide, shift);
+        for (uint32_t i = 0; i < 2; i += 1)
+        {
+            check_lower_emit(writer, BUSTER_TYPED_LOCAL, wide, words[i]);
+            check_lower_emit(writer, BUSTER_TYPED_LOCAL, wide, shift);
+            check_lower_emit(writer, BUSTER_TYPED_SHR, wide, 0);
+            check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U8, 0);
+            check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_I32, 0);
+        }
+        check_lower_emit(writer, BUSTER_TYPED_SUB, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_place(writer, end);
+    }
+}
+
+// memcpy, memmove and memset of a constant size of at most cbuiltin_library_inline_bytes's, plain (#1373,
 // check_program_call_computed), as clang -O0's code computes llvm.memcpy of such a size: the destination's and the
 // source's operands (memset's value's) evaluated in order, each into a temporary; then memcpy's COPY of the size (its
 // ranges are apart, or the same, or the call is undefined), as __builtin_memcpy's recipe copies (c_builtin_misc_lower.c);
-// memmove's pieces, all loaded before any is stored, so that ranges that overlap in either direction move right: 8 bytes
-// each, the last ending at the size, or below 8 bytes, the widest that fits at the start and one ending at the size;
+// memmove's pieces, all loaded before any is stored, so that ranges that overlap in either direction move right: past
+// BUSTER_TIER0_COPY_NARROW_BYTES, COPY's move form (tier0_copy_moves, at most eight pieces in vector registers),
+// else 8 bytes each, the last ending at the size, or below 8 bytes, the widest that fits at the start and one ending at
+// the size;
 // memset's stores of those pieces of its value's byte repeated, a constant value's computed here. The size, a constant,
 // runs no code, and nor does memset's constant value. Its value is the destination. The tasks run in reverse.
-static void check_lower_library_memory(CheckLowerWriter* writer, uint32_t node, CBuiltinLibraryComputed computed)
+_Static_assert(BUSTER_CBUILTIN_LIBRARY_MOVE_INLINE_BYTES <= BUSTER_TIER0_MAX_MOVE_BYTES && BUSTER_CBUILTIN_LIBRARY_INLINE_BYTES == BUSTER_TIER0_COPY_NARROW_BYTES,
+               "a computed memmove past the scalar pieces' bytes is COPY's move form");
+
+static void check_lower_library_memory(CheckLowerWriter* writer, uint32_t node, CBuiltinLibraryComputed computed, uint32_t bytes)
 {
     const CheckProgram* program = writer->program;
     const CheckGraph* graph = &program->input->graph;
     const CheckStream* stream = program->stream;
     const uint32_t first = graph->argument_offsets[node];
     const bool set = computed == CBUILTIN_LIBRARY_COMPUTED_SET;
-    uint64_t size = 0;
     uint64_t value = 0;
-    (void)check_program_constant_operand(graph, stream, graph->argument_nodes[first + 2], &size);
     const bool constant = set && check_program_constant_operand(graph, stream, graph->argument_nodes[first + 1], &value);
     const uint64_t pattern = (value & 0xff) * UINT64_C(0x0101010101010101);
-    const uint32_t bytes = (uint32_t)size;
     const uint32_t piece = bytes >= 8 ? 8 : bytes >= 4 ? 4 : bytes >= 2 ? 2 : 1;
     const uint8_t class = check_lower_piece_class(piece);
     const uint32_t count = bytes == 0 ? 0 : bytes >= 8 ? (bytes + 7) / 8 : bytes > piece ? 2 : 1;
+    const bool vectors = computed == CBUILTIN_LIBRARY_COMPUTED_MOVE && bytes > BUSTER_TIER0_COPY_NARROW_BYTES;
     const uint32_t destination = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
     // memcpy's and memmove's source, or memset's repeated byte where its value is no constant.
     const uint32_t source = !constant ? check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64) : BUSTER_CHECK_NONE;
     uint32_t pieces[4] = { 0 };
-    for (uint32_t p = 0; computed == CBUILTIN_LIBRARY_COMPUTED_MOVE && p < count; p += 1)
+    for (uint32_t p = 0; computed == CBUILTIN_LIBRARY_COMPUTED_MOVE && !vectors && p < count; p += 1)
     {
         pieces[p] = check_lower_temporary(writer, class);
     }
-    check_lower_convert(writer, stream->argument_conversions[first].type, check_stream_type(stream, node));
-    check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, destination);
-    if (computed == CBUILTIN_LIBRARY_COMPUTED_COPY && bytes != 0)
+    if (computed == CBUILTIN_LIBRARY_COMPUTED_COMPARE)
     {
-        check_lower_instruction(writer, BUSTER_TYPED_COPY, BUSTER_TYPED_CLASS_VOID, bytes);
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COMPARE_MEMORY, .node = bytes, .type = destination, .value = source });
+    }
+    else
+    {
+        check_lower_convert(writer, stream->argument_conversions[first].type, check_stream_type(stream, node));
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, destination);
+    }
+    if ((computed == CBUILTIN_LIBRARY_COMPUTED_COPY && bytes != 0) || vectors)
+    {
+        uint64_t value = bytes;
+        if (vectors)
+        {
+            const uint32_t preferred = check_program_move_width(writer->target);
+            const uint32_t width = preferred == 64 && bytes < 64 ? 32 : preferred < 16 ? 16 : preferred;
+            value = tier0_move_value(bytes, width);
+        }
+        check_lower_instruction(writer, BUSTER_TYPED_COPY, BUSTER_TYPED_CLASS_VOID, value);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, source);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, destination);
     }
-    else if (computed != CBUILTIN_LIBRARY_COMPUTED_COPY)
+    else if (set || computed == CBUILTIN_LIBRARY_COMPUTED_MOVE)
     {
         for (uint32_t p = count; p-- > 0;)
         {
@@ -13057,7 +14205,15 @@ static void check_lower_library_computed(CheckLowerWriter* writer, uint32_t node
         case CBUILTIN_LIBRARY_COMPUTED_COPY_SIGN: check_lower_library_sign(writer, node, true); break;
         case CBUILTIN_LIBRARY_COMPUTED_COPY:
         case CBUILTIN_LIBRARY_COMPUTED_MOVE:
-        case CBUILTIN_LIBRARY_COMPUTED_SET: check_lower_library_memory(writer, node, plain->computed); break;
+        case CBUILTIN_LIBRARY_COMPUTED_SET:
+        case CBUILTIN_LIBRARY_COMPUTED_COMPARE:
+        {
+            const CheckGraph* graph = &writer->program->input->graph;
+            uint64_t bytes = 0;
+            (void)check_program_constant_operand(graph, writer->program->stream, graph->argument_nodes[graph->argument_offsets[node] + 2], &bytes);
+            check_lower_library_memory(writer, node, plain->computed, (uint32_t)bytes);
+            break;
+        }
         default: check_lower_fail(writer, CHECK_PROGRAM_INVALID); break;
     }
 }
@@ -13130,6 +14286,13 @@ static __attribute__((noinline)) void check_lower_x86_builtin(CheckLowerWriter* 
         {
             check_lower_unsupported(writer, cbuiltin_x86_helper_infos[leaf].refusal);
         }
+        else if ((leaf == CBUILTIN_X86_HELPER_SETJMP || leaf == CBUILTIN_X86_HELPER_LONGJMP) && (program->cf_protection & BUSTER_PREDEFINES_CF_RETURN) != 0)
+        {
+            // Under -fcf-protection=return and =full (#3570), LLVM's SjLj lowering keeps the shadow stack's pointer in the
+            // buffer and moves it back in the longjmp (emitSetJmpShadowStackFix, emitLongJmpShadowStackFix), which the
+            // leaves don't yet.
+            check_lower_unsupported(writer, "__builtin_setjmp and __builtin_longjmp with -fcf-protection=return or =full (the shadow stack's fix)");
+        }
         else if (cbuiltin_x86_helper_infos[leaf].amx != 0)
         {
             check_lower_amx_helper(writer, node, cbuiltin_x86_helper_infos + leaf);
@@ -13143,6 +14306,10 @@ static __attribute__((noinline)) void check_lower_x86_builtin(CheckLowerWriter* 
             // register a longjmp leaves as a deeper frame left it (Tier0Function.returns_twice).
             writer->returns_twice |= leaf == CBUILTIN_X86_HELPER_SETJMP;
             check_lower_helper(writer, node);
+            // Under indirect branch tracking (#3570), the leaf's calls return where the longjmp's jump comes back too, which
+            // Tier 0 marks (Tier0Function.twice_symbols): the call check_lower_helper made last.
+            const bool marked = leaf == CBUILTIN_X86_HELPER_SETJMP && (program->cf_protection & BUSTER_PREDEFINES_CF_BRANCH) != 0 && writer->call_count != 0;
+            writer->setjmp_symbol = marked ? writer->call_targets[writer->call_count - 1] : writer->setjmp_symbol;
         }
     }
     else if (check_lower_x86_named(info, "__builtin_unpredictable") && program->input->graph.argument_counts[node] == 1)
@@ -15317,29 +16484,10 @@ static TypeId check_lower_atomic_space(const CheckLowerWriter* writer, uint32_t 
     return check_lower_segment(writer->program->types, effect->object_type) ? effect->object_type : check_lower_atomic_pointee(writer, node);
 }
 
-// Whether an atomic builtin has a pointer argument past its object's (a compare-exchange's expected value, a generic
-// builtin's value or result) into a segment's space: its LOAD or SET through it would take no override.
-static bool check_lower_atomic_other_segment(const CheckLowerWriter* writer, uint32_t node)
-{
-    const CheckProgram* program = writer->program;
-    const CheckGraph* graph = &program->input->graph;
-    const TypeTable* types = program->types;
-    const uint32_t first = graph->argument_offsets[node];
-    bool result = false;
-    for (uint32_t k = 1; !result && k < graph->argument_counts[node]; k += 1)
-    {
-        const TypeId pointer = type_strip_aligned(types, check_stream_type(program->stream, graph->argument_nodes[first + k]));
-        const uint8_t kind = type_kind(types, pointer);
-        result = (kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind)) && check_lower_segment(types, type_element(types, pointer));
-    }
-    return result;
-}
-
 // A node that loads from or stores to a segment's space (check_lower_segment), which the lowering refuses by name: an
 // lvalue read (not an address taken, `&` or a member's or a subscript's base), or an assignment's, a compound
-// assignment's or an increment's or decrement's operand; a bit of a vector of bool, read or written, whose type has lost
-// its vector's space (another element takes its vector's override: check_lower_element_segment); and an atomic builtin's object, which its pointer argument reaches (its object type's space, or its
-// pointer's pointee's: check_lower_atomic_pointee).
+// assignment's or an increment's or decrement's operand, or a vector element whose type has lost its vector's space.
+// Atomic builtins carry their pointer arguments' overrides in their direct entries, representation plans or helpers.
 static bool check_lower_segment_access(const CheckLowerWriter* writer, uint32_t node, const CheckValue* value, bool address)
 {
     const CheckProgram* program = writer->program;
@@ -15349,19 +16497,20 @@ static bool check_lower_segment_access(const CheckLowerWriter* writer, uint32_t 
     const uint32_t target = graph->operand0[node];
     const bool store = (op == CHECK_OP_ASSIGN || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN)) && target < stream->count;
     const bool element = op == CHECK_OP_SUBSCRIPT && (value->flags & BUSTER_CHECK_VECTOR_ELEMENT) != 0 && target < stream->count;
-    // An atomic builtin's object takes the override where a direct plan (#1059) takes the builtin, without a helper:
-    // its LOAD or SET, ATOMIC_RMW, ATOMIC_CAS, or a fetch's loop of a LOAD and ATOMIC_CAS.
-    const uint32_t helper = op == CHECK_OP_BUILTIN_ATOMIC ? check_program_builtin_index(writer->output->helpers.uses, writer->output->helpers.use_count, sizeof(CheckProgramHelperUse), node)
-                                                          : BUSTER_CHECK_NONE;
-    const uint32_t atomic = op == CHECK_OP_BUILTIN_ATOMIC ? check_program_builtin_index(stream->atomics, stream->atomic_count, sizeof(CheckBuiltinAtomicEffect), node)
-                                                          : BUSTER_CHECK_NONE;
-    const CheckBuiltinAtomicEffect* effect = atomic != BUSTER_CHECK_NONE ? stream->atomics + atomic : NULL;
-    const TypeId atomic_space = effect != NULL ? check_lower_atomic_space(writer, node, effect) : 0;
-    const bool direct = effect != NULL && helper == BUSTER_CHECK_NONE && check_program_direct_fence(program, node, effect) == UINT32_MAX &&
-                        (check_program_direct_access(program, node, effect) != UINT32_MAX || check_program_direct_rmw(program, node, effect) != UINT32_MAX ||
-                         check_program_direct_cas(program, node, effect) != UINT32_MAX || check_program_direct_fetch(program, node, effect) != UINT32_MAX);
     // An array's lvalue isn't read: its value is its address, which a subscript or a member's own access reads through.
     const TypeTable* types = program->types;
+    // Native atomic plans and helpers carry every accessed pointer's override. A non-native builtin's library ABI
+    // cannot express one; in particular, a 16-byte object must not silently lose FS/GS where clang uses cmpxchg16b.
+    const uint32_t atomic = op == CHECK_OP_BUILTIN_ATOMIC ? check_program_builtin_index(stream->atomics, stream->atomic_count, sizeof(CheckBuiltinAtomicEffect), node) : BUSTER_CHECK_NONE;
+    const uint32_t helper = op == CHECK_OP_BUILTIN_ATOMIC ? check_program_builtin_index(writer->output->helpers.uses, writer->output->helpers.use_count, sizeof(CheckProgramHelperUse), node) : BUSTER_CHECK_NONE;
+    const CheckBuiltinAtomicEffect* effect = atomic != BUSTER_CHECK_NONE ? stream->atomics + atomic : NULL;
+    const bool atomic_native = helper != BUSTER_CHECK_NONE ||
+                               (effect != NULL && check_builtin_atomic_c11_native(types, CBUILTIN_C11_ATOMIC_LOAD, effect->value_type, effect->object_size,
+                                                                                 effect->alignment_known && effect->minimum_alignment >= effect->object_size));
+    const CBuiltinId builtin = effect != NULL ? check_builtin_atomic_base((CBuiltinId)graph->members[node]) : CBUILTIN_NONE;
+    const bool query = builtin == CBUILTIN_ATOMIC_IS_LOCK_FREE || builtin == CBUILTIN_ATOMIC_ALWAYS_LOCK_FREE || builtin == CBUILTIN_C11_ATOMIC_IS_LOCK_FREE;
+    const bool atomic_refused = effect != NULL && !atomic_native && !query &&
+                                (check_program_argument_segment(program, node, 0) != 0 || check_program_argument_segment(program, node, 1) != 0 || check_program_argument_segment(program, node, 2) != 0);
     const bool read = !address && value->category == CHECK_LVALUE && check_lower_segment(types, value->type) &&
                       !type_kind_is_array(type_kind(types, type_strip_aligned(types, value->type)));
     const bool written = store && check_lower_segment(program->types, check_stream_type(stream, target));
@@ -15391,9 +16540,7 @@ static bool check_lower_segment_access(const CheckLowerWriter* writer, uint32_t 
     const bool element_carried = element && check_stream_category(stream, target) == CHECK_LVALUE && check_lower_segment_override(types, vector) != 0 &&
                                  (check_lower_bool_vector(types, vector) ||
                                   (check_lower_class(writer, value->type) != BUSTER_TYPED_CLASS_VOID && check_lower_class(writer, value->type) <= BUSTER_TYPED_CLASS_VECTOR));
-    return ((read || written) && !carried) || (element && check_lower_segment(program->types, vector) && !element_carried) ||
-           (effect != NULL && ((check_lower_segment(types, atomic_space) && !(direct && check_lower_segment_override(types, atomic_space) != 0)) ||
-                               check_lower_atomic_other_segment(writer, node)));
+    return ((read || written) && !carried) || (element && check_lower_segment(program->types, vector) && !element_carried) || atomic_refused;
 }
 
 // The read of an object in a segment's space whose value is an address (#1447, BUSTER_CHECK_LOWER_TYPE_AGGREGATE: a
@@ -15415,7 +16562,9 @@ static __attribute__((noinline)) void check_lower_segment_read(CheckLowerWriter*
         const uint32_t local = check_lower_object(writer, size, type_alignment_log2(types, value->type));
         const uint8_t from = (uint8_t)(check_lower_segment_override(types, value->type) >> BUSTER_TYPED_ACCESS_SEGMENT_SHIFT);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
-        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = size, .segments = from });
+        // A volatile object's read is a volatile copy (#3329).
+        const bool volatile_copy = (type_qualifiers(value->type) & BUSTER_TYPE_VOLATILE) != 0;
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = size, .volatile_copy = volatile_copy, .segments = from });
         check_lower_expression(writer, node, true, 0);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
     }
@@ -15548,6 +16697,42 @@ static bool check_lower_global_register_update(CheckLowerWriter* writer, uint32_
     return reg >= 0;
 }
 
+// Splice the prechecked expression's tape, map local objects in the current body and give each entry its
+// own source token. The next ordinary task resumes the source and failure context active at this splice.
+static __attribute__((noinline)) void check_lower_window(CheckLowerWriter* writer, uint32_t node, const CheckValue* value, const CheckInputWindowSummary* summary)
+{
+    const CheckProgram* program = writer->program;
+    const uint32_t before = writer->count;
+    const uint32_t source = writer->source;
+    const uint32_t outer = writer->token;
+    for (uint32_t i = 0; i < summary->count && writer->output->status == CHECK_PROGRAM_OK; i += 1)
+    {
+        const CheckInputWindowRow* row = program->input->window_rows + summary->first + i;
+        uint64_t native_value = row->value;
+        if ((row->flags & BUSTER_CHECK_WINDOW_LOCAL) != 0)
+        {
+            native_value = row->value < program->object_count ? check_lower_local_of(writer, (uint32_t)row->value) : BUSTER_CHECK_NONE;
+        }
+        if ((row->flags & BUSTER_CHECK_WINDOW_LOCAL) == 0 || native_value < writer->local_count)
+        {
+            writer->token = row->token;
+            check_lower_source(writer, row->token);
+            check_lower_emit(writer, row->kind, row->class, native_value);
+        }
+        else
+        {
+            check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+        }
+    }
+    writer->token = outer;
+    check_lower_source(writer, source);
+    if (value->constant_kind == CHECK_CONSTANT_INTEGER && writer->count == before + 1)
+    {
+        writer->constant_end = writer->count;
+        writer->constant_node = node + 1;
+    }
+}
+
 // Always inlined into the copies of the tasks' loop (check_lower_drain_body), each with its constant `bit_ints`
 // (CheckLowerWriter.bit_ints). `bit_int` is CheckLowerTask.bit_int.
 static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerWriter* writer, uint32_t node, bool address, bool initialized, bool discard, bool bit_ints,
@@ -15575,7 +16760,12 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
                           (value->flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0;
     // An expression of a _BitInt goes to check_lower_bit_int_node first, out of line, which may push it again for what
     // follows (CheckLowerTask.bit_int).
-    if (__builtin_expect(writer->segments, 0) && check_lower_segment_access(writer, node, value, address))
+    const CheckInputWindowSummary* summary = op == CHECK_OP_VALUE ? check_input_window_summary(program->input, node) : NULL;
+    if (__builtin_expect(summary != NULL, 0))
+    {
+        check_lower_window(writer, node, value, summary);
+    }
+    else if (__builtin_expect(writer->segments, 0) && check_lower_segment_access(writer, node, value, address))
     {
         check_lower_segment_refused(writer, node, value, address, discard);
     }
@@ -15649,11 +16839,12 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
             // A global register variable's read (#1846): its register's value.
         }
         else if (value->category == CHECK_LVALUE && object != 0 && object < program->object_count &&
-                 (check_lower_memory_class(class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(types, value->type) != 0)) &&
+                 (check_lower_memory_class(class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(types, value->type) != 0) ||
+                  check_lower_volatile(class, value->type)) &&
                  check_lower_local_of(writer, object) == BUSTER_CHECK_NONE)
         {
-            // A global of a memory class, or in a segment's space (#1447), through its address (a local's object takes LOCAL
-            // below).
+            // A global of a memory class, in a segment's space (#1447) or volatile (#3310), through its address (a local's
+            // object takes LOCAL below).
             check_lower_address(writer, object, value->offset);
             check_lower_emit(writer, BUSTER_TYPED_LOAD, class, check_lower_access(writer, class, value->type));
         }
@@ -15763,7 +16954,14 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
     else if (op == CHECK_OP_BUILTIN_MISC)
     {
         const CBuiltinId id = (CBuiltinId)graph->members[node];
-        if (id == CBUILTIN_TRAP || id == CBUILTIN_UNREACHABLE)
+        uint64_t bytes = 0;
+        const bool memory = id == CBUILTIN_MEMCMP || id == CBUILTIN_MEMMOVE;
+        if (memory && graph->argument_counts[node] == 3 && check_program_constant_operand(graph, stream, graph->argument_nodes[graph->argument_offsets[node] + 2], &bytes) &&
+            (bytes <= BUSTER_CBUILTIN_LIBRARY_INLINE_BYTES || (id == CBUILTIN_MEMMOVE && bytes <= check_program_move_bytes(program, node, &writer->target))))
+        {
+            check_lower_library_memory(writer, node, id == CBUILTIN_MEMCMP ? CBUILTIN_LIBRARY_COMPUTED_COMPARE : CBUILTIN_LIBRARY_COMPUTED_MOVE, (uint32_t)bytes);
+        }
+        else if (id == CBUILTIN_TRAP || id == CBUILTIN_UNREACHABLE)
         {
             check_lower_helper(writer, node);
         }
@@ -15793,7 +16991,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
                                    ? check_program_direct_fetch(program, node, stream->atomics + atomic)
                                    : UINT32_MAX;
         // A direct one's object in %fs or %gs (#1447) takes the segment's override on its LOAD, SET, ATOMIC_RMW or
-        // ATOMIC_CAS (check_lower_access's); check_lower_segment_access refuses one of another plan.
+        // ATOMIC_CAS (check_lower_access's). Other plans and helpers retain their own pointer overrides.
         const uint64_t segment = __builtin_expect(writer->segments, 0) && atomic != BUSTER_CHECK_NONE
                                      ? check_lower_segment_override(types, check_lower_atomic_space(writer, node, stream->atomics + atomic))
                                      : 0;
@@ -15847,7 +17045,13 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
     {
         const uint32_t selected = check_program_builtin_index(stream->floating, stream->floating_count, sizeof(CheckBuiltinFloatEffect), node);
         const CheckBuiltinFloatEffect* effect = selected != BUSTER_CHECK_NONE ? stream->floating + selected : NULL;
-        if (effect != NULL && effect->math_kind != CHECK_BUILTIN_MATH_NONE && effect->runtime_builtin != CBUILTIN_NONE)
+        if (effect != NULL && effect->math_kind == CHECK_BUILTIN_MATH_COPYSIGN && effect->runtime_builtin != CBUILTIN_NONE)
+        {
+            // __builtin_copysign and __builtin_copysignf, computed in place as the plain copysign's call is (#1373): no
+            // helper was planned for them (check_program_helpers).
+            check_lower_library_sign(writer, node, true);
+        }
+        else if (effect != NULL && effect->math_kind != CHECK_BUILTIN_MATH_NONE && effect->runtime_builtin != CBUILTIN_NONE)
         {
             check_lower_math(writer, node, effect);
         }
@@ -15863,9 +17067,16 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
     else if (op == CHECK_OP_BUILTIN_QUERY)
     {
         const uint32_t selected = check_program_builtin_index(stream->queries, stream->query_count, sizeof(CheckBuiltinQueryEffect), node);
+        uint64_t size = 0;
         if (selected == BUSTER_CHECK_NONE)
         {
             check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+        }
+        else if (writer->wrapper_depth != 0 && check_lower_wrapper_query(writer, node, stream->queries[selected].mode, &size))
+        {
+            // A wrapper's query of its own parameter, in its expansion: its argument's object size (#2983), as clang's code
+            // answers it once the wrapper is inlined.
+            check_lower_instruction(writer, BUSTER_TYPED_CONST, check_lower_class(writer, check_stream_type(stream, node)), size);
         }
         else if (graph->members[node] == CBUILTIN_DYNAMIC_OBJECT_SIZE && check_lower_counted_size(writer, node, stream->queries + selected))
         {
@@ -15938,7 +17149,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
         }
         else if (bit_field && !check_lower_bit_member(writer, node, &field))
         {
-            check_lower_unsupported(writer, "bit-fields of this type or spread over more than 8 bytes");
+            check_lower_unsupported(writer, "bit-fields of this type or wider than 64 bits");
         }
         else
         {
@@ -16126,7 +17337,9 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
         // A global of a memory class is stored through its address, which goes first (check_lower_memory_class), and so is
         // one in a segment's space (#1447), whose store takes its override (check_lower_access).
         const TypeId target = op == CHECK_OP_ASSIGN ? check_stream_type(stream, a) : value->type;
-        const bool memory = check_lower_memory_class(class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(types, target) != 0);
+        // So is a volatile one (#3310), whose store takes its mark.
+        const bool memory = check_lower_memory_class(class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(types, target) != 0) ||
+                            (op == CHECK_OP_ASSIGN && check_lower_volatile(class, target));
         if (local != BUSTER_CHECK_NONE || (!memory && symbol != 0))
         {
             check_lower_instruction(writer, local != BUSTER_CHECK_NONE ? BUSTER_TYPED_STORE_LOCAL : BUSTER_TYPED_STORE_GLOBAL, class,
@@ -16135,7 +17348,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
         }
         else if (op == CHECK_OP_ASSIGN)
         {
-            check_lower_instruction(writer, BUSTER_TYPED_STORE, class, check_lower_access_value(types, class, value->type) | (check_lower_access(writer, class, target) & BUSTER_TYPED_ACCESS_SEGMENT) |
+            check_lower_instruction(writer, BUSTER_TYPED_STORE, class, check_lower_access_value(types, class, value->type) | (check_lower_access(writer, class, target) & (BUSTER_TYPED_ACCESS_SEGMENT | BUSTER_TYPED_ACCESS_VOLATILE)) |
                                                                           check_lower_element_segment(writer, a));
             check_lower_operand(writer, node, 1, false, value->type);
             check_lower_operand(writer, node, 0, true, 0);
@@ -16494,8 +17707,8 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
                 // "The leaf path and the runtimes' names"). The wrappers' and truth tests' path pays, and stays.
                 const bool value_node = writer->program->input->graph.ops[node] == CHECK_OP_VALUE;
                 // (A unit with a segment's space takes the expansion alone, which refuses its accesses: check_lower_segment_access.)
-                const bool plain = !value_node && !sources && !BUSTER_SCALAR_PATH(writer->scalar) && !writer->segments && check_lower_plain(writer, node, (flags & 1) != 0);
-                const bool batched = !value_node && !plain && !writer->segments && writer->fragments && !sources && !BUSTER_SCALAR_PATH(writer->scalar) && !writer->track &&
+                const bool plain = !value_node && !sources && !writer->segments && check_lower_plain(writer, node, (flags & 1) != 0);
+                const bool batched = !value_node && !plain && !writer->segments && writer->fragments && !sources && !writer->track &&
                                      writer->type_templates != NULL && (flags & 5) == 0 && check_lower_batch_expression(writer, node);
                 if (!batched)
                 {
@@ -16532,6 +17745,21 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
         {
             check_lower_branch(writer, node, (uint32_t)(value >> 32), (flags & 1) != 0);
         }
+        else if (kind == CHECK_LOWER_PREDICTABLE_BRANCH)
+        {
+            check_lower_emit(writer, (uint8_t)node, BUSTER_TYPED_CLASS_I32, (uint32_t)(value >> 32));
+            if (writer->output->status == CHECK_PROGRAM_OK)
+            {
+                const uint32_t entry = writer->count - 1;
+                const uint32_t word = entry / 64;
+                if (word >= writer->predictable_words)
+                {
+                    memset(writer->predictable_branches + writer->predictable_words, 0, (word + 1 - writer->predictable_words) * sizeof(uint64_t));
+                    writer->predictable_words = word + 1;
+                }
+                writer->predictable_branches[word] |= UINT64_C(1) << (entry % 64);
+            }
+        }
         else if (kind == CHECK_LOWER_BUILTIN)
         {
             check_lower_builtin_emit(writer, check_lower_task_unpack(*task));
@@ -16539,6 +17767,10 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
         else if (kind == CHECK_LOWER_BUILTIN_MISC)
         {
             check_lower_miscellaneous_emit(writer, check_lower_task_unpack(*task));
+        }
+        else if (kind == CHECK_LOWER_COMPARE_MEMORY)
+        {
+            check_lower_compare_memory(writer, node, type, (uint32_t)(value >> 32));
         }
         else if (kind == CHECK_LOWER_BUILTIN_FLOAT || kind == CHECK_LOWER_BUILTIN_FLOAT_STRICT)
         {
@@ -16587,6 +17819,11 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
         {
             check_lower_bit_read(writer, type);
         }
+        else if (kind == CHECK_LOWER_BIT_STORE && check_lower_bit_unpack(type).bytes > 8)
+        {
+            const CheckLowerBitField field = check_lower_bit_unpack(type);
+            check_lower_bit_wide(writer, &field, (uint32_t)(value >> 32), true, ((flags >> 2) & 1) != 0);
+        }
         else if (kind == CHECK_LOWER_BIT_STORE)
         {
             check_lower_bit_store(writer, type, (uint32_t)(value >> 32), ((flags >> 2) & 1) != 0);
@@ -16606,6 +17843,10 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
         else if (kind == CHECK_LOWER_CONTRACT)
         {
             check_lower_contract_product(writer, node, type, (value >> 32) != 0);
+        }
+        else if (kind == CHECK_LOWER_WRAPPER)
+        {
+            check_lower_wrapper_task(writer, node, (flags & 1) != 0);
         }
         else if (kind >= CHECK_LOWER_COMPLEX)
         {
@@ -16713,13 +17954,19 @@ static void check_lower_object_part(CheckLowerWriter* writer, uint32_t plan, uin
         .class = BUSTER_TYPED_CLASS_U64,
     };
     const bool placed = write->kind == CHECK_INIT_VALUE ? check_lower_bit_place(types, write->bit_offset, write->bit_width, write->type, &field)
-                                                        : field.shift + field.width <= 64;
+                                                        : field.width <= 64;
     if (bits && !placed)
     {
-        check_lower_unsupported(writer, "bit-fields of this type or spread over more than 8 bytes");
+        check_lower_unsupported(writer, "bit-fields of this type or wider than 64 bits");
     }
     else if (bits)
     {
+        // Both clearing and setting a field use its member's unit. A volatile object's stores retain the plan's footprint.
+        const CheckInitializer* initializer = &writer->program->initializers->plans[plan];
+        if (!check_lower_init_volatile_object(writer, initializer, destination))
+        {
+            check_lower_bit_init_unit(writer, initializer->type, write->bit_offset, &field);
+        }
         const uint32_t address = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
         check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_BIT_STORE, .type = check_lower_bit_pack(&field), .value = address, .discard = true });
         if (write->kind == CHECK_INIT_CLEAR)
@@ -16799,7 +18046,7 @@ static uint32_t check_lower_init_literal(const CheckLowerWriter* writer, const C
 
 // A destination named anywhere in its initializer can escape before the call, including in another argument's call
 // or a statement expression. The immutable binding column finds those uses without walking the expression graph;
-// each full vector reads 16 in-range tokens, and the scalar twin and tail test the same declaration identities.
+// each full vector reads 16 in-range tokens, and the tail tests the same declaration identities.
 static bool check_lower_init_names_destination(const CheckLowerWriter* writer, uint32_t declaration)
 {
     const CheckInput* input = writer->program->input;
@@ -16807,10 +18054,9 @@ static bool check_lower_init_names_destination(const CheckLowerWriter* writer, u
     const uint32_t begin = check_sparse_get(input->initializer_begins, declaration);
     const uint32_t end = check_sparse_get(input->initializer_ends, declaration);
     const uint32_t* declarations = input->declarations;
-    const bool scalar = BUSTER_SCALAR_PATH(writer->scalar);
     bool named = begin >= end || end > count;
     uint32_t token = begin;
-    for (; !named && !scalar && end - token >= BUSTER_CHECK_PROGRAM_LANES; token += BUSTER_CHECK_PROGRAM_LANES)
+    for (; !named && end - token >= BUSTER_CHECK_PROGRAM_LANES; token += BUSTER_CHECK_PROGRAM_LANES)
     {
         named = _mm512_cmpeq_epi32_mask(_mm512_loadu_si512(declarations + token), _mm512_set1_epi32((int)declaration)) != 0;
     }
@@ -16829,8 +18075,8 @@ static bool check_lower_init_names_destination(const CheckLowerWriter* writer, u
 // lifetime, in which no earlier address is valid. Case labels are reached only from their switch's head, outside
 // the switch's body. The initializer's first token has the depth of the declaration's innermost group: its block,
 // a statement expression's or a for statement's header. The nearest earlier token below that depth is the group's
-// opener. Full vectors read 16 tokens' depths and roles backward from the initializer's end; the scalar twin and
-// tail ask each token the same, nearest first, so both stop at the same token.
+// opener. Full vectors read 16 tokens' depths and roles backward from the initializer's end; the tail asks each token
+// the same, nearest first, so both stop at the same token.
 static bool check_lower_init_relabelled(const CheckLowerWriter* writer, uint32_t declaration)
 {
     const CheckProgram* program = writer->program;
@@ -16843,11 +18089,10 @@ static bool check_lower_init_relabelled(const CheckLowerWriter* writer, uint32_t
     const bool labels = writer->body->label_count != 0;
     const bool known = depths != NULL && roles != NULL && opening < begin && begin < end && end <= input->token_count;
     const uint32_t depth = labels && known ? depths[begin] : 0;
-    const bool scalar = BUSTER_SCALAR_PATH(writer->scalar);
     bool labelled = false;
     bool opened = !labels;
     uint32_t token = labels && known ? end : opening;
-    for (; !labelled && !opened && !scalar && token - opening >= BUSTER_CHECK_PROGRAM_LANES; token -= BUSTER_CHECK_PROGRAM_LANES)
+    for (; !labelled && !opened && token - opening >= BUSTER_CHECK_PROGRAM_LANES; token -= BUSTER_CHECK_PROGRAM_LANES)
     {
         const uint32_t block = token - BUSTER_CHECK_PROGRAM_LANES;
         const uint32_t below = _mm512_cmplt_epu32_mask(_mm512_loadu_si512(depths + block), _mm512_set1_epi32((int)depth));
@@ -16890,8 +18135,8 @@ static bool check_lower_init_returns_twice(const CheckProgram* program, uint32_t
 
 // A returns-twice call can reenter an initializer after its destination escaped on the first visit. Inspect a body's
 // immutable bindings and intrinsic IDs once, only when a candidate initializer asks: an argument's setjmp has not yet
-// been lowered then. Full vectors filter in-range declarations and intrinsic calls; the scalar twin and tail ask the
-// same token predicate. No expression graph traversal or unit-wide scan is needed.
+// been lowered then. Full vectors filter in-range declarations and intrinsic calls; the tail asks the same token
+// predicate. No expression graph traversal or unit-wide scan is needed.
 static bool check_lower_init_reentry(CheckLowerWriter* writer)
 {
     const CheckProgram* program = writer->program;
@@ -16903,10 +18148,9 @@ static bool check_lower_init_reentry(CheckLowerWriter* writer)
         const uint32_t end = closing < input->token_count ? closing + 1 : input->token_count;
         const uint32_t* declarations = input->declarations;
         const uint32_t* intrinsics = input->intrinsic_ids;
-        const bool scalar = BUSTER_SCALAR_PATH(writer->scalar);
         bool reentry = closing >= input->token_count || end <= opening;
         uint32_t token = opening;
-        for (; !reentry && !scalar && end - token >= BUSTER_CHECK_PROGRAM_LANES; token += BUSTER_CHECK_PROGRAM_LANES)
+        for (; !reentry && end - token >= BUSTER_CHECK_PROGRAM_LANES; token += BUSTER_CHECK_PROGRAM_LANES)
         {
             uint32_t selected = _mm512_cmplt_epu32_mask(_mm512_loadu_si512(declarations + token), _mm512_set1_epi32((int)input->token_count));
             if (intrinsics != NULL)
@@ -16986,8 +18230,8 @@ static inline __attribute__((always_inline)) __m512i check_lower_control_kinds(c
 // A return with cleanups whose value is a named return value as clang's Sema has it (check_control_named) comes after
 // them, as clang's code returns the object the cleanups may write; any other keeps its value first (a RESULT, then a
 // kept RETURN) and the copy. A body that names a returns-twice function keeps the copy too, as #1549's destinations do.
-// The vector path takes 16 controls' kinds at a time (check_lower_control_kinds) and tests the returns among them; the
-// scalar twin tests each control.
+// It takes 16 controls' kinds at a time (check_lower_control_kinds), the last 16 masked to the count, and tests the
+// returns among them.
 static uint32_t check_lower_named_result(CheckLowerWriter* writer, uint32_t first_local)
 {
     const CheckProgram* program = writer->program;
@@ -16998,26 +18242,17 @@ static uint32_t check_lower_named_result(CheckLowerWriter* writer, uint32_t firs
     const uint8_t kind = check_action_kind(types, writer->result);
     bool eligible = (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && !check_lower_init_reentry(writer);
     uint32_t object = 0;
-    uint32_t i = 0;
-    if (!BUSTER_SCALAR_PATH(writer->scalar))
+    for (uint32_t i = 0; eligible && i < count; i += 16)
     {
-        for (; eligible && i < count; i += 16)
+        const uint32_t lanes = count - i < 16 ? count - i : 16;
+        const __m512i kinds = check_lower_control_kinds(controls + i, lanes);
+        const __mmask16 active = (__mmask16)((1u << lanes) - 1);
+        uint32_t returns = (uint32_t)(_mm512_mask_cmpeq_epi32_mask(active, kinds, _mm512_set1_epi32(CHECK_CONTROL_RETURN)) |
+                                      _mm512_mask_cmpeq_epi32_mask(active, kinds, _mm512_set1_epi32(CHECK_CONTROL_RESULT)));
+        for (; eligible && returns != 0; returns &= returns - 1)
         {
-            const uint32_t lanes = count - i < 16 ? count - i : 16;
-            const __m512i kinds = check_lower_control_kinds(controls + i, lanes);
-            const __mmask16 active = (__mmask16)((1u << lanes) - 1);
-            uint32_t returns = (uint32_t)(_mm512_mask_cmpeq_epi32_mask(active, kinds, _mm512_set1_epi32(CHECK_CONTROL_RETURN)) |
-                                          _mm512_mask_cmpeq_epi32_mask(active, kinds, _mm512_set1_epi32(CHECK_CONTROL_RESULT)));
-            for (; eligible && returns != 0; returns &= returns - 1)
-            {
-                eligible = check_lower_named_return(writer, controls[i + (uint32_t)__builtin_ctz(returns)], &object);
-            }
+            eligible = check_lower_named_return(writer, controls[i + (uint32_t)__builtin_ctz(returns)], &object);
         }
-    }
-    for (; eligible && i < count; i += 1)
-    {
-        const bool returns = controls[i].kind == CHECK_CONTROL_RETURN || controls[i].kind == CHECK_CONTROL_RESULT;
-        eligible = !returns || check_lower_named_return(writer, controls[i], &object);
     }
     const uint32_t local = eligible && object != 0 ? check_lower_local_of(writer, object) : BUSTER_CHECK_NONE;
     const bool owned = local < writer->local_count && local >= first_local && writer->indirect[local] == BUSTER_CHECK_LOWER_VLA_NONE &&
@@ -17032,8 +18267,8 @@ static uint32_t check_lower_named_result(CheckLowerWriter* writer, uint32_t firs
 // Tier0Function.hidden_size holds, in a body that names no returns-twice function (check_lower_init_reentry, where
 // #1549's destinations keep their copy too) and keeps no return's value before its cleanups (a RESULT control, which
 // each kept RETURN has). Such a call writes where the caller wants the result, which nothing else of the function reaches
-// during the call: the caller's storage is unaliased (check_lower_named_result), and only the named result names it. The
-// vector path tests 16 controls' kinds at a time (check_lower_control_kinds); the scalar twin each.
+// during the call: the caller's storage is unaliased (check_lower_named_result), and only the named result names it. It
+// tests 16 controls' kinds at a time (check_lower_control_kinds), the last 16 masked to the count.
 static bool check_lower_forwards(CheckLowerWriter* writer)
 {
     const CheckProgram* program = writer->program;
@@ -17043,19 +18278,11 @@ static bool check_lower_forwards(CheckLowerWriter* writer)
     const uint8_t kind = check_action_kind(types, writer->result);
     const uint64_t size = type_size(types, writer->result);
     bool forwards = (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && size != 0 && size <= UINT32_MAX && !check_lower_init_reentry(writer);
-    uint32_t i = 0;
-    if (!BUSTER_SCALAR_PATH(writer->scalar))
+    for (uint32_t i = 0; forwards && i < count; i += 16)
     {
-        for (; forwards && i < count; i += 16)
-        {
-            const uint32_t lanes = count - i < 16 ? count - i : 16;
-            const __mmask16 active = (__mmask16)((1u << lanes) - 1);
-            forwards = _mm512_mask_cmpeq_epi32_mask(active, check_lower_control_kinds(controls + i, lanes), _mm512_set1_epi32(CHECK_CONTROL_RESULT)) == 0;
-        }
-    }
-    for (; forwards && i < count; i += 1)
-    {
-        forwards = controls[i].kind != CHECK_CONTROL_RESULT;
+        const uint32_t lanes = count - i < 16 ? count - i : 16;
+        const __mmask16 active = (__mmask16)((1u << lanes) - 1);
+        forwards = _mm512_mask_cmpeq_epi32_mask(active, check_lower_control_kinds(controls + i, lanes), _mm512_set1_epi32(CHECK_CONTROL_RESULT)) == 0;
     }
     return forwards;
 }
@@ -17068,7 +18295,7 @@ static bool check_lower_call_forwards(const CheckLowerWriter* writer, uint32_t c
 {
     const CheckProgram* program = writer->program;
     const TypeTable* types = program->types;
-    const bool called = writer->forwards && check_program_call_computed(program, call) == BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
+    const bool called = writer->forwards && check_program_call_computed(program, call, &writer->target) == BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
     const TypeId result = called ? check_stream_type(program->stream, call) : 0;
     return called && type_unqualified(type_strip_aligned(types, result)) == type_unqualified(type_strip_aligned(types, writer->result)) &&
            type_size(types, result) == type_size(types, writer->result) && writer->abi_table->results[type_index(result)].kind == BUSTER_ABI_RESULT_MEMORY;
@@ -17094,8 +18321,7 @@ static uint32_t check_lower_return_forward(const CheckLowerWriter* writer, uint3
 // a LOCAL of `hidden`, which pushes the same U64. No other entry names it, as an object's local has none of LOCAL,
 // STORE_LOCAL and SET_LOCAL, no lifetime event (check_lower_lifetime) and no call's result (check_lower_init_call):
 // one that did fails the body. Its bytes the caller's, it is then a value's local that no entry reads, without a frame
-// slot. The vector path tests 8 entries at a time and stores the rewritten ones under their mask; the scalar twin tests
-// each.
+// slot. It tests 8 entries at a time, the last 8 masked to the count, and stores the rewritten ones under their mask.
 static void check_lower_named_rewrite(CheckLowerWriter* writer)
 {
     const uint32_t local = writer->named_result;
@@ -17103,31 +18329,19 @@ static void check_lower_named_rewrite(CheckLowerWriter* writer)
     uint8_t* kinds = writer->kinds;
     uint64_t* values = writer->values;
     bool invalid = false;
-    uint32_t e = 0;
-    if (!BUSTER_SCALAR_PATH(writer->scalar))
+    const __m512i named = _mm512_set1_epi64((int64_t)local);
+    for (uint32_t e = 0; e < count; e += 8)
     {
-        const __m512i named = _mm512_set1_epi64((int64_t)local);
-        for (; e < count; e += 8)
-        {
-            const __mmask8 active = (__mmask8)((1u << (count - e < 8 ? count - e : 8)) - 1);
-            const __m512i kind = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(active, kinds + e));
-            const __mmask8 naming = _mm512_mask_cmpeq_epi64_mask(active, _mm512_maskz_loadu_epi64(active, values + e), named);
-            const __mmask8 address = _mm512_mask_cmpeq_epi64_mask(naming, kind, _mm512_set1_epi64(BUSTER_TYPED_LOCAL_ADDRESS));
-            const __mmask8 value = _mm512_mask_cmpeq_epi64_mask(naming, kind, _mm512_set1_epi64(BUSTER_TYPED_LOCAL)) |
-                                   _mm512_mask_cmpeq_epi64_mask(naming, kind, _mm512_set1_epi64(BUSTER_TYPED_STORE_LOCAL)) |
-                                   _mm512_mask_cmpeq_epi64_mask(naming, kind, _mm512_set1_epi64(BUSTER_TYPED_SET_LOCAL));
-            _mm512_mask_storeu_epi64(values + e, address, _mm512_set1_epi64((int64_t)writer->hidden));
-            _mm_mask_storeu_epi8(kinds + e, address, _mm_set1_epi8(BUSTER_TYPED_LOCAL));
-            invalid |= value != 0;
-        }
-    }
-    for (; e < count; e += 1)
-    {
-        const bool naming = values[e] == local;
-        const bool address = naming && kinds[e] == BUSTER_TYPED_LOCAL_ADDRESS;
-        invalid |= naming && (kinds[e] == BUSTER_TYPED_LOCAL || kinds[e] == BUSTER_TYPED_STORE_LOCAL || kinds[e] == BUSTER_TYPED_SET_LOCAL);
-        kinds[e] = address ? BUSTER_TYPED_LOCAL : kinds[e];
-        values[e] = address ? writer->hidden : values[e];
+        const __mmask8 active = (__mmask8)((1u << (count - e < 8 ? count - e : 8)) - 1);
+        const __m512i kind = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(active, kinds + e));
+        const __mmask8 naming = _mm512_mask_cmpeq_epi64_mask(active, _mm512_maskz_loadu_epi64(active, values + e), named);
+        const __mmask8 address = _mm512_mask_cmpeq_epi64_mask(naming, kind, _mm512_set1_epi64(BUSTER_TYPED_LOCAL_ADDRESS));
+        const __mmask8 value = _mm512_mask_cmpeq_epi64_mask(naming, kind, _mm512_set1_epi64(BUSTER_TYPED_LOCAL)) |
+                               _mm512_mask_cmpeq_epi64_mask(naming, kind, _mm512_set1_epi64(BUSTER_TYPED_STORE_LOCAL)) |
+                               _mm512_mask_cmpeq_epi64_mask(naming, kind, _mm512_set1_epi64(BUSTER_TYPED_SET_LOCAL));
+        _mm512_mask_storeu_epi64(values + e, address, _mm512_set1_epi64((int64_t)writer->hidden));
+        _mm_mask_storeu_epi8(kinds + e, address, _mm_set1_epi8(BUSTER_TYPED_LOCAL));
+        invalid |= value != 0;
     }
     if (invalid)
     {
@@ -17901,19 +19115,22 @@ static void check_lower_asm_slot(CheckLowerWriter* writer, uint32_t object, uint
     check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, object);
 }
 
-// Whether an asm statement has an output in a segment's space (check_lower_segment, #1447) that isn't a memory one: its
-// value is stored through the output's address, which the lowering's stores don't carry the segment of yet. A memory
-// operand's address is the template's, as clang's is: it drops the space there.
-static bool check_lower_asm_segment(const CheckLowerWriter* writer, const CheckInputAsm* statement, const CheckProgramAsm* plan)
+// Whether an asm statement has an output in a segment's space: its generated stores and read/write operands carry
+// that segment. A memory operand's address is the template's, as clang's is: it drops the space there.
+static bool check_lower_asm_segment(const CheckInputAsm* statement, const CheckProgramAsm* plan)
 {
     bool result = false;
     for (uint32_t k = 0; !result && k < statement->output_count; k += 1)
     {
-        const uint32_t node = statement->operands[k].node;
-        result = plan->places[k].kind != BUSTER_CHECK_ASM_MEMORY && node < writer->program->stream->count &&
-                 check_lower_segment(writer->program->types, check_stream_type(writer->program->stream, node));
+        result = plan->places[k].kind != BUSTER_CHECK_ASM_MEMORY && plan->places[k].segment != 0;
     }
     return result;
+}
+
+static uint64_t check_lower_asm_mark(CheckLowerWriter* writer, uint8_t class, uint32_t node, const CheckAsmPlace* place)
+{
+    writer->segment_entries = writer->segment_entries || place->segment != 0;
+    return check_lower_node_mark(writer, class, node) | (uint64_t)place->segment << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT;
 }
 
 // The address of a copy of vector expression `node`'s value, of `type` (#1846): a frame object of its bytes, which the
@@ -17940,7 +19157,7 @@ static void check_lower_asm_value(CheckLowerWriter* writer, const CheckAsmPlace*
 {
     if (place->m64 && place->object != BUSTER_CHECK_NONE)
     {
-        check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, check_lower_asm_mark(writer, BUSTER_TYPED_CLASS_U64, place->object, place));
         check_lower_expression(writer, place->object, true, 0);
     }
     else if (place->m64)
@@ -17995,6 +19212,10 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
     const CheckProgramAsm* plan = writer->body != NULL ? check_program_asm_plan_of(asms, b, control.target, input->asm_count) : 0;
     const CheckInputAsm* statement = plan != 0 ? input->asm_statements + control.target : 0;
     const uint32_t count = statement != 0 ? statement->output_count + statement->input_count : 0;
+    if (plan != NULL && plan->planned && plan->reason == NULL && count <= BUSTER_CHECK_ASM_OPERANDS && __builtin_expect(writer->segments, 0))
+    {
+        writer->segment_entries = writer->segment_entries || check_lower_asm_segment(statement, plan);
+    }
     if (plan == 0 || !plan->planned)
     {
         check_lower_fail(writer, CHECK_PROGRAM_INVALID);
@@ -18006,10 +19227,6 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
     else if (count > BUSTER_CHECK_ASM_OPERANDS)
     {
         check_lower_fail(writer, CHECK_PROGRAM_INVALID);
-    }
-    else if (__builtin_expect(writer->segments, 0) && check_lower_asm_segment(writer, statement, plan))
-    {
-        check_lower_unsupported(writer, "an asm output in a segment's address space (256, 257 or 258: %gs, %fs or %ss) but a memory one");
     }
     else if (plan->row != 0)
     {
@@ -18027,7 +19244,9 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
             {
                 if (place->read && place->kind != BUSTER_CHECK_ASM_MEMORY)
                 {
-                    check_lower_instruction(writer, BUSTER_TYPED_LOAD, check_lower_class(writer, place->type), 0);
+                    // A volatile output's read is a volatile access (#3329), as the empty template's are below.
+                    const uint8_t read = check_lower_class(writer, place->type);
+                    check_lower_instruction(writer, BUSTER_TYPED_LOAD, read, check_lower_asm_mark(writer, read, node, place));
                     check_lower_instruction(writer, BUSTER_TYPED_DUP, BUSTER_TYPED_CLASS_U64, 0);
                 }
                 check_lower_expression(writer, node, true, 0);
@@ -18086,7 +19305,16 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
         {
             check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_I32, exit);
         }
-        const TypeId result = jumps ? BUSTER_TYPE_INT : BUSTER_TYPE_VOID;
+        // An asm body's register output that its call row returns in its register (#2144, CheckProgramAsm.inline_result),
+        // stored into its object's local after the row: pushed first, it runs after the call.
+        const CheckAsmPlace* returned = plan->inlined && plan->inline_result != 0 ? plan->places + plan->inline_result - 1 : 0;
+        const uint32_t returned_object = returned != 0 ? check_stream_value(program->stream, statement->operands[plan->inline_result - 1].node).object : 0;
+        const uint32_t returned_local = returned != 0 && returned_object < program->object_count ? check_lower_local_of(writer, returned_object) : BUSTER_CHECK_NONE;
+        if (returned != 0 && returned_local == BUSTER_CHECK_NONE)
+        {
+            check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+        }
+        const TypeId result = returned != 0 ? returned->type : jumps ? BUSTER_TYPE_INT : BUSTER_TYPE_VOID;
         uint32_t call = 0;
         if (writer->output->status == CHECK_PROGRAM_OK && plan->inlined)
         {
@@ -18096,9 +19324,17 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
             uint8_t classes[BUSTER_CHECK_ASM_OPERANDS];
             uint8_t registers[BUSTER_CHECK_ASM_OPERANDS];
             uint32_t passed = 0;
+            uint32_t result_registers = 0;
+            uint32_t result_wide = 0;
             for (uint32_t k = 0; plan->inline_passed && k < count; k += 1)
             {
                 const CheckAsmPlace* place = plan->places + k;
+                if (place->returned)
+                {
+                    const uint32_t bit = 1u << check_asm_result_register(place);
+                    result_registers |= bit;
+                    result_wide |= place->size == 8 ? bit : 0;
+                }
                 if (check_lower_asm_passed(place))
                 {
                     classes[passed] = check_lower_asm_class(writer, plan, k);
@@ -18124,10 +19360,15 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
                     .branch_count = plan->inline_branch_count,
                     .label_records = plan->inline_label_records,
                     .label_names = plan->inline_label_names,
-                    .label_count = plan->label_count,
+                    .label_count = plan->presentation != NULL || plan->inline_unit ? 1 : plan->label_count,
                     .exits = plan->inline_exits,
+                    .goto_labels = plan->inline_goto_labels,
+                    .result = returned != 0 ? (uint8_t)(check_asm_result_register(returned) + 1) : 0,
+                    .result_registers = result_registers,
+                    .result_wide = result_wide,
                     .leaves = plan->inline_leaves,
                     .stack = plan->inline_stack,
+                    .opaque = plan->inline_unit,
                 };
                 writer->asm_body_calls[writer->asm_body_count] = call;
                 writer->asm_body_count += 1;
@@ -18137,7 +19378,37 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
         {
             call = check_lower_native_call(writer, helper->symbol, result, &argument, plan->block != 0 ? 1 : 0);
         }
-        check_lower_instruction(writer, BUSTER_TYPED_CALL, jumps ? BUSTER_TYPED_CLASS_I32 : BUSTER_TYPED_CLASS_VOID, call);
+        for (uint32_t k = statement->output_count; returned != NULL && k-- > 0 && writer->output->status == CHECK_PROGRAM_OK;)
+        {
+            const CheckAsmPlace* place = plan->places + k;
+            if (place->returned)
+            {
+                const uint32_t object = check_stream_value(program->stream, statement->operands[k].node).object;
+                const uint32_t local = object < program->object_count ? check_lower_local_of(writer, object) : BUSTER_CHECK_NONE;
+                const uint8_t class = check_lower_class(writer, place->type);
+                if (local == BUSTER_CHECK_NONE)
+                {
+                    check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+                }
+                else
+                {
+                    check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, class, local);
+                    if (k + 1 != plan->inline_result)
+                    {
+                        // A snapshot of another result of this same call, not a second invocation of the template.
+                        // Keeping the group explicit lets the IR promote every output independently into SSA.
+                        const Tier0Operation projection = {
+                            .result_class = class,
+                            .asm_result = (uint8_t)(check_asm_result_register(place) + 1),
+                        };
+                        check_lower_instruction(writer, BUSTER_TYPED_X86, class, check_lower_operation_add(writer, &projection));
+                        writer->vectors = true;
+                    }
+                }
+            }
+        }
+        check_lower_instruction(writer, BUSTER_TYPED_CALL,
+                                returned != 0 ? check_lower_class(writer, returned->type) : jumps ? BUSTER_TYPED_CLASS_I32 : BUSTER_TYPED_CLASS_VOID, call);
         if (plan->block != 0 && !plan->inlined)
         {
             check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, object);
@@ -18158,9 +19429,14 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
             {
                 check_lower_instruction(writer, BUSTER_TYPED_CONVERT, argument, 0);
             }
-            if (passed && place->written && place->kind != BUSTER_CHECK_ASM_MEMORY)
+            if (passed && place->returned)
             {
-                check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, 0);
+                // A `+` output its call row returns (#2144): its object's value, with no address in the block.
+                check_lower_expression(writer, node, false, place->type);
+            }
+            else if (passed && place->written && place->kind != BUSTER_CHECK_ASM_MEMORY)
+            {
+                check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, check_lower_asm_mark(writer, class, node, place));
                 check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, 0);
                 check_lower_asm_slot(writer, object, place->slot);
             }
@@ -18186,18 +19462,18 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
             {
                 // A `+` x87 operand's value, through its address the slot holds.
                 check_lower_instruction(writer, BUSTER_TYPED_SET, class, 0);
-                check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, 0);
+                check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, check_lower_asm_mark(writer, class, node, place));
                 check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, 0);
                 check_lower_asm_slot(writer, object, place->slot);
                 check_lower_asm_slot(writer, object, place->value);
             }
-            if (place->written)
+            if (place->written && !place->returned)
             {
                 check_lower_instruction(writer, BUSTER_TYPED_SET, BUSTER_TYPED_CLASS_U64, 0);
                 check_lower_expression(writer, node, true, 0);
                 check_lower_asm_slot(writer, object, place->slot);
             }
-            else if (!passed && place->kind != BUSTER_CHECK_ASM_CONSTANT && !place->global)
+            else if (!passed && !place->written && place->kind != BUSTER_CHECK_ASM_CONSTANT && !place->global)
             {
                 check_lower_instruction(writer, BUSTER_TYPED_SET, class, 0);
                 check_lower_asm_value(writer, place, node);
@@ -18217,7 +19493,7 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
                 check_lower_instruction(writer, BUSTER_TYPED_SET, BUSTER_TYPED_CLASS_U64, 0);
                 check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
                 check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_VECTOR, local);
-                check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_VECTOR, place->size);
+                check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_VECTOR, place->size | check_lower_asm_mark(writer, BUSTER_TYPED_CLASS_VECTOR, node, place));
                 check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, 0);
                 check_lower_asm_slot(writer, object, place->slot);
                 check_lower_asm_slot(writer, object, place->value);
@@ -18226,7 +19502,7 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
             {
                 // A `+` register operand's value, through its address the slot holds.
                 check_lower_instruction(writer, BUSTER_TYPED_SET, class, 0);
-                check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, 0);
+                check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, check_lower_asm_mark(writer, class, node, place));
                 check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, 0);
                 check_lower_asm_slot(writer, object, place->slot);
                 check_lower_asm_slot(writer, object, place->value);
@@ -18247,6 +19523,14 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
     }
     else
     {
+        // An empty template's "memory" clobber (#3310) is a compiler barrier, `asm("" ::: "memory")`: a signal fence of
+        // seq_cst, which no access to memory moves across and no load takes an earlier access's value past (a general
+        // memory write to value numbering with memory), and for which no code is emitted. Pushed first, it comes after the
+        // statement's operands.
+        if (statement->memory_clobber)
+        {
+            check_lower_instruction(writer, BUSTER_TYPED_FENCE, BUSTER_TYPED_CLASS_VOID, BUSTER_TYPED_FENCE_SEQ_CST | BUSTER_TYPED_FENCE_SIGNAL);
+        }
         // Each output a matching input sets keeps its address in a temporary till the input's value comes.
         uint32_t addresses[BUSTER_CHECK_ASM_OPERANDS];
         for (uint32_t k = 0; k < count; k += 1)
@@ -18273,7 +19557,7 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
                 const CheckAsmPlace* output = plan->places + place->tied;
                 const uint8_t output_class = check_lower_class(writer, output->type);
                 const TypeId placed = check_asm_tied_type(types, place->type, output->type);
-                check_lower_instruction(writer, BUSTER_TYPED_SET, output_class, 0);
+                check_lower_instruction(writer, BUSTER_TYPED_SET, output_class, check_lower_asm_mark(writer, output_class, statement->operands[place->tied].node, output));
                 if (placed != output->type)
                 {
                     check_lower_instruction(writer, BUSTER_TYPED_CONVERT, output_class, 0);
@@ -18288,9 +19572,11 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
             }
             else if (place->written && place->read && place->kind != BUSTER_CHECK_ASM_MEMORY)
             {
+                // A `+` operand's read and write, each a volatile access where it is a volatile object's (#3329).
                 const uint8_t class = check_lower_class(writer, place->type);
-                check_lower_instruction(writer, BUSTER_TYPED_SET, class, 0);
-                check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, 0);
+                const uint64_t mark = check_lower_asm_mark(writer, class, node, place);
+                check_lower_instruction(writer, BUSTER_TYPED_SET, class, mark);
+                check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, mark);
                 check_lower_instruction(writer, BUSTER_TYPED_DUP, BUSTER_TYPED_CLASS_U64, 0);
                 check_lower_expression(writer, node, true, 0);
             }
@@ -18308,10 +19594,13 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
     }
 }
 
-// A cleanup's call (CHECK_CONTROL_CLEANUP, #147): its function's, of its variable's address, the result dropped. The
-// one parameter other than a pointer that clang's Sema takes is a _Bool (an address converts to one), which clang's
-// code bit-casts the address to (invalid IR, which leaves the address's low bit): that bit, as its code passes it. An
-// _Atomic _Bool's crashes clang's instruction selection and is refused by name. A result that comes back in memory or
+// A cleanup's call (CHECK_CONTROL_CLEANUP, #147): its function's, of its variable's address, the result dropped. An
+// _Atomic pointer's is the address too, which clang's code passes as the pointer it is (#1844). The one parameter other
+// than a pointer that clang's Sema takes is a _Bool (an address converts to one), which clang's code bit-casts the
+// address to (invalid IR, which leaves the address's low bit): that bit, as its code passes it. An _Atomic _Bool's
+// crashes clang's instruction selection ("Cannot select: bitcast FrameIndex"), so no clang code says what it is: it is
+// the address converted to a _Bool, which C's conversion makes 1 for any object's address, as GCC's code passes it
+// (#1844). A result that comes back in memory or
 // in a result object (an aggregate, a 128-bit integer, a vector) lands in a frame object of its own, as a source call's
 // does (check_lower_call_body), which nothing reads; a variadic function takes one parameter and no vector registers.
 static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
@@ -18329,8 +19618,10 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
     const TypeId result = parameter_types != NULL ? type_return(types, type) : 0;
     const uint8_t class = result != 0 ? check_lower_class(writer, result) : UINT8_MAX;
     const uint8_t parameter_facts = parameters == 1 ? check_lower_facts(writer, parameter_types[0]) : 0;
-    const bool pointer = (parameter_facts & BUSTER_CHECK_LOWER_TYPE_POINTER) != 0 && (parameter_facts & BUSTER_CHECK_LOWER_TYPE_ATOMIC) == 0;
+    const bool pointer = (parameter_facts & BUSTER_CHECK_LOWER_TYPE_POINTER) != 0;
     const bool low_bit = (parameter_facts & (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_ATOMIC)) == BUSTER_CHECK_LOWER_TYPE_BOOL;
+    const bool atomic_bool = (parameter_facts & (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_ATOMIC)) ==
+                             (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_ATOMIC);
     const bool aggregate = result != 0 && check_lower_aggregate(writer, result);
     const bool object_result = aggregate || (result != 0 && (check_lower_wide(writer, result) || check_lower_vector_of(writer, result) != 0));
     const char* returned = aggregate ? check_lower_by_value(writer, result, true) : class == UINT8_MAX ? "cleanup functions of this result type" : NULL;
@@ -18338,9 +19629,9 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
     {
         check_lower_fail(writer, CHECK_PROGRAM_INVALID);
     }
-    else if (!pointer && !low_bit)
+    else if (!pointer && !low_bit && !atomic_bool)
     {
-        check_lower_unsupported(writer, "cleanup functions of an _Atomic parameter");
+        check_lower_unsupported(writer, "cleanup functions of this parameter type");
     }
     else if (returned != NULL)
     {
@@ -18363,7 +19654,15 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
             writer->abi->variadic[writer->abi->count - 1] = variadic;
             writer->call_result_objects[call] = object_result ? object + 1 : 0;
             writer->aggregates |= object_result;
-            check_lower_address(writer, variable, 0);
+            if (atomic_bool)
+            {
+                check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 1);
+                check_lower_emit(writer, BUSTER_TYPED_CONVERT, check_lower_class(writer, parameter_types[0]), 0);
+            }
+            else
+            {
+                check_lower_address(writer, variable, 0);
+            }
             if (low_bit)
             {
                 check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 1);
@@ -18463,7 +19762,7 @@ static void check_lower_tail_return(CheckLowerWriter* writer, uint32_t node)
     {
         call = graph->operand0[call];
     }
-    if (call < graph->count && graph->ops[call] == CHECK_OP_CALL && check_program_call_computed(writer->program, call) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS)
+    if (call < graph->count && graph->ops[call] == CHECK_OP_CALL && check_program_call_computed(writer->program, call, &writer->target) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS)
     {
         // A musttail return of fmax, memcpy or their kin, which clang's code computes inline (#967, #1373) and returns as
         // any value.
@@ -18670,8 +19969,7 @@ static void check_lower_control(CheckLowerWriter* writer, uint32_t index)
     {
         if (control.kind != CHECK_CONTROL_EVALUATE)
         {
-            check_lower_instruction(writer, control.kind == CHECK_CONTROL_BRANCH_FALSE ? BUSTER_TYPED_BRANCH_FALSE : BUSTER_TYPED_BRANCH_TRUE, BUSTER_TYPED_CLASS_I32,
-                                    control.target);
+            check_lower_conditional_branch(writer, control.node, control.kind == CHECK_CONTROL_BRANCH_FALSE ? BUSTER_TYPED_BRANCH_FALSE : BUSTER_TYPED_BRANCH_TRUE, control.target);
         }
         writer->statement = control.kind == CHECK_CONTROL_EVALUATE ? control.node : BUSTER_CHECK_NONE;
         if (control.node != BUSTER_CHECK_NONE)
@@ -18979,6 +20277,7 @@ struct CheckLowerShared
     // Every type's classification, made before the bodies: a body's struct or union result decides its returns
     // (check_lower_by_value), and a variadic definition's named registers its va_start.
     AbiTable table;
+    CheckLowerTransparent transparent;
     // Every type's class and facts (check_lower_classify_types), which the bodies ask of their nodes' types: `type_count`
     // of each, one per type of the program's table, which the lowering doesn't grow.
     uint8_t* type_classes;
@@ -19009,13 +20308,10 @@ struct CheckLowerShared
     uint32_t* save_locals;
     // Each body's locals, its own objects' declarations, a slice of `local_tokens` in token order from local_start[b + 1] to
     // local_start[b + 2], and their objects in `local_objects` alike: arrays its walks read in order, where a list linked
-    // through every token cost each local a dependent load (#1048). `opening_bodies` and `local_bodies` are the
-    // preparation's maps of a body's opening token to its index and of a declaring token to its body's.
+    // through every token cost each local a dependent load (#1048).
     uint32_t* local_start;
     uint32_t* local_tokens;
     uint32_t* local_objects;
-    uint32_t* opening_bodies;
-    uint32_t* local_bodies;
     // Each body's own signature, its index in its part's batch, and whether the body starts its variadic list.
     uint32_t* signatures;
     uint8_t* incoming;
@@ -19032,6 +20328,7 @@ struct CheckLowerShared
     // Whether every body tracks its typed stack: a program with a terminal helper (check_lower_terminate) or a
     // __builtin_eh_return (check_lower_eh_unwind), whose calls within an expression discard the values under them.
     bool terminal;
+    bool has_expectation;
     bool scalar;
     // #1048's node templates (c_check_program_templates.c): whether the program may take them (no -g tokens, _BitInt
     // type or overloaded address), and whether its writers do: on the vector path, or where the caller asks
@@ -19051,6 +20348,14 @@ struct CheckLowerShared
     SymbolId provisional_tables;
     // The room of the jump tables' labels' symbols: CheckProgramLowered.case_symbol_count, or a deferred lowering's bound.
     uint32_t case_symbol_room;
+    // Position-independent code's thread-locals (#2101, CheckProgram.pic): each program symbol's access model
+    // (BUSTER_CHECK_LOWER_TLS_*), null where the unit has no thread-local or isn't position-independent; and the first of
+    // their accessors' provisional symbols, after the jump tables': the accessor of symbol s is provisional_tls + s while
+    // the bodies compile (check_lower_tls), and the emission's after (check_program_emit_tls_symbols); and how many symbols are
+    // thread-locals.
+    uint8_t* tls_models;
+    SymbolId provisional_tls;
+    uint32_t tls_count;
     // A lowering that reads none of the controls' totals (#2536's step 2.2c.3, check_lower_prepare's `deferred`), as the
     // windows' will, which lower some bodies before the checker has written the rest: the rooms take the bounds the
     // checker's setup knows (CheckProgram.control_capacity, chain_stop_capacity), the calls' is fitted to each part's
@@ -19153,22 +20458,6 @@ static inline __attribute__((always_inline)) void check_lower_declared_runtime(c
     }
 }
 
-// The runtime functions' declarations, the scalar path's pass over every token: the twin of the vector path's, which
-// takes them in the preparation's pass over check_program_declaring's source-ordered list of the declaring tokens
-// (including initializer-only ones), with the same per-token test (check_lower_declared_runtime). `declaring` is that list,
-// declaring_count long, which a vector-path caller without that pass passes. All borrowed columns are immutable during
-// this pass, and symbols belongs to CheckLowerShared. The names are the `spelled` runtime functions' the unit spells,
-// `identifiers[s]` runtime function `runtimes[s]`'s.
-static void check_lower_declared_runtimes(const CheckProgram* program, const uint32_t* declaring, uint32_t declaring_count, const IdentId* identifiers,
-                                          const uint16_t* runtimes, uint32_t spelled, SymbolId* symbols, bool scalar)
-{
-    const uint32_t count = scalar ? program->input->token_count : declaring_count;
-    for (uint32_t d = 0; d < count; d += 1)
-    {
-        check_lower_declared_runtime(program, scalar ? d : declaring[d], program->parser->tokens.names, identifiers, runtimes, spelled, symbols);
-    }
-}
-
 // Whether `token` declares a body's own object, which its body's locals' slice holds (CheckLowerShared.local_tokens).
 static bool check_lower_local_declaration(const CheckProgram* program, uint32_t token)
 {
@@ -19252,7 +20541,7 @@ static uint64_t check_lower_lanewise_room(const CheckProgram* program, uint32_t 
     return lanewise ? BUSTER_CHECK_LOWER_LANEWISE_ENTRIES * (uint64_t)check_builtin_vector_lanes(types, type) : 0;
 }
 
-// Node `node`'s part of the counts, by the rules: the scalar twin's step (check_lower_node_counts_scalar).
+// Node `node`'s part of the counts, by the rules: check_lower_node_counts_scalar's step.
 static void check_lower_node_count(const CheckProgram* program, uint32_t node, CheckLowerNodeCounts* counts)
 {
     const CheckInput* input = program->input;
@@ -19344,7 +20633,8 @@ static void check_lower_node_count(const CheckProgram* program, uint32_t node, C
     }
 }
 
-// Every node's counts by the rules, one node at a time: check_lower_node_counts' scalar twin, which --scalar takes.
+// Every node's counts by the rules, one node at a time: check_lower_node_counts' fallback for a unit whose stream's
+// columns the typed pass can't read, and test-checker's definition of its counts.
 static CheckLowerNodeCounts check_lower_node_counts_scalar(const CheckProgram* program)
 {
     CheckLowerNodeCounts counts = { 0 };
@@ -19356,12 +20646,89 @@ static CheckLowerNodeCounts check_lower_node_counts_scalar(const CheckProgram* p
     return counts;
 }
 
+// Each valid type whose kind is neither a vector, atomic nor wrapper contributes no transport or atomic room.
+// A gather reads four bytes of the kind column. Clamp the last three indices to the last complete word and shift
+// its selected byte into the low bits, so even a type at the end of a page reads only the allocated column.
+static __mmask16 check_lower_plain_reserve_types(const TypeTable* types, __mmask16 active, __m512i ids)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    const __mmask16 nonzero = _mm512_mask_cmpneq_epi32_mask(active, ids, zero);
+    __mmask16 plain = active & ~nonzero;
+    if (nonzero != 0)
+    {
+        const __m512i index = _mm512_srli_epi32(ids, BUSTER_TYPE_INDEX_SHIFT);
+        const __m512i begin = _mm512_min_epu32(index, _mm512_set1_epi32((int)(types->types.count - 4)));
+        const __m512i word = _mm512_mask_i32gather_epi32(zero, nonzero, begin, types->types.kind, 1);
+        const __m512i shift = _mm512_slli_epi32(_mm512_sub_epi32(index, begin), 3);
+        const __m512i kind = _mm512_and_si512(_mm512_srlv_epi32(word, shift), _mm512_set1_epi32(255));
+        const __mmask16 before = _mm512_mask_cmplt_epu32_mask(nonzero, kind, _mm512_set1_epi32(BUSTER_TYPE_KIND_VECTOR));
+        const __mmask16 after = _mm512_mask_cmpgt_epu32_mask(nonzero, kind, _mm512_set1_epi32(BUSTER_TYPE_KIND_ATOMIC));
+        plain |= before | _mm512_mask_cmplt_epu32_mask(after, kind, _mm512_set1_epi32(BUSTER_TYPE_KIND_WRAPPERS));
+    }
+    return plain;
+}
+
+// An atomic or a transport vector elsewhere in the unit does not give its scalar nodes vector or atomic room.
+// The reserve rule reads the result, its two conversion types and for updates and subscripts also the left operand.
+// A vector builtin has its own rule even for a scalar result. Only the exceptional nodes run the full rule.
+static CheckLowerNodeCounts check_lower_node_counts_typed(const CheckProgram* program)
+{
+    const CheckGraph* graph = &program->input->graph;
+    const CheckStream* stream = program->stream;
+    const TypeTable* types = program->types;
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    const __m512i offsets = _mm512_mullo_epi32(lanes, _mm512_set1_epi32(sizeof(CheckNodeConversions)));
+    CheckLowerNodeCounts counts = { 0 };
+    for (uint32_t first = 0; first < graph->count; first += 16)
+    {
+        const uint32_t remaining = graph->count - first;
+        const __mmask16 active = remaining < 16 ? (__mmask16)((1u << remaining) - 1) : (__mmask16)UINT16_MAX;
+        const __m512i ops = _mm512_maskz_loadu_epi32(active, graph->ops + first);
+        const __m512i result = _mm512_maskz_loadu_epi32(active, stream->value_types + first);
+        const __mmask16 ordinary = _mm512_mask_cmpneq_epi32_mask(active, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_VECTOR));
+        __mmask16 plain = check_lower_plain_reserve_types(types, ordinary, result);
+        const __mmask16 typed = _mm512_mask_cmpneq_epi32_mask(plain, result, zero);
+        if (typed != 0)
+        {
+            const CheckConversion* operands = stream->conversions[first].operands;
+            const __m512i a = _mm512_mask_i32gather_epi32(zero, typed, offsets, &operands[0].type, 1);
+            const __m512i b = _mm512_mask_i32gather_epi32(zero, typed, offsets, &operands[1].type, 1);
+            plain = (plain & ~typed) | check_lower_plain_reserve_types(types, check_lower_plain_reserve_types(types, typed, a), b);
+        }
+        const __m512i updates = _mm512_sub_epi32(ops, _mm512_set1_epi32(CHECK_OP_PRE_INCREMENT));
+        const __mmask16 left_type = _mm512_mask_cmple_epu32_mask(plain, updates, _mm512_set1_epi32(CHECK_OP_BIT_XOR_ASSIGN - CHECK_OP_PRE_INCREMENT)) |
+                                    _mm512_mask_cmpeq_epi32_mask(plain, ops, _mm512_set1_epi32(CHECK_OP_ASSIGN)) |
+                                    _mm512_mask_cmpeq_epi32_mask(plain, ops, _mm512_set1_epi32(CHECK_OP_SUBSCRIPT));
+        if (left_type != 0)
+        {
+            const __m512i left = _mm512_maskz_loadu_epi32(left_type, graph->operand0 + first);
+            const __m512i nodes = _mm512_add_epi32(_mm512_set1_epi32((int)first), lanes);
+            const __mmask16 present = _mm512_mask_cmplt_epu32_mask(left_type, left, nodes);
+            const __m512i ids = _mm512_mask_i32gather_epi32(zero, present, left, stream->value_types, sizeof(TypeId));
+            plain = (plain & ~present) | check_lower_plain_reserve_types(types, present, ids);
+        }
+        const __mmask16 integer = _mm512_mask_cmpeq_epi32_mask(plain, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_UNARY)) |
+                                  _mm512_mask_cmpeq_epi32_mask(plain, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_OVERFLOW));
+        const __mmask16 builtin = integer | _mm512_mask_cmpeq_epi32_mask(plain, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_MISC)) |
+                                            _mm512_mask_cmpeq_epi32_mask(plain, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_FLOAT));
+        counts.integer_builtins += (uint32_t)__builtin_popcount(integer);
+        counts.builtins += (uint32_t)__builtin_popcount(builtin);
+        counts.atomics += (uint32_t)__builtin_popcount(_mm512_mask_cmpeq_epi32_mask(plain, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_ATOMIC)));
+        for (uint32_t exceptions = active & ~plain; exceptions != 0; exceptions &= exceptions - 1)
+        {
+            check_lower_node_count(program, first + (uint32_t)__builtin_ctz(exceptions), &counts);
+        }
+    }
+    return counts;
+}
+
 _Static_assert(sizeof(CheckOp) == sizeof(uint32_t), "the graph's ops load 16 to a vector");
 
 // The same, by 16 nodes' ops at a time. Every term but the atomic types' and the libm builtins' is the op's alone: masks
 // of the ops' compares, which population counts add up. A node's type or its update's destination is _Atomic only where
 // the type table has an _Atomic kind (type_strip_aligned's base is a type of the table too), so a unit without one, which
-// is nearly every unit, reads no node's type; a unit with one takes the rules for every node. A vector builtin's node,
+// is nearly every unit, reads no node's type; a unit with one checks the typed candidates. A vector builtin's node,
 // rare, takes the rules for its lane calls, of which the masks count no other term; in a unit with vector types, a
 // product, division, remainder or shift (check_lower_lanewise_op) takes its one term, its lanes' room
 // (check_lower_lanewise_room), whose type says whether it runs element by element. The loads are masked to the graph's
@@ -19388,7 +20755,8 @@ static CheckLowerNodeCounts check_lower_node_counts(const CheckProgram* program)
     CheckLowerNodeCounts counts = { 0 };
     if (atomic_types || transport_types)
     {
-        counts = check_lower_node_counts_scalar(program);
+        const bool columns = types->types.count >= 4 && program->stream != NULL && program->stream->dense_values == NULL && program->stream->value_types != NULL;
+        counts = columns ? check_lower_node_counts_typed(program) : check_lower_node_counts_scalar(program);
     }
     else
     {
@@ -19493,6 +20861,54 @@ static __attribute__((noinline)) bool check_lower_prepare_tables(CheckLowerShare
     return valid;
 }
 
+// The first selected body at an opening owns its locals, including the locals of its target_clones copies.
+// The selected bodies retain source order. An omitted function has no equal opening in that list.
+static uint32_t check_lower_opening_owner(const CheckProgram* program, uint32_t opening, CheckProgramBodyCursor* cursor)
+{
+    const uint32_t body = opening == 0 ? 0 : check_program_opened_through(program, opening - 1, cursor);
+    return body < program->body_count && program->bodies[body].opening == opening ? body : BUSTER_CHECK_NONE;
+}
+
+// c_check_program_emit.c's: the objects the unit defines, a byte per symbol's object.
+static void check_program_defined_objects(const CheckProgram* program, uint8_t* defined);
+
+// Position-independent code's thread-locals (#2101, CheckProgram.pic): in `scratch`, each of the program's symbols'
+// access model, BUSTER_CHECK_LOWER_TLS_GENERAL for a thread-local another module may preempt
+// (check_program_preemptible), BUSTER_CHECK_LOWER_TLS_LOCAL for the unit's own and 0 for any other symbol, as clang's
+// -fPIC chooses general- and local-dynamic accesses; null where the code isn't position-independent or no symbol is a
+// thread-local, and `*count` the thread-locals. Visibility can depend on whether the unit defines the symbol under
+// -fvisibility= (#3576) or with __private_extern__ declarations (#1447).
+// Returns false for a failed allocation.
+static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, uint8_t** models, uint32_t* count)
+{
+    const CheckInput* input = program->input;
+    uint32_t found = 0;
+    for (uint32_t s = 0; program->pic && s < program->symbol_count; s += 1)
+    {
+        const uint32_t declaration = program->object_declarations[program->symbol_objects[s]];
+        found += declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
+    }
+    uint8_t* made = found != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->symbol_count + 1) : NULL;
+    const bool visibility = made != NULL && (program->visibility != BUSTER_LINK_SYMBOL_DEFAULT || input->private_visibility != NULL);
+    uint8_t* defined = visibility ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->object_count + 1) : NULL;
+    made = !visibility || defined != NULL ? made : NULL;
+    if (defined != NULL)
+    {
+        check_program_defined_objects(program, defined);
+    }
+    for (uint32_t s = 0; made != NULL && s <= program->symbol_count; s += 1)
+    {
+        const uint32_t object = s != 0 ? program->symbol_objects[s - 1] : 0;
+        const uint32_t declaration = s != 0 ? program->object_declarations[object] : BUSTER_CHECK_NONE;
+        const bool thread_local = declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
+        const bool own = thread_local && defined != NULL && defined[object] != 0;
+        made[s] = !thread_local ? 0 : check_program_preemptible(program, object, own) ? BUSTER_CHECK_LOWER_TLS_GENERAL : BUSTER_CHECK_LOWER_TLS_LOCAL;
+    }
+    *models = made;
+    *count = made != NULL ? found : 0;
+    return found == 0 || made != NULL;
+}
+
 // What the lowering of every body shares (CheckLowerShared), its tables from `scratch`, and the program's lowering's
 // columns from `output`: its helpers, its label symbols' room, its functions and, with `sources`, their entries' tokens.
 // A `deferred` one reads none of the controls' totals (CheckLowerShared.deferred). Returns false with `lowered`'s failure
@@ -19512,12 +20928,18 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     // per-node bounds below give a node (#934's review): its lanes' calls and their arguments, and each call's entries, its
     // SET and CALL, an argument's LOAD, and the element addresses of each argument and of the result (up to 17 with
     // three, a fused multiply-add's: check_lower_vector_library).
-    const CheckLowerNodeCounts node_counts = BUSTER_SCALAR_PATH(scalar) ? check_lower_node_counts_scalar(program) : check_lower_node_counts(program);
+    const CheckLowerNodeCounts node_counts = check_lower_node_counts(program);
     const uint32_t builtin_count = node_counts.builtins;
     const uint32_t atomic_capacity = node_counts.atomics;
     const uint32_t integer_builtin_count = node_counts.integer_builtins;
     const uint64_t lane_calls = node_counts.lane_calls;
     const uint64_t lane_arguments = node_counts.lane_arguments;
+    // Position-independent code's thread-locals (#2101): an access of one is a call of its accessor, and a store's value
+    // waits in a temporary while the call runs (check_lower_tls), a call and a local a node past the bounds below.
+    uint32_t tls_count = 0;
+    const bool tls_ready = program->status != CHECK_PROGRAM_OK || check_lower_tls_models(program, scratch, &shared->tls_models, &tls_count);
+    shared->tls_count = tls_count;
+    const uint64_t tls_room = tls_count != 0 ? nodes : 0;
     // Each varargs builtin is a recipe with up to four locals of its own besides its temporaries, and each body has up to
     // three more (the hidden pointer and the anchors) and an end's frame object. A program the checker refused may have
     // no stream, and is refused below without reading one.
@@ -19543,7 +20965,16 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     const uint64_t x86_lanes = check_x86_lanes_room(program);
     // A control's entries, up to four: a deferred lowering's bound is the controls' room the checker's setup reserves.
     const uint64_t controls = deferred ? program->control_capacity : program->control_count;
-    const uint64_t capacity64 = (uint64_t)nodes * 32 + controls * 4 + (uint64_t)builtin_count * BUSTER_CBUILTIN_LOWER_ENTRIES +
+    // --node-bodies (#2850): a body the producer took has no node and no control of the program's. Its function's entries
+    // are its kept tapes' and four a control of the producer's at most, its labels the tapes' own beside the controls',
+    // its temporaries no more than the tapes' entries, and its calls and their arguments the tapes'.
+    const NodeFrontShadow* taken_supply = program->status == CHECK_PROGRAM_OK && input != NULL && input->node_bodies ? input->node_front : NULL;
+    const NodeFrontTypes* taken_kept = taken_supply != NULL ? taken_supply->alone_types : NULL;
+    const uint64_t taken_entries = taken_kept != NULL ? taken_kept->tape_count + (uint64_t)taken_supply->produced_control_count * 4 + taken_kept->side_label_count + 8 : 0;
+    const uint64_t taken_locals = taken_kept != NULL ? taken_kept->tape_count : 0;
+    const uint64_t taken_calls = taken_kept != NULL ? taken_kept->side_call_count : 0;
+    const uint64_t taken_arguments = taken_kept != NULL ? taken_kept->side_argument_count : 0;
+    const uint64_t capacity64 = taken_entries + (uint64_t)nodes * 32 + controls * 4 + (uint64_t)builtin_count * BUSTER_CBUILTIN_LOWER_ENTRIES +
                                 varargs * BUSTER_CBUILTIN_LOWER_ENTRIES + asm_operands * 16 + asm_statements * 6 + asm_labels * 4 + (uint64_t)(input != NULL ? input->kr_parameter_count : 0) * 5 +
                                 limb_room.entries + lane_calls * 17 + node_counts.transport_entries + 32 + x86_lanes;
     // A node's lowering takes up to two temporaries, and a 128-bit integer's four more: a division's two operands, a
@@ -19552,10 +20983,10 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     // Each lane's writer resets its integer pool per body and copies completed local columns to output, so one pool
     // bounds the writer's reusable local room regardless of the number of bodies.
     const uint64_t recipe_pools = integer_builtin_count != 0 ? 1 : 0;
-    const uint64_t local_capacity64 = (uint64_t)count + (uint64_t)nodes * 6 + ((uint64_t)builtin_count - integer_builtin_count + recipe_pools) * BUSTER_CBUILTIN_LOWER_TEMPORARIES +
+    const uint64_t local_capacity64 = taken_locals + (uint64_t)count + (uint64_t)nodes * 6 + ((uint64_t)builtin_count - integer_builtin_count + recipe_pools) * BUSTER_CBUILTIN_LOWER_TEMPORARIES +
                                       varargs * (BUSTER_CBUILTIN_LOWER_TEMPORARIES + 4) + (uint64_t)program->body_count * 5 + asm_operands + asm_statements * 2 + (input != NULL ? input->kr_parameter_count : 0) +
-                                      limb_room.locals + node_counts.transport_locals + 1;
-    bool valid = output != scratch && program->status == CHECK_PROGRAM_OK && capacity64 <= UINT32_MAX && local_capacity64 <= UINT32_MAX &&
+                                      limb_room.locals + node_counts.transport_locals + tls_room + 1;
+    bool valid = output != scratch && program->status == CHECK_PROGRAM_OK && tls_ready && capacity64 <= UINT32_MAX && local_capacity64 <= UINT32_MAX &&
                  x87_capacity64 <= UINT32_MAX;
     lowered->status = valid ? CHECK_PROGRAM_OK : CHECK_PROGRAM_INVALID;
     // Each lowered function's validation (tier0_validate) reads the effects tables (its X86 entries' forms, #760), which
@@ -19574,7 +21005,7 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
         valid = false;
     }
     // The asm statements' helpers after the builtins', before the runtime's symbols, which come after every helper's.
-    if (valid && !check_program_asm_plan(&lowered->asms, &lowered->helpers, program, BUSTER_SCALAR_PATH(scalar), output, scratch))
+    if (valid && !check_program_asm_plan(&lowered->asms, &lowered->helpers, program, output, scratch))
     {
         lowered->status = lowered->asms.status;
         lowered->token = lowered->asms.token;
@@ -19594,15 +21025,8 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     valid = valid && shared->type_classes != 0 && shared->type_facts != 0;
     if (valid)
     {
-        if (BUSTER_SCALAR_PATH(scalar))
-        {
-            check_lower_classify_types_scalar(types, shared->type_count, shared->type_classes, shared->type_facts);
-        }
-        else
-        {
-            check_lower_classify_types(types, shared->type_count, shared->type_classes, shared->type_facts);
-        }
-        valid = check_lower_copy_type_facts(types, shared->type_count, shared->type_facts, scratch, scalar);
+        check_lower_classify_types(types, shared->type_count, shared->type_classes, shared->type_facts);
+        valid = check_lower_copy_type_facts(types, shared->type_count, shared->type_facts, scratch);
         shared->bit_ints = memchr(types->types.kind, BUSTER_TYPE_KIND_BIT_INT, types->types.count) != NULL;
         shared->segments = memchr(types->types.kind, BUSTER_TYPE_KIND_QUALIFIED, types->types.count) != NULL && check_lower_segment_types(types);
         shared->twice = check_lower_twice_names(program, shared->twice_names, &shared->twice_tag);
@@ -19623,9 +21047,10 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     // A unit that calls __builtin_eh_return tracks its stacks too, for one within an expression (check_lower_eh_unwind). A
     // refused program may have no stream.
     const uint32_t misc_count = program->status == CHECK_PROGRAM_OK && program->stream != 0 ? program->stream->misc_count : 0;
-    for (uint32_t i = 0; i < misc_count && !shared->terminal; i += 1)
+    for (uint32_t i = 0; i < misc_count; i += 1)
     {
-        shared->terminal = program->stream->misc[i].runtime_builtin == CBUILTIN_EH_RETURN;
+        shared->terminal |= program->stream->misc[i].runtime_builtin == CBUILTIN_EH_RETURN;
+        shared->has_expectation |= program->stream->misc[i].expect_bias != CHECK_EXPECT_UNKNOWN;
     }
     // File-scope assembly lowers no code: the planning assembles it (check_program_asm_plan_file, #619), the emission
     // publishes it.
@@ -19653,9 +21078,9 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     // The cleanups' calls (check_lower_cleanup_calls): a deferred lowering's writer takes its part's
     // (check_lower_deferred_part).
     const uint64_t cleanup_calls = deferred ? 0 : check_lower_cleanup_calls(program, 0, program->control_count);
-    const uint64_t abi_capacity64 = (uint64_t)nodes * 3 + program->body_count + errno_calls + asm_statements + lowered->initializers.count + limb_room.calls +
-                                    lane_calls + lowered->initializers.extra_calls + cleanup_calls + 1;
-    const uint64_t argument_capacity64 = input != 0 ? (uint64_t)input->graph.argument_count + count + (uint64_t)nodes * 4 + errno_calls + asm_statements +
+    const uint64_t abi_capacity64 = taken_calls + (uint64_t)nodes * 3 + program->body_count + errno_calls + asm_statements + lowered->initializers.count + limb_room.calls +
+                                    lane_calls + lowered->initializers.extra_calls + cleanup_calls + tls_room + 1;
+    const uint64_t argument_capacity64 = input != 0 ? taken_arguments + (uint64_t)input->graph.argument_count + count + (uint64_t)nodes * 4 + errno_calls + asm_statements +
                                                     (uint64_t)lowered->initializers.count * 3 + limb_room.arguments + lane_arguments + lowered->initializers.extra_arguments + cleanup_calls + 1 : 0;
     const uint64_t pool_base = (uint64_t)program->symbol_count + lowered->helpers.count + 1;
     const uint64_t provisional64 = pool_base + lowered->initializers.count;
@@ -19688,6 +21113,10 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     valid = valid && (deferred ? check_lower_prepare_tables(shared, lowered, program, output, scratch) :
                                  check_lower_switch_tables(lowered, &shared->switch_trees, program, sparse_trees, output, scratch));
     valid = valid && (uint64_t)shared->provisional_tables + (deferred ? shared->deferred_tables->capacity : lowered->table_count) < UINT32_MAX;
+    // The thread-locals' accessors' provisional symbols, after the tables' (#2101): symbol s's is provisional_tls + s.
+    const uint64_t provisional_tls = valid ? (uint64_t)shared->provisional_tables + (deferred ? shared->deferred_tables->capacity : lowered->table_count) : 0;
+    valid = valid && (shared->tls_models == NULL || provisional_tls + program->symbol_count + 1 < UINT32_MAX);
+    shared->provisional_tls = valid && shared->tls_models != NULL ? (SymbolId)provisional_tls : 0;
     shared->case_symbol_room = deferred ? shared->case_symbol_room : lowered->case_symbol_count;
     const uint64_t label_room = valid ? (uint64_t)shared->label_symbol_capacity + shared->case_symbol_room : 0;
     lowered->label_symbols = valid && label_room != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, SymbolId, label_room) : 0;
@@ -19698,20 +21127,23 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     // Calls, returns and va_arg belong to function bodies. Object initializers and generated helpers don't read this
     // table, so a unit without a body needs neither its columns nor its classifications (#613). The bodies' bit-field
     // accesses read their units, which the classification's storage bounds (check_lower_bit_units).
-    valid = valid && (program->body_count == 0 ||
-                      abi_initialize_types(&shared->table, scratch, types, check_lower_vector_register_bytes(program->target.features), types->types.count));
+    const uint32_t transparent_rows = valid && program->body_count != 0 ? check_lower_transparent_rows(program) : 0;
+    const uint64_t abi_rows = valid ? (uint64_t)types->types.count + transparent_rows : 0;
+    valid = valid && abi_rows <= (uint64_t)BUSTER_TYPE_MAX_INDEX + 1 && (program->body_count == 0 ||
+                      abi_initialize_types(&shared->table, scratch, types, check_lower_vector_register_bytes(program->target.features), (uint32_t)abi_rows));
     if (valid && program->body_count != 0)
     {
         abi_classify_all(&shared->table, types);
-        valid = check_lower_bit_units(types, &shared->table, scratch, &shared->bit_units);
+        valid = check_lower_transparent_prepare(&shared->transparent, program, &lowered->initializers, &shared->table, scratch, transparent_rows) &&
+                check_lower_bit_units(types, &shared->table, scratch, &shared->bit_units);
         lowered->status = valid ? lowered->status : CHECK_PROGRAM_RESOURCE;
         lowered->reason = valid ? lowered->reason : "lowering bit-field units";
     }
     if (valid)
     {
         // One bounded lookup obtains both columns for the leaf and vector kernels. The optional table's
-        // failure retains scalar expression expansion; scalar/source-row lowering allocates none.
-        shared->type_templates = valid && !BUSTER_SCALAR_PATH(scalar) && !sources && program->body_count != 0 ?
+        // failure retains the expression expansion; the source rows' lowering allocates none.
+        shared->type_templates = valid && !sources && program->body_count != 0 ?
                                  BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)shared->type_count + 1) : NULL;
         for (uint32_t first = 0; shared->type_templates != NULL && first < shared->type_count; first += 16)
         {
@@ -19728,15 +21160,20 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     }
     shared->signatures = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)program->body_count + 1) : 0;
     shared->incoming = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->body_count + 1) : 0;
-    shared->opening_bodies = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
-    shared->local_bodies = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     shared->local_start = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)program->body_count + 2) : 0;
     // The tokens that declare or start an initializer, which the pass below visits rather than every token of the unit.
     uint32_t* declaring = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 16) : 0;
+    const uint32_t declaring_count = declaring != NULL ? check_program_declaring(input->declarations, &input->initializer_nodes, nodes, count, declaring) : 0;
+    if (declaring != NULL)
+    {
+        // The vector writer may store a full last block. Its live prefix is now complete.
+        arena_pop_to(scratch, (uint64_t)((uint8_t*)(declaring + declaring_count) - scratch->base));
+    }
+    uint32_t* local_bodies = declaring != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, declaring_count) : NULL;
     lowered->functions = valid && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, Tier0Function, program->body_count) : 0;
     lowered->entry_tokens = valid && sources && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t*, program->body_count) : 0;
     lowered->debug_bindings = valid && sources && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckDebugBinding*, program->body_count) : 0;
-    valid = valid && shared->signatures != 0 && shared->incoming != 0 && shared->opening_bodies != 0 && shared->local_bodies != 0 && shared->local_start != 0 && declaring != 0 &&
+    valid = valid && shared->signatures != 0 && shared->incoming != 0 && local_bodies != NULL && shared->local_start != 0 && declaring != 0 &&
             (program->body_count == 0 || lowered->functions != 0) && (!sources || program->body_count == 0 || (lowered->entry_tokens != 0 && lowered->debug_bindings != 0));
     if (!valid && lowered->status == CHECK_PROGRAM_OK)
     {
@@ -19772,7 +21209,6 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
                 }
             }
         }
-        const uint32_t declaring_count = check_program_declaring(input->declarations, &input->initializer_nodes, nodes, count, declaring, BUSTER_SCALAR_PATH(scalar));
         shared->declared_runtimes[CHECK_LOWER_RUNTIME_ERRNO] = lowered->errno_symbol;
         uint64_t called[(CHECK_LOWER_RUNTIMES + 63) / 64] = { 0 };
         for (uint32_t x = 0; program->stream != NULL && x < program->stream->x86_count; x += 1)
@@ -19806,21 +21242,13 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
             spelled += identifier != 0;
             r = check_lower_runtime_called_next(called, r + 1);
         }
-        // On the vector path, the runtimes' declarations are found in the locals' first pass below, which loads the same
-        // declaring tokens' columns (#1048: 0.02 ms of sqlite3.c's preparation on the 9700X); the scalar path's own pass
-        // over every token (check_lower_declared_runtimes) is its twin.
-        const bool runtimes_merged = !BUSTER_SCALAR_PATH(scalar) && spelled != 0 && program->parser != NULL;
+        // The runtimes' declarations are found in the locals' first pass below, which loads the same declaring tokens'
+        // columns (#1048: 0.02 ms of sqlite3.c's preparation on the 9700X).
+        const bool runtimes_merged = spelled != 0 && program->parser != NULL;
         const IdentId* token_names = runtimes_merged ? program->parser->tokens.names : NULL;
-        // Each body's index at its opening token, read back only where it is that body's (an opening of a body this program
-        // doesn't lower, which a local may name, holds whatever its word held, rather than every token's word cleared, #877).
-        // (The first of bodies of one opening, target_clones' body before its copies, #1838: its locals are theirs.)
-        for (uint32_t b = program->body_count; b-- > 0;)
-        {
-            shared->opening_bodies[program->bodies[b].opening] = b;
-        }
         memset(shared->local_start, 0, ((uint64_t)program->body_count + 2) * sizeof(uint32_t));
         // Each declaring token that declares a local (check_lower_local_declaration), tested once (#1048: its loads are a
-        // declaration's first touches), its body's index in `local_bodies` (none for every other token, and for a local
+        // declaration's first touches), its body's index beside the declaring list (none for other declarations and for a local
         // whose body isn't lowered) and counted in local_start[b + 1]. The objects whose local_map entries a body writes,
         // its parameters' and its locals' (check_lower_part sets them as the body starts and puts them back to none as it
         // ends), are each cleared and marked in `locals` before any body is lowered, after which the bodies' writers only
@@ -19828,6 +21256,7 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
         // either way), and the parameters' of each body below. Every other object's entry, which nothing writes, reads as
         // none without being cleared.
         uint32_t local_count = 0;
+        CheckProgramBodyCursor cursor = { 0 };
         for (uint32_t d = 0; d < declaring_count; d += 1)
         {
             const uint32_t token = declaring[d];
@@ -19836,9 +21265,8 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
                 check_lower_declared_runtime(program, token, token_names, identifiers, spelled_runtimes, spelled, shared->declared_runtimes);
             }
             const uint32_t opening = check_lower_local_declaration(program, token) ? check_sparse_get(input->declaration_bodies, token) : BUSTER_CHECK_NONE;
-            const uint32_t candidate = opening != BUSTER_CHECK_NONE ? shared->opening_bodies[opening] : BUSTER_CHECK_NONE;
-            const uint32_t b = candidate < program->body_count && program->bodies[candidate].opening == opening ? candidate : BUSTER_CHECK_NONE;
-            shared->local_bodies[token] = b;
+            const uint32_t b = opening != BUSTER_CHECK_NONE ? check_lower_opening_owner(program, opening, &cursor) : BUSTER_CHECK_NONE;
+            local_bodies[d] = b;
             if (b != BUSTER_CHECK_NONE)
             {
                 shared->local_start[b + 1] += 1;
@@ -19865,7 +21293,7 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
             {
                 shared->initializer_declarations[check_sparse_get(input->initializer_nodes, token)] = token;
             }
-            const uint32_t b = shared->local_bodies[token];
+            const uint32_t b = local_bodies[d];
             if (b != BUSTER_CHECK_NONE)
             {
                 const uint32_t k = --shared->local_start[b + 1];
@@ -19873,21 +21301,13 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
                 shared->local_objects[k] = input->objects[token];
             }
         }
-        // The runtime functions the unit declares, for every writer: each one's symbol is the first declaration's of its
-        // name with linkage that has one (the errno accessor's is check_lower_runtime_symbols' already). The names are the
-        // lowering's own functions' and those of the library builtins the unit calls (#148), of which the ones the unit
-        // spells are listed, `spelled` of them, and one pass over the declarations, which only such a unit takes, matches
-        // each declaration's name with them.
-        if (spelled != 0 && !runtimes_merged)
-        {
-            check_lower_declared_runtimes(program, declaring, declaring_count, identifiers, spelled_runtimes, spelled, shared->declared_runtimes,
-                                          BUSTER_SCALAR_PATH(scalar));
-        }
     }
     // #1048's node templates are verified against the tasks (test-lowering-templates) but no compile takes them: on the
     // 9700X, the vector path's compile of sqlite3.c spent 8.9 ms in their scalar pass to save 3.1 ms of its statements
     // (docs/c-lowering.md's "Node templates over a body: the first path"), which a data-parallel pass must not.
-    shared->templates_allowed = valid && !sources && !shared->bit_ints && program->stream != NULL && program->stream->overload_address_count == 0;
+    // (#1048's templates write a global's entries themselves, which a thread-local's accessor doesn't take: #2101.)
+    shared->templates_allowed = valid && !sources && !shared->bit_ints && program->stream != NULL && program->stream->overload_address_count == 0 &&
+                                shared->tls_models == NULL;
     shared->templates = false;
     shared->template_check = false;
     return valid;
@@ -19962,6 +21382,8 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
         .twice_names = shared->twice_names,
         .twice_tag = shared->twice_tag,
         .abi_table = &shared->table,
+        .transparent = &shared->transparent,
+        .emission_point = BUSTER_CHECK_NONE,
         .type_classes = shared->type_classes,
         .type_facts = shared->type_facts,
         .type_templates = shared->type_templates,
@@ -19975,6 +21397,8 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
         .initializer_declarations = shared->initializer_declarations,
         .declared_runtimes = shared->declared_runtimes,
         .provisional_runtimes = shared->provisional_runtimes,
+        .tls_models = shared->tls_models,
+        .provisional_tls = shared->provisional_tls,
         .table_current = BUSTER_CHECK_NONE,
         .tables = shared->lowered->tables,
         .table_count = shared->lowered->table_count,
@@ -19989,6 +21413,10 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
     BUSTER_CHECK_LOWER_COLUMN(kinds, uint8_t, capacity);
     BUSTER_CHECK_LOWER_COLUMN(classes, uint8_t, capacity);
     BUSTER_CHECK_LOWER_COLUMN(values, uint64_t, capacity);
+    if (shared->has_expectation || shared->deferred)
+    {
+        BUSTER_CHECK_LOWER_COLUMN(predictable_branches, uint64_t, (capacity + 63ull) / 64);
+    }
     BUSTER_CHECK_LOWER_COLUMN(tokens, uint32_t, sources ? capacity : 1);
     BUSTER_CHECK_LOWER_COLUMN(task_sources, uint32_t, sources ? capacity : 1);
     BUSTER_CHECK_LOWER_COLUMN(labels, uint32_t, capacity);
@@ -20183,6 +21611,307 @@ static void check_lower_deferred_reset(const CheckLowerShared* shared)
     }
 }
 
+// --node-bodies (#2850): a call's row of a kept tape, row `row` of the kept calls' columns (NodeFrontTypes.side_call_*),
+// written as check_lower_call_body writes a plain call's: the callee's symbol where it is called directly, its
+// arguments' count, classes and types, its result's type, and the row's signature for the part's locations. What a
+// plain call is refused for is refused the same (its callee's convention, more arguments than Tier 0 takes).
+static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontTypes* kept, uint64_t row)
+{
+    const CheckProgram* program = writer->program;
+    const TypeTable* types = program->types;
+    CheckLowerAbi* abi = writer->abi;
+    const TypeId function = kept->side_call_types[row];
+    const TypeId result = kept->side_call_results[row];
+    const uint32_t count = kept->side_call_argument_counts[row];
+    const uint32_t first = kept->side_call_argument_firsts[row];
+    const uint32_t object = kept->side_call_targets[row];
+    const uint8_t flags = function != 0 ? types->types.flags[type_index(function)] : 0;
+    uint32_t parameters = 0;
+    const TypeId* parameter_types = function != 0 ? type_parameters(types, function, &parameters) : NULL;
+    const bool variadic = (flags & BUSTER_TYPE_FLAG_VARIADIC) != 0 || (flags & BUSTER_TYPE_FLAG_PROTOTYPE) == 0;
+    const char* passed = function != 0 ? check_lower_convention_call(types, function, writer->target.features) : NULL;
+    const SymbolId symbol = object != 0 && object < program->object_count ? program->object_symbols[object] : 0;
+    if (function == 0 || (object != 0 && symbol == 0))
+    {
+        // (A callee the tape calls directly has a symbol: the body's references name it.)
+        check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+    }
+    else if (passed != NULL || count > BUSTER_TIER0_MAX_CALL_ARGUMENTS)
+    {
+        check_lower_unsupported(writer, count > BUSTER_TIER0_MAX_CALL_ARGUMENTS ? "calls with more than 239 arguments" : passed);
+    }
+    else if (abi->count >= abi->capacity || count > abi->argument_capacity - abi->argument_count)
+    {
+        check_lower_fail(writer, CHECK_PROGRAM_RESOURCE);
+    }
+    else
+    {
+        writer->calls_returns_twice |= writer->twice && (object != 0 ? check_lower_calls_twice(writer, object) : check_lower_indirect_twice(writer, parameter_types, parameters));
+        const uint32_t call = writer->call_count++;
+        writer->call_targets[call] = symbol;
+        writer->call_first[call] = writer->argument_count;
+        writer->call_counts[call] = count;
+        writer->call_variadic[call] = variadic;
+        writer->call_result_objects[call] = 0;
+        abi->first[abi->count] = abi->argument_count;
+        abi->results[abi->count] = result;
+        abi->counts[abi->count] = count;
+        abi->named[abi->count] = (flags & BUSTER_TYPE_FLAG_PROTOTYPE) != 0 ? parameters : count;
+        abi->variadic[abi->count++] = variadic;
+        for (uint32_t a = 0; a < count; a += 1)
+        {
+            const TypeId argument = kept->side_argument_types[first + a];
+            abi->arguments[abi->argument_count++] = argument;
+            writer->argument_sizes[writer->argument_count] = 0;
+            writer->argument_classes[writer->argument_count++] = writer->type_templates != NULL ? (uint8_t)check_lower_type_info(writer, argument) : check_lower_value_class(writer, argument);
+        }
+    }
+}
+
+// --node-bodies (#2850): the tape kept for the root `root` (NodeFrontTypes, the machine's with no node of the walk's),
+// written at the writer's place as the lowering's tasks would have written the expression: its temporaries are locals
+// the writer adds, in the tape's order; its labels are labels the writer numbers, each placed at its entry; its calls'
+// rows are rows the writer adds (check_lower_taken_call); a declared object's local is the writer's map's, its address
+// marked taken where an entry takes it; a global's object is the program's symbol; and a branch to its control's own
+// label is one to `control_label`. Whether the expression is branches (its control then writes no branch of its own).
+static bool check_lower_taken_tape(CheckLowerWriter* writer, const NodeFrontTypes* kept, uint32_t root, uint32_t control_label)
+{
+    const CheckProgram* program = writer->program;
+    const uint64_t first = kept->tape_firsts[root];
+    const uint32_t entries = kept->tape_counts[root] != UINT32_MAX && kept->side_label_firsts[root] != UINT32_MAX ? kept->tape_counts[root] : UINT32_MAX;
+    if (entries == UINT32_MAX)
+    {
+        // (The producer takes a body only with every control's root kept.)
+        check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+        return false;
+    }
+    const uint8_t* kinds = kept->tape_kinds + first;
+    const uint8_t* classes = kept->tape_classes + first;
+    const uint64_t* values = kept->tape_values + first;
+    const uint32_t* labels = kept->side_labels + kept->side_label_firsts[root];
+    const uint32_t label_count = kept->side_label_counts[root];
+    const uint32_t temporaries = kept->side_temporaries[root];
+    const uint32_t calls = kept->side_call_counts[root];
+    // The temporaries, each a local of no class until its first entry that is no address gives it its own.
+    const uint32_t temporary_base = writer->local_count;
+    for (uint32_t k = 0; k < temporaries && writer->output->status == CHECK_PROGRAM_OK; k += 1)
+    {
+        const uint32_t local = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+        if (writer->output->status == CHECK_PROGRAM_OK)
+        {
+            writer->local_classes[local] = BUSTER_TYPED_CLASS_VOID;
+        }
+    }
+    const uint32_t label_base = writer->label_count;
+    for (uint32_t l = 0; l < label_count && writer->output->status == CHECK_PROGRAM_OK; l += 1)
+    {
+        (void)check_lower_label(writer);
+    }
+    const uint32_t call_base = writer->call_count;
+    for (uint32_t k = 0; k < calls && writer->output->status == CHECK_PROGRAM_OK; k += 1)
+    {
+        check_lower_taken_call(writer, kept, (uint64_t)kept->side_call_firsts[root] + k);
+    }
+    for (uint32_t t = 0; t <= entries && writer->output->status == CHECK_PROGRAM_OK; t += 1)
+    {
+        for (uint32_t l = 0; l < label_count; l += 1)
+        {
+            if (labels[l] == t)
+            {
+                check_lower_place(writer, label_base + l);
+            }
+        }
+        if (t == entries)
+        {
+            break;
+        }
+        const uint8_t kind = kinds[t];
+        const uint8_t class = classes[t];
+        const uint64_t value = values[t];
+        const bool local_kind = kind == BUSTER_TYPED_LOCAL || kind == BUSTER_TYPED_LOCAL_ADDRESS || kind == BUSTER_TYPED_STORE_LOCAL || kind == BUSTER_TYPED_SET_LOCAL;
+        const bool global_kind = kind == BUSTER_TYPED_GLOBAL || kind == BUSTER_TYPED_GLOBAL_ADDRESS || kind == BUSTER_TYPED_STORE_GLOBAL || kind == BUSTER_TYPED_SET_GLOBAL;
+        const bool branch = kind >= BUSTER_TYPED_BRANCH_FALSE && kind <= BUSTER_TYPED_JUMP_VALUE;
+        if (local_kind)
+        {
+            const bool temporary = (value & BUSTER_NODE_MACHINE_TEMPORARY) != 0;
+            const uint64_t number = value & ~BUSTER_NODE_MACHINE_TEMPORARY;
+            const uint32_t local = temporary ? (number < temporaries ? temporary_base + (uint32_t)number : BUSTER_CHECK_NONE) :
+                                   number < program->object_count ? check_lower_local_of(writer, (uint32_t)number) : BUSTER_CHECK_NONE;
+            if (local == BUSTER_CHECK_NONE || local >= writer->local_count)
+            {
+                check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+            }
+            else
+            {
+                if (kind == BUSTER_TYPED_LOCAL_ADDRESS)
+                {
+                    writer->local_flags[local] |= BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
+                }
+                else if (temporary && writer->local_classes[local] == BUSTER_TYPED_CLASS_VOID)
+                {
+                    writer->local_classes[local] = class;
+                }
+                check_lower_emit(writer, kind, class, local);
+            }
+        }
+        else if (branch && value == BUSTER_NODE_MACHINE_CONTROL_LABEL)
+        {
+            check_lower_emit(writer, kind, class, control_label);
+        }
+        else if (branch)
+        {
+            if (value >= label_count)
+            {
+                check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+            }
+            else
+            {
+                check_lower_emit(writer, kind, class, label_base + value);
+            }
+        }
+        else if (kind == BUSTER_TYPED_CALL)
+        {
+            if (value >= calls)
+            {
+                check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+            }
+            else
+            {
+                check_lower_emit(writer, kind, class, call_base + value);
+            }
+        }
+        else if (global_kind)
+        {
+            const SymbolId symbol = value != 0 && value < program->object_count ? program->object_symbols[value] : 0;
+            if (symbol == 0)
+            {
+                check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+            }
+            else
+            {
+                check_lower_emit(writer, kind, class, symbol);
+            }
+        }
+        else
+        {
+            check_lower_emit(writer, kind, class, value);
+        }
+    }
+    // (A temporary no entry reads or writes but by its address is a pointer's.)
+    for (uint32_t k = 0; k < temporaries && writer->output->status == CHECK_PROGRAM_OK; k += 1)
+    {
+        if (writer->local_classes[temporary_base + k] == BUSTER_TYPED_CLASS_VOID)
+        {
+            writer->local_classes[temporary_base + k] = BUSTER_TYPED_CLASS_U64;
+        }
+    }
+    return (kept->side_facts[root] & BUSTER_NODE_FRONT_SIDE_BRANCHED) != 0;
+}
+
+// --node-bodies (#2850): the statements of the body at `slot` of the producer's verdicts (node_bodies_slot), which the
+// compile takes, after the lowering's own setup of its function and before its own end: each control the producer kept
+// (the program's, made from the tokens before the reader's walk), in order, its label placed, its expression's kept tape
+// written (check_lower_taken_tape), and its own entries as check_lower_control writes them: a condition's branch where
+// its expression is none, a jump, a return, and an initialization's store.
+static void check_lower_taken_body(CheckLowerWriter* writer, uint32_t slot)
+{
+    const CheckProgram* program = writer->program;
+    const CheckInput* input = program->input;
+    const NodeFrontShadow* supply = input->node_front;
+    const NodeFrontTypes* kept = supply->alone_types;
+    const NodeTwinControl* controls = supply->produced_controls + supply->produced_firsts[slot];
+    const uint32_t count = supply->produced_counts[slot];
+    const uint8_t result = writer->result == BUSTER_TYPE_VOID ? BUSTER_TYPED_CLASS_VOID : check_lower_class(writer, writer->result);
+    for (uint32_t i = 0; i < count && writer->output->status == CHECK_PROGRAM_OK; i += 1)
+    {
+        const NodeTwinControl control = controls[i];
+        check_lower_place(writer, i);
+        writer->token = control.token;
+        const uint32_t root = node_bodies_control_root(supply, &control);
+        const bool rooted = control.valued || control.kind == CHECK_CONTROL_INITIALIZE;
+        if (rooted && root == UINT32_MAX)
+        {
+            check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+        }
+        const bool branched = rooted && root != UINT32_MAX && check_lower_taken_tape(writer, kept, root, control.target);
+        if (writer->output->status != CHECK_PROGRAM_OK)
+        {
+            // (Its failure stands.)
+        }
+        else if (control.kind == CHECK_CONTROL_BRANCH_FALSE || control.kind == CHECK_CONTROL_BRANCH_TRUE)
+        {
+            if (!branched)
+            {
+                check_lower_emit(writer, control.kind == CHECK_CONTROL_BRANCH_FALSE ? BUSTER_TYPED_BRANCH_FALSE : BUSTER_TYPED_BRANCH_TRUE, BUSTER_TYPED_CLASS_I32, control.target);
+            }
+        }
+        else if (control.kind == CHECK_CONTROL_JUMP)
+        {
+            check_lower_emit(writer, BUSTER_TYPED_JUMP, BUSTER_TYPED_CLASS_VOID, control.target);
+        }
+        else if (control.kind == CHECK_CONTROL_RETURN)
+        {
+            if (control.valued != (result != BUSTER_TYPED_CLASS_VOID))
+            {
+                // (The producer takes a return with a value where the function has a result, and without where it has none.)
+                check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+            }
+            else
+            {
+                check_lower_emit(writer, BUSTER_TYPED_RETURN, result, 0);
+            }
+        }
+        else if (control.kind == CHECK_CONTROL_INITIALIZE)
+        {
+            const uint32_t local = control.token < input->token_count ? check_lower_local_of(writer, input->objects[control.token]) : BUSTER_CHECK_NONE;
+            const uint8_t class = control.token < input->token_count ? check_lower_class(writer, input->declared_types[control.token]) : UINT8_MAX;
+            if (local == BUSTER_CHECK_NONE || local >= writer->local_count || writer->local_sizes[local] != 0 || class == UINT8_MAX)
+            {
+                // (The producer takes an initialization of a plain scalar's local alone.)
+                check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+            }
+            else
+            {
+                check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, class, local);
+            }
+        }
+        else if (control.kind != CHECK_CONTROL_EVALUATE && control.kind != CHECK_CONTROL_END)
+        {
+            check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+        }
+    }
+}
+
+// Whether the stack protector guards the body `writer` just lowered (#3558, Tier0Function.stack_protector), under the
+// options' protector `ssp` (predefines_stack_guard's, 0 for none) and its function's no_stack_protector attribute
+// (`unguarded`, which exempts it whatever its inlined callees need). -fstack-protector-all guards every function;
+// -fstack-protector-strong one with an ALLOCA (a variable-length array's or alloca's) or a local whose address the
+// stream takes (BUSTER_TYPED_LOCAL_ADDRESS_TAKEN: every frame object, an array, a struct or a union among them, and a
+// scalar whose address the code takes), as clang -O0's code has one of LLVM's address-taken allocas, but the variadic
+// frame's two anchors, which are the caller's memory; -fstack-protector one with an ALLOCA or a buffer among its
+// parameters and declared locals (CheckLowerWriter.guard_buffer). The entries' kinds and the locals' flags 64 at a time,
+// and only under the two options that read them.
+static uint8_t check_lower_guard(const CheckLowerWriter* writer, uint8_t ssp, bool unguarded)
+{
+    const bool reads = !unguarded && (ssp == BUSTER_PREDEFINES_SSP_ON || ssp == BUSTER_PREDEFINES_SSP_STRONG);
+    bool needs = ssp == BUSTER_PREDEFINES_SSP_ALL || (ssp == BUSTER_PREDEFINES_SSP_ON && writer->guard_buffer);
+    for (uint32_t first = 0; reads && !needs && first < writer->count; first += 64)
+    {
+        const __mmask64 lanes = tier0_lanes(first, writer->count);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(lanes, writer->kinds + first);
+        needs = _mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8(BUSTER_TYPED_ALLOCA)) != 0;
+    }
+    const __m512i anchors = _mm512_set1_epi8((char)(BUSTER_TYPED_LOCAL_REGISTER_SAVE_AREA | BUSTER_TYPED_LOCAL_OVERFLOW_ARG_AREA));
+    for (uint32_t first = 0; reads && ssp == BUSTER_PREDEFINES_SSP_STRONG && !needs && first < writer->local_count; first += 64)
+    {
+        const __mmask64 lanes = tier0_lanes(first, writer->local_count);
+        const __m512i flags = _mm512_maskz_loadu_epi8(lanes, writer->local_flags + first);
+        const __mmask64 taken = _mm512_mask_test_epi8_mask(lanes, flags, _mm512_set1_epi8(BUSTER_TYPED_LOCAL_ADDRESS_TAKEN));
+        needs = (taken & ~_mm512_test_epi8_mask(flags, anchors)) != 0;
+    }
+    return unguarded ? BUSTER_TIER0_GUARD_EXEMPT : needs ? BUSTER_TIER0_GUARD_ON : BUSTER_TIER0_GUARD_NONE;
+}
+
 static inline __attribute__((always_inline)) void check_lower_part_body(CheckLowerWriter* writer, const CheckLowerShared* shared, CheckLowerPart* part,
                                                                        bool sources, Arena* output, Arena* scratch)
 {
@@ -20225,6 +21954,11 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
     {
         const CheckProgramBody body = program->bodies[b];
         const TypeId type = input->declared_types[body.declaration];
+        const uint32_t signature_point = check_lower_transparent_point(writer, type, BUSTER_CHECK_LOWER_SIGNATURE_DEFINITION);
+        // --node-bodies (#2850): a body the producer took before the reader's walk, by its place among its verdicts. Its
+        // labels are its producer's controls' (the program has none of it), and its statements check_lower_taken_body's.
+        const uint32_t taken = __builtin_expect(input->node_bodies, 0) ? node_bodies_slot(input, body.opening) : UINT32_MAX;
+        const uint32_t body_controls = taken != UINT32_MAX ? input->node_front->produced_counts[taken] : body.count;
         // A naked function's code is its templates' (check_program_asm_plan_naked): its own is a void function of no
         // parameters, locals or statements, which the emission doesn't compile, its one entry at its first statement.
         const CheckProgramNaked* naked = lowered->asms.naked != 0 ? lowered->asms.naked + b : 0;
@@ -20233,6 +21967,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         Tier0Function* function = &lowered->functions[b];
         *function = (Tier0Function){ 0 };
         writer->count = 0;
+        writer->predictable_words = 0;
         writer->label_entry_count = 0;
         writer->table_jump_count = 0;
         writer->lifetime_count = 0;
@@ -20254,7 +21989,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->builtin_scratch.count = 0;
         writer->miscellaneous_count = 0;
         writer->floating_count = 0;
-        writer->label_count = body.count + 1;
+        writer->label_count = body_controls + 1;
         writer->stack_count = 0;
         writer->stack_head = 0;
         writer->constant_end = BUSTER_CHECK_NONE;
@@ -20264,8 +21999,11 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->tails = false;
         writer->tail = BUSTER_CHECK_NONE;
         writer->chain = BUSTER_CHECK_NONE;
+        writer->wrapper_depth = 0;
         writer->track = body.count != body.entry_count || shared->terminal;
         writer->body = program->bodies + b;
+        writer->emission_point = (program->body_eager == NULL || program->body_eager[b] != 0) && program->parser != NULL ?
+                                 program->parser->tree.parents[body.opening] + 1 : BUSTER_CHECK_NONE;
         // The function's instruction set (CheckProgram.body_targets), and so the classes it takes.
         const uint32_t body_target = program->body_targets != 0 ? program->body_targets[b] : 0;
         writer->target = body_target == 0 || body_target == BUSTER_CHECK_PROGRAM_TARGET_VERSIONS ? program->target : program->targets[body_target - 1];
@@ -20284,11 +22022,14 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->x87 = check_lower_x87(writer, result);
         writer->int128 = false;
         writer->segment_entries = false;
+        writer->volatile_entries = false;
         writer->unwind_init = false;
         writer->returns_twice = false;
+        writer->setjmp_symbol = 0;
         writer->calls_returns_twice = false;
         writer->hidden_copy = 0;
         writer->eh_return = false;
+        writer->guard_buffer = false;
         writer->statement = BUSTER_CHECK_NONE;
         writer->vectors = false;
         writer->masks = false;
@@ -20303,7 +22044,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->x87_constants[0] = 0;
         writer->x87_constants[1] = 0;
         memset(writer->extent_locals, 0xff, ((uint64_t)input->vla_count + 1) * sizeof(uint32_t));
-        memset(writer->labels, 0xff, ((uint64_t)body.count + 1) * sizeof(uint32_t));
+        memset(writer->labels, 0xff, ((uint64_t)body_controls + 1) * sizeof(uint32_t));
         // Its cleanups' chains (#1370): an entry label past each fall's store, which the exits jump to, and destinations
         // activated only by emitted exits. Each writer owns its destinations: target_clones can lower copies of one
         // cleanup plan on different lanes, and an exit may only reuse a tail this writer has emitted.
@@ -20317,7 +22058,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         if (writer->track)
         {
-            memset(writer->label_heads, 0xff, ((uint64_t)body.count + 1) * sizeof(uint32_t));
+            memset(writer->label_heads, 0xff, ((uint64_t)body_controls + 1) * sizeof(uint32_t));
         }
         shared->signatures[b] = abi->count;
         abi->first[abi->count] = abi->argument_count;
@@ -20373,6 +22114,8 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             function->result_size = check_lower_wide(writer, result) ? 16 : check_lower_vector_of(writer, result);
         }
         uint32_t declared = 0;
+        // -fstack-protector's buffers among the parameters and the declared locals (#3558, check_lower_guard_buffer).
+        const bool guard_buffers = program->stack_protector == BUSTER_PREDEFINES_SSP_ON;
         // A K&R definition's callers pass its parameters' promoted types, its ABI's (CHECK_INPUT_FUNCTION_KR).
         const bool kr = (input->function_flags[body.declaration] & CHECK_INPUT_FUNCTION_KR) != 0;
         // ABI locals are the full signature's contiguous prefix, not the compact list of names. An unnamed parameter
@@ -20385,6 +22128,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             const bool named = parameter != BUSTER_CHECK_NONE && check_sparse_get(input->parameters, parameter) == p;
             const TypeId declared_type = named ? input->declared_types[parameter] : parameter_types[p];
             const TypeId parameter_type = kr ? check_input_kr_parameter_type(types, declared_type) : declared_type;
+            writer->guard_buffer |= guard_buffers && check_lower_guard_buffer(types, declared_type);
             // A plain scalar parameter of a prototype is a temporary of its class, as a plain scalar local is (below), and
             // check_lower_passed takes its type.
             const uint32_t info = !kr && writer->type_templates != NULL ? check_lower_type_info(writer, parameter_type) : UINT8_MAX;
@@ -20415,7 +22159,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                 const bool aggregate = check_lower_aggregate(writer, parameter_type);
                 const uint32_t declared_alignment = attributes != 0 && attributes->alignment_log2 != 0 ? attributes->alignment_log2 - 1u : 0;
                 const uint32_t alignment = type_alignment_log2(types, parameter_type) > declared_alignment ? type_alignment_log2(types, parameter_type) : declared_alignment;
-                const char* passed = check_lower_passed(writer, parameter_type);
+                const char* passed = check_lower_passed_at(writer, parameter_type, signature_point);
                 // So is a memory class's (check_lower_memory_class): a long double's, from its 16 bytes on the stack, and a
                 // 128-bit integer's, from its two eightbytes, as a struct of them; and a value's aligned past 8 bytes, whose
                 // slot would be aligned to 8, from its register's part or its slot, as a struct of it.
@@ -20442,7 +22186,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                     parameter = check_sparse_get(input->parameter_next, parameter);
                 }
                 // A transparent union's as its first member (check_lower_passed_as), whose bytes the prologue places.
-                abi->arguments[abi->argument_count++] = aggregate ? check_lower_passed_as(writer, parameter_type) : parameter_type;
+                const bool ordinary_union = aggregate && check_lower_transparent(writer, parameter_type) != 0 &&
+                                            !check_lower_transparent_active(writer, parameter_type, signature_point);
+                const TypeId passed_type = aggregate && !ordinary_union ? check_lower_passed_as(writer, parameter_type) : parameter_type;
+                abi->arguments[abi->argument_count++] = check_lower_transparent_abi(writer, passed_type, ordinary_union);
             }
             function->parameter_count += 1;
             declared += 1;
@@ -20540,6 +22287,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             if (check_lower_local_of(writer, declared_object) == BUSTER_CHECK_NONE)
             {
                 const TypeId local_type = input->declared_types[declaration];
+                writer->guard_buffer |= guard_buffers && check_lower_guard_buffer(types, local_type);
                 // A plain scalar's local (check_lower_plain_scalar, neither an array's nor a function's) of no attribute's
                 // alignment, nor one past 8 bytes, is a temporary of its class, as the rules below make it, by its packed
                 // class and facts on the vector path (#1048: 0.08 ms of sqlite3.c's bodies on the 9700X), rather than by
@@ -20637,7 +22385,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         // #1048's node templates: the body's nodes' contexts and closed subtrees' entries, before its statements.
         writer->template_ready = false;
-        if (writer->templates && !bare && status->status == CHECK_PROGRAM_OK)
+        if (writer->templates && !bare && taken == UINT32_MAX && status->status == CHECK_PROGRAM_OK)
         {
             check_lower_template_body(writer, program->bodies + b);
         }
@@ -20670,12 +22418,16 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                 check_lower_drain(writer);
             }
         }
+        if (taken != UINT32_MAX && !bare && status->status == CHECK_PROGRAM_OK)
+        {
+            check_lower_taken_body(writer, taken);
+        }
         part->statement_ticks += timed ? __rdtsc() - statements_start : 0;
         // Whether control reaches the function's end: a statement that falls through to it, or a branch to it.
-        const bool falls = (body.return_flow && body.falls) || (writer->track ? writer->reachable || writer->label_heads[body.count] != BUSTER_CHECK_NONE :
+        const bool falls = (body.return_flow && body.falls) || (writer->track ? writer->reachable || writer->label_heads[body_controls] != BUSTER_CHECK_NONE :
                                                                             writer->count == 0 || (writer->kinds[writer->count - 1] != BUSTER_TYPED_RETURN &&
                                                                                                    writer->kinds[writer->count - 1] != BUSTER_TYPED_TAIL_CALL));
-        check_lower_place(writer, body.count);
+        check_lower_place(writer, body_controls);
         // The function's end, its implicit return, is its closing brace's (an opener's parent is its closer); a naked
         // function's one entry its first statement's `asm`, where its code starts, as clang's row is.
         const bool first_asm = bare && body.count != 0 && program->controls[body.first].kind == CHECK_CONTROL_ASM;
@@ -20720,9 +22472,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         // The branches' targets, from their labels to their entries.
         if (status->status == CHECK_PROGRAM_OK)
         {
-            const bool resolved = BUSTER_SCALAR_PATH(writer->scalar) ?
-                                      check_lower_resolve_labels_scalar(writer->kinds, writer->values, writer->count, writer->labels, writer->label_count) :
-                                      check_lower_resolve_labels(writer->kinds, writer->values, writer->count, writer->labels, writer->label_count);
+            const bool resolved = check_lower_resolve_labels(writer->kinds, writer->values, writer->count, writer->labels, writer->label_count);
             if (!resolved)
             {
                 check_lower_fail(writer, CHECK_PROGRAM_INVALID);
@@ -20754,7 +22504,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         // The function has long double values (Tier0Function.x87) where its result is one or an entry is of class F80,
         // 128-bit integer ones (Tier0Function.int128) where an entry is of class I128 or U128, and vectors
         // (Tier0Function.vectors) where one is of class VECTOR or an x86 builtin made an X86 entry.
-        const uint32_t memory = BUSTER_SCALAR_PATH(writer->scalar) ? check_lower_entry_classes_scalar(writer->classes, writer->count) : check_lower_entry_classes(writer->classes, writer->count);
+        const uint32_t memory = check_lower_entry_classes(writer->classes, writer->count);
         writer->x87 = writer->x87 || (memory & BUSTER_CHECK_LOWER_ENTRIES_X87) != 0;
         writer->int128 = (memory & BUSTER_CHECK_LOWER_ENTRIES_WIDE) != 0;
         writer->vectors = writer->vectors || (memory & BUSTER_CHECK_LOWER_ENTRIES_VECTOR) != 0;
@@ -20775,6 +22525,12 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         BUSTER_CHECK_LOWER_COPY(kinds, kinds, uint8_t, writer->count);
         BUSTER_CHECK_LOWER_COPY(classes, classes, uint8_t, writer->count);
         BUSTER_CHECK_LOWER_COPY(values, values, uint64_t, writer->count);
+        if (writer->predictable_words != 0)
+        {
+            const uint32_t words = (writer->count + 63u) / 64;
+            memset(writer->predictable_branches + writer->predictable_words, 0, (words - writer->predictable_words) * sizeof(uint64_t));
+            BUSTER_CHECK_LOWER_COPY(predictable_branches, predictable_branches, uint64_t, words);
+        }
         BUSTER_CHECK_LOWER_COPY(local_classes, local_classes, uint8_t, writer->local_count);
         BUSTER_CHECK_LOWER_COPY(local_flags, local_flags, uint8_t, writer->local_count);
         if (writer->objects)
@@ -20827,9 +22583,33 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         function->int128 = writer->int128;
         function->segments = writer->segment_entries;
+        function->volatiles = writer->volatile_entries;
         function->unwind_init = writer->unwind_init;
         function->returns_twice = writer->returns_twice;
         function->calls_returns_twice = writer->calls_returns_twice;
+        // Indirect branch tracking (#3570, -fcf-protection=branch and =full): the direct callees that return twice, whose
+        // calls' returns Tier 0 marks (Tier0Function.twice_symbols), as LLVM marks a call of a returns_twice function.
+        function->branch_tracking = (program->cf_protection & BUSTER_PREDEFINES_CF_BRANCH) != 0;
+        if (function->branch_tracking && (writer->calls_returns_twice || writer->setjmp_symbol != 0) && status->status == CHECK_PROGRAM_OK)
+        {
+            SymbolId* twice = BUSTER_ARENA_PUSH_ARRAY(output, SymbolId, (uint64_t)writer->call_count + 1);
+            uint32_t twice_count = 0;
+            for (uint32_t c = 0; twice != 0 && c < writer->call_count; c += 1)
+            {
+                const SymbolId symbol = writer->call_targets[c];
+                const uint32_t object = symbol != 0 && symbol <= program->symbol_count ? program->symbol_objects[symbol - 1] : 0;
+                const bool returns = (object != 0 && object < program->object_count && program->object_symbols[object] == symbol && check_lower_calls_twice(writer, object)) ||
+                                     (symbol != 0 && symbol == writer->setjmp_symbol);
+                twice[twice_count] = symbol;
+                twice_count += returns ? 1 : 0;
+            }
+            function->twice_symbols = twice;
+            function->twice_symbol_count = twice_count;
+            if (twice == 0)
+            {
+                check_lower_fail(writer, CHECK_PROGRAM_RESOURCE);
+            }
+        }
         function->hidden_copy = writer->hidden_copy;
         function->eh_return = writer->eh_return;
         // A preserving convention's registers (#147), which Tier 0's frame keeps but for a tail call's, __builtin_eh_return's
@@ -20864,6 +22644,9 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         function->vectors = writer->vectors;
         function->masks = writer->masks;
+        // A target with AVX (#3335): Tier 0's legacy SSE records become their VEX twins, and a vzeroupper clears a dirty upper
+        // state on the way out.
+        function->avx = (writer->target.features & BUSTER_X86_FEATURE(AVX)) != 0;
         if (writer->vectors)
         {
             const uint64_t evex = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512VL);
@@ -20968,6 +22751,9 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         // A variadic definition that starts its list has its incoming frame (Tier0Function.incoming_variadic): its own
         // call, which abi_assign gives below.
         shared->incoming[b] = writer->save_anchor != BUSTER_CHECK_NONE;
+        // The stack protector (#3558): whether the frame keeps a guard, and the C library's report the check calls.
+        function->stack_protector = bare ? BUSTER_TIER0_GUARD_NONE : check_lower_guard(writer, program->stack_protector, check_program_unguarded(program, b));
+        function->stack_check_fail = function->stack_protector == BUSTER_TIER0_GUARD_ON ? check_lower_runtime(writer, CHECK_LOWER_RUNTIME_STACK_CHK_FAIL) : 0;
         function->count = writer->count;
         function->local_count = writer->local_count;
         function->call_count = writer->call_count;
@@ -20991,14 +22777,28 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
     part->stage = part->stage == CHECK_LOWER_STAGE_NONE && (locations == 0 || calls == 0) ? CHECK_LOWER_STAGE_ROOM : part->stage;
     if (part->stage == CHECK_LOWER_STAGE_NONE)
     {
-        for (uint32_t i = 0; i < abi->argument_count + abi->count; i += 1)
+        // Each argument's and each result's type in a call's convention, 16 at a time: classified, supported and of a
+        // size on the stack.
+        __mmask16 unsupported = 0;
+        for (uint32_t k = 0; k < 2; k += 1)
         {
-            const TypeId type = i < abi->argument_count ? abi->arguments[i] : abi->results[i - abi->argument_count];
-            const uint32_t index = type_index(type);
-            if ((table->pass[index] & BUSTER_ABI_PASS_CLASSIFIED) == 0 || (table->pass[index] & BUSTER_ABI_PASS_UNSUPPORTED) != 0 || table->stack_bytes[index] == UINT32_MAX)
+            const TypeId* types = k == 0 ? abi->arguments : abi->results;
+            const uint32_t count = k == 0 ? abi->argument_count : abi->count;
+            for (uint32_t i = 0; i < count; i += 16)
             {
-                check_lower_unsupported(writer, "this type in a call (its calling convention)");
+                // A remaining count past 255 keeps every lane (_bzhi_u32 reads its index's low byte alone).
+                const __mmask16 lanes = count - i >= 16 ? (__mmask16)0xffff : (__mmask16)_bzhi_u32(0xffff, count - i);
+                _Static_assert(sizeof(TypeId) == 4, "a type is a dword");
+                const __m512i indices = _mm512_srli_epi32(_mm512_maskz_loadu_epi32(lanes, (const void*)(types + i)), BUSTER_TYPE_INDEX_SHIFT);
+                const __m512i pass = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, indices, (const void*)table->pass, 4);
+                const __m512i bytes = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, indices, (const void*)table->stack_bytes, 4);
+                unsupported |= lanes & (_mm512_testn_epi32_mask(pass, _mm512_set1_epi32(BUSTER_ABI_PASS_CLASSIFIED)) | _mm512_test_epi32_mask(pass, _mm512_set1_epi32(BUSTER_ABI_PASS_UNSUPPORTED)) |
+                                        _mm512_cmpeq_epi32_mask(bytes, _mm512_set1_epi32(-1)));
             }
+        }
+        if (unsupported != 0)
+        {
+            check_lower_unsupported(writer, "this type in a call (its calling convention)");
         }
         part->stage = status->status != CHECK_PROGRAM_OK ? CHECK_LOWER_STAGE_CONVENTION : CHECK_LOWER_STAGE_NONE;
     }
@@ -21234,6 +23034,9 @@ static bool check_lower_finish(CheckProgramLowered* lowered, const CheckLowerSha
         // So does a forwarded result's copy in Tier 1 (#2684, Tier0Function.hidden_copy).
         const uint64_t copy = (uint64_t)function->hidden_copy - shared->provisional_runtimes;
         function->hidden_copy = function->hidden_copy != 0 && copy < CHECK_LOWER_RUNTIMES ? lowered->runtime_symbols[copy] : function->hidden_copy;
+        // And a guarded function's check (#3558, Tier0Function.stack_check_fail).
+        const uint64_t report = (uint64_t)function->stack_check_fail - shared->provisional_runtimes;
+        function->stack_check_fail = function->stack_check_fail != 0 && report < CHECK_LOWER_RUNTIMES ? lowered->runtime_symbols[report] : function->stack_check_fail;
     }
     // The jump tables' symbols and their labels', now that the runtime's functions are all known: the lowering's own, after
     // theirs. The labels' are numbered in label_symbols, and the tables' in their dispatches' GLOBAL_ADDRESS entries (the
@@ -21330,7 +23133,7 @@ static __attribute__((noinline)) bool check_program_lower_sources(CheckProgramLo
     return check_program_lower_body(lowered, program, BUSTER_SCALAR_PATH(scalar), true, NULL, 0, output, scratch);
 }
 
-// The lowering of #1048's inventory (c_check_lower_inventory.c): the scalar path's, with each entry's owner in
+// The lowering of #1048's inventory (c_check_lower_inventory.c): the source rows', with each entry's owner in
 // CheckProgramLowered.entry_tokens and the EXPRESSION tasks it popped in `owners` (CheckLowerOwners).
 static __attribute__((noinline)) bool check_program_lower_owners(CheckProgramLowered* lowered, const CheckProgram* program, CheckLowerOwners* owners,
                                                                  Arena* output, Arena* scratch)
@@ -21339,7 +23142,7 @@ static __attribute__((noinline)) bool check_program_lower_owners(CheckProgramLow
 }
 
 // The lowering with #1048's node templates (c_check_program_templates.c) on any host's path, which the tests compare with
-// the tasks' lowering (check_program_lower's scalar path): every function's entries must be the same. With `check`, every
+// the tasks' lowering (check_program_lower's): every function's entries must be the same. With `check`, every
 // node the fast twin classifies is classified by the general rules too, and CheckProgramLowered.template_mismatches counts
 // the nodes where they disagree.
 static __attribute__((noinline)) bool check_program_lower_templates(CheckProgramLowered* lowered, const CheckProgram* program, bool check, Arena* output, Arena* scratch)

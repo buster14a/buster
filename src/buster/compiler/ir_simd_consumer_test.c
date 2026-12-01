@@ -143,12 +143,11 @@ static void ir_simd_mask_consumer_test(IrTestTally* tally, Arena* input, Arena* 
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
                 IrFunction promoted = { 0 };
-                IrCheck checked = scalar ? ssa_ir_promote_scalar(&function, output, scratch, &promoted) : ssa_ir_promote(&function, output, scratch, &promoted);
+                IrCheck checked = ssa_ir_promote(&function, output, scratch, &promoted);
                 ir_test_expect(tally, checked.error == IR_OK && promoted.instruction_count == function.instruction_count && scratch->length == 0,
                                "SSA promotion takes a function of masks alone");
                 IrOptimizeResult optimized = { 0 };
                 IrOptimizeOptions options = ir_optimize_options();
-                options.path = scalar != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
                 checked = ir_optimize(&function, output, scratch, options, &optimized);
                 ir_test_expect(tally, checked.error == IR_OK && ir_verify(&optimized.function, scratch, NULL).error == IR_OK && scratch->length == 0,
                                "SCCP, dead code and CFG cleanup take a function of masks alone, into a function that verifies");
@@ -156,18 +155,16 @@ static void ir_simd_mask_consumer_test(IrTestTally* tally, Arena* input, Arena* 
                 // GVN and LICM now model masks (#1450).
                 IrGvnResult gvn = { .function.instruction_count = 123 };
                 IrGvnOptions gvn_options = ir_gvn_options();
-                gvn_options.scalar = scalar != 0;
+                gvn_options.complete = scalar != 0;
                 checked = ir_optimize_gvn(&function, output, scratch, gvn_options, &gvn);
                 ir_test_expect(tally, checked.error == IR_OK && gvn.function.instruction_count == function.instruction_count && scratch->length == 0, "GVN preserves mask loads and stores");
                 arena_pop_to(output, 0);
                 IrLicmResult licm = { .function.instruction_count = 123 };
-                IrLicmOptions licm_options = ir_licm_options();
-                licm_options.scalar = scalar != 0;
-                checked = ir_optimize_licm(&function, output, scratch, licm_options, &licm);
+                checked = ir_optimize_licm(&function, output, scratch, ir_licm_options(), &licm);
                 ir_test_expect(tally, checked.error == IR_OK && licm.function.instruction_count == function.instruction_count && scratch->length == 0, "LICM preserves mask loads and stores");
                 arena_pop_to(output, 0);
                 IrSroaResult sroa = { .function.instruction_count = 123 };
-                const IrSroaOptions sroa_options = { .scalar = scalar != 0 };
+                const IrSroaOptions sroa_options = { 0 };
                 checked = ir_optimize_sroa(&function, output, scratch, sroa_options, &sroa);
                 ir_test_expect(tally, checked.error == IR_ERROR_UNSUPPORTED && sroa.function.instruction_count == 123 && output->length == 0 && scratch->length == 0, "SROA refuses masks");
                 const uint32_t symbols[1] = { 1 };
@@ -233,45 +230,98 @@ static void ir_simd_vector_consumer_test(IrTestTally* tally, Arena* input, Arena
             ir_test_instruction(&function, 10, IR_RET, IR_VOID, 9, BUSTER_IR_NONE, BUSTER_IR_NONE);
             ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK && ir_function_has_vectors(&function), "the vector consumer fixture verifies and has vectors");
             arena_pop_to(scratch, 0);
-            for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+            IrFunction promoted = { 0 };
+            IrCheck checked = ssa_ir_promote(&function, output, scratch, &promoted);
+            uint32_t accesses = 0;
+            for (uint32_t i = 0; checked.error == IR_OK && i < promoted.instruction_count; i += 1)
             {
-                IrFunction promoted = { 0 };
-                IrCheck checked = scalar ? ssa_ir_promote_scalar(&function, output, scratch, &promoted) : ssa_ir_promote(&function, output, scratch, &promoted);
-                uint32_t accesses = 0;
-                for (uint32_t i = 0; checked.error == IR_OK && i < promoted.instruction_count; i += 1)
-                {
-                    accesses += promoted.op[i] == IR_LOAD || promoted.op[i] == IR_STORE;
-                }
-                ir_test_expect(tally, checked.error == IR_OK && accesses == 0 && promoted.slot_count == 0 && promoted.vector_constant_count == 2 &&
-                                          memcmp(promoted.vector_constants, function.vector_constants, 2 * sizeof(IrSimdValue)) == 0 && scratch->length == 0,
-                               "SSA promotion takes a vector's slot, its constants' payloads kept");
-                IrOptimizeResult optimized = { 0 };
-                IrOptimizeOptions options = ir_optimize_options();
-                options.path = scalar != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
-                checked = checked.error == IR_OK ? ir_optimize(&promoted, output, scratch, options, &optimized) : checked;
-                uint32_t vector_values = 0;
-                for (uint32_t i = 0; checked.error == IR_OK && i < optimized.function.instruction_count; i += 1)
-                {
-                    vector_values += ((BUSTER_IR_VECTORS >> optimized.function.type[i]) & 1) != 0;
-                }
-                ir_test_expect(tally, checked.error == IR_OK && ir_verify(&optimized.function, scratch, NULL).error == IR_OK && vector_values == 0 && optimized.function.instruction_count == 2 &&
-                                          optimized.function.vector_constant_count == 2 && memcmp(optimized.function.vector_constants, function.vector_constants, 2 * sizeof(IrSimdValue)) == 0,
-                               "SCCP folds promoted constant lanes through compare and select to a verified constant mask");
-                arena_pop_to(scratch, 0);
-                const IrFunction* const forms[3] = { &function, &promoted, &optimized.function };
-                for (uint32_t form = 0; checked.error == IR_OK && form < 3; form += 1)
-                {
-                    const IrInterpreterFunction binding = { .symbol = 1, .function = forms[form] };
-                    const IrInterpreterProgram program = { .functions = &binding, .function_count = 1 };
-                    const InterpreterResult run = ir_interpret(&program, 1, NULL, 0, NULL, scratch);
-                    ir_test_expect(tally, run.status == INTERPRETER_OK && run.value.low == expected && run.value.high == 0 && scratch->length == 0,
-                                   "the lowered, promoted and optimized vector functions return the lanes' mask on the shared interpreter");
-                }
-                arena_pop_to(output, 0);
+                accesses += promoted.op[i] == IR_LOAD || promoted.op[i] == IR_STORE;
             }
+            ir_test_expect(tally, checked.error == IR_OK && accesses == 0 && promoted.slot_count == 0 && promoted.vector_constant_count == 2 &&
+                                      memcmp(promoted.vector_constants, function.vector_constants, 2 * sizeof(IrSimdValue)) == 0 && scratch->length == 0,
+                           "SSA promotion takes a vector's slot, its constants' payloads kept");
+            IrOptimizeResult optimized = { 0 };
+            IrOptimizeOptions options = ir_optimize_options();
+            checked = checked.error == IR_OK ? ir_optimize(&promoted, output, scratch, options, &optimized) : checked;
+            uint32_t vector_values = 0;
+            for (uint32_t i = 0; checked.error == IR_OK && i < optimized.function.instruction_count; i += 1)
+            {
+                vector_values += ((BUSTER_IR_VECTORS >> optimized.function.type[i]) & 1) != 0;
+            }
+            ir_test_expect(tally, checked.error == IR_OK && ir_verify(&optimized.function, scratch, NULL).error == IR_OK && vector_values == 0 && optimized.function.instruction_count == 2 &&
+                                      optimized.function.vector_constant_count == 2 && memcmp(optimized.function.vector_constants, function.vector_constants, 2 * sizeof(IrSimdValue)) == 0,
+                           "SCCP folds promoted constant lanes through compare and select to a verified constant mask");
+            arena_pop_to(scratch, 0);
+            const IrFunction* const forms[3] = { &function, &promoted, &optimized.function };
+            for (uint32_t form = 0; checked.error == IR_OK && form < 3; form += 1)
+            {
+                const IrInterpreterFunction binding = { .symbol = 1, .function = forms[form] };
+                const IrInterpreterProgram program = { .functions = &binding, .function_count = 1 };
+                const InterpreterResult run = ir_interpret(&program, 1, NULL, 0, NULL, scratch);
+                ir_test_expect(tally, run.status == INTERPRETER_OK && run.value.low == expected && run.value.high == 0 && scratch->length == 0,
+                               "the lowered, promoted and optimized vector functions return the lanes' mask on the shared interpreter");
+            }
+            arena_pop_to(output, 0);
         }
         arena_pop_to(input, mark);
     }
+}
+
+// Keep zero, two or many pointer definitions while doubling a chain of vector arithmetic.
+static void ir_simd_oracle_scratch_test(IrTestTally* tally, Arena* input, uint32_t count, uint32_t pointers)
+{
+    const uint64_t mark = input->length;
+    const uint32_t has_pointer = pointers != 0;
+    const IrSizes sizes = {
+        .instruction_count = count,
+        .block_count = 1,
+        .parameter_count = has_pointer,
+        .constant_count = has_pointer,
+        .vector_constant_count = 1,
+    };
+    IrFunction function = { 0 };
+    const uint64_t budget = (sizeof(uint32_t) + sizeof(IrSimdValue)) * count + sizeof(uint64_t) * pointers;
+    Arena limited = { .base = arena_push(input, budget, 64), .capacity = budget };
+    const bool ready = limited.base != NULL && ir_create(input, &sizes, &function) == IR_OK;
+    ir_test_expect(tally, ready, "bounded SIMD execution fixture allocates");
+    if (ready)
+    {
+        function.result_type = IR_V4I32;
+        function.block_offsets[1] = count;
+        function.vector_constants[0].words[0] = 1;
+        ir_test_instruction(&function, 0, IR_VCONST, IR_V4I32, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        if (has_pointer)
+        {
+            function.parameter_types[0] = IR_PTR;
+            function.constants[0].low = 16;
+        }
+        uint32_t node = 1;
+        uint32_t value = 0;
+        for (uint32_t p = 0; p < pointers; p += 1)
+        {
+            const uint32_t pointer = node++;
+            ir_test_instruction(&function, pointer, (p & 1) != 0 ? IR_CONST : IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_test_instruction(&function, node++, IR_STORE, IR_VOID, pointer, value, BUSTER_IR_NONE);
+            value = node++;
+            ir_test_instruction(&function, value, IR_LOAD, IR_V4I32, pointer, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        }
+        const uint32_t additions = count - 1 - node;
+        for (; node < count - 1; node += 1)
+        {
+            ir_test_instruction(&function, node, IR_ADD, IR_V4I32, value, 0, BUSTER_IR_NONE);
+            value = node;
+        }
+        ir_test_instruction(&function, node, IR_RET, IR_VOID, value, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        uint8_t bytes[48] = { 0 };
+        const IrSimdArgument argument = { .offset = 32 };
+        IrSimdMemory memory = { .bytes = bytes, .size = sizeof(bytes) };
+        const IrSimdExecution ran = ir_simd_execute(&function, &argument, has_pointer, &memory, &limited);
+        ir_test_expect(tally, ran.status == IR_SIMD_EXECUTION_OK && ran.value.words[0] == 1 + additions && limited.length == 0,
+                       "vector chain fits its scratch bound and returns its arithmetic result");
+        ir_test_expect(tally, memory.reads == 16 * pointers && memory.writes == 16 * pointers &&
+                       (!has_pointer || (bytes[16] == 1 && bytes[32] == 1)), "constant and argument pointer producers select their own addresses");
+    }
+    arena_pop_to(input, mark);
 }
 
 static int run_ir_simd_tests(int argc, char** argv)
@@ -285,6 +335,12 @@ static int run_ir_simd_tests(int argc, char** argv)
     ir_simd_scan_test(&tally);
     if (input.base != NULL && output.base != NULL && scratch.base != NULL)
     {
+        for (uint32_t count = 1024; count <= 2048; count *= 2)
+        {
+            ir_simd_oracle_scratch_test(&tally, &input, count, 0);
+            ir_simd_oracle_scratch_test(&tally, &input, count, 2);
+            ir_simd_oracle_scratch_test(&tally, &input, count, 64);
+        }
         ir_simd_mask_consumer_test(&tally, &input, &output, &scratch);
         ir_simd_vector_consumer_test(&tally, &input, &output, &scratch);
     }
@@ -303,14 +359,13 @@ static int run_ir_simd_tests(int argc, char** argv)
         {
             // Promotion and SCCP, dead code and CFG cleanup take vectors (#141), the constant's payload kept.
             IrFunction rewritten = { .instruction_count = 123 };
-            IrCheck checked = scalar ? ssa_ir_promote_scalar(&function, &output, &scratch, &rewritten) : ssa_ir_promote(&function, &output, &scratch, &rewritten);
+            IrCheck checked = ssa_ir_promote(&function, &output, &scratch, &rewritten);
             ir_test_expect(&tally, checked.error == IR_OK && rewritten.instruction_count == 2 && rewritten.vector_constant_count == 1 &&
                                        memcmp(rewritten.vector_constants, function.vector_constants, sizeof(IrSimdValue)) == 0 && scratch.length == 0,
                            "SSA promotion takes a vector constant's result, its payload kept");
             arena_pop_to(&output, 0);
             IrOptimizeResult optimized = { .function.instruction_count = 123 };
             IrOptimizeOptions options = ir_optimize_options();
-            options.path = scalar != 0 ? BUSTER_IR_OPTIMIZE_SCALAR : BUSTER_IR_OPTIMIZE_VECTOR;
             checked = ir_optimize(&function, &output, &scratch, options, &optimized);
             ir_test_expect(&tally, checked.error == IR_OK && optimized.function.instruction_count == 2 && optimized.function.op[0] == IR_VCONST &&
                                        memcmp(optimized.function.vector_constants, function.vector_constants, sizeof(IrSimdValue)) == 0 && scratch.length == 0,
@@ -318,20 +373,18 @@ static int run_ir_simd_tests(int argc, char** argv)
             arena_pop_to(&output, 0);
             IrGvnResult gvn = { .function.instruction_count = 123 };
             IrGvnOptions gvn_options = ir_gvn_options();
-            gvn_options.scalar = scalar != 0;
+            gvn_options.complete = scalar != 0;
             checked = ir_optimize_gvn(&function, &output, &scratch, gvn_options, &gvn);
             ir_test_expect(&tally, checked.error == IR_OK && gvn.function.instruction_count == 2 && gvn.function.vector_constant_count == 1 && scratch.length == 0,
                            "GVN takes SIMD and preserves a vector constant's payload");
             arena_pop_to(&output, 0);
             IrLicmResult licm = { .function.instruction_count = 123 };
-            IrLicmOptions licm_options = ir_licm_options();
-            licm_options.scalar = scalar != 0;
-            checked = ir_optimize_licm(&function, &output, &scratch, licm_options, &licm);
+            checked = ir_optimize_licm(&function, &output, &scratch, ir_licm_options(), &licm);
             ir_test_expect(&tally, checked.error == IR_OK && licm.function.instruction_count == 2 && licm.function.vector_constant_count == 1 && scratch.length == 0,
                            "LICM takes SIMD and preserves a vector constant's payload");
             arena_pop_to(&output, 0);
             IrSroaResult sroa = { .function.instruction_count = 123 };
-            const IrSroaOptions sroa_options = { .scalar = scalar != 0 };
+            const IrSroaOptions sroa_options = { 0 };
             checked = ir_optimize_sroa(&function, &output, &scratch, sroa_options, &sroa);
             ir_test_expect(&tally, checked.error == IR_ERROR_UNSUPPORTED && sroa.function.instruction_count == 123 && output.length == 0 && scratch.length == 0,
                            "SROA refuses unsupported SIMD rather than splitting wide values as unrelated scalars");

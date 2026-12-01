@@ -20,6 +20,16 @@ requirements. [Command index](README.md).
   atoms' rooms (`RuntimePiece.atom_room`), never their records. `snapshot_test.c` holds its tests (`main.c` includes it;
   `./build/compiler test-snapshot` runs them) and `snapshot_benchmark.c`
   provides `benchmark-snapshot`.
+
+Format 9 keeps each piece's 24 binding columns, names and atom bytes in one
+contiguous packet, with the crt objects first and the archive members in
+their existing order. The directory bounds every packet and its record
+ranges before any packet is read. Binding checks the packet's hash, then
+constructs one `RuntimePieceView` for the join; its columns retain the
+runtime's global ids. Whole 512-byte strides of the hash use eight AES
+accumulators, with bounded masked loads for the tail. The full columns that
+binding never reads remain outside the packets and their hashes.
+
 ## Snapshot tests
 
 `./build/compiler test-snapshot [--seed N] [--functions N] [--directory PATH]
@@ -41,25 +51,32 @@ shared library's, in a directory of its own under `--directory` (`TMPDIR` or
   references (with the members they load) and COMDAT groups and its global
   names' members, for the static PIE's (`runtime_import_static_pie`), and
   for the shared library's (`runtime_import_shared`), its start object's
-  piece empty;
+  piece empty, and for the position-dependent executable's
+  (`runtime_import_kind(RUNTIME_KIND_NO_PIE)`: `crt1.o`, `crtbegin.o` and
+  `crtend.o` with the dynamic PIE's libraries);
 - links, static links and static PIE links: test-link's two sets that call
   libc and a program of `--functions` workers (2,000 by default), bound by
   both of binding's paths against the imported runtime and against a loaded
-  one, and against the loaded one again over a dirty arena (test-bind's, with
-  the pattern left in `Bind.symbols`): the same links and bindings, written as
+  one, and against the loaded one again over a dirty arena (test-bind's):
+  the same links and bindings, written as
   dynamic PIEs, or against the static runtime as static executables and
   against the static PIE's as static PIEs, by 1 and 8 lanes into the same
-  bytes, which run; and test-bind's loader case bound both ways too, the
-  loaded runtime's PIE running with its status (11);
+  bytes, which run; bound against the loaded one borrowing its atoms' bytes
+  (`bind_begin_borrowed`, the driver's): the same link, its runtime atoms in
+  the mapping, written with the mapping as `ExecutableOptions.borrowed` into
+  the same bytes, the mapping unchanged; and test-bind's loader case bound
+  both ways too, the loaded runtime's PIE running with its status (11);
 - opening: `runtime_open` in a directory two levels below one that exists,
   which it makes private: imported and written, then loaded; with no
   directory, or without an identity, imported and nothing written; and where
   the directory can't be made, the runtime still imported, the failure named;
-- kinds: `runtime_open_static`, `runtime_open_static_pie` and
-  `runtime_open_shared`, each imported and written, then loaded, with its
-  kind's records; the dynamic runtime's snapshot beside them, the four
-  (`runtime.snapshot`, `runtime-static.snapshot`,
-  `runtime-static-pie.snapshot` and `runtime-shared.snapshot`) the
+- kinds: `runtime_open_static`, `runtime_open_static_pie`,
+  `runtime_open_shared` and the position-dependent executable's
+  (`RUNTIME_KIND_NO_PIE`, `-no-pie`'s: #1503) through `runtime_open_as`,
+  each imported and written, then loaded, with its kind's records; the
+  dynamic runtime's snapshot beside them, the five (`runtime.snapshot`,
+  `runtime-static.snapshot`, `runtime-static-pie.snapshot`,
+  `runtime-shared.snapshot` and `runtime-no-pie.snapshot`) the
   directory's only files; each kind's snapshot loaded as each other kind,
   stale; and each kind's snapshot renamed to the next kind's name in turn,
   stale there, imported again and written over;
@@ -80,16 +97,20 @@ shared library's, in a directory of its own under `--directory` (`TMPDIR` or
   invalid, and so must 17 whose header was changed and then rehashed
   (another version or magic, a region misaligned, running or starting past
   the end or of the wrong size, counts out of range, more crt objects'
-  records than a table has, the members' names placed before the crt
-  objects' end, the directory ending before its last region, a path string
+  records than a table has, the names run too short, the directory ending
+  before its last region, a path string
   whose offset or length leaves the strings region), which only the
-  header's own checks catch, and a probe path edited the same way;
+  header's own checks catch, and a probe path edited the same way. Ten
+  rehashed directories with invalid packet offsets or record ranges must
+  also be invalid before any packet is read: misaligned, decreasing or
+  out-of-range offsets, a packet too short for its columns, gaps between
+  record ranges, and counts beyond the tables or short of their ends;
   `runtime_open` must replace them with the kind's runtime; a directory and
   a FIFO at the snapshot's path must neither block a link (run in a child
   under an alarm) nor fail it, the FIFO replaced and the directory left with
   nothing beside it;
 - damaged pieces, of each kind's snapshot: a byte of the pieces' records
-  changed at 171 offsets (at each 1/61 of them, and the first and last of
+  changed at sampled offsets (at each 1/61 of them, and the first and last of
   each of their regions), each copy of which must load with every piece
   current but the one whose records hold the byte, by the test's own reading
   of the layout (none for a byte of padding or of a column no piece's hash
@@ -101,6 +122,11 @@ shared library's, in a directory of its own under `--directory` (`TMPDIR` or
   `BIND_ERROR_SNAPSHOT`, and a member it doesn't join must bind as against
   the whole snapshot. After a failure, `snapshot_discard` and `runtime_open`
   import the runtime and write a snapshot that loads;
+- packet boundaries: changing the first or last byte of every nonempty
+  packet, including its padding, invalidates that piece alone and leaves
+  its neighbors current. Hashes of lengths 0 through 1,025, 4,095 and 4,096
+  match at different addresses, including immediately before an unreadable
+  page, and detect changed first and last bytes;
 - concurrency: eight processes opening the runtime at once in an empty
   directory must each get it and leave one snapshot, which loads, and no other
   file;

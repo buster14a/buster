@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Source-ordered GCC visibility state. Retained records own syntax diagnostics and the state after each directive;
-// declarations sample that immutable history. Object visibility is retained only when a pragma/attribute needs it.
+// declarations sample that immutable history. Pragmas and attributes supply object_visibility. __private_extern__
+// supplies its own declaration and definition state (check_input_visibility_private).
 
 typedef struct CheckInputVisibilityPragma CheckInputVisibilityPragma;
 struct CheckInputVisibilityPragma
@@ -286,6 +287,64 @@ static bool check_input_visibility_pragmas(CheckInputReader* reader, uint8_t* ha
     return valid;
 }
 
+// The __private_extern__ state (CheckInput.private_visibility, BUSTER_CHECK_PRIVATE_*) of the entity of `token`, a
+// linked declaration that says __private_extern__ if `private_extern` (#1447). The unit's first __private_extern__
+// declaration makes the column. A definition saying __private_extern__ is hidden, and so is a variable's declaration saying no
+// storage class after any of its entity's that did (`__private_extern__ int x; int x = 1;`, also after an extern one or a
+// block's), but neither a function's (`__private_extern__ int f(void); int f(void) {...}` defines a default f) nor an
+// extern one (`extern int x = 1;`); the declaration that defines the entity decides (a body, an initialized declaration,
+// else the last tentative definition, `int x; __private_extern__ int x;`'s first).
+static void check_input_visibility_private(CheckInputReader* reader, uint32_t token, bool private_extern)
+{
+    CheckInput* input = reader->output;
+    const uint64_t count = (uint64_t)reader->parser->tokens.count + 1;
+    if (input->private_visibility == NULL)
+    {
+        input->private_visibility = BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint8_t, count);
+        input->resource |= input->private_visibility == NULL;
+        if (input->private_visibility != NULL)
+        {
+            memset(input->private_visibility, 0, count);
+        }
+    }
+    if (input->private_visibility != NULL)
+    {
+        const uint32_t object = reader->objects[token];
+        uint8_t state = input->private_visibility[object];
+        const bool seen = (state & BUSTER_CHECK_PRIVATE_SEEN) != 0;
+        const bool function = reader->declaration_kinds[token] == C_BINDING_FUNCTION;
+        const bool hidden = private_extern || (!function && seen && !check_input_redeclaration_extern(reader->parser, token));
+        // (A declaration's definition origin is the entity's definition's, once it has one: a tentative definition after
+        // it, as `int x = 1; __private_extern__ int x; int x;`'s last, doesn't decide.)
+        const bool defines = reader->definition_origins[token] == token + 1;
+        const bool tentative = check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_TENTATIVE) && reader->definition_origins[token] == 0;
+        state |= private_extern ? BUSTER_CHECK_PRIVATE_SEEN : 0;
+        if (defines || tentative)
+        {
+            state = (uint8_t)(state & ~BUSTER_CHECK_PRIVATE_HIDDEN);
+            state |= hidden ? BUSTER_CHECK_PRIVATE_HIDDEN : 0;
+        }
+        input->private_visibility[object] = state;
+        input->private_visibility[token + 1] |= private_extern ? BUSTER_CHECK_PRIVATE_DECL : 0;
+    }
+}
+
+// Pragmas from later declarations can affect tentative or deferred definitions. An external definition emitted
+// when parsed already has its symbol's visibility. The definition's inline flags include earlier file-scope
+// declarations that make it external under C99.
+static bool check_input_visibility_definition_emitted(const CheckInputReader* reader, uint32_t token)
+{
+    const uint32_t definition = reader->definition_origins[token];
+    if (definition == 0 || definition == token + 1)
+    {
+        return false;
+    }
+    const CheckInput* input = reader->output;
+    const uint8_t flags = input->function_flags != NULL ? input->function_flags[definition - 1] : 0;
+    return (flags & (CHECK_INPUT_FUNCTION_INLINE | CHECK_INPUT_FUNCTION_EXTERNAL_DEFINITION)) != CHECK_INPUT_FUNCTION_INLINE ||
+           (BUSTER_CHECK_RARE(reader, declaration_flags, definition - 1) & BUSTER_CHECK_DECLARATION_GNU_INLINE) != 0;
+}
+
 static void check_input_visibility_declare(CheckInputReader* reader, uint32_t token, uint32_t point)
 {
     const CheckInputVisibilityPragmas* history = reader->output->visibility_pragmas;
@@ -304,7 +363,8 @@ static void check_input_visibility_declare(CheckInputReader* reader, uint32_t to
         }
     }
     const bool private_extern = BUSTER_CHECK_RARE(reader, declaration_storage, token) == C_NAME_PRIVATE_EXTERN;
-    uint8_t visibility = private_extern ? 3 : low != 0 ? history->records[low - 1].after : 0;
+    const uint8_t pushed = low != 0 ? history->records[low - 1].after : 0;
+    uint8_t visibility = pushed != 0 && !check_input_visibility_definition_emitted(reader, token) ? pushed : 0;
     const CheckInputAttributes* attributes = check_sparse_wide_present(reader->output->attributes) ? check_input_attributes_at(reader->output, token) : NULL;
     bool explicit_visibility = false;
     for (uint32_t a = 0; attributes != NULL && a < attributes->count; a += 1)
@@ -317,9 +377,17 @@ static void check_input_visibility_declare(CheckInputReader* reader, uint32_t to
         }
     }
     const uint32_t object = reader->objects[token];
-    const bool publish = check_input_linkage(reader->declaration_bits, token) == 2 && object != 0 && object <= reader->parser->tokens.count && visibility != 0;
+    const bool linked = check_input_linkage(reader->declaration_bits, token) == 2 && object != 0 && object <= reader->parser->tokens.count;
+    const bool publish = linked && visibility != 0;
+    // From the unit's first __private_extern__ declaration on, every linked declaration has its say in its entity's
+    // __private_extern__ state (check_input_visibility_private), a lane's too (a lane copies the top level's column).
+    const bool private_state = linked && (private_extern || reader->output->private_visibility != NULL);
     // Linked declarations may otherwise merge in a lane, but symbol visibility is source-ordered shared state.
-    check_input_lane_refuse(reader, reader->lane && publish, "a body's linked declaration needs source-order visibility");
+    check_input_lane_refuse(reader, reader->lane && (publish || private_state), "a body's linked declaration needs source-order visibility");
+    if (!reader->lane && private_state && !reader->output->resource)
+    {
+        check_input_visibility_private(reader, token, private_extern);
+    }
     if (!reader->lane && publish)
     {
         if (reader->output->object_visibility == NULL)

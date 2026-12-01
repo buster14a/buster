@@ -2,8 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Git/toolchain glue for the budgeted build barrier. Measurements stay in 9700x.yml; see docs/ci-builds.md.
 set -euo pipefail
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-script="$root/tools/ci/build-benchmarks.sh"
+control=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+root=$control
+if [ "${1:-}" = --source-root ]; then
+    [ "$#" -ge 2 ]
+    root=$(cd -- "$2" && pwd)
+    shift 2
+fi
+script="$control/tools/ci/build-benchmarks.sh"
 
 cleanup()
 {
@@ -17,6 +23,15 @@ cleanup()
 }
 
 case "${1:-prepare}" in
+    config-id)
+        [ "$#" -eq 2 ]
+        # Hash both complete trees: the CMake modules and link-order data,
+        # and the code-generation tools those modules build and execute.
+        git -C "$root" ls-tree -rz "$2" -- build.sh CMakeLists.txt CMakePresets.json cmake tools/codegen \
+            tools/ci/{session-toolchain,setup-build-tools,hosted-release,install-hosted-tools}.sh tools/ci/hosted-tools.lock |
+            sha256sum | cut -d' ' -f1
+        exit 0
+        ;;
     cleanup)
         [ "$#" -eq 2 ]
         # A failed preparation may already have removed its directory.
@@ -26,16 +41,18 @@ case "${1:-prepare}" in
     compiler)
         [ "$#" -eq 4 ]
         cd -- "$2"
-        if [ "$4" = true ]; then
-            ./build.sh shifts --config Release --jobs "${BUSTER_BUILD_JOBS:?}" "$3" main_unit_checker.c 0 1088 2112 3136
-        else
-            ./build.sh --config Release --jobs "${BUSTER_BUILD_JOBS:?}"
-        fi
+        case "$4" in
+            checker) ./build.sh shifts --checker-placements --config Release --jobs "${BUSTER_BUILD_JOBS:?}" "$3" main_unit_checker.c 0 16 32 48 ;;
+            legacy) ./build.sh shifts --config Release --jobs "${BUSTER_BUILD_JOBS:?}" "$3" main_unit_checker.c 0 1088 2112 3136 ;;
+            none) ./build.sh --config Release --jobs "${BUSTER_BUILD_JOBS:?}" ;;
+            *) exit 2 ;;
+        esac
         exit 0
         ;;
     oracle)
         [ "$#" -eq 2 ]
-        cd -- "$root"
+        # A requested run builds the reviewed candidate with a pinned controller's oracle and supervisor.
+        cd -- "$control"
         # The official libclang-cpp includes LLVM's dependencies.
         flags=$(llvm-config --cxxflags --ldflags)
         read -r -a flags_array <<< "${flags//$'\n'/ }"
@@ -44,7 +61,7 @@ case "${1:-prepare}" in
         exit 0
         ;;
     prepare) [ "$#" -le 1 ] ;;
-    *) echo "usage: build-benchmarks.sh [prepare|cleanup DIRECTORY]" >&2; exit 2 ;;
+    *) echo "usage: build-benchmarks.sh [--source-root DIR] [prepare|cleanup DIRECTORY|config-id COMMIT]" >&2; exit 2 ;;
 esac
 
 cd -- "$root"
@@ -55,7 +72,7 @@ case "${AB_CHECKER:?}:${AB_TIER1:?}" in
 esac
 base=false
 if [ "$AB_CHECKER" = true ] || [ "$AB_TIER1" = true ]; then
-    [ "${GITHUB_EVENT_NAME:?}" = pull_request ]
+    [[ "${GITHUB_EVENT_NAME:?}" == pull_request || ( "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "${PAIRED_BASE:-}" && "$PAIRED_BASE" == "${AB_BASE_SHA:-}" ) ]]
     [[ "${AB_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
     base=true
 fi
@@ -86,8 +103,7 @@ trap 'interrupted 143' TERM
 trap 'interrupted 129' HUP
 # Bash waits for the supervisor as a tracked job; the supervisor forwards cancellation and reaps its build groups.
 # Do not remove their worktree from a signal trap before the supervisor has finished.
-cc -std=c17 -O2 -Wall -Wextra -Werror "$root/tools/ci/build-budget.c" -o "$directory/build-budget"
-commands=(build bash "$script" compiler "$root" "$directory/head" "$AB_CHECKER")
+cc -std=c17 -O2 -Wall -Wextra -Werror "$control/tools/ci/build-budget.c" -o "$directory/build-budget"
 if [ "$base" = true ]; then
     if ! git cat-file -e "${AB_BASE_SHA}^{commit}" 2>/dev/null; then
         GIT_TERMINAL_PROMPT=0 timeout 60s git -c credential.helper= -c http.extraHeader= fetch \
@@ -95,7 +111,21 @@ if [ "$base" = true ]; then
     fi
     git worktree add --detach "$directory/base" "$AB_BASE_SHA"
     [ "$(git -C "$directory/base" rev-parse HEAD)" = "$AB_BASE_SHA" ]
-    commands+=(::: build bash "$script" compiler "$directory/base" "$directory/main" "$AB_CHECKER")
+fi
+placements=none
+if [ "$AB_CHECKER" = true ]; then
+    if grep -q '^#   \./build\.sh shifts \[--checker-placements\]' "$root/build.sh" &&
+       grep -q '^#   \./build\.sh shifts \[--checker-placements\]' "$directory/base/build.sh"; then
+        placements=checker
+        shifts=(0 16 32 48)
+    else
+        placements=legacy
+        shifts=(0 1088 2112 3136)
+    fi
+fi
+commands=(build bash "$script" compiler "$root" "$directory/head" "$placements")
+if [ "$base" = true ]; then
+    commands+=(::: build bash "$script" compiler "$directory/base" "$directory/main" "$placements")
 fi
 oracle="$directory/preprocessor-pragma-oracle"
 commands+=(::: single bash "$script" oracle "$oracle")
@@ -108,7 +138,7 @@ test build/compiler -ef "$compiler"
 if [ "$base" = true ]; then test -x "$directory/base/build/compiler"; fi
 if [ "$AB_CHECKER" = true ]; then
     for side in main head; do
-        for shift in 0 1088 2112 3136; do test -x "$directory/$side/compiler-$shift"; done
+        for shift in "${shifts[@]}"; do test -x "$directory/$side/compiler-$shift"; done
     done
 fi
 clang -dM -E -march="$BUSTER_HOST_ARCH" -fwrapv -funsigned-char -x c /dev/null > build/predefines.h
@@ -116,4 +146,5 @@ clang -dM -E -march="$BUSTER_HOST_ARCH" -fwrapv -funsigned-char -x c /dev/null >
     printf 'BUSTER_COMPILER=%s\n' "$compiler"
     printf 'BUSTER_PPF_PRAGMA_ORACLE=%s\n' "$oracle"
     printf 'BUSTER_BENCHMARK_BUILDS=%s\n' "$directory"
+    printf 'BUSTER_CHECKER_PLACEMENTS=%s\n' "$placements"
 } >> "$GITHUB_ENV"

@@ -22,8 +22,7 @@
 //   - Substitution (check_asm_substitute): the template with each operand as GCC and clang print it in AT&T syntax: a
 //     register by the operand's size or its modifier's (b h w k q), memory as (%reg), a constant as $value, and %%, %=,
 //     %{ %| %} and {att|intel}'s first alternative. A basic asm statement's template is its text, as it is.
-//   - Assembly: asm_assemble_code's records of the text, by the checker's path (the assembler's vector path or its
-//     scalar twin), from a match index that admits every form the encoder has (an inline template's instructions are
+//   - Assembly: asm_assemble_code's records of the text (the assembler's one path since #2924), from a match index that admits every form the encoder has (an inline template's instructions are
 //     its author's to choose, as GNU as and clang's integrated assembler take any).
 //   - A template that takes a directive besides the syntax switches is one source assembled whole by asm_assemble
 //     (check_asm_unit_helper): the record helper's frame and operand loads around the template as encoded bytes, the
@@ -150,6 +149,8 @@ struct CheckAsmPlace
     uint8_t kind;
     uint8_t reg;
     uint8_t size;
+    // The original lvalue's segment, carried by accesses around the template; memory constraints remain its offsets.
+    uint8_t segment;
     bool written;
     bool read;
     // A flag output's _Atomic object, which its value is exchanged into (check_asm_helper_code).
@@ -162,6 +163,9 @@ struct CheckAsmPlace
     // The general register a flag output's name prints (#1846): the one its setcc writes after the template
     // (check_asm_helper_code's stores[1]), as clang prints the register its code sets the condition into.
     uint8_t named;
+    // A returned flag's register after the body's stores (#2144), distinct from every other returned result. The
+    // template's substituted name stays `named`; this register is used only to materialize its final condition.
+    uint8_t flag_result;
     // An x87 input whose depth another input's value takes (#1846: two operands at one depth, clang's one register),
     // which the helper doesn't load.
     bool shadowed;
@@ -182,6 +186,9 @@ struct CheckAsmPlace
     bool global;
     // A symbol operand's name (BUSTER_CHECK_ASM_SYMBOL and _SYMBOL_MEMORY, #1845).
     String8 symbol;
+    // An asm body's register output that its call row returns in its register (#2144, CheckProgramAsm.inline_result),
+    // which the body doesn't store.
+    bool returned;
 };
 
 // A label a template defines (AsmCodeLabel): its spelling, its record in its code, the helper's or the naked function's
@@ -232,6 +239,7 @@ struct CheckProgramAsm
     // The statement it plans (CheckInput.asm_statements): its index, but in a target_clones copy's plan (#2247).
     uint32_t statement;
     CheckAsmPlace* places;
+    AssemblyInline* presentation;
     const char* reason;
     String8* names;
     CheckProgramAsmLabel* labels;
@@ -246,6 +254,11 @@ struct CheckProgramAsm
     // unit of its own (atoms, symbols and fixups), which the emission publishes as a helper's code and sections.
     AsmResult unit;
     bool unit_assembled;
+    // The assembled entry atom occupies a reserved span in an asm body. Its private placement anchor travels in
+    // the label columns; emission copies the bytes at that anchor and rebases the unit's symbols and fixups there.
+    // The span includes alignment-1 spare bytes. Final layout retains only the leading padding actually needed.
+    bool inline_unit;
+    uint32_t inline_unit_size;
     bool planned;
     // A statement placed in its caller (#1059, check_asm_row): its X86 entry's row, in the output arena, which the lowering
     // gives its operands (check_lower_asm) and Tier 0 places, with no helper; 0 for a statement of a helper or of no code.
@@ -267,9 +280,13 @@ struct CheckProgramAsm
     uint32_t* inline_branches;
     uint32_t* inline_targets;
     uint32_t inline_branch_count;
-    // An asm goto's body without stores after its exits (Tier0AsmBody.exits, #2351): its exits' first record, past the
-    // template's; 0 for any other body.
+    // An asm goto's body (Tier0AsmBody.exits and goto_labels, #2351): its exits' first record, past the template's, and
+    // its labels' count; 0 for any other body.
     uint32_t inline_exits;
+    uint32_t inline_goto_labels;
+    // The first register output its body's call row returns (#2144, Tier0AsmBody.result): its operand's index plus one,
+    // 0 for none. Every returned place becomes a result, the others through the call's result projections.
+    uint32_t inline_result;
     // Whether its template returns (Tier0AsmBody.leaves).
     bool inline_leaves;
     // Whether it moves rsp's variable's input into rsp (#1846, Tier0AsmBody.stack).
@@ -318,8 +335,8 @@ struct CheckProgramAsms
     // The names the templates define and refer to, each once.
     CheckAsmName* names;
     uint32_t name_count;
-    // The most placed statements in one selected body, each of at most one machine-operation row. A lane reuses
-    // its operation table between bodies; helper and naked statements add no row to that table (#1359).
+    // The most placed operation rows and secondary asm result projections in one selected body. A lane reuses its
+    // operation table between bodies; helper and naked statements add no row to that table (#1359, #2144).
     uint32_t row_capacity;
     // The most statements in one selected body placed as asm bodies (#1839, CheckProgramAsm.inline_records), each one
     // Tier0AsmBody of its function's.
@@ -1021,6 +1038,13 @@ static bool check_asm_stores(const CheckAsmPlace* place)
     return place->written && (place->kind == BUSTER_CHECK_ASM_GENERAL || place->kind == BUSTER_CHECK_ASM_VECTOR);
 }
 
+// Every store form selected below has the encoder's FS, GS and SS variants. The operand block and frame remain flat;
+// only the store through the original output's address takes its override.
+static uint16_t check_asm_store_form(const CheckAsmPlace* place, uint32_t form)
+{
+    return (uint16_t)(form + (uint32_t)place->segment * X86_FORM_COUNT);
+}
+
 // Whether the helper loads x87 operand `place` onto the stack before the template (an input's value, a matching input's,
 // a `+` operand's), and whether it stores it after the template (an output, popped through the address its slot holds).
 static bool check_asm_x87_loads(const CheckAsmPlace* place)
@@ -1381,10 +1405,10 @@ static Tier0Code check_asm_helper_code(const CheckAsmPlace* places, uint32_t cou
                                       place->size == 2 ? (place->atomic ? X86_FORM_XCHG_RM16_R16 : X86_FORM_MOV_RM16_R16) :
                                       place->size == 4 ? (place->atomic ? X86_FORM_XCHG_RM32_R32 : X86_FORM_MOV_RM32_R32) :
                                                          (place->atomic ? X86_FORM_XCHG_RM64_R64 : X86_FORM_MOV_RM64_R64);
-                written[at++] = (X86Instruction){ .form = (uint16_t)form, .reg = stores[1], .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE };
+                written[at++] = (X86Instruction){ .form = check_asm_store_form(place, form), .reg = stores[1], .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE };
                 if (place->size == 16)
                 {
-                    written[at++] = (X86Instruction){ .form = X86_FORM_MOV_RM64_IMM32, .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 };
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, X86_FORM_MOV_RM64_IMM32), .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 };
                 }
                 written[at++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = stores[0], .rm = X86_REGISTER_RSP, .mode = BUSTER_X86_MEMORY_BASE };
             }
@@ -1404,7 +1428,7 @@ static Tier0Code check_asm_helper_code(const CheckAsmPlace* places, uint32_t cou
                                       place->size == 1 ? X86_FORM_MOV_RM8_R8 : place->size == 2 ? X86_FORM_MOV_RM16_R16 :
                                       place->size == 4 ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
                 const uint8_t reg = place->high ? (uint8_t)((4 + place->reg) | BUSTER_X86_REGISTER_HIGH_BYTE) : place->reg;
-                written[at++] = (X86Instruction){ .form = (uint16_t)form, .reg = reg, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
+                written[at++] = (X86Instruction){ .form = check_asm_store_form(place, form), .reg = reg, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
             }
         }
         // A's pairs, rax and rdx through their addresses.
@@ -1415,8 +1439,8 @@ static Tier0Code check_asm_helper_code(const CheckAsmPlace* places, uint32_t cou
             {
                 written[at++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = stores[1], .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE,
                                                   .displacement = (int32_t)place->slot };
-                written[at++] = (X86Instruction){ .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_RAX, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
-                written[at++] = (X86Instruction){ .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_RDX, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 };
+                written[at++] = (X86Instruction){ .form = check_asm_store_form(place, X86_FORM_MOV_RM64_R64), .reg = X86_REGISTER_RAX, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
+                written[at++] = (X86Instruction){ .form = check_asm_store_form(place, X86_FORM_MOV_RM64_R64), .reg = X86_REGISTER_RDX, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 };
             }
         }
         // The MMX outputs, through their addresses: movq's 8 bytes or movd's 4, and a narrower value's bytes through the
@@ -1435,18 +1459,18 @@ static Tier0Code check_asm_helper_code(const CheckAsmPlace* places, uint32_t cou
                     const uint32_t store = place->size == 1 ? X86_FORM_MOV_RM8_R8 : place->size == 2 ? X86_FORM_MOV_RM16_R16 :
                                            place->size == 4 ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
                     written[at++] = (X86Instruction){ .form = (uint16_t)move, .reg = stores[0], .rm = place->reg, .mode = BUSTER_X86_REGISTER_DIRECT };
-                    written[at++] = (X86Instruction){ .form = (uint16_t)store, .reg = stores[0], .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, store), .reg = stores[0], .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
                     written[at++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = stores[0], .rm = X86_REGISTER_RSP, .mode = BUSTER_X86_MEMORY_BASE };
                 }
                 else if (place->size == 8 || place->size == 4)
                 {
-                    written[at++] = (X86Instruction){ .form = place->size == 8 ? X86_FORM_MOVQ_M64_MM : X86_FORM_MOVD_RM32_MM, .reg = place->reg, .rm = stores[1],
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, place->size == 8 ? X86_FORM_MOVQ_M64_MM : X86_FORM_MOVD_RM32_MM), .reg = place->reg, .rm = stores[1],
                                                       .mode = BUSTER_X86_MEMORY_BASE };
                 }
                 else
                 {
                     written[at++] = (X86Instruction){ .form = X86_FORM_MOVD_RM32_MM, .reg = place->reg, .rm = stores[0], .mode = BUSTER_X86_REGISTER_DIRECT };
-                    written[at++] = (X86Instruction){ .form = place->size == 1 ? X86_FORM_MOV_RM8_R8 : X86_FORM_MOV_RM16_R16, .reg = stores[0], .rm = stores[1],
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, place->size == 1 ? X86_FORM_MOV_RM8_R8 : X86_FORM_MOV_RM16_R16), .reg = stores[0], .rm = stores[1],
                                                       .mode = BUSTER_X86_MEMORY_BASE };
                     written[at++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = stores[0], .rm = X86_REGISTER_RSP, .mode = BUSTER_X86_MEMORY_BASE };
                 }
@@ -1474,7 +1498,7 @@ static Tier0Code check_asm_helper_code(const CheckAsmPlace* places, uint32_t cou
                     written[at++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = stores[1], .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE,
                                                       .displacement = (int32_t)place->slot };
                     const uint32_t form = place->size == 4 ? X86_FORM_FSTP_M32 : place->size == 8 ? X86_FORM_FSTP_M64 : X86_FORM_FSTP_M80;
-                    written[at++] = (X86Instruction){ .form = (uint16_t)form, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, form), .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
                 }
             }
         }
@@ -1509,6 +1533,38 @@ static Tier0Code check_asm_helper_code(const CheckAsmPlace* places, uint32_t cou
         };
     }
     return result;
+}
+
+// The register holding a scalar asm result, in Tier 0's register-mask layout. Flags are materialized after the other
+// stores, when their registers are no longer needed for the template's inputs or the stores' addresses.
+static uint32_t check_asm_result_register(const CheckAsmPlace* place)
+{
+    return place->kind == BUSTER_CHECK_ASM_VECTOR ? BUSTER_TIER0_XMM(place->reg) :
+           place->kind == BUSTER_CHECK_ASM_FLAG ? place->flag_result : place->reg;
+}
+
+// Whether asm body output `place` (operand k of `statement`) may be its call row's result (#2144): a scalar register's
+// 4 or 8 bytes, not a high byte's, A's widened one or a register variable's (global or explicit), whose
+// lvalue is an automatic object named by itself and not volatile, so that the lowering stores the row's result into the object's local (SET_LOCAL), with
+// no address in the block and no store in the body.
+static bool check_asm_returnable(const CheckProgram* program, const CheckInputAsm* statement, const CheckAsmPlace* place, uint32_t k)
+{
+    const CheckStream* stream = program->stream;
+    const uint32_t node = statement->operands[k].node;
+    const bool named = node < stream->count && program->input->graph.ops[node] == CHECK_OP_VALUE;
+    const uint32_t object = named ? check_stream_value(stream, node).object : 0;
+    const CheckValue value = named ? check_stream_value(stream, node) : (CheckValue){ 0 };
+    const uint8_t kind = check_action_kind(program->types, place->type);
+    uint32_t width = 0;
+    bool is_signed = false;
+    const bool integer = check_action_integer_type(program->types, place->type, &width, &is_signed) || kind == BUSTER_TYPE_KIND_POINTER;
+    const bool floating = kind == BUSTER_TYPE_KIND_FLOATING;
+    const bool scalar = ((place->kind == BUSTER_CHECK_ASM_GENERAL || place->kind == BUSTER_CHECK_ASM_FLAG) && integer) ||
+                        (place->kind == BUSTER_CHECK_ASM_VECTOR && place->reg < 16 && floating);
+    const bool atomic = named && check_action_kind(program->types, check_stream_type(stream, node)) == BUSTER_TYPE_KIND_ATOMIC;
+    return scalar && place->written && !place->high && !place->global && !place->atomic && !atomic && !place->packed && !place->m64 &&
+           !place->wide && (place->size == 4 || place->size == 8) && named && object != 0 && object < program->object_count && program->object_symbols[object] == 0 &&
+           (value.flags & BUSTER_CHECK_REGISTER) == 0 && (check_stream_flags(stream, node) & BUSTER_CHECK_VOLATILE_PART) == 0;
 }
 
 // The records of a statement placed in its caller as an asm body (#1839, Tier0AsmBody): the helper's
@@ -1648,7 +1704,7 @@ static uint32_t check_asm_inline_code(const CheckAsmPlace* places, uint32_t coun
         for (uint32_t k = 0; k < count; k += 1)
         {
             const CheckAsmPlace* place = places + k;
-            if (check_asm_flag_stores(place))
+            if (check_asm_flag_stores(place) && !place->returned)
             {
                 written[at++] = (X86Instruction){ .form = tier0_setcc[place->reg & 15], .rm = stores[1], .mode = BUSTER_X86_REGISTER_DIRECT };
                 written[at++] = (X86Instruction){ .form = X86_FORM_MOVZX_R32_RM8, .reg = stores[1], .rm = stores[1], .mode = BUSTER_X86_REGISTER_DIRECT };
@@ -1658,17 +1714,17 @@ static uint32_t check_asm_inline_code(const CheckAsmPlace* places, uint32_t coun
                                       place->size == 2 ? (place->atomic ? X86_FORM_XCHG_RM16_R16 : X86_FORM_MOV_RM16_R16) :
                                       place->size == 4 ? (place->atomic ? X86_FORM_XCHG_RM32_R32 : X86_FORM_MOV_RM32_R32) :
                                                          (place->atomic ? X86_FORM_XCHG_RM64_R64 : X86_FORM_MOV_RM64_R64);
-                written[at++] = (X86Instruction){ .form = (uint16_t)form, .reg = stores[1], .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE };
+                written[at++] = (X86Instruction){ .form = check_asm_store_form(place, form), .reg = stores[1], .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE };
                 if (place->size == 16)
                 {
-                    written[at++] = (X86Instruction){ .form = X86_FORM_MOV_RM64_IMM32, .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 };
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, X86_FORM_MOV_RM64_IMM32), .rm = stores[0], .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 };
                 }
             }
         }
         for (uint32_t k = 0; k < count; k += 1)
         {
             const CheckAsmPlace* place = places + k;
-            if (check_asm_stores(place))
+            if (check_asm_stores(place) && !place->returned)
             {
                 written[at++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = stores[1], .rm = BUSTER_TIER0_ASM_BLOCK, .mode = BUSTER_X86_MEMORY_BASE,
                                                   .displacement = (int32_t)place->slot };
@@ -1680,7 +1736,7 @@ static uint32_t check_asm_inline_code(const CheckAsmPlace* places, uint32_t coun
                                       place->size == 1 ? X86_FORM_MOV_RM8_R8 : place->size == 2 ? X86_FORM_MOV_RM16_R16 :
                                       place->size == 4 ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
                 const uint8_t reg = place->high ? (uint8_t)((4 + place->reg) | BUSTER_X86_REGISTER_HIGH_BYTE) : place->reg;
-                written[at++] = (X86Instruction){ .form = (uint16_t)form, .reg = reg, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
+                written[at++] = (X86Instruction){ .form = check_asm_store_form(place, form), .reg = reg, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
             }
         }
         // A's pairs, rax and rdx through their addresses; then the MMX and opmask outputs (#1846), as the helper stores
@@ -1692,8 +1748,8 @@ static uint32_t check_asm_inline_code(const CheckAsmPlace* places, uint32_t coun
             {
                 written[at++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = stores[1], .rm = BUSTER_TIER0_ASM_BLOCK, .mode = BUSTER_X86_MEMORY_BASE,
                                                   .displacement = (int32_t)place->slot };
-                written[at++] = (X86Instruction){ .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_RAX, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
-                written[at++] = (X86Instruction){ .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_RDX, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 };
+                written[at++] = (X86Instruction){ .form = check_asm_store_form(place, X86_FORM_MOV_RM64_R64), .reg = X86_REGISTER_RAX, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
+                written[at++] = (X86Instruction){ .form = check_asm_store_form(place, X86_FORM_MOV_RM64_R64), .reg = X86_REGISTER_RDX, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 };
             }
         }
         for (uint32_t k = 0; k < count; k += 1)
@@ -1709,17 +1765,17 @@ static uint32_t check_asm_inline_code(const CheckAsmPlace* places, uint32_t coun
                 {
                     const uint32_t move = place->size <= 2 ? X86_FORM_KMOVW_R32_K : place->size == 4 ? X86_FORM_KMOVD_R32_K : X86_FORM_KMOVQ_R64_K;
                     written[at++] = (X86Instruction){ .form = (uint16_t)move, .reg = stores[0], .rm = place->reg, .mode = BUSTER_X86_REGISTER_DIRECT };
-                    written[at++] = (X86Instruction){ .form = (uint16_t)store, .reg = stores[0], .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, store), .reg = stores[0], .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
                 }
                 else if (place->size == 8 || place->size == 4)
                 {
-                    written[at++] = (X86Instruction){ .form = place->size == 8 ? X86_FORM_MOVQ_M64_MM : X86_FORM_MOVD_RM32_MM, .reg = place->reg, .rm = stores[1],
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, place->size == 8 ? X86_FORM_MOVQ_M64_MM : X86_FORM_MOVD_RM32_MM), .reg = place->reg, .rm = stores[1],
                                                       .mode = BUSTER_X86_MEMORY_BASE };
                 }
                 else
                 {
                     written[at++] = (X86Instruction){ .form = X86_FORM_MOVD_RM32_MM, .reg = place->reg, .rm = stores[0], .mode = BUSTER_X86_REGISTER_DIRECT };
-                    written[at++] = (X86Instruction){ .form = (uint16_t)store, .reg = stores[0], .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, store), .reg = stores[0], .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
                 }
             }
         }
@@ -1743,7 +1799,7 @@ static uint32_t check_asm_inline_code(const CheckAsmPlace* places, uint32_t coun
                     written[at++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = stores[1], .rm = BUSTER_TIER0_ASM_BLOCK, .mode = BUSTER_X86_MEMORY_BASE,
                                                       .displacement = (int32_t)place->slot };
                     const uint32_t form = place->size == 4 ? X86_FORM_FSTP_M32 : place->size == 8 ? X86_FORM_FSTP_M64 : X86_FORM_FSTP_M80;
-                    written[at++] = (X86Instruction){ .form = (uint16_t)form, .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
+                    written[at++] = (X86Instruction){ .form = check_asm_store_form(place, form), .rm = stores[1], .mode = BUSTER_X86_MEMORY_BASE };
                 }
             }
         }
@@ -1754,6 +1810,17 @@ static uint32_t check_asm_inline_code(const CheckAsmPlace* places, uint32_t coun
         if (labels != 0)
         {
             written[at++] = (X86Instruction){ .form = X86_FORM_MOV_R32_RM32, .reg = X86_REGISTER_RAX, .rm = exit, .mode = BUSTER_X86_REGISTER_DIRECT };
+        }
+    }
+    // The stores above preserve the template's integer flags. Materialize returned flags last, into distinct
+    // registers that no other returned output uses. A result body has no goto exit.
+    for (uint32_t k = 0; written != NULL && k < count; k += 1)
+    {
+        const CheckAsmPlace* place = places + k;
+        if (check_asm_flag_stores(place) && place->returned)
+        {
+            written[at++] = (X86Instruction){ .form = tier0_setcc[place->reg & 15], .rm = place->flag_result, .mode = BUSTER_X86_REGISTER_DIRECT };
+            written[at++] = (X86Instruction){ .form = X86_FORM_MOVZX_R32_RM8, .reg = place->flag_result, .rm = place->flag_result, .mode = BUSTER_X86_REGISTER_DIRECT };
         }
     }
     *records = written;
@@ -1769,7 +1836,8 @@ static bool check_asm_return(uint32_t form)
 
 // The forms common in inline assembly that x86_semantics.c gives only its conservative record (every register, unknown
 // control), with the registers each writes, as the instruction set's references define them: none touches the stack,
-// and each returns to the next instruction (syscall through the kernel). A form of neither keeps its statement's helper.
+// and each returns to the next instruction (syscall through the kernel) but hlt, which faults in user mode and never
+// returns. A form of neither keeps its statement's helper.
 typedef struct CheckAsmImplicit CheckAsmImplicit;
 struct CheckAsmImplicit
 {
@@ -1800,6 +1868,9 @@ static const CheckAsmImplicit check_asm_implicit[] = {
     { X86_FORM_EMMS, 0 },
     { X86_FORM_CLFLUSH_M8, 0 },
     { X86_FORM_SERIALIZE, 0 },
+    // hlt writes nothing: in user mode it faults (#GP, delivered as SIGSEGV), which is what musl's a_crash wants of it
+    // (#2351's survey: the only form of the corpora's templates whose effects kept its helper).
+    { X86_FORM_HLT, 0 },
     { X86_FORM_XSETBV, 0 },
     { X86_FORM_VZEROUPPER, BUSTER_TIER0_XMM_ALL },
     { X86_FORM_VZEROALL, BUSTER_TIER0_XMM_ALL },
@@ -1896,7 +1967,7 @@ static uint32_t check_asm_inline_touched(const CheckAsmPlace* places, uint32_t c
         uint64_t writes = 0;
         // With the opmask registers it reads and writes: a record that names one otherwise resolves as everything.
         uint16_t opmasks = 0;
-        x86_instruction_effects_opmasks_scalar(record, &reads, &writes, &opmasks);
+        x86_instructions_effects_opmasks(record, 1, &reads, &writes, &opmasks);
         opmask_writes |= (uint32_t)opmasks >> 8;
         if (effects->operation == X86_OPERATION_NONE)
         {
@@ -2012,13 +2083,15 @@ static void check_asm_unit_number(Arena* output, int64_t value, bool* valid)
 }
 
 // Records `records[0, count)` as the bytes they encode, a `.byte` line of them each (check_asm_unit_helper).
-static void check_asm_unit_records(Arena* output, const X86Instruction* records, uint32_t count, bool* valid)
+static uint32_t check_asm_unit_records(Arena* output, const X86Instruction* records, uint32_t count, bool* valid)
 {
+    uint32_t size = 0;
     for (uint32_t r = 0; *valid && r < count; r += 1)
     {
         uint8_t bytes[BUSTER_X86_ENCODER_CAPACITY(1)];
         const int64_t length = x86_encode(records + r, 1, bytes, sizeof(bytes), 0, 0);
         *valid = length > 0 && length <= 15;
+        size += *valid ? (uint32_t)length : 0;
         check_asm_unit_text(output, ".byte ", valid);
         for (int64_t b = 0; *valid && b < length; b += 1)
         {
@@ -2026,6 +2099,7 @@ static void check_asm_unit_records(Arena* output, const X86Instruction* records,
             check_asm_unit_text(output, b + 1 < length ? "," : "\n", valid);
         }
     }
+    return size;
 }
 
 // `.Lbuster_goto_S_` and its label's number, or `tail` for the exits' common tail.
@@ -2053,7 +2127,8 @@ static void check_asm_unit_goto(Arena* output, uint32_t statement, uint32_t labe
 // MMX, opmask, pair and x87 outputs' stores, the x87 pops, the exit into eax, and the epilogue. Its code is its default
 // text section's atom, at AsmResult.entry_atom. A failure keeps nothing.
 static AsmResult check_asm_unit_helper(const CheckAsmPlace* places, uint32_t count, const uint8_t stores[2], bool block, uint32_t saved, uint32_t pops, uint32_t statement,
-                                       uint32_t labels, uint8_t exit, String8 text, const X86MatchIndex* index, bool scalar, Arena* output, Arena* scratch)
+                                       uint32_t labels, uint8_t exit, String8 text, const X86MatchIndex* index, AssemblyInline* presentation, bool keep_records,
+                                       Arena* output, Arena* scratch)
 {
     const uint64_t mark = output->length;
     const uint64_t scratch_mark = scratch->length;
@@ -2062,7 +2137,11 @@ static AsmResult check_asm_unit_helper(const CheckAsmPlace* places, uint32_t cou
     const Tier0Code code = check_asm_helper_code(places, count, &empty, saved, stores, block, pops, 0, 0, labels, exit, &first, scratch);
     bool valid = code.error == TIER0_OK;
     check_asm_unit_text(output, ".att_syntax prefix\n", &valid);
-    check_asm_unit_records(output, code.records, valid ? first : 0, &valid);
+    const uint32_t prefix = check_asm_unit_records(output, code.records, valid ? first : 0, &valid);
+    if (presentation != NULL)
+    {
+        presentation->offset = prefix;
+    }
     check_asm_unit_bytes(output, text.pointer, text.length, &valid);
     // The template may have left another syntax or another section behind; the helper's stores and epilogue are its own
     // default text section's.
@@ -2100,7 +2179,7 @@ static AsmResult check_asm_unit_helper(const CheckAsmPlace* places, uint32_t cou
     check_asm_unit_records(output, valid ? code.records + first + exits : 0, valid ? code.count - first - exits : 0, &valid);
     const uint64_t length = output->length - mark;
     AsmResult result = valid ? asm_assemble((String8){ .pointer = (char*)output->base + mark, .length = length }, index,
-                                            (AsmOptions){ .vectorized = !BUSTER_SCALAR_PATH(scalar), .integrated = true }, output) :
+                                            (AsmOptions){ .integrated = true, .keep_records = keep_records }, output) :
                                (AsmResult){ .error = "arena exhausted placing inline assembly's unit" };
     if (result.error != 0)
     {
@@ -2109,6 +2188,148 @@ static AsmResult check_asm_unit_helper(const CheckAsmPlace* places, uint32_t cou
     }
     arena_pop_to(scratch, scratch_mark);
     return result;
+}
+
+// A directive template's bytes, without a helper's frame. Its goto labels name local exits which select the result;
+// the body's ordinary records store the outputs and move that result to eax after this unit's entry atom.
+static AsmResult check_asm_unit_body(String8 text, const X86MatchIndex* index, uint32_t statement, uint32_t labels, uint8_t exit, Arena* output, Arena* scratch)
+{
+    const uint64_t mark = scratch->length;
+    bool valid = true;
+    check_asm_unit_bytes(scratch, text.pointer, text.length, &valid);
+    check_asm_unit_text(scratch, "\n.att_syntax prefix\n.text\n", &valid);
+    for (uint32_t l = 0; labels != 0 && valid && l <= labels; l += 1)
+    {
+        if (l != 0)
+        {
+            check_asm_unit_goto(scratch, statement, l - 1, &valid);
+            check_asm_unit_text(scratch, ":\n", &valid);
+        }
+        const X86Instruction select = { .form = X86_FORM_MOV_R32_IMM32, .rm = exit, .immediate = (int32_t)l };
+        check_asm_unit_records(scratch, &select, 1, &valid);
+        if (l != labels)
+        {
+            check_asm_unit_text(scratch, "jmp ", &valid);
+            check_asm_unit_goto(scratch, statement, BUSTER_CHECK_NONE, &valid);
+            check_asm_unit_text(scratch, "\n", &valid);
+        }
+    }
+    if (labels != 0)
+    {
+        check_asm_unit_goto(scratch, statement, BUSTER_CHECK_NONE, &valid);
+        check_asm_unit_text(scratch, ":\n", &valid);
+    }
+    const uint64_t length = scratch->length - mark;
+    char* source = valid ? arena_push(output, length, 1) : NULL;
+    if (source != NULL)
+    {
+        memcpy(source, scratch->base + mark, length);
+    }
+    const AsmResult result = source != NULL ? asm_assemble((String8){ .pointer = source, .length = length }, index, (AsmOptions){ .integrated = true }, output) :
+                                             (AsmResult){ .error = "arena exhausted placing inline assembly's unit" };
+    arena_pop_to(scratch, mark);
+    return result;
+}
+
+// The whole assembler already owns the directives' layout. Inspect its actual matched instructions for the same
+// register/frame contract as a record body, and reserve a byte-exact NOP span for its entry atom. The placeholders
+// are layout records only: emission replaces them with the unit's bytes before publication. Raw instruction bytes,
+// as in GNU inline assembly, rely on the statement's operand and clobber declarations.
+static bool check_asm_unit_place(CheckProgramAsm* plan, const AsmResult* unit, const CheckAsmPlace* places, uint32_t count, const uint8_t stores[2], uint32_t pops,
+                                 uint32_t taken, uint32_t vectors, uint32_t labels, uint8_t exit, bool* room, Arena* output, Arena* scratch)
+{
+    const uint64_t mark = output->length;
+    const uint64_t temporary = scratch->length;
+    const uint32_t instructions = unit->instructions;
+    AsmCode effects = { .count = instructions };
+    effects.records = instructions != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, X86Instruction, instructions) : NULL;
+    effects.branches = instructions != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, instructions) : NULL;
+    effects.targets = instructions != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, instructions) : NULL;
+    *room = instructions == 0 || (effects.records != NULL && effects.branches != NULL && effects.targets != NULL);
+    bool placed = *room && unit->entry_atom != 0 && unit->entry_atom < unit->link.atoms.count && !unit->ret_first && unit->cfi_procedures == 0 && unit->link.groups.count <= 1;
+    for (uint32_t k = 0; placed && k < count; k += 1)
+    {
+        // A held operand of a directive-only template is evaluated alone by the existing no-code path. It has no
+        // register move contract, so it must not become an operand of this body before barrier normalization.
+        placed = places[k].kind != BUSTER_CHECK_ASM_HELD;
+    }
+    for (uint32_t i = 0; placed && i < instructions; i += 1)
+    {
+        const AsmInstruction* instruction = unit->template_instructions + i;
+        effects.records[i] = instruction->record;
+        // A return or a call needs a frame/control-flow contract beyond a fall-through opaque span.
+        placed = !check_asm_return(instruction->record.form);
+        if (instruction->local_branch)
+        {
+            effects.branches[effects.branch_count] = i;
+            effects.targets[effects.branch_count++] = 0;
+        }
+    }
+    for (uint32_t a = 1; placed && a < unit->link.atoms.count; a += 1)
+    {
+        placed = unit->link.atoms.class[a] != BUSTER_LINK_CLASS_EH_FRAME;
+    }
+    uint8_t masks = 0;
+    const uint32_t touched = placed ? check_asm_inline_touched(places, count, &effects, NULL, 0, taken, vectors, &masks) : UINT32_MAX;
+    placed = placed && touched != UINT32_MAX;
+    const uint32_t atom = placed ? unit->entry_atom : 0;
+    const uint32_t alignment = placed ? unit->link.atoms.alignment_log2[atom] : 0;
+    const uint64_t size = placed ? unit->link.atoms.size[atom] : 0;
+    const uint64_t reserved = alignment < 32 ? size + (UINT64_C(1) << alignment) - 1 : UINT64_MAX;
+    placed = placed && reserved <= BUSTER_X86_ENCODER_MAX_INSTRUCTIONS;
+    X86Instruction* placeholders = placed && reserved != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, X86Instruction, reserved) : NULL;
+    *room = *room && (!placed || reserved == 0 || placeholders != NULL);
+    placed = placed && *room;
+    for (uint32_t i = 0; placed && i < reserved; i += 1)
+    {
+        placeholders[i] = (X86Instruction){ .form = X86_FORM_NOP };
+    }
+    const bool passed = check_asm_inline_passes(places, count);
+    const AsmCode span = { .records = placeholders, .count = placed ? (uint32_t)reserved : 0 };
+    X86Instruction* records = NULL;
+    uint32_t first = 0;
+    const uint32_t record_count = placed ? check_asm_inline_code(places, count, &span, stores, pops, passed, 0, exit, &records, &first, room, output) : 0;
+    // The selector is already part of the assembled unit; the stores must precede its move into eax.
+    X86Instruction* result = placed && *room && labels != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, X86Instruction, (uint64_t)record_count + 1) : NULL;
+    *room = *room && (!placed || labels == 0 || result != NULL);
+    if (result != NULL)
+    {
+        memcpy(result, records, (uint64_t)record_count * sizeof(X86Instruction));
+        result[record_count] = (X86Instruction){ .form = X86_FORM_MOV_R32_RM32, .reg = X86_REGISTER_RAX, .rm = exit };
+        records = result;
+    }
+    uint32_t* anchor = placed && *room ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, 1) : NULL;
+    uint32_t* name = placed && *room ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, 1) : NULL;
+    *room = *room && (!placed || (anchor != NULL && name != NULL));
+    placed = placed && *room;
+    if (placed)
+    {
+        *anchor = first;
+        *name = BUSTER_CHECK_NONE;
+        plan->unit = *unit;
+        plan->unit_assembled = true;
+        plan->inline_unit = true;
+        plan->inline_unit_size = (uint32_t)reserved;
+        plan->inline_records = records;
+        plan->inline_count = record_count + (labels != 0);
+        plan->inline_label_records = anchor;
+        plan->inline_label_names = name;
+        plan->inline_touched = touched | (labels != 0 ? 1u << X86_REGISTER_RAX : 0);
+        plan->inline_masks = masks;
+        plan->inline_passed = passed;
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            plan->inline_stack |= check_asm_stack(places + k) && check_asm_loads(places + k);
+        }
+        plan->helper = BUSTER_CHECK_NONE;
+        plan->inlined = true;
+    }
+    else
+    {
+        arena_pop_to(output, mark);
+    }
+    arena_pop_to(scratch, temporary);
+    return placed;
 }
 
 // Whether input `checked` is an integer constant an immediate takes (the checker's, without side effects, of an integer
@@ -2302,7 +2523,7 @@ static const uint8_t check_asm_row_registers[14] = {
 // both arenas as they were, for a statement it doesn't place, which keeps its helper; and sets `*valid` false where an
 // arena had no room, so that the plan fails for want of it rather than taking a helper the room decided.
 static bool check_asm_row(const CheckProgram* program, uint32_t s, const CheckAsmPlace* places, const CheckAsmConstraint* constraints, const X86MatchIndex* index,
-                          bool scalar, Tier0Operation* row, bool* valid, Arena* output, Arena* scratch)
+                          Tier0Operation* row, bool* valid, Arena* output, Arena* scratch)
 {
     const CheckInput* input = program->input;
     const CheckInputAsm* statement = input->asm_statements + s;
@@ -2379,7 +2600,7 @@ static bool check_asm_row(const CheckProgram* program, uint32_t s, const CheckAs
     AsmCode code = { 0 };
     if (placed)
     {
-        code = asm_assemble_code(source, index, (AsmOptions){ .vectorized = !BUSTER_SCALAR_PATH(scalar), .integrated = true }, output, scratch);
+        code = asm_assemble_code(source, index, (AsmOptions){ .integrated = true }, output, scratch);
         *valid = code.error == NULL || strstr(code.error, "arena exhausted") == NULL;
         placed = code.error == NULL && !code.directive && code.count != 0 && code.branch_count == 0 && code.reference_count == 0 && code.label_count == 0;
     }
@@ -2510,7 +2731,7 @@ static bool check_asm_row(const CheckProgram* program, uint32_t s, const CheckAs
             if (placed)
             {
                 candidate.records[candidate.record_count] = (X86Instruction){
-                    .form = (uint16_t)form,
+                    .form = check_asm_store_form(place, form),
                     .reg = sources[k],
                     .rm = (uint8_t)BUSTER_TIER0_ROLE_INTEGER(addresses[k]),
                     .mode = BUSTER_X86_MEMORY_BASE,
@@ -2529,11 +2750,53 @@ static bool check_asm_row(const CheckProgram* program, uint32_t s, const CheckAs
     return placed;
 }
 
-static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, uint32_t p, const CheckAsmCheckedOperand* operands, const X86MatchIndex* index,
-                                       const X86Target* instruction_set, bool scalar, CheckProgramAsm* plan, CheckProgramHelper* helper, Arena* output, Arena* scratch)
+// A constant extraction statement can contain an .ascii string, or a raw -> line which an
+// extraction script consumes before assembly. Only admit a complete statement: a following
+// instruction, label or section switch needs its own placement and sizing.
+static bool check_asm_marker(String8 text, bool* raw)
 {
-    (void)scalar;
+    uint64_t at = 0;
+    while (at < text.length && strchr(" \t\r\n", text.pointer[at]) != NULL && text.pointer[at] != 0)
+    {
+        at += 1;
+    }
+    *raw = text.length - at >= 2 && memcmp(text.pointer + at, "->", 2) == 0;
+    bool match = *raw;
+    if (*raw)
+    {
+        while (at < text.length && text.pointer[at] != '\n' && text.pointer[at] != '\r' && text.pointer[at] != 0)
+        {
+            at += 1;
+        }
+    }
+    else if (text.length - at > 6 && memcmp(text.pointer + at, ".ascii", 6) == 0)
+    {
+        at += 6;
+        while (at < text.length && (text.pointer[at] == ' ' || text.pointer[at] == '\t'))
+        {
+            at += 1;
+        }
+        if (at < text.length && text.pointer[at] == '"')
+        {
+            at += 1;
+            while (at < text.length && text.pointer[at] != '"' && text.pointer[at] != '\n' && text.pointer[at] != 0)
+            {
+                at += text.pointer[at] == '\\' && at + 1 < text.length ? 2 : 1;
+            }
+            match = at < text.length && text.pointer[at] == '"';
+            at += match;
+        }
+    }
+    while (at < text.length && strchr(" \t\r\n", text.pointer[at]) != NULL && text.pointer[at] != 0)
+    {
+        at += 1;
+    }
+    return match && at == text.length;
+}
 
+static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, uint32_t p, const CheckAsmCheckedOperand* operands, const X86MatchIndex* index,
+                                       const X86Target* instruction_set, CheckProgramAsm* plan, CheckProgramHelper* helper, Arena* output, Arena* scratch)
+{
     const CheckInput* input = program->input;
     const CheckInputAsm* statement = input->asm_statements + s;
     const TypeTable* types = program->types;
@@ -2600,6 +2863,7 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
             .value = BUSTER_CHECK_NONE,
             .tied = output ? BUSTER_CHECK_NONE : constraint->tied,
             .size = registered ? (uint8_t)size : 0,
+            .segment = check_program_lvalue_segment(program, checked->node),
             .written = output,
             .read = !output || (statement->operands[k].flags & CHECK_ASM_READ) != 0,
         };
@@ -2624,6 +2888,11 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
         {
             reason = "bit-fields as inline assembly operands";
         }
+        else if (output && place->segment != 0 && (value->flags & BUSTER_CHECK_VECTOR_ELEMENT) != 0 && type_conversion_operand(types, type) == BUSTER_TYPE_BOOL)
+        {
+            // A bit has no address for this store plan. It needs a read/insert/write of its containing vector.
+            reason = "inline assembly outputs to bits of boolean vectors in a segment's address space";
+        }
         else if (constraint->flag != 0)
         {
             // A flag output: the whole object written, of a size an integer store covers.
@@ -2638,6 +2907,11 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
             place->tied = BUSTER_CHECK_NONE;
             reason = !alone ? "inline assembly flag outputs with other alternatives" :
                      place->size == 0 || (place->atomic && place->size > 8) ? "inline assembly flag outputs of this size" : NULL;
+        }
+        else if (output && place->segment != 0 && !memory_only && type_kind(types, type_strip_aligned(types, type)) == BUSTER_TYPE_KIND_ATOMIC)
+        {
+            // Only flag outputs currently generate an atomic store. An ordinary output must not use a plain MOV.
+            reason = "non-flag inline assembly outputs to atomic objects in a segment's address space";
         }
         else if (variable == -2)
         {
@@ -2779,6 +3053,7 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
             place->type = BUSTER_TYPE_ULONG;
             place->m64 = true;
             place->object = output ? checked->node : check_asm_m64_object(program, checked->node);
+            place->segment = check_program_lvalue_segment(program, place->object);
         }
         else if (constraint->masks != 0 && integer && registered)
         {
@@ -3069,6 +3344,7 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
         }
     }
     // The two registers the stores take after the template: none an output's, whose value they would lose.
+    const uint32_t operand_registers = taken;
     uint8_t stores[2] = { X86_REGISTER_RAX, X86_REGISTER_RAX };
     uint32_t avoided = 1u << X86_REGISTER_RSP;
     uint32_t outputs = 0;
@@ -3121,15 +3397,58 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
     {
         reason = check_asm_substitute(statement, places, program->identifiers, p, scratch, &text, &valid);
     }
+    bool constant_marker = program->assembly_text && valid && reason == NULL && statement->output_count == 0 && statement->clobber_count == 0 && !statement->is_goto;
+    for (uint32_t k = 0; constant_marker && k < count; k += 1)
+    {
+        constant_marker = places[k].kind == BUSTER_CHECK_ASM_CONSTANT;
+    }
+    bool raw_marker = false;
+    if (constant_marker && check_asm_marker(text, &raw_marker))
+    {
+        plan->presentation = BUSTER_ARENA_PUSH_ARRAY(output, AssemblyInline, 1);
+        char* copy = arena_push(output, text.length, 1);
+        valid = plan->presentation != NULL && copy != NULL;
+        if (valid)
+        {
+            memcpy(copy, text.pointer, text.length);
+            *plan->presentation = (AssemblyInline){ .text = { .pointer = copy, .length = text.length }, .statement = p };
+        }
+    }
+    else
+    {
+        raw_marker = false;
+    }
     AsmCode code = { 0 };
     AsmResult unit = { 0 };
     bool unit_assembled = false;
     bool returns = false;
     const uint64_t code_mark = output->length;
-    if (valid && reason == NULL)
+    if (valid && reason == NULL && !raw_marker)
     {
-        code = asm_assemble_code(text, index, (AsmOptions){ .vectorized = !BUSTER_SCALAR_PATH(scalar), .integrated = true }, output, scratch);
-        if (code.error != NULL && code.directive)
+        code = asm_assemble_code(text, index, (AsmOptions){ .integrated = true }, output, scratch);
+        if (code.error != NULL && code.directive && !program->asm_helpers && !check_program_helper_forced(program, CHECK_PROGRAM_HELPER_ASM))
+        {
+            const uint32_t labels = statement->is_goto ? statement->label_count : 0;
+            const AsmResult body = check_asm_unit_body(text, index, p, labels, exit, output, scratch);
+            bool room = true;
+            const bool placed = body.error == NULL && check_asm_unit_place(plan, &body, places, count, stores, pops, taken, vectors, labels, exit, &room, output, scratch);
+            valid = room;
+            if (placed)
+            {
+                unit = body;
+                unit_assembled = true;
+                code = (AsmCode){ 0 };
+                if (plan->presentation != NULL)
+                {
+                    plan->presentation->size = (uint32_t)unit.link.atoms.size[unit.entry_atom];
+                }
+            }
+            else
+            {
+                arena_pop_to(output, code_mark);
+            }
+        }
+        if (valid && code.error != NULL && code.directive)
         {
             // A template that takes a directive besides the syntax switches is assembled by the full assembler
             // (asm_assemble). A template of alignment and section directives alone has no code: its sections and symbols
@@ -3153,7 +3472,7 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
                 }
             }
             AsmResult body = body_valid ? asm_assemble((String8){ .pointer = body_source, .length = text.length }, index,
-                                                       (AsmOptions){ .vectorized = !BUSTER_SCALAR_PATH(scalar), .integrated = true }, output) :
+                                                       (AsmOptions){ .integrated = true, .keep_records = program->assembly_text }, output) :
                                           (AsmResult){ .error = "arena exhausted placing inline assembly's unit" };
             valid = body_valid;
             // A template of directives alone has no code to call, but with x87 operands or flag outputs, whose helper
@@ -3189,9 +3508,13 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
                 // The template's own code is a helper's: discard its standalone assembly and assemble the whole helper, its
                 // frame and operand block around the template. An asm goto's labels are its jumps' targets alone.
                 const uint32_t labels = statement->is_goto ? statement->label_count : 0;
+                if (plan->presentation != NULL)
+                {
+                    plan->presentation->size = body.link.atoms.size[body.entry_atom];
+                }
                 arena_pop_to(output, body_mark);
-                unit = reason == NULL ? check_asm_unit_helper(places, count, stores, block != 0, taken & BUSTER_CHECK_ASM_CALLEE_SAVED, pops, p, labels, exit, text, index, scalar,
-                                                              output, scratch) :
+                unit = reason == NULL ? check_asm_unit_helper(places, count, stores, block != 0, taken & BUSTER_CHECK_ASM_CALLEE_SAVED, pops, p, labels, exit, text, index,
+                                                              plan->presentation, program->assembly_text, output, scratch) :
                                         (AsmResult){ .error = reason };
                 unit_assembled = unit.error == NULL;
                 reason = unit.error != NULL && strstr(unit.error, "arena exhausted") == NULL ? unit.error : NULL;
@@ -3203,12 +3526,12 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
                 reason = unit.link.atoms.class[a] == BUSTER_LINK_CLASS_EH_FRAME ? "inline assembly's CFI directives" : NULL;
             }
         }
-        else
+        else if (valid)
         {
             reason = code.error != NULL && strstr(code.error, "arena exhausted") == NULL ? code.error : NULL;
             valid = code.error == NULL || reason != NULL;
             // A label with no instruction to follow in its template is a place in the statement's function: an asm body
-            // of no records marks it (#1839), and a lowering that can't place one (Tier 1's) refuses it by name below.
+            // of no records marks it (#1839), and both lowerings carry its boundary through code emission.
             // A template that returns before any branch would leave a helper with its frame still reserved, where clang's
             // inline emission returns from the enclosing function: an asm body's return does that (#1839), and a helper's
             // is refused by name below. A template that jumps over its return (a called snippet's label) stays admitted,
@@ -3268,8 +3591,8 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
         arena_pop_to(output, code_mark);
         code = (AsmCode){ 0 };
         goto_count = 0;
-        unit = check_asm_unit_helper(places, count, stores, block != 0, taken & BUSTER_CHECK_ASM_CALLEE_SAVED, pops, p, statement->label_count, exit, text, index, scalar,
-                                     output, scratch);
+        unit = check_asm_unit_helper(places, count, stores, block != 0, taken & BUSTER_CHECK_ASM_CALLEE_SAVED, pops, p, statement->label_count, exit, text, index,
+                                     NULL, program->assembly_text, output, scratch);
         unit_assembled = unit.error == NULL;
         reason = unit.error != NULL && strstr(unit.error, "arena exhausted") == NULL ? unit.error : NULL;
         valid = unit.error == NULL || reason != NULL;
@@ -3301,24 +3624,23 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
         moved_vectors |= places[k].packed && ((barriers >> k & 1) == 0 || places[k].tied != BUSTER_CHECK_NONE);
         flagged |= places[k].kind == BUSTER_CHECK_ASM_FLAG;
     }
-    reason = valid && reason == NULL && unit_assembled && stack_named ? "explicit register variables in rsp in templates that take directives" : reason;
+    reason = valid && reason == NULL && unit_assembled && !plan->inline_unit && stack_named ? "explicit register variables in rsp in templates that take directives" : reason;
     // The MMX registers are the x87's: a statement of both (#1846, the owner's decision on #1447) loads its x87 operands
     // first and its MMX ones after, and stores the MMX outputs before the x87 ones, as clang's code orders them; what the
     // x87's stack holds after an MMX load is the template's to know, as in clang's object.
     reason = valid && reason == NULL && unit_assembled && unit.entry_code && held ? "inline assembly operands of this type in their constraint's registers" : reason;
     // The whole helper doesn't move a vector of 16 bytes or more through its address (#1846, CheckAsmPlace.packed).
-    reason = valid && reason == NULL && unit_assembled && packed_any ? "inline assembly vector operands in templates that take directives" : reason;
+    reason = valid && reason == NULL && unit_assembled && !plan->inline_unit && packed_any ? "inline assembly vector operands in templates that take directives" : reason;
     // A template of no instructions is no code at all but with x87 operands, whose helper passes their values through
     // the x87's stack as clang's code does (fld and fstp, which quiet a float's or a double's signaling NaN).
     // Only a statement whose places are all written has them to read: none with an arena that had no room for them, nor
     // past a refusal (#929's review).
     // A flag output's object is written whatever the template, as clang's code sets it after one of no instructions too, and
     // so is rsp's variable's (#1846: clang's code reads rsp after `asm("" : "=r"(sp))`), or rsp is set from its input's.
-    const bool helped = code.count != 0 || x87 || flagged || stack || moved_vectors;
+    const bool helped = code.count != 0 || x87 || flagged || stack || moved_vectors || plan->inline_unit;
     // A template of no instructions that defines a label (#1839): a place in its caller's code, an asm body of no records
-    // (but its operands' loads and stores) at which the label's symbol is defined. A body's labels keep its function on
-    // Tier 0 (the IR's body call carries none), so in a lowering for Tier 1 (CheckProgramOptions.asm_bodies) a template of
-    // instructions and labels keeps its helper, which Tier 1 calls, and only this one, which no helper places, is a body.
+    // (but its operands' loads and stores) at which the label's symbol is defined. Both lowerings retain its boundary;
+    // functions with retained names cannot be duplicated by either tier's inliner.
     const bool marked = code.count == 0 && code.label_count != 0 && !unit_assembled;
     Tier0Operation row;
     uint32_t inline_touched = 0;
@@ -3334,7 +3656,26 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
         place->kind = place->kind != BUSTER_CHECK_ASM_HELD && !barrier ? place->kind : place->written ? BUSTER_CHECK_ASM_MEMORY : BUSTER_CHECK_ASM_VECTOR;
         place->packed = place->packed && !barrier;
     }
-    if (valid && reason == NULL && unit_assembled)
+    if (valid && reason == NULL && plan->inline_unit)
+    {
+        // The whole assembler's byte span and the operand moves were placed together above.
+    }
+    else if (valid && reason == NULL && raw_marker)
+    {
+        // A zero-width asm body with one presentation anchor. Tier 0 carries the label's
+        // record through branch sizing. The emitter distinguishes it from ordinary asm names.
+        plan->inlined = true;
+        plan->inline_passed = true;
+        plan->inline_label_records = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, 1);
+        plan->inline_label_names = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, 1);
+        valid = plan->inline_label_records != NULL && plan->inline_label_names != NULL;
+        if (valid)
+        {
+            plan->inline_label_records[0] = 0;
+            // check_program_asm_names assigns the anchor its index after ordinary names.
+        }
+    }
+    else if (valid && reason == NULL && unit_assembled && !plan->inline_unit)
     {
         const bool unit_code = unit.entry_code;
         helper->code = (Tier0Code){ .error = TIER0_OK };
@@ -3361,7 +3702,7 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
     }
     else if (valid && reason == NULL && helped && !x87 && !flagged && code.count != 0 && !program->asm_helpers && !program->asm_bodies &&
              !check_program_helper_forced(program, CHECK_PROGRAM_HELPER_ASM) &&
-             check_asm_row(program, s, places, constraints, index, scalar, &row, &valid, output, scratch))
+             check_asm_row(program, s, places, constraints, index, &row, &valid, output, scratch))
     {
         // Placed in its caller (#1059): the row, and no helper. The helper's assembly is dropped.
         arena_pop_to(output, code_mark);
@@ -3373,11 +3714,14 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
         }
     }
     else if (valid && reason == NULL && (helped || marked) && !program->asm_helpers && !check_program_helper_forced(program, CHECK_PROGRAM_HELPER_ASM) &&
-             (!statement->is_goto || (!program->asm_bodies && !returns && statement->label_count != 0)) && code.reference_count == goto_count &&
-             (code.label_count == 0 || (!returns && (!program->asm_bodies || marked))) &&
-             (inline_touched = check_asm_inline_touched(places, count, &code, gotos, goto_count, taken, vectors, &inline_masks)) != UINT32_MAX)
+             (!statement->is_goto || (!returns && statement->label_count != 0)) && code.reference_count == goto_count &&
+             (code.label_count == 0 || !returns) &&
+             (inline_touched = check_asm_inline_touched(places, count, &code, gotos, goto_count, operand_registers, vectors, &inline_masks)) != UINT32_MAX &&
+             (taken & (1u << X86_REGISTER_RBP | 1u << X86_REGISTER_R15)) == 0)
     {
         // Placed in its caller as an asm body (#1839): its records run in its call row's place, with no helper.
+        const uint32_t template_touched = inline_touched;
+        inline_touched |= taken & 0xffffu & ~(1u << X86_REGISTER_RSP);
         X86Instruction* records = 0;
         // Its register operands are its call row's arguments (#1839's measurements: a load of the block's slot, which the
         // lowering stored through a register a moment before, failed store-to-load forwarding once a run), in a lowering
@@ -3388,7 +3732,56 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
         bool room = false;
         // An asm goto's (#1839's item 2): the helper's exits in the body, its exit number the call row's result.
         const uint32_t labels = statement->is_goto ? statement->label_count : 0;
+        // Scalar outputs form the call's result group (#2144). Keep a suffix of output stores: moving a named local's
+        // store past a later indirect output could otherwise reverse two writes to the same object. Memory outputs
+        // are written by the template itself and need no post-template store. Flag results take distinct registers
+        // after all other stores, preferring ones already touched. Keep the frame and Tier 1's move scratch free.
+        uint32_t result = 0;
+        uint32_t result_registers = 0;
+        uint32_t flag_registers = BUSTER_CHECK_ASM_GENERAL_ALL & ~(1u << X86_REGISTER_RBP | 1u << X86_REGISTER_R15 | 1u << X86_REGISTER_R11);
+        for (uint32_t k = 0; k < statement->output_count; k += 1)
+        {
+            flag_registers &= places[k].kind == BUSTER_CHECK_ASM_GENERAL ? ~(1u << places[k].reg) : UINT32_MAX;
+        }
+        bool suffix = passed && !statement->is_goto && !returns;
+        for (uint32_t k = statement->output_count; suffix && k-- > 0;)
+        {
+            CheckAsmPlace* place = places + k;
+            bool eligible = check_asm_returnable(program, statement, place, k);
+            if (eligible && place->kind == BUSTER_CHECK_ASM_FLAG)
+            {
+                const uint32_t available = flag_registers & ~result_registers;
+                const uint32_t preferred = available & inline_touched;
+                uint32_t used = 0;
+                const int32_t flag = check_asm_take(preferred != 0 ? preferred : available, &used);
+                eligible = flag >= 0;
+                place->flag_result = eligible ? (uint8_t)flag : place->named;
+                inline_touched |= used;
+            }
+            const uint32_t reg = check_asm_result_register(place);
+            const uint32_t bit = reg < 32 ? 1u << reg : 0;
+            const bool returned = eligible && (inline_touched & bit) != 0 && (result_registers & bit) == 0;
+            place->returned = returned;
+            result_registers |= returned ? bit : 0;
+            result = returned ? k + 1 : result;
+            suffix = returned || place->kind == BUSTER_CHECK_ASM_MEMORY || place->global;
+        }
+        plan->inline_result = result;
         const uint32_t records_count = check_asm_inline_code(places, count, &code, stores, pops, passed, labels, exit, &records, &first, &room, output);
+        if (result != 0)
+        {
+            bool block_used = false;
+            for (uint32_t k = 0; k < count; k += 1)
+            {
+                const CheckAsmPlace* place = places + k;
+                block_used |= (place->written && !place->returned) ||
+                              (!check_asm_loads(place) && !place->written && place->kind != BUSTER_CHECK_ASM_CONSTANT && !place->global);
+            }
+            block = block_used ? block : 0;
+            // With no block, no output store needs its two reserved scratch registers. Preserve every original
+            // operand, explicit clobber and template write, plus the registers that materialize returned flags.
+            inline_touched = block_used ? inline_touched : template_touched | result_registers;
+        }
         plan->inline_passed = passed;
         const uint32_t branch_count = code.branch_count + goto_count + labels;
         uint32_t* branches = branch_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, branch_count) : 0;
@@ -3443,9 +3836,10 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
         plan->label_count = valid ? code.label_count : 0;
         plan->inline_records = records;
         plan->inline_count = records_count;
-        // An asm goto's whose exits fall straight into the exit's move into eax, with no store or pop between (#2351):
-        // Tier 0 may branch from its jumps to their labels and drop the exits.
-        plan->inline_exits = valid && labels != 0 && records_count == tail + 1 ? exits : 0;
+        // An asm goto's (#2351): Tier 0 may branch from its jumps to their labels and drop the exits, each label's
+        // through a copy of the stores (and pops) between the exits and the move into eax.
+        plan->inline_exits = valid && labels != 0 && records_count > tail ? exits : 0;
+        plan->inline_goto_labels = plan->inline_exits != 0 ? labels : 0;
         // An asm goto's exit number in eax, its call row's result.
         plan->inline_touched = inline_touched | (labels != 0 ? 1u << X86_REGISTER_RAX : 0);
         plan->inline_masks = inline_masks;
@@ -3527,15 +3921,20 @@ static bool check_program_asm_plan_one(const CheckProgram* program, uint32_t s, 
         // A refusal keeps nothing but itself.
         arena_pop_to(output, output_mark);
         plan->places = 0;
+        plan->presentation = NULL;
         plan->names = 0;
         plan->labels = 0;
         plan->unit = (AsmResult){ 0 };
         plan->unit_assembled = false;
+        plan->inline_unit = false;
+        plan->inline_unit_size = 0;
         plan->label_count = 0;
         plan->row = 0;
         plan->inline_records = 0;
         plan->inline_count = 0;
         plan->inline_exits = 0;
+        plan->inline_goto_labels = 0;
+        plan->inline_result = 0;
         plan->inline_label_records = 0;
         plan->inline_label_names = 0;
         plan->inlined = false;
@@ -3719,9 +4118,8 @@ static const char* check_asm_naked_frame_rows(const AsmResult* unit, Arena* outp
 
 static bool check_program_asm_plan_naked(CheckProgramAsms* result, const CheckProgram* program, uint32_t b, const CheckAsmCheckedOperand* operands,
                                          const uint32_t* firsts, const uint32_t* sequence_starts, const uint32_t* sequence, const uint32_t* sequence_tokens,
-                                         const X86MatchIndex* index, bool scalar, Arena* output, Arena* scratch)
+                                         const X86MatchIndex* index, Arena* output, Arena* scratch)
 {
-    (void)scalar;
 
     static const char att[] = ".att_syntax prefix\n";
     const CheckInput* input = program->input;
@@ -3751,6 +4149,8 @@ static bool check_program_asm_plan_naked(CheckProgramAsms* result, const CheckPr
     {
         const CheckControl control = controls[i];
         const uint32_t s = control.target;
+        // A target_clones copy's statement has a plan of its own (#2247), whose index gives %= its number.
+        CheckProgramAsm* plan = control.kind == CHECK_CONTROL_ASM ? check_program_asm_plan_of(result, b, s, input->asm_count) : 0;
         if (control.kind == CHECK_CONTROL_END)
         {
             // The body's closing brace.
@@ -3759,7 +4159,7 @@ static bool check_program_asm_plan_naked(CheckProgramAsms* result, const CheckPr
         {
             reason = "statements other than asm statements in naked functions";
         }
-        else if (s >= input->asm_count || result->plans == 0 || result->plans[s].planned)
+        else if (plan == 0 || plan->planned)
         {
             result->status = CHECK_PROGRAM_INVALID;
             result->token = control.token;
@@ -3771,7 +4171,7 @@ static bool check_program_asm_plan_naked(CheckProgramAsms* result, const CheckPr
             const uint32_t count = statement->output_count + statement->input_count;
             CheckAsmPlace* places = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckAsmPlace, count) : 0;
             valid = count == 0 || places != 0;
-            result->plans[s] = (CheckProgramAsm){ .helper = BUSTER_CHECK_NONE, .planned = true };
+            *plan = (CheckProgramAsm){ .helper = BUSTER_CHECK_NONE, .planned = true };
             reason = statement->is_goto ? "asm goto" : count > BUSTER_CHECK_ASM_OPERANDS ? "inline assembly statements of more than 64 operands" : NULL;
             for (uint32_t k = 0; valid && reason == NULL && k < count; k += 1)
             {
@@ -3800,7 +4200,7 @@ static bool check_program_asm_plan_naked(CheckProgramAsms* result, const CheckPr
             }
             if (valid && reason == NULL)
             {
-                reason = check_asm_substitute(statement, places, program->identifiers, s, scratch, texts + statements, &valid);
+                reason = check_asm_substitute(statement, places, program->identifiers, (uint32_t)(plan - result->plans), scratch, texts + statements, &valid);
                 length += texts[statements].length + 1 + (statements != 0 ? sizeof(att) - 1 : 0);
                 statements += 1;
             }
@@ -3827,7 +4227,7 @@ static bool check_program_asm_plan_naked(CheckProgramAsms* result, const CheckPr
     bool unit_assembled = false;
     if (valid && reason == NULL)
     {
-        code = asm_assemble_code((String8){ .pointer = source, .length = at }, index, (AsmOptions){ .vectorized = !BUSTER_SCALAR_PATH(scalar), .integrated = true }, output, scratch);
+        code = asm_assemble_code((String8){ .pointer = source, .length = at }, index, (AsmOptions){ .integrated = true }, output, scratch);
         if (code.error != NULL && code.directive)
         {
             // The naked function's templates take directives: its whole code is a unit assembled by the full assembler.
@@ -3850,7 +4250,7 @@ static bool check_program_asm_plan_naked(CheckProgramAsms* result, const CheckPr
                 memcpy(wrapped + sizeof(start) - 1 + at, finish, sizeof(finish) - 1);
             }
             const String8 text = wrapped != NULL ? (String8){ .pointer = wrapped, .length = at + sizeof(start) + sizeof(finish) - 2 } : (String8){ .pointer = source, .length = at };
-            unit = valid ? asm_assemble(text, index, (AsmOptions){ .vectorized = !BUSTER_SCALAR_PATH(scalar), .integrated = true }, output) : unit;
+            unit = valid ? asm_assemble(text, index, (AsmOptions){ .integrated = true, .keep_records = program->assembly_text }, output) : unit;
             unit_assembled = valid && unit.error == NULL;
             reason = valid && unit.error != NULL && strstr(unit.error, "arena exhausted") == NULL ? unit.error : NULL;
             valid = valid && (unit.error == NULL || reason != NULL);
@@ -4012,7 +4412,7 @@ static bool check_program_asm_names(CheckProgramAsms* result, const CheckProgram
     const uint64_t scratch_mark = scratch->length;
     uint32_t* table = total != 0 && total < (UINT32_C(1) << 30) ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots) : 0;
     CheckAsmName* names = table != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckAsmName, total) : 0;
-    const bool valid = total == 0 || (table != 0 && names != 0);
+    bool valid = total == 0 || (table != 0 && names != 0);
     uint32_t count = 0;
     if (valid && total != 0)
     {
@@ -4121,6 +4521,39 @@ static bool check_program_asm_names(CheckProgramAsms* result, const CheckProgram
             }
         }
     }
+    // An asm body's private labels (#2351's gap 4): a `.L` name, which the object's symbols leave out, that no template
+    // refers to and no directive names. The body's own branches reach their targets without it, so it defines nothing,
+    // and Tier 0 may splice its function into its callers (tier0_inline_callee_valid), as clang inlines a function whose
+    // template's `.Lx%=` labels each copy renumbers. Its name, a label of no other template (each defines its own once),
+    // is then no label, and so no symbol.
+    for (uint32_t s = 0; valid && s < statements; s += 1)
+    {
+        CheckProgramAsm* plan = result->plans + s;
+        if (plan->inlined && (plan->presentation != NULL || plan->inline_unit))
+        {
+            // Real label indices occupy [0, count). Each following index anchors that plan's presentation or byte unit.
+            valid = (uint64_t)count + s <= UINT32_MAX;
+            plan->inline_label_names[0] = count + s;
+        }
+        uint32_t kept = 0;
+        for (uint32_t k = 0; plan->planned && plan->reason == NULL && plan->inlined && k < plan->label_count; k += 1)
+        {
+            CheckAsmName* name = names + plan->labels[k].name;
+            const String8 spelling = plan->labels[k].spelling;
+            const bool local = spelling.length >= 2 && spelling.pointer[0] == '.' && spelling.pointer[1] == 'L';
+            const bool kept_label = !local || name->referenced || name->directives != 0;
+            // A dropped one is no label: unreferenced, it then has no link symbol (check_program_emit_asm_symbols).
+            name->label = kept_label;
+            if (kept_label)
+            {
+                plan->labels[kept] = plan->labels[k];
+                plan->inline_label_records[kept] = plan->inline_label_records[k];
+                plan->inline_label_names[kept] = plan->inline_label_names[k];
+                kept += 1;
+            }
+        }
+        plan->label_count = plan->planned && plan->reason == NULL && plan->inlined ? kept : plan->label_count;
+    }
     result->names = names;
     result->name_count = count;
     arena_pop_to(scratch, scratch_mark);
@@ -4136,7 +4569,7 @@ static bool check_program_asm_names(CheckProgramAsms* result, const CheckProgram
 // section groups (COMDAT, #1848) are the emission's too (check_program_emit_asm_groups), in -c's object as clang's, and
 // selected among the units of a link of several (check_units_keep).
 // False only for an arena without room.
-static bool check_program_asm_plan_file(CheckProgramAsms* result, const CheckProgram* program, const X86MatchIndex* index, bool scalar, Arena* output)
+static bool check_program_asm_plan_file(CheckProgramAsms* result, const CheckProgram* program, const X86MatchIndex* index, Arena* output)
 {
     const CheckInput* input = program->input;
     uint64_t length = 0;
@@ -4161,7 +4594,8 @@ static bool check_program_asm_plan_file(CheckProgramAsms* result, const CheckPro
             at += 1;
         }
     }
-    const AsmResult assembled = source != 0 ? asm_assemble((String8){ .pointer = source, .length = length }, index, (AsmOptions){ .vectorized = !scalar, .integrated = true }, output) :
+    const AsmResult assembled = source != 0 ? asm_assemble((String8){ .pointer = source, .length = length }, index,
+                                                          (AsmOptions){ .integrated = true, .keep_records = program->assembly_text }, output) :
                                               (AsmResult){ 0 };
     const char* refused = source == 0 ? NULL : assembled.error != 0 ? "file-scope assembly the assembler doesn't take" : NULL;
     // Every section is published as the assembler made it: notes, the arrays of constructors and destructors in their
@@ -4245,9 +4679,8 @@ static uint32_t check_program_asm_sequence(const CheckProgram* program, uint32_t
 // assembles to instructions to `helpers`, after the builtin ones, with the next symbols, and every naked function's code
 // (whatever its statements); then the names the templates define and refer to. False for an arena without room or an
 // inconsistent input; the refusals are the plans' own, which the lowering reports in its order.
-static bool check_program_asm_plan(CheckProgramAsms* result, CheckProgramHelpers* helpers, const CheckProgram* program, bool scalar, Arena* output, Arena* scratch)
+static bool check_program_asm_plan(CheckProgramAsms* result, CheckProgramHelpers* helpers, const CheckProgram* program, Arena* output, Arena* scratch)
 {
-    (void)scalar;
 
     *result = (CheckProgramAsms){ .status = CHECK_PROGRAM_OK, .token = BUSTER_CHECK_NONE };
     const CheckInput* input = program->input;
@@ -4334,14 +4767,14 @@ static bool check_program_asm_plan(CheckProgramAsms* result, CheckProgramHelpers
     {
         if (check_program_asm_naked(program, b))
         {
-            valid = check_program_asm_plan_naked(result, program, b, statements != 0 ? asms->operands : 0, firsts, sequence_starts, sequence, sequence_tokens, index,
-                                                 BUSTER_SCALAR_PATH(scalar), output, scratch);
+            valid = check_program_asm_plan_naked(result, program, b, statements != 0 ? asms->operands : 0, firsts, sequence_starts, sequence, sequence_tokens, index, output,
+                                                 scratch);
             result->status = valid ? CHECK_PROGRAM_OK : result->status == CHECK_PROGRAM_OK ? CHECK_PROGRAM_RESOURCE : result->status;
         }
     }
     for (uint32_t b = 0; valid && statements != 0 && b < program->body_count; b += 1)
     {
-        uint32_t rows = 0;
+        uint64_t rows = 0;
         uint32_t bodies = 0;
         // A naked body's statements are its code, which its plan has.
         for (uint32_t k = sequence_starts[b]; valid && (result->naked == 0 || !result->naked[b].planned) && k < sequence_starts[b + 1]; k += 1)
@@ -4364,7 +4797,7 @@ static bool check_program_asm_plan(CheckProgramAsms* result, CheckProgramHelpers
                 const uint32_t body_target = program->body_targets != 0 ? program->body_targets[b] : 0;
                 const X86Target* instruction_set = body_target == 0 || body_target == BUSTER_CHECK_PROGRAM_TARGET_VERSIONS ? &program->target :
                                                    &program->targets[body_target - 1];
-                valid = check_program_asm_plan_one(program, s, (uint32_t)(plan - result->plans), asms->operands + firsts[s], index, instruction_set, BUSTER_SCALAR_PATH(scalar), plan,
+                valid = check_program_asm_plan_one(program, s, (uint32_t)(plan - result->plans), asms->operands + firsts[s], index, instruction_set, plan,
                                                    helper, output, scratch);
                 if (valid && plan->helper != BUSTER_CHECK_NONE)
                 {
@@ -4374,10 +4807,19 @@ static bool check_program_asm_plan(CheckProgramAsms* result, CheckProgramHelpers
                 result->status = valid ? CHECK_PROGRAM_OK : CHECK_PROGRAM_RESOURCE;
                 result->token = valid ? BUSTER_CHECK_NONE : token;
                 rows += valid && plan->row != NULL;
+                for (uint32_t k = 0; valid && plan->inline_result != 0 && k < input->asm_statements[s].output_count; k += 1)
+                {
+                    rows += plan->places[k].returned && k + 1 != plan->inline_result;
+                }
                 bodies += valid && plan->inlined;
             }
         }
-        result->row_capacity = rows > result->row_capacity ? rows : result->row_capacity;
+        if (rows > UINT32_MAX)
+        {
+            valid = false;
+            result->status = CHECK_PROGRAM_RESOURCE;
+        }
+        result->row_capacity = valid && rows > result->row_capacity ? (uint32_t)rows : result->row_capacity;
         result->body_capacity = bodies > result->body_capacity ? bodies : result->body_capacity;
     }
     if (valid && count != 0)
@@ -4401,7 +4843,7 @@ static bool check_program_asm_plan(CheckProgramAsms* result, CheckProgramHelpers
             helpers->count += count;
         }
     }
-    if (valid && file_count != 0 && !check_program_asm_plan_file(result, program, index, BUSTER_SCALAR_PATH(scalar), output))
+    if (valid && file_count != 0 && !check_program_asm_plan_file(result, program, index, output))
     {
         result->status = CHECK_PROGRAM_RESOURCE;
         valid = false;

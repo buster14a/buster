@@ -119,6 +119,12 @@ struct CheckControl
     CheckControlKind kind;
 };
 
+// Lifetime controls use node for their start/end bit. All other controls without an expression already carry NONE.
+static uint32_t check_control_expression_node(const CheckControl* control)
+{
+    return control->kind == CHECK_CONTROL_LIFETIME ? BUSTER_CHECK_NONE : control->node;
+}
+
 typedef struct CheckProgramBody CheckProgramBody;
 struct CheckProgramBody
 {
@@ -142,6 +148,35 @@ struct CheckProgramBody
     bool return_flow;
     bool falls;
     uint8_t return_warning;
+};
+
+// An inline-only always_inline function whose direct calls the lowering expands in its callers (#2983,
+// check_program_select_wrappers): clang's AlwaysInliner expands every call of a body it has, an `extern inline`
+// gnu_inline one too (glibc's __fortify_function wrappers), where the unit emits none of its own. Its body is one
+// statement: `return E;` (`node` E with its conversion to the result) or, in a void function, `E;`; E's nodes are
+// `first` to `node`. Or, with a result, the shape of glibc's longer wrappers (fgets's, wcscpy's, realpath's): scalar
+// locals with an initializer each (`local_count`, their plans `plans`, CheckInitializers'), then `guard_count` guards
+// `if (C) return E;` (`guards`' C, the branch's condition, and E), then `return E;`, or for the last guard an `else return E;`. Its parameters' objects are CheckProgram.wrapper_parameters'
+// `parameter_count` from `parameter_first`, 0 for an unnamed one, then its locals'; and its parameters' pass_object_size
+// attributes `sizes` (CheckInputAttributes' object_sizes: a mode plus 1, a dynamic one's plus 5; 0 for none).
+// A wrapper's parameters and locals at most: glibc's take seven (recvfrom's six and its bound).
+#define BUSTER_CHECK_WRAPPER_PARAMETERS 8u
+// A wrapper's guards at most: glibc's take two.
+#define BUSTER_CHECK_WRAPPER_GUARDS 4u
+
+typedef struct CheckProgramWrapper CheckProgramWrapper;
+struct CheckProgramWrapper
+{
+    uint32_t object;
+    uint32_t node;
+    uint32_t first;
+    uint32_t parameter_first;
+    uint32_t parameter_count;
+    uint32_t local_count;
+    uint32_t guard_count;
+    uint32_t plans[BUSTER_CHECK_WRAPPER_PARAMETERS];
+    uint32_t guards[BUSTER_CHECK_WRAPPER_GUARDS][2];
+    uint8_t sizes[BUSTER_CHECK_WRAPPER_PARAMETERS];
 };
 
 typedef struct CheckProgramRegion CheckProgramRegion;
@@ -232,12 +267,26 @@ struct CheckProgramOptions
     // A void function can also fall off despite its noreturn declaration. Its warning group is independent of
     // -Wreturn-type, so turning the latter off must not remove this analysis.
     bool noreturn_warnings;
+    // Make the conditions' bits (CheckProgram.decidable) though neither walk above runs: --branch-truth-census' reader.
+    bool branch_truths;
     // Also references in the operands of &&, || and ?: that a constant condition never evaluates, which no emission
     // needs: test-checker-corpus --symbols' model of the references clang -O0's code has (#129). An if whose condition
     // is a constant leaves its dead arm out whatever this says (CheckProgram.dropped_ranges).
     bool unselected_operands;
     // Optional deterministic tally: unit graph-mark initialization plus return-warning expression visits.
     uint64_t* return_flow_work;
+    // Optional deterministic tally of the blocks' lifetimes' walks (#1355): the parent paths' steps
+    // (check_program_lifetime_entered) and the writer's (CheckControlWriter.lifetime_steps), which test-checker bounds by
+    // the tokens, the jumps and the ends they make.
+    uint64_t* lifetime_work;
+    // Optional deterministic tallies (#2995): the parents the walks from statement expressions to their GNU break and
+    // continue targets pass (check_control_region_targets), at most one a token, and those the walks from
+    // variable-length arrays' objects and bounds to their statements pass (check_program_statement), at most two.
+    uint64_t* region_target_work;
+    uint64_t* statement_walk_work;
+    // And the tokens check_control_enterable passes (#2995): its walks' steps, its scans' tokens and the subtree facts'
+    // nodes, which the facts keep at about one a token where statements nest deep.
+    uint64_t* enterable_work;
     // The selection census (#2536's step 2.1, --selection-census): each body's candidates' references besides its own, by
     // a walk from every expression root of the body and by scans of the graph's VALUE nodes (check_program_census_walk and
     // _scan), into CheckProgram's census_walk, census_scan and census_arms.
@@ -262,6 +311,23 @@ struct CheckProgramOptions
     // Whether the code probes the stack as it grows it (#177, -fstack-clash-protection, predefines_stack_clash): every
     // function's (Tier0Function.probe_stack).
     bool probe_stack;
+    // The stack protector the code has (#3558, predefines_stack_protector's BUSTER_PREDEFINES_SSP_*, or 0 for none,
+    // BUSTER_PREDEFINES_SSP_OFF's too): which functions the lowering guards (Tier0Function.stack_protector).
+    uint8_t stack_protector;
+    // CET's protection (#3570, -fcf-protection, predefines_cf_protection's BUSTER_PREDEFINES_CF_* bits, 0 for none): with
+    // branch's, the indirect branches' targets the code marks with endbr64 (CheckProgram.cf_protection), and with either,
+    // the note -c's object carries.
+    uint8_t cf_protection;
+    // Position-independent code for a shared library (#2101, -fPIC and -fpic where the code isn't a link's executable,
+    // check_request_program_options): a symbol another module may preempt is reached through its GOT slot and a
+    // thread-local by general- or local-dynamic accesses (check_program_object_access, c_check_program_tls.c). The
+    // client sets it where its code may go into a shared library (-c, -S, -shared), the predefines decide.
+    bool pic;
+    // The visibility of the unit's definitions of external linkage that neither an attribute nor a visibility pragma
+    // gives one (#3576, -fvisibility=, predefines_default_visibility): BUSTER_LINK_SYMBOL_DEFAULT, HIDDEN or PROTECTED, as
+    // a symbol's flags have it. The emission gives their symbols it, and position-independent code reaches them as
+    // definitions no other module preempts unless it is the default (check_program_visibility).
+    uint8_t visibility;
     // -fpatchable-function-entry=N[,M[,SECTION]] (#1447, predefines_patchable): the NOPs every function without a
     // patchable_function_entry attribute gets, `patchable_count` of them, `patchable_offset` before its symbol (none for a
     // count of 0), and the section of their entries for every function whose attribute names none (empty for
@@ -277,6 +343,7 @@ struct CheckProgramOptions
     // Tier 1's IR takes (the C driver's --tier1), whose body calls run asm bodies (IrCall.body) but which has no
     // operation for a statement's row. A function Tier 1 refuses falls back to Tier 0, which takes bodies as it does rows.
     bool asm_bodies;
+    bool assembly_text;
     // The helper families (a bit each, CheckProgramHelperFamily's) whose every operation takes its helper where it has a
     // direct form (#1059's paired measurements: the C driver's --helper-forms, measure-helpers): the fences', the atomic
     // accesses', the read/modify/writes' (compare-exchanges and fetch loops among them) builtins, and asm statements. An
@@ -289,6 +356,8 @@ struct CheckProgramOptions
     // what its columns would have taken for the parse's tokens the view leaves out, which its next unit's parse and
     // reader push as far again (without it, each viewed unit gave back huge pages that the next one took fresh, cleared).
     uint64_t discard_keep;
+    // An absolute scratch prefix covered by the lane's unused admission credit (#1213).
+    uint64_t discard_floor;
 };
 
 typedef struct CheckProgramCase CheckProgramCase;
@@ -510,12 +579,20 @@ struct CheckProgram
     // a function whose calls --tier1 expanded (#2541 step 2, check_tier1_inline_rooted).
     const uint32_t* initializer_references;
     uint32_t initializer_reference_count;
+    // Per node, whether a rule of clang's CFG builder's may decide it as a condition (check_cfg_decidable, #1340): a bit
+    // each, clear where check_program_branch_truth answers unknown without its fold. Null asks every fold: a program
+    // whose options name no reader of a branch's truth (check_program_begin) has none.
+    const uint64_t* decidable;
     uint32_t* builtin_nodes;
     uint32_t* asm_offsets;
     uint32_t* asm_targets;
     SymbolId* object_symbols;
     uint32_t* symbol_objects;
     uint32_t* object_declarations;
+    // Visibility plus one for a referenced undefined entity whose declarations include __private_extern__,
+    // with BUSTER_CHECK_PRIVATE_REFERENCE_WEAK if the reference may resolve to null.
+    // Zero where the ordinary symbol visibility rule applies.
+    uint8_t* private_reference_visibility;
     // Per object, its first declaration with GNU's naked attribute (not ignored), which any declaration of a function may
     // hold, and BUSTER_CHECK_NONE for the others; null in a unit without one, the usual one. A function is naked when that
     // declaration is at or before its definition, as clang takes it (check_program_asm_naked).
@@ -529,6 +606,10 @@ struct CheckProgram
     // BUSTER_CHECK_NONE for the others; null in a unit without one, the usual one. A function's body realigns the stack
     // in its prologue when that declaration is at or before its definition (check_program_realign), as object_interrupt's.
     uint32_t* object_realign;
+    // Per object, its first declaration with the no_stack_protector attribute (#3558, not ignored), and BUSTER_CHECK_NONE
+    // for the others; null in a unit without one, the usual one. A function's body has no stack protector when that
+    // declaration is at or before its definition (check_program_unguarded), as object_realign's.
+    uint32_t* object_unguarded;
     // The function declarations with a patchable_function_entry attribute (#1447, not ignored), as keys of their object in
     // the high half and their token in the low, sorted (check_program_patchable_keys); null in a unit without one, the
     // usual one. A body takes the first attribute of its function's last such declaration up to its definition
@@ -547,6 +628,9 @@ struct CheckProgram
     // Whether any declaration of a function has returns_twice. Whole-object call initializers (#1549) use this to
     // retain their separate result object in bodies that may reenter them. Null where no declaration has it.
     uint8_t* object_returns_twice;
+    // Per function, the preferred move width of its target attribute, minsize, and whether several versions
+    // can have different widths. Used before body targets are available to decide which symbols to reference.
+    uint8_t* object_move;
     // Per object, whether a declaration of it has an asm label, not ignored: clang's code calls a library builtin's
     // declaration of one by its label rather than compute it (#1373, check_program_call_computed). Made before the
     // references' pass (check_program_labelled_objects); null where no declaration has one.
@@ -602,6 +686,11 @@ struct CheckProgram
     // groups' labels, each group's `label_count` from its `label_first`, by token. Null in a unit without them.
     SymbolId* clone_label_symbols;
     uint32_t* clone_label_tokens;
+    // A selection's inline-only always_inline functions whose direct calls the lowering expands (#2983,
+    // CheckProgramWrapper), by object, and their parameters' objects; null in a unit without one, the usual one.
+    CheckProgramWrapper* wrappers;
+    uint32_t* wrapper_parameters;
+    uint32_t wrapper_count;
     // The exits through cleanups' chains (#1370, CHECK_CONTROL_EXIT's), each record's plan (by its CheckInput.cleanups
     // index, of a body with such an exit) and the destinations of the records' dispatches; null in a unit without cleanups.
     CheckProgramExit* exits;
@@ -636,14 +725,20 @@ struct CheckProgram
     uint32_t constraint_count;
     uint32_t constraint_capacity;
     uint64_t output_bytes;
-    // CheckProgramOptions.unselected_operands, asm_helpers, asm_bodies, helper_forms, target, frame_pointer and probe_stack.
+    // CheckProgramOptions.unselected_operands, asm_helpers, asm_bodies, helper_forms, target, frame_pointer, probe_stack,
+    // stack_protector, cf_protection, pic and visibility.
     bool unselected_operands;
     bool asm_helpers;
     bool asm_bodies;
+    bool assembly_text;
     uint32_t helper_forms;
     X86Target target;
     uint8_t frame_pointer;
     bool probe_stack;
+    uint8_t stack_protector;
+    uint8_t cf_protection;
+    bool pic;
+    uint8_t visibility;
     // The tokens the writer left out (#1108), as ranges, keys of their first token in the high half and their last in
     // the low, in token order: an if whose condition is an integer constant without side effects writes only the arm
     // it runs, without the condition, when no label or case of an outer switch enters the other, as clang -O0's code
@@ -676,7 +771,7 @@ struct CheckProgram
     // -march=native reads, and code generation's check of target features takes them from here.
     PredefinesHost host;
     bool host_read;
-    // Per body of a selection (check_program_select_mode), whether clang's code generation emits its function where the
+    // Per body, where a selection or late-ABI metadata needs it, whether clang's code generation emits its function where the
     // unit defines it rather than when its emission first refers to it or at the unit's end (ASTContext::
     // DeclMustBeEmitted, as CodeGenModule::EmitGlobal asks it when the parser hands over the definition): an external
     // definition, by the selection's rules of GNU's and C99's inline functions, or a function with a used, constructor
@@ -685,13 +780,26 @@ struct CheckProgram
     // `extern int f(int);`) is no emission point, it queues the function for the unit's end, where the deferred ones
     // are emitted. Code generation's check of target features takes clang's order of emission from it (#775), and the
     // lowering of a lock-free query whose answer is its function's emission's takes that emission's place
-    // (CheckBuiltinAtomicEffect.late_completion); null in a program that no selection made, or in a unit without a
-    // target attribute, an x86 builtin's call (#148), such a query, or a symbol rename after an earlier use.
+    // (CheckBuiltinAtomicEffect.late_completion). A full program's late-transparent-union metadata computes the same
+    // answers before selection (#1844); otherwise a program that no selection made has none. Units without a target
+    // attribute, an x86 builtin's call (#148), such a query, a late symbol rename or weak declaration, a wide-vector ABI,
+    // or a late transparent union need no column.
     uint8_t* body_eager;
+    // Late transparent unions (#1844): the first eager code-generation point of each expression node and each
+    // referenced object, or BUSTER_CHECK_NONE where only deferred emission reaches it (or none does). The shared
+    // emission walk makes these immutable columns once after the controls, only where an attribute can follow an
+    // earlier classification; a selection shares them, since every eager definition is one of its roots. A function
+    // definition's own point is its closing brace plus one where body_eager is set, else the unit's end.
+    const uint32_t* abi_emission_nodes;
+    const uint32_t* abi_emission_objects;
+    // An emitted overload address's selected function type at its source node; null without overload candidates.
+    const TypeId* abi_emission_types;
     // For a unit with a redefine_extname after an earlier use, one byte per retained symbol pragma: whether an
     // earlier emitted reference had already fixed that object's original spelling. The selection owns this cold
     // view; the input's asm-label facts remain unchanged for syntax and type checks.
     uint8_t* symbol_pragma_originals;
+    // Per object, the index plus one of a function rename after a use in the source.
+    uint32_t* late_function_renames;
     // With CheckProgramOptions.lifetimes (#177): each block's local declarations whose lifetimes the controls give, from
     // GNU's weak attribute and `#pragma weak` after a use (#1849): the weak declarations of the objects none of whose
     // weak declarations is its first declaration's own (a `#pragma weak` after the declaration it attaches to being
@@ -769,6 +877,29 @@ struct CheckControlTask
     uint32_t token;
     uint32_t stop;
     uint32_t repeat;
+    // 1 when the statement is reached only through a label or case inside it (#2987). A block then starts with no
+    // insertion point, so statements before that label are left out. 0, the ordinary push, enters at the start.
+    uint8_t unentered;
+};
+
+// check_control_enterable's subtree facts (#2995), for a body whose statements nest so deep, or hold so many tokens, that
+// walking an arm's first and last children and scanning its tokens again for each of its enclosing statements would be
+// quadratic (switches nested 16,000 deep took 2.3 s): by token, from the body's opening `body`, each statement's first and
+// last tokens and the least and greatest key of its subtree's tokens (a label's 0, a case's switch, BUSTER_CHECK_NONE for
+// none), each node's computed once (check_control_enterable_facts). The parse tree's subtrees are runs of tokens, so these
+// are exactly what the walk and the scan find (check_control_extent, check_control_labeled). In an arena of their own,
+// reserved by the first such body and released with the program's run; a body that finds no room walks as before.
+typedef struct CheckControlExtents CheckControlExtents;
+struct CheckControlExtents
+{
+    Arena arena;
+    uint32_t* low;
+    uint32_t* high;
+    uint32_t* key_low;
+    uint32_t* key_high;
+    uint32_t* stack;
+    uint32_t* order;
+    uint32_t body;
 };
 
 typedef struct CheckControlWriter CheckControlWriter;
@@ -776,6 +907,8 @@ struct CheckControlWriter
 {
     CheckProgram* program;
     const Parser* parser;
+    // A resolved branch, asm or case edge enters the implicit END of the main body.
+    bool targets_end;
     // The index of the body the writer builds (check_control_build), which its regions record (CheckProgramRegion.body).
     uint32_t body;
     // The body's children lists, by token: each token's first and last child and its siblings, which check_control_begin
@@ -786,10 +919,10 @@ struct CheckControlWriter
     uint32_t* previous;
     const uint32_t* token_first;
     const uint32_t* node_next;
-    // Each initializer node's declaration token, where `initialized` has the node's bit (check_program_openings), and each
-    // statement's first initializer plan, where `planned` has its token's bit: no other entry is written (#877).
-    const uint32_t* initializers;
-    const uint64_t* initialized;
+    // Initialized on the first discarded INITIALIZE whose storage duration the control writer needs.
+    uint64_t* static_initializers;
+    bool static_initializers_ready;
+    // Each statement's first initializer plan, where planned has its token's bit.
     const uint32_t* plan_first;
     const uint64_t* planned;
     const uint32_t* plan_next;
@@ -810,12 +943,29 @@ struct CheckControlWriter
     const uint32_t* case_first;
     const uint32_t* case_next;
     const uint32_t* case_map;
+    // Only LABEL and CLOSE_CASE tokens receive a number.
     uint32_t* source_labels;
+    // The program's run's subtree facts (check_control_enterable_facts), or null, which walks every arm.
+    CheckControlExtents* extents;
+    // CheckProgramOptions.enterable_work, or null.
+    uint64_t* enterable_work;
+    // Ordinary breaks and continues carry their destinations on the statement worklist. Only a lifetime, VLA,
+    // cleanup or statement expression can query these token-indexed destinations while walking ancestors.
+    bool all_loop_targets;
+    bool loop_targets;
     uint32_t* stops;
     uint32_t* repeats;
     // Each body's first region (by its opening token) and each region's next, or null for a unit without regions.
     const uint32_t* region_first;
     const uint32_t* region_next;
+    // The labels a GNU break and continue take in a statement expression that opens at a token, by token, which a token of
+    // the body being written keeps where its bit in `region_known` is set (check_control_region_targets), or null for a
+    // unit without regions (#2995).
+    uint32_t* region_stops;
+    uint32_t* region_repeats;
+    uint64_t* region_known;
+    // CheckProgramOptions.region_target_work, or null.
+    uint64_t* region_work;
     // Whether each label's address is taken (&&label), by its token: its place gets a CHECK_CONTROL_LABEL.
     const uint8_t* addressed;
     // The body's cleanups' records (CheckInput.cleanups, cleanup_count of them from cleanup_first), and each record's
@@ -868,6 +1018,15 @@ struct CheckControlWriter
     // The body's cases: the program's from case_start (check_program_cases numbers them in token order), case_end of them.
     uint32_t case_start;
     uint32_t case_end;
+    // With the blocks' lifetimes (#1355, c_check_program_lifetime.c): each token's innermost block with lifetimes above it
+    // (check_program_lifetime_entered's chain), and by label where a break's or continue's walk to it ends, its loop's or
+    // switch's token or the body's closing brace, BUSTER_CHECK_NONE until a jump asks (check_control_lifetime_stop); both
+    // null otherwise.
+    const uint32_t* lifetime_nearest;
+    uint32_t* lifetime_stops;
+    // The steps of the walks to a break's or continue's stop and of the walks along lifetime_nearest
+    // (CheckProgramOptions.lifetime_work).
+    uint64_t lifetime_steps;
 };
 
 static void check_program_fail(CheckProgram* program, CheckProgramStatus status, uint32_t token)
@@ -894,6 +1053,7 @@ static void check_program_fail(CheckProgram* program, CheckProgramStatus status,
 // CheckProgram.object_inline's bits.
 #define BUSTER_CHECK_PROGRAM_ATTRIBUTE_WEAK 1024u
 #define BUSTER_CHECK_PROGRAM_ATTRIBUTE_ASM_LABEL 2048u
+#define BUSTER_CHECK_PROGRAM_ATTRIBUTE_NO_STACK_PROTECTOR 4096u
 #define BUSTER_CHECK_PROGRAM_INLINE_ALWAYS 1u
 #define BUSTER_CHECK_PROGRAM_INLINE_NEVER 2u
 
@@ -902,8 +1062,8 @@ static void check_program_fail(CheckProgram* program, CheckProgramStatus status,
 // callee's that code generation's check of target features reads, always_inline, flatten or noreturn (#775,
 // CheckProgram.attribute_keys), an alias, ifunc or weakref attribute (#147, CheckProgram.aliases), and x86's interrupt
 // (#147, CheckProgram.object_interrupt), force_align_arg_pointer (#1447, CheckProgram.object_realign), returns_twice
-// (#1549, CheckProgram.object_returns_twice), patchable_function_entry (#1447, CheckProgram.patchable_keys) and weak
-// (#1849, CheckProgram.weak_late_keys).
+// (#1549, CheckProgram.object_returns_twice), patchable_function_entry (#1447, CheckProgram.patchable_keys), weak
+// (#1849, CheckProgram.weak_late_keys) and no_stack_protector (#3558, CheckProgram.object_unguarded).
 static uint32_t check_program_attribute_bits(const CheckInputAttributes* attributes)
 {
     uint32_t bits = 0;
@@ -925,7 +1085,8 @@ static uint32_t check_program_attribute_bits(const CheckInputAttributes* attribu
         const uint32_t patchable = kind == CHECK_ATTRIBUTE_PATCHABLE_FUNCTION_ENTRY && !attribute->subject_ignored ? BUSTER_CHECK_PROGRAM_ATTRIBUTE_PATCHABLE : 0;
         const uint32_t weak = kind == CHECK_ATTRIBUTE_WEAK ? BUSTER_CHECK_PROGRAM_ATTRIBUTE_WEAK : 0;
         const uint32_t label = kind == CHECK_ATTRIBUTE_ASM_LABEL ? BUSTER_CHECK_PROGRAM_ATTRIBUTE_ASM_LABEL : 0;
-        bits |= attribute->ignored ? 0 : bit | inlining | interrupt | realign | twice | patchable | weak | label;
+        const uint32_t unguarded = kind == CHECK_ATTRIBUTE_NO_STACK_PROTECTOR && !attribute->subject_ignored ? BUSTER_CHECK_PROGRAM_ATTRIBUTE_NO_STACK_PROTECTOR : 0;
+        bits |= attribute->ignored ? 0 : bit | inlining | interrupt | realign | twice | patchable | weak | label | unguarded;
     }
     return bits;
 }
@@ -974,6 +1135,8 @@ static void check_program_cpu_needed(const CheckProgram* program, uint8_t* neede
 // GNU's weak attribute and `#pragma weak` after a use (#1849, CheckProgram.weak_late_keys), in
 // c_check_program_symbol_pragma.c.
 static bool check_program_weak_late(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch);
+// Late transparent unions' code-generation points, defined after the emission walk in c_check_program_select.c.
+static bool check_program_abi_emission(CheckProgram* program, const CheckDataPrepared* data, Arena* output, Arena* scratch);
 static bool check_program_cpu_number(CheckProgram* program, Arena* output);
 static String8 check_program_cpu_version_features(const CheckProgram* program, const CheckInputAttribute* attribute, Arena* output);
 static uint64_t check_program_cpu_features_write(const CheckProgram* program, const CheckInputAttribute* attribute, char* text, uint64_t capacity);
@@ -1185,21 +1348,34 @@ static bool check_program_runtime_truth(const CheckProgram* program, uint32_t no
     const bool known = candidate && available && (runtime || ((value->flags & BUSTER_CHECK_FP_ENVIRONMENT) == 0 &&
                                    !(environment && check_action_floating_type(program->types, value->type)))) &&
                        value->fault == CHECK_FAULT_NONE &&
-                       check_action_truth(program->types, value, truth);
+                       check_action_truth(program->types, value, truth) &&
+                       ((value->flags & BUSTER_CHECK_MODIFICATION) == 0 || check_graph_evaluable(program->types, graph, program->stream, condition));
     return known;
 }
 
-// A branch condition's truth as clang's CFG builder prunes its edges (#1447, CFGBuilder::tryEvaluateBool, whose
-// EvaluateAsBooleanCondition ignores side effects), which the -Wreturn-type walk and the runtime warnings' reachability
-// (check_common_body_reached) model: a known value's (check_program_runtime_truth), and a logical operator's that one
-// operand decides though the other isn't known, `0 && x` and `1 || x` by the left and `x && 0` and `x || 1` by the right,
-// or both together, through the condition's own node, conversions, casts and `!`. A conversion keeps the truth of the
+// When a cast did not produce a constant, the nonzero address of a symbol cannot
+// decide the converted value. Its low bits may all be zero after truncation.
+static bool check_program_branch_cast(const CheckProgram* program, uint32_t node)
+{
+    const CheckGraph* graph = &program->input->graph;
+    const CheckStream* stream = program->stream;
+    const uint32_t operand = graph->operand0[node];
+    const bool unproved = check_stream_constant_kind(stream, node) == CHECK_CONSTANT_NONE && operand < graph->count &&
+                          check_stream_constant_kind(stream, operand) == CHECK_CONSTANT_ADDRESS;
+    return !unproved;
+}
+
+// An expression's truth as clang's evaluator folds a condition (#1447, EvaluateAsBooleanCondition, which ignores side
+// effects), the part of clang's CFG builder's branch pruning that reads values (c_check_program_cfg.c has the rest): a
+// known value's (check_program_runtime_truth), and a logical operator's that one operand decides though the other isn't
+// known, `0 && x` and `1 || x` by the left and `x && 0` and `x || 1` by the right, or both together, through the
+// expression's own node, conversions, casts and `!`. A conversion keeps the truth of the
 // 0 or 1 such an operator gives, the one value it isn't already known for. A post-order walk on an explicit stack (the
 // call graph's no-recursion rule), BUSTER_CHECK_BRANCH_TRUTH_DEPTH operands deep at most: each frame's node, its depth and
 // whether its operands are pushed, and each value 0 (false), 1 (true) or 2 (unknown), the left operand's first.
 #define BUSTER_CHECK_BRANCH_TRUTH_DEPTH 64u
 #define BUSTER_CHECK_BRANCH_TRUTH_FRAMES (2u * BUSTER_CHECK_BRANCH_TRUTH_DEPTH + 2u)
-static bool check_program_branch_truth(const CheckProgram* program, uint32_t node, uint32_t condition, bool* truth)
+static bool check_program_fold_truth(const CheckProgram* program, uint32_t node, uint32_t condition, bool* truth)
 {
     const CheckGraph* graph = &program->input->graph;
     uint32_t frames[BUSTER_CHECK_BRANCH_TRUTH_FRAMES];
@@ -1216,13 +1392,14 @@ static bool check_program_branch_truth(const CheckProgram* program, uint32_t nod
         const uint32_t at = frames[top - 1];
         const uint8_t level = levels[top - 1];
         const CheckOp op = at < graph->count ? graph->ops[at] : CHECK_OP_COUNT;
-        const bool unary = op == CHECK_OP_CONDITION || op == CHECK_OP_CONVERT || op == CHECK_OP_CAST || op == CHECK_OP_NOT;
+        const bool cast = op == CHECK_OP_CONVERT || op == CHECK_OP_CAST;
+        const bool unary = op == CHECK_OP_CONDITION || cast || op == CHECK_OP_NOT;
         const bool binary = op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR;
         if (expanded[top - 1] == 0)
         {
             bool value = false;
             const bool known = at < graph->count && check_program_runtime_truth(program, node, at, &value);
-            if (!known && level < BUSTER_CHECK_BRANCH_TRUTH_DEPTH && (unary || binary))
+            if (!known && level < BUSTER_CHECK_BRANCH_TRUTH_DEPTH && (unary || binary) && (!cast || check_program_branch_cast(program, at)))
             {
                 // Its operands, the left one on top.
                 expanded[top - 1] = 1;
@@ -1273,6 +1450,8 @@ static bool check_program_branch_truth(const CheckProgram* program, uint32_t nod
     return values[0] != 2u;
 }
 
+#include "c_check_program_cfg.c"
+
 // A switch's controlling type: an integer type, of up to 128 bits (check_action_integer_type) or a _BitInt past them
 // (#2220, check_wide_type).
 static bool check_program_switch_type(const TypeTable* types, TypeId type)
@@ -1285,7 +1464,7 @@ static bool check_program_switch_type(const TypeTable* types, TypeId type)
 // A case's value at `node`, converted to the switch's type `target`, into `result`: for a _BitInt past 128 bits (#2220),
 // its low 128 bits, and its limbs into `wide` (which may be null for no other type), converted as clang converts a case's
 // value (check_wide_convert); null there for every other type.
-static bool check_program_case_value(const CheckProgram* program, uint32_t node, TypeId target, unsigned __int128* result, const uint64_t** wide)
+static bool check_program_case_integer(const CheckProgram* program, const CheckValue* initialized, uint32_t node, TypeId target, unsigned __int128* result, const uint64_t** wide)
 {
     uint32_t width = 0;
     uint32_t source_width = 0;
@@ -1300,7 +1479,7 @@ static bool check_program_case_value(const CheckProgram* program, uint32_t node,
     }
     if (valid)
     {
-        CheckValue converted = check_graph_context_value(program->types, &program->input->graph, program->stream, node);
+        CheckValue converted = initialized != NULL ? *initialized : check_graph_context_value(program->types, &program->input->graph, program->stream, node);
         const CheckValue* value = &converted;
         valid = value->constant_kind == CHECK_CONSTANT_INTEGER && value->fault == CHECK_FAULT_NONE && (value->flags & BUSTER_CHECK_SIDE_EFFECT) == 0 &&
                 (check_action_integer_type(program->types, value->type, &source_width, &source_sign) ||
@@ -1327,6 +1506,11 @@ static bool check_program_case_value(const CheckProgram* program, uint32_t node,
         }
     }
     return valid;
+}
+
+static bool check_program_case_value(const CheckProgram* program, uint32_t node, TypeId target, unsigned __int128* result, const uint64_t** wide)
+{
+    return check_program_case_integer(program, NULL, node, target, result, wide);
 }
 
 static unsigned __int128 check_program_case_order(const CheckProgram* program, const CheckProgramCase* item, bool upper)
@@ -1450,14 +1634,12 @@ static void check_program_case(CheckProgram* program, const Parser* parser, uint
 }
 
 // The cases, numbered in token order with their switches' lists: AVX-512 finds the switch keywords and cases 64 tokens at a
-// time, to count the cases and then to check each in order; the rest and the `scalar` path test every token.
-static void check_program_cases(CheckProgram* program, const Parser* parser, uint32_t* first, uint32_t* next, uint32_t* map, Arena* output, Arena* scratch, bool scalar)
+// time, to count the cases and then to check each in order; the rest tests every token.
+static void check_program_cases(CheckProgram* program, const Parser* parser, uint32_t* first, uint32_t* next, uint32_t* map, Arena* output, Arena* scratch)
 {
-    (void)scalar;
-
     const CheckInput* input = program->input;
     const uint32_t tokens = input->token_count;
-    const uint32_t vector_end = BUSTER_SCALAR_PATH(scalar) ? 0 : tokens / 64 * 64;
+    const uint32_t vector_end = tokens / 64 * 64;
     uint32_t count = 0;
     for (uint32_t token = 0; token < vector_end; token += 64)
     {
@@ -1515,6 +1697,11 @@ static uint32_t check_control_label(CheckControlWriter* writer)
     if (label < writer->capacity)
     {
         writer->labels[label] = BUSTER_CHECK_NONE;
+        // A body numbers its labels from 0 again: no earlier body's stop is this label's (#1355).
+        if (writer->lifetime_stops != NULL)
+        {
+            writer->lifetime_stops[label] = BUSTER_CHECK_NONE;
+        }
         writer->label_count += 1;
     }
     else
@@ -1539,9 +1726,10 @@ static void check_control_entry(CheckControlWriter* writer, CheckControlKind kin
     });
 }
 
-// The return under a chain of attribute specifiers, a musttail return's (check_input_statement_attributes), from the
-// closer of the first: each closer's child after it is the next specifier's closer, or the statement. BUSTER_CHECK_NONE
-// where the statement isn't a return (another statement's attributes, which the reader refuses but a null statement's).
+// The jump under a chain of attribute specifiers (check_input_statement_attributes), from the closer of the first: each
+// closer's child after it is the next specifier's closer, or the statement: a return (a musttail one's), a break, a
+// continue or a goto, whose attributes change nothing of its jump (#1844: `[[clang::likely]] break;`,
+// `__attribute__((nomerge)) continue;`). BUSTER_CHECK_NONE where the statement is another (an expression's, a null one's).
 static uint32_t check_control_attributed(const CheckControlWriter* writer, uint32_t closer)
 {
     const Parser* parser = writer->parser;
@@ -1555,7 +1743,9 @@ static uint32_t check_control_attributed(const CheckControlWriter* writer, uint3
         }
         at = next;
     }
-    return at != BUSTER_CHECK_NONE && parser->tree.roles[at] == PARSE_ROLE_RETURN && parser->tokens.kinds[at] == PARSE_KIND_RETURN ? at : BUSTER_CHECK_NONE;
+    const uint8_t kind = at != BUSTER_CHECK_NONE ? parser->tokens.kinds[at] : 0;
+    const bool jump = kind == PARSE_KIND_RETURN || kind == PARSE_KIND_BREAK || kind == PARSE_KIND_CONTINUE || kind == PARSE_KIND_GOTO;
+    return at != BUSTER_CHECK_NONE && parser->tree.roles[at] == PARSE_ROLE_RETURN && jump ? at : BUSTER_CHECK_NONE;
 }
 
 // Whether return `token` is a musttail return's (CheckInput.musttails, in source order: a binary search).
@@ -1587,12 +1777,18 @@ static bool check_control_static_chain(const CheckInput* input, uint32_t node)
     return value < graph->count && graph->ops[value] == CHECK_OP_BUILTIN_MISC && graph->members[value] == CBUILTIN_CALL_WITH_STATIC_CHAIN;
 }
 
-static void check_control_statement(CheckControlWriter* writer, uint32_t token, uint32_t stop, uint32_t repeat)
+static void check_control_statement_at(CheckControlWriter* writer, uint32_t token, uint32_t stop, uint32_t repeat, bool entered)
 {
     if (token != BUSTER_CHECK_NONE)
     {
-        check_control_push(writer, (CheckControlTask){ .kind = CHECK_CONTROL_TASK_STATEMENT, .token = token, .stop = stop, .repeat = repeat });
+        check_control_push(writer, (CheckControlTask){ .kind = CHECK_CONTROL_TASK_STATEMENT, .token = token, .stop = stop, .repeat = repeat,
+                                                       .unentered = entered ? 0 : 1 });
     }
+}
+
+static void check_control_statement(CheckControlWriter* writer, uint32_t token, uint32_t stop, uint32_t repeat)
+{
+    check_control_statement_at(writer, token, stop, repeat, true);
 }
 
 static void check_control_token(CheckControlWriter* writer, uint32_t token)
@@ -1612,7 +1808,26 @@ static void check_program_bit_set(uint64_t* bits, uint32_t index)
     bits[index / 64] |= UINT64_C(1) << (index % 64);
 }
 
-static bool check_control_static(const CheckControlWriter* writer, uint32_t node)
+// Whether each initializer's last owning declaration has static storage duration. A declaration may share a node
+// with an earlier one, so a later automatic declaration clears the bit.
+static void check_program_static_initializers(const CheckInput* input, uint64_t* bits)
+{
+    const uint32_t count = input->graph.count;
+    memset(bits, 0, ((uint64_t)count + 64) / 64 * sizeof(uint64_t));
+    for (uint32_t t = check_sparse_next(input->initializer_nodes, 0, input->token_count); t < input->token_count;
+         t = check_sparse_next(input->initializer_nodes, t + 1, input->token_count))
+    {
+        const uint32_t node = check_sparse_get(input->initializer_nodes, t);
+        if (node < count)
+        {
+            const uint64_t bit = UINT64_C(1) << (node % 64);
+            uint64_t* word = bits + node / 64;
+            *word = (*word & ~bit) | (check_input_bit(input->declaration_bits, t, BUSTER_CHECK_BITS_STATIC) ? bit : 0);
+        }
+    }
+}
+
+static bool check_control_static(CheckControlWriter* writer, uint32_t node)
 {
     const CheckInput* input = writer->program->input;
     const CheckGraph* graph = &input->graph;
@@ -1621,9 +1836,13 @@ static bool check_control_static(const CheckControlWriter* writer, uint32_t node
     {
         cursor = graph->operand0[cursor];
     }
-    const uint32_t declaration = cursor != BUSTER_CHECK_NONE && graph->ops[cursor] == CHECK_OP_INITIALIZE && check_program_bit(writer->initialized, cursor) ?
-                                 writer->initializers[cursor] : BUSTER_CHECK_NONE;
-    return declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC);
+    const bool initializer = cursor != BUSTER_CHECK_NONE && graph->ops[cursor] == CHECK_OP_INITIALIZE;
+    if (initializer && !writer->static_initializers_ready)
+    {
+        check_program_static_initializers(input, writer->static_initializers);
+        writer->static_initializers_ready = true;
+    }
+    return initializer && check_program_bit(writer->static_initializers, cursor);
 }
 
 // The STACK_RESTORE that a jump at `jump` needs before it, when it leaves blocks with variable-length arrays: of the
@@ -1737,31 +1956,65 @@ static uint32_t check_control_opening(const CheckControlWriter* writer, uint32_t
     return child;
 }
 
-// The CHECK_CONTROL_LIFETIME ends of a jump at `jump` (#177): one for each block with lifetimes that it leaves. A break or
-// a continue leaves the blocks inside its loop or switch, the ancestor whose label in `targets` (stops or repeats) is its
-// `target`; a goto (`targets` 0) those that don't hold `label`, a token, and every block outside the innermost that holds
-// it holds it too.
+// The ancestor of a jump at `jump` where its walk past the blocks it leaves ends: the body's closing brace for a goto
+// (`targets` 0); for a break or a continue the first of the body's closing brace and its loop or switch, the ancestor whose
+// label in `targets` (stops or repeats) is its `target`, past the root (`count`) for neither. Every jump to a label is
+// inside that label's loop or switch, so each label's is found once, by the first jump to it, and kept in lifetime_stops
+// (#1355): an else-if chain's breaks would each climb the chain again.
+static uint32_t check_control_lifetime_stop(CheckControlWriter* writer, uint32_t jump, const uint32_t* targets, uint32_t target)
+{
+    const Parser* parser = writer->parser;
+    const uint32_t count = parser->tokens.count;
+    const bool kept = targets != 0 && writer->lifetime_stops != NULL && target < writer->capacity;
+    uint32_t stop = targets == 0 ? writer->closing : kept ? writer->lifetime_stops[target] : BUSTER_CHECK_NONE;
+    if (targets != 0 && stop == BUSTER_CHECK_NONE)
+    {
+        uint32_t ancestor = parser->tree.parents[jump];
+        uint32_t steps = 0;
+        while (ancestor < count && steps < count && targets[ancestor] != target && ancestor != writer->closing)
+        {
+            ancestor = parser->tree.parents[ancestor];
+            steps += 1;
+        }
+        stop = ancestor < count ? ancestor : count;
+        writer->lifetime_steps += steps;
+        if (kept)
+        {
+            writer->lifetime_stops[target] = stop;
+        }
+    }
+    return stop < count ? stop : count;
+}
+
+// The CHECK_CONTROL_LIFETIME ends of a jump at `jump` (#177): one for each block with lifetimes that it leaves, innermost
+// first. A break or a continue leaves the blocks inside its loop or switch, the ancestor whose label in `targets` (stops or
+// repeats) is its `target`; a goto (`targets` 0) those that don't hold `label`, a token, and every block outside the
+// innermost that holds it holds it too. Neither leaves the body's closing brace. The walk visits the blocks with lifetimes
+// alone, along lifetime_nearest, up to the first at or above where it ends (check_control_lifetime_stop): its work is the
+// entries it makes (#1355), where a walk of every ancestor was quadratic in an else-if chain.
 static void check_control_lifetimes_left(CheckControlWriter* writer, uint32_t jump, uint32_t label, const uint32_t* targets, uint32_t target)
 {
     const Parser* parser = writer->parser;
     const uint32_t count = parser->tokens.count;
     const uint32_t* first = writer->program->lifetime_first;
-    bool past = first == NULL;
+    const uint32_t* nearest = writer->lifetime_nearest;
+    uint32_t block = first != NULL && nearest != NULL && jump < count ? nearest[jump] : count;
+    const uint32_t stop = block < count ? check_control_lifetime_stop(writer, jump, targets, target) : count;
+    const bool own = stop < count && parser->tree.roles[stop] == PARSE_ROLE_CLOSE_BLOCK && first[stop] != BUSTER_CHECK_NONE;
+    const uint32_t end = own ? stop : stop < count ? nearest[stop] : count;
     uint32_t steps = 0;
-    for (uint32_t ancestor = past ? count : parser->tree.parents[jump]; !past && ancestor < count && steps < count; ancestor = parser->tree.parents[ancestor])
+    while (block < count && block != end && steps < count)
     {
-        past = (targets != 0 && targets[ancestor] == target) || ancestor == writer->closing;
-        if (!past && parser->tree.roles[ancestor] == PARSE_ROLE_CLOSE_BLOCK && first[ancestor] != BUSTER_CHECK_NONE)
+        const uint32_t opening = targets == 0 ? check_control_opening(writer, block, PARSE_ROLE_OPEN_BLOCK) : BUSTER_CHECK_NONE;
+        const bool holds = opening != BUSTER_CHECK_NONE && label > opening && label < block;
+        if (!holds)
         {
-            const uint32_t opening = check_control_opening(writer, ancestor, PARSE_ROLE_OPEN_BLOCK);
-            past = targets == 0 && opening != BUSTER_CHECK_NONE && label > opening && label < ancestor;
-            if (!past)
-            {
-                check_control_entry(writer, CHECK_CONTROL_LIFETIME, jump, 1, ancestor);
-            }
+            check_control_entry(writer, CHECK_CONTROL_LIFETIME, jump, 1, block);
         }
+        block = holds ? count : nearest[block];
         steps += 1;
     }
+    writer->lifetime_steps += steps;
 }
 
 static void check_control_extent(const CheckControlWriter* writer, uint32_t arm, uint32_t* low, uint32_t* high);
@@ -1873,14 +2126,147 @@ static bool check_control_labeled(const CheckControlWriter* writer, uint32_t low
     return labeled;
 }
 
+// A walk down an arm's first or last children past this many steps, or an arm of more tokens than
+// BUSTER_CHECK_CONTROL_ENTERABLE_TOKENS, is answered from the body's subtree facts (#2995).
+#define BUSTER_CHECK_CONTROL_ENTERABLE_STEPS 64u
+#define BUSTER_CHECK_CONTROL_ENTERABLE_TOKENS 4096u
+
+// Whether the statement `arm`, a token of the body being written, holds a label or a case of a switch outside it, from the
+// body's subtree facts (CheckControlExtents), which this computes for the nodes of `arm`'s subtree that don't have them
+// yet: their preorder by a stack, then each node from its own token and its children's facts, in reverse, so that a node
+// comes after its children. Each node of the body is computed once. False in `*answered` where there was no room.
+static bool check_control_enterable_facts(const CheckControlWriter* writer, uint32_t arm, bool* answered)
+{
+    CheckControlExtents* facts = writer->extents;
+    const uint32_t opening = writer->opening;
+    const uint64_t extent = (uint64_t)writer->closing - opening + 1;
+    if (facts->body != opening)
+    {
+        facts->body = BUSTER_CHECK_NONE;
+        if (facts->arena.base == 0)
+        {
+            facts->arena = arena_reserve(6 * ((uint64_t)writer->parser->tokens.count + 1) * sizeof(uint32_t) + 6 * 64);
+        }
+        arena_pop_to(&facts->arena, 0);
+        facts->low = facts->arena.base != 0 ? BUSTER_ARENA_PUSH_ARRAY(&facts->arena, uint32_t, extent) : NULL;
+        facts->high = facts->low != NULL ? BUSTER_ARENA_PUSH_ARRAY(&facts->arena, uint32_t, extent) : NULL;
+        facts->key_low = facts->high != NULL ? BUSTER_ARENA_PUSH_ARRAY(&facts->arena, uint32_t, extent) : NULL;
+        facts->key_high = facts->key_low != NULL ? BUSTER_ARENA_PUSH_ARRAY(&facts->arena, uint32_t, extent) : NULL;
+        facts->stack = facts->key_high != NULL ? BUSTER_ARENA_PUSH_ARRAY(&facts->arena, uint32_t, extent) : NULL;
+        facts->order = facts->stack != NULL ? BUSTER_ARENA_PUSH_ARRAY(&facts->arena, uint32_t, extent) : NULL;
+        if (facts->order != NULL)
+        {
+            // (A node without facts has `low` BUSTER_CHECK_NONE.)
+            memset(facts->low, 0xff, extent * sizeof(uint32_t));
+            facts->body = opening;
+        }
+    }
+    *answered = facts->body == opening;
+    bool result = false;
+    if (*answered)
+    {
+        const uint8_t* roles = writer->parser->tree.roles;
+        const CheckSparseColumn owners = writer->program->input->control_owners;
+        uint32_t depth = 0;
+        uint32_t count = 0;
+        facts->stack[depth] = arm;
+        depth += facts->low[arm - opening] == BUSTER_CHECK_NONE ? 1u : 0u;
+        while (depth != 0)
+        {
+            depth -= 1;
+            const uint32_t node = facts->stack[depth];
+            facts->order[count] = node;
+            count += 1;
+            for (uint32_t child = writer->first[node]; child != BUSTER_CHECK_NONE; child = writer->next[child])
+            {
+                facts->stack[depth] = child;
+                depth += facts->low[child - opening] == BUSTER_CHECK_NONE ? 1u : 0u;
+            }
+        }
+        if (writer->enterable_work != NULL)
+        {
+            *writer->enterable_work += count;
+        }
+        for (uint32_t i = count; i-- > 0;)
+        {
+            const uint32_t node = facts->order[i];
+            const uint8_t role = roles[node];
+            const uint32_t owner = role == PARSE_ROLE_CLOSE_CASE ? check_sparse_get(owners, node) : BUSTER_CHECK_NONE;
+            uint32_t low = node;
+            uint32_t high = node;
+            uint32_t key_low = role == PARSE_ROLE_LABEL ? 0 : owner;
+            uint32_t key_high = role == PARSE_ROLE_LABEL ? 0 : role == PARSE_ROLE_CLOSE_CASE ? owner : 0;
+            for (uint32_t child = writer->first[node]; child != BUSTER_CHECK_NONE; child = writer->next[child])
+            {
+                const uint32_t at = child - opening;
+                low = facts->low[at] < low ? facts->low[at] : low;
+                high = facts->high[at] > high ? facts->high[at] : high;
+                key_low = facts->key_low[at] < key_low ? facts->key_low[at] : key_low;
+                key_high = facts->key_high[at] > key_high ? facts->key_high[at] : key_high;
+            }
+            const uint32_t at = node - opening;
+            facts->low[at] = low;
+            facts->high[at] = high;
+            facts->key_low[at] = key_low;
+            facts->key_high[at] = key_high;
+        }
+        // check_control_labeled's test on the subtree's run of tokens: a label's key is 0, below any statement's first
+        // token, and a case's is its switch, outside the run where the switch is.
+        const uint32_t at = arm - opening;
+        result = facts->key_low[at] < facts->low[at] || facts->key_high[at] > facts->high[at];
+    }
+    return result;
+}
+
 // Whether a jump can enter the statement `arm` (none for BUSTER_CHECK_NONE) other than at its start: it holds a label,
-// or a case of a switch outside it (check_control_labeled).
+// or a case of a switch outside it (check_control_labeled). A deep or long arm takes its body's subtree facts
+// (check_control_enterable_facts), so that statements nested N deep cost the body's tokens once, not N times (#2995).
 static bool check_control_enterable(const CheckControlWriter* writer, uint32_t arm)
 {
-    uint32_t low = 0;
-    uint32_t high = 0;
-    check_control_extent(writer, arm, &low, &high);
-    return arm != BUSTER_CHECK_NONE && check_control_labeled(writer, low, high);
+    bool result = false;
+    const CheckControlExtents* facts = writer->extents;
+    // An arm the body's facts hold already, a deeper one's, answers from them.
+    const bool known = arm != BUSTER_CHECK_NONE && facts != NULL && facts->body == writer->opening && facts->low[arm - writer->opening] != BUSTER_CHECK_NONE;
+    if (known)
+    {
+        const uint32_t at = arm - writer->opening;
+        result = facts->key_low[at] < facts->low[at] || facts->key_high[at] > facts->high[at];
+    }
+    else if (arm != BUSTER_CHECK_NONE)
+    {
+        uint32_t low = arm;
+        uint32_t high = arm;
+        uint32_t token = arm;
+        uint32_t steps = 0;
+        for (; token != BUSTER_CHECK_NONE && steps < BUSTER_CHECK_CONTROL_ENTERABLE_STEPS; token = writer->first[token])
+        {
+            low = token < low ? token : low;
+            steps += 1;
+        }
+        bool deep = token != BUSTER_CHECK_NONE;
+        token = arm;
+        uint32_t last_steps = 0;
+        for (; token != BUSTER_CHECK_NONE && last_steps < BUSTER_CHECK_CONTROL_ENTERABLE_STEPS; token = writer->last[token])
+        {
+            high = token > high ? token : high;
+            last_steps += 1;
+        }
+        deep |= token != BUSTER_CHECK_NONE || high - low > BUSTER_CHECK_CONTROL_ENTERABLE_TOKENS;
+        bool answered = false;
+        result = deep && facts != NULL ? check_control_enterable_facts(writer, arm, &answered) : false;
+        uint64_t work = (uint64_t)steps + last_steps;
+        if (!answered)
+        {
+            check_control_extent(writer, arm, &low, &high);
+            result = check_control_labeled(writer, low, high);
+            work += (uint64_t)high - low + 1;
+        }
+        if (writer->enterable_work != NULL)
+        {
+            *writer->enterable_work += work;
+        }
+    }
+    return result;
 }
 
 // Pushes `node` on the fold walk's stack (check_control_foldable), which takes a node a visit: whether it had room.
@@ -1948,6 +2334,18 @@ static bool check_control_fold_operand(const CheckControlWriter* writer, uint32_
 // A statement on the fold walk's stack (check_control_foldable), beside the expressions' nodes: its token with this bit.
 #define BUSTER_CHECK_CONTROL_FOLD_STATEMENT UINT32_C(0x80000000)
 
+static inline uint32_t check_control_statement_head(const CheckControlWriter* writer, uint32_t token)
+{
+    return writer->token_first != NULL ? writer->token_first[token] : writer->program->input->statement_heads[token] - 1;
+}
+
+static inline uint32_t check_control_statement_next(const CheckControlWriter* writer, uint32_t token, uint32_t node)
+{
+    const CheckGraph* graph = &writer->program->input->graph;
+    return writer->node_next != NULL ? writer->node_next[node] :
+           (node + 1 < graph->count && graph->tokens[node + 1] == token ? node + 1 : BUSTER_CHECK_NONE);
+}
+
 // Whether clang's evaluator takes what the writer emits at `token` (check_control_drain's token: a statement's
 // terminator or a for statement's first `;`): its declarations' initializers, or else its expressions, each a value
 // that check_control_fold_value takes, and none a static declaration, an asm statement or a typeof's operand. The
@@ -1981,8 +2379,8 @@ static bool check_control_fold_simple(const CheckControlWriter* writer, uint32_t
                        (check_control_fold_value(&write->value) && (!source || check_control_fold_push(writer, depth, visits, write->node)));
         }
     }
-    for (uint32_t node = foldable && first_plan == BUSTER_CHECK_NONE ? writer->token_first[token] : BUSTER_CHECK_NONE; foldable && node != BUSTER_CHECK_NONE;
-         node = writer->node_next[node])
+    for (uint32_t node = foldable && first_plan == BUSTER_CHECK_NONE ? check_control_statement_head(writer, token) : BUSTER_CHECK_NONE; foldable && node != BUSTER_CHECK_NONE;
+         node = check_control_statement_next(writer, token, node))
     {
         foldable = check_control_fold_operand(writer, node, depth, visits);
     }
@@ -2058,7 +2456,7 @@ static bool check_control_fold_statement(const CheckControlWriter* writer, uint3
             body = child > statement && child_role != PARSE_ROLE_ELSE ? child : body;
         }
         const bool loop = role == PARSE_ROLE_CLOSE_FOR;
-        const uint32_t node = loop ? (condition != BUSTER_CHECK_NONE ? writer->token_first[condition] : BUSTER_CHECK_NONE) : input->token_nodes[statement];
+        const uint32_t node = loop ? (condition != BUSTER_CHECK_NONE ? check_control_statement_head(writer, condition) : BUSTER_CHECK_NONE) : input->token_nodes[statement];
         const CheckGraph* graph = &input->graph;
         const uint32_t expression = node < graph->count && graph->ops[node] == CHECK_OP_CONDITION ? graph->operand0[node] : node;
         const CheckValue value = expression < graph->count ? check_stream_value(program->stream, expression) : (CheckValue){ 0 };
@@ -2174,6 +2572,8 @@ static bool check_control_foldable(const CheckControlWriter* writer, uint32_t ex
     return foldable;
 }
 
+static bool check_program_labeled(const CheckProgram* program, uint32_t root, uint32_t tag, uint32_t* nodes, uint32_t* stack, uint32_t capacity);
+
 #include "c_check_program_fold.c"
 
 // Leaves tokens `low` to `high` out of the program (CheckProgram.dropped_ranges): their statement expressions' regions
@@ -2200,12 +2600,20 @@ static void check_control_drop(CheckControlWriter* writer, uint32_t low, uint32_
 }
 
 #include "c_check_program_switch.c"
+#include "c_check_program_reach.c"
 
 // Appends a source label's number, a writer's label, to the writer's CheckProgram.label_positions, which the bodies'
 // loop turns into its place once the label's body is written: a label is a token, so the column has room.
 static void check_control_source_label(CheckControlWriter* writer, uint32_t label)
 {
     writer->label_positions[writer->label_position_count++] = label;
+}
+
+// A named goto or asm goto can only name a label of this body.
+static uint32_t check_control_named_target(const CheckControlWriter* writer, uint32_t token)
+{
+    return token > writer->opening && token < writer->closing && writer->parser->tree.roles[token] == PARSE_ROLE_LABEL ?
+           writer->source_labels[token] : BUSTER_CHECK_NONE;
 }
 
 static void check_control_expand(CheckControlWriter* writer, CheckControlTask task)
@@ -2233,13 +2641,8 @@ static void check_control_expand(CheckControlWriter* writer, CheckControlTask ta
         {
             check_control_cleanups(writer, token, BUSTER_CHECK_NONE, block);
         }
-        for (uint32_t child = writer->last[token]; child != BUSTER_CHECK_NONE; child = writer->previous[child])
-        {
-            if (parser->tree.roles[child] != PARSE_ROLE_OPEN_BODY && parser->tree.roles[child] != PARSE_ROLE_OPEN_BLOCK)
-            {
-                check_control_statement(writer, child, task.stop, task.repeat);
-            }
-        }
+        // Statements after a return, break, continue, goto or __builtin_unreachable() are left out (#2987).
+        check_control_emit_sequence(writer, token, task.stop, task.repeat, task.unentered == 0, writer->opening, false);
         if (lifetimes)
         {
             check_control_entry(writer, CHECK_CONTROL_LIFETIME, token, 0, token);
@@ -2323,8 +2726,11 @@ static void check_control_expand(CheckControlWriter* writer, CheckControlTask ta
         else if (parser->tokens.kinds[keyword] == PARSE_KIND_WHILE)
         {
             const uint32_t start = check_control_label(writer);
-            writer->stops[token] = end;
-            writer->repeats[token] = start;
+            if (writer->loop_targets)
+            {
+                writer->stops[token] = end;
+                writer->repeats[token] = start;
+            }
             check_control_mark(writer, end);
             check_control_entry(writer, CHECK_CONTROL_JUMP, token, BUSTER_CHECK_NONE, start);
             check_control_statement(writer, body, end, start);
@@ -2366,8 +2772,11 @@ static void check_control_expand(CheckControlWriter* writer, CheckControlTask ta
         const uint32_t start = check_control_label(writer);
         const uint32_t update = check_control_label(writer);
         const uint32_t end = check_control_label(writer);
-        writer->stops[token] = end;
-        writer->repeats[token] = update;
+        if (writer->loop_targets)
+        {
+            writer->stops[token] = end;
+            writer->repeats[token] = update;
+        }
         if (first == BUSTER_CHECK_NONE || condition == BUSTER_CHECK_NONE || body == BUSTER_CHECK_NONE)
         {
             check_program_fail(writer->program, CHECK_PROGRAM_INVALID, token);
@@ -2390,7 +2799,7 @@ static void check_control_expand(CheckControlWriter* writer, CheckControlTask ta
             check_control_token(writer, token);
             check_control_mark(writer, update);
             check_control_statement(writer, body, end, update);
-            const uint32_t node = writer->token_first[condition];
+            const uint32_t node = check_control_statement_head(writer, condition);
             if (node != BUSTER_CHECK_NONE)
             {
                 check_control_entry(writer, CHECK_CONTROL_BRANCH_FALSE, condition, node, end);
@@ -2470,9 +2879,10 @@ static void check_control_expand(CheckControlWriter* writer, CheckControlTask ta
             else if (kind == PARSE_KIND_GOTO)
             {
                 const uint32_t target = check_sparse_get(input->label_targets, jump);
-                if (target > writer->opening && target < writer->closing && writer->source_labels[target] != BUSTER_CHECK_NONE)
+                const uint32_t label = check_control_named_target(writer, target);
+                if (label != BUSTER_CHECK_NONE)
                 {
-                    check_control_entry(writer, CHECK_CONTROL_JUMP, jump, BUSTER_CHECK_NONE, writer->source_labels[target]);
+                    check_control_entry(writer, CHECK_CONTROL_JUMP, jump, BUSTER_CHECK_NONE, label);
                     check_control_lifetimes_left(writer, jump, target, 0, BUSTER_CHECK_NONE);
                     check_control_leave(writer, jump, target, 0, BUSTER_CHECK_NONE);
                     check_control_cleanups(writer, jump, target, BUSTER_CHECK_NONE);
@@ -2494,8 +2904,11 @@ static void check_control_expand(CheckControlWriter* writer, CheckControlTask ta
             const uint32_t start = check_control_label(writer);
             const uint32_t test = check_control_label(writer);
             const uint32_t end = check_control_label(writer);
-            writer->stops[body] = end;
-            writer->repeats[body] = test;
+            if (writer->loop_targets)
+            {
+                writer->stops[body] = end;
+                writer->repeats[body] = test;
+            }
             check_control_mark(writer, end);
             check_control_entry(writer, CHECK_CONTROL_BRANCH_TRUE, condition, input->token_nodes[condition], start);
             check_control_mark(writer, test);
@@ -2509,13 +2922,8 @@ static void check_control_expand(CheckControlWriter* writer, CheckControlTask ta
     }
     else if (role == PARSE_ROLE_LABEL || role == PARSE_ROLE_CLOSE_CASE)
     {
-        for (uint32_t child = writer->last[token]; child != BUSTER_CHECK_NONE; child = writer->previous[child])
-        {
-            if (child > token && child != writer->region_final)
-            {
-                check_control_statement(writer, child, task.stop, task.repeat);
-            }
-        }
+        // The statements after the colon are this label's children. A return among them leaves out the rest (#2987).
+        check_control_emit_sequence(writer, token, task.stop, task.repeat, true, token, true);
         if (role == PARSE_ROLE_LABEL && writer->addressed != 0 && writer->addressed[token] != 0)
         {
             check_control_entry(writer, CHECK_CONTROL_LABEL, token, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
@@ -2528,7 +2936,7 @@ static void check_control_expand(CheckControlWriter* writer, CheckControlTask ta
     }
 }
 
-// The body's own token columns, in one pass over its tokens, just before its build reads them (the unit's columns, built
+// The body's own token columns, just before its build reads them (the unit's columns, built
 // before every body, were read cold): each token's children and siblings from its parent, its source label (a label's or a
 // case's, numbered in token order), the cases' targets, and no loop's stop or repeat yet. A parent outside the body links
 // nothing: the closing brace's, and the declarator's (an earlier sibling of the opening brace, never a statement).
@@ -2539,8 +2947,6 @@ static void check_control_children(CheckControlWriter* writer, uint32_t opening,
     const uint64_t extent = (uint64_t)closing - opening + 1;
     memset(writer->first + opening, 0xff, extent * sizeof(uint32_t));
     memset(writer->last + opening, 0xff, extent * sizeof(uint32_t));
-    writer->case_start = BUSTER_CHECK_NONE;
-    writer->case_end = 0;
     const uint32_t sink = writer->parser->tokens.count;
     for (uint32_t token = opening; token <= closing; token += 1)
     {
@@ -2554,24 +2960,35 @@ static void check_control_children(CheckControlWriter* writer, uint32_t opening,
         writer->next[inside && sibling != BUSTER_CHECK_NONE ? sibling : sink] = token;
         writer->first[inside && sibling == BUSTER_CHECK_NONE ? parent : sink] = token;
         writer->last[inside ? parent : sink] = token;
-        const uint8_t role = roles[token];
-        uint32_t label = BUSTER_CHECK_NONE;
-        // A label or a case is rare among the tokens, and its test comes first, hinted (#1175): the loop's back edge takes
-        // the jump the test took, but the iteration runs fewer instructions.
-        if (__builtin_expect(role == PARSE_ROLE_LABEL || role == PARSE_ROLE_CLOSE_CASE, 0) && token != opening && token != closing)
+    }
+    writer->loop_targets = writer->all_loop_targets || (writer->region_first != NULL && writer->region_first[opening] != BUSTER_CHECK_NONE);
+    if (writer->loop_targets)
+    {
+        memset(writer->stops + opening, 0xff, extent * sizeof(uint32_t));
+        memset(writer->repeats + opening, 0xff, extent * sizeof(uint32_t));
+    }
+    writer->case_start = BUSTER_CHECK_NONE;
+    writer->case_end = 0;
+    for (uint32_t token = opening + 1; token < closing; token += 64)
+    {
+        const uint32_t count = closing - token < 64 ? closing - token : 64;
+        const uint64_t live = count == 64 ? UINT64_MAX : (UINT64_C(1) << count) - 1;
+        const __m512i block = _mm512_maskz_loadu_epi8(live, roles + token);
+        uint64_t labels = live & (_mm512_cmpeq_epi8_mask(block, _mm512_set1_epi8(PARSE_ROLE_LABEL)) |
+                                  _mm512_cmpeq_epi8_mask(block, _mm512_set1_epi8(PARSE_ROLE_CLOSE_CASE)));
+        for (; labels != 0; labels &= labels - 1)
         {
-            label = check_control_label(writer);
+            const uint32_t position = token + (uint32_t)__builtin_ctzll(labels);
+            const uint32_t label = check_control_label(writer);
+            writer->source_labels[position] = label;
+            if (label != BUSTER_CHECK_NONE && roles[position] == PARSE_ROLE_CLOSE_CASE)
+            {
+                const uint32_t index = writer->case_map[position];
+                writer->program->cases[index].target = label;
+                writer->case_start = writer->case_start == BUSTER_CHECK_NONE ? index : writer->case_start;
+                writer->case_end = index + 1;
+            }
         }
-        if (label != BUSTER_CHECK_NONE && role == PARSE_ROLE_CLOSE_CASE)
-        {
-            const uint32_t index = writer->case_map[token];
-            writer->program->cases[index].target = label;
-            writer->case_start = writer->case_start == BUSTER_CHECK_NONE ? index : writer->case_start;
-            writer->case_end = index + 1;
-        }
-        writer->source_labels[token] = label;
-        writer->stops[token] = BUSTER_CHECK_NONE;
-        writer->repeats[token] = BUSTER_CHECK_NONE;
     }
 }
 
@@ -2616,13 +3033,7 @@ static void check_control_begin(CheckControlWriter* writer, uint32_t opening)
     writer->cleanup_count = end - first;
     // A body has its function declarator as an earlier sibling of its opening brace. Only body statements enter
     // this worklist; this also avoids interpreting a function's parameter/declarator expressions as executable.
-    for (uint32_t child = writer->last[closing]; child != BUSTER_CHECK_NONE; child = writer->previous[child])
-    {
-        if (child > opening)
-        {
-            check_control_statement(writer, child, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
-        }
-    }
+    check_control_emit_sequence(writer, closing, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, true, opening, false);
     if (writer->variable && writer->vla_first[opening] != BUSTER_CHECK_NONE)
     {
         check_control_token(writer, opening);
@@ -2640,11 +3051,22 @@ static void check_control_drain(CheckControlWriter* writer)
         }
         else if (task.kind == CHECK_CONTROL_TASK_ENTRY)
         {
-            if (writer->count < writer->capacity)
+            // A cleanup whose declaration was left out (#2987) does not run and does not select its function.
+            const CheckInput* input = writer->program->input;
+            const uint32_t record = task.entry.kind == CHECK_CONTROL_CLEANUP ? task.entry.target : BUSTER_CHECK_NONE;
+            const uint32_t declaration = record < input->cleanup_count ? input->cleanups[record].declaration : BUSTER_CHECK_NONE;
+            bool dropped = false;
+            for (uint32_t i = 0; !dropped && declaration != BUSTER_CHECK_NONE && i < writer->dropped_range_count; i += 1)
+            {
+                const uint32_t low = (uint32_t)(writer->dropped_ranges[i] >> 32);
+                const uint32_t high = (uint32_t)writer->dropped_ranges[i];
+                dropped = declaration >= low && declaration <= high;
+            }
+            if (!dropped && writer->count < writer->capacity)
             {
                 writer->entries[writer->count++] = task.entry;
             }
-            else
+            else if (!dropped)
             {
                 check_program_fail(writer->program, CHECK_PROGRAM_RESOURCE, task.token);
             }
@@ -2752,7 +3174,7 @@ static void check_control_drain(CheckControlWriter* writer)
             }
             // The graph's token groups are in postorder. Each wrapper here is a complete discarded expression
             // or declaration initializer; expressions of nested statements have their own source tokens.
-            for (uint32_t node = plan == BUSTER_CHECK_NONE && assembly == BUSTER_CHECK_NONE ? writer->token_first[task.token] : BUSTER_CHECK_NONE; node != BUSTER_CHECK_NONE; node = writer->node_next[node])
+            for (uint32_t node = plan == BUSTER_CHECK_NONE && assembly == BUSTER_CHECK_NONE ? check_control_statement_head(writer, task.token) : BUSTER_CHECK_NONE; node != BUSTER_CHECK_NONE; node = check_control_statement_next(writer, task.token, node))
             {
                 // The evaluated typeof operand is already a control entry; the discard wrapper the expression walk
                 // made of its value at the terminator must not evaluate it again.
@@ -2798,6 +3220,81 @@ static void check_control_end(CheckControlWriter* writer, uint32_t token)
     check_control_drain(writer);
 }
 
+// Whether `token` is one of the body's, whose bits in region_known check_control_build clears before its regions: a token
+// outside it may have a bit an earlier body set.
+static bool check_control_region_inside(const CheckControlWriter* writer, uint32_t token)
+{
+    return writer->opening <= writer->closing && writer->closing < writer->program->input->token_count && token - writer->opening <= writer->closing - writer->opening;
+}
+
+// Whether a token of the body being written keeps its region targets (check_control_region_targets).
+static bool check_control_region_kept(const CheckControlWriter* writer, uint32_t token)
+{
+    return check_control_region_inside(writer, token) && check_program_bit(writer->region_known, token);
+}
+
+// The labels a GNU break and continue take in the statement expression that opens at `token` (#2995): the stop and the
+// repeat, each on its own, of its nearest ancestor below the body's closing brace that has one and is before it or is a
+// do statement's (a loop's own controlling expression belongs to its enclosing loop). Every subtree is a run of tokens
+// (docs/c-parser.md), so an ancestor of a token's parent is before the token where it is before the parent: a token's
+// answer is its parent's label where the parent qualifies and has one, and the parent's own answer otherwise. The walk
+// goes up to the first token that keeps its answers, linking each token it passes to the one below it in that token's
+// room, then down again, keeping each one's: nested statement expressions, or many under one deep statement, walk each
+// token once, where each walked up to the body. A kept answer stays right: the regions come in token order, outer ones
+// first (check_input_region_initialize), and a region's statements set the labels of the loops and switches inside it
+// alone, which only a later region is inside. It stays scalar, a chain of dependent loads from a few starts that passes a
+// token at most once a body: docs/c-checker.md has the counts against a data-parallel pass over every token.
+static void check_control_region_targets(CheckControlWriter* writer, uint32_t token, uint32_t* stop, uint32_t* repeat)
+{
+    const uint32_t count = writer->program->input->token_count;
+    const uint32_t* parents = writer->parser->tree.parents;
+    const uint8_t* roles = writer->parser->tree.roles;
+    const uint32_t closing = writer->closing;
+    uint32_t* stops = writer->region_stops;
+    uint32_t* repeats = writer->region_repeats;
+    uint32_t below = token;
+    uint32_t above = token < count ? parents[token] : count;
+    uint32_t steps = 0;
+    while (above < count && above != closing && steps < count && !check_control_region_kept(writer, above))
+    {
+        stops[above] = below;
+        below = above;
+        above = parents[above];
+        steps += 1;
+    }
+    // From the highest token passed down to `token`, each one's answers from its parent's: none above the body.
+    uint32_t parent = above;
+    bool answered = above < count && above != closing && check_control_region_kept(writer, above);
+    uint32_t at = below;
+    uint32_t stop_label = BUSTER_CHECK_NONE;
+    uint32_t repeat_label = BUSTER_CHECK_NONE;
+    for (uint32_t step = 0; token < count && step <= steps; step += 1)
+    {
+        // The link down, before the token's answer takes its room.
+        const uint32_t next = at != token ? stops[at] : BUSTER_CHECK_NONE;
+        const bool qualifies = answered && (parent < at || roles[parent] == PARSE_ROLE_DO);
+        const uint32_t parent_stop = qualifies ? writer->stops[parent] : BUSTER_CHECK_NONE;
+        const uint32_t parent_repeat = qualifies ? writer->repeats[parent] : BUSTER_CHECK_NONE;
+        stop_label = parent_stop != BUSTER_CHECK_NONE ? parent_stop : answered ? stops[parent] : BUSTER_CHECK_NONE;
+        repeat_label = parent_repeat != BUSTER_CHECK_NONE ? parent_repeat : answered ? repeats[parent] : BUSTER_CHECK_NONE;
+        stops[at] = stop_label;
+        repeats[at] = repeat_label;
+        if (check_control_region_inside(writer, at))
+        {
+            check_program_bit_set(writer->region_known, at);
+        }
+        parent = at;
+        answered = true;
+        at = next;
+    }
+    if (writer->region_work != NULL)
+    {
+        *writer->region_work += steps;
+    }
+    *stop = stop_label;
+    *repeat = repeat_label;
+}
+
 static void check_control_build(CheckControlWriter* writer, uint32_t opening)
 {
     const CheckInput* input = writer->program->input;
@@ -2813,6 +3310,11 @@ static void check_control_build(CheckControlWriter* writer, uint32_t opening)
     check_control_end(writer, closing);
     writer->entry_count = writer->count - writer->first_entry;
     const uint32_t first_region = writer->region_first != NULL ? writer->region_first[opening] : BUSTER_CHECK_NONE;
+    // No token of the body keeps its region targets yet (check_control_region_targets).
+    if (first_region != BUSTER_CHECK_NONE && opening <= closing && closing < input->token_count)
+    {
+        memset(writer->region_known + opening / 64, 0, ((uint64_t)closing / 64 - opening / 64 + 1) * sizeof(uint64_t));
+    }
     for (uint32_t r = first_region; r != BUSTER_CHECK_NONE && writer->program->status == CHECK_PROGRAM_OK; r = writer->region_next[r])
     {
         const CheckInputRegion* source = input->regions + r;
@@ -2823,18 +3325,7 @@ static void check_control_build(CheckControlWriter* writer, uint32_t opening)
         region->result = source->result;
         uint32_t stop = BUSTER_CHECK_NONE;
         uint32_t repeat = BUSTER_CHECK_NONE;
-        uint32_t ancestor = writer->parser->tree.parents[source->opening];
-        uint32_t steps = 0;
-        while (ancestor < input->token_count && ancestor != closing && steps++ < input->token_count)
-        {
-            // A loop's own controlling expression belongs to its enclosing loop for GNU break/continue.
-            if (source->opening > ancestor || writer->parser->tree.roles[ancestor] == PARSE_ROLE_DO)
-            {
-                stop = stop == BUSTER_CHECK_NONE ? writer->stops[ancestor] : stop;
-                repeat = repeat == BUSTER_CHECK_NONE ? writer->repeats[ancestor] : repeat;
-            }
-            ancestor = writer->parser->tree.parents[ancestor];
-        }
+        check_control_region_targets(writer, source->opening, &stop, &repeat);
         if (source->block >= input->token_count || region->node >= input->graph.count || source->result >= input->graph.count)
         {
             check_program_fail(writer->program, CHECK_PROGRAM_INVALID, source->opening);
@@ -2878,6 +3369,8 @@ static void check_control_build(CheckControlWriter* writer, uint32_t opening)
             region->count = writer->count - writer->first_entry - region->first;
         }
     }
+    const uint32_t end = writer->entry_count - 1u;
+    writer->targets_end = false;
     for (uint32_t i = writer->first_entry; i < writer->count && writer->program->status == CHECK_PROGRAM_OK; i += 1)
     {
         CheckControl* entry = &writer->entries[i];
@@ -2890,6 +3383,7 @@ static void check_control_build(CheckControlWriter* writer, uint32_t opening)
             else
             {
                 entry->target = writer->labels[entry->target];
+                writer->targets_end |= entry->target == end;
             }
         }
         else if (entry->kind == CHECK_CONTROL_ASM)
@@ -2898,7 +3392,7 @@ static void check_control_build(CheckControlWriter* writer, uint32_t opening)
             for (uint32_t l = 0; l < assembly->label_count; l += 1)
             {
                 const uint32_t token = assembly->labels[l].target;
-                const uint32_t label = token < input->token_count ? writer->source_labels[token] : BUSTER_CHECK_NONE;
+                const uint32_t label = check_control_named_target(writer, token);
                 if (label >= writer->label_count || writer->labels[label] == BUSTER_CHECK_NONE)
                 {
                     check_program_fail(writer->program, CHECK_PROGRAM_INVALID, assembly->labels[l].token);
@@ -2906,6 +3400,7 @@ static void check_control_build(CheckControlWriter* writer, uint32_t opening)
                 else
                 {
                     writer->program->asm_targets[writer->program->asm_offsets[entry->target] + l] = writer->labels[label];
+                    writer->targets_end |= writer->labels[label] == end;
                 }
             }
         }
@@ -2922,17 +3417,17 @@ static void check_control_build(CheckControlWriter* writer, uint32_t opening)
         else
         {
             item->target = writer->labels[label];
+            writer->targets_end |= item->target == end;
         }
     }
 }
 
 #include "c_check_return_flow.c"
 
-// Aggregate returns need an address even at a reachable implicit return. Reuse the completed writer's label and
-// task scratch for a bounded CFG worklist; each control enters once. The first walk retains both conditional edges,
-// as Tier 0 validates them, and removes dead transfers without renumbering labels. The second selects constant
-// conditions for the source warning. Statement-expression regions keep the lowering's existing stack tracking.
-static void check_program_return_flow(CheckControlWriter* writer, CheckProgramBody* body, const uint8_t* return_facts, bool return_warnings,
+// Aggregate emission retains both conditional edges and removes unreachable transfers without renumbering labels.
+// The warning folds conditions. First assume every expression returns: if END is unreachable even then, no
+// expression contract can make it reachable. Only a body that can fall through needs its accurate return contracts.
+static void check_program_return_flow(CheckControlWriter* writer, CheckProgramBody* body, CheckReturnFacts* return_facts, bool return_warnings,
                                       bool noreturn_warnings)
 {
     CheckProgram* program = writer->program;
@@ -2946,13 +3441,22 @@ static void check_program_return_flow(CheckControlWriter* writer, CheckProgramBo
     if (program->status == CHECK_PROGRAM_OK && (aggregate || scalar || (noreturn_warnings && noreturn)) && body->count != 0 && body->count == body->entry_count)
     {
         CheckControl* entries = writer->entries + body->first;
+        // A scalar return needs no emission walk. END can only be reached by a resolved target or by falling
+        // through its preceding entry. An indirect jump can enter only a source LABEL.
+        if (scalar && !writer->targets_end && body->count >= 2 && entries[body->count - 1].kind == CHECK_CONTROL_END)
+        {
+            const uint32_t last = entries[body->count - 2].kind;
+            if (last == CHECK_CONTROL_RETURN || last == CHECK_CONTROL_JUMP || last == CHECK_CONTROL_JUMP_INDIRECT || last == CHECK_CONTROL_END)
+            {
+                return;
+            }
+        }
         uint8_t* seen = (uint8_t*)writer->tasks;
         uint32_t* queue = writer->labels;
         const CheckGraph* graph = &program->input->graph;
-        // The first walk is the aggregate return's alone: a scalar return's lowering reads neither its falls nor its
-        // entries' kinds, so that a scalar body takes the warning's walk only. The second walk is the warnings': -Wreturn-type's,
-        // and -Winvalid-noreturn's, which -Wno-return-type keeps.
-        for (uint32_t pass = aggregate ? 0u : 1u; pass < (return_warnings || (noreturn_warnings && noreturn) ? 2u : 1u); pass += 1)
+        enum { EMISSION, POSSIBLE_FALLTHROUGH, RETURN_WARNING };
+        const bool warnings = return_warnings || (noreturn_warnings && noreturn);
+        for (uint32_t pass = aggregate ? EMISSION : POSSIBLE_FALLTHROUGH; pass <= (warnings ? RETURN_WARNING : EMISSION); pass += 1)
         {
             bool warning_safe = true;
             memset(seen, 0, body->count);
@@ -2973,12 +3477,12 @@ static void check_program_return_flow(CheckControlWriter* writer, CheckProgramBo
                 {
                     bool truth = false;
                     const bool jump = entry->kind == CHECK_CONTROL_JUMP;
-                    const bool known = pass != 0 && !jump && check_program_branch_truth(program, entry->node, entry->node, &truth);
+                    const bool known = pass != EMISSION && !jump && check_program_branch_truth(program, entry->node, entry->node, &truth);
                     const bool taken = truth == (entry->kind == CHECK_CONTROL_BRANCH_TRUE);
                     targets[0] = jump || !known || taken ? entry->target : BUSTER_CHECK_NONE;
                     next = !jump && (!known || !taken);
                 }
-                else if (pass != 0 && entry->kind == CHECK_CONTROL_SWITCH)
+                else if (pass != EMISSION && entry->kind == CHECK_CONTROL_SWITCH)
                 {
                     // Clang also recognizes exhaustive enum switches. Their enumerator set is not retained here;
                     // avoid a false fall-off warning until that coverage fact is available, as for noreturn calls.
@@ -2997,9 +3501,9 @@ static void check_program_return_flow(CheckControlWriter* writer, CheckProgramBo
                 else if (entry->kind == CHECK_CONTROL_CASE)
                 {
                     const CheckProgramCase* item = program->cases + entry->target;
-                    const uint32_t condition = pass != 0 ? program->input->token_nodes[item->owner] : BUSTER_CHECK_NONE;
+                    const uint32_t condition = pass != EMISSION ? program->input->token_nodes[item->owner] : BUSTER_CHECK_NONE;
                     CheckProgramCase selected = { .type = item->type };
-                    const bool known = pass != 0 && check_program_case_value(program, condition, item->type, &selected.lower, &selected.wide_lower);
+                    const bool known = pass != EMISSION && check_program_case_value(program, condition, item->type, &selected.lower, &selected.wide_lower);
                     const bool taken = known && check_program_case_compare(program, &selected, false, item, false) >= 0 &&
                                        check_program_case_compare(program, &selected, false, item, true) <= 0;
                     targets[0] = !known || taken ? item->target : BUSTER_CHECK_NONE;
@@ -3035,16 +3539,16 @@ static void check_program_return_flow(CheckControlWriter* writer, CheckProgramBo
                     }
                     next = entry->kind != CHECK_CONTROL_JUMP_INDIRECT;
                 }
-                if (pass != 0)
+                if (pass == RETURN_WARNING)
                 {
-                    uint8_t fact = entry->node < graph->count ? return_facts[entry->node] : 0;
+                    uint8_t fact = check_program_return_cached(program, return_facts, entry->node);
                     if (entry->kind == CHECK_CONTROL_INITIALIZE && program->initializers != NULL && entry->target < program->initializers->count)
                     {
                         const CheckInitializer* plan = program->initializers->plans + entry->target;
                         for (uint32_t part = 0; part < plan->count; part += 1)
                         {
                             const CheckInitPart* value = plan->parts + part;
-                            fact |= value->kind == CHECK_INIT_VALUE && value->node < graph->count ? return_facts[value->node] : 0;
+                            fact |= value->kind == CHECK_INIT_VALUE ? check_program_return_cached(program, return_facts, value->node) : 0;
                         }
                     }
                     // A guaranteed nonreturning expression ends only this CFG edge. Unknown contracts retain the
@@ -3059,6 +3563,7 @@ static void check_program_return_flow(CheckControlWriter* writer, CheckProgramBo
                     }
                     else
                     {
+                        returns |= (fact & BUSTER_CHECK_RETURN_MAY_STOP) != 0;
                         warning_safe &= (fact & BUSTER_CHECK_RETURN_UNKNOWN) == 0;
                     }
                 }
@@ -3074,7 +3579,7 @@ static void check_program_return_flow(CheckControlWriter* writer, CheckProgramBo
                 }
             }
             const bool falls = body->count != 0 && seen[body->count - 1] != 0;
-            if (pass == 0)
+            if (pass == EMISSION)
             {
                 body->return_flow = aggregate;
                 body->falls = falls;
@@ -3085,16 +3590,14 @@ static void check_program_return_flow(CheckControlWriter* writer, CheckProgramBo
                         entries[i].kind = CHECK_CONTROL_END;
                     }
                 }
-                // The warning walk only removes edges by folding conditions or recognizing terminal calls.
-                // If the conservative first walk cannot fall through, it cannot produce a fall-off warning.
-                if (!falls)
-                {
-                    break;
-                }
             }
-            else
+            if (!falls)
             {
-                body->return_warning = falls && warning_safe ? noreturn ? (noreturn_warnings ? 3 : 0) : returns ? 2 : 1 : 0;
+                break;
+            }
+            if (pass == RETURN_WARNING)
+            {
+                body->return_warning = warning_safe ? noreturn ? (noreturn_warnings ? 3 : 0) : returns ? 2 : 1 : 0;
             }
         }
     }
@@ -3443,7 +3946,7 @@ static uint32_t check_program_reference_roots(CheckProgram* program, const Check
         // Each entry's node pushed without a branch (#892): an entry without one marks the marks' last slot, which names no
         // node, and a node marked already is stored past the stack's top, which has room for one more. Tested an entry at a
         // time, the push was missed at most of the entries it took on the 9700X.
-        const uint32_t node = controls[i].node;
+        const uint32_t node = check_control_expression_node(controls + i);
         const uint32_t mark = node != BUSTER_CHECK_NONE ? node : graph->count;
         const bool fresh = (node != BUSTER_CHECK_NONE) & (nodes[mark] != epoch);
         nodes[mark] = epoch;
@@ -3488,29 +3991,35 @@ static uint32_t check_program_reference_roots(CheckProgram* program, const Check
     return reference_count;
 }
 
-// Whether `root`'s code holds a label — a statement expression's whose block does — which code generation emits even
-// where a constant condition leaves the operand out (clang's ContainsLabel: a label is a statement's, so an operand
-// can hold one only through a statement expression, or a case of a switch outside it). The scan is syntactic: a
-// `sizeof` or `_Alignof` operand counts too, as it does for ContainsLabel, though code generation evaluates neither.
-// The scan's marks in `nodes` are
-// `tag`, disjoint from the run's epochs, so they don't hide a node the run hasn't pushed; `stack`/`depth` start where
-// the run's does and return to it.
-static bool check_program_labeled(CheckProgram* program, uint32_t root, uint32_t tag, uint32_t* nodes, uint32_t* stack, uint32_t depth)
+// A source label inside an operand, including one in a statement expression or a case owned by an outer switch.
+// Reference selection supplies a mark column and scratch for the graph. Emission's initializer proof can also
+// ask with bounded local scratch, preserving both arms when it runs out.
+static bool check_program_labeled(const CheckProgram* program, uint32_t root, uint32_t tag, uint32_t* nodes, uint32_t* stack, uint32_t capacity)
 {
     const CheckInput* input = program->input;
     const CheckGraph* graph = &input->graph;
     const Parser* parser = program->parser;
     uint32_t count = 0;
     bool labeled = false;
-    if (root < graph->count && nodes[root] != tag)
+    if (root < graph->count && (nodes == NULL || nodes[root] != tag))
     {
-        nodes[root] = tag;
-        stack[depth + count++] = root;
+        if (nodes != NULL)
+        {
+            nodes[root] = tag;
+        }
+        stack[count++] = root;
     }
     // The scan runs out: a mark means the node's subtree was explored whole, so later queries skip it soundly.
-    while (count != 0)
+    uint32_t visits = 0;
+    bool room = true;
+    while (room && count != 0)
     {
-        const uint32_t node = stack[depth + --count];
+        const uint32_t node = stack[--count];
+        if (nodes == NULL && ++visits > capacity)
+        {
+            labeled = true;
+            break;
+        }
         const CheckOp op = graph->ops[node];
         if (op == CHECK_OP_STATEMENT_VALUE)
         {
@@ -3530,29 +4039,27 @@ static bool check_program_labeled(CheckProgram* program, uint32_t root, uint32_t
         else
         {
             const uint32_t operands[] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
-            for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(operands); k += 1)
+            const uint32_t arguments = check_graph_has_arguments(op) ? graph->argument_counts[node] : 0;
+            for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(operands) + arguments; k += 1)
             {
-                if (operands[k] < graph->count && nodes[operands[k]] != tag)
+                const uint32_t child = k < BUSTER_ARRAY_LENGTH(operands) ? operands[k] : graph->argument_nodes[graph->argument_offsets[node] + k - 3];
+                if (child < graph->count && (nodes == NULL || nodes[child] != tag))
                 {
-                    nodes[operands[k]] = tag;
-                    stack[depth + count++] = operands[k];
-                }
-            }
-            if (check_graph_has_arguments(op))
-            {
-                for (uint32_t a = 0; a < graph->argument_counts[node]; a += 1)
-                {
-                    const uint32_t argument = graph->argument_nodes[graph->argument_offsets[node] + a];
-                    if (nodes[argument] != tag)
+                    room = count < capacity;
+                    if (!room)
                     {
-                        nodes[argument] = tag;
-                        stack[depth + count++] = argument;
+                        break;
                     }
+                    if (nodes != NULL)
+                    {
+                        nodes[child] = tag;
+                    }
+                    stack[count++] = child;
                 }
             }
         }
     }
-    return labeled;
+    return labeled || !room;
 }
 
 // A builtin's size or value argument whose value the code may take as a constant, as ordinary constant emission's proof
@@ -3569,18 +4076,100 @@ static bool check_program_constant_operand(const CheckGraph* graph, const CheckS
     return constant;
 }
 
-// CheckProgram.object_labelled: the objects of the declarations with an asm label not ignored (check_input_attribute_of's),
-// by one scan of the tokens
-// with attributes (CheckInput.attributes), in a unit with an asm keyword alone; false where the column has no room.
-static bool check_program_labelled_objects(CheckProgram* program, Arena* output, bool scalar)
+// CheckProgram.object_move's bits.
+#define BUSTER_CHECK_PROGRAM_MOVE_MINSIZE 1u
+#define BUSTER_CHECK_PROGRAM_MOVE_VERSIONS 2u
+#define BUSTER_CHECK_PROGRAM_MOVE_WIDTH_MASK 0x78u
+
+static uint8_t check_program_move_width(X86Target target)
+{
+    const uint64_t features = target.features;
+    const bool slow = target.slow_unaligned_16 && (features & BUSTER_X86_FEATURE(SSE42)) == 0;
+    return (features & BUSTER_X86_FEATURE(AVX512F)) != 0 && !target.prefer_256 ? 64 :
+           (features & BUSTER_X86_FEATURE(AVX)) != 0 ? 32 : slow ? 8 : 16;
+}
+
+// CheckProgram.object_move: each function's minsize attribute and its first declaration's target attribute's instruction
+// set and tuning (predefines_function_target's, as check_program_targets resolves its body's), by one scan of the tokens
+// with attributes, in a unit whose identifiers spell minsize or target alone; false where the column has no room.
+static bool check_program_move_objects(CheckProgram* program, const CheckProgramOptions* options, Arena* output)
 {
     const CheckInput* input = program->input;
     const uint32_t count = input->token_count;
+    const InternTable* identifiers = program->identifiers;
+    const IdentId minsize = identifiers != NULL ? intern_find(identifiers, (const uint8_t*)"minsize", 7) : 0;
+    const IdentId target = identifiers != NULL ? intern_find(identifiers, (const uint8_t*)"target", 6) : 0;
     bool room = true;
-    for (uint32_t first = input->asm_capacity != 0 ? check_input_attributed_next(input->attributes, 0, count, scalar) : count; room && first < count;
-         first = check_input_attributed_next(input->attributes, first + 16, count, scalar))
+    for (uint32_t first = minsize != 0 || target != 0 || input->target_multiversion || input->cpu_dispatch ? check_input_attributed_next(input->attributes, 0, count) : count; room && first < count;
+         first = check_input_attributed_next(input->attributes, first + 16, count))
     {
-        const uint32_t lanes = check_input_attributed_group(input->attributes, first, count, scalar);
+        const uint32_t lanes = check_input_attributed_group(input->attributes, first, count);
+        for (uint32_t selected = lanes; room && selected != 0; selected &= selected - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctz(selected);
+            const uint32_t object = input->objects[token];
+            const bool function = object != 0 && object <= count && input->declarations[token] == token && input->declaration_kinds[token] == C_BINDING_FUNCTION;
+            const CheckInputAttributes* attributes = function ? check_input_attributes_at(input, token) : NULL;
+            uint8_t facts = 0;
+            for (uint32_t i = 0; attributes != NULL && i < attributes->count; i += 1)
+            {
+                const CheckInputAttribute* attribute = attributes->records + i;
+                const bool kept = !attribute->ignored && !attribute->subject_ignored;
+                // Keep the library reference until each multiversioned body has its actual instruction set.
+                if (kept && (attribute->kind == CHECK_ATTRIBUTE_TARGET_CLONES || attribute->kind == CHECK_ATTRIBUTE_CPU_SPECIFIC ||
+                             (attribute->kind == CHECK_ATTRIBUTE_TARGET && input->target_multiversion)))
+                {
+                    facts |= BUSTER_CHECK_PROGRAM_MOVE_VERSIONS;
+                }
+                facts |= kept && attribute->kind == CHECK_ATTRIBUTE_UNKNOWN && !attribute->keyword && attribute->name == minsize && minsize != 0 ?
+                             BUSTER_CHECK_PROGRAM_MOVE_MINSIZE : 0;
+                int32_t cpu = -1;
+                const bool version = kept && attribute->kind == CHECK_ATTRIBUTE_TARGET && options->predefines != NULL && attribute->text.length < UINT32_MAX &&
+                                     (facts & BUSTER_CHECK_PROGRAM_MOVE_WIDTH_MASK) == 0 &&
+                                     (program->object_move == NULL || (program->object_move[object] & BUSTER_CHECK_PROGRAM_MOVE_WIDTH_MASK) == 0) &&
+                                     predefines_target_attribute(attribute->text.pointer, (uint32_t)attribute->text.length, &cpu) == PREDEFINES_TARGET_ATTRIBUTE_VERSION;
+                if (version)
+                {
+                    if (!program->host_read)
+                    {
+                        program->host = predefines_host_of(options->predefines);
+                        program->host_read = true;
+                    }
+                    const X86Target own = predefines_function_target(options->predefines, &program->host, program->target, attribute->text.pointer,
+                                                                     (uint32_t)attribute->text.length, cpu);
+                    facts |= check_program_move_width(own);
+                }
+            }
+            if (facts != 0 && program->object_move == NULL)
+            {
+                program->object_move = BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, (uint64_t)count + 1);
+                room = program->object_move != NULL;
+                if (room)
+                {
+                    memset(program->object_move, 0, (uint64_t)count + 1);
+                }
+            }
+            if (facts != 0 && room)
+            {
+                program->object_move[object] |= facts;
+            }
+        }
+    }
+    return room;
+}
+
+// Collect accepted asm labels from declaration attributes. Both an asm keyword and an applied
+// #pragma redefine_extname can supply one. Allocate the column on the first label.
+static bool check_program_labelled_objects(CheckProgram* program, Arena* output)
+{
+    const CheckInput* input = program->input;
+    const uint32_t count = input->token_count;
+    const bool may_have_labels = input->asm_capacity != 0 || (input->symbol_pragmas != NULL && input->symbol_pragmas->has_asm_label);
+    bool room = true;
+    for (uint32_t first = may_have_labels ? check_input_attributed_next(input->attributes, 0, count) : count; room && first < count;
+         first = check_input_attributed_next(input->attributes, first + 16, count))
+    {
+        const uint32_t lanes = check_input_attributed_group(input->attributes, first, count);
         for (uint32_t selected = lanes; room && selected != 0; selected &= selected - 1)
         {
             const uint32_t token = first + (uint32_t)__builtin_ctz(selected);
@@ -3605,22 +4194,38 @@ static bool check_program_labelled_objects(CheckProgram* program, Arena* output,
     return room;
 }
 
+static uint32_t check_program_token_body(const CheckProgram* program, uint32_t token);
+
+// Before body targets are published the references pass uses the declaration's width. A multiversioned body keeps
+// the reference past 32 bytes since a narrower clone may need it. Code generation uses the actual body's target.
+static uint64_t check_program_move_bytes(const CheckProgram* program, uint32_t node, const X86Target* target)
+{
+    const uint32_t body = check_program_token_body(program, program->input->graph.tokens[node]);
+    const uint32_t declaration = body != 0 ? program->bodies[body - 1].declaration : BUSTER_CHECK_NONE;
+    const uint32_t object = declaration < program->input->token_count ? program->input->objects[declaration] : 0;
+    const uint8_t facts = program->object_move != NULL && object != 0 && object <= program->input->token_count ? program->object_move[object] : 0;
+    const uint32_t width = facts & BUSTER_CHECK_PROGRAM_MOVE_WIDTH_MASK;
+    const uint32_t piece = target != NULL ? check_program_move_width(*target) : (facts & BUSTER_CHECK_PROGRAM_MOVE_VERSIONS) != 0 ? 0 :
+                           width != 0 ? width : check_program_move_width(program->target);
+    return piece * ((facts & BUSTER_CHECK_PROGRAM_MOVE_MINSIZE) != 0 ? 4u : 8u);
+}
+
 // The plain library builtin a call computes inline as clang -O0's code computes its intrinsic (#967, #1373), its row of
 // cbuiltin_library_plain_folds, or BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS: a call of the unit's declaration of one that clang
 // makes the builtin (the reader's mark, BUSTER_CHECK_LIBRARY_CALL) whose row computes it (CBuiltinLibraryComputed), with
-// its prototype's arguments, memcpy, memmove and memset with a constant size of at most
-// BUSTER_CBUILTIN_LIBRARY_INLINE_BYTES; but of one with an asm label on a declaration, which clang's code calls by its
+// its prototype's arguments, memcpy, memmove and memset with a constant size of at most cbuiltin_library_inline_bytes's;
+// but of one with an asm label on a declaration, which clang's code calls by its
 // label (EmitBuiltinExpr's BuiltinIDIfNoAsmLabel is 0 for it): CheckProgram.object_labelled. The references' pass and
 // the lowering ask for every call, so it reads no token: a search of the unit's declarations for each computed memcpy
 // took sqlite3.c's -c from 126 to 187 ms on the 9700X.
-static __attribute__((noinline)) uint32_t check_program_call_marked(const CheckProgram* program, uint32_t node)
+static __attribute__((noinline)) uint32_t check_program_call_marked(const CheckProgram* program, uint32_t node, const X86Target* target)
 {
     const CheckGraph* graph = &program->input->graph;
     const uint32_t member = graph->members[node];
     const uint32_t index = member & ~BUSTER_CHECK_LIBRARY_CALL;
     const bool library = (member & BUSTER_CHECK_LIBRARY_CALL) != 0 && index < BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
     const CBuiltinLibraryComputed computed = library ? cbuiltin_library_plain_folds[index].computed : CBUILTIN_LIBRARY_COMPUTED_NONE;
-    const bool memory = computed == CBUILTIN_LIBRARY_COMPUTED_COPY || computed == CBUILTIN_LIBRARY_COMPUTED_MOVE || computed == CBUILTIN_LIBRARY_COMPUTED_SET;
+    const bool memory = cbuiltin_library_computed_memory(computed);
     const bool unary = computed == CBUILTIN_LIBRARY_COMPUTED_ABSOLUTE || computed == CBUILTIN_LIBRARY_COMPUTED_FLOAT_ABSOLUTE;
     const uint32_t arity = memory ? 3 : unary ? 1 : 2;
     bool marked = computed != CBUILTIN_LIBRARY_COMPUTED_NONE && graph->argument_counts[node] == arity;
@@ -3628,20 +4233,36 @@ static __attribute__((noinline)) uint32_t check_program_call_marked(const CheckP
     if (marked && memory)
     {
         const uint32_t size_node = graph->argument_nodes[graph->argument_offsets[node] + 2];
-        marked = check_program_constant_operand(graph, program->stream, size_node, &size) && size <= BUSTER_CBUILTIN_LIBRARY_INLINE_BYTES;
+        marked = check_program_constant_operand(graph, program->stream, size_node, &size) && size <= cbuiltin_library_inline_bytes(computed);
+        // A memmove past 32 bytes, as far as the function's tuning and minsize let clang's code inline it.
+        marked = marked && (computed != CBUILTIN_LIBRARY_COMPUTED_MOVE || size <= BUSTER_CBUILTIN_LIBRARY_INLINE_BYTES || size <= check_program_move_bytes(program, node, target));
     }
     const uint32_t callee = marked && program->object_labelled != NULL ? graph->operand0[node] : BUSTER_CHECK_NONE;
     const uint32_t object = callee < graph->count ? check_stream_value(program->stream, callee).object : 0;
-    const bool labelled = object != 0 && object < program->object_count && program->object_labelled[object] != 0;
+    bool labelled = object != 0 && object < program->object_count && program->object_labelled[object] != 0;
+    const uint32_t rename = labelled && program->late_function_renames != NULL ? program->late_function_renames[object] : 0;
+    if (rename != 0)
+    {
+        const CheckInputSymbolPragma* pragma = program->input->symbol_pragmas->records + rename - 1;
+        const uint32_t token = graph->tokens[node];
+        if (token < pragma->token)
+        {
+            // An earlier call can see the label only if it saw the labelled declaration and its
+            // body is emitted after the pragma (at its closing brace, or at the end of the unit).
+            const uint32_t body = check_program_token_body(program, token);
+            labelled = token >= pragma->declaration && (body == 0 || (program->body_eager != NULL && !program->body_eager[body - 1]) ||
+                                                        program->parser->tree.parents[program->bodies[body - 1].opening] >= pragma->token);
+        }
+    }
     return marked && !labelled ? index : BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
 }
 
 // check_program_call_marked's answer for a call the reader marked, BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS for any other: the
 // references' pass and the lowering ask of every call, and most are unmarked.
-static inline __attribute__((always_inline)) uint32_t check_program_call_computed(const CheckProgram* program, uint32_t node)
+static inline __attribute__((always_inline)) uint32_t check_program_call_computed(const CheckProgram* program, uint32_t node, const X86Target* target)
 {
     const bool marked = (program->input->graph.members[node] & BUSTER_CHECK_LIBRARY_CALL) != 0;
-    return marked ? check_program_call_marked(program, node) : BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
+    return marked ? check_program_call_marked(program, node, target) : BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
 }
 
 // Whether a call has a plain library builtin's semantics of its own, which the node machine and its census leave to the
@@ -3655,7 +4276,7 @@ static __attribute__((unused)) bool check_program_call_library(const CheckProgra
     const uint32_t index = member & ~BUSTER_CHECK_LIBRARY_CALL;
     const bool marked = (member & BUSTER_CHECK_LIBRARY_CALL) != 0 && index < BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
     return marked && (cbuiltin_library_plain_folds[index].fold != CBUILTIN_LIBRARY_FOLD_NONE ||
-                      check_program_call_computed(program, node) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS);
+                      check_program_call_computed(program, node, NULL) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS);
 }
 
 static uint32_t check_program_references(CheckProgram* program, const CheckControl* controls, uint32_t count, uint32_t epoch,
@@ -3758,7 +4379,7 @@ static uint32_t check_program_references(CheckProgram* program, const CheckContr
                 }
                 // A plain fmax, memcpy or their kin that the code computes inline (#967, #1373, check_program_call_computed)
                 // references no function, as clang's code doesn't.
-                if (check_program_call_computed(program, node) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS)
+                if (check_program_call_computed(program, node, NULL) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS)
                 {
                     operands[0] = BUSTER_CHECK_NONE;
                 }
@@ -3780,8 +4401,9 @@ static uint32_t check_program_references(CheckProgram* program, const CheckContr
                 }
             }
             bool truth = false;
-            if ((op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR || op == CHECK_OP_CONDITIONAL) && !program->unselected_operands &&
-                check_program_runtime_truth(program, node, operands[0], &truth))
+            const bool conditional = op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR || op == CHECK_OP_CONDITIONAL;
+            const CheckEmissionTruth known = conditional && !program->unselected_operands ? check_program_emission_truth(program, node, operands[0], &truth) : CHECK_EMISSION_UNKNOWN;
+            if (known != CHECK_EMISSION_UNKNOWN)
             {
                 // The operand a constant condition leaves out still emits — and so refers — where it holds a label
                 // (check_program_labeled): a statement expression's block's, or a case of a switch outside it — which
@@ -3789,10 +4411,14 @@ static uint32_t check_program_references(CheckProgram* program, const CheckContr
                 // ConstantFoldsToSimpleInteger from folding it, so then the operand emits whatever it holds.
                 const uint32_t dropped = op == CHECK_OP_CONDITIONAL ? (truth ? 2 : 1) : 1;
                 const bool leaves = op == CHECK_OP_CONDITIONAL || (op == CHECK_OP_LOGICAL_AND && !truth) || (op == CHECK_OP_LOGICAL_OR && truth);
-                if (leaves && (!regions || !(check_program_labeled(program, operands[0], epoch | UINT32_C(0x20000000), nodes, stack, depth) ||
-                                             check_program_labeled(program, operands[dropped], epoch | UINT32_C(0x40000000), nodes, stack, depth))))
+                if (leaves && (!regions || !(check_program_labeled(program, operands[0], epoch | UINT32_C(0x20000000), nodes, stack + depth, graph->count) ||
+                                             check_program_labeled(program, operands[dropped], epoch | UINT32_C(0x40000000), nodes, stack + depth, graph->count))))
                 {
                     operands[dropped] = BUSTER_CHECK_NONE;
+                }
+                if (known == CHECK_EMISSION_INITIALIZER)
+                {
+                    operands[0] = BUSTER_CHECK_NONE;
                 }
             }
             for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(operands); k += 1)
@@ -3856,15 +4482,13 @@ static uint32_t check_program_references(CheckProgram* program, const CheckContr
 }
 
 // Only units with resolved &&label expressions need this table. Scan their kind/role columns in bounded blocks;
-// scalar also handles the tail without requiring padding, and is the independent program path's exact twin.
-static void check_program_addressed(const Parser* parser, const CheckInput* input, uint8_t* addressed, bool scalar)
+// a token at a time for the tail past the last full block.
+static void check_program_addressed(const Parser* parser, const CheckInput* input, uint8_t* addressed)
 {
-    (void)scalar;
-
     const uint32_t count = input->token_count;
     memset(addressed, 0, (uint64_t)count + 1);
     uint32_t token = 0;
-    for (; !BUSTER_SCALAR_PATH(scalar) && count - token >= 64; token += 64)
+    for (; count - token >= 64; token += 64)
     {
         const __m512i kinds = _mm512_loadu_si512(parser->tokens.kinds + token);
         const __m512i roles = _mm512_loadu_si512(parser->tree.roles + token);
@@ -3891,68 +4515,80 @@ static void check_program_addressed(const Parser* parser, const CheckInput* inpu
 
 #define BUSTER_CHECK_PROGRAM_LANES 16u
 
-// The bodies to build and the initializers' declaration tokens by node, in one pass over the tokens (#530): each body's
-// opening brace (a token with a body declaration, unless deferred) into `openings` in token order, and each initializer
-// node's token into `initializers`, the last as a scan in token order leaves it, with the node's bit in `initialized`
-// (zeroed), which says which entries were written (#877). AVX-512 tests 16 tokens at a time, the rest and the `scalar`
-// path one at a time. Returns the number of bodies.
-static uint32_t check_program_openings(const CheckInput* input, uint32_t node_count, uint32_t* openings, uint32_t* initializers, uint64_t* initialized,
-                                       bool scalar)
+// The opening tokens of the bodies this program reads, in source order. The sparse column contains one entry per
+// definition. A deferred body belongs to its separate reading.
+static uint32_t check_program_openings(const CheckInput* input, uint32_t* openings)
 {
-    (void)scalar;
+    uint32_t count = check_sparse_entries(input->body_declarations, 0, input->token_count, openings);
+    // (--node-bodies: a body its producer took is masked and still the program's, CheckInput.node_bodies.)
+    if (input->deferred_tokens != NULL && !input->node_bodies)
+    {
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const uint32_t token = openings[i];
+            openings[kept] = token;
+            kept += input->deferred_tokens[token] == 0;
+        }
+        count = kept;
+    }
+    return count;
+}
 
-    const uint32_t count = input->token_count;
-    const __m512i none = _mm512_set1_epi32((int)BUSTER_CHECK_NONE);
-    const __m512i nodes = _mm512_set1_epi32((int)node_count);
-    uint32_t bodies = 0;
-    uint32_t token = 0;
-    for (; !BUSTER_SCALAR_PATH(scalar) && count - token >= BUSTER_CHECK_PROGRAM_LANES; token += BUSTER_CHECK_PROGRAM_LANES)
+// The walks from the variable-length arrays' declarations up to their statements (check_program_statement), in
+// check_program_begin's scratch: each token's answer in `ends`, under the key in `keys`, where `known` has its bit (#2995).
+typedef struct CheckProgramStatements CheckProgramStatements;
+struct CheckProgramStatements
+{
+    uint32_t* ends;
+    uint32_t* keys;
+    uint64_t* known;
+    // CheckProgramOptions.statement_walk_work, or null.
+    uint64_t* work;
+};
+
+// Where the walk from `token` up its parents stops (#2995): at a statement's terminator, at `body`, or at a token past the
+// unit's `count`; BUSTER_CHECK_NONE where it would take `count` steps. Each token it passes keeps that answer under its
+// key, `body` (the unit's count for a walk that no body stops, whose `body` is past the tokens), and a later walk with the
+// key stops at the first kept token: a declarator's bounds ([n][n]...[n]) and a declaration's declarators (a0[n], a1[n],
+// ...) walk the path they share once, where each walked it whole. Scalar, as check_control_region_targets is.
+static uint32_t check_program_statement(const Parser* parser, uint32_t count, uint32_t token, uint32_t body, const CheckProgramStatements* statements)
+{
+    const uint32_t key = body < count ? body : count;
+    uint32_t end = token;
+    uint32_t steps = 0;
+    bool kept = false;
+    while (end < count && end != body && parser->tree.roles[end] != PARSE_ROLE_TERMINATOR && !kept && steps < count)
     {
-        __mmask16 opened = _mm512_cmpneq_epi32_mask(check_sparse_vector(input->body_declarations, token), none);
-        if (input->deferred_tokens != 0)
-        {
-            opened &= _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(input->deferred_tokens + token)), _mm_setzero_si128());
-        }
-        for (uint32_t lanes = opened; lanes != 0; lanes &= lanes - 1)
-        {
-            openings[bodies++] = token + (uint32_t)__builtin_ctz(lanes);
-        }
-        const __mmask16 initializing = _mm512_cmplt_epu32_mask(check_sparse_vector(input->initializer_nodes, token), nodes);
-        for (uint32_t lanes = initializing; lanes != 0; lanes &= lanes - 1)
-        {
-            const uint32_t at = token + (uint32_t)__builtin_ctz(lanes);
-            initializers[check_sparse_get(input->initializer_nodes, at)] = at;
-            check_program_bit_set(initialized, check_sparse_get(input->initializer_nodes, at));
-        }
+        kept = check_program_bit(statements->known, end) && statements->keys[end] == key;
+        end = kept ? end : parser->tree.parents[end];
+        steps += kept ? 0 : 1;
     }
-    for (; token < count; token += 1)
+    const uint32_t found = steps < count ? (kept ? statements->ends[end] : end) : BUSTER_CHECK_NONE;
+    uint32_t at = token;
+    for (uint32_t walked = 0; found != BUSTER_CHECK_NONE && walked < steps; walked += 1)
     {
-        if (check_sparse_get(input->body_declarations, token) != BUSTER_CHECK_NONE && (input->deferred_tokens == 0 || input->deferred_tokens[token] == 0))
-        {
-            openings[bodies++] = token;
-        }
-        if (check_sparse_get(input->initializer_nodes, token) < node_count)
-        {
-            initializers[check_sparse_get(input->initializer_nodes, token)] = token;
-            check_program_bit_set(initialized, check_sparse_get(input->initializer_nodes, token));
-        }
+        const uint32_t next = parser->tree.parents[at];
+        statements->ends[at] = found;
+        statements->keys[at] = key;
+        check_program_bit_set(statements->known, at);
+        at = next;
     }
-    return bodies;
+    if (statements->work != NULL)
+    {
+        *statements->work += steps;
+    }
+    return found;
 }
 
 // A variable-length array's object, declared at `token`: into its statement's allocation list (by the statement's
 // terminator), as its block's first array.
 static void check_program_allocation(CheckProgram* program, const Parser* parser, uint32_t token, uint32_t* allocation_first, uint32_t* allocation_next,
-                                     uint32_t* vla_blocks, uint32_t* vla_saves)
+                                     uint32_t* vla_blocks, uint32_t* vla_saves, const CheckProgramStatements* statements)
 {
     const uint32_t count = program->input->token_count;
-    uint32_t terminator = token;
-    uint32_t steps = 0;
-    while (terminator < count && steps++ < count && parser->tree.roles[terminator] != PARSE_ROLE_TERMINATOR)
-    {
-        terminator = parser->tree.parents[terminator];
-    }
-    if (terminator < count && steps < count && parser->tree.parents[terminator] < count)
+    const uint32_t terminator = check_program_statement(parser, count, token, count, statements);
+    if (terminator < count && parser->tree.parents[terminator] < count)
     {
         allocation_next[token] = allocation_first[terminator];
         allocation_first[terminator] = token;
@@ -4026,17 +4662,15 @@ static bool check_program_plans(CheckProgram* program, const Parser* parser, con
 
 // The variable-length arrays' objects, by their statements, and each block's first, from the last token back, so that the
 // lists are in declaration order and a block's last write is its first array (#530): AVX-512 finds the bodies' objects'
-// declarations 16 tokens at a time, whose types alone it asks; the rest and the `scalar` path ask every token.
+// declarations 16 tokens at a time, whose types alone it asks; the rest asks every token.
 static void check_program_allocations(CheckProgram* program, const Parser* parser, const TypeTable* types, uint32_t* allocation_first, uint32_t* allocation_next,
-                                      uint32_t* vla_blocks, uint32_t* vla_saves, bool scalar)
+                                      uint32_t* vla_blocks, uint32_t* vla_saves, const CheckProgramStatements* statements)
 {
-    (void)scalar;
-
     const CheckInput* input = program->input;
     const uint32_t count = input->token_count;
     const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     uint32_t token = count;
-    for (; !BUSTER_SCALAR_PATH(scalar) && token >= BUSTER_CHECK_PROGRAM_LANES; token -= BUSTER_CHECK_PROGRAM_LANES)
+    for (; token >= BUSTER_CHECK_PROGRAM_LANES; token -= BUSTER_CHECK_PROGRAM_LANES)
     {
         const uint32_t base = token - BUSTER_CHECK_PROGRAM_LANES;
         const __m512i tokens = _mm512_add_epi32(_mm512_set1_epi32((int)base), lanes);
@@ -4050,7 +4684,7 @@ static void check_program_allocations(CheckProgram* program, const Parser* parse
             bits &= ~(1u << lane);
             if (check_action_runtime_size(types, input->declared_types[base + lane]))
             {
-                check_program_allocation(program, parser, base + lane, allocation_first, allocation_next, vla_blocks, vla_saves);
+                check_program_allocation(program, parser, base + lane, allocation_first, allocation_next, vla_blocks, vla_saves, statements);
             }
         }
     }
@@ -4059,7 +4693,7 @@ static void check_program_allocations(CheckProgram* program, const Parser* parse
         token -= 1;
         if (check_program_runtime_object(input, types, token))
         {
-            check_program_allocation(program, parser, token, allocation_first, allocation_next, vla_blocks, vla_saves);
+            check_program_allocation(program, parser, token, allocation_first, allocation_next, vla_blocks, vla_saves, statements);
         }
     }
 }
@@ -4087,14 +4721,12 @@ _Static_assert(CHECK_OP_BUILTIN_OVERFLOW > CHECK_OP_BUILTIN_UNARY && CHECK_OP_BU
 
 // The builtin nodes some body reached (`nodes`, nonzero), in node order, into `listed` when it isn't null; returns their
 // count. AVX-512 keeps the reached nodes from CHECK_OP_BUILTIN_UNARY on, 16 at a time, a few percent of a unit's, for
-// check_program_builtin_op; the rest and the `scalar` path test every node.
-static uint32_t check_program_builtins(const CheckGraph* graph, const uint32_t* nodes, uint32_t* listed, bool scalar)
+// check_program_builtin_op; the rest tests every node.
+static uint32_t check_program_builtins(const CheckGraph* graph, const uint32_t* nodes, uint32_t* listed)
 {
-    (void)scalar;
-
     uint32_t found = 0;
     uint32_t node = 0;
-    for (; !BUSTER_SCALAR_PATH(scalar) && graph->count - node >= BUSTER_CHECK_PROGRAM_LANES; node += BUSTER_CHECK_PROGRAM_LANES)
+    for (; graph->count - node >= BUSTER_CHECK_PROGRAM_LANES; node += BUSTER_CHECK_PROGRAM_LANES)
     {
         const __m512i ops = _mm512_loadu_si512(graph->ops + node);
         const __mmask16 candidates = _mm512_cmpge_epu32_mask(ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_UNARY)) & _mm512_test_epi32_mask(_mm512_loadu_si512(nodes + node), _mm512_set1_epi32(-1));
@@ -4253,6 +4885,23 @@ static bool check_program_static_object(CheckProgram* program, uint8_t* needed, 
                 program->object_realign[object] = token;
             }
         }
+        // no_stack_protector (#3558), a function's declarations', as object_realign's.
+        if ((function_attributes & BUSTER_CHECK_PROGRAM_ATTRIBUTE_NO_STACK_PROTECTOR) != 0)
+        {
+            if (program->object_unguarded == 0 && room)
+            {
+                program->object_unguarded = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)count + 1);
+                room = program->object_unguarded != 0;
+                if (room)
+                {
+                    memset(program->object_unguarded, 0xff, ((uint64_t)count + 1) * sizeof(uint32_t));
+                }
+            }
+            if (room && program->object_unguarded[object] == BUSTER_CHECK_NONE)
+            {
+                program->object_unguarded[object] = token;
+            }
+        }
     }
     return room;
 }
@@ -4275,19 +4924,26 @@ static bool check_program_realign(const CheckProgram* program, uint32_t b)
     return program->object_realign != 0 && body.object < program->object_count && program->object_realign[body.object] <= body.declaration;
 }
 
-// The static objects' declarations, needs, naked functions and target attributes, by object, in token order (#530):
-// AVX-512 finds the static declarations 16 tokens at a time; the rest and the `scalar` path test every token. Returns
-// whether the naked functions' column had room.
-static bool check_program_static_objects(CheckProgram* program, uint8_t* needed, Arena* output, bool scalar, CheckProgramTargetEvents* events)
+// Whether body `b` has no stack protector whatever the options say (#3558): some declaration of its function up to its
+// definition has the no_stack_protector attribute (CheckProgram.object_unguarded), as clang takes it; clang ignores one
+// after the definition, with a warning.
+static bool check_program_unguarded(const CheckProgram* program, uint32_t b)
 {
-    (void)scalar;
+    const CheckProgramBody body = program->bodies[b];
+    return program->object_unguarded != 0 && body.object < program->object_count && program->object_unguarded[body.object] <= body.declaration;
+}
 
+// The static objects' declarations, needs, naked functions and target attributes, by object, in token order (#530):
+// AVX-512 finds the static declarations 16 tokens at a time; the rest tests every token. Returns
+// whether the naked functions' column had room.
+static bool check_program_static_objects(CheckProgram* program, uint8_t* needed, Arena* output, CheckProgramTargetEvents* events)
+{
     const CheckInput* input = program->input;
     const uint32_t count = input->token_count;
     const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     bool room = true;
     uint32_t token = 0;
-    for (; !BUSTER_SCALAR_PATH(scalar) && count - token >= BUSTER_CHECK_PROGRAM_LANES; token += BUSTER_CHECK_PROGRAM_LANES)
+    for (; count - token >= BUSTER_CHECK_PROGRAM_LANES; token += BUSTER_CHECK_PROGRAM_LANES)
     {
         const __m512i tokens = _mm512_add_epi32(_mm512_set1_epi32((int)token), lanes);
         const __mmask16 declared = _mm512_cmpeq_epi32_mask(_mm512_loadu_si512(input->declarations + token), tokens) &
@@ -4331,7 +4987,7 @@ static bool check_program_text_equal(String8 a, String8 b)
 // finds a version or the default (clang drops one after the definition where none came before, with a warning); and a
 // function of several versions where another one's string differs, or it has target_clones. Each string resolves once
 // (predefines_function_target), against the unit's -march=native host features, read once, and an attribute of the same
-// string as the one before is taken as it was. The keys sort by object with the radix kernel's twins (c_bindings_sort),
+// string as the one before is taken as it was. The keys sort by object with the bindings' radix sort (c_bindings_sort),
 // and a body in their objects' range finds its object's by a binary search: the rest is scalar, as a unit holds few of
 // them (main.c's 5,344 among its 23.5 MB of preprocessed text, the clang headers' intrinsics), and none in the usual
 // unit, which this leaves at once. Returns false if a column had no room.
@@ -4350,7 +5006,7 @@ static bool check_program_targets(CheckProgram* program, const CheckProgramOptio
         {
             varying |= (uint32_t)((keys[0] ^ keys[e]) >> 32);
         }
-        keys = valid ? c_bindings_sort(keys, temporary, count, !BUSTER_SCALAR_PATH(options->scalar), varying) : keys;
+        keys = valid ? c_bindings_sort(keys, temporary, count, varying) : keys;
     }
     // The strings of the targets made so far, in their order.
     String8* texts = valid && count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, String8, count) : 0;
@@ -4473,7 +5129,7 @@ static bool check_program_targets(CheckProgram* program, const CheckProgramOptio
 // The keys code generation's check of target features reads (#775, CheckProgram.attribute_keys), in `output`, where the
 // unit has a target attribute: the target attributes' declarations (check_program_targets sorted them stably by object,
 // so each object's are still in token order) and then the always_inline, flatten and noreturn ones, sorted stably by
-// object with the radix kernel's twins (c_bindings_sort). A late symbol rename also needs the callee keys for the
+// object with the bindings' radix sort (c_bindings_sort). A late symbol rename also needs the callee keys for the
 // shared emission walk's noreturn decisions. Other units without a target attribute keep none. Returns false if
 // there was no room.
 __attribute__((noinline)) static bool check_program_attribute_keys(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch)
@@ -4508,7 +5164,7 @@ __attribute__((noinline)) static bool check_program_attribute_keys(CheckProgram*
             {
                 varying |= (uint32_t)((keys[0] ^ keys[e]) >> 32);
             }
-            const uint64_t* sorted = c_bindings_sort(keys, temporary, (uint32_t)total, !scalar, varying);
+            const uint64_t* sorted = c_bindings_sort(keys, temporary, (uint32_t)total, varying);
             if (sorted != keys)
             {
                 memcpy(keys, sorted, total * sizeof(uint64_t));
@@ -4521,7 +5177,7 @@ __attribute__((noinline)) static bool check_program_attribute_keys(CheckProgram*
 }
 
 // The patchable_function_entry declarations' keys (#1447, CheckProgram.patchable_keys), in `output`, where the unit has
-// one: in token order as the scan found them, sorted stably by object with the radix kernel's twins (c_bindings_sort), so
+// one: in token order as the scan found them, sorted stably by object with the bindings' radix sort (c_bindings_sort), so
 // that each object's are in token order. Returns false if there was no room.
 __attribute__((noinline)) static bool check_program_patchable_keys(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch)
 {
@@ -4540,7 +5196,7 @@ __attribute__((noinline)) static bool check_program_patchable_keys(CheckProgram*
             {
                 varying |= (uint32_t)((keys[0] ^ keys[e]) >> 32);
             }
-            const uint64_t* sorted = c_bindings_sort(keys, temporary, total, !scalar, varying);
+            const uint64_t* sorted = c_bindings_sort(keys, temporary, total, varying);
             if (sorted != keys)
             {
                 memcpy(keys, sorted, (uint64_t)total * sizeof(uint64_t));
@@ -4607,8 +5263,8 @@ static CheckProgramPatchable check_program_patchable(const CheckProgram* program
 }
 
 // #442's kernels (c_check_program_select.c), which check_program numbers the needed objects' symbols with too.
-static uint32_t check_program_needed_count(const uint8_t* needed, uint32_t objects, bool scalar);
-static void check_program_needed_number(const uint8_t* needed, uint32_t objects, SymbolId* object_symbols, uint32_t* symbol_objects, bool scalar);
+static uint32_t check_program_needed_count(const uint8_t* needed, uint32_t objects);
+static void check_program_needed_number(const uint8_t* needed, uint32_t objects, SymbolId* object_symbols, uint32_t* symbol_objects);
 
 #include "c_check_x86_diagnostic.c"
 #include "c_check_target_feature.c"
@@ -4820,7 +5476,7 @@ static bool check_program_census_walk(CheckProgram* program, const Parser* parse
         {
             varying |= (uint32_t)((reference_items[0] ^ reference_items[r]) >> 32);
         }
-        const uint64_t* sorted = c_bindings_sort(reference_items, reference_sort, found, !BUSTER_SCALAR_PATH(scalar), varying);
+        const uint64_t* sorted = c_bindings_sort(reference_items, reference_sort, found, varying);
         valid = check_program_census_store(census, b, sorted, found, &total, output);
     }
     if (region_reached != NULL)
@@ -4859,7 +5515,7 @@ static bool check_program_census_left_out(const uint64_t* arms, uint32_t arm_cou
 // greatest, which a cursor finds as the chunks go. A chunk with a token past the unit's (none of a body's) counts. No
 // other chunk has a node that names a body's object, takes a body's operand or holds a body's condition, so the pass's
 // scans skip them: on main.c, whose unit has the compiler's tables, more than half its nodes. Four vectors' least and
-// greatest lane by lane, then one reduction of each. AVX-512 only; the scalar path scans every node.
+// greatest lane by lane, then one reduction of each.
 static void check_program_census_touched(const CheckProgram* program, const uint32_t* declarations, const uint32_t* closings, uint32_t body_count, uint64_t* touched)
 {
     const CheckGraph* graph = &program->input->graph;
@@ -4957,12 +5613,17 @@ static void check_program_census_prune(const CheckProgram* program, uint32_t nod
     }
     else if (op == CHECK_OP_CALL)
     {
-        drop[0] = check_program_call_computed(program, node) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
+        drop[0] = check_program_call_computed(program, node, NULL) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
     }
-    else if (!program->unselected_operands && operands[0] < graph->count && check_program_runtime_truth(program, node, operands[0], &truth))
+    else if (!program->unselected_operands && operands[0] < graph->count)
     {
-        const uint32_t dropped = op == CHECK_OP_CONDITIONAL ? (truth ? 2 : 1) : 1;
-        drop[dropped] = op == CHECK_OP_CONDITIONAL || (op == CHECK_OP_LOGICAL_AND && !truth) || (op == CHECK_OP_LOGICAL_OR && truth);
+        const CheckEmissionTruth known = check_program_emission_truth(program, node, operands[0], &truth);
+        if (known != CHECK_EMISSION_UNKNOWN)
+        {
+            const uint32_t dropped = op == CHECK_OP_CONDITIONAL ? (truth ? 2 : 1) : 1;
+            drop[dropped] = op == CHECK_OP_CONDITIONAL || (op == CHECK_OP_LOGICAL_AND && !truth) || (op == CHECK_OP_LOGICAL_OR && truth);
+            drop[0] = known == CHECK_EMISSION_INITIALIZER && !(op == CHECK_OP_CONDITIONAL && truth && operands[0] == operands[1]);
+        }
     }
     uint32_t depth = 0;
     for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(operands); k += 1)
@@ -5093,20 +5754,18 @@ static inline __attribute__((always_inline)) void check_program_census_leaf(cons
 // a range of `arms` holds (a constant if's dropped arm): the builtins the bodies' references would list
 // (CheckProgram.builtin_nodes) and those the walk reaches no other way, in node order, into
 // CheckProgram.census_pass_builtins from `output`. With AVX-512 the ops of `touched`'s chunks 16 at a time, few of them
-// builtins, each of which takes the scalar test of its body; the rest and the `scalar` path one node at a time. False if
+// builtins, each of which takes the scalar test of its body; the rest one node at a time. False if
 // there's no room.
 static bool check_program_census_builtins(CheckProgram* program, const uint32_t* declarations, const uint32_t* closings, uint32_t body_count, const uint64_t* dead,
-                                          const uint64_t* arms, uint32_t arm_count, const uint64_t* touched, bool scalar, Arena* output, Arena* scratch)
+                                          const uint64_t* arms, uint32_t arm_count, const uint64_t* touched, Arena* output, Arena* scratch)
 {
-    (void)scalar;
-
     const CheckGraph* graph = &program->input->graph;
     const uint32_t node_count = graph->count;
     const uint64_t temporary = scratch->length;
     uint32_t* found = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1);
     uint32_t count = 0;
     uint32_t at = 0;
-    const uint64_t limit = BUSTER_SCALAR_PATH(scalar) || found == NULL ? 0 : node_count & ~UINT32_C(15);
+    const uint64_t limit = found == NULL ? 0 : node_count & ~UINT32_C(15);
     uint64_t node = check_program_census_next(touched, 0, limit);
     for (; node < limit; node = check_program_census_next(touched, node + 16, limit))
     {
@@ -5237,13 +5896,11 @@ static bool check_program_census_statements(CheckProgram* program, const uint32_
 // census stands for it. With `arms` (check_program_census_left_out's ranges), it leaves out their tokens' nodes, and with
 // `prune` the operands the walk leaves out: of sizeof and _Alignof, a constant condition's, a computed call's callee. Into
 // `census`, its runs in `output`. With AVX-512 the scans take 16 nodes at a time and, given `touched`
-// (check_program_census_touched), only its chunks; the rest and the `scalar` path one at a time. False if there's no room.
+// (check_program_census_touched), only its chunks; the rest one at a time. False if there's no room.
 static bool check_program_census_scan(CheckProgram* program, CheckProgramCensus* census, const Parser* parser, const uint32_t* openings, uint32_t body_count,
                                       const uint64_t* arms, uint32_t arm_count, bool prune, bool builtins, const uint64_t* touched, uint64_t* reference_items,
                                       uint64_t* reference_sort, bool scalar, Arena* output, Arena* scratch)
 {
-    (void)scalar;
-
     const CheckInput* input = program->input;
     const CheckGraph* graph = &input->graph;
     const uint32_t node_count = graph->count;
@@ -5278,19 +5935,18 @@ static bool check_program_census_scan(CheckProgram* program, CheckProgramCensus*
         // left-out operand, for which the walk keeps it, isn't looked for: the census's missing references would say so.
         memset(dead, 0, dead_words * sizeof(uint64_t));
         // Of the calls, only one the reader marked (BUSTER_CHECK_LIBRARY_CALL in its member) can be computed. Of &&, || and
-        // ?:, only one whose condition is a constant or a builtin's query has a truth (check_program_runtime_truth): their
-        // nodes, compressed into `pending` as the scan finds them, have their conditions' constant kinds and ops gathered
-        // 16 at a time (a kind's byte column read as dwords where 3 bytes past are the column's), and only those, a dense
-        // stream's and one near the column's end take check_program_census_prune. The marks are a union, in any order.
+        // ?:, a checked constant, builtin query or const initializer can decide the condition. Gather the kinds and
+        // operators of 16 conditions together. Where a unit has initializer receipts, a computed integer condition
+        // can also be decided by its operands. The marks are a union, in any order.
         const CheckStream* stream = program->stream;
         uint32_t pending[128 + 16];
         uint32_t pending_count = 0;
         const __m512i lane = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
         const __m512i zero = _mm512_setzero_si512();
         // A gather's index is signed: past 2^31 nodes, the scalar loop takes them all.
-        const uint32_t scanned = BUSTER_SCALAR_PATH(scalar) || node_count >= (UINT32_C(1) << 31) ? 0 : node_count & ~UINT32_C(15);
+        const uint32_t scanned = node_count >= (UINT32_C(1) << 31) ? 0 : node_count & ~UINT32_C(15);
         // The last block, `scanned`, scans nothing and takes what is pending.
-        for (uint64_t block = check_program_census_next(touched, 0, scanned); !BUSTER_SCALAR_PATH(scalar) && node_count < (UINT32_C(1) << 31) && block <= scanned;
+        for (uint64_t block = check_program_census_next(touched, 0, scanned); node_count < (UINT32_C(1) << 31) && block <= scanned;
              block = check_program_census_next(touched, block + 16, scanned))
         {
             const bool scanning = block < scanned;
@@ -5325,7 +5981,8 @@ static bool check_program_census_scan(CheckProgram* program, CheckProgramCensus*
                 const __m512i operations = _mm512_mask_i32gather_epi32(zero, inside, conditions, graph->ops, 4);
                 const __mmask16 constant = _mm512_cmpneq_epi32_mask(kinds, _mm512_set1_epi32(CHECK_CONSTANT_NONE));
                 const __mmask16 query = _mm512_cmpeq_epi32_mask(operations, _mm512_set1_epi32(CHECK_OP_BUILTIN_QUERY));
-                for (uint32_t lanes = inside & ((safe & constant) | (__mmask16)~safe | query); lanes != 0; lanes &= lanes - 1)
+                const __mmask16 initializers = graph->const_values != NULL && (graph->const_values->count != 0 || graph->const_values->prefix != NULL) ? inside : 0;
+                for (uint32_t lanes = inside & ((safe & constant) | (__mmask16)~safe | query | initializers); lanes != 0; lanes &= lanes - 1)
                 {
                     check_program_census_prune(program, pending[i + (uint32_t)__builtin_ctz(lanes)], dead, walk);
                 }
@@ -5347,7 +6004,7 @@ static bool check_program_census_scan(CheckProgram* program, CheckProgramCensus*
     // With `builtins`, the builtin nodes the pass reaches too (check_program_census_builtins), and the automatic compound
     // literals its live leaves name, a mark a plan (check_program_census_compound), for its initializers' list after the
     // leaves (check_program_census_statements).
-    valid = valid && (!builtins || check_program_census_builtins(program, declarations, closings, body_count, dead, arms, arm_count, touched, scalar, output, scratch));
+    valid = valid && (!builtins || check_program_census_builtins(program, declarations, closings, body_count, dead, arms, arm_count, touched, output, scratch));
     const uint32_t plan_count = builtins && program->initializers != NULL ? program->initializers->count : 0;
     uint8_t* marks = valid && plan_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, plan_count) : NULL;
     valid = valid && (plan_count == 0 || marks != NULL);
@@ -5368,7 +6025,7 @@ static bool check_program_census_scan(CheckProgram* program, CheckProgramCensus*
         // the leaves of static objects, few, take the scalar step that finds their body. An object within 3 tokens of the
         // end, whose bit a dword gather would read past, takes it too; so does every leaf of a graph whose values are dense.
         const uint32_t count = input->token_count;
-        const bool gathered = !BUSTER_SCALAR_PATH(scalar) && graph->dense_leaves == NULL && graph->leaf_count < (UINT32_C(1) << 26) && count >= 4;
+        const bool gathered = graph->dense_leaves == NULL && graph->leaf_count < (UINT32_C(1) << 26) && count >= 4;
         const __m512i zero = _mm512_setzero_si512();
         const uint64_t limit = node_count & ~UINT32_C(15);
         for (node = gathered ? (uint32_t)check_program_census_next(touched, 0, limit) : node; gathered && node < limit;
@@ -5437,7 +6094,7 @@ static bool check_program_census_scan(CheckProgram* program, CheckProgramCensus*
                                           (near_end >> lane & 1) != 0 ? compounds : NULL, &compound_count);
             }
         }
-        for (; !BUSTER_SCALAR_PATH(scalar) && node_count - node >= 16; node += 16)
+        for (; node_count - node >= 16; node += 16)
         {
             const __mmask16 leaves = _mm512_cmpneq_epi32_mask(_mm512_loadu_si512(graph->leaf_slots + node), _mm512_set1_epi32((int)BUSTER_CHECK_NONE));
             for (uint32_t lanes = leaves; lanes != 0; lanes &= lanes - 1)
@@ -5520,7 +6177,7 @@ static bool check_program_census_scan(CheckProgram* program, CheckProgramCensus*
             {
                 varying |= (uint32_t)((reference_items[0] ^ reference_items[r]) >> 32);
             }
-            sorted = c_bindings_sort(reference_items, reference_sort, found, !BUSTER_SCALAR_PATH(scalar), varying);
+            sorted = c_bindings_sort(reference_items, reference_sort, found, varying);
         }
         uint32_t kept = 0;
         for (uint32_t r = 0; r < found; r += 1)
@@ -5573,8 +6230,6 @@ static uint32_t check_program_constant_if(const CheckProgram* program, const Par
 static uint32_t check_program_constant_arms(CheckControlWriter* writer, const uint32_t* openings, uint32_t body_count, const uint64_t* touched, uint64_t** found,
                                             bool scalar, Arena* scratch)
 {
-    (void)scalar;
-
     const Parser* parser = writer->parser;
     const CheckProgram* program = writer->program;
     const CheckInput* input = program->input;
@@ -5597,9 +6252,9 @@ static uint32_t check_program_constant_arms(CheckControlWriter* writer, const ui
     const __m512i lane = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
     const __m512i zero = _mm512_setzero_si512();
     // A gather's index is signed: past 2^31 nodes, the scalar loop takes them all.
-    const uint32_t scanned = BUSTER_SCALAR_PATH(scalar) || node_count >= (UINT32_C(1) << 31) ? 0 : node_count & ~UINT32_C(15);
+    const uint32_t scanned = node_count >= (UINT32_C(1) << 31) ? 0 : node_count & ~UINT32_C(15);
     // The last block, `scanned`, scans nothing and takes what is pending.
-    for (uint64_t block = check_program_census_next(touched, 0, scanned); !BUSTER_SCALAR_PATH(scalar) && node_count < (UINT32_C(1) << 31) && block <= scanned;
+    for (uint64_t block = check_program_census_next(touched, 0, scanned); node_count < (UINT32_C(1) << 31) && block <= scanned;
          block = check_program_census_next(touched, block + 16, scanned))
     {
         const __mmask16 conditions = block < scanned ?
@@ -5663,7 +6318,7 @@ static uint32_t check_program_constant_arms(CheckControlWriter* writer, const ui
     {
         varying |= (uint32_t)((keys[0] ^ keys[i]) >> 32);
     }
-    const uint64_t* ordered = c_bindings_sort(keys, sort, key_count, !BUSTER_SCALAR_PATH(scalar), varying);
+    const uint64_t* ordered = c_bindings_sort(keys, sort, key_count, varying);
     uint32_t arm_count = 0;
     uint32_t b = 0;
     uint32_t prepared = BUSTER_CHECK_NONE;
@@ -5716,7 +6371,7 @@ static uint32_t check_program_constant_arms(CheckControlWriter* writer, const ui
     {
         varying |= (uint32_t)((arms[0] ^ arms[i]) >> 32);
     }
-    const uint64_t* sorted = c_bindings_sort(arms, sort, arm_count, !BUSTER_SCALAR_PATH(scalar), varying);
+    const uint64_t* sorted = c_bindings_sort(arms, sort, arm_count, varying);
     uint32_t joined = 0;
     for (uint32_t i = 0; i < arm_count; i += 1)
     {
@@ -5744,9 +6399,11 @@ struct CheckProgramRun
     Arena* output;
     Arena* scratch;
     Arena controls;
+    // The writer's subtree facts (#2995), whose arena the run releases with its controls'.
+    CheckControlExtents extents;
     CheckControlWriter writer;
     CheckProgramTargetEvents target_events;
-    const uint8_t* return_facts;
+    CheckReturnFacts return_facts;
     uint32_t* openings;
     uint32_t* seen;
     uint32_t* nodes;
@@ -5783,8 +6440,8 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
 {
     *program = (CheckProgram){ .input = input, .stream = stream, .types = types, .parser = parser, .identifiers = options.identifiers,
                                .initializers = options.initializers, .asms = options.asms, .unselected_operands = options.unselected_operands,
-                               .asm_helpers = options.asm_helpers, .asm_bodies = options.asm_bodies, .helper_forms = options.helper_forms, .target = options.target, .frame_pointer = options.frame_pointer,
-                               .probe_stack = options.probe_stack, .patchable_count = options.patchable_count, .patchable_offset = options.patchable_offset,
+                               .asm_helpers = options.asm_helpers, .asm_bodies = options.asm_bodies, .assembly_text = options.assembly_text, .helper_forms = options.helper_forms, .target = options.target, .frame_pointer = options.frame_pointer,
+                               .probe_stack = options.probe_stack, .stack_protector = options.stack_protector, .cf_protection = options.cf_protection, .pic = options.pic, .visibility = options.visibility, .patchable_count = options.patchable_count, .patchable_offset = options.patchable_offset,
                                .patchable_section = options.patchable_section, .initializer_references = options.initializer_references,
                                .initializer_reference_count = options.initializer_reference_count, .token = BUSTER_CHECK_NONE,
                                .diagnostic_position = BUSTER_CHECK_NONE };
@@ -5799,6 +6456,22 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     if (options.return_flow_work != NULL)
     {
         *options.return_flow_work = 0;
+    }
+    if (options.lifetime_work != NULL)
+    {
+        *options.lifetime_work = 0;
+    }
+    if (options.region_target_work != NULL)
+    {
+        *options.region_target_work = 0;
+    }
+    if (options.statement_walk_work != NULL)
+    {
+        *options.statement_walk_work = 0;
+    }
+    if (options.enterable_work != NULL)
+    {
+        *options.enterable_work = 0;
     }
     const uint64_t mark = output->length;
     const uint64_t temporary = scratch->length;
@@ -5818,6 +6491,13 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
              (options.prepared_data->declaration_count == 0 || options.prepared_data->declaration_keys != NULL)));
     program->object_count = count + 1;
     program->status = valid ? CHECK_PROGRAM_OK : CHECK_PROGRAM_INVALID;
+    // The conditions' bits, where something will ask a branch's truth: the return-flow walks here, and the warnings'
+    // passes that a command with them runs after this (the driver asks for the walks exactly then). A command without
+    // warnings (-w) asks none and pays for no bits; a reader it still runs finds none and asks every fold, as before
+    // the bits existed. They are made here, whole, before any reader and any lane exists, and never after: no reader
+    // sees them half made, and none makes them.
+    const bool asked = options.return_warnings || options.noreturn_warnings || options.branch_truths;
+    program->decidable = valid && asked ? check_cfg_decidable(program, output, scratch) : NULL;
     uint32_t exit_capacity = 0;
     const uint64_t cleanup_room = valid ? check_program_cleanup_room(parser, input, &exit_capacity) : 0;
     // The exits through cleanups' chains, their records' plans and their dispatches' destinations (#1370).
@@ -5825,31 +6505,37 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     program->chain_stops = valid && exit_capacity != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckProgramStop, exit_capacity) : 0;
     program->chains = valid && input->cleanup_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckProgramChain, input->cleanup_count) : 0;
     valid = valid && (exit_capacity == 0 || (program->exits != 0 && program->chain_stops != 0)) && (input->cleanup_count == 0 || program->chains != 0);
-    // The blocks' objects' lifetimes, asked for (#177): each block's locals, the room their controls take, and the stamps
-    // of the walks that find the blocks a jump enters.
-    const bool lifetimes = valid && options.lifetimes;
+    // The blocks' objects' lifetimes, asked for (#177): each block's locals, the room their controls take, and the two
+    // columns of the pass that finds the blocks a jump enters, the first of which then keeps the writer's chain of the
+    // blocks with lifetimes (#1355, check_program_lifetime_entered).
+    // A function body's own locals live for the whole function. Only a CLOSE_BLOCK can own lifetime entries.
+    const bool lifetimes = valid && options.lifetimes && count != 0 && memchr(parser->tree.roles, PARSE_ROLE_CLOSE_BLOCK, count) != NULL;
     uint32_t* lifetime_first = lifetimes ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* lifetime_next = lifetimes ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)count + 1) : 0;
-    uint32_t* lifetime_stamps = lifetimes ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
-    valid = valid && (!lifetimes || (lifetime_first != 0 && lifetime_next != 0 && lifetime_stamps != 0));
-    const uint64_t lifetime_room = valid && lifetimes ? check_program_lifetime_blocks(parser, input, lifetime_first, lifetime_next, lifetime_stamps) : 0;
+    uint32_t* lifetime_nearest = lifetimes ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
+    uint32_t* lifetime_sources = lifetimes ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
+    valid = valid && (!lifetimes || (lifetime_first != 0 && lifetime_next != 0 && lifetime_nearest != 0 && lifetime_sources != 0));
+    const uint64_t lifetime_room = valid && lifetimes ? check_program_lifetime_blocks(parser, input, lifetime_first, lifetime_next, lifetime_nearest) : 0;
     valid = valid && cleanup_room <= UINT32_MAX && lifetime_room <= UINT32_MAX && cleanup_room + lifetime_room <= UINT32_MAX - ((uint64_t)count * 8 + 16);
     const uint32_t capacity = valid ? (uint32_t)((uint64_t)count * 8 + 16 + cleanup_room + lifetime_room) : 0;
     // The bodies' labels, the worklist of a body's controls and the unit's controls, with room for 8 a token: each body
     // takes the labels and the worklist again from their start, and the controls follow each other. They are in an arena
     // of their own, which check_program unmaps when it returns (#572). In the scratch, their starts and the columns pushed
     // after them took pages past those the reader touches, which the scratch kept to the end of the compile.
-    Arena controls = valid ? arena_reserve(((uint64_t)capacity * (sizeof(uint32_t) + sizeof(CheckControl) + sizeof(CheckControlTask))) + 3 * 63) : (Arena){ 0 };
+    // With the blocks' lifetimes, a label's room more: where a break's or continue's walk to it ends (#1355,
+    // CheckControlWriter.lifetime_stops), whose pages only a body's labels touch.
+    const uint64_t stop_room = lifetimes ? (uint64_t)capacity * sizeof(uint32_t) + 63 : 0;
+    Arena controls = valid ? arena_reserve(((uint64_t)capacity * (sizeof(uint32_t) + sizeof(CheckControl) + sizeof(CheckControlTask))) + 3 * 63 + stop_room) : (Arena){ 0 };
     uint32_t* first = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* last = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* next = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* previous = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
-    uint32_t* token_first = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
-    uint32_t* node_next = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1) : 0;
-    // The initializers by node and the plans by statement, written at few entries, which their bits mark, rather than
-    // cleared at every one: 4 bytes a node and 4 a token, against a bit of each (#877).
-    uint32_t* initializers = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1) : 0;
-    uint64_t* initialized = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, ((uint64_t)node_count + 64) / 64) : 0;
+    // The selection census enumerates every token. A VLA can ask for graph nodes at a function opening.
+    const bool indexed = input->statement_heads == NULL || input->vla_count != 0 || input->report_count != 0 || options.selection_census;
+    uint32_t* token_first = valid && indexed ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
+    uint32_t* node_next = valid && indexed ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1) : 0;
+    // Discarded initializer roots ask for their declarations' storage duration only when no initializer plan covers them.
+    uint64_t* static_initializers = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, ((uint64_t)node_count + 64) / 64) : NULL;
     uint32_t* plan_first = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint64_t* planned = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, ((uint64_t)count + 64) / 64) : 0;
     uint32_t* plan_next = valid && options.initializers != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)options.initializers->count + 1) : 0;
@@ -5858,6 +6544,8 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     const bool variable = valid && check_program_variable(input, types);
     const bool assemblies = valid && input->asm_count != 0;
     const bool regions = valid && input->region_count != 0;
+    const bool all_loop_targets = variable || lifetimes || input->cleanup_count != 0;
+    const bool loop_targets = all_loop_targets || regions;
     uint32_t* vla_first = variable ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* vla_next = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)input->vla_count + 1) : 0;
     uint32_t* allocation_first = variable ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
@@ -5869,13 +6557,14 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     uint32_t* case_next = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* case_map = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* source_labels = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
-    uint32_t* stops = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
-    uint32_t* repeats = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
+    uint32_t* stops = valid && loop_targets ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
+    uint32_t* repeats = valid && loop_targets ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* region_first = regions ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* region_next = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)input->region_count + 1) : 0;
     // Each body's opening brace, in token order: at most one per token, and only the bodies' entries are touched.
     uint32_t* openings = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* labels = valid ? BUSTER_ARENA_PUSH_ARRAY(&controls, uint32_t, capacity) : 0;
+    uint32_t* lifetime_stops = valid && lifetimes ? BUSTER_ARENA_PUSH_ARRAY(&controls, uint32_t, capacity) : 0;
     uint32_t* label_positions = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     // The label scan a constant condition's dead operand can need nests inside the run's traversal, on marks of its
     // own: each set of pushes is bounded by node_count. Only a unit with a statement expression can need it, so its
@@ -5883,9 +6572,11 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     uint32_t* stack = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count * (regions ? 2 : 1) + 2) : 0;
     uint32_t* nodes = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1) : 0;
     uint32_t* seen = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
-    // A body's references: its nodes', and its cleanups' functions.
-    uint64_t* reference_items = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)node_count + input->cleanup_count + 1) : 0;
-    uint64_t* reference_sort = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)node_count + input->cleanup_count + 1) : 0;
+    // A body's references: its nodes', and its cleanups' functions. (--node-bodies: a body the producer took has no node,
+    // and its references are its kept tapes' entries' and calls' at most.)
+    const uint64_t taken_references = valid && input->node_bodies ? input->node_front->alone_types->tape_count + input->node_front->alone_types->side_call_count : 0;
+    uint64_t* reference_items = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)node_count + input->cleanup_count + 1 + taken_references) : 0;
+    uint64_t* reference_sort = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)node_count + input->cleanup_count + 1 + taken_references) : 0;
     uint32_t* cleanup_parents = valid && input->cleanup_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, input->cleanup_count) : 0;
     uint32_t* cleanup_tops = valid && input->cleanup_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, input->cleanup_count) : 0;
     uint32_t* cleanup_scope_last = valid && input->cleanup_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
@@ -5897,11 +6588,12 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     uint8_t* addressed = valid && input->label_address_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1) : 0;
     CheckControl* entries = valid ? BUSTER_ARENA_PUSH_ARRAY(&controls, CheckControl, capacity) : 0;
     CheckControlTask* tasks = valid ? BUSTER_ARENA_PUSH_ARRAY(&controls, CheckControlTask, capacity) : 0;
-    valid = valid && first != 0 && last != 0 && next != 0 && previous != 0 && token_first != 0 && node_next != 0 && initializers != 0 && initialized != 0 && labels != 0 &&
+    valid = valid && first != 0 && last != 0 && next != 0 && previous != 0 && (!indexed || (token_first != NULL && node_next != NULL)) && static_initializers != NULL && labels != 0 &&
             stack != 0 && nodes != 0 && seen != 0 && needed != 0 && (input->label_address_count == 0 || addressed != 0) && entries != 0 && tasks != 0 && plan_first != 0 && planned != 0 &&
             (options.initializers == 0 || plan_next != 0) &&
             case_first != 0 && case_next != 0 && case_map != 0 && source_labels != 0 && label_positions != 0 && reference_items != 0 && reference_sort != 0 &&
-            stops != 0 && repeats != 0 && (!regions || region_first != 0) && region_next != 0 && openings != 0 && vla_next != 0 && (!assemblies || asm_statements != 0) &&
+            (!loop_targets || (stops != NULL && repeats != NULL)) && (!regions || region_first != 0) && region_next != 0 && openings != 0 && vla_next != 0 && (!assemblies || asm_statements != 0) &&
+            (!lifetimes || lifetime_stops != 0) &&
             (!variable || (vla_first != 0 && allocation_first != 0 && allocation_next != 0 && vla_blocks != 0 && vla_saves != 0)) &&
             (input->cleanup_count == 0 || (cleanup_parents != 0 && cleanup_tops != 0 && cleanup_scope_last != 0));
     if (!valid && program->status == CHECK_PROGRAM_OK)
@@ -5916,7 +6608,8 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     // parse and reader fault the part in again a base page at a time, as each later unit does.
     if (valid && options.discard_huge)
     {
-        arena_discard_past(scratch, scratch->length + options.discard_keep, true);
+        const uint64_t kept = scratch->length + options.discard_keep;
+        arena_discard_past(scratch, kept > options.discard_floor ? kept : options.discard_floor, true);
     }
     else if (valid)
     {
@@ -5928,7 +6621,13 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     // peak (sqlite3.c's 5.7 MB, #628).
     uint64_t* dropped_ranges = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)count + 1) : 0;
     uint8_t* dropped_regions = regions ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, input->region_count) : 0;
-    valid = valid && dropped_ranges != 0 && (!regions || dropped_regions != 0);
+    // The tokens' region targets, for a unit with regions (check_control_region_targets): a body's walks write the tokens
+    // from its regions up, and clear the body's bits alone, so past the discard the rest of the columns' pages stay
+    // untouched (#2995).
+    uint32_t* region_stops = regions ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
+    uint32_t* region_repeats = regions ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
+    uint64_t* region_known = regions ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, ((uint64_t)count + 64) / 64) : 0;
+    valid = valid && dropped_ranges != 0 && (!regions || (dropped_regions != 0 && region_stops != 0 && region_repeats != 0 && region_known != 0));
     if (!valid && program->status == CHECK_PROGRAM_OK)
     {
         program->status = CHECK_PROGRAM_RESOURCE;
@@ -5936,10 +6635,12 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     uint32_t body_count = 0;
     if (valid)
     {
-        check_program_cases(program, parser, case_first, case_next, case_map, output, scratch, BUSTER_SCALAR_PATH(options.scalar));
+        check_program_cases(program, parser, case_first, case_next, case_map, output, scratch);
         // The children lists, source labels, stops and repeats are each body's, which check_control_begin fills.
-        memset(token_first, 0xff, ((uint64_t)count + 1) * sizeof(uint32_t));
-        memset(initialized, 0, ((uint64_t)node_count + 64) / 64 * sizeof(uint64_t));
+        if (indexed)
+        {
+            memset(token_first, 0xff, ((uint64_t)count + 1) * sizeof(uint32_t));
+        }
         memset(planned, 0, ((uint64_t)count + 64) / 64 * sizeof(uint64_t));
         if (variable)
         {
@@ -5963,11 +6664,15 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
         memset(needed, 0, (uint64_t)count + 1);
         if (addressed != 0)
         {
-            check_program_addressed(parser, input, addressed, BUSTER_SCALAR_PATH(options.scalar));
+            check_program_addressed(parser, input, addressed);
         }
         if (lifetime_first != 0)
         {
-            check_program_lifetime_entered(program, parser, addressed, lifetime_stamps, lifetime_first);
+            const uint64_t lifetime_work = check_program_lifetime_entered(program, parser, addressed, lifetime_nearest, lifetime_sources, lifetime_first);
+            if (options.lifetime_work != NULL)
+            {
+                *options.lifetime_work = lifetime_work;
+            }
             program->lifetime_first = lifetime_first;
             program->lifetime_next = lifetime_next;
         }
@@ -5994,7 +6699,7 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
                 region_first[body] = r;
             }
         }
-        body_count = check_program_openings(input, node_count, openings, initializers, initialized, BUSTER_SCALAR_PATH(options.scalar));
+        body_count = check_program_openings(input, openings);
         // A cpu_dispatch function's body, which clang ignores (#1447), is no body of the program's.
         uint32_t kept = 0;
         for (uint32_t b = 0; input->cpu_dispatch && b < body_count; b += 1)
@@ -6004,8 +6709,44 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
             kept += check_cpu_dispatch_kind(check_input_attributes_at(input, declaration)) != CHECK_CPU_DISPATCH_DISPATCH;
         }
         body_count = input->cpu_dispatch ? kept : body_count;
-        for (uint32_t node = node_count; node-- > 0;)
+        // Group ordinary tokens in postorder. A marked root keeps its own graph token and occupies its
+        // semicolon's slot in the control list. Its source end reaches that semicolon past at most eight closers.
+        uint32_t end = indexed ? node_count : 0;
+        while (input->discard_roots != NULL && end != 0)
         {
+            const uint32_t first = (end - 1) & ~UINT32_C(63);
+            uint64_t marks = input->discard_roots[first / 64];
+            while (marks != 0)
+            {
+                const uint32_t marked = first + 63 - (uint32_t)__builtin_clzll(marks);
+                while (end > marked + 1)
+                {
+                    const uint32_t node = --end;
+                    const uint32_t token = input->graph.tokens[node];
+                    node_next[node] = token_first[token];
+                    token_first[token] = node;
+                }
+                uint32_t token = input->graph.source_positions[marked];
+                while (token < count && parser->tokens.kinds[token] == PARSE_KIND_R_PAREN)
+                {
+                    token += 1;
+                }
+                node_next[marked] = token_first[token];
+                token_first[token] = marked;
+                end = marked;
+                marks ^= UINT64_C(1) << (marked % 64);
+            }
+            while (end > first)
+            {
+                const uint32_t node = --end;
+                const uint32_t token = input->graph.tokens[node];
+                node_next[node] = token_first[token];
+                token_first[token] = node;
+            }
+        }
+        while (end != 0)
+        {
+            const uint32_t node = --end;
             const uint32_t token = input->graph.tokens[node];
             node_next[node] = token_first[token];
             token_first[token] = node;
@@ -6024,22 +6765,39 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
                 memset(program->compound_initializers, 0, options.initializers->count);
             }
         }
-        if (variable)
+        // The walks from the variable-length arrays' objects and bounds up to their statements keep their answers
+        // (check_program_statement), in the scratch until the bounds are listed: the bits a token, the rest where a walk
+        // passes (#2995).
+        const uint64_t statements_mark = scratch->length;
+        uint32_t* statement_ends = variable ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
+        uint32_t* statement_keys = variable ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
+        uint64_t* statement_known = variable ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, ((uint64_t)count + 64) / 64) : 0;
+        const CheckProgramStatements statements = {
+            .ends = statement_ends,
+            .keys = statement_keys,
+            .known = statement_known,
+            .work = options.statement_walk_work,
+        };
+        const bool walks = statements.ends != 0 && statements.keys != 0 && statements.known != 0;
+        if (walks)
         {
-            check_program_allocations(program, parser, types, allocation_first, allocation_next, vla_blocks, vla_saves, BUSTER_SCALAR_PATH(options.scalar));
+            memset(statements.known, 0, ((uint64_t)count + 64) / 64 * sizeof(uint64_t));
         }
-        for (uint32_t i = input->vla_count; i-- > 0;)
+        else if (variable)
+        {
+            check_program_fail(program, CHECK_PROGRAM_RESOURCE, 0);
+        }
+        if (walks)
+        {
+            check_program_allocations(program, parser, types, allocation_first, allocation_next, vla_blocks, vla_saves, &statements);
+        }
+        for (uint32_t i = walks ? input->vla_count : 0; i-- > 0;)
         {
             const CheckInputVla* vla = input->vlas + i;
             if (vla->evaluated && vla->declaration != BUSTER_CHECK_NONE)
             {
-                uint32_t token = vla->scope_begin == vla->body ? vla->body : vla->declaration;
-                uint32_t steps = 0;
-                while (token < count && token != vla->body && steps++ < count && parser->tree.roles[token] != PARSE_ROLE_TERMINATOR)
-                {
-                    token = parser->tree.parents[token];
-                }
-                if (token < count && steps < count && vla->bound_node < node_count && input->graph.ops[vla->bound_node] == CHECK_OP_VLA_BOUND)
+                const uint32_t token = check_program_statement(parser, count, vla->scope_begin == vla->body ? vla->body : vla->declaration, vla->body, &statements);
+                if (token < count && vla->bound_node < node_count && input->graph.ops[vla->bound_node] == CHECK_OP_VLA_BOUND)
                 {
                     vla_next[i] = vla_first[token];
                     vla_first[token] = i;
@@ -6057,6 +6815,7 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
                 }
             }
         }
+        arena_pop_to(scratch, statements_mark);
     }
     program->bodies = valid && body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckProgramBody, body_count) : 0;
     const uint32_t switch_capacity = program->case_count / 4;
@@ -6131,8 +6890,7 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
         .previous = previous,
         .token_first = token_first,
         .node_next = node_next,
-        .initializers = initializers,
-        .initialized = initialized,
+        .static_initializers = static_initializers,
         .plan_first = plan_first,
         .planned = planned,
         .plan_next = plan_next,
@@ -6148,10 +6906,16 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
         .case_next = case_next,
         .case_map = case_map,
         .source_labels = source_labels,
+        .enterable_work = options.enterable_work,
+        .all_loop_targets = all_loop_targets,
         .stops = stops,
         .repeats = repeats,
         .region_first = region_first,
         .region_next = region_next,
+        .region_stops = region_stops,
+        .region_repeats = region_repeats,
+        .region_known = region_known,
+        .region_work = options.region_target_work,
         .region_final = BUSTER_CHECK_NONE,
         .addressed = addressed,
         .cleanup_parents = cleanup_parents,
@@ -6171,14 +6935,14 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
         .fold_stack = stack,
         .fold_capacity = node_count + 1,
         .capacity = capacity,
+        .lifetime_nearest = program->lifetime_first != NULL ? lifetime_nearest : NULL,
+        .lifetime_stops = program->lifetime_first != NULL ? lifetime_stops : NULL,
     };
-    // Source warning contracts are a single postorder reduction, reused by every body's CFG walk. They neither
-    // alter emission reachability nor run on a rejected stream. Warning-disabled commands keep no extra facts.
-    const uint8_t* return_facts = valid && program->status == CHECK_PROGRAM_OK && options.return_warnings && node_count != 0 ?
-                                    check_program_return_facts(program, scratch, options.return_flow_work, BUSTER_SCALAR_PATH(options.scalar)) : NULL;
-    valid = valid && (!options.return_warnings || node_count == 0 || return_facts != NULL) && program->status == CHECK_PROGRAM_OK;
+    valid = valid && program->status == CHECK_PROGRAM_OK;
     // The labelled library declarations, which a computed call's test reads in the references' pass below.
-    valid = valid && check_program_labelled_objects(program, output, BUSTER_SCALAR_PATH(options.scalar));
+    valid = valid && check_program_labelled_objects(program, output);
+    // The functions' minsize and target attributes, which a computed memmove's test reads there too (#1373).
+    valid = valid && check_program_move_objects(program, &options, output);
     // The candidates as the pass before the bodies' controls finds them (#2536's step 2.2, census_pass): the constant ifs'
     // left-out tokens (check_program_constant_arms), then the pruned scan without them, timed together.
     if (valid && (options.selection_census || options.candidates) && program->status == CHECK_PROGRAM_OK)
@@ -6189,7 +6953,7 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
         // The graph's blocks that hold a body's node (check_program_census_touched), which both scans keep to with AVX-512.
         // Only where the bodies' tokens are at most three quarters of the unit's: the marking reads every node's token,
         // which a unit of bodies (sqlite3.c's are 98.6% of its nodes) pays without a node to skip.
-        const bool blocked = scanned && !BUSTER_SCALAR_PATH(options.scalar) && body_count != 0;
+        const bool blocked = scanned && body_count != 0;
         uint32_t* bounds = blocked ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, 2 * (uint64_t)body_count) : NULL;
         valid = valid && (!blocked || bounds != NULL);
         uint64_t covered = 0;
@@ -6235,7 +6999,7 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
         .controls = controls,
         .writer = writer,
         .target_events = target_events,
-        .return_facts = return_facts,
+        .return_facts = { .work = options.return_flow_work },
         .openings = openings,
         .seen = seen,
         .nodes = nodes,
@@ -6256,11 +7020,60 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
         .body_count = body_count,
         .valid = valid,
     };
+    run->extents.body = BUSTER_CHECK_NONE;
+    run->writer.extents = &run->extents;
     // The rooms the loop writes in, for a lowering that reads no control total (CheckProgram.control_capacity), from the
     // run's writer, after the setup's passes.
     program->control_capacity = run->writer.capacity;
     program->chain_stop_capacity = run->writer.exit_capacity;
     return valid;
+}
+
+// The root (a node of the kept columns', NodeFrontTypes) of the expression of a taken body's control at `token`:
+// UINT32_MAX for a control without one.
+static inline __attribute__((unused)) uint32_t node_bodies_control_root(const NodeFrontShadow* supply, const NodeTwinControl* control)
+{
+    const bool rooted = control->valued || control->kind == CHECK_CONTROL_INITIALIZE;
+    const uint32_t found = rooted ? supply->alone_control_roots[control->token] : 0;
+    return found != 0 && found != UINT32_MAX ? found - 1 : UINT32_MAX;
+}
+
+// --node-bodies (#2850): the references of the body at `slot` of the producer's verdicts (node_bodies_slot), which the
+// compile takes: the objects its kept tapes name, a global's entry's and a direct call's callee's, each once, marked
+// needed and kept as check_program_references keeps a checked body's (`epoch` its stamp in `seen`). How many.
+static uint32_t check_program_taken_references(CheckProgram* program, uint32_t slot, uint32_t epoch, uint32_t* seen, uint64_t* references, uint8_t* needed)
+{
+    const NodeFrontShadow* supply = program->input->node_front;
+    const NodeFrontTypes* kept = supply->alone_types;
+    uint32_t reference_count = 0;
+    for (uint32_t c = 0; c < supply->produced_counts[slot]; c += 1)
+    {
+        const uint32_t root = node_bodies_control_root(supply, supply->produced_controls + supply->produced_firsts[slot] + c);
+        if (root == UINT32_MAX)
+        {
+            continue;
+        }
+        const uint64_t first = kept->tape_firsts[root];
+        const uint32_t entries = kept->tape_counts[root] != UINT32_MAX ? kept->tape_counts[root] : 0;
+        const uint32_t calls = kept->side_call_counts[root];
+        for (uint32_t i = 0; i < entries + calls; i += 1)
+        {
+            const uint8_t kind = i < entries ? kept->tape_kinds[first + i] : BUSTER_TYPED_GLOBAL;
+            const bool global = kind == BUSTER_TYPED_GLOBAL || kind == BUSTER_TYPED_GLOBAL_ADDRESS || kind == BUSTER_TYPED_STORE_GLOBAL || kind == BUSTER_TYPED_SET_GLOBAL;
+            const uint64_t object = i < entries ? kept->tape_values[first + i] : kept->side_call_targets[kept->side_call_firsts[root] + (i - entries)];
+            if (global && object != 0 && object < program->object_count && seen[object] != epoch)
+            {
+                seen[object] = epoch;
+                needed[object] = 1;
+                references[reference_count++] = object << 32;
+            }
+            else if (global && object >= program->object_count)
+            {
+                check_program_fail(program, CHECK_PROGRAM_INVALID, supply->alone_body_openings[slot]);
+            }
+        }
+    }
+    return reference_count;
 }
 
 // check_program's loop (#2536's step 2.2c.1): the bodies from the run's next to `end`, each's controls, return flow,
@@ -6271,7 +7084,6 @@ static void check_program_bodies(CheckProgramRun* run, uint32_t end)
     const CheckProgramOptions* options = &run->options;
     Arena* output = run->output;
     Arena* scratch = run->scratch;
-    const uint8_t* return_facts = run->return_facts;
     const uint32_t* openings = run->openings;
     uint32_t* seen = run->seen;
     uint32_t* nodes = run->nodes;
@@ -6291,6 +7103,31 @@ static void check_program_bodies(CheckProgramRun* run, uint32_t end)
         const uint32_t label_first = writer->label_position_count;
         const uint32_t exit_start = writer->exit_count;
         writer->body = b;
+        CheckProgramBody* body = &program->bodies[b];
+        const uint32_t taken = __builtin_expect(program->input->node_bodies, 0) ? node_bodies_slot(program->input, token) : UINT32_MAX;
+        const uint64_t references_start = options->selection_census ? __rdtsc() : 0;
+        if (taken == UINT32_MAX && program->input->node_bodies && program->input->deferred_tokens[token] != 0)
+        {
+            // (A masked body is one of the producer's: it has a place among its verdicts.)
+            check_program_fail(program, CHECK_PROGRAM_INVALID, token);
+        }
+        else if (taken != UINT32_MAX)
+        {
+            // --node-bodies (#2850): a body the producer took before the reader's walk has no control here, and its return
+            // flow is proved silent there; its references are the objects its kept tapes name, which the symbols'
+            // numbering and the selection read as they read a checked body's.
+            body->first = start;
+            body->count = 0;
+            body->entry_count = 0;
+            body->reference_first = reference_count;
+            body->label_first = label_first;
+            body->label_count = 0;
+            body->cleanup_first = writer->cleanup_first;
+            body->cleanup_count = 0;
+            body->reference_count = check_program_taken_references(program, taken, b + 1, seen, reference_items, needed);
+        }
+        else
+        {
         check_control_build(writer, token);
         // Its source labels' places, from their numbers, before check_program_return_flow takes the writer's labels.
         for (uint32_t l = label_first; l < writer->label_position_count; l += 1)
@@ -6299,7 +7136,6 @@ static void check_program_bodies(CheckProgramRun* run, uint32_t end)
             writer->label_positions[l] = label < writer->label_count ? writer->labels[label] : BUSTER_CHECK_NONE;
         }
         // Its own fields the setup wrote (check_program_begin); the controls' and the references' here.
-        CheckProgramBody* body = &program->bodies[b];
         body->first = start;
         body->count = writer->count - start;
         body->entry_count = writer->entry_count;
@@ -6308,14 +7144,14 @@ static void check_program_bodies(CheckProgramRun* run, uint32_t end)
         body->label_count = writer->label_position_count - label_first;
         body->cleanup_first = writer->cleanup_first;
         body->cleanup_count = writer->cleanup_count;
-        check_program_return_flow(writer, body, return_facts, options->return_warnings, options->noreturn_warnings);
+        check_program_return_flow(writer, body, &run->return_facts, options->return_warnings, options->noreturn_warnings);
         program->exit_count = writer->exit_count;
         if (writer->exit_count != exit_start && program->status == CHECK_PROGRAM_OK)
         {
             check_program_chains(writer, body, exit_start, scratch);
         }
-        const uint64_t references_start = options->selection_census ? __rdtsc() : 0;
         body->reference_count = check_program_references(program, entries + start, body->entry_count, b + 1, seen, nodes, stack, reference_items, needed);
+        }
         if (body->reference_count > UINT32_MAX - reference_count)
         {
             check_program_fail(program, CHECK_PROGRAM_RESOURCE, token);
@@ -6329,7 +7165,7 @@ static void check_program_bodies(CheckProgramRun* run, uint32_t end)
             }
             // The existing bounded radix kernel sorts high 32-bit keys. Reuse its scalar/vector twins, keeping
             // this body's canonical object IDs compact instead of rescanning the entire translation unit.
-            uint64_t* sorted = c_bindings_sort(reference_items, reference_sort, body->reference_count, !BUSTER_SCALAR_PATH(options->scalar), varying);
+            uint64_t* sorted = c_bindings_sort(reference_items, reference_sort, body->reference_count, varying);
             uint32_t* output_references = body->reference_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, body->reference_count) : 0;
             if (body->reference_count != 0 && output_references == 0)
             {
@@ -6377,7 +7213,7 @@ static bool check_program_symbols(CheckProgramRun* run, uint8_t* needed, bool va
         // The naked functions' first declarations with the attribute, in token order (CheckProgram.object_naked): the
         // column comes with the unit's first one. And the functions' target attributes, which check_program_targets reads.
         const bool naked_room = options.prepared_data != NULL ? check_program_static_prepared(program, options.prepared_data, needed, output, events) :
-                                                              check_program_static_objects(program, needed, output, BUSTER_SCALAR_PATH(options.scalar), events);
+                                                              check_program_static_objects(program, needed, output, events);
         // The constant CFStrings' records' references, the last ones, are no roots (#148): a live record's are needed
         // (check_program_alias_number).
         const CheckDataPrepared* prepared = options.prepared_data;
@@ -6407,7 +7243,7 @@ static bool check_program_symbols(CheckProgramRun* run, uint8_t* needed, bool va
                                          check_program_aliases(program, events, needed, BUSTER_SCALAR_PATH(options.scalar), output, scratch));
         // Asm labels naming another object's symbol (#1979), whose objects take that symbol as the symbols are numbered.
         const bool labelled = aliased && (events->label_count == 0 || check_program_label_merges(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch));
-        valid = naked_room && labelled && check_program_alias_number(program, needed, program->alias_states, BUSTER_SCALAR_PATH(options.scalar), output);
+        valid = naked_room && labelled && check_program_alias_number(program, needed, program->alias_states, output);
     }
     valid = valid && (events->weak_count == 0 || check_program_weak_late(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch));
     if (valid && program->status == CHECK_PROGRAM_OK && !check_program_targets(program, &options, events, output, scratch))
@@ -6454,13 +7290,17 @@ static bool check_program_finish(CheckProgramRun* run)
     const uint32_t count = run->count;
     const uint32_t reference_count = run->reference_count;
     const CheckControlWriter writer = run->writer;
+    if (options.lifetime_work != NULL)
+    {
+        *options.lifetime_work += writer.lifetime_steps;
+    }
     bool valid = run->valid && program->status == CHECK_PROGRAM_OK;
-    program->builtin_count = valid ? check_program_builtins(&input->graph, nodes, NULL, BUSTER_SCALAR_PATH(options.scalar)) : 0;
+    program->builtin_count = valid ? check_program_builtins(&input->graph, nodes, NULL) : 0;
     program->builtin_nodes = valid && program->builtin_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, program->builtin_count) : 0;
     valid = valid && (program->builtin_count == 0 || program->builtin_nodes != 0);
     if (valid && program->builtin_count != 0)
     {
-        check_program_builtins(&input->graph, nodes, program->builtin_nodes, BUSTER_SCALAR_PATH(options.scalar));
+        check_program_builtins(&input->graph, nodes, program->builtin_nodes);
     }
     // The selection census (#2536's step 2.1), past the builtins' count, which reads the references' marks.
     if (valid && options.selection_census && program->status == CHECK_PROGRAM_OK)
@@ -6489,7 +7329,7 @@ static bool check_program_finish(CheckProgramRun* run)
             {
                 varying |= (uint32_t)((arm_keys[0] ^ arm_keys[i]) >> 32);
             }
-            arms = c_bindings_sort(arm_keys, arm_keys + arm_count, arm_count, !BUSTER_SCALAR_PATH(options.scalar), varying);
+            arms = c_bindings_sort(arm_keys, arm_keys + arm_count, arm_count, varying);
         }
         const uint64_t arms_start = __rdtsc();
         valid = valid && (!scanned || check_program_census_scan(program, &program->census_arms, parser, openings, program->body_count, arms, arm_count, true, false, NULL,
@@ -6520,7 +7360,7 @@ static bool check_program_finish(CheckProgramRun* run)
         {
             varying |= (uint32_t)((dropped_ranges[0] ^ dropped_ranges[i]) >> 32);
         }
-        const uint64_t* sorted = c_bindings_sort(dropped_ranges, dropped_sort, dropped_count, !BUSTER_SCALAR_PATH(options.scalar), varying);
+        const uint64_t* sorted = c_bindings_sort(dropped_ranges, dropped_sort, dropped_count, varying);
         memcpy(program->dropped_ranges, sorted, (uint64_t)dropped_count * sizeof(uint64_t));
         program->dropped_range_count = dropped_count;
     }
@@ -6566,6 +7406,10 @@ static bool check_program_finish(CheckProgramRun* run)
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }
+    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_abi_emission(program, options.prepared_data, output, scratch))
+    {
+        program->status = CHECK_PROGRAM_RESOURCE;
+    }
     if (!valid || program->status != CHECK_PROGRAM_OK)
     {
         const CheckProgramStatus status = program->status == CHECK_PROGRAM_OK ? CHECK_PROGRAM_RESOURCE : program->status;
@@ -6584,6 +7428,8 @@ static bool check_program_finish(CheckProgramRun* run)
     {
         arena_pop_to(scratch, temporary);
     }
+    arena_release(&run->return_facts.storage);
+    arena_release(&run->extents.arena);
     arena_release(&controls);
     return valid;
 }

@@ -87,6 +87,24 @@ static __attribute__((unused)) void ir_vectorize_target_tier1(const uint8_t* all
             }
             target->splat[lane] |= splat ? bit : 0;
         }
+        if (moves)
+        {
+            // Packed fma and same-width integer/float conversions (#2806). The bits are the float lane's; the
+            // exact forms keep unsigned dword and every qword conversion behind their AVX-512 feature gates.
+            const uint16_t fma32 = tier1_select_packed_fma_form(IR_SIMD_LANE_F32, width, encoding);
+            const uint16_t fma64 = tier1_select_packed_fma_form(IR_SIMD_LANE_F64, width, encoding);
+            target->binary[IR_FMA][IR_SIMD_LANE_F32] |= ir_vectorize_target_allows(allowed, fma32) ? bit : 0;
+            target->binary[IR_FMA][IR_SIMD_LANE_F64] |= ir_vectorize_target_allows(allowed, fma64) ? bit : 0;
+            const uint32_t conversions[] = { IR_SITOFP, IR_UITOFP, IR_FPTOSI, IR_FPTOUI };
+            for (uint32_t k = 0; k < 4; k += 1)
+            {
+                for (uint32_t lane = IR_SIMD_LANE_F32; lane <= IR_SIMD_LANE_F64; lane += 1)
+                {
+                    const uint16_t form = tier1_select_packed_convert_form(conversions[k], lane, width, encoding);
+                    target->binary[conversions[k]][lane] |= ir_vectorize_target_allows(allowed, form) ? bit : 0;
+                }
+            }
+        }
         for (uint32_t from = 0; moves && from < 4; from += 1)
         {
             for (uint32_t to = 0; to < 4; to += 1)
@@ -108,13 +126,39 @@ static __attribute__((unused)) void ir_vectorize_target_tier1(const uint8_t* all
                 }
             }
             target->popcount[from] |= !legacy && ir_vectorize_target_allows(allowed, ir_simd_lane_unary_forms[BUSTER_IR_LANE_UNARY_POPCOUNT][from][w]) ? bit : 0;
+            // The masked tail's (#2807): a masked load and store of the lanes (tier1_select_masked_move's).
+            const bool masked = ir_vectorize_target_allows(allowed, ir_simd_masked_moves[from][0][w]) && ir_vectorize_target_allows(allowed, ir_simd_masked_moves[from][1][w]);
+            target->masked[from] |= !legacy && masked ? bit : 0;
+            // A strided load's de-interleave (#2808): vpermt2b to vpermt2q.
+            target->permute2[from] |= !legacy && ir_vectorize_target_allows(allowed, ir_simd_permute2_forms[from][w]) ? bit : 0;
+        }
+        // Indexed memory uses the integer forms even for floating lanes' bits. The index must have exactly one
+        // dword or qword per data lane; the form tables leave the impossible widths empty. Account for the selector's
+        // kmovw save/restore of the destructive mask, its zeroed gather destination, and its index scratch copy too.
+        for (uint32_t size = 2; moves && size < 4; size += 1)
+        {
+            const uint32_t lanes = width >> size;
+            const Tier1SelectMaskForms* mask_forms = tier1_select_mask_forms(lanes <= 8 ? 1 : 2);
+            const bool mask = ir_vectorize_target_allows(allowed, mask_forms->from_general) && ir_vectorize_target_allows(allowed, mask_forms->xnor_forms) &&
+                              ir_vectorize_target_allows(allowed, X86_FORM_KMOVW_R32_K) && ir_vectorize_target_allows(allowed, X86_FORM_KMOVW_K_R32);
+            for (uint32_t index = 0; mask && index < 2; index += 1)
+            {
+                const uint32_t index_width = lanes << (2 + index);
+                const bool index_moves = ir_vectorize_has(target->moves, index_width);
+                const uint16_t index_move = index_width <= 16 ? X86_FORM_MOVAPS_X_XM : tier1_select_vector_forms(index_width, BUSTER_TIER1_ENCODING_EVEX)->move;
+                const bool gather_moves = index_moves && ir_vectorize_target_allows(allowed, index_move) && ir_vectorize_target_allows(allowed, X86_FORM_VPXOR_X_X_XM128);
+                target->gather[size][index] |= gather_moves && ir_vectorize_target_allows(allowed, ir_simd_gather_forms[0][size - 2][index][w]) ? bit : 0;
+                target->scatter[size][index] |= index_moves && ir_vectorize_target_allows(allowed, ir_simd_scatter_forms[0][size - 2][index][w]) ? bit : 0;
+            }
         }
         // A reduction: tier1_select_reduce's halvings down to one lane, each with its combining form, then lane 0's move.
         for (uint32_t size = 2; moves && size < 4; size += 1)
         {
-            for (uint32_t operation = BUSTER_IR_REDUCE_ADD; operation < BUSTER_IR_REDUCE_OPERATIONS; operation += 1)
+            for (uint32_t operation = size == 2 ? 0 : BUSTER_IR_REDUCE_ADD; operation < BUSTER_IR_REDUCE_OPERATIONS; operation += 1)
             {
                 bool legal = !legacy && ir_vectorize_target_allows(allowed, size == 2 ? X86_FORM_VMOVD_RM32_X_EVEX : X86_FORM_VMOVQ_RM64_X_EVEX);
+                // Min/max also uses this operation on both full-width inputs in the vector loop.
+                legal = legal && (operation >= BUSTER_IR_REDUCE_ADD || ir_vectorize_target_allows(allowed, ir_simd_reduce_form(operation, size, w)));
                 for (uint32_t span = width / 2; legal && span >= (1u << size); span /= 2)
                 {
                     const uint16_t halve = span >= 16 ? (span == 32 ? X86_FORM_VEXTRACTI64X4_YM256_Z_IMM8 : X86_FORM_VEXTRACTI32X4_XM128_Y_IMM8) : X86_FORM_VPSHUFD_X_XM128_IMM8_EVEX;
@@ -124,6 +168,19 @@ static __attribute__((unused)) void ir_vectorize_target_tier1(const uint8_t* all
             }
         }
     }
+    // The masked tail's mask of 1 << k lanes from a general register (#2807): TIER1_RULE_MASK_FROM_INTEGER's kmov of the mask
+    // type's bytes, at least one (kmovb, AVX512DQ's, for 8 lanes or fewer).
+    for (uint32_t k = 1; k <= 6; k += 1)
+    {
+        const uint32_t lanes = 1u << k;
+        const uint32_t mask_bytes = lanes <= 8 ? 1 : lanes / 8;
+        target->mask |= ir_vectorize_target_allows(allowed, tier1_select_mask_forms(mask_bytes)->from_general) ? (uint8_t)(1u << k) : 0;
+        // A count's (#2808): TIER1_RULE_MASK_TO_INTEGER's kmov of the mask's bytes, then popcnt of 32 or 64 bits.
+        const bool counted = ir_vectorize_target_allows(allowed, tier1_select_mask_forms(mask_bytes)->to_general) && ir_vectorize_target_allows(allowed, X86_FORM_POPCNT_R32_RM32) &&
+                             ir_vectorize_target_allows(allowed, X86_FORM_POPCNT_R64_RM64);
+        target->count |= counted ? (uint8_t)(1u << k) : 0;
+    }
+    target->bzhi = ir_vectorize_target_allows(allowed, X86_FORM_BZHI_R64_RM64_R64);
 }
 
 #endif

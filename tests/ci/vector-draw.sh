@@ -19,14 +19,20 @@ fail() { printf 'vector-draw fixture: %s\n' "$*" >&2; exit 1; }
 pass() { checks=$((checks + 1)); }
 command -v jq > /dev/null || fail 'jq is required'
 
+# The clock/error contract runs on baseline x86-64 too: the CI glue job need not have the vector target's ISA.
+cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 "$root/tests/ci/vector-probe.c" -o "$work/vector-probe-fixture"
+"$work/vector-probe-fixture" || fail 'the deterministic speed-probe checks'
+pass
+
 # The row's items as hosted-correctness.yml lists them, the costliest first; a pull request's row is `none` alone.
 every='m1 m2 m3 m4 a1 a2 a3 a4 t1 t2 t3 t4 n1 n2 n3 n4'
 export LC_ALL=C GITHUB_REPOSITORY=buster14a/buster GITHUB_RUN_ID=7 BUSTER_VECTOR_CONFIGURATIONS=none BUSTER_SANITIZER_OPTIMIZATION=3
-export BUSTER_VECTOR_ITEMS="$every" VECTOR_DRAW_POLL=0 VECTOR_DRAW_COLLECT_LIMIT=2 VECTOR_DRAW_TAKE_LIMIT=2 VECTOR_DRAW_PRODUCT_LIMIT=2 VECTOR_DRAW_PRODUCT_POLL=0 GH_TOKEN=fixture
+export BUSTER_VECTOR_ITEMS="$every" VECTOR_DRAW_POLL=0 VECTOR_DRAW_COLLECT_LIMIT=2 VECTOR_DRAW_TAKE_LIMIT=2 VECTOR_DRAW_PRODUCT_LIMIT=2 VECTOR_DRAW_PRODUCT_POLL=0 VECTOR_DRAW_SERVED_POLL=0 VECTOR_DRAW_SERVED_LIMIT=2 GH_TOKEN=fixture
 export RUNNER_TEMP="$work/runner" FIXTURE="$work/api"
 mkdir -p "$RUNNER_TEMP" "$FIXTURE" "$work/bin"
 : > "$FIXTURE/rest-calls"
 printf '0\n' > "$FIXTURE/artifact-calls"
+printf '0\n' > "$FIXTURE/find-calls"
 p=vector-O3
 products=vector-product-O3
 sha=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -83,6 +89,19 @@ export PATH="$work/bin:$PATH"
 cat > "$work/bin/artifacts" <<'ARTIFACTS'
 #!/usr/bin/env bash
 set -euo pipefail
+# find NAME: download-artifact's lookup, which serves a listed artifact only after its first FIXTURE_FIND_MISSES
+# lookups (#3301), and fails every lookup with FIXTURE_FIND_FAIL=1.
+if [ "$#" -eq 2 ] && [ "$1" = find ]; then
+    count=$(($(cat "$FIXTURE/find-calls") + 1))
+    printf '%s\n' "$count" > "$FIXTURE/find-calls"
+    [ "${FIXTURE_FIND_FAIL:-0}" -eq 0 ] || { echo 'fixture Results lookup unavailable' >&2; exit 1; }
+    [ "$count" -gt "${FIXTURE_FIND_MISSES:-0}" ] || exit 0
+    { jq -r '.artifacts[].name' "$FIXTURE/artifacts.json"
+      if [ -n "${FIXTURE_PRODUCT_AFTER_JOBS:-}" ] && grep -q '/jobs?' "$FIXTURE/rest-calls"; then
+          printf '%s\n' "$FIXTURE_PRODUCT_AFTER_JOBS"
+      fi; } | grep -Fx -- "$2" || true
+    exit 0
+fi
 [ "$#" -eq 1 ] && [ "$1" = list ] || exit 1
 count=$(($(cat "$FIXTURE/artifact-calls") + 1))
 printf '%s\n' "$count" > "$FIXTURE/artifact-calls"
@@ -91,13 +110,20 @@ if [ "${FIXTURE_ARTIFACT_FAIL:-0}" -eq 1 ] || [ "$count" -le "${FIXTURE_ARTIFACT
     exit 1
 fi
 [ "$count" -ne "${FIXTURE_ARTIFACT_EMPTY_CALL:-0}" ] || exit 0
-jq -r '.artifacts[].name' "$FIXTURE/artifacts.json"
+# The first FIXTURE_LATE_LISTINGS listings lack the names FIXTURE_LATE: an ended job's last uploads, which the run's
+# listing names late (vector-draw.sh settle).
+if [ "$count" -le "${FIXTURE_LATE_LISTINGS:-0}" ]; then
+    jq -r '.artifacts[].name' "$FIXTURE/artifacts.json" | { grep -Fvx -f <(tr ' ' '\n' <<< "${FIXTURE_LATE:-}") || true; }
+else
+    jq -r '.artifacts[].name' "$FIXTURE/artifacts.json"
+fi
 if [ -n "${FIXTURE_PRODUCT_AFTER_JOBS:-}" ] && grep -q '/jobs?' "$FIXTURE/rest-calls"; then
     printf '%s\n' "$FIXTURE_PRODUCT_AFTER_JOBS"
 fi
 ARTIFACTS
 export VECTOR_ARTIFACT_NODE=bash VECTOR_ARTIFACT_HELPER="$work/bin/artifacts"
-reset_calls() { : > "$FIXTURE/rest-calls"; printf '0\n' > "$FIXTURE/artifact-calls"; }
+reset_calls() { : > "$FIXTURE/rest-calls"; printf '0\n' > "$FIXTURE/artifact-calls"; printf '0\n' > "$FIXTURE/find-calls"; }
+find_calls() { cat "$FIXTURE/find-calls"; }
 rest_calls() { wc -l < "$FIXTURE/rest-calls"; }
 job_calls() { grep -c '/jobs?' "$FIXTURE/rest-calls" || true; }
 charged() { awk 'END { print NR - 1 }' "$RUNNER_TEMP/vector-rest/$1.tsv"; }
@@ -140,6 +166,58 @@ bash "$draw_script" assign 1 12 4 > "$work/log"
 [ "$(output name)" = "$p-1-assign-1-n1x3-n2x5-n3x9-n4x12" ] || fail "an early assignment by rank: $(output name)"
 [ "$(output count)" = 0 ] && [ "$(output candidates)" = '[]' ] || fail 'a complete draw asks for another'
 [ "$(rest_calls)" -eq 1 ] && [ "$(job_calls)" -eq 0 ] && [ "$(charged assign)" -eq 1 ] || fail 'an artifact-decided collector spends only its opening quota sample'
+pass
+
+# By speed class (#2658): the fastest qualifying candidates first, then by number; a verdict without a class last.
+: > "$GITHUB_OUTPUT"
+artifacts "$p-1-probe-1-5-yes3" "$p-1-probe-1-2-no" "$p-1-probe-1-9-yes1" "$p-1-probe-1-3-yes2" "$p-1-probe-1-12-yes" "$p-1-probe-1-7-yes1"
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x7-n2x9-n3x3-n4x5" ] || fail "an assignment by speed class: $(output name)"
+pass
+
+# A degraded class-1 runner goes after healthy runners, while healthy classes keep their established preference.
+# No extra polling waits for the remaining candidates: degraded and unmeasured CPUs still count as qualified.
+artifacts "$p-1-probe-1-1-yes1-t400000000" "$p-1-probe-1-3-yes3-t150000000" "$p-1-probe-1-4-yes2-t100000000" \
+    "$p-1-probe-1-8-yes1-t180000000" "$p-1-probe-1-5-yes1" "$p-1-probe-1-12-yes"
+reset_calls
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x8-n2x4-n3x3-n4x1" ] || fail "a degraded runner's rank: $(output name)"
+grep -qx "$(printf 'probe_fastest_ns\t100000000')" "$RUNNER_TEMP/vector-assignment" || fail "the draw's fastest median"
+grep -qx "$(printf 'probe_rank\tcandidate 1 class 1 median_ns 400000000 degraded')" "$RUNNER_TEMP/vector-assignment" || fail 'the degraded runner is not recorded'
+[ "$(rest_calls)" -eq 1 ] && [ "$(job_calls)" -eq 0 ] || fail 'timing added REST polls'
+pass
+
+# The threshold is strictly greater than twice the fastest median. Another row, attempt or level cannot set it.
+artifacts "$p-1-probe-1-1-yes1-t200000001" "$p-1-probe-1-2-yes2-t200000000" "$p-1-probe-1-3-yes3-t100000000" \
+    "$p-1-probe-1-4-yes2-t200000001" "$p-2-probe-1-5-yes1-t1" "$p-1-probe-2-6-yes1-t1" "native-O3-1-probe-1-7-yes1-t1"
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x2-n2x3-n3x1-n4x4" ] || fail "the exact degradation boundary: $(output name)"
+pass
+
+# Unknown timings remain eligible after measured ones; malformed, zero, signed, oversized and noncanonical numbers
+# are unknown, never arithmetic inputs. A known slow runner is still available when fewer healthy runners qualified.
+for malformed in '' 0 -1 +1 001 1.5 nan ' 100' '100 ' $'100\t1' 2000000001 999999999999999999999999; do
+    artifacts "$p-1-probe-1-1-yes1-t$malformed" "$p-1-probe-1-2-yes2-t100000000" "$p-1-probe-1-3-yes1" "$p-1-probe-1-4-yes1-t400000000"
+    bash "$draw_script" assign 1 12 4 > "$work/log"
+    [ "$(output name)" = "$p-1-assign-1-n1x2-n2x4-n3x1-n4x3" ] || fail "a malformed median '$malformed': $(output name)"
+    [ "$(output count)" = 0 ] || fail 'an unknown time lost an otherwise qualified candidate'
+done
+pass
+
+# Identical artifacts count once; contradictory timings cannot supply a false fastest reference. A conflicting ISA
+# answer fails closed. Listing order cannot change either the baseline or the assignment.
+duplicates=("$p-1-probe-1-1-yes1-t1" "$p-1-probe-1-1-yes1-t100000000" "$p-1-probe-1-2-yes2-t120000000"
+    "$p-1-probe-1-2-yes2-t120000000" "$p-1-probe-1-3-yes3-t140000000" "$p-1-probe-1-4-yes3-t150000000"
+    "$p-1-probe-1-5-yes1-t1" "$p-1-probe-1-5-no")
+artifacts "${duplicates[@]}"
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x2-n2x3-n3x4-n4x1" ] || fail "duplicate probe records: $(output name)"
+grep -qx "$(printf 'probe_fastest_ns\t120000000')" "$RUNNER_TEMP/vector-assignment" || fail 'a contradictory probe supplied the fastest time'
+reversed=()
+for ((index = ${#duplicates[@]} - 1; index >= 0; index -= 1)); do reversed+=("${duplicates[index]}"); done
+artifacts "${reversed[@]}"
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x2-n2x3-n3x4-n4x1" ] || fail 'probe listing order changes the rank'
 pass
 
 # A first draw of another size than 3 per item is refused.
@@ -262,6 +340,22 @@ jobs 1 "$(draw 2 4 in_progress 1)" "$(draw 1 2 in_progress 1)"
 product thread || { cat "$work/log"; fail 'a published product'; }
 [ "$(rest_calls)" -eq 0 ] && [ "$(charged product)" -eq 0 ] || fail 'a published first-attempt product reads jobs'
 [ "$(output name)" = "$products-1-thread-$sha" ] && [ "$(output digest)" = "$sha" ] || fail "the product's name and digest: $(output name)"
+[ "$(find_calls)" -eq 1 ] || fail "a served product took $(find_calls) lookups"
+pass
+# Listed before the download's lookup serves it (#3301): it waits for the lookup, and names nothing until then.
+FIXTURE_FIND_MISSES=2 product thread || { cat "$work/log"; fail 'a listed product the lookup serves late'; }
+[ "$(find_calls)" -eq 3 ] && [ "$(output name)" = "$products-1-thread-$sha" ] || fail "a late-served product: $(find_calls) lookups, $(output name)"
+grep -q 'lookup served thread.s product after' "$work/log" || fail 'a late-served product without its wait'
+# The lookup never serves it, or always fails: it fails closed, naming no product for the download.
+for variant in misses fail; do
+    if [ "$variant" = misses ]; then
+        if FIXTURE_FIND_MISSES=1000000 product thread; then fail 'a product the lookup never serves'; fi
+    elif FIXTURE_FIND_FAIL=1 product thread; then
+        fail 'a product whose lookup always fails'
+    fi
+    grep -q "the download's lookup of it found none" "$work/log" || { cat "$work/log"; fail "a never-served product without its reason ($variant)"; }
+    [ -z "$(output name)" ] || fail "a never-served product was named ($variant)"
+done
 pass
 # Not yet published while its builder runs: the limit fails it.
 artifacts "$p-1-assign-1-m1x2-t2x3" "$p-1-assign-2-t1x4"
@@ -312,7 +406,7 @@ evidence()
     [ -n "$product" ] || { if [ "${item:1}" = 1 ]; then product="built $sha"; else product="installed $sha"; fi; }
     mkdir -p "$records/$p-$at-evidence-$item"
     record "$level" "$candidate" "Intel Xeon 8370C" qualified "$records/$p-$at-evidence-$item/record"
-    printf 'decision\t%s\ntarget\t-march=x86-64-v4\nhost-vector\t1\nkernels\tok\nitem\t%s\nconfiguration\t%s\nshard\t%s\nproduct\t%s\nsuite\tpassed\n' \
+    printf 'decision\t%s\ntarget\t-march=x86-64-v4\nhost-vector\t1\nkernels\tbenchmark-lexer x86_64_encoder.c: 0 files differ, 0 files (0.00%% of bytes) need the scalar lexer for a part\nitem\t%s\nconfiguration\t%s\nshard\t%s\nproduct\t%s\nsuite\tpassed\n' \
         "$decision" "$item" "$BUSTER_VECTOR_CONFIGURATIONS" "${item:1}" "$product" >> "$records/$p-$at-evidence-$item/record"
     ledger "$p-$at-rest-draw-$level-$candidate" take 0
     if [[ "$product" == installed\ * ]]; then ledger "$p-$at-rest-draw-$level-$candidate" product 0; fi
@@ -372,6 +466,14 @@ grep -q "Item(s) n2 have no single passing" "$work/log" || fail "another candida
 evidence 1 n2 1 5
 sed -i '/^kernels/d' "$records/$p-1-evidence-n2/record"
 if verdict; then fail 'evidence without the kernels passes'; fi
+for field in cpu target; do
+    evidence 1 n2 1 5
+    sed -i "/^${field}\t/d" "$records/$p-1-evidence-n2/record"
+    if verdict; then fail "evidence without $field passes"; fi
+done
+evidence 1 n2 1 5
+sed -i 's/0 files differ/1 files differ/' "$records/$p-1-evidence-n2/record"
+if verdict; then fail 'a nonempty kernel mismatch passes'; fi
 evidence 1 n2 1 5
 evidence 1 n1 1 3 'took n1' "installed $sha"
 if verdict; then fail "an item 1 that installed its product passes"; fi
@@ -624,10 +726,24 @@ answer=$(output verdict)
 [ "$answer" != qualified ] || grep -qx "$(printf 'missing\tnone')" "$RUNNER_TEMP/vector-draw/record" || fail 'a qualified CPU that misses a feature'
 grep -qx "$(printf 'level\t2')" "$RUNNER_TEMP/vector-draw/record" && grep -qx "$(printf 'candidate\t5')" "$RUNNER_TEMP/vector-draw/record" || fail "the probe's draw and candidate"
 grep -qx "$(printf 'cpu\tFixture CPU 9000')" "$RUNNER_TEMP/vector-draw/record" && ! grep -q 9001 "$RUNNER_TEMP/vector-draw/record" || fail "the probe's CPU, the first model name"
+speed=$(output speed)
+[ "${speed%%-t*}" = 3 ] && grep -qx "$(printf 'speed\t%s' "$speed")" "$RUNNER_TEMP/vector-draw/record" || fail "an unranked CPU's speed class: $speed"
+for model in 'AMD EPYC 9V45 96-Core Processor|1' 'Intel(R) Xeon(R) 6973P-C|2' 'AMD EPYC 9V74 80-Core Processor|2' 'INTEL(R) XEON(R) PLATINUM 8573C|3'; do
+    printf 'processor\t: 0\nmodel name\t: %s\n' "${model%|*}" > "$work/cpuinfo"
+    probe_run || fail "the probe on a ${model%|*}"
+    speed=$(output speed)
+    [ "${speed%%-t*}" = "${model#*|}" ] || fail "the speed class of a ${model%|*}: $speed"
+done
+printf 'processor\t: 0\nmodel name\t: Fixture CPU 9000\nmodel name\t: Fixture CPU 9001\n' > "$work/cpuinfo"
 [ "$(output prefix)" = vector-O3-2 ] && [ "$(output product)" = vector-product-O3-2 ] || fail "a row's probe names its attempt's records"
 [ -x "$(setting BUSTER_VECTOR_PROBE)" ] || fail 'the probe a product install runs again'
 [ "$answer" != qualified ] || grep -qx "$(printf 'avx512vbmi2\tyes')" "$RUNNER_TEMP/vector-draw/features" || fail "a qualified probe's answers"
 [ ! -e "$RUNNER_TEMP/vector-rest/probe.tsv" ] || fail 'the probe keeps a REST ledger'
+if [ "$answer" = qualified ]; then
+    "$(setting BUSTER_VECTOR_PROBE)" > "$work/installed-features" || fail 'the product install ISA recheck'
+    cmp "$RUNNER_TEMP/vector-draw/features" "$work/installed-features" || fail 'timing changed the product identity features'
+    ! grep -q '^speed' "$work/installed-features" || fail 'the product install probe runs timing'
+fi
 BUSTER_DRAW_ROW=fuzz probe_run || fail "a job's probe"
 [ "$(output prefix)" = fuzz-2 ] || fail "a job's probe names its own records: $(output prefix)"
 if BUSTER_DRAW_ROW=x86-64 probe_run; then fail 'a job the table has none of'; fi
@@ -643,7 +759,7 @@ while [ $# -gt 0 ]; do
     if [ "$1" = -o ]; then output=$2; shift; fi
     shift
 done
-printf '#!/usr/bin/env bash\n%s\n' "$FIXTURE_PROBE" > "$output"
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = --speed ]; then\n%s\nelse\n%s\nfi\n' "${FIXTURE_SPEED:-exit 2}" "$FIXTURE_PROBE" > "$output"
 chmod +x "$output"
 CC
 chmod +x "$work/stub-cc/cc"
@@ -651,8 +767,33 @@ stub_probe() { FIXTURE_PROBE=$1 PATH="$work/stub-cc:$PATH" probe_run; }
 field_of() { sed -n "s/^$1\t//p" "$RUNNER_TEMP/vector-draw/record"; }
 stub_probe "printf 'x86-64-v4\tyes\navx512f\tyes\n'" || fail 'a stub probe that qualifies'
 [ "$(output verdict)" = qualified ] && [ "$(field_of probe)" = qualified ] && [ "$(field_of missing)" = none ] || fail 'a CPU with every feature qualifies'
+[ "$(output speed)" = 3 ] && [ "$(field_of speed_ns)" = unknown ] || fail 'a failed timer changes a qualified CPU or its fallback class'
+FIXTURE_SPEED="printf 'speed_sample_1_ns\t110\nspeed_sample_2_ns\t100\nspeed_sample_3_ns\t120\nspeed_rounds\t16777216\nspeed_checksum\t42\nspeed_ns\t110\n'" \
+    stub_probe "printf 'x86-64-v4\tyes\navx512f\tyes\n'" || fail 'a measured stub probe'
+[ "$(output speed)" = 3-t110 ] && [ "$(field_of speed_ns)" = 110 ] && [ "$(field_of speed_sample_3_ns)" = 120 ] || fail 'measured time or samples absent from the probe record'
+for malformed in '' 0 -1 +1 001 1.5 nan ' 100' '100 ' $'100\t1' 2000000001 999999999999999999999999; do
+    FIXTURE_SPEED="printf 'speed_ns\t$malformed\n'" stub_probe "printf 'x86-64-v4\tyes\n'" || fail 'a probe with an invalid measurement'
+    [ "$(output verdict)" = qualified ] && [ "$(output speed)" = 3 ] && [ "$(field_of speed_ns)" = unknown ] || fail "a malformed measurement '$malformed' was used or lost qualification"
+done
+FIXTURE_SPEED="printf 'speed_ns\t110\nspeed_ns\t110\n'" stub_probe "printf 'x86-64-v4\tyes\n'" || fail 'a probe with duplicate medians'
+[ "$(output speed)" = 3 ] && [ "$(field_of speed_ns)" = unknown ] || fail 'duplicate medians were accepted'
+FIXTURE_SPEED="printf 'speed_ns\t110\n'; exit 2" stub_probe "printf 'x86-64-v4\tyes\n'" || fail 'a failed measured probe'
+[ "$(output verdict)" = qualified ] && [ "$(output speed)" = 3 ] && [ "$(field_of speed_status)" = 2 ] || fail 'a failing measured probe supplied a time'
+# A timed-out measurement remains qualified and records why no median was used. This stub avoids a real three-second
+# delay, but checks that the actual command uses the bounded optional mode, with a final kill deadline.
+cat > "$work/stub-cc/timeout" <<'TIMEOUT'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$#" -eq 4 ] && [ "$1" = --kill-after=1s ] && [ "$2" = 3s ] && [ "$4" = --speed ] || exit 99
+exit 124
+TIMEOUT
+chmod +x "$work/stub-cc/timeout"
+stub_probe "printf 'x86-64-v4\tyes\n'" || fail 'a timed-out measured probe'
+[ "$(output verdict)" = qualified ] && [ "$(output speed)" = 3 ] && [ "$(field_of speed_status)" = 124 ] || fail 'a timeout changed qualification or failed to record its status'
+rm "$work/stub-cc/timeout"
 stub_probe "printf 'x86-64-v4\tyes\navx512vbmi\tno\nxsave\tno\n'; exit 1" || fail 'a stub probe that finds features missing'
 [ "$(output verdict)" = unqualified ] && [ "$(field_of probe)" = 'unqualified (status 1)' ] && [ "$(field_of missing)" = 'avx512vbmi xsave' ] || fail 'a CPU whose OS masks features'
+[ "$(field_of speed_status)" = skipped ] || fail 'timing ran on an unqualified CPU'
 stub_probe 'kill -ILL $$' || fail 'a stub probe that stops'
 [ "$(output verdict)" = unqualified ] && [ "$(field_of probe)" = 'unqualified (status 132)' ] && [ "$(field_of missing)" = 'unknown: the probe stopped' ] || fail "a CPU that can't run the probe: $(field_of probe), $(field_of missing)"
 unset VECTOR_DRAW_CPUINFO
@@ -726,6 +867,53 @@ job_evidence f2 1 5 failed
 if verdict; then fail "a job's item whose steps failed passes"; fi
 unset BUSTER_DRAW_ROW
 p=$saved_prefix
+pass
+
+# --- The verdict's wait for the listing ---
+# The verdict job starts as the last draw's job ends, sooner than the run's listing names that job's last uploads: it
+# waits (settle) until the listing names every ledger the verdict requires of what it lists, this attempt's, a
+# candidate's for its draw's record and a collector's for its assignment. It lists through the runtime, never REST, and
+# keeps no ledger. Past its limit it warns and lets the verdict fail what's missing.
+settle_run() { reset_calls; bash "$draw_script" settle > "$work/log" 2>&1; }
+listings() { cat "$FIXTURE/artifact-calls"; }
+export GITHUB_RUN_ATTEMPT=1 BUSTER_VECTOR_CONFIGURATIONS=none
+complete=("$p-1-probe-1-3-yes" "$p-1-probe-1-4-no" "$p-1-assign-1-n1x3" "$p-1-rest-collect-1" "$p-1-assign-2" "$p-1-rest-collect-2"
+    "$p-1-draw-1-3" "$p-1-rest-draw-1-3" "$p-1-draw-1-4" "$p-1-rest-draw-1-4" "$p-1-evidence-n1" "$products-1-none-$sha")
+artifacts "${complete[@]}"
+rm -f -- "$RUNNER_TEMP/vector-rest/settle.tsv"
+settle_run || { debug; fail 'a complete listing'; }
+[ "$(listings)" -eq 1 ] && [ "$(rest_calls)" -eq 0 ] && [ ! -e "$RUNNER_TEMP/vector-rest/settle.tsv" ] || fail 'a complete listing waits, asks REST or keeps a ledger'
+pass
+for late in "$p-1-rest-draw-1-3" "$p-1-rest-collect-2" "$p-1-rest-draw-1-4 $p-1-rest-collect-1"; do
+    FIXTURE_LATE=$late FIXTURE_LATE_LISTINGS=2 settle_run || { debug; fail "a listing that names $late late"; }
+    [ "$(listings)" -eq 3 ] && grep -q 'requires after [0-9]* s (3 listings)' "$work/log" || { debug; fail "the wait for $late"; }
+done
+# Failed listings are retried, as a draw's are.
+FIXTURE_ARTIFACT_FAILURES=2 settle_run && [ "$(listings)" -eq 3 ] || { debug; fail 'a wait through failed listings'; }
+pass
+# A ledger never listed, or no listing at all: a warning past the limit, and the verdict decides.
+FIXTURE_LATE="$p-1-rest-draw-1-3" FIXTURE_LATE_LISTINGS=1000000 VECTOR_DRAW_SERVED_LIMIT=1 settle_run || { debug; fail 'a wait past its limit fails'; }
+grep -q "::warning title=Vector draw::after 1 s ([0-9]* listings), the run's listing still lacks $p-1-rest-draw-1-3; the verdict" "$work/log" || { debug; fail 'a missing ledger past the limit unnamed'; }
+FIXTURE_ARTIFACT_FAIL=1 VECTOR_DRAW_SERVED_LIMIT=1 settle_run || { debug; fail 'a wait without a listing fails'; }
+grep -q "::warning title=Vector draw::no listing of the run's artifacts succeeded" "$work/log" || { debug; fail 'a wait without a listing unexplained'; }
+pass
+# Only this attempt's records, of this row: an earlier attempt's and another row's ledgers aren't the verdict's to ask.
+artifacts "${complete[@]}" "native-O3-1-draw-1-5" "native-O3-1-assign-1-n1x5" "fuzz-1-draw-1-1"
+settle_run && [ "$(listings)" -eq 1 ] || { debug; fail "another row's record waited for"; }
+artifacts "${complete[@]}" "$p-1-draw-1-7" "$p-2-draw-2-6" "$p-2-rest-draw-2-6"
+GITHUB_RUN_ATTEMPT=2 settle_run && [ "$(listings)" -eq 1 ] || { debug; fail "a rerun waited for an earlier attempt's ledgers"; }
+FIXTURE_LATE="$p-2-rest-draw-2-6" FIXTURE_LATE_LISTINGS=1 GITHUB_RUN_ATTEMPT=2 settle_run && [ "$(listings)" -eq 2 ] || { debug; fail "a rerun's own ledger not waited for"; }
+if bash "$draw_script" settle extra > "$work/log" 2>&1; then fail 'settle with an argument'; fi
+pass
+# The merge-queue verdict that failed for it (run 45359486404, 2026-11-24): the fuzz row's listing named 31 of its 32
+# records, all but the ledger of candidate 1, the last job to end.
+fuzz=(fuzz-1-assign-1-f1x1-f2x3-f3x4 fuzz-1-rest-collect-1 fuzz-1-evidence-f1 fuzz-1-evidence-f2 fuzz-1-evidence-f3)
+for candidate in 1 2 3 4 5 6 7 8 9; do
+    fuzz+=("fuzz-1-draw-1-$candidate" "fuzz-1-rest-draw-1-$candidate" "fuzz-1-probe-1-$candidate-$([ $((candidate % 2)) -eq 1 ] && echo yes || echo no)")
+done
+artifacts "${fuzz[@]}"
+BUSTER_DRAW_ROW=fuzz FIXTURE_LATE=fuzz-1-rest-draw-1-1 FIXTURE_LATE_LISTINGS=1 settle_run && [ "$(listings)" -eq 2 ] || { debug; fail "the fuzz row's late ledger"; }
+grep -q 'requires after [0-9]* s (2 listings)' "$work/log" || { debug; fail "the fuzz row's wait unreported"; }
 pass
 
 printf 'vector-draw fixture: %s checks passed\n' "$checks"

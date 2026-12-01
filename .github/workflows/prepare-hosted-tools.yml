@@ -1,6 +1,12 @@
 name: Prepare pinned hosted tools
 on:
   workflow_call:
+    inputs:
+      fixtures:
+        description: Run the acquisition and installation failure fixtures here, before the consumers start. 9700x.yml's pull requests and merge-queue candidates run them in the CI glue fixtures job instead, beside the rows (#2658).
+        type: boolean
+        required: false
+        default: true
     outputs:
       artifact-name:
         description: Use this successful attempt's artifact even when only a failed consumer is rerun. The run's offline inputs are its companion, ARTIFACT-NAME-offline.
@@ -25,6 +31,7 @@ jobs:
         shell: bash
         run: printf 'artifact-name=hosted-inputs-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Check acquisition and installation failure fixtures
+        if: inputs.fixtures
         shell: bash
         run: |
           bash tests/ci/hosted-tools.sh

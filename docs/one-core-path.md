@@ -2,8 +2,13 @@
 
 Status: design, with its first two steps, step 2's first three pieces and
 its tests' loop on the window, the first part of step 3 and steps 4's and
-5's censuses measured. Of all this, only what step 5's allocation kept as
-the kernel's own is in a compile: three changes to those rows, merged.
+5's censuses measured, step 2's ceiling in a compile, and the first four
+pieces of the redesign that ceiling led to: the body boundary, measured on a
+scaffold, the machine with no node of the walk's, and a body's entries from its
+controls and its tapes after the pipeline and then before the walk, all three
+in the shadow.
+Of all this, only what step 5's allocation kept as the kernel's own is in a
+compile: three changes to those rows, merged.
 [#2850](https://github.com/buster14a/buster/issues/2850) has the design whole:
 the budget, the data design and what would refute it. It is
 [#672](https://github.com/buster14a/buster/issues/672)'s per-core research
@@ -18,8 +23,10 @@ middle (`check-input` to `lower`) 18 of them, about 38 a body node, and gets
 there by making what a rule decides on a byte its producer wrote: T's, C's and
 X's rules as arithmetic over byte columns, 64 records to a register, and the
 leaves and lookups, which no lane helps, from words that are one load away.
-Step 0 ran the lanes on the real nodes with the leaves and lookups given: 16.7
-and 20.6 cycles a taken node on `sqlite3.c` and musl, at its gate of 20. Step 1
+Step 0 met its 20-cycle gate on the dumped nodes with leaves and lookups given.
+Producing the packed template key in T and repairing distant operand lanes
+before X gave 13.76 cycles per taken SQLite node and 18.05 on musl on repeated
+passes, or 18.29 and 19.37 after scalar work. Step 1
 measured the leaves and lookups: every record is T's, a leaf takes about 5
 cycles, and a lookup takes 18 to 63 by its operator, 25 to 46 on average,
 where the gate was 10 and the design's own refutation line 20. T is bound by
@@ -55,7 +62,18 @@ uses. The set's and the silence tests, which decide what the machine takes,
 then run on that window, their loop 64 records a step over bytes read out of
 the kernel's records: exact, and 55 ticks a record on `sqlite3.c` where the
 tests as a pass over T's columns read 87. The loop itself is 0.7 of them,
-and 38 are the tests that read T's records still.
+and 38 are the tests that read T's records still. What a compile gains for
+all of it has a ceiling, read on main with each taken expression replaced
+by one leaf: 31 ms of `sqlite3.c`'s 112 with every whole tape taken, 11 with
+those that hold no call, where the machine itself costs about 10; and with
+no taken expression left the stages from `check-input` to `lower` are still
+57 ms. So the redesign takes whole bodies outside the reader, and its first
+piece is the boundary where such a body comes back: its lowered function
+supplied at the lowering, its tokens masked from the reader. With a recording
+of an ordinary compile as the supplier it is exact by default flags on four
+corpora, and `sqlite3.c` with 2,589 of its 2,668 bodies supplied compiles in
+64.9 ms where the ordinary compile takes 110.9. The piece's gate was 56: the
+host alone, with every body free, costs about that.
 Step 4's census counted Tier 0's row: 117 cycles
 and 295 instructions a typed entry in `-c sqlite3.c`, 64.7 cycles a token,
 Tier 0 itself 38 of them and the unwind table, the atoms and the emission's
@@ -99,11 +117,15 @@ token; the issue has each row's source:
 
 | step | what | gate | state |
 | --- | --- | --- | --- |
-| 0 | The middle's passes on the real nodes, outside the compiler | every entry the stream's; 20 cycles a taken node or less; 0.2 mispredicted branches a node or fewer | measured: 16.7 and 20.6 cycles, 0.025 and 0.045 mispredicted |
-| 1 | The fact words, in the shadow: T's leaves and lookups from one load each | every record the oracle's; 10 cycles a leaf or lookup or less, a body's expressions a run | measured: exact; 15.8 to 26.5 cycles; a leaf about 5, a lookup 25 to 46. Followed up: a lean record 14.1 to 20.8, the loads alone 8.8 to 15.2 |
-| 2 | The machine on these records where it runs (#2524's steps 2 to 4) | the bodies' middle at 38 cycles a node or less in `-c sqlite3.c` | first piece measured, in the shadow: T whole from the fact words, exact; 38 cycles an evaluated node with whole records and 32 with lean ones, where its own gate was 25. Second piece counted: of the operators that are no lookup, 5.4%, 24.2% and 6.1% need a value made at the record (`sqlite3.c`, Lua, musl; its line was 15%), and C decides on a type's identity for one question of a call's callee. Third piece measured: the kernel at reader time, its inputs from the front's records, exact; 16.4 TSC ticks a record where T again takes 49.2, and 44.8 with its inputs' making, where its gate was 35. The tests on the window measured: exact; 54.1 TSC ticks a record on `sqlite3.c` where their pass over T's columns reads 83.0 (gate 40, refuted at 65): the loop 0.7, its inputs 8.9, and 37.2 the tests that read T's records still. Their second half's first piece: an operator a constant sends for nothing is left out of the loop's list (20,898 of 48,645): 48.7. Its second: the tree's tests listed by the operator above (6 operators for 27,794 records), and an expression with nothing listed has its verdict from the window alone (21,157 of 50,993): 42.0. Its third: a call with no test to make is left out of the list (12,064 of 12,918) and a statement that discards nothing is not listed (35,069 expressions with nothing listed): 35.8. Its fourth: a pointer's cast to void or to a pointer, its subscript by a constant and its sum with one are left out of the list (9,744 of 15,688 listed operators; 41,456 expressions with nothing listed): 31.2. C on the window measured: C's templates, contexts and targets for the expressions with no call, logical operator, update or comma (63% of `sqlite3.c`'s placed expressions), exact; 12.6 TSC ticks a record of theirs where C on T's columns reads 40.2, and 13.9 with its bytes, where its gate was 10. A call on the window measured: the kernel makes each argument's conversion (every one for 99.6%, 98.8% and 98.0% of the calls) and C's answers for a call are made on the window from them, exact; 86%, 84% and 86% of the placed expressions are decided there, at 8.2 TSC ticks a record of theirs on `sqlite3.c` and 9.2 with its bytes (gate 10); the kernel in place reads 1.2 ticks a record more, where its gate was 1.0 |
+| 0 | The middle's passes on the real nodes, outside the compiler | every entry the stream's; 20 cycles a taken node or less; 0.2 mispredicted branches a node or fewer | met on the frozen SQLite and musl streams: 13.76 and 18.05 cycles on repeated passes, 18.29 and 19.37 after scalar work, with the largest of the 20 round means at 19.59 |
+| 1 | The fact words, in the shadow: T's leaves and lookups from one load each | every record the oracle's; 10 cycles a leaf or lookup or less, a body's expressions a run | measured: exact; 15.8 to 26.5 cycles; a leaf about 5, a lookup 25 to 46. Followed up: a lean record 14.1 to 20.8, the loads alone 8.8 to 15.2. On the later call-argument rules, completing a call in one visit gave 27.00 on SQLite in lean mode. |
+| 2 | The machine on these records where it runs (#2524's steps 2 to 4) | the bodies' middle at 38 cycles a node or less in `-c sqlite3.c` | first piece measured, in the shadow: T whole from the fact words, exact; 38 cycles an evaluated node with whole records and 32 with lean ones, where its own gate was 25. Second piece counted: of the operators that are no lookup, 5.4%, 24.2% and 6.1% need a value made at the record (`sqlite3.c`, Lua, musl; its line was 15%), and C decides on a type's identity for one question of a call's callee. Third piece measured: the kernel at reader time, its inputs from the front's records, exact; 16.4 TSC ticks a record where T again takes 49.2, and 44.8 with its inputs' making, where its gate was 35. The tests on the window measured: exact; 54.1 TSC ticks a record on `sqlite3.c` where their pass over T's columns reads 83.0 (gate 40, refuted at 65): the loop 0.7, its inputs 8.9, and 37.2 the tests that read T's records still. Their second half's first piece: an operator a constant sends for nothing is left out of the loop's list (20,898 of 48,645): 48.7. Its second: the tree's tests listed by the operator above (6 operators for 27,794 records), and an expression with nothing listed has its verdict from the window alone (21,157 of 50,993): 42.0. Its third: a call with no test to make is left out of the list (12,064 of 12,918) and a statement that discards nothing is not listed (35,069 expressions with nothing listed): 35.8. Its fourth: a pointer's cast to void or to a pointer, its subscript by a constant and its sum with one are left out of the list (9,744 of 15,688 listed operators; 41,456 expressions with nothing listed): 31.2. C on the window measured: C's templates, contexts and targets for the expressions with no call, logical operator, update or comma (63% of `sqlite3.c`'s placed expressions), exact; 12.6 TSC ticks a record of theirs where C on T's columns reads 40.2, and 13.9 with its bytes, where its gate was 10. A call on the window measured: the kernel makes each argument's conversion (every one for 99.6%, 98.8% and 98.0% of the calls) and C's answers for a call are made on the window from them, exact; 86%, 84% and 86% of the placed expressions are decided there, at 8.2 TSC ticks a record of theirs on `sqlite3.c` and 9.2 with its bytes (gate 10); the kernel in place reads 1.2 ticks a record more, where its gate was 1.0. Its ceiling in a compile, measured: with each whole tape's expression replaced by one leaf the middle falls from 87.6 ms to 56.7 on `sqlite3.c` (to 60.2 with the tapes the tests decide on the window alone, to 76.3 with those that hold no call, label or temporary), against about 10 ms for the machine: step 2 whole is about 1.23 times, and a first compile that takes no call gains nothing |
+| the redesign, 1 | The body boundary: a body's lowered function from outside the reader (#2524's step 3's boundary) | exact; `-c sqlite3.c` in 56 ms with its bodies supplied (refuted at 62); nothing moves with none supplied | measured on a scaffold, with a recording as the supplier: exact on `sqlite3.c`, Lua, `main.c` and musl, with the default warnings and with `-Wall -Wextra`, masked whole and with the reader's resolution kept for a supplied body; 64.9 ms with 84% of the bodies' tokens supplied and masked, a line that reaches 56.5 at 100%: refuted; 73.6 ms with their resolution kept, so a taken body token is worth 295 TSC ticks; 1,215.957 M and 1,215.946 M instructions with none supplied. Its gate on a masked unit's reader is merged (#3272), and the unit-end warnings' fix its runs found (#3274) |
+| the redesign, 2 | The machine with no node of the walk's: the reference's sweeps on the front's records alone, a body at a time before the walk acts at it | every root's results the ones the machine makes of the walk's nodes; no root taken before a warning of the walk's; a body's verdict before the walk; 180 ticks a body token or fewer (refuted at 295) | measured, in the shadow: exact on the four corpora (159,318 roots in 31,039 bodies, with `-g` and with `-Wall -Wextra` too), none taken before an event of the walk's or with a token its actions left; a body's every root taken in 35.6% of `sqlite3.c`'s body tokens, 29.7% of Lua's, 31.8% of musl's; 270 ticks a body token on `sqlite3.c`, 216 on Lua, 157 on musl: over its gate, under what refutes it |
+| the redesign, 3 | A body's entries from the program's controls and its roots' tapes | every attempted body's entries the lowered function's, kind, class and value | measured, in the shadow: exact on the four corpora with the default warnings, with `-g` and with `-Wall -Wextra` (12,768 bodies); 44.35% of `sqlite3.c`'s body tokens attempted, where the machine after the pipeline takes every root of 48.58% |
+| the redesign, 4 | The same comparison before the walk: the entries from the tapes kept there, and the controls from the tokens | no attempted body differs, in either | measured, in the shadow: exact on the four corpora in the three flag sets (11,145 bodies from the kept tapes, 11,120 from the twin); 32.79% and 32.18% of `sqlite3.c`'s body tokens attempted, of the 35.62% whole before the walk; no body attempted where the program folded an `if` |
 | 3 | The front's row, into the window | 35 cycles a token or less | first part measured, in the shadow: the node machine's front writes the kernel's window and the kernel reads it in place, exact; the kernel with its inputs 29.9 TSC ticks a record on `sqlite3.c` (gate 35), 38.4 on Lua, 61.5 on musl. The lexer's and the parser's rows are not started |
-| 4 | Tier 0's row | 10 cycles a token or less, the object's bytes unchanged | census measured: the row 64.7 cycles a token (117 a typed entry), Tier 0 38.4 of them; a key of 8 bytes or fewer decides 99.83% of the entries; the encoder, branch sizing and the object 8.3 in a compile, 6.3 at their own rates |
+| 4 | Tier 0's row | 10 cycles a token or less, the object's bytes unchanged | census measured: the row 64.7 cycles a token (117 a typed entry), Tier 0 38.4 of them; a key of 8 bytes or fewer decides 99.83% of the entries; the encoder, branch sizing and the object 8.3 in a compile, 6.3 at their own rates. Designed (#2874): a body's row at 14 cycles a typed entry. Its first piece, Tier 0's back half on byte templates, measured in the shadow: exact, and refuted on its cost (62.8 cycles an entry where today's back half takes 43.7). Its second, in the compile: a fixed frame's unwind descriptor from Tier 0's frame, the objects unchanged, 403 cycles a body where main's frame events take 1,512 (its gate 300), 4.0 cycles a token less on `sqlite3.c`. Its third, in the compile: a call's records from a memo of the thread's, the objects unchanged, `tier0` 0.26 ms less on `sqlite3.c` (its gate 0.30); the VEX scan without gathers, 0.15 ms less; and the deferred entries in loops of their own, 0.33 ms less, and emission's after its blocks, 0.16 ms less; a body's columns in a few pushes, 0.05 ms less; fusion's and the labels' lanes in lists, 0.03 ms less |
 | 5 | Fresh memory and the fixed costs | 6 cycles a token or less | census measured: the kernel 121 cycles a token; its floor 5.8 to 6.4 at item 3's costs, 10.3 to 12.5 at the compile's, and 5.2 to 6.7 more beside it: the 6 refuted. Allocated: 14.3 to 15.0 on `sqlite3.c` and 25.0 on musl as one command, each row to the issue that removes it or kept. The kept rows optimized in the compile since (#2885, #2903, #2941): the row about 12 on `sqlite3.c`. Whether the budget's line moves to it is not settled |
 
 ## Step 0: the lanes on the real nodes
@@ -123,6 +145,42 @@ is its twin.
   mispredicted branches.
 - By part on `sqlite3.c`: T 2.6, C 2.4, the keys 1.1, the template's lookup 3.7,
   X 6.8.
+
+The follow-up recomputes distant operands on the scalar path, applies parent-independent
+context rules once per block and checks a packed 64-bit template key against one
+table row. Both paths took exactly the same nodes. All 346,998 SQLite entries
+and 154,132 musl entries matched, including those from expressions whose operands
+cross a block boundary. The table lookup also matched the original dictionary
+for every learned key and over 300,000 unknown queries on each stream.
+[Implementation and controls](https://github.com/buster14a/buster-performance/tree/f73e875502710c7f95f24bb4be11adc4c6c63dde/docs/measurements/per-core-step0-2850-2026-11-21/packed-template-keys)
+
+| Locked 9700X, per taken node | SQLite cycles | SQLite branch misses | musl cycles | musl branch misses |
+| --- | ---: | ---: | ---: | ---: |
+| Repeated passes | 14.17 | 0.019 | 18.72 | 0.045 |
+| After 200 ms of the scalar twin | 19.17 | 0.020 | 19.94 | 0.059 |
+
+Each cell is the median of five paired round means, with two fresh processes per
+variant per round and 21 timed passes per process. The five musl after-scalar
+rounds ranged from 19.41 to 20.61 cycles per taken node. Input production and
+ordinary source compilation are measured separately.
+[Raw counters, ranges and exact sources](https://github.com/buster14a/buster-performance/tree/162b41a41bec79bec1b71941c8b1960f4c11a665/docs/measurements/per-core-step0-2850-2026-11-21/qualification/qualpack)
+
+A second five-round run put musl after scalar work at 20.14 on that version.
+For expressions spanning a distant operand, the revised version repairs the
+scalar type facts and contexts before the shared template lookup and output
+sweep. Musl measured 18.40 cycles on repeated passes and 19.86 after scalar work
+(19.36–19.94 across those five rounds). SQLite measured 14.12 and 19.15. Every
+one of the 20 round means met the 20-cycle gate. The highest median branch
+miss rate was 0.055 per taken node and every entry still matched.
+[Paired rerun, full counters and sanitizer results](https://github.com/buster14a/buster-performance/tree/67d089abc0fa325b3bd76435e4d937ee5426fed1/docs/measurements/per-core-step0-2850-2026-11-21/qualification/qualrepair)
+
+T can also produce the packed template key while its deciding bytes are live.
+Repairing the distant lanes before X retained all 346,998 SQLite entries and
+154,132 musl entries. SQLite measured 13.7625 cycles per taken node on repeated
+passes and 18.2908 after the scalar twin. Musl measured 18.0476 and 19.3685.
+The largest of the 20 round means was 19.588 and the largest median branch-miss
+rate was 0.0555 per taken node.
+[Producer and full qualification](https://github.com/buster14a/buster-performance/tree/3272eaf9c4bfc10d14f7bdfc1dc4970acacafcc3/docs/measurements/per-core-step0-2850-2026-11-21/qualification/qualproduced)
 
 ## Step 1: the fact words
 
@@ -227,6 +285,31 @@ kernel's functions (`perf record`, 121 runs of the unit):
   `sqlite3.c` and about 8 on musl to step 0's 16.7 and 20.6: 29 to 33 a node,
   inside the 38 the budget gives a body node, with 5 to 9 left for the
   statements and the front's own pass.
+
+### Operand placement and call arguments on the later rules
+
+On `f4f8dd9a1`, the lean kernel checks the call argument conversions used by
+the later C pass. Two experiments on that revision measured improvements over
+six-operation dispatch. The price includes building the lists for each body.
+
+| Locked 9700X, cycles per taken leaf or lookup | SQLite reference | SQLite candidate | Paired difference | Rounds faster |
+| --- | ---: | ---: | ---: | ---: |
+| List each lookup with its first operand | 28.365 | 27.470 | −1.250 | 5/5 |
+| Complete the callee and its arguments together | 28.5125 | 26.995 | −1.4675 | 4/4 |
+
+Both changes also improved the complete timed pass in every SQLite lean round.
+The first reduced it by a paired median of 0.610 cycles per window record and
+the second by 0.515. Every run across SQLite, Lua and musl matched the original
+record, order and decoy checks. These comparisons used separate executables
+and rotations. The 10-cycle Step 1 gate remains open.
+[Lookup layouts](https://github.com/buster14a/buster-performance/tree/31d3ef51e03e3a6e5a1ab0fc54d1469466aef321/docs/measurements/per-core-step1-2850-2026-11-21/lookup-list-layouts)
+· [Call conversions](https://github.com/buster14a/buster-performance/tree/296c5d0edbcb3d6fe287f9a28d2d91c8e04f6371/docs/measurements/per-core-step1-2850-2026-11-21/call-conversions)
+
+The public compiler at `fbef2d68d` took 113.044 ms for fresh `-c` on the
+9,507,037-byte frozen SQLite file. That gives 84.10 MB/s. The separate counter
+series measured 870.34 user and kernel cycles per preprocessed token. The target
+is 9.507 ms for the complete object.
+[Seven-round public baseline](https://github.com/buster14a/buster-performance/tree/296c5d0edbcb3d6fe287f9a28d2d91c8e04f6371/docs/measurements/window-compile-2850-2026-11-21/ce67967f5/sqlite)
 
 ### The figures are a difference of two passes (#2872)
 
@@ -1501,7 +1584,9 @@ the expressions the tests ran on:
 - **An operand further back than the block before its record's:** 0.33% of
   the records, a load each.
 - **A loop a record for the records' bytes was tried, and lost:** 14.2 ticks
-  a record at its best where six gathers a step of sixteen read 9.4.
+  a record at its best where six gathers a step of sixteen read 9.4. (Four of
+  the gathers went later without a loop a record: "The records' bytes without
+  their four gathers".)
 
 ### What it means
 
@@ -1937,10 +2022,1267 @@ it in turn; medians of seven readings, musl's of fifteen. TSC ticks:
   no literal passes the reader-time tests as a null pointer constant
   ([#3012](https://github.com/buster14a/buster/issues/3012)), and an
   integer constant made of a floating one says its exponent as its value
-  ([#3014](https://github.com/buster14a/buster/issues/3014)).
+  ([#3014](https://github.com/buster14a/buster/issues/3014)). Both are
+  fixed since, with a third the first one's rows showed
+  ([#3017](https://github.com/buster14a/buster/issues/3017)):
+  [the node machine's document](node-machine.md#a-null-pointer-constant-that-is-no-literal)
+  has what each was, and that a call's quiet arguments now have none that
+  may be such a constant to a pointer's parameter.
 - **What is listed still** is an update (3,535 expressions on `sqlite3.c`)
   and `&&`, `||` and `?:` (2,721). Those, then X on these answers: until X
   reads them the sum of step 2 does not move.
+
+## An update on the window
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/an-update-on-the-window-2850-2026-11-19).
+`measure-node-machine --shadow --window-contexts`
+([the guide](commands/lowering.md#an-update-on-the-window-2850)).
+
+The largest part of what C on the window still listed was an update's:
+3,535 of 7,120 expressions on `sqlite3.c`. This piece makes C's answers for
+`++`, `--` and the compound assignments on the window, by the loop's masks.
+No compile takes any of it. [The node machine's
+page](node-machine.md#an-update-on-the-window) has it whole: C's plan term by
+term, the form that was refuted, the builds, the switch, the probes and the
+faults. [Its specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7011006204)
+had four gates.
+
+### What it measured
+
+The 9700X, CPU 2, under the lock, Release; the build before (#3023's code)
+and the piece in turn; medians of seven readings, musl's of fifteen. TSC
+ticks:
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| updates the masks take, of those C asks its plan of | 3,734 of 3,736 | 861 of 861 | 3,969 of 3,969 |
+| **expressions decided on the window: before, with** | **86.04%, 92.69%** | **84.28%, 91.12%** | **85.92%, 94.29%** |
+| **C's sweeps with the records' bytes, a record of the decided: before, with** | **9.12, 8.90** | **12.93, 13.39** | 30.42, 27.54 |
+| the reference's C on the same expressions | 38.4 | 36.8 | 41.0 |
+| the loop, a record swept: before, with | 2.66, 2.97 | 3.98, 4.77 | 8.03, 8.78 |
+| one executable, the update's block on less off | +0.19 | +0.26 | +0.14 |
+| the kernel in place, a record: before, with | 17.56, 17.41 | 22.43, 22.43 | 20.49, 20.37 |
+
+### Against its gates
+
+- **Exact: met.** The fixtures, 250 statements run one at a time, and the
+  three corpora and the compiler's own source with the default warnings and
+  with every warning.
+- **Decided: met.** 47,266, 9,877, 40,937 and 38,020 expressions on
+  `sqlite3.c`, Lua, musl and the compiler's own source, for 47,100, 9,800,
+  40,700 and 38,000 asked.
+- **C's cost: met on `sqlite3.c`, at its limit on Lua.** 8.90 ticks a record
+  of the decided for 9.1 asked; 13.39 for 13.3, below where it is refuted
+  (13.8).
+- **Nothing else moves: met.** The kernel in place and the tests on the
+  window read what they did.
+
+### What it means
+
+- **Nine in ten expressions the kernel places have C's answers from the
+  window** on each corpus, at 8 to 12 ticks a record of theirs on
+  `sqlite3.c` and Lua where C on T's columns reads 37 to 38.
+- **A rule a record was refuted, and masks were not.** The specified form
+  asked C's plan of each update by a rule: 75 ticks an update on
+  `sqlite3.c`, 10.14 and 14.60 at the gate for 9.1 and 13.3. The masks read
+  the same terms from bytes the loop has, and three new bits.
+- **Two builds did not measure the piece.** Build against build the loop
+  rose 0.79 ticks a record on Lua. One executable with the update's block on
+  and off reads 0.26, and with the block off it still reads half a tick over
+  the build before. What that half tick is was not established; the piece's
+  work is the 0.26.
+- **Most of the first masks' terms were not needed.** Trimming and three
+  rounds of faults left eight vector operations a step of the first masks'
+  nineteen: a term of C's plan that no accepted program separates is the
+  checker's, the front's or another byte's already, and a fault in it
+  survives.
+- **What is listed still** is `&&`, `||` and `?:`: 2,744 of 3,730
+  expressions on `sqlite3.c`. Those, a comma, then X on these answers: until
+  X reads them the sum of step 2 does not move.
+
+## A condition's branches on the window
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/a-conditions-branches-on-the-window-2850-2026-11-19).
+`measure-node-machine --shadow --window-contexts`
+([the guide](commands/lowering.md#a-conditions-branches-on-the-window-2850)).
+
+After the updates, `&&`, `||` and `?:` were most of what C on the window
+still listed: 2,744 of 3,730 expressions on `sqlite3.c`. They are two cases
+in C, and this piece is the first: a statement's CONDITION over `&&`, `||`
+and `!`, which C evaluates as branches and no value. No compile takes any of
+it. [The node machine's page](node-machine.md#a-conditions-branches-on-the-window)
+has it whole: C's rule term by term, the switch, the builds, the loop's
+frame, the probes and the faults. [Its
+specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7016320819)
+had four gates.
+
+### What it measured
+
+The 9700X, CPU 2, under the lock, Release, TSC ticks; one executable with the
+piece's block on and off, each of seven readings' own difference, and the
+build before (#3025's code) against the piece's, medians of seven readings
+(musl's of fifteen):
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| records evaluated as branches | 5,613 | 570 | 2,364 |
+| **expressions decided on the window: before, with** | **92.69%, 96.70%** | **91.12%, 92.99%** | **94.29%, 96.19%** |
+| **one executable, the loop a record swept: on less off** | **+0.24** | **+0.27** | -0.12 |
+| **C's three sweeps, a record of the decided: on less off** | **-0.36** | **-0.20** | -1.91 |
+| build against build, C's sweeps with the records' bytes, a record of the decided: before, with | 8.86, 8.38 | 13.55, 13.78 | 29.58, 30.72 |
+| the reference's C on the same expressions | 38.7 | 37.2 | 41.4 |
+| the kernel in place, a record: before, with | 17.66, 17.37 | 22.40, 22.40 | 20.50, 20.39 |
+
+### Against its gates
+
+- **Exact: met.** The fixtures, 257 statements run one at a time, and the
+  three corpora and the compiler's own source with the default warnings and
+  with every warning.
+- **Decided: met.** 49,313, 10,079, 41,759 and 41,314 expressions on
+  `sqlite3.c`, Lua, musl and the compiler's own source, for 49,200, 10,050,
+  41,650 and 40,900 asked.
+- **Cost, by one executable: met.** The block lowers C's sweeps a record of
+  the decided on `sqlite3.c` and Lua, and the loop reads 0.24 and 0.27 ticks
+  a record swept more, for 0.5 asked.
+- **Nothing else moves: met.** The kernel in place and the tests on the
+  window read what they did, on and off.
+
+### What it means
+
+- **Nineteen in twenty expressions the kernel places on `sqlite3.c` and musl
+  have C's answers from the window**, and thirteen in fourteen on Lua, at 8 to
+  14 ticks a record of theirs on `sqlite3.c` and Lua where C on T's columns
+  reads 37 to 39.
+- **One level of bytes was enough.** C branches a record from the root down.
+  Each record says it of itself from its own bytes, its first operand's and
+  its consumer's class, because whatever is not branched is a value, and a
+  value lists its expression here: a provisional answer is read by no one.
+- **Implied terms asked no mask again.** The int's class of a `!`, an `&&`
+  and an `||`, a truth's own class and its operand's class's bounds are the
+  checker's or another record's: the piece is fourteen vector operations a
+  step, and a truth's operand's test two fewer than it was.
+- **The loop's frame is the next cost.** The piece's build has 73
+  instructions a step more than the one before, 37 of them frame traffic,
+  and 256 of a step's 819 instructions have an operand in the frame. On Lua
+  the switch's executable reads the loop above the build before with the
+  block skipped, 5.03 for 4.82, as the update's did.
+- **The probes found a fault that is not this piece's:** a condition on an
+  lvalue at an absolute address was compiled as true
+  ([#3028](https://github.com/buster14a/buster/issues/3028), fixed in the
+  checker's truth rule). The loop lists such an expression still.
+- **What is listed still** is `&&` and `||` as values and `?:`: 674 of 1,683
+  expressions on `sqlite3.c`. Those, a comma, then X on these answers: until
+  X reads them the sum of step 2 does not move.
+
+## The records' bytes without their four gathers
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/the-records-bytes-without-gathers-2850-2026-11-19).
+`measure-node-machine --shadow --window-tests` and `--window-contexts`
+([the guide](commands/lowering.md#the-records-bytes-columns-2850)).
+
+The sweep that makes the byte columns the tests' loop and C's read took four
+columns of a chunk's records, sixteen a step, by four gathers: 64 uops each
+on Zen 5. It takes them now by sixteen loads of the lines' first halves and
+twelve permutes. The same bytes; no compile takes any of it. [The node
+machine's page](node-machine.md#the-records-bytes-without-their-four-gathers)
+has it whole. [Its
+specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7020847483)
+had four gates.
+
+### What it measured
+
+The 9700X, CPU 2, under the lock, Release, TSC ticks a record, seven
+readings: the build before (#3030's code) against the piece's, and one
+executable that reads the columns either way, each reading's own difference:
+
+| the records' bytes | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| build against build: before, with | 9.16, 7.58 | 10.78, 9.33 | 19.67, 19.48 |
+| **one executable: loads less gathers** | **-2.41** | **-2.35** | **-3.00** |
+| the tests on the window, their sum, by the same | -2.52 | -2.26 | -1.58 |
+
+### Against its gates
+
+- **S1, the same bytes: met.** No pin moves, and the shadow's counts are the
+  build before's on every corpus.
+- **S2, cost: met.** 1.65 and 1.49 ticks a record lower on `sqlite3.c` and
+  Lua build against build, 2.41 and 2.35 by the one executable.
+- **S3, nothing else moves: met.** By the one executable each other part is
+  within 0.1 of itself. Build against build an expression's part reads 0.27
+  and 0.34 higher, and the tests' sum 1.23 and 0.50 lower.
+- **S4, faults: met.** 37 of 37 caught, three of them only once the reader's
+  verify counted a record the kernel didn't place that has a byte.
+
+### What it means
+
+- **A gather of a column is no gather.** Where the lanes' indices are a fixed
+  stride, the loads are sixteen and the rest is permutes in registers: a
+  quarter of the sweep on `sqlite3.c`. "A loop a record ... was tried, and
+  lost" (above) compared the gathers with a scalar loop, not with this.
+- **The sweep's one gather left** is of bytes at entries' numbers, which no
+  permute replaces.
+
+## X's rows on the window
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/x-rows-on-the-window-2850-2026-11-19).
+`measure-node-machine --shadow --window-rows`
+([the guide](commands/lowering.md#xs-rows-on-the-window-2850)).
+
+C's answers on the window had no reader there: X, which writes each
+evaluated record's entries, ran on T's columns still. This piece makes the
+first of X on the window: the kinds and the classes of a record's own
+entries and of its conversion's, for the expressions with no update and no
+operator evaluated as branches, 64 records a step. An entry's value, an
+update's rows and the branches' are next. No compile takes any of it. [The
+node machine's page](node-machine.md#xs-rows-on-the-window-first-their-shapes)
+has it whole: the shapes, the three sweeps, the builds, the probes and the
+faults. [Its
+specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7023470094)
+had five gates.
+
+### What it measured
+
+The 9700X, CPU 2, under the lock, Release, TSC ticks, seven readings; one
+executable with the rows on and off, on, off, off, on in each reading:
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| expressions C takes on the window | 49,155 | 9,909 | 39,712 |
+| their tapes made here | 43,719 (88.94%) | 8,961 (90.43%) | 35,194 (88.62%) |
+| tapes that differ from X's on T's columns | 0 | 0 | 0 |
+| **the three sweeps and the part, a record swept** | **4.11 (4.02 to 4.23)** | **5.17 (5.09 to 5.33)** | **10.54 (9.22 to 13.20)** |
+| a second run over the same chunk | 3.29 | 3.14 | 4.04 |
+| a record of the taken expressions | 5.84 | 8.66 | 24.68 |
+| X on T's columns, a record of theirs, with its values | 24.34 | 22.99 | 27.54 |
+
+### Against its gates
+
+- **R1, exact: met.** No tape made differs from X's on T's columns in its
+  number of entries, a kind or a class, on the three corpora and the
+  compiler's own source.
+- **R2, how much: met on `sqlite3.c` and Lua, not on musl.** 88.66% and
+  88.91% of the expressions C decides have their tape made here (85% asked),
+  and 84.28% on musl, where C refuses 2,047 of the 41,759 it decides.
+- **R3, cost: met on `sqlite3.c`, not on Lua.** 4.11 and 5.17 ticks a record
+  swept (5.0 asked, refuted over 8.0).
+- **R4, nothing else moves: met, but for the records' bytes on Lua.** The
+  kernel, the tests' other parts and C's sweeps read within 0.12 with the
+  rows on; the records' bytes' sweep, which makes the types' column for
+  them, +0.15 and +0.35 (0.3 asked).
+- **R5, faults: met.** Four rounds' survivors (22) each took a term out or
+  put a line in the fixture; the fifth round's 167 faults, on the code as it
+  is, are all caught.
+
+### What stays a record at a time, and why
+
+The reads' two loops, for 24.6% of `sqlite3.c`'s records swept, 20.3% of
+Lua's and 14.2% of musl's. An iteration is a load
+by a type's or an object's number, or of a record's line, and a store of
+bytes, with no branch but the loop's. A gather of sixteen such loads is 64
+uops on Zen 5, what sixteen loads are, and its results would be stored to the
+same bytes. What the vector does there is the lists: the masks that say which
+records to read for, compressed, 64 records a step.
+
+### What it means
+
+- **X's first two parts are shapes.** A record's own entries and its
+  conversion's are each a byte, from masks over C's answers; four lookups a
+  part give 64 records' kinds and classes, and one compress joins the parts
+  and the rows. No walk up a tree, no dispatch a record, no entry written a
+  record at a time.
+- **Bytes stored one at a time are not read back as a register at once.**
+  The first build's loops stored a block's bytes and its vector part read
+  them: 4.35 ticks a record, and 0.80 with the reads a sweep before. A loop a
+  block mispredicted its end; a loop a chunk over a compressed list does not.
+- **A rule's term that no record separates is no mask.** The fault rounds
+  and 241 one-statement programs took the shapes' sweep from the rule's
+  terms one by one to those a C program reaches on the window: the shapes'
+  sweep read 0.88 ticks a record on `sqlite3.c` before the rounds and reads
+  0.62. And the corpora decide what a program reaches: one term went out on a reading
+  of the code and thirty-one probes, five of musl's tapes differed, and it
+  went back with its line (`a = b = 0`).
+- **A chunk's first run reads more than its second.** Run again right after,
+  the same chunk reads 3.29 ticks a record on `sqlite3.c` and 3.14 on Lua,
+  for 4.11 and 5.17 the first time. What the first run reads more is not
+  taken apart yet; Lua's chunks are 379 records for `sqlite3.c`'s 526.
+- **Until the values and the two listed kinds are made, the sum of step 2
+  does not move.** What X on T's columns spends on the taken expressions is
+  24.34 ticks a record of theirs on `sqlite3.c`, 22.99 on Lua and 27.54 on
+  musl, with its values; the rows here are 5.84, 8.66 and 24.68.
+  Next: an update's rows, the branches', then the entries' values.
+
+
+## An update's rows on the window
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/x-update-rows-2850-2026-11-20).
+`measure-node-machine --shadow --window-rows`
+([the guide](commands/lowering.md#xs-rows-on-the-window-2850)).
+
+X's rows on the window listed every expression with an update: 3,394 of
+`sqlite3.c`'s 49,155 that C takes there. This piece makes an update's two rows
+(the old value's read after its destination's row, and the operation, the
+conversion back and the store at its own record) as shapes of the rows'
+table, in the slots its two records have free, written over the shapes'
+sweep's by a sweep and a loop of their own. No compile takes any of it. [The
+node machine's page](node-machine.md#an-updates-rows-on-the-window) has it
+whole: the rows, the six builds, the probes and the faults. [Its
+specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7030649938)
+had five gates.
+
+### What it measured
+
+The 9700X, CPU 2, under the lock, Release, TSC ticks, seven readings; in each
+one executable with the update's rows on and off (an experiment's switch),
+and the piece before's executable between them:
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| expressions C takes on the window | 49,155 | 9,909 | 39,712 |
+| their tapes made here | 47,027 (95.67%) | 9,689 (97.78%) | 38,705 (97.46%) |
+| the piece before's | 43,719 (88.94%) | 8,961 (90.43%) | 35,194 (88.62%) |
+| tapes that differ from X's on T's columns | 0 | 0 | 0 |
+| **the rows' sweeps and the part, a record swept** | **4.71 (4.61 to 4.93)** | **6.11 (5.99 to 8.12)** | **11.97 (9.87 to 14.39)** |
+| the piece before's executable, in the same readings | 4.12 | 5.15 | 10.59 |
+| **more than the piece before's** | **+0.67 (+0.47 to +0.81)** | **+0.94 (+0.87 to +1.99)** | **+1.27 (-1.11 to +4.23)** |
+| the updates; with none to make | 0.52; 0.11 | 0.81; 0.27 | 1.55; 0.69 |
+| a second run over the same chunk; the piece before's | 3.81; 3.29 | 3.54; 3.15 | 4.70; 4.04 |
+| a record of the taken expressions | 6.22 | 9.51 | 25.20 |
+| X on T's columns, a record of theirs, with its values | 26.64 | 24.78 | 29.25 |
+
+### Against its gates
+
+- **U1, exact: met.** No tape made differs from X's on T's columns in its number of entries, a kind or a class, on
+  the three corpora and the compiler's own source.
+- **U2, how much: met.** 3,308, 728 and 3,511 tapes more (2,900, 600 and 3,400 asked): 95.67%, 97.78% and 97.46% of the
+  expressions C takes.
+- **U3, cost: not met.** +0.67 ticks a record swept more than the piece before's on `sqlite3.c` and +0.94 on Lua (0.5
+  asked, 1.0 refutes); +0.52 and +0.40 on a chunk's second run.
+- **U4, nothing else moves: met.** The kernel, the tests' parts and C's sweeps read within 0.12 with the update's
+  rows on (0.3 asked).
+- **U5, faults: met.** The first three rounds left six faults, one of them twice: one changes nothing a program reaches, one's term went
+  out, and four got their cases in the fixture. The fourth round's 181 faults, on the code as it is, are all caught.
+
+### What stays a record at a time, and why
+
+The updates' loop, for one record in some ninety. An update's two records
+are apart by a distance only its own record has, its computation's class is
+a load by its line's type's number, and its shapes are bytes stored at the
+two records. The fourth build had the two rows' shapes as masks in the
+shapes' sweep, with the loop carrying only what crosses the two records:
+the shapes' sweep read 0.22 ticks a record more on `sqlite3.c` and 0.49
+on Lua with them, 0.18 and 0.47 of it with no update to make; the loop of its own reads 0.52 and 0.81, and leaves
+the sweep where it was.
+
+### What it means
+
+- **An update's rows are shapes of the same table**, in slots its two records have free: no slot more, no column
+  more, and the write's compress joins them as it joins any row.
+- **A rare case's terms go in a loop of their own.** As masks in the shapes' sweep (the fourth build), an update's
+  terms made that sweep read 0.22 ticks a record more on `sqlite3.c` and 0.49 on Lua, 0.18 and 0.47 of it with no
+  update to make. As a sweep and a loop of their own they read 0.52 and 0.81, and the shapes' sweep reads what it
+  read before.
+- **What it reads more, against what it takes from the reference.** The rows read 215,361 ticks more over `sqlite3.c`'s
+  records swept, 85,777 over Lua's and 479,027 over musl's (a chunk's first run); X on T's columns spends 506,203, 117,814 and 597,853 on the
+  16,813, 4,158 and 18,109 records of the expressions the update's rows take from it.
+- **A sweep a chunk is read more a chunk's first time.** The updates' list's sweep alone, with no update to make,
+  reads 0.11 ticks a record on `sqlite3.c`, 0.27 on Lua and 0.69 on musl a first run, and 0.09, 0.12 and 0.30 a
+  second; their chunks are 526, 379 and 127 records.
+- **Next:** the branches' rows, then the entries' values.
+
+## The branches' rows on the window
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/x-branch-rows-2850-2026-11-20).
+`measure-node-machine --shadow --window-rows`
+([the guide](commands/lowering.md#xs-rows-on-the-window-2850)).
+
+X's rows on the window listed every expression with an operator evaluated as
+branches: 2,046 of `sqlite3.c`'s 49,155 that C takes there. X
+writes such an operator no entry, and each value it tests its test and a
+branch by its sense after the value's row. This piece makes those as the
+tested value's conversion's part's row (four rows of the rows' table), in a
+chunk where a condition branches: the update's sweep compresses the chunk's
+`!`, `&&` and `||` evaluated as branches into a second list, and a loop down
+that list gives each operand its sense and each tested value its shape. No
+compile takes any of it. [The node machine's
+page](node-machine.md#the-branches-rows-on-the-window) has it whole: the
+rows, the builds, the probes and the faults. [Its
+specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7037879405)
+had five gates.
+
+### What it measured
+
+The 9700X, CPU 2, under the lock, Release, TSC ticks, seven readings; in each
+one executable with the branches' rows on and off (an experiment's switch),
+and the piece before's executable between them:
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| expressions C takes on the window | 49,155 | 9,909 | 39,712 |
+| their tapes made here | 49,073 (99.83%) | 9,888 (99.79%) | 39,495 (99.45%) |
+| the piece before's | 47,027 (95.67%) | 9,689 (97.78%) | 38,705 (97.46%) |
+| tapes that differ from X's on T's columns | 0 | 0 | 0 |
+| operators with a turn | 3,415 (1.06% of the records swept) | 340 (0.37% of the records swept) | 1,487 (0.39% of the records swept) |
+| **the rows' sweeps and the part, a record swept** | **5.10 (5.01 to 5.28)** | **6.39 (6.31 to 9.88)** | **12.46 (10.37 to 14.48)** |
+| the piece before's executable, in the same readings | 4.80 | 6.08 | 13.34 |
+| **more than the piece before's** | **+0.32 (+0.17 to +0.40)** | **+0.34 (+0.07 to +2.13)** | **-0.45 (-1.82 to +0.17)** |
+| the lists and the two loops; with the branches' rows off | 0.83; 0.53 | 1.05; 0.83 | 1.94; 1.79 |
+| a second run over the same chunk; the piece before's | 4.08; 3.79 | 3.83; 3.54 | 5.12; 4.71 |
+| a record of the taken expressions | 6.09 | 9.48 | 24.98 |
+| X on T's columns, a record of theirs, with its values | 25.53 | 23.55 | 28.34 |
+
+### Against its gates
+
+- **B1, exact: met.** No tape made differs from X's on T's columns in its number of entries, a kind or a class, on
+  the three corpora and the compiler's own source.
+- **B2, how much: met.** 2,046, 199 and 790 tapes more (2,046, 199 and 790 asked): 99.83%, 99.79% and 99.45% of the
+  expressions C takes.
+- **B3, cost: met.** +0.32 ticks a record swept more than the piece before's on `sqlite3.c` (0.6 asked, 1.0 refutes)
+  and +0.34 on Lua (0.4 and 0.8); +0.29 and +0.29 on a chunk's second run.
+- **B4, nothing else moves: met.** The kernel, the tests' parts and C's sweeps read within 0.07 with the branches'
+  rows on (0.3 asked).
+- **B5, faults: met.** Three rounds. The first's 160 faults left 7: four change nothing a program reaches, and three found code to
+  change (the chunk's guard's count, and the listed expression's reason, which reads no consumer now). The second's
+  159 left 2, in that reason: one changes nothing, and one got its line in the fixture. The third's 158, on the code
+  as it is, are all caught.
+
+### What stays a record at a time, and why
+
+The branches' loop, a turn for each `!`, `&&` and `||` evaluated as branches:
+1.06% of `sqlite3.c`'s records swept, 0.37% of Lua's and 0.39% of
+musl's. An operator's first operand is at a distance only its own record
+has, and an operand's sense is its consumer's, a turn after it. The loop reads +0.29
+ticks a record swept on `sqlite3.c` and +0.22 on Lua by the switch (27 and 59 a turn), and the rows with it +0.32 and
++0.34 over the piece before's: within its gate, so that build was not made. What the update's piece read of a rare
+case's terms in a big sweep stands against it: as masks in the shapes' sweep an update's terms made that sweep
+read 0.22 ticks a record more on `sqlite3.c` and 0.49 on Lua, 0.18 and 0.47 of it with no update to make, and an
+operator with a turn is one record in 94 of `sqlite3.c`'s and one in 268 of Lua's.
+
+### What it means
+
+- **A tested value's test is a shape of the same table**, in the conversion's part its record has free: no slot
+  more, and one column more, a byte a record for a sense.
+- **What it reads more, against what it takes from the reference.** The rows read 102,859 ticks more over `sqlite3.c`'s
+  records swept and 31,026 over Lua's (a chunk's first run; musl's readings are -1.82 to +0.17 a record); X on T's columns
+  spends 763,708, 75,194 and 306,651 on the 25,806, 2,920 and 9,043 records of the expressions the branches' rows take from it.
+- **A chunk's first run is the dearer one.** The rows' sweeps read 5.10 ticks a record swept on `sqlite3.c`, 6.39 on
+  Lua and 12.46 on musl a chunk's first run, and 4.08, 3.83 and 5.12 its second; their chunks are 526, 379 and 127
+  records. The fourth build's one copy of a step was read there, and not on a second run.
+- **The tapes' kinds and classes are made for all but a few expressions:** 99.83%, 99.79% and 99.45% of those C takes on
+  the three corpora, and 98.15% of the compiler's own source's, where a qualified bool's read keeps 560 listed
+  ([#3185](https://github.com/buster14a/buster/issues/3185)).
+- **Next:** the entries' values.
+
+## The entries' values on the window
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/x-values-2850-2026-11-20).
+`measure-node-machine --shadow --window-rows`
+([the guide](commands/lowering.md#xs-rows-on-the-window-2850)).
+
+An entry of X's tape is a kind, a class and a value, and X's rows on the
+window made the first two. This piece makes the third, a quadword an entry.
+The stream starts as zeros and its sums' ones; one sweep of masks puts each
+record on the lists a table's byte by its shape says; and a loop a list
+writes its values from two columns, a record's value (the tests' sweep makes
+it as it loads each line) and a pointer's stride (C's loop keeps it). The few
+expressions with two calls, two operators with a label or two postfix updates
+through an address are numbered a record at a time. A tape the rows make is
+then whole. No compile takes any of it. [The node machine's
+page](node-machine.md#the-entries-values-on-the-window) has it whole: the
+count before it, the builds, the counters, the probes and the faults. [Its
+specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7043553775)
+had five gates, and its cost gate is refuted as it was specified.
+
+### What it measured
+
+The 9700X, CPU 2, under the lock, Release, TSC ticks, seven readings; in each
+one executable with the values on and off (an experiment's switch), and the
+piece before's executable between them:
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| expressions C takes on the window | 49,155 | 9,909 | 39,712 |
+| their tapes made here, whole | 49,073 (99.83%) | 9,888 (99.79%) | 39,495 (99.45%) |
+| tapes that differ from X's on T's columns, in a value too | 0 | 0 | 0 |
+| listed for a value | 0 | 0 | 0 |
+| expressions numbered | 474 (0.97% of the tapes) | 163 (1.65% of the tapes) | 635 (1.61% of the tapes) |
+| **the rows' sweeps and the part, a record swept** | **8.50 (8.27 to 8.66)** | **11.09 (10.98 to 11.58)** | **21.26 (19.89 to 22.95)** |
+| the piece before's executable, in the same readings | 5.05 | 6.41 | 11.29 |
+| **more than the piece before's** | **+3.48 (+3.13 to +3.69)** | **+4.78 (+4.28 to +4.91)** | **+10.16 (+8.10 to +12.23)** |
+| with the values off; on less off | 5.15; +3.38 | 6.94; +4.19 | 13.81; +7.63 |
+| with the values off, more than the piece before's | +0.12 (-0.04 to +0.21) | +0.49 (+0.20 to +0.75) | +2.53 (+0.98 to +3.72) |
+| the values' part | 3.20 | 4.11 | 7.48 |
+| a second run over the same chunk; the piece before's | 6.17; 4.05 | 6.17; 3.72 | 8.04; 4.83 |
+| the values' part in it | 1.93 | 2.05 | 2.91 |
+| the records' bytes, which make a record's value; on less off | 9.33; +0.30 | 11.88; +0.26 | 23.36; +0.42 |
+| X on T's columns, a record of theirs | 25.61 | 23.69 | 28.64 |
+
+### Against its gates
+
+- **V1, exact: met.** No tape made differs from X's on T's columns in its number of entries, a kind, a class or a
+  value, on the three corpora and the compiler's own source; 5,447 one-statement programs agree.
+- **V2, how much: met.** None is listed for a value.
+- **V3, cost: refuted.** +3.48 ticks a record swept more than the piece before's on `sqlite3.c` (1.5 asked, 2.5 refutes) and +4.78
+  on Lua; +2.14 and +2.46 on a chunk's second run.
+- **V4, nothing else moves: met.** The kernel, the tests' other parts and C's other sweeps read within 0.18 with the
+  values on; the records' bytes and C's loop, which the piece gives work to, within 0.30 (0.3 asked).
+- **V5, faults: met.** Two rounds. The first's 352 faults left 41: 8 terms no program separates, which are out of the
+  code; 5 that change nothing; and 28 that found a control, a count or a fixture's line to add. The second's 89, on the
+  code as it is, are all caught.
+
+### What stays a record at a time, and why
+
+The lists' loops, 0.48, 0.36 and 0.29 listed records a record swept: a value is a load from a column and a store at its
+row's place, and the places are no register's eight in a row. And the numbering, for 0.97%, 1.65% and 1.61% of the
+tapes: a call's row and a label are preorder numbers in the expression's tree. The by-slots build the specification
+named against the loops was not made: the counters put a first run's cost in a cold start a chunk, not in the loops'
+work ([#3196](https://github.com/buster14a/buster/issues/3196)).
+
+### What it means
+
+- **X's tapes are whole on the window** for 99.83%, 99.79% and 99.45% of the expressions C takes on the three corpora: a kind,
+  a class and a value an entry, compared with X's on T's columns.
+- **What they cost against the reference.** The rows' sweeps and the part read 10.16, 16.45 and 42.59 ticks a record of the
+  taken expressions; X on T's columns reads 25.61, 23.69 and 28.64 a record of theirs. **On musl the window's rows now read more than the reference does:** its
+  chunks are a quarter of `sqlite3.c`'s, and its rows' sweeps read 21.26 ticks a record swept a chunk's first run and 8.04
+  its second.
+- **The cost gate was written from work a record, and the window's sweeps pay by the chunk too.** The values' part
+  reads 3.20, 4.11 and 7.48 ticks a record swept a chunk's first run and 1.93, 2.05 and 2.91 its second; their chunks are
+  526, 379 and 127 records. A gate for a pass over the window is two numbers: cycles a chunk and work a record.
+- **Next:** `&&` and `||` as values, `?:` and a comma, in C and in X on the window together.
+
+## An operator's value and a comma on the window
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/logical-values-2850-2026-11-20).
+`measure-node-machine --shadow --window-rows`
+([the guide](commands/lowering.md#an-operators-value-and-a-comma-on-the-window-2850)).
+
+`&&` and `||` as values, `?:` and a comma were what C on the window listed
+most: it decided no expression with one, and X made no row of theirs. They
+are made now in the sweeps that exist. In C's loop a comma and an operator's
+value are masks, each record says of itself whether it is evaluated as
+branches or is a value, and a record that has its consumer's answer reads it
+from the next record, down a run of such records by two doubling steps. In
+X's rows the branches' loop takes these operators' turns too: the
+condition's test and branch, a conditional's first arm's jump, a logical
+operator's own four entries; and the numbering counts labels, two an
+operator's value. No compile takes any of it. [The node machine's
+page](node-machine.md#an-operators-value-and-a-comma-on-the-window) has it
+whole: the census before it, the rules, the three builds and the faults. [Its
+specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7049301495)
+had six gates. It is exact and its faults are caught. It takes 11 expressions
+fewer than asked on `sqlite3.c` and 1 on musl; its work a record is within
+its gate for the rows and at C's bound; and its cost is a chunk's first run of
+C's loop, which no gate named.
+
+### What it measured
+
+The 9700X, CPU 2, under the lock, Release, TSC ticks, seven readings; in each
+the build, the piece before's executable twice, and the build again:
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| expressions C decides on the window; the piece before's | 50,109; 49,310 | 10,715; 10,079 | 42,776; 41,759 |
+| **expressions whose tape X makes, whole; the piece before's** | **49,842**; 49,073 | **10,248**; 9,888 | **40,444**; 39,495 |
+| more of them | +769 (1.51% of the expressions) | +360 (3.32% of the expressions) | +949 (2.19% of the expressions) |
+| their records; the piece before's | 278,867; 268,942 | 70,873; 61,509 | 204,846; 188,250 |
+| answers of C's; tapes of X's that differ from the reference's | 0; 0 | 0; 0 | 0; 0 |
+| operators' values C takes; of them listed for their target; commas | 715; 98; 330 | 414; 7; 283 | 940; 49; 184 |
+| listed for a logical operator or a conditional; the piece before's | 135; 674 | 22; 290 | 115; 964 |
+| listed for a comma; the piece before's (a selection among them) | 0; 264 | 5; 376 | 0; 169 |
+| listed for X by a turn (an arm with no room, a narrow second operand) | 3 | 0 | 0 |
+| expressions numbered; the piece before's | 428; 474 | 318; 163 | 1,071; 635 |
+| **C's sweeps, a record of the decided, a chunk's second run; the piece before's; more** | 6.79; 6.40; **+0.36 (+0.34 to +0.44)** | 7.25; 7.61; **-0.35 (-0.38 to -0.30)** | 12.31; 10.95; **+1.53 (+1.09 to +2.51)** |
+| **the rows' sweeps, a record of the taken, a second run; the piece before's; more** | 7.30; 7.32; **-0.04 (-0.52 to +0.31)** | 8.83; 9.14; **-0.29 (-0.44 to +0.09)** | 15.74; 16.05; **-0.20 (-0.96 to +5.21)** |
+| C's sweeps, a record of the decided, a first run; the piece before's; more | 9.02; 7.67; +1.22 (+1.12 to +1.83) | 13.09; 12.01; +1.02 (-0.14 to +2.36) | 34.48; 29.55; +4.93 (-0.79 to +17.16) |
+| the rows' sweeps, a record of the taken, a first run; the piece before's; more | 10.15; 10.00; +0.15 (-0.33 to +1.44) | 16.00; 16.36; -0.46 (-0.99 to +5.09) | 43.61; 44.22; -2.18 (-7.98 to +21.59) |
+| C's sweeps, a record swept: a first run, more; a second, more | +1.32 (+1.24 to +1.84); +0.52 (+0.50 to +0.59) | +2.41 (+1.59 to +3.50); +0.71 (+0.68 to +0.75) | +4.12 (+1.06 to +11.21); +1.38 (+1.15 to +2.04) |
+| the rows' sweeps, a record swept: a first run, more; a second, more | +0.44 (+0.03 to +1.55); +0.19 (-0.21 to +0.50) | +1.34 (+0.95 to +5.60); +0.71 (+0.65 to +1.01) | +0.81 (-2.07 to +13.62); +0.59 (+0.18 to +3.54) |
+| **the rows' sweeps, a first run less a second, ticks a chunk; the piece before's; more** | 1299; 1171; **+116 (-63 to +558)** | 2065; 1859; **+237 (+74 to +1876)** | 1884; 1778; **+63 (-505 to +1653)** |
+| C's sweeps, a first run less a second, ticks a chunk; the piece before's; more | 1021; 552; +410 (+379 to +668) | 1800; 1159; +630 (+324 to +1051) | 1635; 1246; +373 (-42 to +1162) |
+| the kernel in place, more; the tests on the window, more | -0.33 (-0.80 to -0.24); +0.21 (-0.17 to +0.39) | -0.36 (-2.67 to -0.12); -0.59 (-2.58 to +1.80) | -0.17 (-3.27 to +3.05); -4.12 (-5.91 to +5.21) |
+| the reference's C, a record of the decided; its X, a record of the taken | 40.50; 25.80 | 36.84; 23.50 | 43.70; 28.97 |
+| records a chunk; chunks | 526; 611 | 379; 241 | 127; 2,975 |
+
+### Against its gates
+
+- **L1, exact: met.** No answer of C's and no entry of X's tape differs from the reference's on the three corpora and
+  the compiler's own source; 6,414 one-statement programs agree.
+- **L2, how much: met on Lua alone.** 769, 360 and 949 expressions more are taken where 780, 355 and 950 were asked.
+  The rule for a conversion the tasks put into an operator's arms lists 16 and 6 expressions that the build before
+  took, since the first fault round: its terms no test separated are out.
+- **L3, work a record: met for the rows; C's is at its bound on `sqlite3.c`.** A chunk's second run of the rows' sweeps
+  reads -0.04 and -0.29 ticks a record of the taken more than the piece before's on `sqlite3.c` and Lua (0.30 and
+  0.40 asked); C's sweeps read +0.36 and -0.35 a record of the decided (0.35 asked, 0.70 refutes).
+- **L4, a chunk: met on `sqlite3.c` and musl by their medians, not on Lua.** The rows' sweeps' first run less their
+  second rose by +116, +237 and +63 ticks a chunk (150 asked, 300 refutes), and each corpus's range
+  reaches past 300. C's sweeps', which the gate did not name, rose by +410, +630 and +373.
+- **L5, nothing else moves: not as written.** The rows' reads are within 0.2 on `sqlite3.c` and Lua. The kernel in
+  place, whose source the piece does not touch, reads -0.33 and -0.36 (less in each of the three builds), and the
+  tests' sweeps +0.21 and -0.59: two builds read a sweep with no change a third of a tick apart or more.
+- **L6, faults: met, with five faults no test separates whose terms stay.** Two rounds. The first's 308 faults
+  left 46: 15 terms that what makes the records implies, which are out of the code; 18 of the first rule for
+  the tasks' conversions, which is three terms now; 10 that found a line of the fixture or a pin to add; and
+  3 that change nothing a program reaches. The second's 55, on the code as it is: 50 caught, and 5 that
+  change nothing a program reaches.
+
+### What stays a record at a time, and why
+
+In C's loop, one record in 308, 131 and 336 of those swept, an operator's value or a comma: whether a comma's consumer
+is of void's class, a discarded comma's context's byte, and the rule on an operator's value's target, which reads
+its type's class. The first build had the vector's forms of the first two, a permute of the block's classes by the
+consumer's lane in every block and a blend (and a second permute, for a `!`'s consumer's answer): its loop read 0.09
+and 0.11 ticks a record swept more a second run than the build without them. In X, an operator's value's turn, a byte or two at its operands' places; and the numbering,
+for 0.86%, 3.10% and 2.65% of the tapes.
+
+### What it means
+
+- **X's tapes are whole on the window** for 49,842, 10,248 and 40,444 of the three corpora's 50,993, 10,839 and
+  43,415 expressions: 769, 360 and 949 more, with 3.7%, 15.2% and 8.8% more records.
+- **What they cost against the reference.** By its averages a record, the reference's C and X read 658,028, 565,024 and 1,206,031
+  ticks on the newly taken records. Over all the records swept the piece adds 86%, 61% and 154% of that
+  a chunk's first run, and 35%, 23% and 62% its second. **On musl a first run costs more than the
+  reference's work it replaces:** its chunks are 127 records.
+- **The cost is C's loop's, by the chunk.** Its step has the new masks in every block: +1.02, +1.94 and +3.49
+  ticks a record swept more a first run, +0.44, +0.53 and +1.24 a second. The specification gated a chunk's cost for the
+  rows' sweeps and not for C's: the loop's cold start a chunk
+  ([#3196](https://github.com/buster14a/buster/issues/3196)) grew with the masks its step took on.
+- **Next:** a summary node's side facts, the flip's first piece, below; the window's sweeps run in a compile
+  after it, where their cost by the chunk is settled.
+
+## A summary node's side facts on the window
+
+[The
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/summary-facts-2850-2026-11-21).
+`measure-node-machine --shadow --window-rows` ([the
+guide](commands/lowering.md#a-summary-nodes-side-facts-on-the-window-2850)).
+
+Step 2 ends with one summary node where a taken expression's nodes were. Every pass that reads below a full
+expression's root then needs its answer from that node. A survey of today's code found what a compile with the
+default warnings reads there: the static objects an expression's leaves name, its root's return fact, a branch's
+condition's truth and a constant root's fold. This piece makes the first two on the window, for each expression
+whose tape X makes whole: the references by one sweep of masks with a count of them through each record, so that an
+expression's are a range of one list, and the return fact from a mask of the calls that are no plain function's,
+asked a record at a time. The last two are the root's value's to answer, and the window lists the two cases where
+the program knows a truth its value has not. No compile takes any of it. [The node machine's
+page](node-machine.md#a-summary-nodes-side-facts-on-the-window) has it whole: the survey, the rules, the builds,
+what a generator of programs found after the code was frozen, and the faults. [Its
+specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7053609091) had six gates. It is exact
+on what it makes and its faults are caught. This measurement predates the switch selector side fact. Its work a record is over its
+gate and under what refutes it; and by the chunk it is past what refutes its gate on musl.
+
+### What it measured
+
+The 9700X, CPU 2, under the lock, Release, TSC ticks, 7 readings; in each the facts on, off twice by the shadow's
+switch (`--no-window-summaries`), and on again, in one executable:
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| records swept; chunks; records a chunk | 321,434; 611; 526 | 91,252; 241; 379 | 377,187; 2,975; 127 |
+| expressions whose facts are kept; their references; the program's (a set an expression) | 49,839; 14,634; 14,502 | 10,246; 4,959; 4,918 | 40,441; 10,247; 9,391 |
+| of them with an unknown for a return fact; with a stop | 250; 0 | 15; 112 | 64; 21 |
+| records listed for a reference; calls asked a record at a time; expressions reduced | 14,911; 255; 0 | 5,128; 127; 0 | 11,522; 99; 0 |
+| **the sweep, a record swept, a chunk's second run** | **0.27 (0.27 to 0.28)** | **0.31 (0.31 to 0.32)** | **0.31 (0.31 to 1.19)** |
+| the sweep, a record swept, a first run | 0.41 (0.39 to 0.43) | 0.80 (0.78 to 0.81) | 1.70 (1.57 to 2.28) |
+| the tests' records' bytes, a record swept, more with the facts (their one run) | -0.01 (-0.12 to +0.06) | -0.01 (-0.24 to +0.98) | -0.81 (-6.69 to +3.09) |
+| the tests' loop, more (its one run) | +0.12 (-0.07 to +0.32) | +0.06 (+0.01 to +1.22) | +0.67 (-1.20 to +4.47) |
+| **the three together, the sweep by its second run** | **+0.40 (+0.17 to +0.47)** | **+0.32 (+0.18 to +2.52)** | **+1.01 (-5.70 to +5.54)** |
+| the three together, the sweep by its first run | +0.55 (+0.29 to +0.61) | +0.81 (+0.68 to +3.00) | +2.33 (-3.74 to +7.00) |
+| **the sweep, a first run less a second, ticks a chunk** | **68 (63 to 80)** | **185 (178 to 186)** | **167 (86 to 249)** |
+| the sweep, ticks a chunk: a first run; a second | 215 (207 to 226); 144 (143 to 147) | 304 (295 to 306); 119 (116 to 122) | 216 (199 to 290); 40 (39 to 151) |
+| the tests' bytes and loop, ticks a chunk, more | +66 (-60 to +104) | +2 (-46 to +834) | +89 (-763 to +663) |
+| **the rows' sweeps, the facts' among them, a record swept, a second run, more** | **+0.34 (+0.31 to +0.38)** | **+0.39 (-0.18 to +0.40)** | **+0.36 (-0.39 to +1.14)** |
+| **the rows' sweeps, the facts' among them, a first run less a second, ticks a chunk, more** | **+23 (-44 to +64)** | **+115 (-11 to +372)** | **+232 (-1 to +248)** |
+| the rows' other sweeps, a second run, more | +0.06 (+0.03 to +0.10) | +0.07 (-0.49 to +0.07) | +0.03 (-0.70 to +0.26) |
+| of them the turns' lists and loops, where the listing is | +0.01 (-0.01 to +0.02) | +0.00 (-0.02 to +0.02) | -0.01 (-0.03 to +0.00) |
+| the rows' other sweeps, a first run less a second, ticks a chunk, more | -47 (-117 to +0) | -70 (-189 to +188) | +60 (-156 to +81) |
+| C's sweeps, a second run, more; a first run less a second, ticks a chunk, more | +0.01 (-0.03 to +0.06); +20 (-86 to +111) | +0.01 (-0.43 to +0.05); +7 (-37 to +61) | -0.06 (-1.40 to +0.28); +54 (-185 to +229) |
+| the kernel in place, more | +0.01 (-0.05 to +0.14) | +0.01 (-0.41 to +0.40) | +0.01 (-0.78 to +0.10) |
+| the tests' other parts, more | -0.02 (-0.27 to +0.20) | -0.43 (-2.81 to +0.71) | +2.14 (-1.49 to +2.94) |
+| the rows' sweeps without the facts, a record swept: a first run; a second | 8.82 (8.58 to 9.11); 6.27 (6.25 to 6.30) | 12.42 (12.20 to 13.06); 6.71 (6.65 to 7.23) | 24.27 (23.53 to 25.94); 8.14 (8.03 to 8.77) |
+| the timed region with no sweep in it, ticks a chunk | 27.0 (26.6 to 30.1) | 26.9 (25.6 to 28.6) | 27.4 (27.1 to 27.8) |
+
+### Against its gates
+
+- **F1, exact: met for what the piece makes.** Every kept expression's references and return fact are the program's
+  own walks' on the three corpora and the compiler's own source (49,842, 10,246, 40,441 and 41,890 expressions), a
+  kept branch's truth is its value's and a kept constant folds; 7,957 one-statement programs agree. A `switch`'s
+  selector's type was excluded from that comparison. After #3209 the shadow also checks the selector's
+  type before promotion against the warning pass. The control changes the type saved by the reader.
+- **F2, how much: met.** The turns' listing leaves out 3, 2, 3 and 0 expressions the piece before took (5 a corpus
+  asked); the cast's term lists none.
+- **F3, work a record: met for the tests' sweep, over for the rows'.** A chunk's second run of the rows' sweeps
+  reads +0.34 and +0.39 ticks a record swept more with the facts on `sqlite3.c` and Lua (0.30 asked, 0.60 refutes);
+  the tests' bytes -0.01 and -0.01 (0.20 asked).
+- **F4, a chunk: refuted on musl, not met on Lua, met on `sqlite3.c`.** The rows' sweeps' first run less their
+  second rose by +23, +115 and +232 ticks a chunk (100 asked, 200 refutes), and by +46, +144 and +259 in a second
+  set. The tests' sweep reads +66 on `sqlite3.c` here and +41 and +181 in the two builds before (50 asked): with the
+  facts it is another copy of its code, and the switch reads the two copies' places.
+- **F5, nothing else moves: met for the kernel and C's sweeps** (+0.01, +0.01 and +0.01 and +0.01, +0.01 and -0.06);
+  the tests' other parts read -0.02, -0.43 and +2.14, one run a chunk, and +0.04, -0.13 and -0.14 in the second set.
+- **F6, faults: met, with one fault no test separates.** The whole list on the code here, 142 faults: 141 caught,
+  and one that changes nothing a program reaches. Nine terms no test separated in the rounds before are out of the
+  code.
+
+### What stays a record at a time, and why
+
+The objects, one a reference, were a loop of a load and a store, a third of the sweep; a gather of eight is the
+code, the same on `sqlite3.c` (+0.00 (-0.00 to +0.09) ticks a record swept against the loop, one executable) and
+less on Lua and musl (-0.07 (-0.08 to -0.05) and -0.14 (-0.19 to -0.13)), whose chunks' few references ended the
+loop on a mispredicted branch. A record at a time stay a call that is no plain function's (one record in 1,261, 719
+and 3,810 of those swept) and the flow's reduction, for an expression with a call that stops under an `&&`, an `||`
+or a `?:` (none in the three corpora, 18 in the compiler's own source).
+
+### What it means
+
+- **The side facts are exact on the window,** and the piece before's takes stand but for 3, 2, 3 and 0 expressions.
+- **The sweep is a third of a tick a record** (0.27, 0.31 and 0.31 on a second run), and a chunk's cold start of its
+  own (68, 185 and 167 ticks a chunk), which on musl's small chunks is past its gate. A compile that takes
+  expressions is where a chunk's first run is to be read ([#3196](https://github.com/buster14a/buster/issues/3196)).
+- **The corpora and the fixtures were not enough to call it exact:** a generator of programs and the regression
+  programs found a truth through a cast and a constant of an object's record here, and in earlier pieces what the
+  reader-time tests take with a warning ([#3201](https://github.com/buster14a/buster/issues/3201)), a `return` under
+  a cleanup ([#3202](https://github.com/buster14a/buster/issues/3202)) and a multiversioned function's object
+  ([#3203](https://github.com/buster14a/buster/issues/3203)). Those three are next, before the first compile that
+  takes expressions.
+
+## What the compiler's own tests had and no corpus
+
+[The
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tests-holes-2850-2026-11-21).
+`measure-node-machine --shadow --window-rows` ([the
+guide](commands/lowering.md#the-tests-holes-and-the-objects-side-2850);
+[the design's
+section](node-machine.md#what-the-compilers-own-tests-had-and-no-corpus)).
+
+The pieces before were gated on four corpora, their fixtures and their one-statement programs: code that warns of
+nothing. Every C string literal of the compiler's test files that is a program
+(13,866) and every file under `tests/` (1,229), each through the
+shadow under three warning sets, found 150 programs whose reader-time answers were not
+the pipeline's, in fifteen kinds ([#3201](https://github.com/buster14a/buster/issues/3201),
+[#3202](https://github.com/buster14a/buster/issues/3202), [#3203](https://github.com/buster14a/buster/issues/3203),
+[#3205](https://github.com/buster14a/buster/issues/3205), [#3206](https://github.com/buster14a/buster/issues/3206),
+[#3207](https://github.com/buster14a/buster/issues/3207)): four of them expressions taken with a warning, one a
+tape that lost a segment's override. This piece closes them. No compile takes any of it.
+
+### What it is
+
+- **The tests:** a pointer's ordered comparison with an integer has a test of its own, and what converts to a
+  pointer (an array, a function) is tested as one; a declaration that inherits a list of conditions is a callee to
+  ask; a unit with x86's `interrupt` or `noderef` is refused whole; an initializer's tokens begin after its object's
+  name at reader time too; a `return` under a cleanup has another control's root there; a value in a segment's
+  address space is of a type the machine has no kind for. A test's verdict stays one piece of code at both times,
+  and the window's loop only lists for it: what it gained is one mask, which leaves out an ordered comparison of two
+  pointers, a loop's `p < end`.
+- **The objects' side:** what the reader settles after the bodies is asked in a form both times have before them
+  (whether the unit has an overload's candidates; an asm label the asm pass will ignore), or refused (a library
+  builtin's call in a unit with a rename pragma). A weak name is the name's from a token on: the reader's list is in
+  its output, searched eight records a step by the reader and by the kernel, and only a declaration whose name the
+  unit notes has its line made again at every use.
+
+### What it measured
+
+**Its cost was not read** on the 9700X before the work was handed off (the design's section has what the code adds).
+
+### What it means
+
+- **Nothing a corpus took is lost, and nothing more is taken** (49,842, 10,246, 40,441 and 41,890 tapes whole, as before): the
+  holes were in what the corpora do not have.
+- **The inputs that say "exact" are five now:** the corpora, the fixtures, the one-statement programs, the
+  generator's, and the compiler's own tests' programs with a trigger a warning. In the shadow the last is a
+  campaign's sweep; with the first compile behind its option the tests' own drivers run through the machine.
+- **Next:** the walk's truth through a cast ([#3204](https://github.com/buster14a/buster/issues/3204)), then the
+  first compile that takes expressions, behind an option.
+
+## Step 2's ceiling: the middle without its taken expressions
+
+[The record](https://github.com/buster14a/buster-performance/tree/e5e5b4d20/docs/measurements/takeover-2850-2026-11-22)
+(`e5e5b4d20`; main `d541430bf`; the 9700X, CPU 2, one lane, Release, under the lock). No pull request's code: the
+counter is an experiment's patch on the shadow, and the rest is a transform of the source.
+
+Step 2 ends with one summary node where a taken expression's nodes were. Every piece before this one was gated on
+the machine's cost a record. None read what a compile gains for a record it takes, and the one option a compile has
+(`--node-window`) prices its own discovery scan and switches the statement controls' path off, so it prices no node:
+it costs `-c sqlite3.c` 14.3 M instructions at this main. This piece reads the other side, before any more of the
+machine is built: what the stages from `check-input` to `lower` take when each expression the window takes costs the
+compile one leaf.
+
+### What it is
+
+- **The slice count.** `measure-node-machine --shadow --window-rows --passes 0` with a counter that sorts each
+  expression whose tape X makes whole on the window by what the tests said of it (nothing listed; listed, then silent
+  on T's records; refused) and by what its tape names of its function's: a call's row, a label of its own, a
+  temporary, a branch to its control's label.
+- **The ceiling.** `sqlite3.c` preprocessed (`-E`: 716,136 tokens, and the ordinary object but for its file's name).
+  The same counter prints each whole tape's expression's tokens and root, and a transform replaces each such full
+  expression of a statement, a condition or a `switch` by one leaf, a volatile global, under the root the reader
+  makes. A `return`'s value and an initializer stay as they are (7,670 expressions, 22,743 records). Every variant
+  ends with one function that names each static function and object: without it the calls' removal leaves 179 of
+  2,399 static functions referenced, and the selection lowers no other. Each variant is then compiled by main,
+  seven `--time-stages` runs, in a rotating order.
+
+### What it measured
+
+In records, of 321,434 swept on `sqlite3.c` (49,839 tapes, 278,842 records):
+
+| the tests | plain | with a call | with a label, a temporary or a control's branch | all |
+| --- | ---: | ---: | ---: | ---: |
+| nothing listed, silent | 126,473 (39.3%) | 77,522 | 20,255 | 224,250 (69.8%) |
+| listed, then silent on T's records | 27,816 | 12,679 | 14,052 | 54,547 (17.0%) |
+| refused | | | | 45 |
+
+The stages' medians, ms; the middle is `check-input` to `lower`:
+
+| | none replaced | plain | nothing listed | all whole tapes |
+| --- | ---: | ---: | ---: | ---: |
+| records replaced | 0 | 119,834 | 215,630 | 256,069 |
+| `check-input` | 42.4 | 37.8 | 31.8 | 29.5 |
+| `check-expressions` | 10.7 | 9.0 | 6.5 | 5.1 |
+| `check-program` | 19.2 | 16.2 | 12.2 | 13.8 |
+| `lower` | 11.8 | 9.9 | 7.0 | 5.8 |
+| **the middle** | **87.6** | **76.3** | **60.2** | **56.7** |
+| **less than none replaced** | | **11.3** | **27.4** | **30.9** |
+| a record replaced, ns | | 95 | 127 | 121 |
+
+### What it means
+
+- **Step 2's ceiling on `sqlite3.c` is about 31 ms of 112**, with every whole tape taken at no cost: 27 with the
+  tapes the tests decide on the window alone, 11 with the plain ones. A record a taken expression no longer makes is
+  worth 95 to 127 ns, 520 to 700 cycles.
+- **The machine's own cost is about a third of it.** The shadow's first-run readings on these chunks are about 120
+  TSC ticks a record swept (the front 55, the kernel with its names' pass 22, the tests 27 to 38, C 8, X 9): 10 ms a
+  compile, whatever it takes. Net, step 2 whole is about 21 ms, 1.23 times, as "What it says of step 2" summed it
+  (1.22 to 1.27) from the other side; 17 ms with nothing listed; 1 ms with the plain tapes.
+- **A first compile that takes no call gains nothing.** The slice that needs no call's row, no label and no
+  temporary is 39% of the records and is the one that does not pay. What stands between the window and a call in a
+  compile: an expression's placement and its root's target and sense without the graph's T and the reference's C,
+  the calls' rows' contents and the labels' places in X's rows, and a local's read and write events for the passes
+  that warn. None of it is on the window.
+- **With every taken expression gone the middle is still 57 ms.** A profile of that variant: the reader's walks that
+  are no expression's 15.5 ms (the declarations 5.5 of them, the names' resolution 3.7), the kernel 12.2 (its peak is
+  185 MB where the whole unit's is 237: the memory follows the tokens, not the nodes), the program and its controls
+  7.1, the lowering 5.0, the warnings 4.6. That part is #2524's steps 3 and 4 and the file scope (#2531), and it is
+  six times the whole target.
+- **The bound is rough to a millisecond or two either way.** The stand-in is one leaf where a summary node is one
+  node and its rows' splice, and its own lowering and emission fall in the later stages, which the middle leaves out.
+
+## The redesign's first piece: the body boundary
+
+[The record](https://github.com/buster14a/buster-performance/tree/7694601a3/docs/measurements/takeover-2850-2026-11-22#the-body-boundary-with-a-recorded-supplier-boundary--boundary-b1)
+(`7694601a3`; main `f1fcdf2a0`; the times on the 9700X, CPU 2, one lane, Release, under the lock; the exactness runs
+on Develop builds). Its code is a scaffold on the branch `claude/2850-boundary-scaffold` and is not on main: of this
+piece only the gate on a masked unit's reader is merged
+([#3272](https://github.com/buster14a/buster/pull/3272)).
+[The redesign](https://github.com/buster14a/buster/issues/2850#issuecomment-7078174378) and
+[the boundary's specification, as amended](https://github.com/buster14a/buster/issues/2524#issuecomment-7079102369)
+are on the issues.
+
+Step 2 as written takes an expression at a time inside the reader, and its ceiling is the section above: 31 ms with a
+machine that costs 10, and 57 ms of middle left. The redesign takes whole function bodies outside the reader instead,
+in windows (the stream), and leaves the reader the file scope and the bodies the stream refuses. Its first piece is
+not the stream. It is the place where a body taken that way comes back into the unit, built and measured with a
+supplier that costs nothing to write, so that what the host costs when bodies are free is read before anything is
+built on that figure.
+
+### What it is
+
+- **The boundary.** A supplied body's tokens are masked from the reader as a lazily deferred body's are
+  (`-flazy-system-headers`' mask), but its function stays defined. Its opening stays among the program's bodies with a
+  record that has no controls. The lowering takes its `Tier0Function` whole, after its part's ABI wiring and before
+  `check_lower_finish`. From the supplier come also the objects it references (which the symbols' numbering and the
+  selection read), its string literals' tokens (whose records the reader then makes in their order, for the data
+  emission) and its jump tables (numbered among the unit's where its switches' would have been).
+- **Why the whole function.** The first specification spliced a body's entries between the lowering's prologue and its
+  end, with each call's types. Type ids are not the same when a body is masked: a file-scope expression after a body
+  that makes types has its operands at type 608 in a whole read and 568 in a masked one. A lowered function names
+  nothing by type, only symbols, and a symbol's id is its object's rank among the needed objects in token order.
+- **The supplier** is a recording: an ordinary compile writes each unit's bodies (`BUSTER_BOUNDARY_RECORD`), and a
+  compile of the same unit takes them (`BUSTER_BOUNDARY_SUPPLY`, all of the eligible ones or a selection). The
+  recording names every token by its index in the unit's own parse, as a command of several units reads each through
+  a view without its attested declarations and a mask holds the view off.
+- **What refuses a body,** which is then read as ever: a block-scope `static` or `extern` (its objects are data the
+  reader makes); a label whose address the code takes; a helper's, an initializer pool's or `errno`'s symbol (each
+  numbered from the unit's nodes); any asm statement (its number names the unit's asm helper even where its function
+  has no row for it); a tail call; a diagnostic in it; `-g`.
+- **The mask's own gate (B4, merged).** A lazy mask turned the reader's coded walk, its packed simple declarations and
+  its statement heads off for the whole unit. They stay on now, so that a unit with some bodies taken reads the rest
+  as an untaken unit does.
+
+### What it measured
+
+Exactness (B1), Develop builds: the ordinary compile, the recording, and the compile with every eligible body
+supplied and with each half of them.
+
+| by default flags | bodies | supplied | their tokens | refused |
+| --- | ---: | ---: | ---: | --- |
+| `sqlite3.c` | 2,668 | 2,589 | 480,204 | 79 with a block-scope `static` or `extern` |
+| Lua, 34 units | 1,096 | 1,081 | 156,805 | 14 with `static` or `extern`, 1 with labels as values |
+| `main.c` | 1,498 | 1,358 | 285,353 | 114 `static` or `extern`, 11 asm, 10 objects, 4 helpers, 1 pool |
+| musl, 1,336 units | 2,756 | 2,161 | 249,484 | 510 asm, 68 `static` or `extern`, 17 with a diagnostic |
+
+Every variant's objects and diagnostics are the ordinary compile's. With `-Wall -Wextra` the objects are and the
+diagnostics are not: the reader's unused analysis lacks a supplied body's uses of its parameters and of the unit's
+declarations, and warns of them. And a unit of four lines shows a hole by default flags that the corpora don't have: a
+`static` function used and never defined warns at the unit's end (`-Wundefined-internal`), the driver gives a unit
+with a mask no unit-end warnings, and the supplied compile is silent where the ordinary one warns.
+
+The time (B2), `--time-stages` medians of seven rounds, ms; all 43 objects of a run are one:
+
+| frozen `sqlite3.c` | ordinary | supplied, 76% of the bodies' tokens | supplied, 84% (with jump tables) |
+| --- | ---: | ---: | ---: |
+| `check-input` | 41.49 | 28.11 | 26.54 |
+| `check-expressions` | 10.50 | 2.95 | 2.06 |
+| `check-program` | 18.83 | 6.58 | 5.24 |
+| `lower` | 11.48 | 3.35 | 2.70 |
+| `check-input` to `lower` | 85.76 | 43.07 | 38.58 |
+| Tier 0 and emission | 8.77 | 8.91 | 8.92 |
+| total | 110.93 | 69.50 | 64.92 |
+| peak, MB | 238.4 | 230.7 | 230.8 |
+
+With half of the eligible bodies the totals are 91.2 to 94.1. Reading the recording is 1.7 ms of the supplied
+compile. With nothing recorded or supplied (B3) the scaffold reads 111.32 ms against main's 111.73 in seven ABBA
+rounds, 1,215.946 M instructions against 1,215.957 M.
+
+What the stream must cover, from the recording's census of `sqlite3.c`'s bodies: they use 9 of the 22 control kinds
+and 56 of the 69 expression ops, and
+
+| constructs supported | bodies whole | their tokens |
+| --- | ---: | ---: |
+| every op that 2% of the bodies have, with END, EVALUATE, RETURN and INITIALIZE | 24.8% | 4.6% |
+| and BRANCH_FALSE | 47.3% | 13.3% |
+| and JUMP | 86.3% | 53.1% |
+| and the rest but SWITCH and CASE | 96.9% | 79.8% |
+
+Of the 2,589 supplied bodies, 2,587 have a reference list equal to the set of objects their function names. The other
+two name one more: `memmove` and `memset`, which the unit declares and the lowering's own copies call.
+
+Profiles of the compile with every body masked, 243.8 M cycles a run: the kernel is 25.3% of it and
+`clear_page_erms` alone 18.2% (7.7 ms), `memset` 4.4%. Its peak is 216 to 222 MB against the whole unit's 238.
+
+### What it means
+
+- **The boundary is real and exact where it was built.** A unit takes its bodies' code from outside the reader, in
+  whole or in part, and its object is the ordinary one to the byte on four corpora. What it lacks: the uses for the
+  unused analysis; the unit-end warnings, which the driver gives no unit with a mask; and block-scope statics, which
+  are 15% of `sqlite3.c`'s body tokens (`sqlite3VdbeExec` among them).
+- **Its gate on the total is refuted, and what refutes it is the host.** 0%, 76% and 84% of the bodies' tokens are a
+  line of 0.544 ms a percent: 56.5 ms with every body supplied and costing nothing, where the gate allowed 56 for
+  everything. The bodies' checking and lowering is 46 ms of today's 111 for the bodies that were supplied. What the
+  line leaves at its end is the reader's passes over every token (21 ms with every body masked), the front (16),
+  Tier 0 and emission (9), the file scope's own checking and the supply, on memory that barely moves.
+- **A masked token costs by being there: how much is an estimate.** Two readings that are not one experiment: the
+  bodies' tokens removed from a preprocessed source left 14.2 ms between `check-input` and `lower`, at main
+  `d541430bf`; masked in place in the frozen source they leave 25.5, at `0b150b71b`. The profile says where the
+  difference would be: pages the reader's columns touch for tokens nothing reads. A reader that reads a view of the
+  unit without the taken bodies' tokens, as it reads a view without a unit's attested declarations, is the order's
+  third step. It is not built, and what it saves is not measured.
+- **There is no small first slice of the stream.** Coverage by constructs is nothing until the expression language is
+  there whole with branches and jumps. What takes bodies takes nearly all of them or nearly none, so the stream's
+  first piece is a second middle for the language as code uses it, and whether that may be on main beside the first
+  is [#2924](https://github.com/buster14a/buster/issues/2924)'s question, asked on the issue and not answered.
+- **A supplier that makes the function has the references.** They need no walk of their own on that path.
+- **Where this leaves the target, as an estimate.** Nothing past the boundary is built. If a stream took every body
+  at no cost and a view saved what the two readings above differ by, `sqlite3.c` would compile in about half of
+  today's time. The front (16 ms) and the kernel's share (13 to 14 ms of the ordinary and of the supplied compile) are
+  each more than the 9.5 ms the whole compile may take, and Tier 0 with the emission (9) is nearly all of it. Each is
+  another row's redesign (steps 3 to 5 above).
+
+## The redesign's second piece: the machine with no node of the walk's
+
+[The record](https://github.com/buster14a/buster-performance/tree/664fcc0a8/docs/measurements/takeover-2850-2026-11-22#the-machine-with-no-node-of-the-walks-machine-alone-buster-branch-claude2850-machine-alone)
+(`664fcc0a8`; the times on the 9700X, CPU 2, Release, under the lock; the exactness runs on Develop builds and on
+the 9700X's). `measure-node-machine --shadow --front-alone`
+([the guide](commands/lowering.md#the-machine-with-no-node-of-the-walks-2850)); no compile takes it.
+[Its specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7081094449) has its five gates, and
+[the node machine's page](node-machine.md#the-machine-with-no-node-of-the-walks) the piece whole.
+
+### What it is
+
+The boundary takes a body's function from outside the reader; nothing made one. The machine that could is the
+reference (T, the census's tests, C and X), exact on every expression it takes, and it reads the walk's nodes: a
+compile that takes a body from it would have no such node, since the walk is what it saves. This piece runs the
+reference where that compile would. Before the coded walk acts at a function body's first token:
+
+- a front of its own makes the body's records from the body's postorder positions, a chunk at a time, as the walk's
+  hook runs it over the unit's;
+- each record is written once to a graph of the piece's own, by the graph's own calls: its operator, its token, its
+  operands, a leaf's value, a member, a type, a call's arguments, its context, and what the walk's flush gives a node
+  of its token alone (its floating-point environment, its warnings' suppression);
+- the machine at reader time runs on the chunk's roots with that graph and results of its own, the reader's own graph
+  without its columns of nodes while it does. A condition's root is made a body after its operand, and the graph
+  still holds the operand's records (the specification had the root made where its value is complete; keeping the
+  records gives the same);
+- a body's verdict is kept as it stands then: every root taken, or the first thing that stops it.
+
+After the pipeline each root is paired by its token with the one the machine made of the walk's nodes, and every
+field of the two must be the same.
+
+### What it measured
+
+| | bodies read before the walk | roots compared | differ | a body's every root taken, of its tokens |
+| --- | ---: | ---: | ---: | ---: |
+| `sqlite3.c` | 2,674 | 51,306 | 0 | 35.62% |
+| Lua | 1,096 | 10,900 | 0 | 29.71% |
+| the compiler's own source | 8,685 | 53,916 | 0 | 3.62% |
+| musl | 18,584 | 43,196 | 0 | 31.76% |
+
+The 9700X, medians of 7 runs, musl's of 3, TSC ticks at 3,792.9 MHz:
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| its reading: the compaction and the entries, the front, its graph's writing, ms | 13.97 | 4.19 | 25.65 |
+| of it the front; the graph's writing | 5.61; 4.76 | 1.64; 1.64 | 13.38; 5.15 |
+| the machine's first run on the roots, ms | 26.59 | 7.39 | 33.20 |
+| **ticks a body's postorder position** | **270.5** | **216.4** | **156.7** |
+
+### Against its gates
+
+- **V1, exact: met.** No root's records, refusal, tests, tape or side differs, on the four corpora, with `-g` and with
+  `-Wall -Wextra`, and none is run by one of the two alone. The reader's graph has no column of nodes while the
+  machine runs, and nothing faults.
+- **V2, no diagnostic missed: met on the corpora.** No root was taken before an event of the walk's at one of its
+  tokens, and no root it took has, among its expression's tokens, one the walk's class actions left to its visit (the
+  walk marks them; the piece counts after the walk's last chunk). A reading of the reader's 114 warning sites says
+  why: 32 can run while the walk acts at a token, each behind a literal the front leaves, a token of the walk's own
+  visit, or a string the resolution has decoded. The fixture has each of the three, and a front that makes a record
+  of such a literal fails it.
+- **V3, by body: met.** A body's verdict exists before the walk acts at it, and the front lost its waiting values in
+  no body of the four corpora. The verdict is about the machine's roots: a braced initializer's elements are roots of
+  the lowering's and none of the front's (4 of `sqlite3.c`'s bodies, 542 of musl's), which the statements' piece
+  refuses.
+- **V4, its cost: not met, not refuted.** 270 ticks a body token on `sqlite3.c` where the gate was 180 and 295
+  refutes. Its parts read separately had 141 to 178: the reading is 14 ms where the front alone was 5, and the
+  reference's sweeps with the census's tests 27 where they were 16 to 22.
+- **V5, nothing else moves: met.** The ordinary compile at this piece's head against main's (`0a408b6a3`), seven
+  paired rounds on each of the four workloads, the objects and diagnostics one set: `sqlite3.c` -0.165 ms (-0.508 to
+  +0.476) and 0.573 M instructions fewer of 1,215.937 M; `main.c` -1.395 ms (-3.135 to +3.640) and 2.456 M fewer of
+  8,929.771 M; Lua -0.028 ms and 0.218 M fewer of 724.553 M; musl -0.138 ms (-1.909 to +17.103) and 1.393 M fewer of
+  6,635.856 M. The walk's loop has the front's hook in another shape, and nothing of the piece runs in a compile.
+
+### What it means
+
+- **The machine can run with no node of the walk's, exactly.** What the design asked of the walk's graph is a copy of
+  the front's records and what a token's own columns give.
+- **As it stands it pays nothing.** A taken body token is worth 295 ticks and this machine costs 270 a token swept:
+  25 a token taken, less 270 a token swept and refused. With a third of the tokens taken it loses.
+- **Where its 270 go is measured in part, and each part has a cheaper form already in the shadow:** the tests in the
+  machine's own form are half the census's and on the window a fifth; the window's kernel, C and X are 39 ticks a
+  record; and a T that read the front's records would write no graph (4.8 ms).
+- **It retires the specification's forecast for the compile that takes bodies.** That forecast (5.6 to 8.5 ms at 53%
+  of the tokens taken) was built on 141 to 178 ticks a token. At 270 a token swept and 295 a token taken, every
+  token of `sqlite3.c`'s bodies taken would give 3.7 ms, under that step's gate of 4. And a refusal before the sweeps
+  has to come before the front: the compaction, the entries and the front are 55 ticks a position by themselves, where
+  that step's gate was 20 ("A scan of a body's tokens before its reading", below).
+
+### The machine's run by sweep
+
+`measure-node-machine --shadow --front-alone-split` reads the clock before each of the machine's sweeps and after the
+last, in its first run (five reads a root; the run's whole reads the same with them, 100.8 M ticks on `sqlite3.c`).
+[The record](https://github.com/buster14a/buster-performance/tree/b9f4f4de7/docs/measurements/takeover-2850-2026-11-22#the-machines-run-by-sweep-machine-alone9700x-split-branch-claude2850-alone-split-at-2aeb81306)
+(`b9f4f4de7`; the 9700X, CPU 2, Release, under the lock; medians of 7 runs, musl's of 3; ms, and ticks a body's
+postorder position):
+
+| | `sqlite3.c` | | Lua | | musl | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| T | 6.20 | 41.3 | 2.04 | 38.1 | 9.79 | 26.1 |
+| the census's tests | 13.37 | 89.2 | 3.65 | 68.1 | 15.44 | 41.1 |
+| C | 2.90 | 19.3 | 0.78 | 14.5 | 3.69 | 9.8 |
+| X | 2.44 | 16.3 | 0.59 | 11.0 | 2.90 | 7.7 |
+| the rest of the run (its loop, the roots' ranges, the settling) | 1.67 | 11.2 | 0.40 | 7.5 | 2.04 | 5.4 |
+| the machine's first run | 26.56 | 177.3 | 7.48 | 139.9 | 34.01 | 90.6 |
+
+- **The tests are half the machine's run on each corpus,** and a third of the piece whole: 89 of `sqlite3.c`'s 270
+  ticks a position, where T is 41, the front 37 and the graph's writing 32.
+- **Their cheaper forms do not run without T today.** The census's code on T's records is the only form of the tests
+  that runs without the window: the pass over T's columns that read half of it ("The tests in the machine's own form")
+  became the window's loop, which reads a fifth, needs the window's front and kernel, and sends every listed
+  expression (an initialization's root always is) back to T's records.
+- **No figure follows for the piece with them.** Their cost before the walk is not read; and a forecast of a compile
+  has to carry what the bodies refused after their sweeps cost (the bodies T, the tests or C and X stop hold 15.4% of
+  `sqlite3.c`'s body tokens), which the forecast this piece retired left out.
+- **The order of the pieces after this one is on the issue,** in
+  [one comment](https://github.com/buster14a/buster/issues/2850#issuecomment-7083506418), and nowhere on this page.
+
+### Its ticks by a body's verdict
+
+The same option keeps each lowered body's ticks beside its verdict: its reading's, its machine's first run's, and
+those spent by the end of the chunk in which it is first stopped.
+[The record](https://github.com/buster14a/buster-performance/tree/5a44ff50d/docs/measurements/takeover-2850-2026-11-22#the-pieces-ticks-by-a-bodys-verdict-and-what-a-scan-of-the-tokens-would-refuse-machine-alone9700x-verdicts-branch-at-b3bb0de89)
+(`5a44ff50d`; the 9700X, CPU 2, Release, under the lock; medians of 7 runs; ms), on `sqlite3.c`'s 568,438 body tokens:
+
+| a body's verdict before the walk | bodies | its tokens | its reading | the machine's first run |
+| --- | ---: | ---: | ---: | ---: |
+| every root taken | 1,856 | 35.6% | 4.65 | 9.89 |
+| a root the front lost | 514 | 49.0% | 5.39 | 11.98 |
+| T refuses a root | 52 | 2.7% | 0.33 | 0.83 |
+| the tests refuse one | 130 | 6.9% | 0.87 | 1.93 |
+| C or X refuses one | 116 | 5.9% | 0.69 | 1.60 |
+
+- **Half the body tokens are in bodies the front loses a root of, and 17.4 of the piece's 38.2 ms go to them.**
+- **The bodies refused after their sweeps are 15.4% of the tokens and 6.25 ms.** A machine that takes bodies pays that
+  for nothing, a term the retired forecast did not have. Stopping a body at its first refused root saves little of
+  it (5.77 of the 6.25 are spent by the end of the chunk that stops it): a refused root is late in its body as often
+  as early.
+
+### A scan of a body's tokens before its reading
+
+What refuses the first of those classes before any work on it is in the tokens. `node_alone_scan` reads a body's
+tokens' kinds and parents (the parser's) and the walk's visit bytes (the reader's), before any of the body is
+compacted: a token the front leaves (a `sizeof` or `_Alignof` by its kind, a token of the walk's own visit by its
+class, a character constant with an escape or of several characters by its spelling) loses a root where its value
+reaches a root's token (a statement's terminator, a condition, a return, an initialization) through the parents that
+take values. Under a declarator or a label it reaches none, and the body may still be whole. In the shadow the scan
+refuses nothing: every body is read and compared as before, and the report counts, by a body's verdict, the bodies the
+scan finds a lost root in, with its own ticks.
+[The record](https://github.com/buster14a/buster-performance/tree/5a44ff50d/docs/measurements/takeover-2850-2026-11-22#a-scan-of-a-bodys-tokens-for-a-root-the-front-would-lose-machine-alone9700x-scan-branch-at-90c42e997)
+(the 9700X, CPU 2, Release, under the lock; 7 runs, musl's 3):
+
+| | `sqlite3.c` | Lua | musl |
+| --- | ---: | ---: | ---: |
+| bodies whose root the front lost that the scan finds one in | 513 of 514 | 279 of 279 | 584 of 584 |
+| whole bodies it finds one in | 0 of 1,856 | 0 of 630 | 0 of 1,871 |
+| tokens it read (it stops at the first it finds) | 374,620 | 121,860 | 619,925 |
+| its ms | 0.383 | 0.146 | 2.294 |
+| its ticks a body's postorder position | 2.56 | 2.73 | 6.11 |
+
+- **So a refusal before the reading costs 0.4 ms on `sqlite3.c` where reading and sweeping those bodies costs 17.4,**
+  and loses no body the machine takes. The specification's gate for it was 20 ticks a body token.
+- The one body of `sqlite3.c` it leaves (`sqlite3OpcodeName`, 404 tokens) is a block's static table of strings, whose
+  lost root is no token's of the three kinds. The compiler's own source: 748 of 748, none of its 222 whole bodies.
+- It is not a rule of the language: a body it passes may still lose a root (the front's own stack, a constant out of
+  range), and is then read and refused as today. What it must not do is find one in a body the machine takes, which
+  the fixture and the four corpora count.
+
+### Whether its cost is its place's
+
+Two readings on the 9700X
+([the record](https://github.com/buster14a/buster-performance/tree/132739984/docs/measurements/takeover-2850-2026-11-22#is-the-references-cost-its-places-every-body-first-and-its-memory-touched-first-machine-alone9700x-first-9700x-touch)).
+With every body read before the walk's first chunk (below) the machine costs 273.6 ticks a position on `sqlite3.c`
+against 271.5 in turn in the same job: reading the bodies in a row, with no walk between them, changes nothing. With
+every page the piece reserves touched before its first body (an experiment's patch, not here) it costs 261.9 against
+272.5: first touches of its own memory are 1.4 ms of its graph's writing and 0.3 of the tests. So the reference costs
+about 262 ticks a position it sweeps, where a taken token is worth 295.
+
+### Every body read before the walk's first chunk
+
+The comparison reads a body before the walk acts at it, with the bodies before it walked already. A compile that
+takes bodies in a row walks none of them, so `measure-node-machine --shadow --front-alone-first` reads every body of
+the unit before the walk's first chunk. The same roots on `sqlite3.c`, Lua, the compiler's own source and musl
+(51,306, 10,900, 53,916 and 43,196), no difference, none run by one of the two alone, none taken before an event of
+the walk's or with a token its actions left
+([the record](https://github.com/buster14a/buster-performance/tree/5a44ff50d/docs/measurements/takeover-2850-2026-11-22#every-body-read-before-the-walks-first-chunk-machine-alonedevelopfirst-18fd6b349-branch-at-18fd6b349)).
+Nothing the machine reads of a body is left there by the walk of another.
+
+## The redesign's third piece: a body's entries from its controls and its tapes
+
+[Its specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7083062068).
+`measure-node-machine --shadow --bodies`
+([the guide](commands/lowering.md#a-bodys-entries-from-its-controls-and-its-tapes-2850);
+[the node machine's page](node-machine.md#a-bodys-entries-from-its-controls-and-its-tapes)
+has how each value is made).
+
+A stream that takes a body has to write the function the lowering writes. The machine's tapes were only ever compared
+with the entries their expressions' nodes own, relative to the expression's first: nothing had shown that tapes and
+controls make the whole function, with its controls' own entries, its labels and its temporaries' locals where the
+lowering puts them. This piece makes each lowered body's stream again, after the pipeline, from the program's controls
+and the tapes of the body's roots, and compares it with the lowered function's, entry for entry. It is the part every
+variant of the stream needs, whatever makes the tapes.
+
+### What it measured
+
+Develop builds on this session's machine (counts), `scripts/bodies.sh` of
+[the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/takeover-2850-2026-11-22):
+
+| | `sqlite3.c` | Lua | the compiler's own source | musl |
+| --- | ---: | ---: | ---: | ---: |
+| lowered bodies | 2,668 | 1,096 | 1,498 | 2,756 |
+| every popped root the machine's, of the body tokens | 48.58% | 38.35% | 4.82% | 33.15% |
+| attempted: bodies; of the body tokens | 2,086; 44.35% | 671; 29.94% | 271; 4.18% | 1,447; 29.38% |
+| the lowered function's, entry for entry; that differ | 2,086; 0 | 671; 0 | 271; 0 | 1,447; 0 |
+| with `-Wall -Wextra`: attempted; that differ | 1,704; 0 | 602; 0 | 226; 0 | 1,286; 0 |
+
+With `-g` the default row's bodies are attempted again and none differs.
+
+### Against its gates
+
+- **S1, exact: met.** 12,768 bodies in the three flag sets, each the lowered function's in kind, class and value at
+  every entry, with a temporary's local absolute and every branch's target an entry.
+- **S2, what it leaves out, counted:** of the bodies whose every root the machine takes, 48 of `sqlite3.c`'s 2,134 have
+  a control of another kind (4.23% of the body tokens), 57 of Lua's, 8 of the compiler's own and 51 of musl's: a
+  `switch`'s in 48, 57, 7 and 34 of them, an `asm` statement in 1 of the compiler's own and 17 of musl's. One body of
+  musl's and one of the compiler's own have an initialization of another form, and one a result of another class.
+- **S3, nothing else moves:** the ordinary compile at the piece's `eec7ca784` against the branch it stands on
+  (`0dd1dfafa`), seven paired rounds a workload on the 9700X, the objects and diagnostics one set: `sqlite3.c` +0.247 ms
+  of 111.4 (-0.189 to +18.056, one round's outlier; 1,215.364 M instructions both), Lua +0.035 of 64.1, musl -1.976 of
+  663.1 (-3.547 to +1.988), and the compiler's own source +1.472 of 598.5 (+0.209 to +4.140, all seven above; 54
+  thousand instructions more of 8,927 M). No compile runs the piece's code: what the last pair reads is the
+  executable's layout with it in.
+
+### What it says
+
+- **The splice is settled before anything is built on it.** What the approach's refutation named did not happen: no
+  body's locals or labels are numbered by something its tapes and its controls do not hold.
+- **It reads three things a stream does not have yet:** the program's controls, whose folding of a constant `if` reads
+  a node's value; the lowered function's locals for a declared object; and the machine after the pipeline, on the
+  walk's nodes, with the tape's labels' places and calls' records at hand, which reader time only digests.
+- **The function it equals is the shadow's pipeline's,** which is `-c`'s without the statement controls' path
+  (`PPOptions.statement_controls`, which the driver sets for a compile and `measure-node-machine` does not): there an
+  expression statement's value has its cast to void for a root. That path leaves a compile's objects as they were
+  (#3267), so the entries are the same ones; the piece does not show it, and the boundary's recording, made in a
+  compile, is what a producer is compared with.
+- **It prices nothing.** It runs after the pipeline and makes no function a compile uses.
+
+## The redesign's fourth piece: the same comparison before the walk
+
+[Its specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7083525675).
+`measure-node-machine --shadow --front-alone --bodies`
+([the guide](commands/lowering.md#a-bodys-entries-from-its-controls-and-its-tapes-2850);
+[the node machine's page](node-machine.md#the-same-comparison-before-the-walk) has both comparisons whole).
+
+The third piece's function was made of the program's controls and of tapes the machine made after the pipeline. A
+producer has neither: it has the tokens, and what the machine with no node of the walk's kept before the walk. This
+piece replaces each of the two, one at a time, so that a difference names its cause: the bodies' entries again from
+the tapes kept before the walk, each control finding its root by its own token; and the controls themselves from the
+tokens, by a twin of the program's builder that reads no node, compared with the program's.
+
+### What it measured
+
+Develop builds on this session's machine (counts);
+[the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/takeover-2850-2026-11-22):
+
+| | `sqlite3.c` | Lua | the compiler's own source | musl |
+| --- | ---: | ---: | ---: | ---: |
+| whole before the walk, of the body tokens | 35.62% | 29.71% | 3.62% | 31.76% |
+| the kept tapes: attempted; of the body tokens; that differ | 1,814; 32.79%; 0 | 580; 23.12%; 0 | 205; 2.84%; 0 | 1,287; 20.94%; 0 |
+| the controls' twin: attempted; its controls; that differ | 1,791; 21,661; 0 | 572; 4,218; 0 | 205; 1,209; 0 | 1,308; 7,314; 0 |
+| bodies the program folded an `if` of; attempted there | 9; 0 | 1; 0 | 2; 0 | 71; 0 |
+
+With `-g` the same, and with `-Wall -Wextra` fewer bodies and none differing: 11,145 bodies from the kept tapes and
+11,120 from the twin in the three flag sets.
+
+### Against its gates
+
+- **Both exact: met.** Twenty single faults of the piece each fail its fixture.
+- **Counted:** the kept tapes leave out, of the bodies whole before the walk, a `switch`'s control (33 on
+  `sqlite3.c`), a braced initialization (4) and a constant `if` (5); the twin a `switch` (32), a block's static or
+  extern declaration (28) and a range the program dropped (5). Both attempt about a third of `sqlite3.c`'s body
+  tokens, a fifth of Lua's and musl's.
+- **Nothing else moves:** the ordinary compile at the piece's `f9f39dbd9` against the branch it stands on
+  (`cbdcbc070`), seven paired rounds a workload on the 9700X, the objects and diagnostics one set: `sqlite3.c` -0.051
+  ms of 111.2 (-0.147 to +17.929, one round's outlier; 1,215.364 M instructions both), the compiler's own source
+  +1.646 of 598.5 (-1.395 to +2.626), Lua -0.102 of 64.1, musl -2.425 of 662.3. And the machine's own timed run with
+  what it now keeps beside each tape: 274.6 ticks a position on `sqlite3.c` where it read 272.9, 220.3 on Lua where
+  it read 219.2; the keeping is in the run that keeps the results, which is not timed.
+
+### What it says
+
+- **A control's token is enough to find its tape,** and the tape with what is kept beside it is enough to splice it.
+- **The program's controls are its tokens' for these bodies,** but for the constant `if`, which only a root's value
+  says: a producer refuses on any constant condition of an `if`, which is wider than what the program folds.
+- **The first report a taken body would lose is proved absent from the same controls:** the return flow's, for all
+  but one of the 1,791 bodies the twin attempts on `sqlite3.c` (their END is out of reach with every branch taken both
+  ways), where a test of the tokens alone held for two thirds.
+- **What a producer still does not have** is the locals' table, the calls' rows' locations, the references and the
+  silence of the other reports the program would have made of the body.
 
 ## Step 4's first piece: a census of Tier 0's row
 
@@ -2130,6 +3472,181 @@ benchmarks' rates.
   unwind table and the atoms become, since they are 10 cycles a token by
   themselves.
 
+## Step 4's row on main, and calls from a memo
+
+[The record of the row on main](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-row-main-2874-2026-11-23)
+and [the memo's](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-calls-memo-2874-2026-11-23),
+[#2874](https://github.com/buster14a/buster/issues/2874). Main `9d927943`,
+`-c sqlite3.c`, the 9700X, CPU 2.
+
+**The row then** is 8.27 ms, 63.8 cycles a token, and `lower.validate` 1.15 ms
+more. Its stages take no fault and no system time.
+
+- **Tier 0 is about 165 instructions and 0.52 mispredicted branches a typed
+  entry.** Emission takes 33 of the instructions, measuring 26, fusion 21, the
+  deferred entries' emitter 19 and selection 15.
+- **A warm Tier 0 is 50.9 cycles an entry against 71.4.** Warm means the same
+  body compiled again at once. The gap shows at every body size, so it is not a
+  body's fixed part. It is not the output's fresh memory either (+1.3 cycles
+  with it), nor the interleave with the lowering (`--emit-window=0` gives
+  4.70 ms against 4.78). What remains is Tier 0's own predictors and caches
+  between one body and the next.
+- **The calls:** counting and emitting every call once more costs 2.27 M
+  cycles, about 175 cycles a call, warm.
+
+**Calls from a memo** (tier0.md's "The calls' memo"): a call's records from a
+table of the thread's, keyed by every input of the emitter, with the save
+area's base and displacements and the callee patched in.
+
+- **Exact:** every object is main's on `sqlite3.c` (with and without `-g`),
+  Lua, musl's units, `main.c` and `tests/**/*.c` (2,928 compiles). A call's
+  key holds every input of its records, a `vzeroupper` before it (#3335)
+  among them; `test-tier0` compiles each generated function again with an
+  empty table and requires the same code.
+- **Cost:** `tier0` from 5.032 to 4.774 ms on main `e5c975f1` (medians of 9
+  in turn), 0.26 ms less; 0.20 less on `9d927943`. The piece's gate was
+  0.30 ms less, refuted under 0.15: missed, not refuted.
+- **Its first form, measured too,** kept a byte key built an argument at a
+  time, hashed it a word at a time and compared and copied with `memcmp` and
+  `memcpy`, and saved 0.09 ms: a call's cost is its chain of dependent loads and branches more than
+  its instructions.
+
+**The VEX scan without gathers** (tier0.md's "VEX forms"): #3388's rewrite of
+a function's legacy SSE records at a target with AVX found them by two gathers
+every 16 records; `x86_vex_find` reads 32 records' forms four records a load
+and their entries from the table's window of 192 rows in six registers.
+`tier0` from 4.779 to 4.633 ms on the memo's branch (medians of 11 in turn), the
+objects unchanged ([its record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-vex-scan-2874-2026-11-23)).
+
+**The deferred entries in loops of their own** (tier0.md's "The two paths"):
+selection's touches and measuring's counts of the deferred entries (calls
+above all) ran an entry at a time inside each pass's loop over the blocks,
+whose end at a block's last deferred lane mispredicted and kept the blocks
+behind it waiting. Both passes now list them and count them in a loop of their
+own, measuring's prefix sums run in a third, and fusion counts a call's
+arguments' stacks 64 classes at a time. `tier0` from 4.642 to 4.317 ms on the
+VEX scan's commit (medians of 11 in turn), the objects unchanged. Emission's
+deferred entries then went after its blocks too, their references merged with
+the templates' by instruction: from 4.313 to 4.156 ms. And a body's columns
+went into a few pushes of the arena, where each took one (about 30 a body, 10
+cycles each): from 4.138 to 4.084 ms. The same loops over a block's lanes in
+fusion (its global entries' accesses, its calls' effects) and in the labels
+(their branches' targets) went into loops over lists too: from 4.081 to 4.053
+ms.
+
+**What the row needs** is still about 40 instructions an entry where Tier 0
+takes 165. No single pass holds the rest: emission is one fifth of it.
+
+## Step 4: what Tier 0's cycles wait on, and its passes over a window's bodies
+
+[The census](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-causes-2874-2026-11-23)
+and [the batches' record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-batches-2874-2026-11-23),
+[#2874](https://github.com/buster14a/buster/issues/2874). Main `b7d0b5ed`,
+`sqlite3.c`, the 9700X, CPU 2.
+
+**The census** counts what the processor did with each pass's cycles. An
+experiment patch stops Tier 0 after a pass and reads hardware counters around
+`benchmark-backend-source`'s loop, so a pass's count is a difference of two
+runs. The 9700X dispatches eight uops a cycle: a pass has eight slots a cycle.
+
+| | cycles | instructions | uops | slots retired | front end empty | back end stalled |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| every function, an entry | 49.7 | 151 | 167 | 42% | 34% | 20% |
+| functions under 64 entries, a body | 2,699 | 7,753 | 8,073 | 37% | 50% | 8% |
+| functions of 512 entries or more, an entry | 35.4 | 126 | 147 | 52% | 8% | 38% |
+
+- **A third of Tier 0's slots had no uop from the front end.** The passes
+  after selection were the ones starved: 73% of the homes' and frame's slots,
+  37% of measuring's and of emission's, 87% of the forms' choice.
+- **The cause is the size of the code a function's compile walks:** about 690
+  misses of the first-level instruction cache a function, 44 KB of code
+  fetched from the second level where the first holds 32 KB, 9.2 misses of
+  the op cache an entry, and 31% of the uops from the decoder.
+- **About 29% of Tier 0's cycles are a body's fixed part.** A long body takes
+  35.4 cycles an entry and the mean is 49.7: about 2,040 cycles a body. A body
+  under 64 entries costs 2,699 cycles and 7,753 instructions whatever its
+  size.
+- **In a long body** the loops stay in the op cache, and what is left is uops
+  (52%) and back-end stalls (38%). The three gathers are microcoded, 16 of
+  the 147 uops an entry.
+
+**The passes over a window's bodies** (tier0.md's "The two paths"): Tier 0's
+passes after fusion are functions of a job, and `tier0_compile_batch` runs
+each over every function of a batch before the next. The C driver's code half
+prepares a window's bodies (each one's tier and its inline splice), has Tier 0
+compile them together, then makes each body's code after Tier 0 in order.
+
+- **Exact:** every object is main's on `sqlite3.c` (with and without `-g`),
+  Lua, musl's units, `main.c` and `tests/**/*.c` (2,944 compiles), and at the
+  AVX targets (4,478). `test-tier0` compiles each program's functions in
+  batches and requires each one's own code.
+- **Cost:** `tier0` from 3.971 to 3.662 ms (medians of 11 in turn), 0.31 ms
+  less, and the row's stages from 6.74 to 6.37 ms: branch sizing, the encoder
+  and the unwind rows run 0.09 ms faster with no Tier 0 between two bodies.
+  The piece's gate was 0.40 ms less on `tier0`, refuted under 0.15: missed,
+  not refuted.
+- **The limits:** in one executable, a batch of one function reads 3.99 ms,
+  of two 3.88, of four 3.76, of eight 3.71, and of 32 functions or 2,048
+  entries 3.68. Larger batches read the same, and so do windows of 8,192
+  tokens.
+
+**After the batches**
+([the fixed cost's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-fixed-cost-2874-2026-11-23)),
+on main `d4a6eb540`. In batches the back end stalls a third of Tier 0's slots,
+so the question became what its loops wait on.
+
+- **What moved nothing.** The three gathers as eight loads each: 10
+  microcoded uops an entry gone, `tier0` 3.695 against 3.683 ms. Emission's
+  choices, branches and references in scalar loops after its blocks: 0.11 ms
+  slower. Four reorderings of the passes' chains, a knob each (the labels'
+  bits from bytes, the depths' carry off the scan, the references in two
+  tables, emission's hole blocks a block ahead): within 0.02 ms of none.
+- **A memo of statements would not carry the front.** Keyed by what the
+  front's passes read of a statement, 66.4% of `sqlite3.c`'s entries are in a
+  statement seen before; with a table a unit, 51.8% of Lua's and 29.9% of
+  musl's. And the homes, measuring and emission depend on the function's
+  locals.
+- **A function's fixed cost is its instructions.** A line through nine bins
+  of `sqlite3.c`'s functions by size: 1,043 cycles a function and 34.9 an
+  entry, so 16% of Tier 0 is the functions' fixed work. A function of five
+  entries runs 5,119 instructions, 3.9 a cycle. The front's 64-entry blocks
+  are 0.25 M of its 6.1 M cycles: sharing blocks across a batch's functions
+  is not worth its machinery.
+- **Samples at a waiting load overstate it.** In the functions under 16
+  entries, `perf record` put 392 of 1,641 cycles a function at five loads,
+  each right after stores it cannot be forwarded from (a masked store, a
+  `memset` of under 64 bytes, a list stored a register at a time, a struct's
+  two fields, a second copy of a struct). Each one removed alone, behind a
+  knob, gained 9 to 28 cycles a function where it was sampled at 58 to 95,
+  and moved `tier0` in a compile by nothing measurable: the processor works
+  past the load, and retirement stops at it. Running the front's sub-passes
+  each over the batch, so that every store is long in the cache when read,
+  was 0.09 ms slower.
+- **What landed from it** (#3486, every object's bytes unchanged; `-c
+  sqlite3.c` on main `d4a6eb540`, that main, the first piece and both built
+  from one tree, medians of 30 with the order rotated every round):
+  selection's words gathered a block ahead, `tier0` 3.660 to 3.616 ms; then
+  the five loads without their stores, 3.616 to 3.582, with branch sizing
+  0.392 to 0.380 behind the driver's copies. The second piece's gate was
+  0.10 ms, from the samples: missed, and its premise refuted; it stays as
+  the exact 0.03 ms it measured. The row is 6.33 to 6.23 ms. Of the five,
+  the counts' zeroing merged as #2972's `tier0_clear`, which main had by
+  then.
+- **An A/B in a fixed order reads the second executable 0.01 to 0.03 ms
+  high on `tier0`.** The same executable read 3.644 as the second of a pair
+  and 3.604 as the first, an hour apart; rotated among three it read 3.616.
+  The pieces before this one were all the second of their pairs.
+
+**Against the step's gate.** The row is about 6.2 ms on `sqlite3.c`, 47
+cycles a token where the budget has 10: `tier0` 27 of them, and the stages
+after it (branch sizing, the encoder, the unwind rows, the unit's parts and
+the object) 20, twice the gate by themselves. Tier 0's cycles are spread over
+a dozen passes at four uops a cycle with no pass above a quarter, a function's
+fixed work is a sixth, and since the batches no local change has been worth
+more than 2%. The gate needs fewer uops an entry by a factor of about five,
+which is another machine for Tier 0's middle and for the emission after it,
+not these passes made faster.
+
 ## Step 5's first piece: a census of the kernel's time and fresh memory
 
 [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/kernel-census-2873-2026-11-16)
@@ -2232,6 +3749,294 @@ and the start and exit (1.4) are 5.3 before any table.
   #2536's windows are its answer.
 - **For measuring:** a compile's kernel cycles counted by its own task's
   counters leave out its teardown on this kernel; the CPU's count holds it.
+
+## The redesign's fifth piece: beside a body's entries, and `-c`'s own path
+
+The fourth piece's comparisons ran in a pipeline that was not `-c`'s own, compared a lowered function's entries and not
+what its locals hold beside them, and said nothing of a body's references. This piece closes each against its oracle in
+the shadow, and counts the two sets a producer would have ([`node-machine.md`](node-machine.md), "Beside a body's
+entries").
+
+### What it measured
+
+Develop builds on this session's machine (counts);
+[the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/takeover-2850-2026-11-22):
+
+| | `sqlite3.c` | Lua | the compiler's own source | musl |
+| --- | ---: | ---: | ---: | ---: |
+| units the reader takes the statement controls' path in, as in `-c` | 1 of 1 | 29 of 34 | 1 of 1 | 196 of 1,336 |
+| bodies compared there, after the pipeline and before the walk; that differ | 2,086 and 1,814; 0 | 671 and 580; 0 | 271 and 205; 0 | 1,447 and 1,287; 0 |
+| bodies whose kept tapes name the program's references; that do not | 1,814; 0 | 580; 0 | 205; 0 | 1,287; 0 |
+| a producer reads and sweeps: bodies; of the body tokens | 2,070; 45.90% | 741; 38.59% | 564; 12.11% | 1,470; 27.81% |
+| a producer takes: bodies; of the body tokens | 1,786; 32.04% | 557; 22.01% | 200; 2.66% | 1,256; 20.31% |
+
+A plain local's taken address and a temporary's class are the entries' in every attempted body (16,596 plain locals
+after the pipeline, 472 with their address taken), a volatile local's left to the lowering's setup. With `-Wall
+-Wextra` the same comparisons on fewer bodies, none differing, and 1,480, 504, 173 and 1,142 bodies taken.
+
+### What it means
+
+- **The comparisons hold in `-c`'s own pipeline,** so a compile's bodies are the ones compared.
+- **A producer's price can be said from counts.** On `sqlite3.c` it sweeps 260,940 body tokens to take 182,105. With the
+  reference machine a swept token costs about what a taken one saves (the whole bodies' reading and first run were
+  14.66 ms for 202,451 tokens, 72 ns a token, against 77.7 ns saved), so the first compile that takes bodies is slower
+  than main by about what the 78,835 tokens it sweeps and leaves cost, some 6 ms, before its own bookkeeping.
+- **What is still not a producer's:** the body's own reasons are read from the program's controls and plans, and the
+  twin's gates from the reader's columns as they stand after the walk. A producer decides before the walk.
+
+## The redesign's sixth piece: the producer, deciding before the walk
+
+The fifth piece's two sets were the oracle's: read after the walk, from the program's controls and the lowered
+functions. A compile that takes a body has to decide before the walk reads it, and a taken body may have no diagnostic
+of any stage, since every phase after the mask would skip it. This piece is the producer that decides there
+([`node-machine.md`](node-machine.md), "The producer, deciding before the walk"), still in the shadow: no compile
+changes.
+
+### What it measured
+
+Develop builds on this session's machine (counts), Release on the 9700X (ticks, 3,792.9 MHz);
+[the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/takeover-2850-2026-11-22):
+
+| the default warnings | `sqlite3.c` | Lua | the compiler's own source | musl |
+| --- | ---: | ---: | ---: | ---: |
+| lowered bodies | 2,668 | 1,096 | 1,516 | 2,756 |
+| the set the comparisons give: bodies; of the body tokens | 1,760; 30.89% | 547; 21.48% | 179; 2.32% | 1,176; 17.67% |
+| the producer takes, before the walk: bodies; of the body tokens | 1,747; 30.65% | 545; 21.42% | 0 | 1,096; 16.09% |
+| of them outside the set; whose kept controls differ from the program's | 0; 0 | 0; 0 | 0; 0 | 0; 0 |
+| bodies it does not read, as a compile would run it, of every body of the units | 610 of 2,674 | 354 of 1,096 | all 8,739 | 13,693 of 18,584 |
+
+As a compile would run it on `sqlite3.c` (three rounds, medians, at `00ef81d5f`: before main's merge and the rules
+added since, with 1,753 bodies taken): the bodies' reading 45.46 M ticks (11.99 ms), of
+which the producer's own passes are 7.56 M before any reading and 7.43 M after it, the compaction and the entries
+6.59 M, the front 10.28 M and its graph's writing 11.14 M; and the reference machine's one run 65.08 M (17.16 ms) for
+258,955 positions, 251 ticks each. **110.54 M ticks in all, 29.14 ms.**
+
+### Against its gates
+
+- **P1, sound against the oracle: met.** On the four corpora, read as the walk reads them, as `-c` reads a unit and as
+  a compile would run the producer: every body it takes is in the comparisons' set and its kept controls are the
+  program's (twenty runs, each status 0); with `-Wall -Wextra` it takes none.
+- **P1, sound against the diagnostics: met for what a log by location can see.** With the producer run beside every
+  unit's ordinary read and nothing masked: 111,906 units of the checker's and the driver's tests, 74,783 of them
+  with the producer run, 36,393 of 1,956,140 bodies taken, 1,191,188 diagnostics looked at, none at a token of a
+  taken body; and none on the corpora (1,753, 545, 0 and 4,442 bodies taken). What it cannot see (a
+  diagnostic reported outside the body that causes it, the object, a body another function's lowering reads) the next
+  piece found three cases of by compiling small units with the bodies taken and without, and main's merge a fourth; each
+  has a rule and a fixture here.
+- **P2, counted:** the table above, with what it leaves by its reason in [`node-machine.md`](node-machine.md).
+- **P3, its ticks:** above, three rounds on the 9700X at `00ef81d5f`, before main's merge and the rules added since,
+  which leave six more of `sqlite3.c`'s bodies (1,753 taken then, 1,747 now).
+- **P4, nothing else moves: not read.** No compile runs the piece. Its pair on the 9700X was queued with the next
+  piece's and never ran: this session's forty-one build trees had filled that machine's disk, the build of the commit
+  to time failed, and the job took the lock twelve times for runs that stopped at once. The trees are removed
+  (47 GB) and the pairs run again on the merged heads.
+- **P5, the next piece's price, said again:** about 16 ms slower than without the option, below.
+- **Single faults:** 55 of 56 fail a fixture; the one that does not is in a form no path of this piece runs
+  ([`node-machine.md`](node-machine.md), "Against the diagnostics").
+
+### What it means
+
+- **A producer can decide before the walk what the oracle decides after it.** It takes 1,747 of the 1,760 bodies of
+  `sqlite3.c`'s set, 545 of Lua's 547 and 1,096 of musl's 1,176; what it leaves is a rule's doing, each a refusal that
+  stands for a diagnostic of a later pass and refuses more than is warned of.
+- **Its price is the reference machine's.** When it was timed it read and swept 2,065 of `sqlite3.c`'s 2,674 bodies
+  to take 1,759; the program lowers 1,753 of those, with 175,797 tokens, which are worth 13.04 ms at the 74.2 ns a
+  taken token saves (the other six are static functions nothing names). Against 29.14 ms, the first compile
+  that takes its bodies is predicted about 16 ms slower than without them, where [the
+  specification](https://github.com/buster14a/buster/issues/2850#issuecomment-7085227363) said 8 to 10 from the
+  oracle's sets. The whole bodies alone cost 334 ticks a token to read and sweep (88 ns) against the 74.2 ns one saves:
+  with the reference machine no coverage pays, and what pays first is its cost a position.
+- **The corpora and the tests' units were not enough to find what it must refuse.** The compile built on it found
+  three more things by compiling small units of one body each with the bodies taken and without, and this piece's
+  rules have them since: a target that fuses a product and a sum, a naked function, and an `always_inline` wrapper.
+  Main's merge brought a fourth, a volatile access, which the lowering's templates leave to its tasks since #3310.
+  The machine is the lowering's mirror, and each change of the lowering's is a change it owes: the oracle on the
+  corpora is what says so, and it has to be run on main's head before each piece lands.
+
+## The redesign's seventh piece: a compile that takes the producer's bodies
+
+`--node-bodies` on a compile to an object: the reader masks the bodies the producer takes before the walk reads any,
+and the lowering writes each one's function from its kept controls and tapes
+([`commands/lowering.md`](commands/lowering.md), "Compiling with the bodies taken"). It is the first piece in which a
+compile does less of the old work for a body, and it is off by default: it is exact and slower.
+
+### What it measured
+
+The 9700X, Release, CPU 2, each pair the same binary with the option and without, at `06681bbdb`
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/takeover-2850-2026-11-22)):
+
+| | without | with `--node-bodies` | paired; its least and most | bodies taken |
+| --- | ---: | ---: | ---: | ---: |
+| `sqlite3.c`, seven rounds, ms | 117.382 | 140.247 | +23.064; +22.266, +23.419 | 1,753 of 2,674 |
+| Lua's 34 units, five rounds | 65.663 | 76.331 | +10.680; +10.403, +10.776 | 545 of 1,096 |
+| the compiler's own source | 617.975 | 636.013 | +18.549; +14.735, +21.119 | none of 8,739 |
+| musl's 1,336 units | 662.998 | 757.900 | +95.027; +94.254, +95.739 | 4,442 of 18,584 |
+
+On `sqlite3.c`: 95.7 M user cycles, 31.9 M kernel cycles and 207.8 M instructions more. Each pair has one set of
+objects and one of diagnostics.
+
+### Against its gates
+
+- **C1, exact: met, by its outputs.** The corpora's objects, diagnostics and statuses are the ordinary compile's, plain
+  and as position-independent code; so are 349 small units' and those units' under every option set that accepts one;
+  and so is every output of the 43,914 commands of the tests' 34 blocks, replayed with the bodies taken and without.
+  The tests pass with the option forced, with every body the producer takes and with each half of them. What found the
+  piece's errors was the outputs, never the tests' programs: `commands/lowering.md` has the list and the counts.
+- **C2, its price: 23.06 ms slower on `sqlite3.c`, and the prediction refuted.** The sixth piece said about 16, and
+  that a reading over 22 would refute it. The producer's path was timed in ticks of its own code (29.14 ms) against
+  what its tokens save (13.04 ms); the pair has 31.9 M kernel cycles more besides, some 6 ms, which a count of the
+  path's own ticks does not see.
+- **C3, the option off: nothing moves.** Against main's commit the branch stood on: -0.120 ms on `sqlite3.c`, -0.183
+  on Lua, -4.950 on the compiler's own source, -2.637 on musl.
+
+### What it means
+
+- **The harness exists.** A piece that makes a taken body cheaper, or takes more bodies, is now priced by one paired
+  reading with the option, and its exactness by the same nets.
+- **A taken body costs more than it saves, and a unit pays before it takes any.** The compiler's own source takes no
+  body and is 18.5 ms slower; musl's 1,336 small units are 71 µs slower each. What the producer sets up for a unit is
+  to be paid for only by a unit that takes bodies, and its memory is part of its price.
+- **The order of what follows is the cost's, not the coverage's:** the machine's run (251 ticks a position, 17 ms of
+  `sqlite3.c`'s 29) in the forms that were measured at a fraction of that on the window, with a volatile access's bit
+  first; the reading's two writes of the same positions; and the unit's fixed cost. Coverage (`sizeof`, a `switch`,
+  the bodies refused after their sweeps) pays only once a taken token costs less than it saves.
+- **A mirror is owed every change of what it mirrors.** Three things the lowering does and the machine did not were
+  found under this piece: a sum fused with a product and #2983's wrappers, which were there before it, and #3310's
+  volatile marks, which main merged during it. Each was a difference of an object with nothing said. The oracle on the
+  corpora and the units' sweep are run on main's head before a piece of this redesign lands.
+
+## The redesign's eighth piece: a unit that takes no body pays nothing
+
+The seventh piece's pair read a cost that no taken body explains: the compiler's own source takes none and was 18.5 ms
+slower with `--node-bodies`. The option began the reader's machine and the machine with no node of the walk's for
+every unit, and both make and clear columns by the unit's tokens, before the producer asked the unit's own reason. A
+compile asks that reason first now, and a unit with one has no front
+([`commands/lowering.md`](commands/lowering.md), "Compiling with the bodies taken").
+
+### What it measured
+
+The 9700X, Release, CPU 2, paired, five rounds a pair and seven on `sqlite3.c`
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/takeover-2850-2026-11-22)):
+
+| the option against without, ms | before, at `4fcadeb45` | after, at `b0ee1afaa` |
+| --- | ---: | ---: |
+| the compiler's own source (no body taken: a diagnostic pragma) | +18.549, at `06681bbdb` | -0.670; -2.062, +2.774 |
+| `sqlite3.c` with `-Wall -Wextra` (no body taken: a warning option) | +5.820; +5.270, +5.955 | +0.289; -0.467, +0.429 |
+| `sqlite3.c` (1,753 bodies taken) | +23.064, at `06681bbdb` | +23.659; +23.366, +24.051 |
+| Lua (545) | +10.680, at `06681bbdb` | +10.650; +10.594, +10.987 |
+| musl (4,442) | +95.027, at `06681bbdb` | +93.419; +92.641, +96.511 |
+
+With the option in both arms, the head before against this one on `sqlite3.c`: -0.205 ms (-0.483 to +0.040, six of
+seven rounds lower): the 0.6 ms between the two readings of `sqlite3.c` above is the two jobs', not the piece's. With
+the option off, head against head: `sqlite3.c` +0.025 ms, the compiler's own source -2.273, Lua +0.093, musl +0.655.
+
+### Against its gates
+
+- **U1, the same verdicts: met.** The producer against the oracle on the four corpora, twenty runs, each status 0, the
+  same bodies taken.
+- **U2, exact: met.** The corpora's objects plain, with `-fPIC` and with `-Wall -Wextra`; the 349 units; the option
+  sets' sweep (31,016 pairs); the driver's eight parts, with a unit that has a diagnostic pragma, whose line reads no
+  body decided.
+- **U3, its price: met.** The two units with a reason are within a millisecond of zero, and the three workloads that
+  take bodies are not slower.
+- **U4, the option off: nothing moves.**
+- Two single faults (a unit with a reason still given a front; a diagnostic pragma that is no reason) each fail the
+  option's test.
+
+### What it means
+
+- **A build with warning options no longer pays for the option at all.** Until the producer takes bodies under `-W`
+  options, that is every unit of most builds.
+- **What is left is a unit that takes bodies:** 23.7 ms on `sqlite3.c`. Its machine's columns are still by the unit's
+  tokens, not by the bodies it reads; that, the machine's run and the reading are the next cuts, in that order of
+  ease.
+
+## The redesign's ninth piece: a unit pays for the bodies its producer reads
+
+The eighth piece left a unit that takes bodies paying for its size. Stage tables and profiles of the same binary with
+and without `--node-bodies` on `sqlite3.c` say where the option's 23.4 ms were: check-input +33.5 ms and the stages
+after it -9.8; of the 34.5 ms the option adds, 5.3 the kernel's clearing of pages and 2.6 the setup's own code. An
+experiment's patch (`mincore` on each range the setup pushes) read 367 MB reserved and 157 resident, 74.5 of them
+before the producer reads a body: every column was made for the unit's nodes (a capacity of 780,125) where the bodies
+the producer reads have 258,430 positions, and a second set of results and of the tests' state stood for the walk's
+nodes, which no machine runs on in a compile.
+
+The producer now asks what it asks before any reading of every body first, and the machine's columns are made for the
+positions of the bodies that are left; a compile makes nothing that only the shadow reads
+([`commands/lowering.md`](commands/lowering.md), "Compiling with the bodies taken"). The option's line under
+`--time-stages` says the positions, the room and the bytes made, and the driver's test holds them: a unit of 300
+thousand tokens outside its two small bodies takes 7.8 MB of the reader's arenas for the machine's state, where it
+took 135.
+
+### What it measured
+
+The 9700X, Release, CPU 2, paired, seven rounds on `sqlite3.c` and five on the others
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/takeover-2850-2026-11-22)).
+The option against without, before (`b0ee1afaa`) and after (`0f7795acd`), with what its specification predicted and
+the line it named as refuting it:
+
+| | before | predicted | refuted above | after; its least and most |
+| --- | ---: | ---: | ---: | ---: |
+| `sqlite3.c`, the reader's peak added, MB | +145.6 | +55 | +75 | +60.2 |
+| `sqlite3.c`, kernel cycles added, M | +31.0 | +12 | +18 | +12.5; +11.2, +13.5 |
+| `sqlite3.c`, ms | +23.659 | +18.0 | +19.7 | +18.876; +18.291, +19.185 |
+| musl, ms | +93.419 | +65 | +78 | **+80.265; +79.432, +81.342** |
+| Lua, ms | +10.650 | +8.5 | +9.7 | +8.053; +7.969, +8.413 |
+
+With the option in both arms, the head before against this one: `sqlite3.c` -4.598 ms (-5.166 to -4.329, seven of
+seven lower), musl -12.794 (-13.396 to -12.056, five of five). The two units that take no body are unmoved: the
+compiler's own source -0.938 ms with the option, `sqlite3.c` with `-Wall -Wextra` +0.163.
+
+**musl's prediction is refuted:** 12.8 ms gained where 28 were predicted. Its profile at this head says why. Of the
+79.8 ms the option still adds there, the kernel is 30.3 (`clear_page_erms` 20.5): a unit of a few thousand tokens has
+3.3 MB of the machine's state whatever its bodies (two fronts' arrays, the machine's own columns, a tape's store), the
+scratch's pages past what the driver keeps go back to the kernel after each unit's reader, and the next unit's state
+takes them again, cleared. And the setup still reads the unit's tokens several times over (the bodies' list, the
+objects' columns, the functions the unit defines, its enumerations): `node_alone_begin` is 5.9 ms and
+`node_front_started` 2.7 over the 1,336 units, 1.7 and 0.5 on `sqlite3.c`. What the cut removed is what grew with
+the unit's nodes; what a small unit pays is fixed state and passes over its tokens, which it did not touch.
+
+With the option off, head against head: `sqlite3.c` +0.305 ms (two of seven lower), the compiler's own source -1.062,
+Lua +0.042, musl +1.996 (none of five lower). Each of the four runs the same instructions to within 0.004% (musl
+6,707.4 M and 6,707.1 M): the option's code is not on that path, and what differs between the two binaries is where
+the rest of the code is placed. Pairs of other heads on musl have read -2.6 and +0.7 ms the same way.
+
+### Against its gates
+
+- **Z1, the same decisions: met.** The producer against the oracle on the four corpora, twenty runs, each status 0, none
+  taken outside the set, every count the unit's cut read. Under the tests with the option forced the gate reads 36,510
+  bodies taken in 4,985 units of 112,860, none with a diagnostic in one: the 36,485 in 4,962 of the unit's cut, the
+  test's own two new compiles (4 bodies), and 88 more runs of the reservations' test (21 bodies), which fails each
+  reservation of two units' compile in turn and so runs as many compiles as the compile makes reservations. No body
+  is refused for room.
+- **Z2, exact by its outputs: met.** The corpora's objects, diagnostics and statuses plain, with `-fPIC`, with
+  `-Wall -Wextra` and with each half of the bodies; the 349 units; the option sets' 31,016 pairs; the driver's eight
+  parts and the producer's fixtures; the 34 blocks forced with every body and with each half, and their journal's
+  44,274 commands replayed, every output and status the same and 22 differing in `--time-stages`' text; the memory
+  and the address rows forced, 34 blocks each and no report, and the sanitized compiler on 418 of the corpora's units;
+  main.c compiled by itself; the no-recursion rule; the inventory, where no block fails that passes on main's own
+  build.
+- **Z3, its price:** `sqlite3.c` and Lua inside what was predicted, **musl refuted** (above).
+- **Z4, the option off: the same instructions,** and times within what two builds differ by (above).
+- **Z5, single faults:** seven single changes (a body's positions counted as one; a body's stored answer read for its
+  neighbour; every other body left out of the count; the room without its slack; the columns made for the unit's
+  nodes; the walk's report given the unit's nodes in a compile; the roots by token made in a compile), each built and
+  run against the driver's test: each fails it. The last passed under the first bound the test had on the large
+  unit's state (9,437,184 bytes, where the fault makes 9,046,976 of it); the bound is 8,912,896 now.
+
+### What it means
+
+- **The option is 4.6 ms cheaper on `sqlite3.c` and still 18.9 ms slower than without it.** What the producer adds is
+  about 30 ms at this head (the tests 7.0, the sweeps and their keeping 7.8, the loop that reads a body and writes
+  its graph 3.0, the front 3.3, the twin's controls 2.2, the kernel 2.2, the setup 2.2, what it asks before a reading
+  0.9, the splice 1.1) against 10 to 11 saved. **It stays off by default and moves nothing on #2850's acceptance.**
+- **What is left of the setup is small and named:** the passes over the unit's tokens, a small unit's fixed state on a
+  lane of many units, and the 60 MB the swept bodies' columns still touch, which a machine that kept one body's
+  records at a time would not.
+- **Three tenths of what it sweeps is for nothing:** 77,372 of the 258,430 positions are of bodies the machine
+  refuses after their sweeps, and a body of under 1,024 positions is swept to its end whichever root refuses it.
+- **Main itself is 5 ms slower than at `e9cbc3d72`** (buster14a/buster#3296 +0.87 ms, buster14a/buster#3324 +1.79, the
+  ten merges after it +2.42, paired), on the path every compile takes: that is the next piece, before more of this one.
 
 ## Step 5's allocation, and its kept rows in the compile
 
@@ -2371,10 +4176,560 @@ Cycles a token on `sqlite3.c`:
   removed 1,093 of the reader's faults, mostly zero-page reads, for about 1 M
   kernel cycles, where the census's samples gave them about 2.8 M.
 
+## The default path since `e9cbc3d72`: a warning's replay of what can only be 0 or 1
+
+The redesign's pieces above are behind an option; this one is on the path every compile takes. Main compiled the
+frozen `sqlite3.c` in 113.1 ms at `e9cbc3d72` and in 117.6 at `89362fd0f`, 24 merges later. Paired on the 9700X, each
+merge against its parent ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/takeover-2850-2026-11-22)):
+[#3296](https://github.com/buster14a/buster/pull/3296), which folds a condition that reads a `const` object, +0.868 ms;
+[#3324](https://github.com/buster14a/buster/pull/3324), the CFG builder's heuristics, +1.785; and the ten merges after it
++2.415, where [#2937](https://github.com/buster14a/buster/pull/2937), `-Wconstant-logical-operand`, is the one that adds
+work to a default compile. Each is right. A build with counters says what each does on a unit that has none of what it
+looks for:
+
+| on `sqlite3.c` | calls | that answer |
+| --- | ---: | ---: |
+| the logical operand's replay, its right operand a comparison, a `!`, a `&&`, a `\|\|` or a condition | 2,524 | 0 |
+| the same, any other right operand | 441 | 71 a literal |
+| `check_program_branch_truth` | 16,964, of 16,573 conditions | 61 |
+| its equality's check; its relational's | 15,347; 5,734 | 0; 0 |
+| `check_program_const_integer` | 37,686, of 14,350 nodes | 0 |
+
+Three cuts were specified, built and paired, a commit each, and one is kept.
+
+- **R1, kept.** The warning's pass does not replay a right operand whose own operator can only give 0 or 1
+  (`check_warning_logical_boolean`, [`c-checker.md`](c-checker.md)): the warning is of an integer constant that is
+  neither. `BUSTER_TEST_DEFAULT_PATH_LOG=FILE` is the tests' switch for it: the operand is replayed all the same, and
+  the command writes a line to the file of how many, and of them how many give the warning's event or make a type.
+  The same switch is the quiet roots' ([#1340](https://github.com/buster14a/buster/issues/1340),
+  [`c-checker.md`](c-checker.md#the-quiet-roots-1340)): every root of the common warnings' loop is visited all the
+  same, and a second line counts the roots, the quiet ones and those of the quiet whose visit acted.
+- **R2, reverted.** The CFG's equality and relational checks asking first whether an operand is a literal with a `&`, a
+  `|` or a boolean value beside it, before they work out the operands' common type: 19,134 of the 21,081 comparisons
+  answered without it, and 1.7 M instructions of 1,276 fewer.
+- **R3, reverted.** `check_program_const_integer`'s no kept by node, a byte each: 23,336 of its 37,686 walks not
+  walked, 3.2 M instructions fewer.
+
+### What it measured
+
+The 9700X, Release, CPU 2, paired; each cut against its parent on `sqlite3.c`, seven rounds, with what its
+specification predicted and the line it named as refuting it:
+
+| | predicted, ms | refuted under | paired; its least and most | lower | instructions, M |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| R1, `96fac43e0` to `0e446262f` | -1.3 | -0.7 | -1.742; -1.869, -0.928 | 7/7 | -11.477 |
+| R2, to `c24e2a52d` | -0.6 | -0.3 | **-0.122; -0.501, +0.160** | 5/7 | -1.700 |
+| R3, to `e61c039fc` | -0.5 | -0.25 | **+0.415; -0.023, +1.411** | 1/7 | -3.234 |
+| the three, `96fac43e0` to `e61c039fc` | -2.4 | -1.3 | -1.460; -1.819, -1.085 | 7/7 | -16.411 |
+
+**R2 and R3 are refuted, and reverted.** R2 took 1.7 M of 1,276 M instructions away, and 0.12 ms; R3 took 3.2 M away
+and ran 1.643 M more cycles, one of seven rounds lower. The three together read 0.28 ms worse than R1 alone.
+The predictions came from a build with a clock's read around each call, which overstates a call made tens of thousands
+of times for a few hundred ticks (R2's, R3's) beside one made 2,524 times for 3,776 (R1's): the next piece's are to
+come from instructions or a profile without them.
+
+The head, R1 alone (`0db36d75e`; the commit after it adds a line to a test's list), against main `96fac43e0`:
+
+| | rounds | paired, ms; its least and most | lower | instructions, M |
+| --- | ---: | ---: | ---: | ---: |
+| `sqlite3.c` | 7 | -1.500; -17.143, -1.204 | 7/7 | -11.478 of 1,287.8 |
+| `sqlite3.c -Wall -Wextra` | 5 | -1.738; -2.117, -1.025 | 5/5 | -11.478 of 1,427.4 |
+| the compiler's own source | 5 | -10.050; -89.676, -7.411 | 5/5 | -50.347 of 9,152.2 |
+| Lua | 5 | -0.061; -0.274, +0.004 | 3/5 | -1.270 of 744.2 |
+| musl | 5 | -0.432; -0.915, +0.691 | 3/5 | -4.668 of 6,707.2 |
+
+Main compiles the frozen `sqlite3.c` in 115.6 ms there where it took 117.4, and its own source in 616.7 where it took
+628.7. Of the 5 ms this section began with, 1.5 are back; the CFG's heuristics' 1.8 and the constant conditions' 0.9
+stand, and the two cuts that were to take from them did not.
+
+### Against its gates
+
+- **E1, exact: met.** The four corpora by main's compiler and by this one, plain and with `-Wall -Wextra`: every
+  object, every diagnostic and every status the same (1,372 units; 251 of musl's say something plain, 858 with the
+  warnings). The whole inventory, where no block fails that passes on main's own build; the memory and the address rows
+  on the 34 blocks, no report; the driver's eight parts; main.c compiled by itself; the no-recursion rule.
+- **E2, the rule against what it replaces: met.** With the switch the pass replays what it would not: 14,891 operands
+  over the corpora and 243,095 over the whole inventory's 111,863 commands. None gives the warning's event and none
+  makes a type.
+- **E3, its price:** R1 inside what was predicted; R2 and R3 refuted (above).
+- **E4, single faults:** the rule inverted, asked of the left operand's operator, and widened by a sum: each fails the
+  driver's test.
+
+One block of the inventory failed on the branch and not on main, and was the branch's: the test that every field of the
+reader's state has a class did not know the counts' field. The rule's test is not a section of its own in the driver's
+test: it runs in the warning's, so that the parts are dealt as on main
+([#2263](https://github.com/buster14a/buster/issues/2263)).
+
+## Fused AVX-512 direct-to-ELF64 compiler (`c_direct`)
+
+Rather than feeding 266 K intermediate expression nodes through separate parse, semantic-check, IR-lowering, Tier 0
+instruction selection, encoding, branch-sizing, and link-object passes, `c_direct` (`src/buster/compiler/c_direct.c`,
+with private unity fragments `c_direct_lex.c`, `c_direct_x86.c`, `c_direct_types.c`, `c_direct_cc.c`) compiles clean
+single-TU `-c` C17/C23 object builds directly from `mmap`'d source bytes to an ELF64 `.o` file in one pass:
+
+- **Lexer and preprocessor (`c_direct_lex.c`), two passes on one lane ([#3703](https://github.com/buster14a/buster/issues/3703)'s
+  step 3, [the redesign](direct-path-redesign.md#step-3-as-built)):**
+  - *Pass A, the scan* (`FastScan`, `fast_scan_blocks`): a file's text 64 bytes a block, 256 blocks a step, into two
+    words a block (the comments' bytes; the literals' bytes after their opening quotes) and the list of the `#` that
+    start directive lines. Block comments by an add that carries a set to its reset; in the blocks with a quote, an
+    apostrophe, a backslash, a `#` or a `//` outside block comments, line comments by the same add, escaped bytes by
+    two adds, literals by the parity of their quotes (a deposit and a subtraction: the host's feature set has no
+    carry-less multiply) and a line's first character by one more carry; a block whose checks fail is a byte
+    machine's. The words of two steps are kept, a pair of buffers for each depth of the include stack.
+  - *Pass B, the windows* (`fast_window_lex`): the text between two directive lines as raw tokens (kind, first byte,
+    length), up to 2,048 a window, on the text's own grid of 64 bytes from the scan's words. No block stops: a
+    comment's bytes are blanks, a literal is one token from its quote to its tail's last byte, and a block of
+    nothing but a comment's bytes is passed by its words alone. A class table's lookup on the block's bytes and
+    another on the bytes one further on give the runs' ends, a `.` that goes on as a number and a punctuator's second
+    character; kinds, first bytes and last bytes are three compresses. What the masks cannot decide (`<<=`, a `.`
+    before a digit, a backslash, a name right before a quote) stays in the window marked for `fast_lex_one`.
+  - *The names* (`fast_pp_window_resolve`): two slots a cache line, a name of up to 16 bytes inline, and in the slot
+    the token an occurrence emits (the name's own, a keyword's, a one-token macro's, none for an empty macro) with a
+    flag where the stream's own tokens stop there (a macro's call). A chunk's keys and buckets first, each bucket's
+    line asked for, then the compares; a name its bucket doesn't hold is set aside for the full lookup.
+  - *The stream* (`fast_pp_emit_window`): the window's flags are scanned 64 a compare and the tokens up to the first
+    flagged one copied in bulk, plain decimal and hexadecimal numbers converted in the window and literals where the
+    stream reaches them. The events are a directive's line and a flagged name: in-place expansion for empty,
+    1-token, 0-param-use (`assert`/`testcase`), 1-param identity-wrapper (`ALWAYS`/`NEVER`) and short constant
+    macros, the expansion engine for the rest. A directive's line and a macro call's arguments are converted from
+    the same window in bulk, and read a token at a time (`fast_pp_read_tok`) only where the window can't give them
+    whole (["Macro calls and directives in bulk"](#macro-calls-and-directives-in-bulk-2026-11-25-3584)).
+  - *A skipped group* is a walk along pass A's list (`fast_pp_skip_group`): no byte of it is read but by the scan.
+  Macro expansion is strictly iterative (`call_stack` + `arg_buf`, zero recursion). `test-direct` freezes pass A's
+  readings and lexes its cases at every offset of a block, each by scan steps of one, two and three blocks too.
+- **Direct one-pass parser, type checker, and SysV AMD64 emitter (`c_direct_types.c`, `c_direct_cc.c`, `c_direct_x86.c`):**
+  uses compact 32-bit `FastType` handles, AVX-512 `vpcmpeqd` 16-wide struct-member search (`<= 64` fields, hash table
+  above), iterative operator-precedence expression compilation directly into x86-64 machine bytes (each instruction
+  built in a register and stored as words with one cursor test, the frame's loads and stores from templates, #3703;
+  `test-direct` holds every form to main's earlier byte-at-a-time encoding by a hash), lazy `EFLAGS`
+  comparisons (materialized by `fval_flush_flags` before any instruction that sets the flags, a conversion's or a
+  bit-field's extraction included: a call's last argument can still be one while the earlier ones are converted,
+  #3659), and a single-`writev` ELF64 writer (with `.eh_frame` unwind tables and `R_X86_64_REX_GOTPCRELX` for
+  PIC/external symbols). Hot functions are placed in `.text.buster_checker` (2 MB huge-page code segment).
+- **Busy-host memory policy (`#672`/`#1561`):** allocates two `mmap` arenas (32 MiB + 6 MiB) with zero-initialized
+  tables (no full-table `memset`s) and advises `MAP_STACK` + `MADV_NOHUGEPAGE` when `arena_pages_busy` is set,
+  preventing 8-core Linux THP compaction contention and cutting 8-worker peak RSS to 29.5 MiB. A unit whose main
+  file is under 1 MiB is advised the same way whatever the host, and starts with small identifier tables
+  (["A small unit's start"](#a-small-units-start-2026-11-25-3592)).
+- **Language modes (#3592):** `-std=` `c99` to `c23` and their GNU forms, `-trigraphs`, `-fno-asm`, and `-w` alone
+  take the direct path, with what each changes for it as clang has it:
+  - a unit with a trigraph leaves; it is scanned 64 bytes a step in each file the unit reads (`fast_has_trigraph`);
+  - a strict mode makes `asm`, and `typeof` before C23, identifiers;
+  - `, ## __VA_ARGS__` keeps its comma, unless the variadic argument is left out, or the macro's only parameter is
+    variadic outside a strict mode;
+  - a strict mode leaves on a `main` that doesn't return `int`.
+- **A declaration's specifiers (#3599):** a declaration without a type specifier leaves. That is implicit int, which
+  C99 refused, or C23's `auto` or GNU's `__auto_type`, whose type is the initializer's. So do:
+  - two storage classes, or one written twice (`fast_cc_storage_class`);
+  - `register` or `auto` at file scope;
+  - a parameter's storage class other than `register`, and a member's or a type name's;
+  - a `for`'s `static`, `extern` or `typedef` declaration;
+  - `inline` or `_Noreturn` on anything but a function.
+
+  At main `f74b0b28` each compiled. Under `-std=c23` `auto x = 1.5;` was an `int`; `for (static int i = 0; …)` made
+  `i` automatic; `__auto_type` after `_Alignas` compiled wrongly; and `__private_extern__ int x;` declared an `int`
+  named `__private_extern__`, then a default `x` where the full pipeline's is hidden.
+- **Raw string literals and a directive's rest (#3600, #3603):** where the mode has raw string literals (GNU's from
+  C99, as the full pipeline's `pp_raw_strings` has them), a unit with one leaves. The scalar lexer leaves at a raw
+  prefix with its `"`; the windowed lexer hands such a run to it; and the scan of a skipped group decides, one literal
+  at a time, each line where an `R` comes right before a `"`, so that `"R"` stays an ordinary string. The rest of a
+  directive's line that the direct path doesn't lex (`fast_pp_skip_to_eol`) is lexed for its literals and comments: a
+  `/*` in a literal starts no comment, and a literal the line's end cuts leaves, as clang warns of one. At main
+  `20f3573e`, `#pragma message("/* look")` and the code after it compiled to an object with no symbols. A
+  `#pragma message` leaves, as clang warns of its text.
+- **musl's inline assembly (#3592's step 6b):** an asm statement of two shapes. One is musl's `syscall`: an `"=a"`
+  output; inputs `"a"`, `"D"`, `"S"` and `"d"`, or `"r"` of a local register variable; clobbers `rcx`, `r11`,
+  `memory` and `cc`. The other is its thread pointer, `mov %%fs:0,%0` with an `"=r"` or `"=a"` output
+  (`fast_cc_asm_statement`). Each input is evaluated into a slot of its own and loaded into its register just before
+  the instruction, and the output is stored from `rax`. A local register variable is a `register` 64-bit integer or
+  pointer labelled with a register a function may clobber (`rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8` to `r11`); it lives
+  in its slot, and its register holds it only as an input. Any other template, operand, constraint, clobber or label
+  leaves, and so does an input in a clobbered register or one register given twice, as clang refuses those.
+- **musl's atomics (#3592's step 6c):** the thirteen shapes of `arch/x86_64/atomic_arch.h` (`a_cas` and `a_cas_p`'s
+  `lock ; cmpxchg`, `a_swap`'s `xchg`, `a_fetch_add`'s `lock ; xadd`, `a_and` and `a_or` in 32 and 64 bits, `a_inc`,
+  `a_dec`, `a_store`'s `mov` and `lock ; orl $0,(%%rsp)`, `a_barrier`'s empty template, `a_spin`'s `pause`, `a_crash`'s
+  `hlt`, `a_ctz_64`'s `bsf` and `a_clz_64`'s `bsr ; xor $63`), and the empty templates of `explicit_bzero` (`"r"`) and
+  `__libc_start_main` (`"+r"`), each with its exact operands (`fast_cc_asm_atomic`). A memory operand is `*p` or
+  `*(T *)p` of a pointer local, whose size, 4 or 8 bytes, is the operation's; its address is loaded into `rdx`, the
+  register operand into `rax` (`cmpxchg`'s source into `rcx`), and a register output is stored at its own size after the
+  instruction. Another constraint or order, sizes that differ, another clobber than `memory`, or `"=m"` of anything but
+  `*p` leaves. 58 more of musl's units take the direct path in each mode (1,100 of 1,336).
+- **Dead arms (#3592's step 6d):** a `?:` whose condition folds to an integer constant, an `&&` or `||` whose constant
+  left side decides it, and an `if` whose condition folds have a dead side, which is checked as a `sizeof` operand is
+  (`eval_only`): no code, no symbol reference, a call's argument count and conversions checked but not its argument
+  types. The live arm's value is an rvalue in the common type, never a constant (`1 ? 0 : x` is no null pointer
+  constant), and a decided `&&` or `||` is 0 or 1 in a register. A dead `if` branch is checked so
+  (`FastCCState.dead`) only when `fast_cc_dead_simple` finds blocks, `if`s and expression statements in it; a
+  declaration, a jump, a loop, a switch, a label or an asm statement compiles it with code as before. musl's `isnan`,
+  `signbit` and `fpclassify` of a `float` or `double`, and its `FORCE_EVAL`, have a `long double` side; 51 more of its
+  units take the direct path in each mode (1,151 of 1,336), and musl's ctype macros (`0 ? isdigit(a) :
+  ...`) no longer reference the functions. Without code no value holds a register: `fval_release` frees none in
+  `eval_only`, where a `sizeof` operand's call freed `rax` under a live value (#3616).
+- **Function names and `HUGE_VAL` (#3618, #3592):** `__func__` and `__FUNCTION__` are the function's name, told apart
+  from `__PRETTY_FUNCTION__` by its identifier (one token kind holds all three). `__builtin_huge_val()` and
+  `__builtin_huge_valf()`, glibc's `HUGE_VAL` and `HUGE_VALF`, fold to infinities as `__builtin_inf()` does.
+- **`__PRETTY_FUNCTION__` (#3592, `c_direct_pretty.c`):** the signature as clang prints it in C, made from the
+  definition's tokens at the function's first use of it and kept for the rest of the function: the return and
+  parameter types as written (typedef names kept), parameters adjusted (an array to a pointer to its element with its
+  brackets' qualifiers, a function to a pointer, `va_list` to `struct __va_list_tag *`), a declarator's parentheses
+  kept, `(void)` and `()` as clang has them, no storage class or attribute: `void (*f(int, void (*)(int)))(int)`. A
+  declarator is read from its name outward by its parentheses' levels and a type printed by a stack of frames, since the
+  direct path has no recursion. What it can't print as clang does, or what the full pipeline prints otherwise (a
+  parameter's redundant parentheses, `()` after an earlier declaration, a parenthesized name), leaves.
+- **glibc's `assert` (#3592):** in GNU's modes it is a statement expression, `((void) sizeof ((e) ? 1 : 0),
+  __extension__ ({ if (e) ; else __assert_fail (...); }))`, and SQLite's `ALWAYS` and `NEVER` put one in an expression.
+  The direct path compiles no statement in an expression, so that shape alone is rewritten in place, where the
+  expression compiler or a dead branch's scan meets its `__extension__ ({`, as the conditional expression of as many
+  tokens that it computes: `__extension__ ((e) ? (void) 0 : __assert_fail (...))`. Any other statement expression
+  leaves. `__builtin_ceil`, `__builtin_floor` and their float forms are computed inline as the full pipeline's helper
+  computes them, on the bits: no library reference, no flag but a signaling NaN's, DAZ honored. A body nests up to 256
+  statement frames (`BUSTER_FSTMT_FRAMES`); an `else if` takes one. SQLite's `shell.c` takes the direct path with
+  these: 36.7 ms to 6.5 ms on the 9700X.
+- **Fail-closed fallback (`--no-direct` / `BUSTER_NO_DIRECT`):** any diagnostic, warning-sensitive construct, or
+  unsupported flag/extension bails out silently without writing output so `c_checker_driver.c` runs the full pipeline.
+
+What one core can still gain there, and how one unit takes every core it is given, is
+[the direct path's redesign](direct-path-redesign.md): its budget, its three changes and their gates, with the front's
+text work prototyped on lanes.
+
+### 9700X measurements
+
+Measured on the Ryzen 7 9700X (`benchpress`, locked via `exclusive.sh`, `0` strays) on the frozen `sqlite3.c` corpus
+(`9,507,037` bytes, `-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE`);
+raw logs in
+[buster-performance](https://github.com/buster14a/buster-performance/tree/468a702f64f64b450486eefb793a6653c4afb341/docs/measurements/direct-vector-2850-2026-11-24):
+
+| Metric | `main` (`--no-direct`) | `c_direct` | Change |
+| --- | ---: | ---: | ---: |
+| 1-core `allcore` (tmpfs) | 83.75 MB/s (113.46 ms) | **512.18 MB/s** (18.38 ms) | **6.12x faster** |
+| 8-core `allcore` (tmpfs) | 340.91 MB/s (219.73 ms) | **3,224.10 MB/s** (23.57 ms) | **9.46x faster (+2.88 GB/s)** |
+| 8-core `allcore` (BTRFS disk) | 340.91 MB/s | **2,683.62 MB/s** (28.28 ms) | **7.87x faster (+2.34 GB/s)** |
+| 1-core `measure-compile` (CPU 2, median of 7) | 112.81 ms (`tcc` 42.44 ms, `clang -O0` 572.05 ms, `gcc -O0` 1,938.60 ms) | **19.13 ms** | **5.90x vs main, 2.22x vs `tcc`, 29.9x vs `clang -O0`, 101.3x vs `gcc -O0`** |
+| User instructions (`instructions:u`) | 1,273.04 M | **230.89 M** (322.8 / tok) | **5.51x fewer** |
+| User / kernel cycles (`cycles:u` / `cycles:k`) | 547.87 M / 73.38 M | **91.53 M / 9.95 M** | **5.99x / 7.37x fewer** |
+| L1D / L1I load misses (`:u`) | 18.63 M / 2.17 M | **0.54 M / 0.76 M** | **34.43x / 2.85x fewer** |
+| Peak RSS (1c / 8c) | 240.6 / 188.8 MiB | **38.0 / 29.5 MiB** | **6.3x / 6.4x less** |
+| Object size (`.o`) | 2,061,432 B | **2,056,840 B** | **-0.22%** (`one.w0.o == eight.w7.o`) |
+| Generated code (`speedtest1 --size 20 --memdb`) | 0.403 s (`clang -O0` 0.559 s) | **0.513 s** | **8.2% faster than `clang -O0`** |
+
+### The front's profile and redesign (2026-11-25)
+
+Where the direct path's time goes on the same unit, and what the window lexer, the masks' skipper, an expansion's
+tokens emitted in one loop, long identifiers through the cache and two copies removed from the parser changed; the profile, every step's readings, the scripts and what was measured and not kept
+are in
+[buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-speed-2850-2026-11-24).
+
+| 9700X, `sqlite3.c`, CPU 2 | main `1c5287c3` | this | |
+| --- | ---: | ---: | ---: |
+| the product's `-c`, wall (21 rotated runs) | 18.71 ms | **17.40 ms** | -7.0% |
+| user cycles | 92.5 M | **85.3 M** | -7.8% |
+| mispredicted branches | 1.082 M | **0.962 M** | -11.1% |
+| user instructions | 231.3 M | 229.5 M | -0.8% |
+| lexing and preprocessing (the harness's stage) | 8.41 ms | **7.34 ms** | -12.8% |
+| parsing and generating code | 9.15 ms | 9.26 ms | |
+| object | `ff67ee92...` | the same | |
+
+- **The profile is flat.** On main the pipeline's slots were 28% retired ops, 43% without an op from the front end, 14%
+  flushed after mispredicted branches and 14% backend stalls; the hottest function had 23% of the cycles and the
+  twelfth 2%. A token costs about 330 instructions and 1.5 mispredicted branches, through code of about 100 KB.
+- **What did not pay,** measured: a profile-guided build of the unit (-4.4%, all of it in the code generator, and the
+  ceiling of what placing its code can give; `BUSTER_PGO=1` with `BUSTER_PGO_CORPUS` builds it so, #3582); `-O2`,
+  `-Os`, alignment and inlining flags (nothing); copying a value a field at a time so that no load waits on a store
+  (360 K fewer such loads, 1.2% slower: they are not on the critical path); directive lines lexed inside the window (a
+  third of the windows, the same time).
+- **What is left in the front,** by its share of the compile's cycles: the emitter with its identifier lookups
+  (13.2%), the window's lexer (8.3%), the expansion engine (5.1%), the directives' and arguments' reader (4.3%), the
+  skipper (2.5%), interning new names (2.2%). The code generator's stage reads 1% slower here than on main although
+  its source is the same but for the specifiers: its code lands at other addresses, and its time follows by that much
+  between any two builds.
+
+### Integer tables, inline functions and switches
+
+The lexer decodes eight comma-separated decimal literals together. The static initializer writes runs of 16 integer
+elements and preserves each literal's signedness when widening it to 64 bits. Expressions and designators resume at the
+first unconsumed token. A two-level bitmap visits reachable inline bodies in their original emission order. Switch
+cases are hashed by value, and leaving a function releases its local symbol slots.
+
+The preprocessor checks the current binding of a macro used as a `(void)` cast before simplifying a disabled assert.
+It elides a complete expression statement only at a known statement boundary. In a comma or conditional expression
+it emits the void value. The direct ELF writer reuses an existing output file and truncates it to the new object size.
+
+On the Ryzen 7 9700X these changes cut a fresh SQLite compile from 17.95 to 17.13 ms, a 4,000-function inline chain
+from 8.90 to 1.64 ms, and a 4,000-case switch from 2.70 to 1.14 ms. A unit with 50,000 locals stayed on the direct
+path and fell from 52.16 to 4.58 ms. [Head-to-head measurements and macro probes](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-integrated-9700x-2026-11-25)
+
+### A small unit's start (2026-11-25, #3592)
+
+The profile above is one large unit's. A build is many small units, a process each, and measured that way at main
+`56490ed9` the direct path's cost was not in its tokens
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-reach-fixed-cost-2026-11-25)):
+
+- **Huge pages.** The arenas' 55 tables each start in a region of their own, and a small unit writes the first page
+  of each. Under transparent huge pages the kernel cleared 2 MB for most of the mapping's 2 MB regions: a
+  one-function unit took 0.76 ms, 3.49 M of its 4.20 M cycles the kernel's (`clear_page_erms` was 37.6% of the
+  process's samples).
+- **Tables written at hashed places.** With base pages the same unit still took 359 page faults, where a static
+  `return 0` takes 27: the predefines' 400 names touched nearly every page of the 384 KB identifier cache and of
+  the 160 KB hash table.
+
+What changed:
+
+- **A unit whose main file is under 1 MiB takes base pages** for both arenas (`c_direct_unit_is_small`,
+  `BUSTER_FDIRECT_LARGE_UNIT_BYTES`). A larger one takes the pages the host gives, as before: for `sqlite3.c` huge
+  pages are worth 2% (17.68 against 17.98 ms).
+- **Its identifier tables start small and grow with the names:** the hash table at 64 groups (it always grew), the
+  cache at 2,048 slots. The cache grows four times as large once the names are four times its slots, into a new
+  block of the arena, each slot moved to its hash's place (`fast_ident_cache_grow`). A large unit starts with the
+  full tables. (Since #3703's step 3 the two are one table of name slots: 2,048 buckets of two slots for a small
+  unit, 128 KB whose pages are asked for in one call, since a slot is read before it is written and a page that is
+  read first faults twice; doubled into a new block where the names reach five eighths of the slots
+  (`fast_ident_grow`); and 32,768 buckets, 2 MB, for a large one.)
+
+| 9700X, a process a unit, CPU 2, 21 rotated runs | main `56490ed9` | this | |
+| --- | ---: | ---: | ---: |
+| one function | 0.76 ms, 3.49 M kernel cycles | **0.27 ms**, 0.79 M | 2.8 times |
+| `stdio.h` and a `printf` | 1.19 ms | **0.68 ms** | 1.75 times |
+| six standard headers and a `main` | 1.82 ms | **1.33 ms** | 1.37 times |
+| musl's `wcwidth.c` | 0.99 ms | **0.47 ms** | 2.1 times |
+| `sqlite3.c` | 17.58 ms | 17.61 ms | |
+| musl's 1,336 units by `-std=gnu99`, 663 of them direct | 1,789.3 ms | **1,534.9 ms** | -14.2% |
+| Lua's 34 units without its warning options, 29 of them direct | 85.61 ms | **80.91 ms** | -5.5% |
+
+- Every object is the same: the units above, and the 7,556 units of the record's corpus (1,892 of them the direct
+  path's).
+- `sqlite3.c`'s lexing and preprocessing stage reads 7.324 ms against main's 7.346, and 7.319 and 7.334 in two
+  copies of main whose code is placed differently. An earlier build of the change, the same but for a constant
+  the unit never reads, read 7.453: a build's placement moves that stage by more than this change does.
+- Lua's units pay for their base pages in user cycles (285.5 M to 290.9 M) and gain more in the kernel (187.5 M to
+  156.4 M). A unit of that size would rather have one huge page than hundreds of base pages or eleven huge ones,
+  which needs the tables' first pages together: not done.
+- What a small unit still pays is #3592's: the process's own start (0.10 ms of the 0.27), the predefines lexed in
+  every process, a header's system calls, and the options and constructs that keep a build's units off the direct
+  path altogether (`-Wall`, `-g`; a strict `-std=` takes it since #3592's step 4, and `-MD` and its kin since its
+  dependency files below).
+
+### The kernel's cycles (2026-11-25, #3586)
+
+At main `20f3573e` the kernel took 9.3 M cycles of a `-c sqlite3.c` process's 90 M on the 9700X
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-kernel-3586-2026-11-25)).
+By `perf record -g`: the huge pages' first touch 21%, the `munmap` of each source file and header as it ended 14%,
+the object's `writev` 14%, RCU's frees 8%, the files' `mmap` 6%, the include search's path walks 8%. A compile made
+1,729 system calls: 614 `access` (401 found nothing), and an open, a map and an unmap for each of 216 includes of 155
+files, since a header with no guard (`<stddef.h>`, `<bits/mathcalls.h>`) was mapped again at each include.
+
+What changed:
+
+- **A file's mapping is kept for the compile.** Its path and mapping are a record in the persistent arena
+  (`FastFileRecord`), found from the guard table's entry: a header included again is pushed from its mapping with
+  no system call, and no file is unmapped as it ends. `fast_pp_release_files` unmaps them and closes the search
+  directories' descriptors when the compile bails out (the full pipeline runs next in the process) or its caller
+  releases its memory; a terminal command leaves them to its exit, as it leaves its arenas.
+- **A name is looked up from its directory's descriptor:** each search directory is opened (`O_PATH`) by its first
+  search, and one `openat` walks the name alone and gives the descriptor the file is mapped from, where `access`
+  and then `open` each walked the whole path.
+
+| 9700X, a process a unit, CPU 2, 31 rotated runs | main | this | kernel cycles, CPU 2 with the exit's teardown |
+| --- | ---: | ---: | ---: |
+| one function | 0.30 ms | 0.29 ms | 1.84 M to 1.80 M |
+| `stdio.h` and a `printf` | 0.65 ms | **0.58 ms** | 2.57 M to 2.27 M |
+| seven standard headers and a `main` | 1.66 ms | **1.42 ms** | 4.35 M to 3.18 M |
+| musl's `wcwidth.c` | 0.39 ms | 0.37 ms | 2.04 M to 1.99 M |
+| `sqlite3.c` | 16.64 ms | **16.16 ms** | 11.62 M to 9.88 M |
+
+- The process's own kernel cycles on `sqlite3.c` fell 22%, 10.02 M to 7.81 M, and the CPU's 15%: the kernel
+  cycles counted on the CPU include the teardown the exit helper makes after the process (#1444), where the
+  unmapping still happens. A compile makes 1,051 system calls. Every object is the same, on these units and on the
+  record's 7,556 units (1,860 of them the direct path's).
+- `FastPP` is still cleared by `fast_pp_init`. Left to the arena's zero pages, a unit took more faults
+  (`stdio.h`'s 188 became 216): the guard and missing-path tables are read before they are written, two faults a
+  page. The record is why the guard entry stays 16 bytes: in the entry, the mapping made `FastPP` 8 pages larger.
+- **Not done: the arenas' clearing**, now a third of the kernel's cycles on `sqlite3.c`. The arena's tables have
+  capacities for any unit, and each is written from its start: `sqlite3.c` writes 8.2 MB of a 22.4 MB extent, but
+  touches all eleven of its 2 MB regions, so the kernel clears 22 MB. Simulated on that page map, no order of the
+  42 tables touches fewer than nine regions; only tables sized by what a unit writes, growing when full, would clear
+  about the 8 MB used.
+
+### A declaration's symbols (2026-11-25, #3595)
+
+The direct path's code is its own. A unit's symbols, though, must be the full pipeline's: their names, bindings,
+visibilities and which of them are defined. At main `f74b0b28` they weren't, in valid programs:
+
+- `-O1` and up, glibc's `extern inline` bodies were emitted, so two objects that include `<stdlib.h>` didn't link;
+- `__REDIRECT`'s labels (`""` and the name) were read as their first literal, so `scanf` and the 64-bit file
+  functions named their legacy symbols;
+- Lua's `visibility("internal")` was default rather than hidden.
+
+The direct path now gives those symbols as the full pipeline does:
+
+- **Inline definitions with external linkage** wait for the unit's end (`fast_cc_decide_inline_definitions`), which
+  reads all the function's declarations (`FastSym.inline_rules`). By GNU's rules (a declaration with `gnu_inline`), an
+  `extern inline` definition is emitted only beside a plain `inline` declaration. By C99's, a plain `inline` one is
+  emitted only beside a file-scope declaration without `inline` or with `extern`, called or not. Otherwise a call names
+  the external function. `-fgnu89-inline` keeps a unit off the direct path.
+- **An asm label is its literals joined**, as clang joins them.
+- **A later file-scope declaration's weak, visibility and label join its symbol's** (`fast_cc_join_declaration`).
+  `internal` is hidden, as clang emits it, and an explicit `default` overrides an earlier `hidden`.
+- **A block's declaration of a function or `extern` object** names the file-scope declaration it sees.
+- **Anything else leaves the direct path:** two visibilities or labels that differ, an attribute added after the
+  symbol's first use, a block declaration with nothing visible to name, and an operand the full pipeline refuses or
+  warns about. That last covers an empty label, an unknown visibility, one on a typedef, and a literal with an
+  encoding prefix or a numeric escape, which the lexer marks (`FastPP.lit_coded`).
+
+**Checked:** every unit of the corpus the direct path takes, compared by its symbols with `--no-direct`'s. What
+differs is only what this section doesn't claim:
+
+- objects initialized to zero in `.data` rather than `.bss`;
+- undefined references that only one side's code makes;
+- unused static functions kept.
+
+### The code generator's common cases (2026-11-25, #3581)
+
+The code generator was half of `sqlite3.c`'s compile and had had no redesign. A census of what its branches decide
+came first; the census, every step's readings and the scripts are in
+[buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-generator-3581-2026-11-25).
+
+| 9700X, `sqlite3.c`, CPU 2 | main `09c3b79b` | this | |
+| --- | ---: | ---: | ---: |
+| the product's `-c`, wall (21 rotated runs) | 16.44 ms | **15.57 ms** | -5.3% |
+| user cycles | 81.3 M | **76.6 M** | -5.8% |
+| user instructions | 220.6 M | **205.5 M** | -6.8% |
+| parsing and generating code (the harness's stage, medians of three placements, main `20f3573e`) | 8.61 ms | **7.95 ms** | -7.7% |
+| object | `f558aaf5...` | the same | |
+
+- **The census.** 46,973 expressions of 7.5 tokens; 85% of their identifiers are locals. Their cost is a long tail of
+  shapes: the 120 most common hold 59% of the expressions and about a quarter of their time, so selecting code by an
+  expression's whole shape (the smallest form of "typed and selected in rounds") was not built. What is common is a
+  value's case: 82,000 of `fval_convert`'s 116,000 calls are to the value's own type, 43,000 of `fval_to_gp`'s 130,000
+  take a register, 50,000 of `fval_spill_one`'s 61,000 have nothing to spill, half of the implicit conversions have no
+  pointer to check, `fval_flush_flags` finds flags 7 times in 30,000, and half of the declarators and most specifier
+  lists are one name or one keyword.
+- **What changed.** Those cases are answered inline, in a few ops, by the functions' names; the full functions, out of
+  line, take the rest. A quarter of `fval_convert`'s and `fval_to_gp`'s retired ops had been their entries and exits:
+  their rare cases made each of them save every register it might use on every call. `fval_to_gp`'s loads have a
+  lean function of their own. Every object of the 6,201-unit corpus is unchanged.
+- **What is left:** `fast_cc_expr`'s token loop (12.7% of the compile's ops), the statement loop (6.7%),
+  `fval_emit_call`'s four passes over its arguments (4.5%), and 940 K mispredicted branches, most of them on a
+  token's or a value's kind. Splitting `fast_expr_reduce_top` the same way measured nothing and was dropped.
+
+### Macro calls and directives in bulk (2026-11-25, #3584)
+
+After the window lexer, a directive's line and a function-like macro call's arguments were still read a token at a
+time (`fast_pp_read_tok`, 94,010 calls a compile of `sqlite3.c`), each call scanned its macro's body for the
+parameters to prescan (134,015 iterations), and a body was substituted a token at a time
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-bulk-3584-2026-11-25)).
+Now:
+
+- **A stretch of the window converts in bulk** (`fast_pp_window_convert`), sixteen tokens a step. Each token's end
+  comes from its start and length; a string's length is in the window now, where a byte holds it. The space before
+  a token is its start against the end before it, so no gap is scanned. Kinds and flags are made in registers, and a
+  loop visits the identifiers and literals. `fast_pp_window_limit` stops it before a token it can't take whole: one
+  the window left to `fast_lex_one`, a string past 255 bytes, a number that goes on past its run.
+- **A directive's line** (`fast_pp_read_line`): a `#define`'s parameters and body, an `#if`'s expression.
+- **A call's arguments** come from the window (`fast_pp_window_args`) or from the expansion frame on top
+  (`fast_pp_frame_args`). The `)` and the separating commas are found from the kinds as bits, with a prefix sum of the
+  parentheses' depth only where a `(` comes before the first `)`. A call across a window's end, or from an expansion
+  that ends before its `)`, is still read a token at a time.
+- **At `#define`** the body's plain parameters are listed (the prescan list), and for a body without `#` and `##`,
+  where each name stands: a call prescans from the list and substitutes by copies.
+
+| 9700X, `sqlite3.c`, CPU 2 | main `dced4e6b` | this | |
+| --- | ---: | ---: | ---: |
+| the product's `-c`, wall (21 rotated runs) | 16.450 ms | **16.210 ms** | -1.5% |
+| user cycles | 81.33 M | **80.03 M** | -1.6% |
+| user instructions | 220.05 M | **210.74 M** | -4.2% |
+| lexing and preprocessing (the harness's stage at main `20f3573e`, median of three code placements) | 6.953 ms | **6.756 ms** | -2.8% |
+| object | `f558aaf5...` | the same | |
+
+- **Measured and not kept:** the drain's loop over an expansion frame's tokens eight a step (frames are short and stop
+  at the next macro's name: slower than the token loop), and a `#define`'s body tokens all written again whole so
+  that no load waits on the first token's one-byte flag store (0.04 ms slower). Arguments from expansion frames in
+  bulk measured neutral, with fewer instructions.
+- **Checked:** the 7,556-unit corpus gives the same objects (1,860 of its units the direct path's). `test-direct` lays
+  out its macro calls and directives at every offset of a block, puts a call at each place across a window's end, and
+  checks `__LINE__` after calls and directives over lines. A round of single-line faults in the change fails it but
+  for four equivalent ones.
+
+### Dependency files (2026-11-25, #3592)
+
+`-MD`, `-MMD`, `-MF`, `-MT`, `-MQ` and `-MP` take the direct path, with the rule the full pipeline writes. The direct
+path records the files a unit reads, and the driver makes the rule from those records with the full pipeline's code
+(`dependency_prepare`), before the object is written, and publishes it after (`dependency_publish`). `-M` and `-MM`
+alone don't compile.
+
+- **A record a file**, by its device and inode, under the first path it was read by, in the order of the first
+  readings, as the full pipeline's `pp_dependency_observe` keeps them. The main file's isn't listed. An include that
+  its guard or `#pragma once` skips is a reading too (the guard entry keeps the file's record), and so is a
+  `__has_include` that finds a file. `fast_pp_dependency_find` compares eight records' devices and inodes a step.
+- **A system header's record** is one whose every reading was a system header's. A reading is as much a system
+  header's as the directory the search found it in and its includer are. `#pragma GCC system_header` makes the rest of
+  a header, and the header in its later inclusions, a system header's; in the main file it is ignored, as clang and the
+  full pipeline ignore it. The `--predefines` file is a system header, and an `-include` file is one when the search
+  found it in a system directory.
+- **`__has_include` and `__has_include_next` are defined** to `#ifdef`, `#ifndef`, `#elifdef`, `#elifndef` and
+  `defined`, as clang's builtin macros are. glibc's `<bits/statx.h>` and `<bits/unistd_ext.h>` test them, and include
+  `<linux/stat.h>` and `<linux/close_range.h>` where they are defined. The direct path read other headers than clang in
+  every unit with `_GNU_SOURCE` that includes `<sys/stat.h>` or `<unistd.h>`, `sqlite3.c` among them; their objects
+  are the same either way.
+- **What leaves** in a unit that collects records, where its records could differ from the full pipeline's:
+  - a `__has_include` that finds a directory, or names a macro (#3608);
+  - a line marker's or `#line`'s file name;
+  - more than 4,096 files;
+  - a rule the driver can't make, before any object is written.
+
+  `-H` keeps a unit off the direct path, which doesn't print its list of headers (#3612).
+
+The full pipeline keeps a path's system header level from that path's first lookup, where clang takes each lookup's
+(#3613). There the direct path's `-MMD` rule is clang's, and lists a header the full pipeline's leaves out.
+
+### The predefines (2026-11-27, #3592)
+
+A one-function unit spent 0.050 ms of its 0.229 ms on the predefines, measured as the corpus's 473 lines against an
+empty `--predefines` file
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-predefines-3592-2026-11-27)).
+The 258 decimal `#define`s already went through `fast_pp_decimal_defines`. The other 229 took the directive reader, a
+line-mode window each, and glibc's `strtod` read the 20 floating literals at their definitions.
+
+(Since [#3703](https://github.com/buster14a/buster/issues/3703)'s step 3b the predefines' definitions wait for their
+names' first use, and the batch below is gone: [the redesign's page](direct-path-redesign.md#step-3b-as-built).)
+
+- **One-token bodies in a batch** (`fast_pp_simple_defines`, which replaces the decimal batch): consecutive
+  `#define NAME BODY` lines whose body is one token. That is a decimal, another number (hex, octal, suffixed, past 2^32,
+  floating), an identifier or keyword, or a string without a prefix or an escape. The token is made by the lexer
+  functions `fast_pp_window_convert` uses, and its fast mode by `fast_pp_one_token_mode`, which the reader shares. A
+  line whose token doesn't end at the newline, a name defined before, a builtin's name and a predefined `__STDC` macro
+  go to the reader before anything is interned. Of the corpus's 473 lines, 409 take the batch and 65 the reader.
+- **A predefined macro's floating literal is read where it is first emitted** (`fast_float_read` from
+  `fast_pp_emit_soa`). Its token keeps its text and a data of `BUSTER_FFLOAT_UNREAD` until then, so a range check the
+  full pipeline makes at a use is made at the use. Every other floating literal is still read as it is lexed.
+- **Measured and not kept:** the predefines' directive lines lexed by `fast_lex_one` instead of a window a line, 2.7%
+  of the one-function unit's instructions. And the arena's tables each sized to what the unit writes, which touched 41
+  pages instead of 46 and moved neither faults nor time: a small unit's pages are the predefines' data (#3586).
+
+| 9700X, CPU 2, a process a unit, rotated rounds | main `7e28b4ed` | this | |
+| --- | ---: | ---: | ---: |
+| one function, wall (11 rounds of 100) | 0.2192 ms | **0.2033 ms** | -7.3% |
+| its user instructions | 741 K | **532 K** | -28% |
+| musl's `wcwidth.c` | 0.3333 ms | **0.3146 ms** | -5.6% |
+| `stdio.h` and a `printf` | 0.5254 ms | **0.5035 ms** | -4.2% |
+| seven standard headers and a `main` | 1.4182 ms | **1.3810 ms** | -2.6% |
+| musl's 1,336 units by `-std=c99`, 1,001 of them direct (5 rounds) | 1,183.4 ms | **1,163.0 ms** | -1.7% |
+| Lua's 34 units, 18 of them direct (7 rounds) | 116.3 ms | **115.2 ms** | -0.9% |
+| `sqlite3.c`, user instructions | 212.049 M | 212.055 M | +0.003% |
+
+- **Checked:** every object is the same. That covers the units above and the corpus's 7,767 runs (2,548 of them
+  the direct path's) by status, diagnostics, object and path. `test-direct` defines each one-token form, defines
+  each again the same and differently, and leaves to the reader two blanks, a comment, a blank after the token, an
+  escaped string and a character constant. It reads predefined floats where they are used, and leaves an unused
+  `F16` literal quiet and a used one to the full pipeline.
+- What a small unit still pays for its predefines is interning their names, their macros' records and the pages
+  those take: about 20 faults.
+
 ## Related
 
 - [#2850](https://github.com/buster14a/buster/issues/2850): the design, its
   steps' claims and results.
+- [The direct path's redesign](direct-path-redesign.md): where `c_direct`'s
+  cycles go, what one core can reach, and a unit on every core.
 - [The node machine](node-machine.md) (#2524): the shadow this runs in, T's
   rules and columns, and the machine's own front.
 - [The all-core path](all-core-path.md) (#2536): the windows.

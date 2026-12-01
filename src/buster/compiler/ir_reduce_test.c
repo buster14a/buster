@@ -164,7 +164,7 @@ static bool ir_reduce_test_roundtrip(const IrFunction* function, Arena* output, 
     valid = valid && text != NULL && fseek(file, 0, SEEK_SET) == 0 && fread(text, 1, (uint64_t)size, file) == (uint64_t)size;
     if (valid)
     {
-        const IrParseResult parsed = ir_parse_scalar((String8){ .pointer = text, .length = (uint64_t)size }, output, scratch, result);
+        const IrParseResult parsed = ir_parse((String8){ .pointer = text, .length = (uint64_t)size }, output, scratch, result);
         valid = parsed.error == IR_PARSE_OK && parsed.consumed == (uint64_t)size;
     }
     if (file != NULL)
@@ -362,6 +362,62 @@ static void ir_reduce_test_contracts(IrReduceTest* test)
     arena_release(&input);
 }
 
+static void ir_reduce_test_identity_scratch(IrReduceTest* test, uint32_t blocks)
+{
+    const uint32_t rows = 16 * blocks;
+    Arena input = arena_reserve(1u << 22);
+    Arena output = arena_reserve(1u << 22);
+    const uint64_t capacity = 1u << 20;
+    uint8_t* bytes = arena_push(&input, capacity, 64);
+    const IrSizes sizes = { .block_count = blocks, .instruction_count = rows };
+    IrFunction source = { 0 };
+    const bool ready = bytes != NULL && output.base != NULL && ir_create(&input, &sizes, &source) == IR_OK;
+    ir_reduce_test_expect(test, ready, "identity rebuild scratch fixture allocates");
+    if (ready)
+    {
+        memset(source.op, IR_UNDEF, rows);
+        memset(source.type, IR_I32, rows);
+        for (uint32_t b = 0; b < blocks; b += 1)
+        {
+            const uint32_t last = (b + 1) * 16 - 1;
+            source.block_offsets[b + 1] = last + 1;
+            source.op[last] = b + 1 == blocks ? IR_RET : IR_BR;
+            source.type[last] = IR_VOID;
+            source.a[last] = b + 1 == blocks ? BUSTER_IR_NONE : b + 1;
+        }
+        const IrRebuildPlan explicit_identity = { 0 };
+        Arena mapped = { .base = bytes, .capacity = capacity };
+        IrFunction control_copy = { 0 };
+        const IrCheck control = ir_rebuild(&source, &explicit_identity, &output, &mapped, &control_copy);
+        const uint64_t saved = sizeof(uint32_t) * (rows + blocks);
+        ir_reduce_test_expect(test, control.error == IR_OK && mapped.peak > saved, "explicit identity builds both maps");
+        if (control.error == IR_OK && mapped.peak > saved)
+        {
+            Arena tight = { .base = bytes, .capacity = mapped.peak - saved };
+            IrFunction copy = { 0 };
+            const IrCheck check = ir_rebuild(&source, NULL, &output, &tight, &copy);
+            ir_reduce_test_expect(test, check.error == IR_OK && tight.length == 0 && copy.op != source.op && copy.a != control_copy.a,
+                                  "null-plan rebuild fits without either map and owns its output columns");
+            if (check.error == IR_OK)
+            {
+                uint64_t lengths[2], hashes[2];
+                const uint8_t* expected = ir_reduce_key(&control_copy, &output, &lengths[0], &hashes[0]);
+                const uint8_t* actual = ir_reduce_key(&copy, &output, &lengths[1], &hashes[1]);
+                ir_reduce_test_expect(test, expected != NULL && actual != NULL && lengths[0] == lengths[1] && memcmp(expected, actual, lengths[0]) == 0,
+                                      "null and explicit identity rebuilds serialize to the same bytes");
+                const uint64_t mark = output.length;
+                const IrFunction before = copy;
+                tight.capacity = tight.peak - 1;
+                const IrCheck exhausted = ir_rebuild(&source, NULL, &output, &tight, &copy);
+                ir_reduce_test_expect(test, exhausted.error == IR_ERROR_MEMORY && output.length == mark && tight.length == 0 && memcmp(&before, &copy, sizeof(copy)) == 0,
+                                      "one byte below the new scratch peak restores both arenas and the published result");
+            }
+        }
+    }
+    arena_release(&output);
+    arena_release(&input);
+}
+
 static void ir_reduce_test_rebuild(IrReduceTest* test)
 {
     Arena input = arena_reserve(UINT64_C(1) << 22);
@@ -514,28 +570,35 @@ static void ir_reduce_test_cache(IrReduceTest* test)
     work.context = &mode;
     work.started = ir_reduce_milliseconds();
     IrFunction source = { 0 };
-    bool valid = ir_reduce_test_parse(ir_reduce_test_call, &input, &work.scratch, &source);
-    uint64_t length = 0;
-    uint64_t hash = 0;
-    uint8_t* key = valid ? ir_reduce_key(&source, &work.scratch, &length, &hash) : NULL;
-    uint8_t* forged = key != NULL ? arena_push(&work.cache, length, 1) : NULL;
-    valid = forged != NULL && length != 0;
-    IrReduceCache collision = { 0 };
+    IrReduceObservation observed = { 0 };
+    bool valid = ir_reduce_test_parse(ir_reduce_test_call, &input, &work.scratch, &source) &&
+                 ir_reduce_observe(&work, &source, &observed) && observed.status == IR_REDUCE_OBSERVED;
     if (valid)
     {
-        memcpy(forged, key, length);
-        forged[length - 1] ^= 1;
-        collision = (IrReduceCache){ .bytes = forged, .length = length, .hash = hash,
-            .observation = { .status = IR_REDUCE_OBSERVED, .failure = { .kind = 999 } } };
-        work.first = &collision;
-        arena_pop_to(&work.scratch, 0);
-        IrReduceObservation observed;
+        IrReduceCache* collision = work.root;
+        collision->bytes[collision->length - 1] ^= 1;
+        collision->observation.failure.kind = 999;
+        // Freeze the original cache budget: two 48-byte headers plus their keys, with the second header aligned.
+        const uint64_t capacity = work.cache.capacity;
+        const uint64_t first = 48 + collision->length;
+        const uint64_t alignment = _Alignof(IrReduceCache);
+        const uint64_t end = ((first + alignment - 1) & ~(alignment - 1)) + first;
+        work.cache.capacity = end - 1;
+        observed.failure.kind = 123;
+        valid = !ir_reduce_observe(&work, &source, &observed) && work.result.status == IR_REDUCE_CACHE_LIMIT &&
+                observed.failure.kind == 123 && work.result.predicates == 1 && work.cache.length == first && work.scratch.length == 0;
+        ir_reduce_test_expect(test, valid, "one byte short on a colliding key preserves the cache, scratch and observation");
+
+        work.cache.capacity = end;
+        work.result.status = IR_REDUCE_COMPLETE;
         valid = ir_reduce_observe(&work, &source, &observed) && observed.status == IR_REDUCE_OBSERVED &&
-                observed.failure.kind == 71 && work.result.predicates == 1 && work.result.cache_hits == 0;
+                observed.failure.kind == 71 && work.result.predicates == 2 && work.result.cache_hits == 0 && work.cache.length == end;
         ir_reduce_test_expect(test, valid, "a forced equal-hash/equal-length collision requires exact field bytes, not a hash alone");
-        valid = ir_reduce_observe(&work, &source, &observed) && observed.failure.kind == 71 &&
-                work.result.predicates == 1 && work.result.cache_hits == 1 && work.scratch.length == 0;
-        ir_reduce_test_expect(test, valid, "an exactly repeated candidate reuses its classified observation without another callback");
+        mode = 1;
+        valid = ir_reduce_observe(&work, &source, &observed) && observed.status == IR_REDUCE_OBSERVED && observed.failure.kind == 71 &&
+                work.result.predicates == 2 && work.result.cache_hits == 1 && work.cache.length == end && work.scratch.length == 0;
+        ir_reduce_test_expect(test, valid, "an exact hit beyond a collision uses the saved observation even in a full cache");
+        work.cache.capacity = capacity;
     }
     else
     {
@@ -642,6 +705,8 @@ static int run_ir_reduce_tests(int argc, char** argv)
     {
         IrReduceTest test = { .random = seed != 0 ? seed : UINT64_C(0xd153e733) };
         ir_reduce_test_rebuild(&test);
+        ir_reduce_test_identity_scratch(&test, 128);
+        ir_reduce_test_identity_scratch(&test, 1024);
         ir_reduce_test_lifetimes(&test);
         ir_reduce_test_metadata(&test);
         ir_reduce_test_ownership(&test);

@@ -344,8 +344,7 @@ static bool check_tag_enum_compatible(CheckInputReader* reader, const CheckTagFr
             const uint32_t at_name = new_name < parser->tokens.count ? new_name : frame->token;
             if (compatible)
             {
-                check_input_rare_claim(reader, &reader->tag_types[frame->token]);
-                reader->tag_types[frame->token] = earlier;
+                check_input_memo_set(reader, reader->tag_types, frame->token, earlier);
             }
             else if (differ < shorter)
             {
@@ -379,7 +378,7 @@ static uint32_t check_input_enum_value_spelling(const CheckConstantInput* job)
     uint32_t root = check_constant_range_root(job, job->first, job->end);
     for (uint32_t steps = 0; root >= job->first && root < job->end && steps < job->end - job->first; steps += 1)
     {
-        const uint32_t chosen = reader->selected_tokens != NULL ? reader->selected_tokens[root] : BUSTER_CHECK_NONE;
+        const uint32_t chosen = check_input_selection_at(reader, root);
         const uint32_t selected = chosen & ~CHECK_INPUT_SOURCE_SELECTION;
         if (chosen != BUSTER_CHECK_NONE && selected >= job->first && selected < job->end && selected != root)
         {
@@ -513,6 +512,19 @@ static bool check_input_enum_read(CheckInputReader* reader, CheckTagFrame* frame
                         report->type_spelling = check_input_enum_value_spelling(job);
                         report->note_kind = CHECK_INPUT_NOTE_NONE;
                         report->completion = i;
+                        type_report = reader->output->recovered_count;
+                        missing = check_input_recover_reports(reader, before);
+                        type_report = missing ? type_report : BUSTER_CHECK_NONE;
+                    }
+                    valid = false;
+                }
+                if (valid && (value.flags & BUSTER_CHECK_INVALID_RECORD_LAYOUT) != 0)
+                {
+                    const uint32_t before = reader->output->report_count;
+                    check_input_report_argument(reader, job->first, CHECK_INPUT_CONSTANT_EXPRESSION, CHECK_ARGUMENT_NOT_ICE);
+                    if (reader->output->report_count > before)
+                    {
+                        reader->output->reports[before].completion = i;
                         type_report = reader->output->recovered_count;
                         missing = check_input_recover_reports(reader, before);
                         type_report = missing ? type_report : BUSTER_CHECK_NONE;

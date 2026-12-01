@@ -36,7 +36,6 @@
 #ifndef BUSTER_C_CHECK_DATA_INCLUDED
 #define BUSTER_C_CHECK_DATA_INCLUDED
 #define BUSTER_CHECK_DATA_WITNESS_PARTS 8u
-#define BUSTER_CHECK_DATA_VECTOR_BOUNDARIES 65536u
 
 #include <float.h>
 #include <limits.h>
@@ -61,6 +60,11 @@ struct CheckDataObject
     bool optional;
     // Declaration alignment is separate from the ordinary compatible type. Zero keeps its natural alignment.
     uint8_t alignment_log2;
+    // Its initializer's live parts (check_initializer_live's marks, a byte a part, null for none, and how many), which the
+    // preparation found (check_initializer_references_live) and the plan reads (#3393), where `live_kept`.
+    bool live_kept;
+    const uint8_t* live_parts;
+    uint32_t live_count;
 };
 
 typedef enum CheckDataStatus
@@ -127,66 +131,275 @@ static bool check_data_emit(const TypeTable* types, const CheckStream* stream, c
 
 #include "c_check_constant_bytes.c"
 
-static CheckDataStatus check_data_plan_scalar(const TypeTable* types, const CheckStream* stream, const CheckDataObject* object,
-                                             const SymbolId* object_symbols, uint32_t object_count, const Link* link, CheckDataScalar* plan)
+// What a scalar's plan takes from its type alone (check_data_plan_scalar's): its kind, width and size, or the status
+// that refuses it. An initializer's parts of one type share it (#3393: a table's thousands of elements had it found
+// again each).
+typedef struct CheckDataScalarShape CheckDataScalarShape;
+struct CheckDataScalarShape
 {
-    *plan = (CheckDataScalar){ 0 };
+    CheckDataStatus status;
+    TypeId base;
+    uint32_t width;
+    bool is_signed;
+    bool integer;
+    bool floating;
+    bool complex;
+    bool pointer;
+    bool quad;
+    uint8_t size;
+    uint8_t alignment_log2;
+};
+
+static CheckDataScalarShape check_data_scalar_shape(const TypeTable* types, TypeId type, uint8_t alignment_log2)
+{
+    CheckDataScalarShape shape = { .status = CHECK_DATA_OK };
+    if (!type_is_valid(types, type) || !type_is_complete(types, type))
+    {
+        shape.status = CHECK_DATA_INVALID;
+    }
+    if (shape.status == CHECK_DATA_OK)
+    {
+        const TypeId stripped = type_strip_aligned(types, type);
+        shape.base = type_conversion_operand(types, stripped);
+        const uint8_t kind = type_kind(types, shape.base);
+        shape.integer = check_action_integer_type(types, shape.base, &shape.width, &shape.is_signed);
+        shape.floating = shape.base == BUSTER_TYPE_FLOAT || shape.base == BUSTER_TYPE_DOUBLE || shape.base == BUSTER_TYPE_LONG_DOUBLE ||
+                         check_action_half_format(shape.base) != CHECK_HALF_NONE;
+        shape.complex = kind == BUSTER_TYPE_KIND_COMPLEX;
+        // A nullptr_t object is a null pointer's 8 bytes (C23 6.2.5p11, clang's layout too).
+        shape.pointer = kind == BUSTER_TYPE_KIND_POINTER || kind == BUSTER_TYPE_KIND_NULLPTR;
+        // A __float128 object's bytes are zeros without an initializer (#137), or its constant's bits (#1250).
+        shape.quad = shape.base == BUSTER_TYPE_FLOAT128;
+        const uint64_t size = type_size(types, type);
+        const uint32_t natural = type_alignment_log2(types, type);
+        const uint32_t alignment = alignment_log2 > natural ? alignment_log2 : natural;
+        const uint64_t scalar_size = type_size(types, shape.base);
+        const bool fits = size != 0 && size <= sizeof(((CheckDataScalar*)0)->bytes) && size >= scalar_size && alignment <= BUSTER_LINK_MAX_ALIGNMENT_LOG2;
+        if ((!shape.integer && !shape.floating && !shape.complex && !shape.pointer && !shape.quad) || !fits || (shape.pointer && size != 8) ||
+            (shape.integer && shape.width > size * 8))
+        {
+            shape.status = CHECK_DATA_UNSUPPORTED;
+        }
+        else
+        {
+            shape.size = (uint8_t)size;
+            shape.alignment_log2 = (uint8_t)alignment;
+        }
+    }
+    return shape;
+}
+
+// The symbol a scalar of `object` is planned for (check_data_plan_scalar's): the object's, without code or a definition
+// yet, in *symbol.
+static CheckDataStatus check_data_scalar_symbol(uint32_t object, const SymbolId* object_symbols, uint32_t object_count, const Link* link, SymbolId* symbol)
+{
     CheckDataStatus status = CHECK_DATA_OK;
-    if (!type_is_valid(types, object->type) || !type_is_complete(types, object->type))
+    *symbol = 0;
+    if (object == 0 || object >= object_count || object_symbols[object] == 0 || object_symbols[object] >= link->symbols.count)
+    {
+        status = CHECK_DATA_SYMBOL;
+    }
+    else
+    {
+        *symbol = object_symbols[object];
+        const uint8_t symbol_type = link->symbols.flags[*symbol] & BUSTER_LINK_SYMBOL_TYPE;
+        if ((symbol_type != BUSTER_LINK_SYMBOL_OBJECT && symbol_type != BUSTER_LINK_SYMBOL_TLS && symbol_type != BUSTER_LINK_SYMBOL_COMMON) ||
+            (link->symbols.source[*symbol] != BUSTER_LINK_SOURCE_PROGRAM && link->symbols.source[*symbol] != BUSTER_LINK_SOURCE_NONE) ||
+            link->symbols.atom[*symbol] != 0)
+        {
+            status = CHECK_DATA_SYMBOL;
+        }
+    }
+    return status;
+}
+
+// A scalar's bytes, or its object and addend, from its checked constant `value` (check_data_plan_scalar's), into `plan`
+// whose size and alignment `shape` gave it.
+static CheckDataStatus check_data_scalar_value(const TypeTable* types, const CheckDataScalarShape* shape, const CheckValue* value, const SymbolId* object_symbols,
+                                              uint32_t object_count, const Link* link, CheckDataScalar* plan)
+{
+    CheckDataStatus status = CHECK_DATA_OK;
+    const TypeId base = shape->base;
+    const uint32_t width = shape->width;
+    const bool is_signed = shape->is_signed;
+    const bool integer = shape->integer;
+    const bool floating = shape->floating;
+    const bool complex = shape->complex;
+    const bool pointer = shape->pointer;
+    const bool quad = shape->quad;
+    const bool valid_type = type_is_valid(types, value->type);
+    // An atomic cast's constant (#2230) is its value type's.
+    const TypeId value_type = valid_type ? type_conversion_operand(types, value->type) : 0;
+    TypeAnswer compatible = value_type == base ? TYPE_ANSWER_YES : TYPE_ANSWER_NO;
+    if (valid_type && pointer && value_type != base && type_kind(types, value_type) == BUSTER_TYPE_KIND_POINTER)
+    {
+        // A later compatible declaration can complete an array/function pointee after this initializer
+        // was checked. Its pointer representation is unchanged; scalar arithmetic conversions are exact.
+        compatible = type_compatible(types, base, value_type);
+    }
+    if (compatible == TYPE_ANSWER_FULL)
+    {
+        status = CHECK_DATA_RESOURCE;
+    }
+    else if (!valid_type || compatible != TYPE_ANSWER_YES || value->category != CHECK_RVALUE)
     {
         status = CHECK_DATA_INVALID;
     }
-    TypeId base = 0;
-    uint32_t width = 0;
-    bool is_signed = false;
-    bool integer = false;
-    bool floating = false;
-    bool complex = false;
-    bool pointer = false;
-    bool quad = false;
-    if (status == CHECK_DATA_OK)
+    else if (value->fault != CHECK_FAULT_NONE || (value->flags & BUSTER_CHECK_SIDE_EFFECT) != 0)
     {
-        const TypeId stripped = type_strip_aligned(types, object->type);
-        base = type_conversion_operand(types, stripped);
-        const uint8_t kind = type_kind(types, base);
-        integer = check_action_integer_type(types, base, &width, &is_signed);
-        floating = base == BUSTER_TYPE_FLOAT || base == BUSTER_TYPE_DOUBLE || base == BUSTER_TYPE_LONG_DOUBLE || check_action_half_format(base) != CHECK_HALF_NONE;
-        complex = kind == BUSTER_TYPE_KIND_COMPLEX;
-        pointer = kind == BUSTER_TYPE_KIND_POINTER;
-        // A __float128 object's bytes are zeros without an initializer (#137), or its constant's bits (#1250).
-        quad = base == BUSTER_TYPE_FLOAT128;
-        const uint64_t size = type_size(types, object->type);
-        const uint32_t natural = type_alignment_log2(types, object->type);
-        const uint32_t alignment = object->alignment_log2 > natural ? object->alignment_log2 : natural;
-        const uint64_t scalar_size = type_size(types, base);
-        const bool shape = size != 0 && size <= sizeof(plan->bytes) && size >= scalar_size && alignment <= BUSTER_LINK_MAX_ALIGNMENT_LOG2;
-        if ((!integer && !floating && !complex && !pointer && !quad) || !shape || (pointer && size != 8) || (integer && width > size * 8))
+        status = CHECK_DATA_NON_CONSTANT;
+    }
+    else if (integer && value->constant_kind == CHECK_CONSTANT_INTEGER)
+    {
+        const unsigned __int128 mask = check_action_mask(width);
+        if ((value->integer & ~mask) != 0 || (base == BUSTER_TYPE_BOOL && value->integer > 1))
+        {
+            status = CHECK_DATA_INVALID;
+        }
+        else
+        {
+            // The x86-64 _BitInt object representation extends a signed value through its storage unit.
+            const bool extend = is_signed && width < plan->size * 8u && (value->integer >> (width - 1)) != 0;
+            const unsigned __int128 bits = value->integer | (extend ? ~mask : 0);
+            check_data_integer_bytes(plan->bytes, bits, plan->size);
+        }
+    }
+    else if (integer && width >= 32 && value->constant_kind == CHECK_CONSTANT_LABEL_DIFFERENCE)
+    {
+        // GNU's difference of two labels' addresses (#1447): their distance in their function's code, which the
+        // emission placed before the static data is planned, as an assembler resolves clang's `.long .La-.Lb`.
+        const uint32_t minuend = value->object;
+        const uint32_t subtrahend = (uint32_t)value->integer;
+        const SymbolId a = minuend < object_count ? object_symbols[minuend] : 0;
+        const SymbolId b = subtrahend < object_count ? object_symbols[subtrahend] : 0;
+        const bool placed = a != 0 && b != 0 && a < link->symbols.count && b < link->symbols.count && link->symbols.atom[a] != 0 &&
+                            link->symbols.atom[a] == link->symbols.atom[b];
+        if (!placed)
         {
             status = CHECK_DATA_UNSUPPORTED;
         }
         else
         {
-            plan->size = (uint8_t)size;
-            plan->alignment_log2 = (uint8_t)alignment;
+            const uint64_t distance = link->symbols.value[a] - link->symbols.value[b];
+            const unsigned __int128 mask = check_action_mask(width);
+            const bool extend = is_signed && width < plan->size * 8u && ((distance & mask) >> (width - 1)) != 0;
+            const unsigned __int128 bits = ((unsigned __int128)(int64_t)distance & mask) | (extend ? ~mask : 0);
+            check_data_integer_bytes(plan->bytes, bits, plan->size);
         }
     }
-    if (status == CHECK_DATA_OK)
+    else if ((floating || quad) && value->constant_kind == CHECK_CONSTANT_FLOATING)
     {
-        if (object->object == 0 || object->object >= object_count || object_symbols[object->object] == 0 || object_symbols[object->object] >= link->symbols.count)
+        const long double rounded = check_action_round_float(base, value->floating);
+        if (!isnan(value->floating) && (rounded != value->floating || signbit(rounded) != signbit(value->floating)))
+        {
+            status = CHECK_DATA_INVALID;
+        }
+        else
+        {
+            check_data_scalar_float_bytes(plan->bytes, base, value);
+        }
+    }
+    else if (complex && value->constant_kind == CHECK_CONSTANT_COMPLEX)
+    {
+        const TypeId element = type_element(types, base);
+        const uint32_t component_size = (uint32_t)type_size(types, element);
+        uint32_t component_width = 0;
+        bool component_signed = false;
+        if (component_size == 0 || (uint64_t)component_size * 2 != plan->size)
+        {
+            status = CHECK_DATA_UNSUPPORTED;
+        }
+        else if (type_unqualified(element) == BUSTER_TYPE_FLOAT128)
+        {
+            // A _Complex __float128's parts are its bits (#1250, check_quad_complex_set).
+            check_data_integer_bytes(plan->bytes, value->integer, 16);
+            check_data_integer_bytes(plan->bytes + 16, check_quad_complex_imaginary(value), 16);
+        }
+        else if (check_action_float_supported(types, element) || check_action_half_format(element) != CHECK_HALF_NONE)
+        {
+            const long double real = check_action_round_float(element, value->floating);
+            const long double imaginary = check_action_round_float(element, value->imaginary);
+            const bool real_valid = isnan(value->floating) || (real == value->floating && signbit(real) == signbit(value->floating));
+            const bool imaginary_valid = isnan(value->imaginary) || (imaginary == value->imaginary && signbit(imaginary) == signbit(value->imaginary));
+            if (!real_valid || !imaginary_valid)
+            {
+                status = CHECK_DATA_INVALID;
+            }
+            else
+            {
+                check_data_float_bytes(plan->bytes, element, value->floating);
+                check_data_float_bytes(plan->bytes + component_size, element, value->imaginary);
+            }
+        }
+        else if (check_action_integer_type(types, element, &component_width, &component_signed) && component_width <= 64)
+        {
+            const unsigned __int128 mask = check_action_mask(component_width);
+            const unsigned __int128 parts[2] = { value->integer & UINT64_MAX, value->integer >> 64 };
+            if ((parts[0] & ~mask) != 0 || (parts[1] & ~mask) != 0)
+            {
+                status = CHECK_DATA_INVALID;
+            }
+            else
+            {
+                for (uint32_t part = 0; part < 2; part += 1)
+                {
+                    // A complex _BitInt's part extends a signed value through its storage unit, as a _BitInt does
+                    // (#2219); a GNU complex integer's fills its own.
+                    const bool extend = component_signed && component_width < component_size * 8u && (parts[part] >> (component_width - 1)) != 0;
+                    check_data_integer_bytes(plan->bytes + part * component_size, parts[part] | (extend ? ~mask : 0), component_size);
+                }
+            }
+        }
+        else if (check_complex_wide_element(types, element, &component_width, &component_signed))
+        {
+            // An integer element past 64 bits: each part's limbs (#2219).
+            const bool written = check_complex_wide_bytes(value, false, component_width, component_signed, plan->bytes, component_size) &&
+                                 check_complex_wide_bytes(value, true, component_width, component_signed, plan->bytes + component_size, component_size);
+            status = written ? status : CHECK_DATA_UNSUPPORTED;
+        }
+        else
+        {
+            status = CHECK_DATA_UNSUPPORTED;
+        }
+    }
+    else if ((pointer || (integer && width == 64 && plan->size == 8)) && value->constant_kind == CHECK_CONSTANT_ADDRESS)
+    {
+        if (value->object == 0)
+        {
+            check_data_integer_bytes(plan->bytes, (uint64_t)value->offset, 8);
+        }
+        else if ((value->flags & BUSTER_CHECK_STATIC_OBJECT) == 0)
+        {
+            status = CHECK_DATA_NON_CONSTANT;
+        }
+        else if (value->object >= object_count)
         {
             status = CHECK_DATA_SYMBOL;
         }
         else
         {
-            plan->symbol = object_symbols[object->object];
-            const uint8_t symbol_type = link->symbols.flags[plan->symbol] & BUSTER_LINK_SYMBOL_TYPE;
-            if ((symbol_type != BUSTER_LINK_SYMBOL_OBJECT && symbol_type != BUSTER_LINK_SYMBOL_TLS && symbol_type != BUSTER_LINK_SYMBOL_COMMON) ||
-                     (link->symbols.source[plan->symbol] != BUSTER_LINK_SOURCE_PROGRAM && link->symbols.source[plan->symbol] != BUSTER_LINK_SOURCE_NONE) ||
-                     link->symbols.atom[plan->symbol] != 0)
-            {
-                status = CHECK_DATA_SYMBOL;
-            }
+            plan->object = value->object;
+            plan->addend = value->offset;
         }
+    }
+    else
+    {
+        status = CHECK_DATA_NON_CONSTANT;
+    }
+    return status;
+}
+
+static CheckDataStatus check_data_plan_scalar(const TypeTable* types, const CheckStream* stream, const CheckDataObject* object,
+                                             const SymbolId* object_symbols, uint32_t object_count, const Link* link, CheckDataScalar* plan)
+{
+    *plan = (CheckDataScalar){ 0 };
+    const CheckDataScalarShape shape = check_data_scalar_shape(types, object->type, object->alignment_log2);
+    CheckDataStatus status = shape.status;
+    plan->size = shape.size;
+    plan->alignment_log2 = shape.alignment_log2;
+    if (status == CHECK_DATA_OK)
+    {
+        status = check_data_scalar_symbol(object->object, object_symbols, object_count, link, &plan->symbol);
     }
     if (status == CHECK_DATA_OK && object->initializer != BUSTER_CHECK_NONE)
     {
@@ -201,185 +414,56 @@ static CheckDataStatus check_data_plan_scalar(const TypeTable* types, const Chec
         else
         {
             const CheckValue checked_value = check_stream_value(stream, object->initializer);
-            const CheckValue* value = &checked_value;
-            const bool valid_type = type_is_valid(types, value->type);
-            // An atomic cast's constant (#2230) is its value type's.
-            const TypeId value_type = valid_type ? type_conversion_operand(types, value->type) : 0;
-            TypeAnswer compatible = value_type == base ? TYPE_ANSWER_YES : TYPE_ANSWER_NO;
-            if (valid_type && pointer && value_type != base && type_kind(types, value_type) == BUSTER_TYPE_KIND_POINTER)
-            {
-                // A later compatible declaration can complete an array/function pointee after this initializer
-                // was checked. Its pointer representation is unchanged; scalar arithmetic conversions are exact.
-                compatible = type_compatible(types, base, value_type);
-            }
-            if (compatible == TYPE_ANSWER_FULL)
-            {
-                status = CHECK_DATA_RESOURCE;
-            }
-            else if (!valid_type || compatible != TYPE_ANSWER_YES || value->category != CHECK_RVALUE)
-            {
-                status = CHECK_DATA_INVALID;
-            }
-            else if (value->fault != CHECK_FAULT_NONE || (value->flags & BUSTER_CHECK_SIDE_EFFECT) != 0)
-            {
-                status = CHECK_DATA_NON_CONSTANT;
-            }
-            else if (integer && value->constant_kind == CHECK_CONSTANT_INTEGER)
-            {
-                const unsigned __int128 mask = check_action_mask(width);
-                if ((value->integer & ~mask) != 0 || (base == BUSTER_TYPE_BOOL && value->integer > 1))
-                {
-                    status = CHECK_DATA_INVALID;
-                }
-                else
-                {
-                    // The x86-64 _BitInt object representation extends a signed value through its storage unit.
-                    const bool extend = is_signed && width < plan->size * 8u && (value->integer >> (width - 1)) != 0;
-                    const unsigned __int128 bits = value->integer | (extend ? ~mask : 0);
-                    check_data_integer_bytes(plan->bytes, bits, plan->size);
-                }
-            }
-            else if (integer && width >= 32 && value->constant_kind == CHECK_CONSTANT_LABEL_DIFFERENCE)
-            {
-                // GNU's difference of two labels' addresses (#1447): their distance in their function's code, which the
-                // emission placed before the static data is planned, as an assembler resolves clang's `.long .La-.Lb`.
-                const uint32_t minuend = value->object;
-                const uint32_t subtrahend = (uint32_t)value->integer;
-                const SymbolId a = minuend < object_count ? object_symbols[minuend] : 0;
-                const SymbolId b = subtrahend < object_count ? object_symbols[subtrahend] : 0;
-                const bool placed = a != 0 && b != 0 && a < link->symbols.count && b < link->symbols.count && link->symbols.atom[a] != 0 &&
-                                    link->symbols.atom[a] == link->symbols.atom[b];
-                if (!placed)
-                {
-                    status = CHECK_DATA_UNSUPPORTED;
-                }
-                else
-                {
-                    const uint64_t distance = link->symbols.value[a] - link->symbols.value[b];
-                    const unsigned __int128 mask = check_action_mask(width);
-                    const bool extend = is_signed && width < plan->size * 8u && ((distance & mask) >> (width - 1)) != 0;
-                    const unsigned __int128 bits = ((unsigned __int128)(int64_t)distance & mask) | (extend ? ~mask : 0);
-                    check_data_integer_bytes(plan->bytes, bits, plan->size);
-                }
-            }
-            else if ((floating || quad) && value->constant_kind == CHECK_CONSTANT_FLOATING)
-            {
-                const long double rounded = check_action_round_float(base, value->floating);
-                if (!isnan(value->floating) && (rounded != value->floating || signbit(rounded) != signbit(value->floating)))
-                {
-                    status = CHECK_DATA_INVALID;
-                }
-                else
-                {
-                    check_data_scalar_float_bytes(plan->bytes, base, value);
-                }
-            }
-            else if (complex && value->constant_kind == CHECK_CONSTANT_COMPLEX)
-            {
-                const TypeId element = type_element(types, base);
-                const uint32_t component_size = (uint32_t)type_size(types, element);
-                uint32_t component_width = 0;
-                bool component_signed = false;
-                if (component_size == 0 || (uint64_t)component_size * 2 != plan->size)
-                {
-                    status = CHECK_DATA_UNSUPPORTED;
-                }
-                else if (type_unqualified(element) == BUSTER_TYPE_FLOAT128)
-                {
-                    // A _Complex __float128's parts are its bits (#1250, check_quad_complex_set).
-                    check_data_integer_bytes(plan->bytes, value->integer, 16);
-                    check_data_integer_bytes(plan->bytes + 16, check_quad_complex_imaginary(value), 16);
-                }
-                else if (check_action_float_supported(types, element) || check_action_half_format(element) != CHECK_HALF_NONE)
-                {
-                    const long double real = check_action_round_float(element, value->floating);
-                    const long double imaginary = check_action_round_float(element, value->imaginary);
-                    const bool real_valid = isnan(value->floating) || (real == value->floating && signbit(real) == signbit(value->floating));
-                    const bool imaginary_valid = isnan(value->imaginary) || (imaginary == value->imaginary && signbit(imaginary) == signbit(value->imaginary));
-                    if (!real_valid || !imaginary_valid)
-                    {
-                        status = CHECK_DATA_INVALID;
-                    }
-                    else
-                    {
-                        check_data_float_bytes(plan->bytes, element, value->floating);
-                        check_data_float_bytes(plan->bytes + component_size, element, value->imaginary);
-                    }
-                }
-                else if (check_action_integer_type(types, element, &component_width, &component_signed) && component_width <= 64)
-                {
-                    const unsigned __int128 mask = check_action_mask(component_width);
-                    const unsigned __int128 real = value->integer & UINT64_MAX;
-                    const unsigned __int128 imaginary = value->integer >> 64;
-                    if ((real & ~mask) != 0 || (imaginary & ~mask) != 0)
-                    {
-                        status = CHECK_DATA_INVALID;
-                    }
-                    else
-                    {
-                        check_data_integer_bytes(plan->bytes, real, component_size);
-                        check_data_integer_bytes(plan->bytes + component_size, imaginary, component_size);
-                    }
-                }
-                else
-                {
-                    status = CHECK_DATA_UNSUPPORTED;
-                }
-            }
-            else if ((pointer || (integer && width == 64 && plan->size == 8)) && value->constant_kind == CHECK_CONSTANT_ADDRESS)
-            {
-                if (value->object == 0)
-                {
-                    check_data_integer_bytes(plan->bytes, (uint64_t)value->offset, 8);
-                }
-                else if ((value->flags & BUSTER_CHECK_STATIC_OBJECT) == 0)
-                {
-                    status = CHECK_DATA_NON_CONSTANT;
-                }
-                else if (value->object >= object_count)
-                {
-                    status = CHECK_DATA_SYMBOL;
-                }
-                else
-                {
-                    plan->object = value->object;
-                    plan->addend = value->offset;
-                }
-            }
-            else
-            {
-                status = CHECK_DATA_NON_CONSTANT;
-            }
+            status = check_data_scalar_value(types, &shape, &checked_value, object_symbols, object_count, link, plan);
         }
     }
     return status;
 }
 
+// A complex _BitInt's element past 128 bits (#2219), with its width and signedness, or 0.
+static TypeId check_data_wide_element(const TypeTable* types, TypeId type, uint32_t* width, bool* is_signed)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const TypeId element = type_kind(types, base) == BUSTER_TYPE_KIND_COMPLEX ? type_element(types, base) : 0;
+    return element != 0 && check_wide_type(types, element, width, is_signed) ? element : 0;
+}
+
 // A _BitInt past 128 bits' constant `value` as `type`'s `size` bytes at `destination` (#1447): its limbs, the bits past
-// its width extended as the x86-64 ABI keeps them (check_wide_bytes). A value of another type, an lvalue, a faulted or
+// its width extended as the x86-64 ABI keeps them (check_wide_bytes); or a complex one's of an element past 128 bits
+// (#2219), each part's limbs so (check_complex_wide_bytes). A value of another type, an lvalue, a faulted or
 // side-effecting one, or one no constant is refused as check_data_plan_scalar refuses them.
 static CheckDataStatus check_data_wide_value(const TypeTable* types, const CheckValue* value, TypeId type, uint8_t* destination, uint64_t size)
 {
     CheckDataStatus status = CHECK_DATA_OK;
     const bool valid_type = type_is_valid(types, value->type);
+    uint32_t width = 0;
+    bool is_signed = false;
+    const bool complex = valid_type && check_data_wide_element(types, type, &width, &is_signed) != 0;
     if (!valid_type || type_unqualified(type_strip_aligned(types, value->type)) != type_unqualified(type_strip_aligned(types, type)) || value->category != CHECK_RVALUE)
     {
         status = CHECK_DATA_INVALID;
     }
-    else if (value->fault != CHECK_FAULT_NONE || (value->flags & BUSTER_CHECK_SIDE_EFFECT) != 0 || value->constant_kind != CHECK_CONSTANT_INTEGER ||
-             !check_wide_bytes(types, value, destination, size))
+    else if (value->fault != CHECK_FAULT_NONE || (value->flags & BUSTER_CHECK_SIDE_EFFECT) != 0)
+    {
+        status = CHECK_DATA_NON_CONSTANT;
+    }
+    else if (complex ? value->constant_kind != CHECK_CONSTANT_COMPLEX || size % 2 != 0 ||
+                           !check_complex_wide_bytes(value, false, width, is_signed, destination, size / 2) ||
+                           !check_complex_wide_bytes(value, true, width, is_signed, destination + size / 2, size / 2) :
+                       value->constant_kind != CHECK_CONSTANT_INTEGER || !check_wide_bytes(types, value, destination, size))
     {
         status = CHECK_DATA_NON_CONSTANT;
     }
     return status;
 }
 
-// Whether `type` is a _BitInt past 128 bits, whose constants check_data_wide_value writes.
+// Whether `type` is a _BitInt past 128 bits, or a complex one of an element past 128 bits (#2219), whose constants
+// check_data_wide_value writes.
 static bool check_data_wide_type(const TypeTable* types, TypeId type)
 {
     uint32_t width = 0;
     bool is_signed = false;
-    return type_is_valid(types, type) && check_wide_type(types, type, &width, &is_signed);
+    return type_is_valid(types, type) && (check_wide_type(types, type, &width, &is_signed) || check_data_wide_element(types, type, &width, &is_signed) != 0);
 }
 
 static bool check_data_nonzero(const uint8_t* bytes, uint64_t size)
@@ -445,8 +529,8 @@ static bool check_data_sort_fixups(CheckDataPlan* plan, Arena* scratch)
 }
 
 // Only bytes owned by this write are inspected. Bit-fields can begin/end inside a byte; the bulk is a bounded
-// byte slice with no readable padding. The scalar twin is also used for tiny slices, including scalar constants.
-static bool check_data_nonzero_bits(const uint8_t* bytes, uint64_t begin, uint64_t end, bool scalar)
+// byte slice with no readable padding, 64 bytes at a time, the last ones as one masked step.
+static bool check_data_nonzero_bits(const uint8_t* bytes, uint64_t begin, uint64_t end)
 {
     uint8_t nonzero = 0;
     if (begin < end && (begin % 8) != 0)
@@ -457,18 +541,16 @@ static bool check_data_nonzero_bits(const uint8_t* bytes, uint64_t begin, uint64
     }
     const uint64_t byte_end = end / 8;
     uint64_t byte = begin / 8;
-    if (!scalar && nonzero == 0 && byte_end - byte >= 64)
+    while (nonzero == 0 && byte_end - byte >= 64)
     {
-        while (nonzero == 0 && byte_end - byte >= 64)
-        {
-            const __m512i block = _mm512_loadu_si512(bytes + byte);
-            nonzero = _mm512_test_epi64_mask(block, block) != 0;
-            byte += 64;
-        }
+        const __m512i block = _mm512_loadu_si512(bytes + byte);
+        nonzero = _mm512_test_epi64_mask(block, block) != 0;
+        byte += 64;
     }
-    for (; nonzero == 0 && byte < byte_end; byte += 1)
+    if (nonzero == 0 && byte < byte_end)
     {
-        nonzero |= bytes[byte];
+        const __m512i block = _mm512_maskz_loadu_epi8(((__mmask64)1 << (byte_end - byte)) - 1, bytes + byte);
+        nonzero = _mm512_test_epi64_mask(block, block) != 0;
     }
     if (begin < end && (end % 8) != 0 && begin <= byte_end * 8)
     {
@@ -496,11 +578,10 @@ static uint32_t check_data_boundary_position(const uint64_t* boundaries, uint32_
     return begin;
 }
 
-// Reuse the existing stable scalar/vector radix kernel, whose key is the high 32-bit half. Rotate once to sort
-// the low half, then restore and sort the high half. Both buffers remain count-bounded; no gather/scatter is added.
-// The 9700X comparison retains scalar passes for small/mid sets and vector passes at the measured large-set
-// threshold. Production skips constant halves; the independent scalar oracle deliberately takes all eight passes.
-static uint64_t* check_data_sort_boundaries(uint64_t* keys, uint64_t* temporary, uint32_t count, bool scalar)
+// Reuse the bindings' stable radix sort (c_bindings_sort), whose key is the high 32-bit half. Rotate once to sort the
+// low half, then restore and sort the high half. Both buffers remain count-bounded; no gather/scatter is added.
+// A constant half is skipped.
+static uint64_t* check_data_sort_boundaries(uint64_t* keys, uint64_t* temporary, uint32_t count)
 {
     for (uint32_t half = 0; half < 2; half += 1)
     {
@@ -515,9 +596,9 @@ static uint64_t* check_data_sort_boundaries(uint64_t* keys, uint64_t* temporary,
         }
         const uint32_t varying = any ^ every;
         uint64_t* sorted = keys;
-        if (scalar || varying != 0)
+        if (varying != 0)
         {
-            sorted = c_bindings_sort(keys, temporary, count, !scalar && count >= BUSTER_CHECK_DATA_VECTOR_BOUNDARIES, varying);
+            sorted = c_bindings_sort(keys, temporary, count, varying);
         }
         temporary = sorted == keys ? temporary : keys;
         keys = sorted;
@@ -609,7 +690,7 @@ static CheckDataStatus check_data_initializer_nonzero(const TypeTable* types, co
     }
     if (status == CHECK_DATA_OK)
     {
-        boundaries = check_data_sort_boundaries(boundaries, temporary, count, false);
+        boundaries = check_data_sort_boundaries(boundaries, temporary, count);
     }
     uint32_t unique = 0;
     for (uint32_t i = 0; status == CHECK_DATA_OK && i < count; i += 1)
@@ -636,7 +717,7 @@ static CheckDataStatus check_data_initializer_nonzero(const TypeTable* types, co
             if (part->kind != CHECK_INIT_CLEAR)
             {
                 const uint8_t* bytes = part->kind == CHECK_INIT_BYTES ? part->bytes : values + (uint64_t)(i - 1) * value_stride;
-                *nonzero = check_data_nonzero_bits(bytes, boundaries[at] - part->bit_offset, boundaries[at + 1] - part->bit_offset, false);
+                *nonzero = check_data_nonzero_bits(bytes, boundaries[at] - part->bit_offset, boundaries[at + 1] - part->bit_offset);
             }
             next[at] = check_init_uncovered(next, at + 1);
             at = next[at];
@@ -765,9 +846,9 @@ static CheckDataStatus check_data_plan_object(const TypeTable* types, const Chec
     CheckDataStatus status = check_data_plan_header(types, object, object_symbols, object_count, link, plan);
     const TypeId base = status == CHECK_DATA_OK ? type_strip_aligned(types, object->type) : 0;
     const uint8_t kind = status == CHECK_DATA_OK ? type_kind(types, type_conversion_operand(types, base)) : 0;
-    // A _BitInt past 128 bits (#137) without an initializer is zeros, as an aggregate's are, and so is a complex one,
-    // whose constants the checker doesn't fold, so that one with an initializer is refused as not constant. A _BitInt's
-    // constant (#1447) is its limbs (check_data_wide_value).
+    // A _BitInt past 128 bits (#137) without an initializer is zeros, as an aggregate's are, and so is a complex one past
+    // 32 bytes. A _BitInt's constant (#1447) is its limbs (check_data_wide_value), and so are a complex _BitInt's parts
+    // past 128 bits (#2219).
     const bool aggregate = kind == BUSTER_TYPE_KIND_ARRAY || kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION ||
                            kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR ||
                            (kind == BUSTER_TYPE_KIND_BIT_INT && type_size(types, base) > 16) || (kind == BUSTER_TYPE_KIND_COMPLEX && type_size(types, base) > 32);
@@ -794,7 +875,9 @@ static CheckDataStatus check_data_plan_object(const TypeTable* types, const Chec
         }
         else if (initializer->count != 0)
         {
-            const CheckInitStatus references = check_initializer_live(types, initializer, scratch, &live_parts, &live_count);
+            const CheckInitStatus references = object->live_kept ? CHECK_INIT_OK : check_initializer_live(types, initializer, scratch, &live_parts, &live_count);
+            live_parts = object->live_kept ? (uint8_t*)(uintptr_t)object->live_parts : live_parts;
+            live_count = object->live_kept ? object->live_count : live_count;
             status = references == CHECK_INIT_OK ? CHECK_DATA_OK : references == CHECK_INIT_RESOURCE ? CHECK_DATA_RESOURCE : CHECK_DATA_INVALID;
             plan->fixups = status == CHECK_DATA_OK && live_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckDataFixup, live_count) : 0;
             // arena_push is capacity-only and leaves the arena unchanged on failure. Admit direct construction
@@ -907,6 +990,12 @@ static CheckDataStatus check_data_plan_object(const TypeTable* types, const Chec
             }
         }
     }
+    CheckDataScalarShape part_shape = { 0 };
+    TypeId part_shape_type = 0;
+    bool part_shaped = false;
+    SymbolId part_symbol = 0;
+    CheckDataStatus part_symbol_status = CHECK_DATA_OK;
+    bool part_symbol_found = false;
     for (uint32_t i = 0; status == CHECK_DATA_OK && initializer != 0 && i < initializer->count; i += 1)
     {
         const CheckInitPart* part = &initializer->parts[i];
@@ -947,7 +1036,7 @@ static CheckDataStatus check_data_plan_object(const TypeTable* types, const Chec
             }
             else if (!direct && part->kind == CHECK_INIT_BYTES && size != 0)
             {
-                part_nonzero = check_data_nonzero_bits(part->bytes, 0, size * 8, false);
+                part_nonzero = check_data_nonzero_bits(part->bytes, 0, size * 8);
             }
         }
         else if (part->kind == CHECK_INIT_VALUE && part->bit_width == 0 && size > 16 && check_data_wide_type(types, part->type))
@@ -955,25 +1044,34 @@ static CheckDataStatus check_data_plan_object(const TypeTable* types, const Chec
             // A _BitInt past 128 bits (#1447): its bytes, in place or in its slot.
             uint8_t* encoded = direct ? plan->bytes + offset : values + (uint64_t)i * value_stride;
             status = check_data_wide_value(types, &part->value, part->type, encoded, size);
-            part_nonzero = status == CHECK_DATA_OK && !direct && check_data_nonzero_bits(encoded, 0, size * 8, false);
+            part_nonzero = status == CHECK_DATA_OK && !direct && check_data_nonzero_bits(encoded, 0, size * 8);
         }
         else if (part->kind == CHECK_INIT_VALUE)
         {
-            CheckDiagnostic diagnostic = CHECK_DIAG_NONE;
-            CheckValue value = part->value;
-            const CheckStream scalar_stream = {
-                .dense_values = &value,
-                .diagnostics = &diagnostic,
-                .count = 1,
-            };
-            const CheckDataObject scalar_object = {
-                .type = part->type,
-                .object = object->object,
-                .initializer = 0,
-                .token = part->token,
-            };
-            CheckDataScalar scalar = { 0 };
-            status = check_data_plan_scalar(types, &scalar_stream, &scalar_object, object_symbols, object_count, link, &scalar);
+            // check_data_plan_scalar's plan of the part's constant as a scalar object's of its type, the object's own: its
+            // type's shape found once for a run of parts of one type, and its symbol once for the object.
+            if (!part_shaped || part->type != part_shape_type)
+            {
+                part_shape = check_data_scalar_shape(types, part->type, 0);
+                part_shape_type = part->type;
+                part_shaped = true;
+            }
+            if (!part_symbol_found)
+            {
+                part_symbol_status = check_data_scalar_symbol(object->object, object_symbols, object_count, link, &part_symbol);
+                part_symbol_found = true;
+            }
+            CheckDataScalar scalar = { .size = part_shape.size, .alignment_log2 = part_shape.alignment_log2 };
+            status = part_shape.status;
+            if (status == CHECK_DATA_OK)
+            {
+                scalar.symbol = part_symbol;
+                status = part_symbol_status;
+            }
+            if (status == CHECK_DATA_OK)
+            {
+                status = check_data_scalar_value(types, &part_shape, &part->value, object_symbols, object_count, link, &scalar);
+            }
             if (status == CHECK_DATA_OK && part->bit_width != 0)
             {
                 uint32_t width = 0;
@@ -1004,7 +1102,7 @@ static CheckDataStatus check_data_plan_object(const TypeTable* types, const Chec
                     uint8_t* encoded = values + (uint64_t)i * value_stride;
                     check_data_copy_scalar(encoded, scalar.bytes, scalar.size);
                     const uint64_t bits = part->bit_width != 0 ? part->bit_width : size * 8;
-                    part_nonzero = check_data_nonzero_bits(encoded, 0, bits, false);
+                    part_nonzero = check_data_nonzero_bits(encoded, 0, bits);
                 }
                 if (part->bit_width == 0 && scalar.object != 0 && live_parts[i])
                 {
@@ -1226,7 +1324,7 @@ static bool check_data_emit(const TypeTable* types, const CheckStream* stream, c
             memset(definitions, 0, words * sizeof(*definitions));
         }
     }
-    if (result->status == CHECK_DATA_OK && !check_data_string_pool(types, objects, count, object_symbols, object_count, link, false, scratch, &canonical))
+    if (result->status == CHECK_DATA_OK && !check_data_string_pool(types, objects, count, object_symbols, object_count, link, scratch, &canonical))
     {
         result->status = CHECK_DATA_RESOURCE;
     }

@@ -26,8 +26,10 @@ the post-merge rounds below
 are rounds of the command's flow (`CheckDeferred.flow`, `CheckDeferredFlow`),
 on the session's lanes, as the emission's are, of no more lanes than the grant
 gives (the session's and the worker budget's) before the top level's walk; a
-unit whose bodies take one lane, a prefix, a repair and `-flazy-system-headers`'
-selection are read in source order. [docs/function-lanes.md](../../docs/function-lanes.md)'s
+unit whose bodies take fewer than four lanes (two with `--lanes N`), one whose
+bodies beyond their critical path are less than half its tokens (a dominant
+body, #1668, but with `--lanes N`), a prefix, a repair and
+`-flazy-system-headers`' selection are read in source order. [docs/function-lanes.md](../../docs/function-lanes.md)'s
 "The checker's bodies on lanes" has the measurements and the default.
 
 After a successful merge where the bodies took `BUSTER_CHECK_DEFERRED_POST_LANES`
@@ -37,8 +39,8 @@ contexts run on whole-body groups. The expression graph is built in complete par
 parts after binding recovery, selections, complete uses, region setup and
 `sizeof` preparation. Independent parts have private graph counters, value
 chains, append lists, warnings and immutable type-table views. The caller
-publishes them in source order, using bounded vector relocation and its scalar
-twin; runtime VLA/region work, type insertion and other exceptional actions
+publishes them in source order, using bounded vector relocation; runtime
+VLA/region work, type insertion and other exceptional actions
 stay ordered. Graph purity and summary records are built with each part.
 Any post-merge error or allocation failure discards the partial result and
 repeats the complete source-order reader, preserving its diagnostic recovery.
@@ -77,7 +79,7 @@ scope's events its heads reach (`check_deferred_proxy`).
 
 `./build/compiler test-checker-deferred [--id-order N] [--keep]` checks the
 fixtures of the issue's cases through the scalar path, the vector path and the
-deferred reader on 1, 2, 3 and 8 lanes with the stacks, the batch and the direct
+deferred reader on 1, 2, 3 and 8 lanes with the batch and the direct
 resolution, and on 8 with the identifiers' ids in another order (#153):
 the deferred result must be the vector path's column for column, merged or
 left to source order as each fixture says, on every lane its bodies can take
@@ -107,9 +109,9 @@ state's own arenas must be base pages (`check_deferred_test_memory`).
 Empty, duplicate-position and nonzero-start linked histories are checked against
 a forward oracle with their ends at a protected page; the last update at the
 opening must be selected. The merge's scans of the token columns
-(`check_deferred_entries` and the others) must give their scalar twins'
-positions and counts on ranges ending at a protected page, and every merged
-fixture must merge alike with the twins (`CheckDeferred.scalar_merge`).
+(`check_deferred_entries` and the others) must give their definitions'
+positions and counts (the range's tokens whose value isn't the column's none)
+on ranges ending at a protected page.
 Post-merge fixtures, of four bodies each, require actual parallel expression
 work on four lanes or more, including builtins, local initializers and
 15/16/17-leaf boundaries, and none on two or three. An injected failure after the
@@ -117,7 +119,7 @@ expression round must reproduce the complete source-order result.
 A delayed-caller fixture also checks the completed parts' lane identities,
 requiring real expression execution on the caller and at least one other lane.
 `test-checker-corpus --deferred N
-[--deferred-bindings stacks|batch|direct]` adds the reader to a corpus's
+[--deferred-bindings batch|direct]` adds the reader to a corpus's
 comparison, on every lane the bodies can take up to N, and tallies the units
 left to source order by reason. `./build/compiler benchmark-checker-deferred
 [--passes N] [--lanes N] [--cpus LIST] [--every-lane] [--warm] [--cold] [--raw]

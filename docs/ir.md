@@ -37,7 +37,7 @@ no target features. #147's tail calls (`TAIL_CALL`) refuse with
 The stable printer's text is read back by `ir_parse.c` (#175).
 
 `test-ir-source --simd -march=x86-64-v4 tests/ir/vector-i32.c tests/ir/mask-builtins.c tests/ir/bmi-builtins.c tests/ir/vector-rows.c` checks actual C
-producers, both lowering paths and both text parsers. It explicitly requires
+producers, both lowering paths and the text parser. It explicitly requires
 promotion of a function with vectors (#141) and of one whose only SIMD values
 are masks (#179), as ordinary corpus mode requires promotion of every
 function. The shared
@@ -88,7 +88,7 @@ processed immediately.
 | --- | ---: | --- |
 | `op` | u8 | `IrOp`; below 64, for one-register byte tables |
 | `type` | u8 | Result type; `void` instructions cannot be value operands |
-| `flags` | u8 | Currently `BUSTER_IR_VOLATILE` on loads/stores |
+| `flags` | u8 | Opcode-specific metadata; accesses carry volatile, atomic/order, segment and `COPY_PIECE` bits |
 | `alignment_log2` | u8 | Load/store alignment as a power of two, 0 through 31 |
 | `a`, `b`, `c` | 3 × u32 | Value IDs or opcode-specific indices |
 
@@ -136,11 +136,11 @@ column comparisons deterministic.
 | `compress_store` | as `masked_store`; the set lanes are written one after another from the address, and no other byte ([gathers and compressing stores](ir-simd.md#gathers-compressing-stores-and-truncating-stores-1840)) |
 | `gather` | `a:ptr` the base, `b` the index vector of a dword or a qword per lane, `c` the mask of the lanes in flags (i32 or i64), `alignment_log2` the scale's log2; lane i is the lane's bytes at `a + sext(b[i]) * scale` where the bit is set, 0 elsewhere, and a clear lane is never read |
 | `scatter` | `a:ptr` the base, `b` the index vector as a gather's, and in `extra` at `c`'s index the stored vector (lanes in flags, i32 or i64) and its mask; `alignment_log2` the scale's log2; result is `void`. Lane i is written at `a + sext(b[i]) * scale` where its bit is set, from lane 0 up, and a clear lane is never written ([scatters](ir-simd.md#scatters-1840)) |
-| `fma` | `a,b,c` of the result's type, `f32` or `f64`; `a * b + c` rounded once, the first NaN of `a`, `b` and `c` quieted, or the default NaN for an invalid product or sum of numbers ([scalar fused multiply-adds](ir-simd.md#scalar-fused-multiply-adds-1840)) |
+| `fma` | `a,b,c` of the result's type, `f32` or `f64`, or a vector of `f32` or `f64` lanes in the flags; `a * b + c` rounded once per value, the first NaN of `a`, `b` and `c` quieted, or the default NaN for an invalid product or sum of numbers ([scalar fused multiply-adds](ir-simd.md#scalar-fused-multiply-adds-1840)) |
 | `call`, `call_indirect` | `a` is a symbol or a pointer value; `b` indexes `calls`; `c` an aggregate result's destination (a `ptr`), or absent |
 | `phi` | `a` is an extra-word offset, `b` the incoming count; pairs are `(predecessor, value)` |
 | `br` | `a` is a block ID |
-| `cbr` | `a:i1`, `b` true block, `c` false block |
+| `cbr` | `a:i1`, `b` true block, `c` false block. Optional `predictable` flag keeps a strongly biased branch during if-conversion. |
 | `switch` | `a` integer value, `b` extra-word offset, `c` case count; words are `default_block, constant_id, target, ...` |
 | `ret` | Optional value in `a`, matching the function result; the instruction itself is `void` |
 | `unreachable` | No operands; a terminator |
@@ -251,7 +251,12 @@ incoming edge or value is invented by the verifier.
 
 `ir_build_cfg` validates shape, instruction rules and terminator placement, then
 builds CSR successors/predecessors and `instruction_blocks`. Its topology build
-does not substitute for the full verifier's phi or dominance checks. Multiple
+does not substitute for the full verifier's phi or dominance checks. The build
+(`ir_cfg_validated`) takes 16 blocks at a time: their terminators' targets are
+gathered, and a batch's successors are one compressed store of its first and
+second targets, interleaved, unless a switch or an indirect branch ends one of
+its blocks; predecessors are a count, a sum and a placement in edge order, and
+`instruction_blocks` a running sum of marks at blocks' first rows (#1379). Multiple
 targets from the same source to the same destination become **one CFG edge**.
 Successors retain first occurrence order in the terminator (true before false;
 default before switch cases); predecessors are in ascending source-block order.
@@ -323,8 +328,18 @@ own (all of a function of at most 128 instructions), or of one holding the
 function's first 64 (its parameters' and entry constants'); only a value in
 neither is a byte load of its own, so no read is a hardware gather or an
 accidental four-byte read from a byte column (`ir_operand_types`, #786).
-Constants, calls, phis, switches and conversions use exact scalar handling; a
-failing vector batch also uses the scalar rule to produce the diagnostic.
+The rows that end a block are a comparison of the next 16 blocks' ends, and a
+constant's payload is tested against its type's width eight at a time, a gather
+of each half (`ir_constant_fits_batch`, #1379). Reading the payloads from a
+window of 16 loads instead, together with the rows' descriptors by four permutes
+of their table instead of a gather, took sqlite3.c's `--tier1` compile 0.36% more
+cycles over four placements on the 9700X (#1379). The descriptors alone by those
+permutes (`ir_batch_descriptors`) took it 0.22% fewer, and are the batch's. A
+table of each constant's significant bits, one gather of them a batch in place
+of the payloads' four, took `ir_check_rows` 14% fewer cycles but the compile
+none fewer, and was left out (#1379). Calls, phis, switches and conversions use
+exact scalar handling; a failing vector batch also uses the scalar rule to
+produce the diagnostic.
 
 The verifier's scalar twin, `ir_verify_scalar`, which checked one instruction
 at a time, is deleted (#2924). In #2924's C9 gate on the 9700X, the area of the
@@ -350,10 +365,20 @@ path checks 16 instructions' operand columns at a time (`ir_dominance_batch`,
 #786): a use of an earlier value of its own block, the common case, needs nothing
 more, and its batch's blocks, at most 16 consecutive ones, give each lane's block
 start and interval by a permute of one load. With the view, an earlier block's
-definition has its block and interval gathered. A use at or after its own
+definition has its interval gathered: each batch stores its instructions'
+intervals, entry and subtree end in 16 bits each, in scratch before it reads its
+earlier values', all of them earlier instructions. A gather of the definition's
+block and then two of that block's interval made a dependent chain that held a
+quarter of the check's cycles; one gather took the check from 250 M to 188 M
+cycles over five sqlite3.c `--tier1` compiles on the 9700X (#1379). A caller
+without scratch, or a tree whose intervals don't fit 16 bits, keeps the block
+gathers. A use at or after its own
 instruction, a phi's and a call's operands, and a failing lane go to the exact
-per-instruction check (`ir_check_operands`), which is the scalar twin, in order,
-so both report the same first error. `dominance_checked` distinguishes complete interval checking from
+per-instruction check (`ir_check_operands`), in order, so the first error is
+reported. Proving phis' and calls' operands by the vector rules over their
+extra-array slices took the dominance check from 215 M to 238 M cycles over five
+sqlite3.c `--tier1` compiles on the 9700X: their gathers cost more than the
+exact check's few loads for a two-input phi or a short call (#1379). `dominance_checked` distinguishes complete interval checking from
 structural verification. The verifier does not construct or prove the supplied
 dominator tree: #174 owns that analysis.
 
@@ -389,13 +414,12 @@ than U64 is a structural error).
 address becomes a `ptr`, with its size and location; a call with a result object
 (`call_result_objects`) gets the object's slot address as its destination and the
 object's size as its `result_size`. A call that passes the function's own hidden
-pointer on (#2684, `BUSTER_TIER0_RESULT_HIDDEN`) returns into the function's one
-forwarding slot, past the dispatch slot, of `hidden_size` bytes aligned to
-`hidden_alignment`, which is then copied where parameter 0 points, by a `COPY`'s
-pieces or, past 256 bytes, a call of the front end's `memmove` (`hidden_copy`), as
-the lowering's copy of a call's object was: Tier 1 takes a
-call's destination as a frame object's address alone (`tier1_select_call_abi`), so
-its code keeps the copy that Tier 0's and the interpreter's leave out. An object parameter is a `ptr` whose bytes the
+pointer on (#2684, `BUSTER_TIER0_RESULT_HIDDEN`) has parameter 0's pointer as its
+destination (`inttoptr` of its slot's load), of `hidden_size` bytes, and copies
+nothing, as Tier 0's and the interpreter's call doesn't: Tier 1 takes a destination
+that is a pointer value, no frame object's address, as the call's last effective
+use, which the call's general moves put in rdi (#2820,
+`tier1_select_call_destination`). The front end's `hidden_copy` is no longer read. An object parameter is a `ptr` whose bytes the
 preheader copies into its object, as `COPY` copies (below); a result in
 registers (`result_size`) returns `inttoptr` of its RETURN's address, and the
 IR's result type is `ptr`. A function with an object parameter or an aggregate
@@ -440,6 +464,18 @@ the same or apart, so loading each piece before storing it reads the source's
 bytes either way, overlapping pieces too; a partial overlap would need every load
 first. The pieces' alignment is unknown (`alignment_log2` 0), as a typed `LOAD`'s
 is.
+
+Nonvolatile copies larger than 32 bytes from a local mark their pieces with
+`BUSTER_IR_COPY_PIECE` (bit 7, #2818). It is an ordinary-access hint outside
+`BUSTER_IR_OBSERVABLE`, so scalar replacement, promotion and ordinary load
+folds still see the original accesses. After those passes, `ir_copy_pair`
+combines eligible adjacent i64 pairs into a `v4i32` load/store. The mark is
+not an alias promise: the pairer proves the current addresses equal or apart,
+including when forwarding connected pieces from different original copies.
+Selection reads a marked 16-byte load as two 8-byte halves and emits one
+16-byte store, preserving forwarding from the stores that built the local.
+Volatile copies keep unmarked, nonoverlapping scalar pieces; their access
+count and width do not change.
 
 #136's `ALLOCA`, `STACK_SAVE` and `STACK_RESTORE` lower to the dynamic-stack
 operations below. #148's `FRAME_ADDRESS` (`__builtin_frame_address(0)`, and
@@ -532,6 +568,27 @@ reads every order of both scopes back, `test-ir-optimize`'s `fence-dce` and
 executor traces a fence among the stores, volatile loads and calls), and
 `tests/ir-source/fences.c` runs through both lowerings, promotion, the text's
 round trip and the IR's three forms against clang.
+
+### Volatile accesses (#3310)
+
+A `load` or a `store` with `BUSTER_IR_VOLATILE` is a volatile lvalue's access,
+from the typed stream's `BUSTER_TYPED_ACCESS_VOLATILE` (`ir_typed_access`),
+printed as `volatile` after its alignment: a load's or a store's of any type, a
+vector's included, and each piece of a volatile aggregate's copy (#3329, a marked
+`COPY`, whose pieces are integers that don't overlap). A volatile lvalue is one
+of a volatile type or a volatile complex object's part (`__real__ vc`, whose
+type the checker leaves unqualified and flags `BUSTER_CHECK_VOLATILE_PART`); a
+compound assignment to one computed in a complex type, a `__float128` or a
+`_BitInt` past 128 bits reads it once into a frame object and writes it back
+once, by volatile copies, as a segment's destination is (#3329); and an asm
+statement's `+` operand's read and write of one are volatile too. It is in `BUSTER_IR_OBSERVABLE`: no
+pass removes, merges, forwards or moves it, and value numbering with memory
+counts it as a write of general memory. Before #3310 only a volatile local's
+slot (`BUSTER_IR_SLOT_VOLATILE`) carried the qualifier, and `+memory` merged two
+reads of a volatile global and forwarded a stored value to the next read through
+a pointer to volatile. An empty asm statement's `"memory"` clobber, the compiler
+barrier, reaches the IR as `fence seq_cst signal`, for which no code is emitted.
+`tests/ir-source/volatiles.c` counts each and runs against clang.
 
 ### Segment overrides (#1447)
 
@@ -812,7 +869,8 @@ An asm statement the C driver places in its caller as an asm body
 ([the inline assembly guide](c-inline-assembly.md)'s "Asm bodies") is a body call:
 an `IR_CALL` whose descriptor names the body (`IrCall.body`, 1 plus its index in
 `IrFunction.asm_bodies`) in place of a callee, its symbol `a` 0 and its row 0,
-void, of no ABI records and not variadic. An `IrAsmBody` holds the statement's
+of no ABI records and not variadic. An asm goto returns its exit number in eax. The typed
+dispatch lowers to ordinary IR branches for fall-through and each target. An `IrAsmBody` holds the statement's
 records (borrowed from the producer, `Tier0AsmBody`'s), its own branches and their
 targets relative to its first record (a target may be the body's end), and the
 registers it writes (`touched`, rax to r15 in bits 0 to 15 and xmm0 to xmm15 in 16
@@ -825,21 +883,74 @@ narrow integer extended as a call's argument is, each with its register in
 `IrAsmBody.locations` (Tier 0's call row's `AbiLocation`s: a general register's
 number, or `BUSTER_ABI_REGISTER_VECTOR | n` for xmm n), as Tier 0's call row
 passes them (`CheckProgramAsm.inline_passed`), so that they need no round trip
-through the block. `ir_asm_body_block` names the block argument.
+through the block. `ir_asm_body_block` names the block argument. Retained labels
+travel with their body-relative record indices (`label_records`, including
+`count` for the end) and front-end name indices (`label_names`), so final
+emission defines each at the body's actual location in the C function. A body
+of no instructions can still define a label at its next-record boundary.
+
+Scalar register outputs use the same register numbering. `IrAsmBody.result`
+is the primary register plus one, or zero for a void body; `result_registers`
+names every output, including the primary, and `result_wide` selects 8-byte
+outputs from that mask (the others occupy 4 bytes). A GPR output is `i32` or
+`i64`, an XMM output `f32` or `f64`. The body's `IR_CALL` returns the primary
+value in that type. An `IR_ASM_RESULT` returns a secondary: `a` names the
+body call and `b` its fixed register number, printed as
+`%n = asm_result.i64 %call register=2` for an `rdx` result.
+
+Each projection describes a value captured when its body finishes, together
+with all the other outputs. It does not defer a physical register read to the
+projection's instruction position. It follows its producer in the same block;
+each secondary register has at most one projection, and the primary cannot be
+projected again. Its ordinary consumers obey SSA dominance, including uses in
+other blocks. The parent is its only SSA operand, so rewrites remap it through
+the usual value masks. Dead projections may disappear independently; the body
+call remains an effect. CFG inlining leaves a call in place if splitting its
+block would separate a producer and projection; straight-line expansion is
+still allowed there. Tier 1 defines and captures all surviving outputs at the
+body call before restoring live registers, including outputs allocated to
+spill slots.
+
+The typed-stream adapter accepts Tier 0's contiguous result bundle: the primary
+call and its `SET_LOCAL`, followed by each secondary `X86` projection and its
+`SET_LOCAL`. A projection's `Tier0Operation.asm_result` is the register plus
+one, with no records or operands; it has no call identity to remap when a
+typed helper is inlined several times. Lowering binds it to the bundle's one
+body call. The adapter also normalizes the earlier single-result descriptor
+(`result` alone) to explicit masks using the call's result type.
 
 So every pass takes a body call as an unknown callee's of that pointer: the block
 escapes into it (neither SSA promotion nor SROA's `flagged` mode makes its slot
 values), its stores stay before the call, no load or store moves across it, and
 the operands' objects, whose addresses the block holds, are memory the call may
-read and write. The inliner copies a callee's bodies with it (appended to the
+read and write. The inliner copies an eligible callee's bodies with it (appended to the
 caller's, `IrCall.body` rebased), its block argument the rebased slot's address,
-as a row call's row is copied. The verifier checks a body call's descriptor
-against its body (`ir_body_call_valid`): within the column, of no row, void, one
+as a row call's row is copied. Retained names prohibit inlining the function,
+since copying would define them twice. The front end removes private `.L`
+labels that no other template or directive names, leaving their local branch
+targets safe to copy. The unroller already refuses all calls. The verifier
+checks a body call against its descriptor (`ir_body_call_valid`): within the column, of no row, one
 `ptr` argument or none, then a register operand's per location, each in
-registers, and the branch columns in order within the records.
+registers, and the branch columns in order within the records. Its primary
+result type must match its register and width; every output must be touched,
+none may be `rsp`, and the width mask must be a subset of the result mask.
+Both verifier entry points check projection identity, type, block and
+uniqueness.
+Each retained label indexes a record or the end and requires both label columns.
+
+A whole assembled template's body has `opaque` set. Its records reserve a byte
+span that final emission replaces with the assembled unit after placement and
+alignment; a hidden retained label anchors the replacement and prevents
+duplication. Such a function skips Tier 1 post scheduling and reports
+`opaque-asm` for emitted-code certification, while its allocation certificate
+still runs. Record bodies are certified normally; post scheduling keeps each
+body's records in their original order so labels retain exact instruction
+addresses ([the selection guide](tier1-selection.md)'s "Asm bodies" and
+[the certificate guide](tier1-certificate.md)'s "Asm bodies").
 
 The text form has no syntax for a body: the printer writes `asm #k(...)` and a
-line per body (`asm #k records=<count> branches=<count> touched=<mask>`) for
+line per body (`asm #k records=<count> branches=<count> touched=<mask>
+result=<primary-plus-one> results=<mask> wide=<mask>`) for
 diagnostics, which the parser doesn't read, so the source tools whose round trips
 print and parse the text (`test-ir-source`, `test-tier1-cfg-source`) keep the
 statements' helpers (`CheckSourceRequest.asm_helpers`), and the structural
@@ -1304,8 +1415,8 @@ typed, not address-taken, two of one, both at once and aligned below 16.
 `tests/ir/labels.ir` and `tests/ir/aggregates.ir` are their canonical text, which
 `test-ir-parse` reads, prints back byte for byte and requires of every opcode.
 `tests/ir/optimize/` holds [#139](https://github.com/buster14a/buster/issues/139)'s
-before/after pairs in the same text form, which `test-ir-optimize` parses with
-both parser paths, runs through both optimizer twins, reprints byte for byte
+before/after pairs in the same text form, which `test-ir-optimize` parses,
+runs through both optimizer twins, reprints byte for byte
 and executes on both sides: [#175](https://github.com/buster14a/buster/issues/175)'s
 last acceptance item ([the tools guide](ir-tools.md#pass-fixtures-in-the-text-form)).
 
@@ -1462,11 +1573,10 @@ scalar work), under its twin's 151.1, with 2,208 instructions per entry against
 2,535 and 13.4 throttled dispatch slots per instruction against 31.5 ([the
 record](https://github.com/buster14a/buster-performance/tree/11e845e033dc696b47969899e6837c1ed2e6218c/docs/measurements/ssa-vector-cutover-787-2026-10-29)).
 #134's later measurement of both promotions, with each path's phis, is in [the SSA
-guide](ssa.md)'s "Benchmark". Since #866 `benchmark-ir-source` also runs both
-of GVN's paths once on every prepared function, requires both to accept it, and
-times `gvn` and `gvn-scalar` on the same lowered IR; [the value-numbering
-guide](ir-value-numbering.md)'s performance acceptance has those medians and the
-work counters.
+guide](ssa.md)'s "Benchmark". #2924 deleted the scalar twin and the bound: the
+dense constructor works a block's locals at a time at every size. The source benchmark measures GVN on
+the lowered IR. The [value-numbering guide](ir-value-numbering.md) records the
+historical measurements of both implementations and their work counters.
 
 Against main (`9bb5060e`), in the same record: `-c` of `sqlite3.c` runs the same
 instructions but 0.0004% and writes the same object. The checker's unit compiled
