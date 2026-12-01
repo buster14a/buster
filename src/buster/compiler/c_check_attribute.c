@@ -372,8 +372,6 @@ struct CheckInputAttribute
     TypeId* expression_types;
     // An availability attribute's arguments as clang's parser reads them (#1447, check_input_availability_parse), or NULL.
     struct CheckInputAvailabilityParse* availability;
-    // diagnose_if's warning group (#1447), its index in pp_features_warning plus one, or 0.
-    uint16_t warning_group;
     // A specifiers' objc_gc or objc_ownership that a declarator moved to its pointer, which its later declarators don't see
     // (#1447, check_input_attribute_objc).
     bool objc_moved;
@@ -483,12 +481,12 @@ struct CheckInputAttributes
     // The errors of alignments the list's reader dropped (#1447, CheckInputAttributeRepeat), which its later declarators
     // give again; or NULL. The list's copies share them.
     struct CheckInputAttributeRepeat* repeats;
+    // Immutable count diagnostics replayed from the common specifiers on comma declarators.
+    struct CheckInputAttributeRepeat* count_repeats;
 };
 
-// An aligned's or _Alignas's error of its value that the reader recovered and dropped its record for (#1447): clang's
-// handleAlignedAttr runs for each declarator, so each declarator after the first one that took the list gives `report`
-// again (check_input_attribute_repeats). `declarator` is that first one's key (its name, or its declarator's end), 0
-// before it; `next` is the list's next.
+// An attribute handler's recovered error on a shared specifier list. Each later declarator gives `report` again
+// (check_input_attribute_repeats). Alignment uses `declarator` as the first one's key, or 0 before it.
 typedef struct CheckInputAttributeRepeat CheckInputAttributeRepeat;
 struct CheckInputAttributeRepeat
 {
@@ -1889,12 +1887,13 @@ static bool check_input_attribute_merge(CheckInputReader* reader, const CheckInp
         // The common one's repeats, which its other declarators share; a declarator's own list has one declarator, which
         // gives none (check_input_attribute_repeats).
         output->repeats = output->repeats != NULL ? output->repeats : suffix->repeats;
+        output->count_repeats = output->count_repeats != NULL ? output->count_repeats : suffix->count_repeats;
     }
     return valid;
 }
 
-// The repeats of `first` then `second` (#1447, CheckInputAttributeRepeat), for a list that joins one's records and then
-// the other's before any declarator has taken them: `first`'s copied where both have some. NULL where room ran out.
+// Copy `first` before `second`, which can be shared. Count reports carry independent token order, so their join
+// supplies the new suffix as `first` to keep the work proportional to that suffix.
 static CheckInputAttributeRepeat* check_input_attribute_repeats_join(CheckInputReader* reader, CheckInputAttributeRepeat* first, CheckInputAttributeRepeat* second)
 {
     CheckInputAttributeRepeat* result = second;
@@ -1915,9 +1914,8 @@ static CheckInputAttributeRepeat* check_input_attribute_repeats_join(CheckInputR
     return room ? result : NULL;
 }
 
-// A recovered error of an aligned's or _Alignas's value (#1447): its report (`report`, as it was made) kept on the list as
-// one of its repeats (CheckInputAttributeRepeat), after the ones it has. Whether there was room.
-static bool check_input_attribute_repeat_add(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputReport* report)
+// Keep a shared list's recovered handler error for its later declarators.
+static bool check_input_attribute_repeat_add(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputReport* report, bool count)
 {
     CheckInputReport* copy = arena_push(reader->arena, sizeof(CheckInputReport), 8);
     CheckInputAttributeRepeat* repeat = copy != NULL ? arena_push(reader->arena, sizeof(CheckInputAttributeRepeat), 8) : NULL;
@@ -1925,12 +1923,12 @@ static bool check_input_attribute_repeat_add(CheckInputReader* reader, CheckInpu
     if (repeat != NULL)
     {
         *copy = *report;
-        *repeat = (CheckInputAttributeRepeat){ .report = copy };
-        CheckInputAttributeRepeat** link = &attributes->repeats;
-        while (*link != NULL)
+        CheckInputAttributeRepeat** link = count ? &attributes->count_repeats : &attributes->repeats;
+        while (!count && *link != NULL)
         {
             link = &(*link)->next;
         }
+        *repeat = (CheckInputAttributeRepeat){ .report = copy, .next = *link };
         *link = repeat;
     }
     return repeat != NULL;
@@ -2624,31 +2622,6 @@ static bool check_input_attribute_validate(CheckInputReader* reader, CheckInputA
             const bool decoded = check_input_attribute_string(reader, string_first, string_end, attribute->kind == CHECK_ATTRIBUTE_ASM_LABEL || matches_string, &text);
             valid = decoded;
             error = CHECK_ATTRIBUTE_ERROR_STRING;
-            // diagnose_if's diagnostic type, and its warning group (#1447, clang's handleDiagnoseIfAttr): its error at the
-            // string. A group clang knows names the warning's option (CheckInputAttribute.warning_group).
-            if (valid && attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF && argument == 2 &&
-                !check_input_attribute_equal(text, "warning") && !check_input_attribute_equal(text, "error"))
-            {
-                check_input_attribute_argument_error(reader, attributes, attribute, string_first, CHECK_ARGUMENT_DIAGNOSTIC_TYPE, 0);
-                valid = false;
-            }
-            if (valid && attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF && argument == 3)
-            {
-                char group[128];
-                const bool fits = text.length != 0 && text.length < sizeof(group) && memchr(text.pointer, 0, text.length) == NULL;
-                if (fits)
-                {
-                    memcpy(group, text.pointer, text.length);
-                    group[text.length] = 0;
-                }
-                const uint32_t index = fits ? pp_warning_group_index(group) : UINT32_MAX;
-                if (index == UINT32_MAX)
-                {
-                    check_input_attribute_argument_error(reader, attributes, attribute, string_first, CHECK_ARGUMENT_WARNING_GROUP, 0);
-                }
-                attribute->warning_group = index != UINT32_MAX ? (uint16_t)(index + 1) : 0;
-                valid = index != UINT32_MAX;
-            }
             if (valid && (argument == 0 || matches_string))
             {
                 attribute->text = text;
@@ -5376,7 +5349,12 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             }
             else if (count_check != BUSTER_CHECK_COUNT_NONE)
             {
+                const uint32_t before = reader->output->report_count;
                 check_input_report_argument(reader, attribute.first, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, count_check | bound << 8);
+                if (rule->kind == CHECK_ATTRIBUTE_SENTINEL && reader->output->report_count != before)
+                {
+                    reader->output->reports[before].declaration_attribute_argument = true;
+                }
                 valid = false;
                 attributes->error = CHECK_ATTRIBUTE_ERROR_ARGUMENTS;
                 attributes->error_first = attribute.first;
@@ -5741,10 +5719,14 @@ static bool check_input_attributes(CheckInputReader* reader, uint32_t* cursor, u
                     valid = check_input_attribute_read_item(reader, attributes, &i, list_end, standard, place, definition);
                     if (!valid && check_input_attribute_errors_recover(reader, attributes, &recovery, 0))
                     {
-                        // Its parser's error, at its place: no Sema completion waits for it.
+                        // Parser errors keep their place. An early declaration handler's error waits for its declarator.
                         for (uint32_t r = moved; r < reader->output->recovered_count; r += 1)
                         {
-                            reader->output->recovered_reports[r].pending = false;
+                            reader->output->recovered_reports[r].pending = reader->output->recovered_reports[r].declaration_attribute_argument;
+                            if (reader->output->recovered_reports[r].declaration_attribute_argument)
+                            {
+                                check_input_attribute_repeat_add(reader, attributes, reader->output->recovered_reports + r, true);
+                            }
                             if (type_completion != 0 && reader->output->recovered_reports[r].message == CHECK_INPUT_ATTRIBUTE_TYPES)
                             {
                                 reader->output->recovered_reports[r].completion = type_completion;
@@ -6285,7 +6267,7 @@ static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAtt
             valid = moded != 0 || (installed != 0 && check_input_attribute_recover(reader, attributes, &recovery, 0, false, false));
             for (uint32_t r = 0; deduced && moded == 0 && valid && r < made_count && r < 2; r += 1)
             {
-                check_input_attribute_repeat_add(reader, attributes, made + r);
+                check_input_attribute_repeat_add(reader, attributes, made + r, false);
             }
             result = moded != 0 ? moded : valid ? installed : 0;
             error = CHECK_ATTRIBUTE_ERROR_MODE;
@@ -9575,13 +9557,17 @@ static bool check_input_error_waits_before(const CheckInputReader* reader, uint3
 // A declarator's run of its list's repeats (#1447, CheckInputAttributeRepeat), `declarator` its key: the first declarator
 // that takes them has their reports already; each other one gives them again, as clang's handler does for each
 // declarator, completing where the reader's waiting errors of its own list do (before `completion`, the subject checks').
-static void check_input_attribute_repeats(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t declarator, uint32_t completion)
+static void check_input_attribute_repeats(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t declarator, uint32_t completion, bool early)
 {
     CheckInput* output = reader->output;
-    for (CheckInputAttributeRepeat* repeat = attributes != NULL && declarator != 0 ? attributes->repeats : NULL; repeat != NULL; repeat = repeat->next)
+    CheckInputAttributeRepeat* repeats = attributes != NULL ? early ? attributes->count_repeats : attributes->repeats : NULL;
+    for (CheckInputAttributeRepeat* repeat = declarator != 0 ? repeats : NULL; repeat != NULL; repeat = repeat->next)
     {
-        const bool again = repeat->declarator != 0 && repeat->declarator != declarator;
-        repeat->declarator = repeat->declarator != 0 ? repeat->declarator : declarator;
+        const bool again = early || (repeat->declarator != 0 && repeat->declarator != declarator);
+        if (!early && repeat->declarator == 0)
+        {
+            repeat->declarator = declarator;
+        }
         if (again && output->report_count < output->report_capacity && !output->resource)
         {
             const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, NULL);
@@ -9676,7 +9662,7 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
         reader->warning_pending += 1;
     }
     reader->warning_pending = reader->warning_pending < reader->warning_events.count ? reader->warning_pending : BUSTER_CHECK_NONE;
-    check_input_attribute_repeats(reader, attributes, name != BUSTER_CHECK_NONE ? name : completion, completion);
+    check_input_attribute_repeats(reader, attributes, name != BUSTER_CHECK_NONE ? name : completion, completion, false);
     CheckInputAttributeRecovery recovery = { 0 };
     // The condition first takes the last attribute's errors past, where it can (#1447): the body leaves an attribute at
     // several `continue`s.
@@ -10792,7 +10778,7 @@ static CheckInputTokenRange* check_input_format_parameter_ranges(CheckInputReade
 // checks' completion. Their enclosing declaration's handlers complete later, including for a leading attribute list.
 // Only a function declaration supplies `format_parameters`, the opening token of its written prototype.
 static bool check_input_attribute_function(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, uint32_t name,
-                                           uint32_t lists, uint32_t completion, uint32_t format_parameters)
+                                           uint32_t lists, uint32_t completion, uint32_t format_parameters, CheckInputAttributes* shared_counts)
 {
     bool valid = type != 0 && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE;
     TypeId function = valid ? type_strip_aligned(reader->types, type) : 0;
@@ -10811,6 +10797,10 @@ static bool check_input_attribute_function(CheckInputReader* reader, CheckInputA
     CheckInputAttributeRecovery recovery = { 0 };
     // The handlers' errors from here on (#1447, check_input_error_waits_before).
     const uint32_t own = reader->output->recovered_count;
+    if (shared_counts != NULL && shared_counts->count_repeats != NULL)
+    {
+        check_input_attribute_repeats(reader, shared_counts, name, 0, true);
+    }
     const uint64_t suborder_base = completion != 0 ? BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER : 0;
     // Parameter subjects have already been checked. Ordinary declaration subjects are checked after this pass.
     const bool checked_subjects = completion != 0 && lists == BUSTER_CHECK_NONE;

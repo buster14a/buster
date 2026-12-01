@@ -591,6 +591,51 @@ static CheckConditionBuild check_condition_steps(CheckInputReader* reader, Check
     return result;
 }
 
+// Clang's diagnose_if handler takes the severity and optional group after the subject and condition succeed.
+static bool check_condition_diagnostic(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute,
+                                       CheckCondition* condition)
+{
+    uint32_t first = 0;
+    uint32_t end = 0;
+    String8 text = { 0 };
+    bool valid = check_input_attribute_argument(attribute, 2, &first, &end);
+    const uint32_t string = valid ? check_condition_string(reader->parser, first, end) : first;
+    valid = valid && check_input_attribute_string(reader, string, end - (string - first), false, &text);
+    if (valid)
+    {
+        const bool error = check_input_attribute_equal(text, "error");
+        valid = error || check_input_attribute_equal(text, "warning");
+        condition->kind = error ? CHECK_CONDITION_ERROR : CHECK_CONDITION_WARNING;
+        if (!valid)
+        {
+            check_input_attribute_argument_error(reader, attributes, attribute, string, CHECK_ARGUMENT_DIAGNOSTIC_TYPE, 0);
+        }
+    }
+    if (valid && check_input_attribute_argument(attribute, 3, &first, &end))
+    {
+        const uint32_t group_string = check_condition_string(reader->parser, first, end);
+        char group[128];
+        const bool decoded = check_input_attribute_string(reader, group_string, end - (group_string - first), false, &text);
+        const bool fits = decoded && text.length != 0 && text.length < sizeof(group) && memchr(text.pointer, 0, text.length) == NULL;
+        if (fits)
+        {
+            memcpy(group, text.pointer, text.length);
+            group[text.length] = 0;
+        }
+        const uint32_t index = fits ? pp_warning_group_index(group) : UINT32_MAX;
+        valid = index != UINT32_MAX;
+        if (valid)
+        {
+            condition->group = (uint16_t)(index + 1);
+        }
+        else
+        {
+            check_input_attribute_argument_error(reader, attributes, attribute, group_string, CHECK_ARGUMENT_WARNING_GROUP, 0);
+        }
+    }
+    return valid;
+}
+
 // One attribute's condition (above), into `condition`: its kind, message and state, its steps where it names a parameter.
 // A system header's condition whose shape the steps don't take is opaque; a user's is "not yet supported".
 static CheckConditionBuild check_condition_build(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute* attribute, uint32_t parameters,
@@ -611,19 +656,9 @@ static CheckConditionBuild check_condition_build(CheckInputReader* reader, Check
         .end = end,
         .function = function,
         .profile = BUSTER_CHECK_NONE,
-        .group = attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF ? attribute->warning_group : 0,
         .kind = CHECK_CONDITION_ENABLE,
         .state = CHECK_CONDITION_OPAQUE,
     };
-    uint32_t type_first = 0;
-    uint32_t type_end = 0;
-    String8 type_text = { 0 };
-    if (valid && attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF && check_input_attribute_argument(attribute, 2, &type_first, &type_end))
-    {
-        const uint32_t string = check_condition_string(parser, type_first, type_end);
-        valid = check_input_attribute_string(reader, string, type_end - (string - type_first), false, &type_text);
-        condition->kind = check_input_attribute_equal(type_text, "error") ? CHECK_CONDITION_ERROR : CHECK_CONDITION_WARNING;
-    }
     // The names, a function parameter's first, and the place of the parameter each names.
     bool dependent = false;
     uint32_t* places = valid && end > first ? BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint32_t, end - first) : NULL;
@@ -694,6 +729,11 @@ static CheckConditionBuild check_condition_build(CheckInputReader* reader, Check
                                                                      CHECK_CONDITION_UNSUPPORTED;
         condition->state = result == CHECK_CONDITION_BUILT ? CHECK_CONDITION_DEPENDENT : CHECK_CONDITION_OPAQUE;
         result = result == CHECK_CONDITION_UNSUPPORTED && system ? CHECK_CONDITION_BUILT : result;
+    }
+    if (result == CHECK_CONDITION_BUILT && attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF &&
+        !check_condition_diagnostic(reader, attributes, attribute, condition))
+    {
+        result = CHECK_CONDITION_FAILED;
     }
     return result;
 }
@@ -836,7 +876,7 @@ static uint32_t check_condition_overload_prior(CheckInputReader* reader, uint32_
 // its previous declaration `previous` has, the list kept where any holds. The function's type is `type`, its parameters'
 // names `parameters` and its parameter list's `(` `list`. False after an error.
 static bool check_input_conditions(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t name, TypeId type, uint32_t parameters, uint32_t list,
-                                   uint32_t previous)
+                                   uint32_t previous, uint32_t first, uint32_t declaration_reports, uint32_t ordered_completion)
 {
     CheckInput* input = reader->output;
     const Parser* parser = reader->parser;
@@ -859,13 +899,18 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
     input->resource |= own != 0 && !sized && own_indices == NULL;
     bool valid = !input->resource;
     uint32_t own_count = 0;
+    const uint32_t handler_end = ordered_completion != 0 ? ordered_completion : reader->attribute_completion;
+    const uint32_t ordinary_end = ordered_completion != 0 || handler_end == 0 ? handler_end : handler_end - 1;
+    const uint32_t earlier_reports = input->recovered_count;
+    uint32_t first_handler = BUSTER_CHECK_NONE;
+    bool indexed_handlers = false;
     for (uint32_t i = 0; valid && own_indices != NULL && attributes != NULL && i < attributes->count; i += 1)
     {
         CheckInputAttribute* attribute = attributes->records + i;
         if ((attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF || attribute->kind == CHECK_ATTRIBUTE_ENABLE_IF) && !attribute->ignored && !attribute->subject_ignored)
         {
             CheckCondition condition;
-            const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, attribute);
+            CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, attribute);
             // (A user's object-size wrapper keeps a shape the steps don't take, a `__builtin_object_size` of its parameter, as
             // a system header's condition is kept: it decides nothing.)
             const CheckConditionBuild built = check_condition_build(reader, attributes, attribute, parameters, list, function, name, system || object_sized,
@@ -875,11 +920,43 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
             {
                 check_input_attribute_error(reader, attributes, attribute->first, attribute->end, CHECK_ATTRIBUTE_ERROR_UNKNOWN);
             }
-            // A condition with an error of its own is dropped, as clang drops the attribute, and the unit goes on (#2383):
-            // its error is recovered (phase 1 of semantic error recovery), completing at the declarator's end, after the
-            // warnings its expression gave.
-            const bool dropped = built == CHECK_CONDITION_FAILED && check_input_attribute_errors_recover(reader, attributes, &recovery, reader->attribute_completion);
-            attribute->ignored |= dropped;
+            uint32_t completion = handler_end;
+            if (built == CHECK_CONDITION_FAILED && attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF && input->report_count == recovery.reports + 1)
+            {
+                CheckInputReport* report = input->reports + recovery.reports;
+                if (report->message == CHECK_INPUT_UNDECLARED && report->token >= attribute->argument_first && report->token < attribute->argument_end)
+                {
+                    report->attribute = attribute->first;
+                    report->attribute_name = true;
+                }
+                const uint32_t detail = report->detail & 255u;
+                const bool diagnostic = report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
+                                        (detail == CHECK_ARGUMENT_DIAGNOSTIC_TYPE || detail == CHECK_ARGUMENT_WARNING_GROUP);
+                if (attribute->declaration_prefix && diagnostic)
+                {
+                    // Specifier attributes run in list order. Index this declarator's earlier reports on its first
+                    // rejected prefix option. A shared prefix on a later declarator completes within the current one.
+                    if (!indexed_handlers && ordered_completion == 0)
+                    {
+                        for (uint32_t r = declaration_reports; r < earlier_reports; r += 1)
+                        {
+                            const CheckInputReport* earlier = input->recovered_reports + r;
+                            const uint32_t token = earlier->attribute != 0 ? earlier->attribute : earlier->token;
+                            first_handler = earlier->completion == ordinary_end && earlier->suborder != 0 && token < first_handler ? token : first_handler;
+                        }
+                        indexed_handlers = true;
+                    }
+                    const bool after_handler = ordered_completion != 0 || first_handler < attribute->first;
+                    completion = after_handler ? ordinary_end : attribute->first < first ? first : attribute->first;
+                    recovery.suborder_base = ordered_completion != 0 ? BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER : 0;
+                }
+                else if (!attribute->declaration_prefix && (diagnostic || report->attribute_name))
+                {
+                    // Trailing conditions are parsed after the declaration and its other handlers.
+                    recovery.suborder_base = 4 * BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER;
+                }
+            }
+            const bool dropped = built == CHECK_CONDITION_FAILED && check_input_attribute_recover(reader, attributes, &recovery, completion, true, false);
             valid = built == CHECK_CONDITION_BUILT || dropped;
             const uint32_t index = valid && !dropped ? check_condition_append(reader, &condition) : BUSTER_CHECK_NONE;
             valid &= dropped || index != BUSTER_CHECK_NONE;

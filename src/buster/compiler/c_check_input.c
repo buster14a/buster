@@ -8294,7 +8294,7 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
         const bool dropped = !valid && check_input_attribute_errors_recover(reader, &parsed, &recovery, 0);
         if (dropped && alignment)
         {
-            check_input_attribute_repeat_add(reader, &parsed, &made);
+            check_input_attribute_repeat_add(reader, &parsed, &made, false);
         }
         if (dropped)
         {
@@ -8306,7 +8306,7 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
         }
     }
     // (A list whose every attribute was dropped adds nothing, #2251.)
-    const bool emptied = valid && parsed.count == 0 && parsed.repeats == NULL && names_dropped;
+    const bool emptied = valid && parsed.count == 0 && parsed.repeats == NULL && parsed.count_repeats == NULL && names_dropped;
     CheckInputAttributes* combined = valid && !emptied ? arena_push(reader->arena, sizeof(CheckInputAttributes), 8) : 0;
     reader->output->resource |= valid && !emptied && combined == 0;
     valid &= emptied || combined != 0;
@@ -8316,6 +8316,10 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
         valid = check_input_attribute_merge(reader, *attributes != 0 ? *attributes : &empty, &parsed, combined);
         // (A list's groups are joined before its declarators take it.)
         combined->repeats = *attributes != 0 && parsed.repeats != NULL ? check_input_attribute_repeats_join(reader, (*attributes)->repeats, parsed.repeats) : combined->repeats;
+        if (*attributes != NULL && (*attributes)->count_repeats != NULL && parsed.count_repeats != NULL)
+        {
+            combined->count_repeats = check_input_attribute_repeats_join(reader, parsed.count_repeats, (*attributes)->count_repeats);
+        }
         *attributes = combined;
     }
     return valid;
@@ -9356,7 +9360,7 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         {
             place += 1;
         }
-        valid &= check_input_attribute_function(reader, attributes, adjusted, place, BUSTER_CHECK_NONE, after, BUSTER_CHECK_NONE);
+        valid &= check_input_attribute_function(reader, attributes, adjusted, place, BUSTER_CHECK_NONE, after, BUSTER_CHECK_NONE, NULL);
         attribute_diagnostic |= recovered < reader->output->recovered_count || warnings < reader->warning_events.count;
     }
     if (named)
@@ -13447,7 +13451,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         if (valid && attributes != 0)
         {
             const uint32_t format_parameters = is_typedef || identifier_list ? BUSTER_CHECK_NONE : function_list;
-            valid = check_input_attribute_function(reader, attributes, type, name, first, attribute_completion, format_parameters);
+            CheckInputAttributes* shared_counts = parser->tokens.kinds[first] == PARSE_KIND_COMMA ? common_attributes : NULL;
+            valid = check_input_attribute_function(reader, attributes, type, name, first, attribute_completion, format_parameters, shared_counts);
             valid &= (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0 ||
                      (!is_typedef && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION);
             // _Alignas's errors, each declarator's (#1447): a typedef's or a register variable's place, else its values'; a
@@ -13703,7 +13708,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             // ones its previous declaration has.
             if (valid && reader->condition_attributes && function && !is_typedef)
             {
-                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration);
+                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration,
+                                               first, recovered_mark, attribute_completion);
             }
             // The type tags' rules and tags (#1447, c_check_type_safety_input.c), its own or its previous declaration's.
             if (valid && reader->type_tag_attributes && !is_typedef)
