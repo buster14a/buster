@@ -1,0 +1,1 @@
++3.26 #3743: line comments a mask in the lexer's blocks, the identifier table's growth by blocks and its slots fetched eight names ahead (each name's hash made apart from its lookup)
