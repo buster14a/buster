@@ -2232,6 +2232,10 @@ struct CheckInputReader
     // goto names it, or a label's address where its function has an indirect goto (check_input_fallthrough_targets). For
     // the placement pass alone, like the scans above; null outside it, where each query scans.
     uint8_t* fallthrough_targets;
+    // The enumerations' definitions in token order (their tag's type and braces), for a switch's enumeration coverage
+    // (check_input_fallthrough_covered, #1844): for the placement pass alone, made at its start; null outside it.
+    CheckInputEnumDefinition* fallthrough_enums;
+    uint32_t fallthrough_enum_count;
     uint32_t fallthrough_capacity;
     // The statement attributes' checks of a statement with a _Generic or __builtin_choose_expr in it (#147: nomerge's, and
     // clang's statement noinline's and always_inline's), whose calls are its selections' selected arms' alone: recorded
@@ -13238,7 +13242,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         uint32_t group_end = BUSTER_CHECK_NONE;
         TypeId type = check_input_declarator(reader, base, &i, count, &name, &parameters);
         const uint32_t parameter_attribute_completion = type != 0 ? reader->declarator_parameter_attribute_completion : 0;
-        const uint32_t attribute_completion = parameter_attribute_completion != 0 ? i : 0;
+        // Type construction precedes declaration handlers, which all publish at the completed declarator.
+        const uint32_t attribute_completion = i;
         reader->declarator_swift_deferrable = false;
         bool invalid = reader->declarator_invalid || invalid_specifiers;
         bool group_invalid = reader->declarator_group_invalid && !reader->declarator_names;
@@ -13705,18 +13710,15 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             reader->subject_function_list = function && !is_typedef ? function_list : BUSTER_CHECK_NONE;
             reader->subject_identifier_list = identifier_list;
             const uint32_t attribute_begin = check_input_attribute_begin(parser, declaration_group, count);
-            const uint32_t attribute_handler_end = attribute_completion != 0 ? attribute_completion : reader->attribute_completion;
-            valid = valid && check_input_attribute_subjects_ordered(reader, attributes, subjects, type, attribute_begin, name,
-                                                                    attribute_completion != 0 ? &order : NULL);
+            valid = valid && check_input_attribute_subjects_ordered(reader, attributes, subjects, type, attribute_begin, name, &order);
             reader->attribute_parameters = 0;
             reader->subject_function_list = BUSTER_CHECK_NONE;
-            valid = valid && check_input_attribute_definition(reader, attributes, subject, attribute_handler_end, &order);
+            valid = valid && check_input_attribute_definition(reader, attributes, subject, attribute_completion, &order);
             // diagnose_if's and enable_if's conditions (#1447, c_check_condition.c), in the function's parameter scope, after the
             // ones its previous declaration has.
             if (valid && reader->condition_attributes && function && !is_typedef)
             {
-                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration,
-                                               first, recovered_mark, attribute_completion);
+                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration, attribute_completion);
             }
             // The type tags' rules and tags (#1447, c_check_type_safety_input.c), its own or its previous declaration's.
             if (valid && reader->type_tag_attributes && !is_typedef)
@@ -14016,7 +14018,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 }
                 if (valid && external_weakref != NULL)
                 {
-                    valid = check_input_attribute_after_handlers(reader, attributes, external_weakref, CHECK_INPUT_WEAKREF_LINKAGE, name, attribute_handler_end);
+                    valid = check_input_attribute_after_handlers(reader, attributes, external_weakref, CHECK_INPUT_WEAKREF_LINKAGE, name, attribute_completion);
                     if (valid)
                     {
                         attributes = check_input_attribute_drop_weakref(reader, attributes, attributes == common_attributes);
@@ -14313,7 +14315,7 @@ static void check_input_alias_tentative(CheckInputReader* reader, uint32_t token
 }
 
 static void check_input_attribute_merge_checks(CheckInputReader* reader, uint32_t token, uint32_t previous, bool visible, uint32_t point);
-static void check_input_modular_format(CheckInputReader* reader, uint32_t token);
+static void check_input_modular_format(CheckInputReader* reader, uint32_t token, uint32_t completion);
 
 // Whether a function's name could be a builtin's (#1843): every builtin a declaration keeps (check_input_builtin_function)
 // is spelled with a leading underscore, which few of a unit's functions are; their names are looked up. A reader without
@@ -15064,7 +15066,7 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
     }
     if (reader->merged_attributes && kind == C_BINDING_FUNCTION)
     {
-        check_input_modular_format(reader, token);
+        check_input_modular_format(reader, token, point);
     }
     check_input_overload_declare(reader, token, point, old, overload);
     // Lazy library declarations have file scope. Their lexical cache can be restored and rebuilt, but a local

@@ -5459,6 +5459,8 @@ static uint32_t check_driver_weak_alias_candidates(const Parser* parser, const C
     return listed_count;
 }
 
+static uint32_t check_driver_fallthrough_analysed(const Parser* parser, const CheckInput* input, uint32_t later, uint32_t from, uint64_t* firsts, uint32_t count);
+
 // `from`: the first token whose reports, warnings, pragmas' diagnostics and packed members' warnings it publishes, 0 for
 // all of them (check_driver_rejected_common's second reading publishes those past where the first one stopped).
 // `construction`: the first reading owns all typed conditional conversions; a reread uses its original-owner filter.
@@ -5689,6 +5691,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                 firsts[first_count - 1] = earlier ? firsts[i] : firsts[first_count - 1];
             }
         }
+        first_count = check_driver_fallthrough_analysed(parser, input, stream_reports + extra_count, from, firsts, first_count);
         uint32_t skipped = 0;
         while (from != 0 && skipped < first_count && (firsts[skipped] >> 32) < from)
         {
@@ -7799,6 +7802,8 @@ enum
     CHECK_DRIVER_EDIT_STATIC_VALUE = 8,
     // A rejected condition that contains a statement expression. It can carry earlier statements.
     CHECK_DRIVER_EDIT_CONDITION_VALUE = 9,
+    // A for increment can carry the same earlier statements, but stays empty when none are retained.
+    CHECK_DRIVER_EDIT_INCREMENT_VALUE = 10,
 };
 
 static bool check_driver_initializer_replacement(uint8_t edit)
@@ -7883,9 +7888,12 @@ static uint8_t check_driver_view_edit(const uint8_t* edits, const uint8_t* casts
     const uint32_t value = edit == CHECK_DRIVER_EDIT_STATIC_VALUE ? token :
                            edit == CHECK_DRIVER_EDIT_KEEP && token + 1 < count && edits[token + 1] == CHECK_DRIVER_EDIT_STATIC_VALUE ?
                            token + 1 : count;
-    const bool condition = edit == CHECK_DRIVER_EDIT_CONDITION_VALUE && (casts == NULL || (casts[token] & CHECK_DRIVER_CAST_TAIL) == 0);
+    const bool compound = edit == CHECK_DRIVER_EDIT_CONDITION_VALUE || edit == CHECK_DRIVER_EDIT_INCREMENT_VALUE;
+    const bool empty = compound && (casts == NULL || (casts[token] & CHECK_DRIVER_CAST_TAIL) == 0);
+    const uint8_t replacement = edit == CHECK_DRIVER_EDIT_INCREMENT_VALUE ?
+                                empty ? CHECK_DRIVER_EDIT_DROP : CHECK_DRIVER_EDIT_CONDITION_VALUE : empty ? CHECK_DRIVER_EDIT_VALUE : edit;
     return value < count && (casts == NULL || (casts[value] & CHECK_DRIVER_CAST_TAIL) == 0) ? CHECK_DRIVER_EDIT_DROP :
-           condition ? CHECK_DRIVER_EDIT_VALUE : edit;
+           replacement;
 }
 
 static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Parser* original, const uint8_t* edits, const uint8_t* casts,
@@ -8857,10 +8865,11 @@ static bool check_driver_edit_site(CheckDriverEditor* editor, uint32_t token)
         else if (role == PARSE_ROLE_CLOSE_FOR)
         {
             // The increment: after the header's second `;`, the init and condition clauses' own terminators.
+            // Its value is discarded, but earlier complete statements in its compounds still need their diagnostics.
             const uint32_t open = check_driver_child_before(parser, at, PARSE_ROLE_OPEN_FOR, 0, at);
             const uint32_t clause = open != BUSTER_CHECK_NONE ? check_driver_child_before(parser, at, PARSE_ROLE_TERMINATOR, open, at) : BUSTER_CHECK_NONE;
             valid = clause != BUSTER_CHECK_NONE && open != BUSTER_CHECK_NONE && open < clause && clause < token && token < at && clause + 1 < at &&
-                    check_driver_edit_apply(editor, clause + 1, at - 1, CHECK_DRIVER_EDIT_DROP);
+                    check_driver_edit_apply(editor, clause + 1, at - 1, CHECK_DRIVER_EDIT_INCREMENT_VALUE);
             done = true;
         }
         else if (at >= count || role == PARSE_ROLE_CLOSE_BODY || role == PARSE_ROLE_CLOSE_BLOCK || role == PARSE_ROLE_CLOSE_CASE ||
@@ -8940,7 +8949,7 @@ struct CheckDriverOperandSpans
     uint32_t* condition_begins;
 };
 
-// Index the edited initializers and conditions once. The parser's subtree columns let their readers
+// Index the edited initializers, conditions and increments once. The parser's subtree columns let their readers
 // test membership and find complete siblings without walking the ancestors of every token.
 static bool check_driver_operand_spans(const Parser* parser, const uint8_t* edits, bool conditions, CheckDriverOperandSpans* spans, Arena* scratch)
 {
@@ -8966,7 +8975,7 @@ static bool check_driver_operand_spans(const Parser* parser, const uint8_t* edit
         }
         for (uint32_t token = 0; token < count; token += 1)
         {
-            const bool condition = conditions && edits[token] == CHECK_DRIVER_EDIT_CONDITION_VALUE;
+            const bool condition = conditions && (edits[token] == CHECK_DRIVER_EDIT_CONDITION_VALUE || edits[token] == CHECK_DRIVER_EDIT_INCREMENT_VALUE);
             if (condition || check_driver_initializer_replacement(edits[token]))
             {
                 const uint32_t first = token;
@@ -9112,7 +9121,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         memset(contexts, 0, count);
     }
     CheckDriverOperandSpans spans = { 0 };
-    const bool replaced_condition = memchr(edits, CHECK_DRIVER_EDIT_CONDITION_VALUE, count) != NULL;
+    const bool replaced_condition = memchr(edits, CHECK_DRIVER_EDIT_CONDITION_VALUE, count) != NULL || memchr(edits, CHECK_DRIVER_EDIT_INCREMENT_VALUE, count) != NULL;
     bool condition_operands = false;
     for (uint32_t token = 0; replaced_condition && !condition_operands && token + 1 < count; token += 64)
     {
@@ -9147,6 +9156,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         while (climbing)
         {
             while (valid && parser->tree.roles[node] != PARSE_ROLE_TERMINATOR && parser->tree.roles[node] != PARSE_ROLE_CLOSE_CONDITION &&
+                   parser->tree.roles[node] != PARSE_ROLE_CLOSE_FOR &&
                    !(parser->tokens.kinds[node] == PARSE_KIND_EQUAL && owners[node] < count))
             {
                 const bool selection = parser->tree.roles[node] == PARSE_ROLE_CLOSE_KEYWORD &&
@@ -9186,7 +9196,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         const bool indexed_initializer = kept_equal && check_driver_initializer_replacement(edits[node + 1]);
         const uint32_t condition_begin = valid && spans.condition_begins != NULL ? spans.condition_begins[node] : BUSTER_CHECK_NONE;
         const bool condition = condition_begin < count && value_count != 0;
-        valid = valid && (parser->tree.roles[node] != PARSE_ROLE_CLOSE_CONDITION || condition);
+        valid = valid && ((parser->tree.roles[node] != PARSE_ROLE_CLOSE_CONDITION && parser->tree.roles[node] != PARSE_ROLE_CLOSE_FOR) || condition);
         valid = valid && (!initializer || ((indexed_initializer && indexed) || (automatic_arithmetic && node + 1 < count &&
                        (replaced || (edits[node] == CHECK_DRIVER_EDIT_DROP && edits[node + 1] == CHECK_DRIVER_EDIT_DROP)))));
         uint32_t run_last = node + 1;
@@ -9730,6 +9740,64 @@ static bool check_driver_rejected_changed(const Parser* parser, const CheckInput
     return changed;
 }
 
+// The reports `firsts` (by token, then sequence: the reader's `input` reports, then `later` ones of the type checker and
+// the views) that clang gives, of `count`, written back in order; their count. Clang's analysis of a function, which
+// gives a misplaced fallthrough's error, runs at its end only where no error came before that end
+// (hasUncompilableErrorOccurred, #1844): the reader's own errors already stop it (check_input_fallthrough_placements),
+// but not the type checker's or the views', found later (`x = &1;` before the fallthrough, an earlier function's
+// `int *p = 1.5;`), nor an earlier function's misplaced fallthrough this drops in turn. A function's end is its top
+// node, as the reader's pass takes it. A reading that publishes from token `from` on, past 0, is a rejected unit's
+// later one (check_driver_rejected_common), whose earlier reading gave an error before `from`: no analysis it reports
+// runs.
+static uint32_t check_driver_fallthrough_analysed(const Parser* parser, const CheckInput* input, uint32_t later, uint32_t from, uint64_t* firsts, uint32_t count)
+{
+    const uint32_t tokens = parser->tokens.count;
+    uint32_t first_error = from != 0 ? 0 : tokens;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint32_t sequence = (uint32_t)firsts[i];
+        const bool placement = sequence < input->report_count && input->reports[sequence].message == CHECK_INPUT_FALLTHROUGH_PLACEMENT;
+        const uint32_t token = (uint32_t)(firsts[i] >> 32);
+        first_error = !placement && sequence < input->report_count + later && token < first_error ? token : first_error;
+    }
+    uint32_t kept = 0;
+    uint32_t analysed = BUSTER_CHECK_NONE;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint32_t sequence = (uint32_t)firsts[i];
+        const bool placement = sequence < input->report_count && input->reports[sequence].message == CHECK_INPUT_FALLTHROUGH_PLACEMENT;
+        uint32_t end = placement ? input->reports[sequence].token : tokens;
+        while (placement && end < tokens && parser->tree.parents[end] < tokens)
+        {
+            end = parser->tree.parents[end];
+        }
+        // Another function's kept misplaced fallthrough came before this one's: its error stops this analysis.
+        const bool keep = !placement || (end < first_error && (analysed == BUSTER_CHECK_NONE || analysed == end));
+        analysed = placement && keep ? end : analysed;
+        firsts[kept] = firsts[i];
+        kept += keep ? 1 : 0;
+    }
+    return kept;
+}
+
+// Whether clang's analysis of the function around the unit's `token` runs (#1844): no known error (`errors`) comes before
+// the function's end, its top node, as the reader's pass takes it (check_input_fallthrough_placements).
+static bool check_driver_rejected_analysed(const Parser* parser, const uint32_t* errors, uint32_t error_count, uint32_t token)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t end = token;
+    while (end < count && parser->tree.parents[end] < count)
+    {
+        end = parser->tree.parents[end];
+    }
+    bool analysed = end < count;
+    for (uint32_t e = 0; analysed && e < error_count; e += 1)
+    {
+        analysed = errors[e] > end;
+    }
+    return analysed;
+}
+
 // Whether a reader's report is one clang makes of the whole function at its end (#2120): its labels' (each undeclared one
 // once, at its first use), its jumps', and its analysis' (a misplaced fallthrough, which runs only in a body without an
 // earlier error). A view that leaves out a part of the body changes them.
@@ -9933,7 +10001,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             const uint32_t from = view.to_original[token];
             // (A replacement takes the mask of the token before it, but a left-out declaration's `;`, which is at file
             // scope: after a masked body, that would mask a token outside every body.)
-            const bool empty = from == BUSTER_CHECK_NONE && view.parser.tokens.kinds[token] == PARSE_KIND_SEMI;
+            const bool empty = from == BUSTER_CHECK_NONE && view.parser.tokens.kinds[token] == PARSE_KIND_SEMI && view.parser.tree.parents[token] == BUSTER_PARSE_ROOT;
             view_mask[token] = from != BUSTER_CHECK_NONE ? mask[from] : token != 0 && !empty ? view_mask[token - 1] : 0;
         }
         view_mask[view.parser.tokens.count] = 0;
@@ -10084,7 +10152,10 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             const bool unread_escape = at >= unread_literals &&
                                        (message == CHECK_INPUT_UNEVALUATED_ESCAPE || message == CHECK_INPUT_UNEVALUATED_KEPT);
             // (Not a repaired view's error at its synthetic or incomplete statements', which may be the view's: CheckCommonView.)
-            const bool fresh = at < count && !literal && check_common_view_keeps(parser, token) && !check_driver_rejected_known(errors, error_count, at) &&
+            // A misplaced fallthrough's error, which clang's analysis of its function gives only where no error came
+            // before that function's end (#1844): not after a known error, which the view left out.
+            const bool analysed = phase != 0 || message != CHECK_INPUT_FALLTHROUGH_PLACEMENT || check_driver_rejected_analysed(unit, errors, error_count, at);
+            const bool fresh = at < count && !literal && analysed && check_common_view_keeps(parser, token) && !check_driver_rejected_known(errors, error_count, at) &&
                                !check_driver_rejected_known(found, *found_count, at) &&
                                (trusting ? check_driver_rejected_trusted(unit, first_input, edits, casts, errors, error_count, at,
                                                                          phase == 0 && check_driver_rejected_function_wide(input.reports[index].message)) :
@@ -15881,11 +15952,12 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     }
                     original_pragmas_printed = true;
                     uint32_t unread_literals = tokens;
-                    if (ready && !quiet && !parse_failed && !repairing && !prefix_only && checking == recovered && input.report_count != 0 &&
+                    if (ready && !parse_failed && !repairing && !prefix_only && checking == recovered && input.report_count != 0 &&
                         input.walk_end != 0 && input.walk_end < tokens && !pp->fatal)
                     {
                         // The literals past where the reader's error stopped it (#1447): clang's literal parsers diagnose them as
-                        // they do the unchecked rest of a failed parse.
+                        // they do the unchecked rest of a failed parse. Their hard errors remain under -w; each warning's
+                        // own severity mapping already applies that policy.
                         unread_literals = check_driver_unread_literals(checking, pp, &input, scratch);
                     }
                     if (input_valid && dump && !prefix_only)

@@ -9925,7 +9925,8 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
             attribute->subject_ignored = !valid;
             // Its error leaves the declaration valid, as clang's handler returns (#1447): the declaration's later
             // attributes' errors follow it, published with the declarator's other waiting errors, in their order.
-            valid = valid || check_input_attribute_errors_recover(reader, attributes, &recovery, completion > 1 ? completion - 1 : completion);
+            const uint32_t boundary = ordering == NULL && completion > 1 ? completion - 1 : completion;
+            valid = valid || check_input_attribute_errors_recover(reader, attributes, &recovery, boundary);
         }
         // patchable_function_entry where its subjects take it (#1447): its handler's checks of its arguments.
         if (valid && attribute->kind == CHECK_ATTRIBUTE_PATCHABLE_FUNCTION_ENTRY && !attribute->ignored && !attribute->subject_ignored)

@@ -2405,8 +2405,12 @@ errors too. After a checker error that stops the reader, the literals it
 left unread are scanned as a failed parse's rest is
 (`check_driver_unread_literals`, from `CheckInput.walk_end` and past the last
 report's token): their errors and warnings, which clang's literal parsers give
-whatever came before. The unit's other semantic diagnostics still end there
-(semantic error recovery).
+whatever came before. This scan also runs under `-w`: warning policy suppresses
+warnings without hiding hard escape or numeric-literal errors in the unread
+suffix. The `unread-*` runtime fixtures in `tests/driver/hex_escape_recovery/`
+cover file scope, function bodies, concatenated literals, macro expansion notes,
+warning promotion and suppression, and preservation of rejected outputs.
+The unit's other semantic diagnostics still follow semantic error recovery.
 
 An ordinary character constant of more than one character
 (`CheckLiteral.characters`) has clang's warnings at it
@@ -5581,12 +5585,14 @@ still comes before its own attribute's error. A warning that no completed error
 comes before keeps its own place, as do the warnings ahead of every waiting
 error.
 
-On a parameter, an early argument value check for a declaration
-attribute, the subject checks and the function-type handlers share the
-parameter's completion boundary. They retain each attribute's place in the
+An early argument value check for a declaration attribute, the subject checks,
+unknown attribute warnings and the function-type handlers share their
+declarator's completion boundary. They retain each attribute's place in the
 list. Parser diagnostics and type construction errors, such as `regparm(9)`,
-complete first. Unknown GNU-scoped standard attributes warn after the type
-is built and before the declaration handlers. When a parameter diagnoses an
+complete first. A shared specifier's alignment error is replayed before the
+later declarator's handlers. A parameter's unknown GNU-scoped standard
+attributes warn after its type is built and before the declaration handlers.
+When a parameter diagnoses an
 attribute, its enclosing declarator's handlers complete after the parameter
 list, including handlers for attributes written before the declarator. This
 also applies through nested prototypes. The function handlers use the
@@ -5610,17 +5616,6 @@ handlers, including when a shared specifier list supplies it again. The
 `diagnose_if` severity and warning group are checked after its subject and
 condition. A trailing `diagnose_if` follows the declaration's other handlers.
 An option error in a declaration specifier follows that list's attribute order.
-
-On other declarators, the subject checks' errors (`format(printf,
-1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
-attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
-every waiting error and the warnings held with them, wherever their attributes
-are. A shared specifier list's aligned error, given again for a later
-declarator at its subject check (`CheckInputAttributeRepeat`), holds none of
-that declarator's warnings (`__attribute__((aligned(3))) int f(int, ...),
-g(int, ...) __attribute__((alloc_size(1)));`). A type attribute's error that
-clang gives with the declarator's type (`format(printf, 1, 2), regparm(9)`)
-waits after the earlier attributes' errors, where clang's comes first.
 
 Once the reader has run, `check_input_recovered_publish` appends the recovered
 reports to `reports`, each marked `recovered`. The unit is rejected. If they are
@@ -6232,6 +6227,11 @@ to clang's error limit's cut (the error after `-ferror-limit`'s, the first with
 `-Wfatal-errors`), past which clang gives nothing: counted in the bodies that
 hold a known error (each at least one; an error's tokens may be several), the
 bodies after the one that brings them past the limit are left out whole, and
+synthetic statement terminators inside those bodies inherit that mask. Only a
+file-scope placeholder for a dropped declaration stays unmasked. This keeps a
+later rejected body from invalidating the recovery view and hiding warnings
+before the first fatal error. The runtime fixtures in
+`tests/checker/fatal-recovery/` check that boundary against Clang.
 `BUSTER_CHECK_DRIVER_REJECTED_ROUNDS` (4) more readings find what the body
 that holds it, or file scope after it, still hides; past them the unit's
 warnings aren't given. Without a limit (`-ferror-limit=0`) the rounds go on
@@ -6871,10 +6871,15 @@ The later phases are left:
   diagnostics use the written type, indexed once over the declarator tree when
   a warning needs it.
   A statement expression under an evaluated operator of a condition
-  (`if (({ x = x; s.b; }) + 1)`) keeps its earlier statements in their lexical
+  (`if (({ x = x; s.b; }) + 1)`) or a `for` increment
+  (`for (; x; ({ x = x; s.b; }))`) keeps its earlier statements in their lexical
   blocks. The view checks them before an unknown integer value takes the place
-  of the condition. The edited condition and the retained statements are
-  indexed once for all its errors. A rejected `sizeof` expression also retains
+  of the rejected expression. The edited expression and the retained statements
+  are indexed once for all its errors. An increment with no complete statements
+  to retain stays empty, so recovery creates no discarded-value warning. The
+  `tests/checker/for-increment-recovery/` catalog checks nested scopes, typedefs,
+  sibling failures, macro locations, quiet controls and accepted increments.
+  A rejected `sizeof` expression also retains
   complete operands and earlier simple statements of a GNU statement
   expression, including through groups, casts and other expression operators.
   The private view wraps those retained parts in an unevaluated query, so
