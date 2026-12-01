@@ -4977,6 +4977,58 @@ static bool check_common_self_assign_candidate(const CheckGraph* graph, uint32_t
            graph->ops[right] == CHECK_OP_VALUE;
 }
 
+typedef struct CheckSelfAssignSpellings CheckSelfAssignSpellings;
+struct CheckSelfAssignSpellings
+{
+    uint32_t* aliases;
+    uint32_t* qualifiers;
+};
+
+// Bind written typedef specifiers to the declarators they own. Index the tree once so a long list
+// of declarators and repeated uses of one variable do not each walk back through the declaration.
+static CheckSelfAssignSpellings check_common_self_assign_spellings(const Parser* parser, const CheckInput* input, Arena* scratch)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint64_t slots = (uint64_t)count + 1;
+    bool aliases = false;
+    for (uint32_t token = 0; !aliases && input->declarations != NULL && token < count; token += 64)
+    {
+        const uint32_t width = count - token < 64 ? count - token : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i roles = _mm512_maskz_loadu_epi8(live, parser->tree.roles + token);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(live, parser->tokens.kinds + token);
+        const __mmask64 specifiers = _mm512_mask_cmpeq_epi8_mask(live, roles, _mm512_set1_epi8(PARSE_ROLE_SPECIFIER));
+        aliases = _mm512_mask_cmpeq_epi8_mask(specifiers, kinds, _mm512_set1_epi8(PARSE_KIND_IDENTIFIER)) != 0;
+    }
+    uint32_t* columns = aliases ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, 5 * slots) : NULL;
+    CheckSelfAssignSpellings spellings = { 0 };
+    if (columns != NULL)
+    {
+        uint32_t* order = columns;
+        spellings.aliases = columns + slots;
+        spellings.qualifiers = columns + 2 * slots;
+        parse_tree_columns(parser->tree.parents, count, order, spellings.aliases, spellings.qualifiers, columns + 3 * slots, columns + 4 * slots, NULL);
+        for (uint32_t rank = count; rank-- > 0;)
+        {
+            const uint32_t token = order[rank];
+            const uint32_t parent = parser->tree.parents[token];
+            const uint8_t role = parser->tree.roles[token];
+            const uint8_t kind = parser->tokens.kinds[token];
+            const uint32_t alias = role == PARSE_ROLE_SPECIFIER && kind == PARSE_KIND_IDENTIFIER && token < input->token_count ?
+                                   check_input_typedef_origin(input, token, input->declarations[token]) : BUSTER_CHECK_NONE;
+            const bool boundary = role == PARSE_ROLE_TERMINATOR || role == PARSE_ROLE_CLOSE_BLOCK || role == PARSE_ROLE_CLOSE_BODY ||
+                                  role == PARSE_ROLE_TAG || role == PARSE_ROLE_CLOSE_STRUCT || role == PARSE_ROLE_CLOSE_ENUM ||
+                                  role == PARSE_ROLE_CLOSE_SPECIFIER || (role == PARSE_ROLE_SPECIFIER && kind == PARSE_KIND_TYPE);
+            const bool inherits = !boundary && parent < count;
+            spellings.aliases[token] = alias != BUSTER_CHECK_NONE ? alias : inherits ? spellings.aliases[parent] : BUSTER_CHECK_NONE;
+            // An identifier ends the adjacent qualifier scan, so distinct typedef specifiers do not repeat it.
+            spellings.qualifiers[token] = alias != BUSTER_CHECK_NONE ? check_input_typedef_written_qualifiers(parser, token) :
+                                          inherits ? spellings.qualifiers[parent] : 0;
+        }
+    }
+    return spellings;
+}
+
 // -Wself-assign: clang's DiagnoseSelfAssignment is a plain Diag where Sema builds the assignment, not a runtime-behavior
 // one, so it warns at the operator as the assignment completes, in unreachable code and a constant condition's or a
 // selection's other arm too, and only an unevaluated operand (sizeof's) drops it (check_common_report_evaluated). A variable's
@@ -4986,6 +5038,8 @@ static void check_common_self_assigns(const Parser* parser, Preprocessor* pp, co
                                       CheckWarningSpelling* spell, const CheckCommonFacts* facts, Arena* scratch)
 {
     const CheckGraph* graph = &input->graph;
+    bool indexed = false;
+    CheckSelfAssignSpellings spellings = { 0 };
     for (uint32_t word = 0; facts->self_assigns != NULL && !pp->fatal && word < (graph->count + 63) / 64; word += 1)
     {
         for (uint64_t bits = facts->self_assigns[word]; bits != 0 && !pp->fatal; bits &= bits - 1)
@@ -5002,7 +5056,18 @@ static void check_common_self_assigns(const Parser* parser, Preprocessor* pp, co
             {
                 // (No mark around it: the type's spelling and the unevaluated contexts' memo, which these build lazily, are the
                 // passes', which check_driver_common_warnings gives back after them.)
-                const String8 type_name = check_driver_warning_type(parser, pp, input, types, spell, scratch, left_value.type, 0);
+                if (!indexed)
+                {
+                    spellings = check_common_self_assign_spellings(parser, input, scratch);
+                    indexed = true;
+                }
+                const uint32_t left = graph->tokens[graph->operand0[node]];
+                const uint32_t declaration = spellings.aliases != NULL && left < input->token_count ? input->declarations[left] : BUSTER_CHECK_NONE;
+                const uint32_t spelling = declaration < parser->tokens.count ? spellings.aliases[declaration] : BUSTER_CHECK_NONE;
+                const uint32_t written = spelling != BUSTER_CHECK_NONE ? spellings.qualifiers[declaration] : BUSTER_CHECK_NONE;
+                const String8 type_name = check_driver_warning_type_written(parser, pp, input, types, spell, scratch, left_value.type,
+                                                                          spelling != BUSTER_CHECK_NONE ? spelling : 0,
+                                                                          written, BUSTER_CHECK_NONE, 0, spellings.aliases);
                 if (type_name.length != 0)
                 {
                     const char* message = check_warning_text(scratch, "explicitly assigning value of variable of type %.*s to itself",
