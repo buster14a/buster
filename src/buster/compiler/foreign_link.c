@@ -1837,9 +1837,8 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
     build->result = result;
 }
 
-// Object `id`'s map of its global symbols to the link's. `first_typed`, with a slot per symbol, takes the lanes' ids of
-// the objects whose references give an undefined symbol a type (its least, by an atomic minimum), for the lane path;
-// without it, the first such object gives the symbol its type at once, as the exact path does in id order.
+// Global symbol ordinals follow object id and then input symbol order. Keeping the least typed reference lets the
+// lanes recover the same type the serial walk assigns when it first sees one.
 static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t* first_typed)
 {
     const ForeignObject* input = &foreign->objects[id];
@@ -1861,7 +1860,7 @@ static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign,
             {
                 if (first_typed != 0)
                 {
-                    __atomic_fetch_min(&first_typed[target], id, __ATOMIC_RELAXED);
+                    __atomic_fetch_min(&first_typed[target], symbol, __ATOMIC_RELAXED);
                 }
                 else
                 {
