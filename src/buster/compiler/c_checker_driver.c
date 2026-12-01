@@ -9763,17 +9763,72 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
     return kept;
 }
 
+typedef struct CheckDriverRejectedShadow CheckDriverRejectedShadow;
+struct CheckDriverRejectedShadow
+{
+    uint32_t begin;
+    uint32_t end;
+};
+
+// Prove a block declaration's name from the parser's declarator path. A bound can name an outer object until the
+// suffix closes, and an initializer is outside the declarator. Stop at expressions and at uncertain scope shapes.
+static CheckDriverRejectedShadow check_driver_rejected_shadow(const Parser* parser, uint32_t name)
+{
+    CheckDriverRejectedShadow result = { 0 };
+    const uint32_t count = parser->tokens.count;
+    uint32_t at = name;
+    uint32_t begin = name + 1;
+    bool specifier = false;
+    bool pointer = false;
+    bool valid = parser->tree.roles[name] == PARSE_ROLE_OPERAND;
+    for (uint32_t steps = 0; valid && steps < BUSTER_CHECK_LAZY_TREE_PARENTS; steps += 1)
+    {
+        const uint32_t parent = parser->tree.parents[at];
+        const uint8_t role = parent < count ? parser->tree.roles[parent] : PARSE_ROLE_NONE;
+        const uint8_t kind = parent < count ? parser->tokens.kinds[parent] : PARSE_KIND_END;
+        if (role == PARSE_ROLE_TERMINATOR)
+        {
+            const uint32_t scope = parser->tree.parents[parent];
+            if (specifier && scope < count && (parser->tree.roles[scope] == PARSE_ROLE_CLOSE_BLOCK ||
+                                               parser->tree.roles[scope] == PARSE_ROLE_CLOSE_BODY))
+            {
+                result = (CheckDriverRejectedShadow){ begin, scope };
+            }
+            valid = false;
+        }
+        else if (parent < at && check_driver_specifier_role(role) && parser->tokens.names[parent] != C_NAME_EXTERN)
+        {
+            specifier = true;
+        }
+        else if (!specifier)
+        {
+            const bool prefix = role == PARSE_ROLE_PREFIX && kind == PARSE_KIND_STAR;
+            const bool suffix = (role == PARSE_ROLE_CLOSE_SUBSCRIPT || (role == PARSE_ROLE_CLOSE_FUNCTION && pointer)) &&
+                                at < parent && parser->tree.depths[at] == parser->tree.depths[parent];
+            const bool group = role == PARSE_ROLE_CLOSE_GROUP && at < parent;
+            pointer |= prefix;
+            begin = suffix || group ? parent + 1 : begin;
+            valid = prefix || suffix || group || role == PARSE_ROLE_COMMA ||
+                    (role == PARSE_ROLE_ASSIGN && kind == PARSE_KIND_EQUAL && at < parent);
+        }
+        else
+        {
+            valid = false;
+        }
+        at = parent;
+    }
+    return result;
+}
+
 // A rejected unit's error in a file-scope declaration that check_driver_rejected_edit leaves (#1447): its specifiers',
 // its declarator's, an invalid type's, an array of unknown size's or a const object's initializer; or in a function
 // definition outside its body (its declarator's, its parameters'). Clang marks such a declaration invalid and keeps it
 // bound, its uses quiet; the view leaves the whole declaration out instead, from its first token to its `;` or its body's
-// `}`, and the mask leaves out every body that names one of its names (its file-scope ones, not its parameters'), which
-// the reading would otherwise find undeclared. False, leaving `edits` and `mask` as they were, where the error isn't in
-// such a declaration (a body's) or a file-scope declaration outside it names one of them: its round isn't ready, as
-// before. A use `quiet` marks, an invalid declaration's that the reader kept bound (CHECK_INPUT_INVALID_USE), is a known
-// error itself, its part left out, and counts as no naming here. Only a rejected unit's rounds call it.
+// `}`, and the mask leaves out a body that might read one of the removed declarations. The first reading's bindings
+// are authoritative. For bodies it did not reach, a parser-proven local declaration shadows the removed name through
+// the closing brace of its scope. A file-scope dependent use declines the edit. Quiet invalid uses are already handled.
 static bool check_driver_rejected_declaration(const Parser* parser, const CheckInput* input, const CBodyRange* ranges, uint32_t body_count, uint32_t token,
-                                              const uint8_t* quiet, uint8_t* edits, uint8_t* mask)
+                                              const uint8_t* quiet, uint8_t* edits, uint8_t* mask, uint32_t* names, uint32_t name_count, Arena* scratch)
 {
     const uint32_t count = parser->tokens.count;
     // The declaration: the error's outermost parent, a `;` at file scope.
@@ -9784,7 +9839,7 @@ static bool check_driver_rejected_declaration(const Parser* parser, const CheckI
     }
     // A function definition's, whose root is its body's `}`, is left out whole, its body too.
     const bool definition = top < count && parser->tree.roles[top] == PARSE_ROLE_CLOSE_BODY;
-    bool valid = top < count && (parser->tree.roles[top] == PARSE_ROLE_TERMINATOR || definition) && input->declarations != NULL;
+    bool valid = top < count && (parser->tree.roles[top] == PARSE_ROLE_TERMINATOR || definition) && input->declarations != NULL && names != NULL;
     uint32_t low = 0;
     uint32_t high = valid ? top : 0;
     while (low < high)
@@ -9809,75 +9864,104 @@ static bool check_driver_rejected_declaration(const Parser* parser, const CheckI
     // definition's ordinary identifiers before its body, its name among them, which the reader doesn't record (and a K&R
     // list's parameters, which mask a body needlessly).
     const uint32_t names_last = definition ? open : top;
+    const uint64_t mark = scratch->length;
+    CheckDriverRejectedShadow* shadows = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckDriverRejectedShadow, (uint64_t)names_last - low + 1) : NULL;
+    uint8_t* users = shadows != NULL && body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, body_count) : NULL;
+    valid &= shadows != NULL && (body_count == 0 || users != NULL);
+    if (valid)
+    {
+        memset(shadows, 0, ((uint64_t)names_last - low + 1) * sizeof(*shadows));
+        if (users != NULL)
+        {
+            memset(users, 0, body_count);
+        }
+    }
     uint32_t depth = 0;
     uint32_t attributes = 0;
-    // The bodies that name one of its names, outside it; a file-scope use declines. A C23 enum redefinition's enumerator
-    // of a name the earlier definition declares too (#1447, CheckInput.ambiguous_index) is still declared where it's left
-    // out, by that one.
-    uint32_t users = 0;
+    bool any = false;
     for (uint32_t at = low; valid && at <= names_last; at += 1)
     {
         const uint8_t role = parser->tree.roles[at];
         depth -= (role == PARSE_ROLE_CLOSE_FUNCTION || role == PARSE_ROLE_CLOSE_CALL) && depth != 0;
         attributes -= role == PARSE_ROLE_CLOSE_ATTRIBUTE_LIST && attributes != 0;
         const uint32_t name = parser->tokens.names[at];
-        const bool declared = parser->tokens.kinds[at] == PARSE_KIND_IDENTIFIER && name != 0 && depth == 0 && attributes == 0 &&
+        const bool declared = parser->tokens.kinds[at] == PARSE_KIND_IDENTIFIER && name != 0 && name < name_count && depth == 0 && attributes == 0 &&
                               (definition ? role == PARSE_ROLE_OPERAND : input->declarations[at] == at) &&
                               (input->ambiguous_index == NULL || input->ambiguous_index[at] == 0);
         depth += role == PARSE_ROLE_OPEN_FUNCTION || role == PARSE_ROLE_OPEN_CALL;
         attributes += role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST;
-        for (uint32_t use = 0; declared && valid && use < count; use += 1)
+        if (declared)
         {
-            // (Another declaration of the name, an earlier C23 definition's enumerator among them, names nothing.)
-            const bool named = (use < low || use > top) && parser->tokens.kinds[use] == PARSE_KIND_IDENTIFIER && parser->tokens.names[use] == name &&
-                               (quiet == NULL || (quiet[use] & 3) == 0) && input->declarations[use] != use;
-            uint32_t first = 0;
-            uint32_t last = body_count;
-            while (named && first < last)
+            names[name] = at - low + 1;
+            any = true;
+        }
+    }
+    // Visit candidate uses in source order. The outermost active local shadow suffices, even if a nested block binds
+    // another local of that spelling. Finding an actual dependent body does not change the mask until the edit commits.
+    uint32_t body = 0;
+    for (uint64_t block = 0; any && valid && block < count; block += 64)
+    {
+        const uint32_t width = count - block >= 64 ? 64 : (uint32_t)(count - block);
+        const __mmask64 live = width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - 1;
+        const __m512i kinds = _mm512_maskz_loadu_epi8(live, parser->tokens.kinds + block);
+        uint64_t identifiers = _mm512_mask_cmpeq_epi8_mask(live, kinds, _mm512_set1_epi8(PARSE_KIND_IDENTIFIER));
+        while (valid && identifiers != 0)
+        {
+            const uint32_t use = (uint32_t)block + (uint32_t)__builtin_ctzll(identifiers);
+            identifiers &= identifiers - 1;
+            const uint32_t name = parser->tokens.names[use];
+            const uint32_t index = name < name_count ? names[name] : 0;
+            if (index != 0 && (use < low || use > top) && (quiet == NULL || (quiet[use] & 3) == 0))
             {
-                const uint32_t middle = first + (last - first) / 2;
-                const bool before = ranges[middle].begin <= use;
-                first = before ? middle + 1 : first;
-                last = before ? last : middle;
+                CheckDriverRejectedShadow* shadow = shadows + index - 1;
+                bool local = shadow->begin <= use && use < shadow->end;
+                if (!local && shadow->end <= use)
+                {
+                    const CheckDriverRejectedShadow declared = check_driver_rejected_shadow(parser, use);
+                    if (declared.end != 0)
+                    {
+                        *shadow = declared;
+                        local = true;
+                    }
+                }
+                const uint32_t binding = input->declarations[use];
+                const bool dependent = binding < count ? binding != use && low <= binding && binding <= top : !local;
+                if (dependent)
+                {
+                    while (body < body_count && ranges[body].end <= use)
+                    {
+                        body += 1;
+                    }
+                    valid = body < body_count && ranges[body].begin <= use;
+                    if (valid)
+                    {
+                        users[body] = 1;
+                    }
+                }
             }
-            const bool bodied = named && first != 0 && use < ranges[first - 1].end;
-            valid = !named || bodied;
-            users += bodied;
+        }
+    }
+    for (uint32_t at = low; any && at <= names_last; at += 1)
+    {
+        const uint32_t name = parser->tokens.names[at];
+        if (name < name_count)
+        {
+            names[name] = 0;
         }
     }
     if (valid)
     {
-        depth = 0;
-        attributes = 0;
-        for (uint32_t at = low; users != 0 && at <= names_last; at += 1)
+        for (uint32_t b = 0; b < body_count; b += 1)
         {
-            const uint8_t role = parser->tree.roles[at];
-            depth -= (role == PARSE_ROLE_CLOSE_FUNCTION || role == PARSE_ROLE_CLOSE_CALL) && depth != 0;
-            attributes -= role == PARSE_ROLE_CLOSE_ATTRIBUTE_LIST && attributes != 0;
-            const uint32_t name = parser->tokens.names[at];
-            const bool declared = parser->tokens.kinds[at] == PARSE_KIND_IDENTIFIER && name != 0 && depth == 0 && attributes == 0 &&
-                                  (definition ? role == PARSE_ROLE_OPERAND : input->declarations[at] == at) &&
-                                  (input->ambiguous_index == NULL || input->ambiguous_index[at] == 0);
-            depth += role == PARSE_ROLE_OPEN_FUNCTION || role == PARSE_ROLE_OPEN_CALL;
-            attributes += role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST;
-            for (uint32_t b = 0; declared && b < body_count; b += 1)
+            if (users[b] != 0)
             {
-                bool names = false;
-                for (uint32_t use = ranges[b].begin; !names && use < ranges[b].end; use += 1)
-                {
-                    // (A local of the name declared there, `void f(void) { int Z; }`, names nothing of this one's.)
-                    names = parser->tokens.kinds[use] == PARSE_KIND_IDENTIFIER && parser->tokens.names[use] == name && (quiet == NULL || (quiet[use] & 3) == 0) &&
-                            input->declarations[use] != use;
-                }
-                if (names)
-                {
-                    memset(mask + ranges[b].begin, 1, ranges[b].end - ranges[b].begin);
-                }
+                memset(mask + ranges[b].begin, 1, ranges[b].end - ranges[b].begin);
             }
         }
         memset(edits + low, CHECK_DRIVER_EDIT_DROP, top - low + 1);
         edits[low] = CHECK_DRIVER_EDIT_EMPTY;
     }
+    arena_pop_to(scratch, mark);
     return valid;
 }
 
@@ -11075,6 +11159,8 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
     // The kept operands whose full expressions never complete (check_driver_rejected_operands).
     uint8_t* incomplete = error_marks != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1) : NULL;
     valid = incomplete != NULL;
+    const uint32_t name_count = pp->table->count;
+    uint32_t* rejected_names = NULL;
     // The unit's known errors: the first reading's, its invalid declarations, then each round's new ones, at most one per
     // token.
     const uint64_t known_capacity = (uint64_t)error_count + invalid_count + count + 1;
@@ -11139,6 +11225,14 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             // valid, as clang keeps it. It still counts in its scope (error_counts). (A prototype's dropped declaration would
             // leave out the bodies that name its parameters' names too.)
             const bool recovered = token < count && check_driver_rejected_recovered(parser, first_input, extra, extra_count, token, bodied);
+            if (!bodied && !recovered && token < count && rejected_names == NULL)
+            {
+                rejected_names = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, name_count);
+                if (rejected_names != NULL)
+                {
+                    memset(rejected_names, 0, (uint64_t)name_count * sizeof(uint32_t));
+                }
+            }
             // A conversion that defaults to an error (#1969) is kept, its source cast, where its tokens are all kept; where
             // the parts left out before it hold them all, it is left out with them. (Its sites come after the others' errors.)
             const CheckDriverConversionSite* site = NULL;
@@ -11166,12 +11260,14 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             // (A body's error the editor refuses leaves its body out alone, below, not its whole definition.)
             const bool kept = cast || covered || (!recovered && token < count &&
                               ((!head && check_driver_rejected_edit(&editor, token)) ||
-                               (!bodied && check_driver_rejected_declaration(parser, first_input, ranges, body_count, token, quiet, edits, mask))));
+                               (!bodied && check_driver_rejected_declaration(parser, first_input, ranges, body_count, token, quiet, edits, mask,
+                                                                            rejected_names, name_count, scratch))));
             edited |= kept;
             ready = kept || bodied || recovered;
             // A bodyless unit admitted for scalar operand recovery has no whole-declaration fallback.
             const bool dropped = whole_declaration_fallback && !recovered && !bodied && token < count &&
-                                 check_driver_rejected_declaration(parser, first_input, ranges, body_count, token, quiet, fallback_edits, fallback_mask);
+                                 check_driver_rejected_declaration(parser, first_input, ranges, body_count, token, quiet, fallback_edits, fallback_mask,
+                                                                  rejected_names, name_count, scratch);
             fallback_ready &= bodied || dropped || recovered;
             fallback_edited |= dropped;
             if (bodied)
