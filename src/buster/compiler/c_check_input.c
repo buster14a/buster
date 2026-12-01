@@ -13453,6 +13453,18 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 reader->output->kr_parameter_count += valid ? parameter_count : 0;
             }
         }
+        CheckAttributeOrder order = {
+            .begin = declaration_group,
+            .completion = attribute_completion,
+            .parameter_completion = parameter_attribute_completion,
+            .prefix_end = common_attributes != NULL && common_attributes->count != 0 ? common_attributes->records[common_attributes->count - 1].end : 0,
+            .warning_begin = reader->warning_events.count,
+            .recovered_begin = reader->output->recovered_count,
+        };
+        if (common_attributes != NULL && common_attributes->unknown_end != NULL && common_attributes->unknown_end->end > order.prefix_end)
+        {
+            order.prefix_end = common_attributes->unknown_end->end;
+        }
         if (valid && attributes != 0)
         {
             const uint32_t format_parameters = is_typedef || identifier_list ? BUSTER_CHECK_NONE : function_list;
@@ -13698,15 +13710,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             reader->subject_function_list = function && !is_typedef ? function_list : BUSTER_CHECK_NONE;
             reader->subject_identifier_list = identifier_list;
             const uint32_t attribute_begin = check_input_attribute_begin(parser, declaration_group, count);
-            CheckAttributeOrder order = {
-                .begin = declaration_group,
-                .completion = attribute_completion,
-                .parameter_completion = parameter_attribute_completion,
-            };
             valid = valid && check_input_attribute_subjects_ordered(reader, attributes, subjects, type, attribute_begin, name, &order);
             reader->attribute_parameters = 0;
             reader->subject_function_list = BUSTER_CHECK_NONE;
-            valid = valid && check_input_attribute_definition(reader, attributes, subject, attribute_completion);
+            valid = valid && check_input_attribute_definition(reader, attributes, subject, attribute_completion, &order);
             // diagnose_if's and enable_if's conditions (#1447, c_check_condition.c), in the function's parameter scope, after the
             // ones its previous declaration has.
             if (valid && reader->condition_attributes && function && !is_typedef)

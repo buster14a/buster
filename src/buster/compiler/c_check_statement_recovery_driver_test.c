@@ -18,6 +18,9 @@
 #include "c_check_attribute_call_recovery_driver_test.c"
 #include "c_check_malformed_call_driver_test.c"
 
+// The warning catalogue reader is defined later in this unit. Each runtime row keeps its own driver's deal.
+static void check_test_driver_warning_suite(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* suite, bool deal);
+
 // #2406: a malformed block item must not hide the complete statements after its semicolon. These are runtime data,
 // compared as complete diagnostic streams, including each first error, keyword correction, later name and error limit.
 static void check_test_driver_parse_statement_recovery(CheckTest* test, const char* clang, const char* executable, const char* directory)
@@ -111,6 +114,8 @@ static void check_test_driver_parse_statement_recovery(CheckTest* test, const ch
 // test-checker-driver's deal (check_test_driver_takes).
 static void check_test_driver_statement_recovery(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
+    check_test_driver_warning_suite(test, clang, executable, directory, "checker/query-operand-recovery", true);
+    check_test_driver_warning_suite(test, clang, executable, directory, "checker/choose-statement-recovery", true);
     if (check_test_driver_takes())
     {
         check_test_driver_parse_statement_recovery(test, clang, executable, directory);

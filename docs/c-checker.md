@@ -4933,8 +4933,11 @@ What the lowering covers past scalars (#145's programs):
   declarations finds the file-scope ones with one (clang's code generation
   ignores a block-scope alias), and `check_program_aliases` makes an entry per
   object (`CheckProgram.aliases`), from its first such declaration: a weakref,
-  whose target is its argument or an alias attribute's beside it, else an
-  ifunc, else an alias. An entry's name is resolved to the unit's object whose
+  whose target is the first target-bearing `weakref` or `alias` attribute on
+  that declaration (a bare `weakref` supplies no target), else an ifunc, else
+  an alias. Repeated targeted weakrefs on one declaration keep that first
+  target; they do not turn each later attribute into a second definition.
+  An entry's name is resolved to the unit's object whose
   symbol it names: an object's asm label (from any of its declarations), or
   else its identifier, of a file-scope declaration with linkage that isn't a
   weakref's (a weakref's own name is no symbol); a block-scope static's made
@@ -5007,7 +5010,19 @@ What the lowering covers past scalars (#145's programs):
   a weakref with external linkage, in a block, without a target or on a typedef.
   The external-linkage check uses the effective linkage, then drops the
   weakref and its alias from the rejected declarator. Later source sees its
-  ordinary declaration and the other attributes. A static variable's alias or
+  ordinary declaration and the other attributes. A bare weakref in the common
+  declaration specifiers needs its target in that same attribute phase; a
+  target on a later declarator suffix cannot satisfy it. The missing-target
+  report drops that phase's bare weakrefs and preserves the declaration,
+  later attributes and independent errors. Shared specifiers are checked for
+  each declarator. A targeted prefix followed by a bare suffix keeps its
+  original target. The runtime duplicate-weakref fixtures cover these phase
+  boundaries, GNU and C23 spellings, macros, functions and objects. Separate
+  declarations and actual definitions retain their redefinition checks. Errors
+  diagnosed in the earlier type phase retain their existing order: a suffix
+  `aligned(3)` still precedes a bare-prefix weakref's missing-target error,
+  where Clang reports the weakref error first.
+  A static variable's alias or
   weakref is no tentative definition, and an alias, ifunc or weakref target
   defines its entity for later redeclarations, functions' and variables'. A
   variable's alias right after a tentative definition (the
@@ -6864,8 +6879,23 @@ The later phases are left:
   to retain stays empty, so recovery creates no discarded-value warning. The
   `tests/checker/for-increment-recovery/` catalog checks nested scopes, typedefs,
   sibling failures, macro locations, quiet controls and accepted increments.
-  Unevaluated `sizeof` operands and the special
-  argument rules of `__builtin_choose_expr` have separate recovery boundaries.
+  A rejected `sizeof` expression also retains
+  complete operands and earlier simple statements of a GNU statement
+  expression, including through groups, casts and other expression operators.
+  The private view wraps those retained parts in an unevaluated query, so
+  format diagnostics survive while runtime and self-assignment warnings stay
+  suppressed. Synthetic wrapper tokens have no diagnostics of their own;
+  original tokens keep their source locations and existing macro notes. Query context
+  is memoized over the original tree, retaining the existing distinction for
+  evaluated variable-array bounds. Retained variable-array declarations also
+  retain the checker's existing warning behavior: format calls in their bounds
+  can still give a warning Clang suppresses, including in otherwise valid input.
+  A rejected `__builtin_choose_expr` argument
+  keeps the completed earlier statements of its failed statement expression,
+  in its lexical block, whether that argument is selected or unselected.
+  This does not replay independent complete choice arms or change nonconstant
+  selector recovery. Earlier control statements inside a rejected statement
+  expression keep their existing recovery boundary.
   A file-scope const initializer outside this expression recovery is left out alone,
   so the declaration stays bound with an unknown value (`const int c;`), as
   clang's stays valid, and the bodies that use it keep their warnings

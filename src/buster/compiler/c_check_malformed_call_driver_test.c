@@ -121,7 +121,7 @@ static void check_test_malformed_call_views(CheckTest* test)
                 }
                 uint8_t* kept = prefixed ? check_prefix_column(&output, prefix.end, sizeof(uint8_t)) : NULL;
                 CheckDriverRejectedView rejected = { 0 };
-                const bool rechecked = kept != NULL && check_driver_rejected_view(&rejected, &prefix.parser, kept, NULL, NULL, &output, &scratch);
+                const bool rechecked = kept != NULL && check_driver_rejected_view(&rejected, &prefix.parser, kept, NULL, NULL, NULL, &output, &scratch);
                 check_test_expect(test, rechecked && rejected.parser.invalid_call_sources == view->invalid_call_sources &&
                                         rejected.parser.invalid_call_values == view->invalid_call_values && rejected.parser.invalid_call_count == view->invalid_call_count,
                                   "malformed calls: rejected view borrows both invalid-call columns");
