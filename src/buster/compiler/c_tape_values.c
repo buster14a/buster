@@ -3021,15 +3021,8 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
     if (__builtin_expect((ca >= TAPE_CLASS_F80) | (cb >= TAPE_CLASS_F80), 0))
     {
         tape_cc_binary_designators(cc, token, a, b, ca, cb);
-        const bool fields = ca == TAPE_CLASS_BITFIELD || cb == TAPE_CLASS_BITFIELD;
         ca = ca >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, a, ca) : ca;
         cb = cb >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, b, cb) : cb;
-        // (An enum's bit-field is the enum's once read, after tape_cc_operands_check looked at the operands: a
-        // comparison's enums are looked at here, #3820.)
-        if (fields && token >= TAPE_LT && token <= TAPE_NE && ((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS)
-        {
-            tape_cc_enum_compare(cc, a->type, b->type);
-        }
     }
     if (__builtin_expect(!tape_class_in(ca, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER), 0))
     {
@@ -3071,12 +3064,21 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
             {
                 tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
             }
+            if (__builtin_expect(compare && ((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS, 0))
+            {
+                tape_cc_enum_compare(cc, a->type, b->type);
+            }
             const TapeConst r = tape_const_binary(token, x, y);
             a->imm = r.value;
             a->type = compare ? BUSTER_TAPE_T_INT : tape_class_types[cls];
         }
         else if (compare)
         {
+            // Two enums' values compared: one test of both handles' top bits (#3820).
+            if (__builtin_expect(((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS, 0))
+            {
+                tape_cc_enum_compare(cc, a->type, b->type);
+            }
             // The constant, if there is one, on the right.
             if (a->kind == TAPE_VALUE_IMM)
             {

@@ -3812,6 +3812,29 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
     return any_wide ? (any_negative ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG) : (any_negative ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_UINT);
 }
 
+// An enum's body and its types (BUSTER_TAPE_ENUM_FIRST up), out of tape_cc_specifiers' code (#3820): its enumerators'
+// int, then its own, a copy of the integer type its values give it (`*underlying`). Its enumerators' values follow
+// (`first` of its enumerators' entry, their count its own entry's), and its tag names it. (Inside tape_cc_specifiers,
+// with the body inlined into it, the enums' types cost every declaration's compile on the 9700X.)
+static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, uint32_t tag, uint32_t* underlying)
+{
+    const uint32_t outer_constant = cc->enum_constant;
+    const uint32_t constant = tape_cc_enum_type_new(cc, BUSTER_TAPE_T_INT, 0);
+    const uint32_t first = cc->enum_value_count;
+    cc->enum_constant = constant;
+    *underlying = tape_cc_enum_body(cc);
+    cc->enum_constant = outer_constant;
+    const uint32_t type = tape_cc_enum_type_new(cc, *underlying, constant >> BUSTER_TAPE_TYPE_SHIFT);
+    if (constant >= BUSTER_TAPE_ENUM_HANDLE && type >= BUSTER_TAPE_ENUM_HANDLE)
+    {
+        cc->types[constant >> BUSTER_TAPE_TYPE_SHIFT].first = first;
+        cc->types[constant >> BUSTER_TAPE_TYPE_SHIFT].tag = tag;
+        cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].first = cc->enum_value_count - first;
+        cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].tag = tag;
+    }
+    return type;
+}
+
 // Declaration specifiers at the current token, with the records and enums they define (records inside records on an
 // explicit stack). False where no specifier was there. Inlined into each caller: tape_cc_declaration's, on every
 // declaration's way, would otherwise become a call once a statement expression's declaration is a second caller.
@@ -3879,20 +3902,8 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 const uint32_t defined = tape_dwarf_enum_begin(cc, tag, place);
                 cc->dwarf->enum_open = defined;
 #endif
-                // The enum's types (BUSTER_TAPE_ENUM_FIRST up): its enumerators' int, then its own, a copy of the
-                // integer type its values give it.
-                // Its enumerators' values follow (`first` of its enumerators' entry, their count its own entry's), and
-                // its tag names it.
-                const uint32_t outer_constant = cc->enum_constant;
-                const uint32_t constant = tape_cc_enum_type_new(cc, BUSTER_TAPE_T_INT, 0);
-                cc->types[constant >> BUSTER_TAPE_TYPE_SHIFT].first = cc->enum_value_count;
-                cc->types[constant >> BUSTER_TAPE_TYPE_SHIFT].tag = tag;
-                cc->enum_constant = constant;
-                const uint32_t underlying = tape_cc_enum_body(cc);
-                cc->enum_constant = outer_constant;
-                type = tape_cc_enum_type_new(cc, underlying, constant >> BUSTER_TAPE_TYPE_SHIFT);
-                cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].first = cc->enum_value_count - cc->types[constant >> BUSTER_TAPE_TYPE_SHIFT].first;
-                cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].tag = tag;
+                uint32_t underlying = BUSTER_TAPE_T_UINT;
+                type = tape_cc_enum_definition(cc, tag, &underlying);
                 tape_cc_attributes(cc, &ignored);
                 if (tag != 0)
                 {

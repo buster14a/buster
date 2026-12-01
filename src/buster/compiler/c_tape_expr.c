@@ -2676,11 +2676,6 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
         // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
         tape_cc_bail_warning(cc, "a comparison of an object with itself (-Wtautological-compare)");
     }
-    // Two enums' values compared: one test of both handles' top bits (#3820).
-    if (__builtin_expect(((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS, 0) && token != TAPE_SHL)
-    {
-        tape_cc_enum_compare(cc, a->type, b->type);
-    }
     return shape | (token == TAPE_EQ ? tape_cc_eq_object(cc, left) : 0u);
 }
 
