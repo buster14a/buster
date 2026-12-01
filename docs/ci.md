@@ -306,6 +306,9 @@ required aggregate waits for. In the evidence job they held every row back by
 about 4 minutes (merge-queue run 43481767714: 236 s of its 246 s, the rows
 starting at 298 s), when neither a pull request nor a candidate uses the
 9700X; a candidate's pull request has passed the same fixtures.
+The glue job has a 20-minute limit for the full offline fixture inventory,
+including its deliberate timeout tests and cleanup. Every selected fixture
+must finish successfully; cancellation or timeout makes qualification fail.
 Within a shard, a pull request's or a candidate's runner stops at its first
 failing command too (`parallel --fail-fast`, #2703): it starts nothing more and
 kills the commands running beside the failure, so the failure ends its job at
