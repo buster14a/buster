@@ -1266,6 +1266,22 @@ static void tape_cc_discard(TapeCC* cc, const TapeValue* v)
 
 static inline void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type);
 
+// A packed bit-field's unit that would pass its record's end (TapeType.count, its bytes in the record: 3, or 5 to 7,
+// #3820) is read as two loads that overlap, of 2 bytes or of 4, the second shifted over the first: the bytes they share
+// are the same. `high` takes the second (it is read first: `reg` may be the address's own register).
+static void tape_cc_bitfield_span_load(TapeCC* cc, const TapeValue* m, uint32_t span, uint32_t reg, uint32_t high)
+{
+    const uint32_t step = span > 4u ? span - 4u : 1u;
+    const uint32_t load = span > 4u ? 0x8bu : (0xb7u | BUSTER_TAPE_X_0F);
+    TapeValue upper = *m;
+    upper.disp += (int32_t)step;
+    tape_x_rm(cc, load, high, &upper, 0);
+    tape_x_rm(cc, load, reg, m, 0);
+    tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, high);
+    tape_x_imm8(cc, (int32_t)(8u * step));
+    tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, high, reg);
+}
+
 // A bit-field in an 8-byte unit (a long's or a long long's, #3820): the unit's 64 bits loaded, the field shifted to the
 // top and back down (arithmetically for a signed one), so that no mask needs a 64-bit constant. Its value is an int
 // below 32 bits, as clang promotes it, an unsigned int at 32 for an unsigned field, and of the declared type above.
@@ -1277,7 +1293,14 @@ static __attribute__((noinline)) void tape_cc_bitfield_load64(TapeCC* cc, TapeVa
     const bool is_signed = (type->flags & BUSTER_TAPE_TYPE_SIGNED) != 0;
     tape_cc_ready(cc, v);
     const uint32_t reg = tape_cc_reuse_or_alloc(cc, v);
-    tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, reg, v, 0);
+    if (__builtin_expect(type->count != 0, 0))
+    {
+        tape_cc_bitfield_span_load(cc, v, type->count, reg, TAPE_R11);
+    }
+    else
+    {
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, reg, v, 0);
+    }
     tape_cc_free_index(cc, v, reg);
     if (64u - offset - width != 0)
     {
@@ -1382,8 +1405,17 @@ static __attribute__((noinline)) void tape_cc_bitfield_store64(TapeCC* cc, TapeV
         }
     }
     const uint32_t keep = tape_cc_gp_alloc(cc);
+    const uint32_t span = type->count;
+    if (__builtin_expect(span != 0, 0))
+    {
+        // (The unit's bytes in the record: tape_cc_bitfield_span_load, `keep` its scratch before its mask.)
+        tape_cc_bitfield_span_load(cc, target, span, TAPE_R11, keep);
+    }
+    else
+    {
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    }
     tape_x_mov_ri(cc, keep, (int64_t)~(mask << offset), true);
-    tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
     tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, keep, TAPE_R11);
     if (value->kind == TAPE_VALUE_IMM)
     {
@@ -1399,7 +1431,22 @@ static __attribute__((noinline)) void tape_cc_bitfield_store64(TapeCC* cc, TapeV
         tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, reg, TAPE_R11);
         cc->gp_free |= 1u << reg;
     }
-    tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    if (__builtin_expect(span != 0, 0))
+    {
+        // Two stores that overlap, as the loads did: the low bytes, then the high ones shifted down.
+        const uint32_t step = span > 4u ? span - 4u : 1u;
+        const uint32_t store = span > 4u ? 0x89u : (0x89u | BUSTER_TAPE_X_66);
+        TapeValue upper = *target;
+        upper.disp += (int32_t)step;
+        tape_x_rm(cc, store, TAPE_R11, target, 0);
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 5, TAPE_R11);
+        tape_x_imm8(cc, (int32_t)(8u * step));
+        tape_x_rm(cc, store, TAPE_R11, &upper, 0);
+    }
+    else
+    {
+        tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    }
     cc->gp_free |= 1u << keep;
 }
 

@@ -2965,3 +2965,25 @@
           "    return r;\n"
           "}\n",
     },
+    {
+        .name = "packed bit-fields whose units would pass their records' ends, read and written in the records' bytes",
+        .argument = 6,
+        .expected = INT64_C(125764439),
+        .source =
+          "#pragma pack(push, 1)\n"
+          "struct S { unsigned char c : 7; unsigned v : 32; };\n"
+          "struct T { unsigned char k : 4; int w : 19; };\n"
+          "#pragma pack(pop)\n"
+          "struct __attribute__((packed)) U { unsigned char k : 4; unsigned long long x : 44; };\n"
+          "static struct U table[2] = { { 3, 0x123456789abULL }, { 9, 5 } };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S s = { 0 };\n"
+          "    struct T t[2] = { { 1, -5 }, { 2, 70000 } };\n"
+          "    s.v = (unsigned)x * 0x10001u;\n"
+          "    s.c = 100;\n"
+          "    t[1].w -= (int)x;\n"
+          "    table[1].x += (unsigned long long)x * 0x100000001ULL;\n"
+          "    return (long)s.v + s.c + t[0].w * 3 + t[1].w + t[1].k + (long)(table[0].x % 1009) + (long)(table[1].x % 1013) + table[1].k + (long)sizeof(struct S) * 1000000 + (long)sizeof(struct T) * 100000 + (long)sizeof table * 10000000;\n"
+          "}\n",
+    },

@@ -3146,6 +3146,25 @@ static inline bool tape_cc_argument_refused(const TapeCC* cc, uint32_t type, uin
     return cls == TAPE_CLASS_RECORD && ((record->flags & BUSTER_TAPE_TYPE_X87_OTHER) != 0 || (record->align > 16u && record->kind != TAPE_TYPE_VECTOR));
 }
 
+// A packed record shorter than the unit of a bit-field near its start (#3820): each such field keeps the bytes of its
+// unit that are in the record (TapeType.count, 3 or 5 to 7), read and written in two overlapping halves
+// (tape_cc_bitfield_span_load), in an 8-byte unit's code.
+static __attribute__((noinline, cold)) void tape_cc_bitfield_spans(TapeCC* cc, const TapeMember* members, uint32_t count, uint32_t size)
+{
+    for (uint32_t m = 0; m < count; m += 1)
+    {
+        if (tape_cc_class(cc, members[m].type) == TAPE_CLASS_BITFIELD)
+        {
+            TapeType* const field = cc->types + (members[m].type >> BUSTER_TAPE_TYPE_SHIFT);
+            if (members[m].offset + field->size > size)
+            {
+                field->count = size - members[m].offset;
+                field->size = 8;
+            }
+        }
+    }
+}
+
 // A bit-field of a packed record (#pragma pack(1), the packed attribute): at the record's next bit, whatever its type's
 // units, and read and written through the smallest unit of 1, 2, 4 or 8 bytes that ends at its last byte (or starts at
 // the record's start, where it is shorter: the record must then be that long). Its unit's offset; `type` becomes the
@@ -3834,7 +3853,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 }
                 else if (f->unit_need > size)
                 {
-                    tape_cc_bail(cc, "a packed bit-field whose unit would pass its record's end");
+                    tape_cc_bitfield_spans(cc, stage + f->stage_base, count, (uint32_t)size);
                 }
                 record->size = (uint32_t)size;
                 record->align = f->align;

@@ -369,14 +369,16 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
             else
             {
                 // (A unit of up to 8 bytes, a long's too, #3820.)
-                uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + field->size);
+                // (A packed one's unit that would pass its record's end has only its bytes in the record, TapeType.count.)
+                const uint32_t span = field->count != 0 ? field->count : field->size;
+                uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + span);
                 uint64_t unit = 0;
-                memcpy(&unit, bytes + offset, field->size);
+                memcpy(&unit, bytes + offset, span);
                 const uint64_t mask = field->bit_width >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << field->bit_width) - 1u;
                 // (A _Bool bit-field's value is its truth.)
                 const uint64_t value = tape_cc_class(cc, field->inner) == TAPE_CLASS_BOOL ? (uint64_t)(v.imm != 0) : (uint64_t)v.imm;
                 unit = (unit & ~(mask << field->bit_offset)) | ((value & mask) << field->bit_offset);
-                memcpy(bytes + offset, &unit, field->size);
+                memcpy(bytes + offset, &unit, span);
             }
         }
         else if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH) || !tape_class_in(from, BUSTER_TAPE_CLASSES_TRUTH))

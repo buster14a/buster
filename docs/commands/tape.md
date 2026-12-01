@@ -321,8 +321,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   before a quote (a raw string's start; the tests compile with raw strings
   on, as GNU C does). Five are where the RAD Debugger's features stop: a
   `vector_size` on a member, an asm statement it doesn't recognize, a packed
-  bit-field across more than eight bytes (or whose unit would pass its record's
-  end), a compound literal in a static
+  bit-field across more than eight bytes, a compound literal in a static
   object's initializer, and a `for` inside a statement expression.
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
@@ -621,6 +620,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   more alignment leaves, unless a cast to an integer or to a pointer to bytes or void waits for the address, as clang
   takes it. Wider than clang: a subscript of such a member, and the address made `void*` without a cast. A record packed
   after its body has its members keyed again; one with an anonymous member leaves, as does a packed bit-field member.
+- **Packed bit-fields at a record's end**: a packed bit-field whose unit (4 or 8 bytes, placed from the record's
+  start) would pass its record's end keeps the unit's bytes that are in the record (TapeType.count: 3, or 5 to 7) and
+  is read and written in an 8-byte unit's code as two overlapping loads and stores of 2 or 4 bytes
+  (`tape_cc_bitfield_spans`, `tape_cc_bitfield_span_load`); a static initializer writes those bytes alone.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.
