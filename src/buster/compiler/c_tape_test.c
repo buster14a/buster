@@ -106,6 +106,22 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "struct S { int a : 4; };\nstatic const struct S s[] = { { 7 }, { 8 } };\nlong run(long x)\n{\n    return x + s[1].a;\n}\n",
     },
     {
+        // (Never used: a # that stringifies no parameter is clang's error where the macro is defined. A system header's
+        // is the lazy macros' test's, tape_test_lazy.)
+        .name = "a function-like macro whose # stringifies no parameter, never used",
+        .source = "#define QUOTE(x) #y\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a macro's body the front doesn't take",
+    },
+    {
+        .name = "a function-like macro defined again with another body",
+        .source = "#define TWICE(x) ((x) + (x))\n#define TWICE(x) ((x) * 2)\nlong run(long x)\n{\n    return TWICE(x);\n}\n",
+        .reason = "a macro redefined",
+    },
+    {
+        .name = "a function-like macro used with one argument too few",
+        .source = "#define PAIR(a, b) ((a) + (b))\nlong run(long x)\n{\n    return PAIR(x);\n}\n",
+    },
+    {
         // (After a negated entry, whose shape would have the field take the constant as one unary - or ~ made.)
         .name = "an unsigned constant a bit-field doesn't hold, a table's entry of one token after a negated one (-Wbitfield-constant-conversion)",
         .source = "struct S { int a : 5; unsigned b : 4; };\nstatic const struct S s[] = { { -1, 0xffffffffu } };\nlong run(long x)\n{\n    return x + s[0].a + s[0].b;\n}\n",
@@ -1121,9 +1137,11 @@ static bool tape_test_trigraphs;
 // Whether the compiles are -w's, as they are but for a refusal that says otherwise (TapeTestRefusal.loud).
 static bool tape_test_quiet = true;
 
-// The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests.
+// The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests,
+// and which of them are system directories (NULL: none).
 static const char* const* tape_test_directories;
 static uint32_t tape_test_directory_count;
+static const uint8_t* tape_test_directory_system;
 
 // One compile of the source file by the path: no predefined macros, no search directories but a test's, no PIC.
 static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
@@ -1133,6 +1151,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .output_path = paths->object,
         .directories = tape_test_directories,
         .directory_count = tape_test_directory_count,
+        .directory_system = tape_test_directory_system,
         .predefines_text = "",
         .predefines_length = 0,
         .pic = false,
@@ -1234,7 +1253,8 @@ static __attribute__((no_sanitize("function"))) bool tape_test_call(const uint8_
 // one in a directory of more names than a list takes (by its size or by its count, as its file system has it),
 // neither of which is trusted; a name asked of
 // __has_include and then included (it is opened again: the question reads nothing); a name in another case, which
-// is nowhere; a name with a byte past ASCII, which no list answers for; and two files the front maps. The lists must have answered exactly the questions counted here, so that a directory wrongly trusted or
+// is nowhere; a name with a byte past ASCII, which no list answers for; and two files the front maps. Two of the
+// headers, one of them mapped, define function-like macros that run() uses. The lists must have answered exactly the questions counted here, so that a directory wrongly trusted or
 // one never listed shows. Then a directory answered to __has_include, which leaves the path.
 #define BUSTER_TAPE_TEST_LISTED 4100u
 #define BUSTER_TAPE_TEST_MORE 40u
@@ -1265,7 +1285,7 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
         { "a/early.h", "#define EARLY 1\n" },
         { "a/both.h", "#define BOTH 10\n" },
         { "b/both.h", "#define BOTH 20\n" },
-        { "c/last.h", "#define LAST 100\n" },
+        { "c/last.h", "#define LAST 100\n#define LAST_OF(x) ((x) + LAST)\n" },
         { "c/sub/x.h", "#define SUB_X 1000\n" },
         { "m/x.h", "#define ONLY_M 10000\n" },
         { "m/X.h", "#define UPPER 1\n" },
@@ -1281,7 +1301,7 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
         "#if __has_include(<nowhere_three.h>) || __has_include(<Early.h>)\n#error\n#endif\n"
         "#if __has_include(<late.h>)\n#include <late.h>\n#endif\n"
         "#include <caf\xc3\xa9.h>\n#include <big1.h>\n"
-        "long run(long v)\n{\n    return v + EARLY + BOTH + LAST + SUB_X + ONLY_M + IN_BIG + C_ONLY + DOTDOT + LATE + ACCENT + BIG1_A + BIG1_LEN(abc) + BIG1_B + BIG2;\n}\n";
+        "long run(long v)\n{\n    return v + EARLY + BOTH + LAST + SUB_X + ONLY_M + IN_BIG + C_ONLY + DOTDOT + LATE + ACCENT + BIG1_A + BIG1_LEN(abc) + BIG1_B + BIG2 + LAST_OF(1) + BIG1_PLUS(1, 2);\n}\n";
     // The lists' answers: `a` and `b` for last.h; `a` for sub/x.h (`b` has a `sub`); `a` for x.h and for in_big.h;
     // `a` and `b` for c_only.h; `a`, `b` and `c` for nowhere_three.h and for Early.h; `a` and `b` for late.h, for big1.h
     // and for big2.h. `m` and `big` answer nothing, and no list answers for a name that starts with `..` or has a byte
@@ -1323,7 +1343,7 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
     big_length += tape_test_filler(big + big_length, 40000);
     big_length += (uint64_t)snprintf(big + big_length, sizeof(big) - big_length, "#define BIG1_A 3\n#include <big2.h>\n");
     big_length += tape_test_filler(big + big_length, 30000);
-    big_length += (uint64_t)snprintf(big + big_length, sizeof(big) - big_length, "#define BIG1_LEN(x) sizeof(#x)\n#define BIG1_B 5");
+    big_length += (uint64_t)snprintf(big + big_length, sizeof(big) - big_length, "#define BIG1_LEN(x) sizeof(#x)\n#define BIG1_PLUS(a, b) ((a) + (b) + BIG1_A)\n#define BIG1_B 5");
     (void)snprintf(path, sizeof(path), "%s/c/big1.h", root);
     made = made && tape_test_write(path, big, big_length);
     static const char big2_end[] = "#define BIG2 11\n";
@@ -1348,7 +1368,7 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
         uint64_t size = 0;
         uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, "the search directories", &size) : NULL;
         const uint32_t skips = tape_front_listing_skips;
-        ok = object != NULL && tape_test_call(object, size, "the search directories", 5, 1111111139);
+        ok = object != NULL && tape_test_call(object, size, "the search directories", 5, 1111111246);
         if (ok && skips != answered)
         {
             fprintf(stderr, "test-tape: the search directories: their lists answered %u questions, not %u\n", skips, answered);
@@ -1392,6 +1412,139 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
         (void)snprintf(path, sizeof(path), "%s/%s", root, names[i - 1u]);
         (void)rmdir(path);
     }
+    (void)rmdir(root);
+    return ok;
+}
+
+// Function-like macros a system header defines, read where they are first used (#3743, front_define_lazy): only
+// a system header's are, so each unit here has a system directory with two headers, `lazy.h` (small, read) and
+// `lazy_big.h` (past BUSTER_FRONT_MAPPED_BYTES, mapped). The program is the one "function-like macros read where they
+// are first used" compiles with its definitions in its own file, which are read at once: the same 176. One is a
+// line a deferral must not take, a comment over two lines. Then four units the path must leave: a header's macro
+// whose backslash and newline are apart, which a deferral must not take either; one defined again with another body in
+// the unit's file; one used with an argument too few; and an unused one whose # stringifies no parameter (clang's
+// error where it is defined).
+typedef struct TapeTestLazyUnit TapeTestLazyUnit;
+struct TapeTestLazyUnit
+{
+    const char* name;
+    const char* header;       // lazy.h
+    const char* big_tail;     // the end of lazy_big.h, after its filler
+    const char* source;
+    const char* reason;       // NULL: the program runs, run(5) == expected
+    int64_t expected;
+};
+
+static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
+{
+    static const TapeTestLazyUnit units[] = {
+        {
+            .name = "function-like macros a system header defines, read where they are first used",
+            .header = "#define ADD(a, b) ((a) + (b))\n#define TWICE(x) ADD(x, x)\n#define UNUSED_ONE(x) ((x) * 1.2.3e)\n#define UNUSED_TWO(p, q) (p ## q)\n"
+                      "#define SPLICED(a, \\\n                b) \\\n    ((a) * \\\n     (b))\n#define LATER(x) (x + LATE_CONSTANT)\n#define LATE_CONSTANT 100\n"
+                      "#define SAME(x) (x - 1)\n#define SAME(x) (x - 1)\n#define GONE(x) (x)\n#undef GONE\n",
+            // (CARRY's backslash is its line's 64th byte past `define`: the scan's splice crosses its blocks.)
+            .big_tail = "#define GONE(x) (x * 7)\n#define NONE() 9\n#define APPLY(f, x) f(x)\n"
+                        "#define CARRY(x) (x                                                   \\\n     * 1)\n",
+            .source = "#include <lazy.h>\n#include <lazy_big.h>\n#pragma push_macro(\"ADD\")\n#undef ADD\n#define ADD(a, b) ((a) - (b))\n"
+                      "static long sub_result(long v)\n{\n    return ADD(v, 3);\n}\n#pragma pop_macro(\"ADD\")\n"
+                      "#if TWICE(2) == 4\n#define CHECK 1\n#else\n#define CHECK 0\n#endif\n#ifdef UNUSED_ONE\n#define DEFINED 10\n#endif\n"
+                      "long run(long v)\n{\n    return TWICE(v) + SPLICED(v, 3) + LATER(1) + SAME(5) + GONE(2) + sub_result(v) + CHECK + DEFINED + ADD(1, 2) + NONE() + APPLY(GONE, 1) + CARRY(0);\n}\n",
+            .reason = NULL,
+            .expected = 176,
+        },
+        {
+            // A line no deferral may take, whose logical line goes on past a newline that ends no line: a block comment
+            // over two lines. Read at once, as before: a scan that ended the line at that newline would leave the rest
+            // to be read as code.
+            .name = "a system header's function-like macro whose line goes on past a comment's newline",
+            .header = "#define CMT(x) ((x) /* a comment\n   over two lines */ + 1)\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long v)\n{\n    return CMT(v);\n}\n",
+            .reason = NULL,
+            .expected = 6,
+        },
+        {
+            // (A backslash with a space before its newline is a splice to clang, which the front doesn't take: a scan
+            // that took the newline for the line's end would leave ` + 2)` to be read as code, for another reason.)
+            .name = "a system header's function-like macro whose backslash and newline are apart",
+            .header = "#define BSS(x) ((x) \\ \n + 2)\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long v)\n{\n    return v;\n}\n",
+            .reason = "a backslash and its newline apart",
+        },
+        {
+            .name = "a system header's function-like macro defined again with another body in the unit's file",
+            .header = "#define TWICE(x) ((x) + (x))\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\n#define TWICE(x) ((x) * 2)\nlong run(long x)\n{\n    return TWICE(x);\n}\n",
+            .reason = "a macro redefined",
+        },
+        {
+            .name = "a system header's function-like macro used with an argument too few",
+            .header = "\n",
+            .big_tail = "#define PAIR(a, b) ((a) + (b))\n",
+            .source = "#include <lazy_big.h>\nlong run(long x)\n{\n    return PAIR(x);\n}\n",
+            .reason = "",
+        },
+        {
+            .name = "a system header's unused function-like macro whose # stringifies no parameter",
+            .header = "#define QUOTE(x) #y\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long x)\n{\n    return x;\n}\n",
+            .reason = "a macro's body the front doesn't take",
+        },
+    };
+    char root[512];
+    char header_path[640];
+    char big_path[640];
+    static char big[70000];
+    const int root_length = snprintf(root, sizeof(root), "%s/buster_tape_test_%ld_lazy", directory, (long)getpid());
+    bool ok = root_length > 0 && (size_t)root_length < sizeof(root) - 64u && mkdir(root, 0700) == 0;
+    (void)snprintf(header_path, sizeof(header_path), "%s/lazy.h", root);
+    (void)snprintf(big_path, sizeof(big_path), "%s/lazy_big.h", root);
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: lazy macros: their directory can't be made under %s\n", directory);
+    }
+    const char* const search[1] = { root };
+    static const uint8_t system[1] = { 1 };
+    for (uint32_t i = 0; i < sizeof(units) / sizeof(units[0]) && ok; i += 1)
+    {
+        const TapeTestLazyUnit* const unit = units + i;
+        const uint64_t tail = strlen(unit->big_tail);
+        uint64_t length = tape_test_filler(big, 66000u);
+        memcpy(big + length, unit->big_tail, tail);
+        length += tail;
+        bool passed = tape_test_write(header_path, unit->header, strlen(unit->header)) && tape_test_write(big_path, big, length) &&
+                      tape_test_write(paths->source, unit->source, strlen(unit->source));
+        tape_test_directories = search;
+        tape_test_directory_count = 1;
+        tape_test_directory_system = system;
+        if (passed && unit->reason == NULL)
+        {
+            uint64_t size = 0;
+            uint8_t* const object = tape_test_objects(paths, unit->name, &size);
+            passed = object != NULL && tape_test_call(object, size, unit->name, 5, unit->expected);
+            free(object);
+        }
+        else if (passed)
+        {
+            const char* bail = NULL;
+            const int status = tape_test_compile(paths, 0, 0, &bail);
+            passed = status == 1 && bail != NULL && access(paths->object, F_OK) != 0 && strstr(bail, unit->reason) != NULL;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: %s: the path answered %d (%s)\n", unit->name, status, bail != NULL ? bail : "no reason");
+            }
+        }
+        tape_test_directories = NULL;
+        tape_test_directory_count = 0;
+        tape_test_directory_system = NULL;
+        ok = ok && passed;
+    }
+    (void)unlink(header_path);
+    (void)unlink(big_path);
     (void)rmdir(root);
     return ok;
 }
@@ -1635,6 +1788,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     if (started)
     {
         ok = tape_test_search(&paths, directory) && ok;
+        ok = tape_test_lazy(&paths, directory) && ok;
     }
     // Trigraphs: where they are replaced a unit with one is left, wherever it lies in a block of 64 bytes and at the
     // text's last bytes; a `??` that starts none, and any unit where they aren't replaced, is compiled.
