@@ -112,7 +112,8 @@ and `TapeIdents` (the identifier table), `TapeNumber` and `TapeString` (side tab
 `TapeArena`. The identifier table's slot is 32 bytes: the name's first 16 bytes, its id, its length, and **the kind
 and word the lexer gives a token of that name**. One cache line read answers "which name", "is it a keyword" and
 "is it a macro" together; a name of 16 bytes or fewer, 93% of sqlite3.c's, is one CRC32 hash, one line and one
-16-byte compare.
+16-byte compare, and one of up to 80 bytes one masked compare more. The hash takes a name's next 16 bytes too, folded
+into its first 16 ([why](#the-identifier-tables-hash-and-growth-3743)).
 
 ### The front (`c_tape_front.c`)
 
@@ -582,6 +583,49 @@ The first form deferred every qualifying `#define`, in a user's file too, and ch
 called `memchr` for each byte: the five units 1.4% faster in time but `sqlite3.c` 2.4% slower in user cycles (4 M more
 instructions), since a user's file uses most of its macros and each was then scanned and read. Only a system header's
 are deferred now, and the line is scanned as the lexer scans, 64 bytes a step (`front_lazy_line_end`).
+
+### The identifier table's hash and growth (#3743)
+
+**Names that share their first 16 bytes.** The hash was of a name's first 16 bytes and its length. Zydis, which
+`raddbg_main.c` includes (11.9 MB, a quarter of that unit's compile on the 9700X), has 16,475 names, and those that
+share their first 16 bytes and length make groups of up to 159 (`ZYDIS_MNEMONIC_VMOVNRAPD` and the other mnemonics of
+24 bytes after `ZYDIS_MNEMONIC_V`): each group hashed to one place, and a lookup of one of them walked its group's
+slots in `tape_intern_slot`, a `memcmp` a step. Of Zydis's 602,384 lookups by the lexer, 98,611 left it, only 6,276
+for new names; of `raddbg_main.c`'s 1,185,741, 198,479 did, 48,661 for new names. Now a name's bytes 16 to 31 are
+folded into its first 16 by xor before the two CRC32C steps (`tape_ident_fold`: a 32-byte masked load where there was
+a 16-byte one, an extract and an xor), and the largest group that shares what is hashed is four names. A name of 16
+bytes or fewer hashes as before. The lexer's own lookup compared a name of 17 to 32 bytes in its pair of slots only,
+and gave one past its pair or longer than 32 bytes to `tape_intern_slot`; it compares up to 80 bytes now, in its pair
+and in the slots after it, by one masked compare of 64 bytes (`front_ident_rest_same`). The lookups that leave the
+lexer are then the new names: 6,371 of Zydis's (6,276 new) and 48,744 of `raddbg_main.c`'s (48,661).
+
+**The grown table's pages.** The table starts at 8,192 slots for a small main file and doubles at 60% load: each of
+the RAD Debugger's units grows it three times, to 65,536 slots (`raddbg_main.c` four times, to 131,072). The first
+table's pages are populated by one `MADV_POPULATE_WRITE`, since a lookup reads a slot before a name is written there
+and each page would fault twice ([Lua and musl](#small-units-lua-and-musl-3743)); a grown table's weren't, and its
+rehash reads each slot before it writes one. They are populated in one call now: `metagen_main.c`'s page faults went
+from 2,532 to 1,124, `raddbg_main.c`'s from 7,556 to 4,612 (`lnk.c`'s main file is large enough for the table's
+spans to be of huge pages, and its faults didn't change).
+
+On the 9700X, against the tree before (#3911's), every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-idents-3743-2026-12-01)):
+
+| unit | default placement, before | after | | eight placements, before | after | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 11.60 ms | 11.06 ms | -4.7% | 11.62 ms | 10.96 ms | -5.7% |
+| `raddbg_server_main.c` | 13.04 ms | 12.45 ms | -4.6% | 13.10 ms | 12.45 ms | -4.9% |
+| `radbin_main.c` | 20.29 ms | 19.62 ms | -3.3% | 20.33 ms | 19.54 ms | -3.9% |
+| `lnk.c` | 23.45 ms | 22.86 ms | -2.5% | 23.51 ms | 22.85 ms | -2.8% |
+| `raddbg_main.c` | 71.25 ms | 68.17 ms | -4.3% | 71.13 ms | 67.77 ms | -4.7% |
+| the five | 139.62 ms | 134.14 ms | -3.9% | 139.68 ms | 133.57 ms | -4.4% |
+| `sqlite3.c` | 13.34 ms | 13.51 ms | +1.3% | 13.48 ms | 13.53 ms | +0.4% |
+
+The pages alone were 1.2% of the five units at the default placement and 1.5% over eight. Zydis alone, a unit of its
+two files with the RAD Debugger's flags, takes 94.0 M user cycles for 103.3 M, and a unit of `<immintrin.h>` 17.5 M
+for 19.1 M. `sqlite3.c` runs 0.2 M fewer instructions (-0.12%: its long names' lookups no longer leave the lexer) and
+0.5% more user cycles over the eight placements, which move the unit's code in steps of 16 bytes and so leave the
+lexer's loop where it lies within them; a form whose fold took two 16-byte loads in place of the extract ran the same
+cycles and 1 M more instructions.
 
 ## Debug information (#3743)
 
