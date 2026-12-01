@@ -4670,6 +4670,7 @@ typedef struct CheckInputAttributeRecovery CheckInputAttributeRecovery;
 struct CheckInputAttributeRecovery
 {
     CheckInputAttribute* attribute;
+    uint64_t suborder_base;
     uint32_t reports;
     CheckInputAttributeError error;
     uint32_t error_first;
@@ -4727,7 +4728,8 @@ static bool check_input_attribute_errors_recover(CheckInputReader* reader, Check
         CheckInputReport* report = input->reports + r;
         if (completion != 0)
         {
-            report->suborder = (uint64_t)(report->sort != 0 ? report->sort : report->completion != 0 ? report->completion : report->token) + 1;
+            report->suborder = recovery->suborder_base +
+                               (uint64_t)(report->sort != 0 ? report->sort : report->completion != 0 ? report->completion : report->token) + 1;
             report->completion = report->completion < completion ? completion : report->completion;
         }
         // A string's parser error is read once, unlike a handler repeated for each shared declarator. Re-reading the
@@ -9508,6 +9510,10 @@ static bool check_input_interrupt_handler(CheckInputReader* reader, CheckInputAt
 // No other suborder reaches the band (a _Generic's ordinals stay below 2^31, check_generic_suborder).
 #define BUSTER_CHECK_WARNING_HELD UINT64_C(0x8000000000000000)
 
+// Declaration handlers follow type diagnostics when both complete at the same token. Each phase retains its own
+// attribute order using the low bits. A containing declarator's type pass can also share its last parameter's boundary.
+#define BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER (UINT64_C(1) << 32)
+
 static bool check_input_warning_held(const CheckWarningEvent* event)
 {
     return (event->suborder >> 32) == (BUSTER_CHECK_WARNING_HELD >> 32);
@@ -9569,13 +9575,24 @@ static void check_input_attribute_repeats(CheckInputReader* reader, CheckInputAt
     }
 }
 
-static bool check_input_attribute_subjects(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t declaration, TypeId type, uint32_t begin,
-                                           uint32_t name)
+typedef struct CheckAttributeOrder CheckAttributeOrder;
+struct CheckAttributeOrder
+{
+    // The specifiers can own attribute reports before the declarator's first token.
+    uint32_t begin;
+    uint32_t completion;
+    uint32_t parameter_completion;
+    bool diagnosed;
+};
+
+static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t declaration, TypeId type,
+                                                   uint32_t begin, uint32_t name, CheckAttributeOrder* ordering)
 {
     const Parser* parser = reader->parser;
     const uint32_t warning_begin = reader->warning_events.count;
     const uint32_t report_begin = reader->output->report_count;
-    const uint32_t completion = reader->attribute_completion;
+    const uint32_t completion = ordering != NULL ? ordering->completion : reader->attribute_completion;
+    const uint64_t suborder_base = ordering != NULL ? BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER : 0;
     const uint32_t pointer_variable = BUSTER_CHECK_SUBJECT_VARIABLE | BUSTER_CHECK_SUBJECT_FUNCTION_POINTER;
     const uint32_t subjects = declaration | ((declaration & pointer_variable) == pointer_variable ? BUSTER_CHECK_SUBJECT_FUNCTION_POINTER_VARIABLE : 0);
     uint32_t microsoft_layout = UINT32_MAX;
@@ -9585,20 +9602,35 @@ static bool check_input_attribute_subjects(CheckInputReader* reader, CheckInputA
     // The waiting recovered errors of this declarator's attributes, which Sema gives where it processes them (#1447,
     // CheckInputReport.pending), complete at its last token: after the parser's errors in it, before the next token's (a
     // missing `;`'s, check_prefix_resume). Only those within the declaration's tokens: a parameter's checks, which come
-    // first, leave its function's to the function's. Those of a declaration with no subject check keep waiting, and so
-    // their places; the cursor passes the ones no longer waiting.
+    // first, leave its function's to the function's. On a parameter or its enclosing declarator, an argument checked
+    // early for a declaration attribute completes at the same boundary as the subject and function attribute handlers.
+    // Type errors keep their earlier boundary. Errors without a subject check keep waiting, and so their places.
     CheckInput* output = reader->output;
+    const uint32_t recovered_begin = output->recovered_count;
     const uint32_t last = completion != 0 ? completion - 1 : 0;
+    const uint32_t pending_begin = ordering != NULL ? ordering->begin : begin;
     uint32_t completed = BUSTER_CHECK_NONE;
     for (uint32_t r = reader->recovered_pending; r < output->recovered_count; r += 1)
     {
         CheckInputReport* report = output->recovered_reports + r;
-        if (report->pending && report->token >= begin && report->token < last)
+        if (report->pending && report->token >= pending_begin && report->token < last)
         {
             report->suborder = (uint64_t)(report->sort != 0 ? report->sort : report->completion != 0 ? report->completion : report->token) + 1;
-            report->completion = report->completion < last ? last : report->completion;
+            const uint32_t boundary = ordering != NULL && report->declaration_attribute_argument ? completion : last;
+            report->completion = report->completion < boundary ? boundary : report->completion;
+            report->suborder += boundary == completion ? suborder_base : 0;
+            // The final parameter's delimiter can also be this declarator's last token. Its declaration diagnostics
+            // still precede this declarator's type errors, with each list ordered by its own attribute tokens.
+            if (ordering != NULL && ordering->parameter_completion == last && report->completion == last)
+            {
+                report->suborder += 2 * suborder_base;
+            }
             report->pending = false;
             completed = report->token < completed ? report->token : completed;
+            if (ordering != NULL)
+            {
+                ordering->diagnosed = true;
+            }
         }
     }
     while (reader->recovered_pending < output->recovered_count && !output->recovered_reports[reader->recovered_pending].pending)
@@ -9641,7 +9673,17 @@ static bool check_input_attribute_subjects(CheckInputReader* reader, CheckInputA
             };
             if (!unknown->single_warning || !*unknown->warned_shared)
             {
+                const uint32_t warned = reader->warning_events.count;
                 check_input_attribute_named_event(reader, &attribute, CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE, CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE);
+                // Clang diagnoses unknown GNU-scoped standard attributes with the completed parameter type, before
+                // handling its declaration attributes. Other unknown spellings follow the declaration list's order.
+                const bool type_warning = unknown->single_warning && (declaration & BUSTER_CHECK_SUBJECT_PARAMETER) != 0;
+                if (ordering != NULL && warned < reader->warning_events.count)
+                {
+                    CheckWarningEvent* event = reader->warning_events.events + warned;
+                    event->suborder = (type_warning ? 0 : suborder_base) + (uint64_t)event->completion + 1;
+                    event->completion = completion;
+                }
                 *unknown->warned_shared = true;
             }
             unknown = unknown->next;
@@ -9649,6 +9691,7 @@ static bool check_input_attribute_subjects(CheckInputReader* reader, CheckInputA
         }
         CheckInputAttribute* attribute = attributes->records + i++;
         recovery = check_input_attribute_recovery(reader, attributes, attribute);
+        recovery.suborder_base = suborder_base;
         if (attribute->kind == CHECK_ATTRIBUTE_CALLING_CONVENTION && attribute->convention_count != BUSTER_CHECK_COUNT_NONE && !attribute->subject_ignored &&
             (check_input_attribute_function_wrapped(reader->types, type) ||
              (declaration & (BUSTER_CHECK_SUBJECT_STRUCT | BUSTER_CHECK_SUBJECT_UNION | BUSTER_CHECK_SUBJECT_ENUM)) != 0))
@@ -10084,23 +10127,35 @@ static bool check_input_attribute_subjects(CheckInputReader* reader, CheckInputA
     // retaining each handler's earlier ordering key separately, so its introductory warning still precedes its error
     // and the final kernel checks follow both. Keep parameters before the containing declarator's checks. Parser macro
     // warnings retain their own lexical boundaries, including any read by an attribute's nested type expression.
+    // An ordered declaration's unknown attributes selected their phase above.
     for (uint32_t w = warning_begin; w < reader->warning_events.count; w += 1)
     {
         CheckWarningEvent* event = reader->warning_events.events + w;
-        if (event->kind != CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE && event->completion_kind == CHECK_WARNING_COMPLETE_AT_TOKEN &&
+        if (event->kind != CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE && (ordering == NULL || event->kind != CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE) &&
+            event->completion_kind == CHECK_WARNING_COMPLETE_AT_TOKEN &&
             event->completion < completion)
         {
-            event->suborder = (uint64_t)event->completion + 1;
+            event->suborder = suborder_base + (uint64_t)event->completion + 1;
             event->completion = completion;
         }
     }
     for (uint32_t r = report_begin; r < reader->output->report_count; r += 1)
     {
         CheckInputReport* report = reader->output->reports + r;
-        report->suborder = (uint64_t)(report->sort != 0 ? report->sort : report->completion != 0 ? report->completion : report->token) + 1;
+        report->suborder = suborder_base + (uint64_t)(report->sort != 0 ? report->sort : report->completion != 0 ? report->completion : report->token) + 1;
         report->completion = report->completion < completion ? completion : report->completion;
     }
+    if (ordering != NULL)
+    {
+        ordering->diagnosed |= recovered_begin < output->recovered_count || warning_begin < reader->warning_events.count;
+    }
     return valid;
+}
+
+static bool check_input_attribute_subjects(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t declaration, TypeId type, uint32_t begin,
+                                           uint32_t name)
+{
+    return check_input_attribute_subjects_ordered(reader, attributes, declaration, type, begin, name, NULL);
 }
 
 // One pass over a declaration's attributes, for those whose place on a definition matters. clang's no_builtin is
@@ -10631,9 +10686,10 @@ static void check_input_attribute_nonnull_parameter(CheckInputReader* reader, Ch
 // Run after a full declarator is available, including a function-pointer typedef. Prefix attributes cannot perform
 // these checks before the function's parameters have been read. Warnings with no C semantic effect are retained as
 // ignored metadata; malformed parameter indices/types are errors. Per-argument values must already be evaluated.
-// `lists` is a declaration's declarator's first token, whose own lists' waiting errors hold its handlers' warnings
-// (check_input_error_waits_before), or BUSTER_CHECK_NONE for a parameter's.
-static bool check_input_attribute_function(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, uint32_t name, uint32_t lists)
+// `lists` is the declarator's first token, or BUSTER_CHECK_NONE for a parameter. Parameter handlers share their subject
+// checks' completion. Their enclosing declaration's handlers complete later, including for a leading attribute list.
+static bool check_input_attribute_function_ordered(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, uint32_t name,
+                                                    uint32_t lists, uint32_t completion)
 {
     bool valid = type != 0 && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE;
     TypeId function = valid ? type_strip_aligned(reader->types, type) : 0;
@@ -10650,15 +10706,17 @@ static bool check_input_attribute_function(CheckInputReader* reader, CheckInputA
     CheckInputAttributeRecovery recovery = { 0 };
     // The handlers' errors from here on (#1447, check_input_error_waits_before).
     const uint32_t own = reader->output->recovered_count;
+    const uint64_t suborder_base = completion != 0 ? BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER : 0;
     // The condition first takes the last attribute's errors past, where it can (#1447).
-    for (uint32_t i = 0; (valid = check_input_attribute_recover(reader, attributes, &recovery, 0, false, valid)) && is_function && i < attributes->count; i += 1)
+    for (uint32_t i = 0; (valid = check_input_attribute_recover(reader, attributes, &recovery, completion, false, valid)) && is_function && i < attributes->count; i += 1)
     {
         CheckInputAttribute* attribute = &attributes->records[i];
         recovery = check_input_attribute_recovery(reader, attributes, attribute);
+        recovery.suborder_base = suborder_base;
         // After an earlier attribute's error of the declarator's own lists that waits (its reading's, one dropped from the
         // list too, or its handler's here), the handler's warnings wait with it (#1447, BUSTER_CHECK_WARNING_HELD): clang
         // gives them in the list's order.
-        const bool held = check_input_error_waits_before(reader, lists, own, attribute->first);
+        const bool held = completion != 0 || check_input_error_waits_before(reader, lists, own, attribute->first);
         const uint32_t warning_begin = reader->warning_events.count;
         // One whose subjects are prototyped functions alone (format and the like) on a K&R function's type, which clang
         // ignores with its subject's warning before reading its arguments (check_input_attribute_subjects).
@@ -10831,11 +10889,25 @@ static bool check_input_attribute_function(CheckInputReader* reader, CheckInputA
         }
         for (uint32_t w = warning_begin; held && w < reader->warning_events.count; w += 1)
         {
-            reader->warning_events.events[w].suborder = BUSTER_CHECK_WARNING_HELD | ((uint64_t)attribute->first + 1);
-            reader->warning_pending = w < reader->warning_pending ? w : reader->warning_pending;
+            CheckWarningEvent* event = reader->warning_events.events + w;
+            event->suborder = suborder_base + (uint64_t)attribute->first + 1;
+            if (completion != 0)
+            {
+                event->completion = event->completion < completion ? completion : event->completion;
+            }
+            else
+            {
+                event->suborder |= BUSTER_CHECK_WARNING_HELD;
+                reader->warning_pending = w < reader->warning_pending ? w : reader->warning_pending;
+            }
         }
     }
     return valid;
+}
+
+static bool check_input_attribute_function(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, uint32_t name, uint32_t lists)
+{
+    return check_input_attribute_function_ordered(reader, attributes, type, name, lists, 0);
 }
 
 static uint32_t check_input_skip_attributes(const Parser* parser, uint32_t token, uint32_t end);

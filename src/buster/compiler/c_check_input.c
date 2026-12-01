@@ -781,6 +781,8 @@ struct CheckInputReport
     bool recovered;
     // A recovered error that waits for its declarator's completion (CheckInputReader.recovered_pending).
     bool pending;
+    // Its value was checked eagerly, but Clang diagnoses it with the declaration's other attributes.
+    bool declaration_attribute_argument;
     // An undeclared name in an attribute's argument, whose attribute clang's parser drops and whose declaration stays
     // valid (#2251, #2468): a rejected unit's readings keep that declaration (check_driver_report_keeps_valid).
     bool attribute_name;
@@ -2332,6 +2334,8 @@ struct CheckInputReader
     CheckInputAttributes* declarator_common;
     // The current complete declarator's end: type and declaration attribute warnings follow its parameters (#147).
     uint32_t attribute_completion;
+    // The latest parameter delimiter at which the completed declarator published an attribute diagnostic.
+    uint32_t declarator_parameter_attribute_completion;
     // The first of the unit's recovered reports (CheckInput.recovered_reports, #1447) that may wait for its declarator's
     // completion (CheckInputReport.pending): an attribute's error clang's Sema gives where it processes the declaration's
     // attributes, which the subject checks of the declaration whose tokens hold it give it (check_input_attribute_subjects).
@@ -8246,6 +8250,16 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
             .error_first = saved_first,
             .error_end = saved_end,
         };
+        // A declaration attribute's argument check may precede the declarator that owns its diagnostic.
+        const bool argument_error = !valid && reader->output->report_count == before + 1 &&
+                                    reader->output->reports[before].message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
+                                    reader->output->reports[before].attribute == attribute->first;
+        const bool type_argument_error = attribute->kind == CHECK_ATTRIBUTE_REGPARM || attribute->kind == CHECK_ATTRIBUTE_EXT_VECTOR_TYPE ||
+                                         attribute->kind == CHECK_ATTRIBUTE_VECTOR_SIZE || attribute->kind == CHECK_ATTRIBUTE_ADDRESS_SPACE;
+        if (argument_error && !type_argument_error)
+        {
+            reader->output->reports[before].declaration_attribute_argument = true;
+        }
         // An aligned's, which each later declarator gives again (CheckInputAttributeRepeat), as it was made.
         const bool alignment = !valid && attribute->kind == CHECK_ATTRIBUTE_ALIGNED && reader->output->report_count == before + 1;
         const CheckInputReport made = alignment ? reader->output->reports[before] : (CheckInputReport){ 0 };
@@ -8613,6 +8627,7 @@ struct CheckDeclaratorRun
     uint32_t definition;
     uint32_t definition_end;
     uint32_t suspended_bound;
+    uint32_t parameter_attribute_completion;
     uint8_t abi_origin;
     bool overloadable;
     // A complete run whose declared name's own function declarator has a K&R identifier list.
@@ -9219,7 +9234,8 @@ static bool check_input_attribute_objc(CheckInputReader* reader, CheckInputAttri
 // unit goes to source order to recover there.
 static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclaratorPart* function, CheckDeclaratorParameter* parameters,
                                           uint32_t index, const CheckDeclaratorFrame* frame, TypeId type, uint8_t abi_origin,
-                                          const CheckNoderefType* noderef, uint32_t after, bool recover)
+                                          const CheckNoderefType* noderef, uint32_t after, bool attribute_diagnostic,
+                                          uint32_t* parameter_attribute_completion, bool recover)
 {
     bool valid = true;
     if (function->parameter_last != BUSTER_CHECK_NONE)
@@ -9293,9 +9309,13 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         reader->output->explicit_abis[token] = abi_origin;
         check_input_noderef_set(reader->output, token, check_input_noderef_adjust_parameter(reader, type, noderef));
         check_input_set_attributes_at(reader->output, token, check_input_merge_attributes(reader, frame->common_attributes, frame->attributes));
-        if (check_input_attributes_at(reader->output, token) != 0)
+        CheckInputAttributes* attributes = check_input_attributes_at(reader->output, token);
+        if (attributes != NULL)
         {
-            valid &= check_input_attribute_function(reader, check_input_attributes_at(reader->output, token), adjusted, token, BUSTER_CHECK_NONE);
+            const uint32_t recovered = reader->output->recovered_count;
+            const uint32_t warnings = reader->warning_events.count;
+            valid &= check_input_attribute_function_ordered(reader, attributes, adjusted, token, BUSTER_CHECK_NONE, after);
+            attribute_diagnostic |= recovered < reader->output->recovered_count || warnings < reader->warning_events.count;
         }
         check_sparse_set(reader->output->sparse_pool, reader->parameters, token, function->parameter_count - 1);
         check_sparse_set(reader->output->sparse_pool, reader->parameter_next, token, BUSTER_CHECK_NONE);
@@ -9313,6 +9333,10 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
             reader->output->resource = true;
             valid = false;
         }
+    }
+    if (attribute_diagnostic)
+    {
+        *parameter_attribute_completion = after;
     }
     return valid;
 }
@@ -9369,7 +9393,8 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         .object_size_token = BUSTER_CHECK_NONE,
                         .const_pointer = (qualifiers & BUSTER_TYPE_CONST) != 0,
                     };
-                    valid = check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, 0, NULL, after, run->recover);
+                    valid = check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, 0, NULL, after,
+                                                          false, &run->parameter_attribute_completion, run->recover);
                 }
                 parent->cursor = after;
                 if (after < frame->end)
@@ -10240,10 +10265,16 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         // A parameter's subjects as clang's attributes name them (#147), function-like by its adjusted type.
                         const uint32_t subjects = BUSTER_CHECK_SUBJECT_VARIABLE | BUSTER_CHECK_SUBJECT_PARAMETER | (valid ? check_input_type_subjects(reader->types, adjusted) : 0);
                         const uint32_t begin = check_input_attribute_begin(parser, frame->start, frame->end);
+                        CheckAttributeOrder order = {
+                            .begin = frame->start,
+                            .completion = i,
+                            .parameter_completion = run->parameter_attribute_completion,
+                        };
+                        CheckAttributeOrder* ordering = frame->name != BUSTER_CHECK_NONE && (frame->common_attributes != NULL || frame->attributes != NULL) ? &order : NULL;
                         valid = valid && check_input_thread_names(reader, frame->common_attributes, BUSTER_CHECK_NONE, NULL, 0, NULL, 0) &&
                                 check_input_thread_names(reader, frame->attributes, BUSTER_CHECK_NONE, NULL, 0, NULL, 0) &&
-                                check_input_attribute_subjects(reader, frame->common_attributes, subjects, adjusted, begin, frame->name) &&
-                                check_input_attribute_subjects(reader, frame->attributes, subjects, adjusted, begin, frame->name);
+                                check_input_attribute_subjects_ordered(reader, frame->common_attributes, subjects, adjusted, begin, frame->name, ordering) &&
+                                check_input_attribute_subjects_ordered(reader, frame->attributes, subjects, adjusted, begin, frame->name, ordering);
                         if (valid)
                         {
                             check_input_attribute_nonnull_parameter(reader, frame->common_attributes, adjusted);
@@ -10318,7 +10349,8 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                                 .nonnull = nonnull,
                                 .nonnull_type = nonnull_type,
                             };
-                            valid &= check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, abi_origin, noderef, i, run->recover);
+                            valid &= check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, abi_origin, noderef, i,
+                                                                   order.diagnosed, &run->parameter_attribute_completion, run->recover);
                         }
                     }
                     parent->cursor = i;
@@ -10507,6 +10539,7 @@ static inline __attribute__((always_inline)) TypeId check_input_declarator_end(C
     *name = complete ? run->name : BUSTER_CHECK_NONE;
     *names = complete ? run->names : BUSTER_CHECK_NONE;
     reader->declarator_attributes = complete ? run->attributes : 0;
+    reader->declarator_parameter_attribute_completion = complete ? run->parameter_attribute_completion : 0;
     reader->declarator_declarations = complete ? run->declarations : BUSTER_CHECK_NONE;
     reader->declarator_abi_origin = complete ? run->abi_origin : 0;
     reader->declarator_noderef = complete ? run->noderef : NULL;
@@ -13156,6 +13189,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         reader->declarator_swift_deferrable = true;
         uint32_t group_end = BUSTER_CHECK_NONE;
         TypeId type = check_input_declarator(reader, base, &i, count, &name, &parameters);
+        const uint32_t parameter_attribute_completion = type != 0 ? reader->declarator_parameter_attribute_completion : 0;
+        const uint32_t attribute_completion = parameter_attribute_completion != 0 ? i : 0;
         reader->declarator_swift_deferrable = false;
         bool invalid = reader->declarator_invalid || invalid_specifiers;
         bool group_invalid = reader->declarator_group_invalid && !reader->declarator_names;
@@ -13367,7 +13402,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         }
         if (valid && attributes != 0)
         {
-            valid = check_input_attribute_function(reader, attributes, type, name, first);
+            valid = attribute_completion != 0 ? check_input_attribute_function_ordered(reader, attributes, type, name, first, attribute_completion) :
+                                                check_input_attribute_function(reader, attributes, type, name, first);
             valid &= (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0 ||
                      (!is_typedef && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION);
             // _Alignas's errors, each declarator's (#1447): a typedef's or a register variable's place, else its values'; a
@@ -13607,7 +13643,14 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             reader->attribute_parameters = function && parameters != BUSTER_CHECK_NONE ? parameters + 1 : 0;
             reader->subject_function_list = function && !is_typedef ? function_list : BUSTER_CHECK_NONE;
             reader->subject_identifier_list = identifier_list;
-            valid = valid && check_input_attribute_subjects(reader, attributes, subjects, type, check_input_attribute_begin(parser, declaration_group, count), name);
+            const uint32_t attribute_begin = check_input_attribute_begin(parser, declaration_group, count);
+            CheckAttributeOrder order = {
+                .begin = declaration_group,
+                .completion = attribute_completion,
+                .parameter_completion = parameter_attribute_completion,
+            };
+            valid = valid && check_input_attribute_subjects_ordered(reader, attributes, subjects, type, attribute_begin, name,
+                                                                    attribute_completion != 0 ? &order : NULL);
             reader->attribute_parameters = 0;
             reader->subject_function_list = BUSTER_CHECK_NONE;
             valid = valid && check_input_attribute_definition(reader, attributes, subject);

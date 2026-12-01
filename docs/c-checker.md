@@ -5560,12 +5560,19 @@ still comes before its own attribute's error. A warning that no completed error
 comes before keeps its own place, as do the warnings ahead of every waiting
 error.
 
-Differences left: a parameter's attributes, in a declaration or a type name,
-keep their order. Its handler's warning comes before its own earlier
-attribute's error (`void h(int (*p)(int, ...) __attribute__((format(printf, 1,
-2), alloc_size(1))));`), and its errors hold none of its function's warnings
-(`int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n)
-__attribute__((alloc_size(2)));`). The subject checks' errors (`format(printf,
+On a named parameter, an early argument value check for a declaration
+attribute, the subject checks and the function-type handlers share the
+parameter's completion boundary. They retain each attribute's place in the
+list. Parser diagnostics and type construction errors, such as `regparm(9)`,
+complete first. Unknown GNU-scoped standard attributes warn after the type
+is built and before the declaration handlers. When a parameter diagnoses an
+attribute, its enclosing declarator's handlers complete after the parameter
+list, including handlers for attributes written before the declarator. This
+also applies through nested prototypes.
+
+Unnamed parameters still skip the function handler pass for attributes such as
+`format` and `alloc_size`. On other declarators, the
+subject checks' errors (`format(printf,
 1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
 attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
 every waiting error and the warnings held with them, wherever their attributes

@@ -1146,6 +1146,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "declarator_attributes", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_common", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "attribute_completion", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "declarator_parameter_attribute_completion", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "recovered_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "warning_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_declarations", CHECK_ATTESTED_FIELD_TRANSIENT },
