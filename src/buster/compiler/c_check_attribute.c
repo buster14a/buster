@@ -4687,7 +4687,7 @@ static void check_input_attribute_clang_macro(CheckInputReader* reader, uint32_t
             .source = BUSTER_CHECK_WARNING_NO_SOURCE,
             .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
             .completion = token,
-            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = !reader->control_attributes },
         };
         check_input_warning_event(reader, &event, NULL, 0);
     }

@@ -2593,6 +2593,8 @@ struct CheckInputReader
     // While a statement's attributes are read (check_input_statement_attributes): musttail's place, which anywhere else is
     // a declaration's, clang's error.
     bool statement_attributes;
+    // The attributed control statement or label is being read, including a rejected prefix.
+    bool control_attributes;
     bool weak_attributes;
     bool late_attributes;
     // Whether a deprecated or unavailable attribute was read, for its uses' diagnostics (check_input_deprecated_uses).

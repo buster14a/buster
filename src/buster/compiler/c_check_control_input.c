@@ -231,7 +231,10 @@ static void check_input_label_attributes(CheckInputReader* reader, uint32_t firs
     CheckInputAttributes* attributes = 0;
     const uint32_t read_recovered = reader->output->recovered_count;
     const uint32_t read_warnings = reader->warning_events.count;
+    const bool control_attributes = reader->control_attributes;
+    reader->control_attributes = true;
     bool valid = after > first && after < count && check_input_read_attributes(reader, &cursor, after, &attributes) && cursor == after;
+    reader->control_attributes = control_attributes;
     // A label's subject as clang's attributes name it (#147): the warning for those that apply elsewhere.
     // The label's name: before its colon (`colon`: they follow it), or after the attributes before it, which can follow
     // an outer label's colon (`a: [[x]] b:`, #1844).
@@ -1322,7 +1325,10 @@ static void check_input_statement_attributes(CheckInputReader* reader, uint32_t 
         const bool rejected = expression && gnu && !head && !labelled && next != PARSE_KIND_L_PAREN && next != PARSE_KIND_STAR && spelling.named &&
                               (!spelling.kept || !spelling.statements) && !spelling.tail;
         reader->statement_attributes = !rejected && !spelling.tail && !dropped_declarator;
+        const bool control_attributes = reader->control_attributes;
+        reader->control_attributes = true;
         const bool read = check_input_read_attributes(reader, &cursor, count, &attributes) && cursor == after;
+        reader->control_attributes = control_attributes;
         bool valid = read;
         reader->statement_attributes = false;
         if (rejected)

@@ -10288,6 +10288,8 @@ change, it refused such a declaration by name.
   error at the same token. A direct expansion's definition note is at line 2
   of `<built-in>`; wrapped and redefined macros keep their recorded expansion
   provenance.
+  In a declaration list, the warning replaces the directly written invocation
+  with `_Clang` through the usual macro-aware fix-it renderer.
   In a GNU list, `__attribute__((__clang__::x))`, the number stays one, where
   clang's list ends with "expected ')'" at it.
 - **Statements.** C23 attributes alone before a statement are the
