@@ -5484,6 +5484,10 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
     if (valid && candidates)
     {
         memset(failures, 0, count);
+        for (uint32_t token = 0; input->statement_void_casts != NULL && token < count; token += 1)
+        {
+            failures[token] = (input->statement_void_casts[token >> 6] >> (token & 63) & 1u) != 0 ? 4u : 0u;
+        }
         bool failed = false;
         for (uint32_t r = 0; r < input->report_count; r += 1)
         {

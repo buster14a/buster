@@ -1059,6 +1059,7 @@ static void check_input_statement_dropped(CheckInputReader* reader)
     {
         memset(failures, 0, count);
         bool failed = false;
+        bool builtin = false;
         for (uint32_t list = 0; list < 2; list += 1)
         {
             const CheckInputReport* reports = list == 0 ? input->reports : input->recovered_reports;
@@ -1072,12 +1073,30 @@ static void check_input_statement_dropped(CheckInputReader* reader)
                                             report->message == CHECK_INPUT_BUILTIN_NOT_CALLED ? 2u : 0u;
                     failures[report->token] |= failure;
                     failed |= failure != 0;
+                    builtin |= failure == 2u;
                 }
             }
         }
+        // A void cast accepts the builtin placeholder without the conversion that makes other casts invalid.
+        // Its canonical target is known here, including typedefs, but recovery can cut it out of the typed graph.
+        const uint64_t words = ((uint64_t)count + 63) / 64;
+        uint64_t* casts = builtin ? BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint64_t, words) : NULL;
+        if (casts != NULL)
+        {
+            memset(casts, 0, words * sizeof(uint64_t));
+            for (uint32_t token = 0; token < count; token += 1)
+            {
+                const bool is_void = reader->parser->tree.roles[token] == PARSE_ROLE_CLOSE_CAST && reader->query_types[token] != 0 &&
+                                     check_action_kind(reader->types, reader->query_types[token]) == BUSTER_TYPE_KIND_VOID;
+                failures[token] |= is_void ? 4u : 0u;
+                casts[token >> 6] |= (uint64_t)is_void << (token & 63);
+            }
+            input->statement_void_casts = casts;
+        }
         uint8_t* calls = failed && reader->deferred_statement_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint8_t, count) : NULL;
         const bool call_room = !failed || reader->deferred_statement_count == 0 || calls != NULL;
-        const bool classified = failed && call_room && check_input_statement_recovery(reader->parser, failures, dropped, calls, reader->scratch);
+        const bool classified = failed && (!builtin || casts != NULL) && call_room &&
+                                check_input_statement_recovery(reader->parser, failures, dropped, calls, reader->scratch);
         input->resource |= failed && !classified;
         reader->statement_ignored_calls = classified ? calls : NULL;
         uint32_t kept = 0;

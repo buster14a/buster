@@ -1,4 +1,6 @@
 buster-fixtures v2 checker-warnings
+builtin-casts-gnu17	builtin-casts.c	1	17	0	-	-	resolved void casts retain builtin recovery subjects while other casts discard them
+builtin-casts-gnu23	builtin-casts.c	1	17	0	-	-std=gnu23	resolved void casts retain builtin recovery subjects while other casts discard them
 call-children-gnu17	call-children.c	2	6	0	-	-	recovery calls retain valid sibling arguments and discard invalid whole arguments
 call-children-gnu23	call-children.c	2	6	0	-	-std=gnu23	recovery calls retain valid sibling arguments and discard invalid whole arguments
 dropped-controls-gnu17	dropped-controls.c	0	7	0	-	-	dropped conditional and loop bodies discard their statement attributes

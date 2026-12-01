@@ -2,9 +2,10 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Whether a rejected statement remains a subject for its attributes (#1844). The caller marks failed expression
-// tokens: bit 0 means no expression survived parsing, bit 1 a builtin function used without a call. A return can
-// recover the latter while an expression statement cannot. Cast and subscript type failures belong on their closing
-// expression nodes; operators whose type errors retain a recovery expression must not be marked as parser failures.
+// tokens: bit 0 means no expression survived parsing, bit 1 a builtin function used without a call, and bit 2 a cast
+// whose resolved target is void. A return or void cast can recover a builtin placeholder while an expression statement
+// cannot. Cast and subscript type failures belong on their closing expression nodes; operators whose type errors
+// retain a recovery expression must not be marked as parser failures.
 //
 // This is an iterative reduction of the parser tree, paid only by rejected units with statement diagnostics. It
 // models statement survival, not control-flow reachability: both if branches count even for a constant condition.
@@ -61,7 +62,11 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
                     usable += state[child] == 0;
                 }
             }
-            uint8_t result = failures[token] | before | after;
+            // A recovered void cast survives its statement but remains void through parentheses and another cast.
+            // A non-void cast or subscript cannot consume that result; ordinary operators perform their own recovery.
+            const bool void_chain = role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_GROUP ||
+                                    (role == PARSE_ROLE_PREFIX && kind == PARSE_KIND_EXTENSION);
+            uint8_t result = (failures[token] & 3u) | ((before | after) & (void_chain ? 7u : 3u));
             bool statement = false;
             if ((role >= PARSE_ROLE_MULTIPLICATIVE && role <= PARSE_ROLE_ASSIGN) || role == PARSE_ROLE_COMMA || role == PARSE_ROLE_CLOSE_TERNARY)
             {
@@ -110,7 +115,12 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
                 // __extension__ leaves its operand unchanged; sizeof's operand checks do not have that recovery.
                 result = kind == PARSE_KIND_EXTENSION ? result : kind == PARSE_KIND_SIZEOF ? (uint8_t)(result != 0) : (uint8_t)((result & 1u) != 0);
             }
-            else if (role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_SIZEOF || role == PARSE_ROLE_CLOSE_KEYWORD)
+            else if (role == PARSE_ROLE_CLOSE_CAST)
+            {
+                const bool accepts_builtin = (failures[token] & 4u) != 0 && (result & 1u) == 0;
+                result = accepts_builtin ? (uint8_t)(result != 0 ? 4u : 0u) : (uint8_t)(result != 0);
+            }
+            else if (role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_SIZEOF || role == PARSE_ROLE_CLOSE_KEYWORD)
             {
                 result = (uint8_t)(result != 0);
             }

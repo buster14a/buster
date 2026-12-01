@@ -10325,7 +10325,12 @@ change, it refused such a declaration by name.
   `while (x) return undeclared;`). C's failed `for` condition discards its
   statement, while failed initialization and increment expressions do not.
   A bare builtin reference is discarded; a return of one survives return
-  conversion recovery. Invalid casts/subscripts discard their expressions,
+  conversion recovery. A cast of one to resolved `void` also survives,
+  including typedefs and qualifiers, while integer and pointer casts do not.
+  A rejected-only bitmap retains the reader's resolved void-cast closers for
+  late filtering, since builtin recovery can cut those casts out of the
+  typed graph. Nested casts and subscripts cannot consume a recovered void
+  value as a non-void operand. Invalid casts/subscripts discard their expressions,
   while ordinary operator and return-conversion type errors retain recovery
   expressions. A parsed left operand can survive a failed right operand
   immediately before the statement's semicolon (`x = undeclared;`), and a

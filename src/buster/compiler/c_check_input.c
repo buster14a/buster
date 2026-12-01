@@ -1060,6 +1060,9 @@ struct CheckInput
     uint64_t* discard_roots;
     // The first executable root of each statement plus one, published by the expression reader.
     uint32_t* statement_heads;
+    // Resolved void cast closers, one bit per parser token. Retained only for rejected units with bare builtins and
+    // statement attributes: binding recovery may remove those casts before their types reach the graph (#1844).
+    const uint64_t* statement_void_casts;
     CheckEnvironment environment;
     CheckInputDiagnosticPragmas* diagnostic_pragmas;
     CheckInputNonnullPragmas* nonnull_pragmas;
