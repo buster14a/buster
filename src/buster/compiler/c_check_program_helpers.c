@@ -32,7 +32,9 @@
 #ifndef BUSTER_C_CHECK_PROGRAM_HELPERS_INCLUDED
 #define BUSTER_C_CHECK_PROGRAM_HELPERS_INCLUDED
 
-#define BUSTER_CHECK_PROGRAM_HELPER_FIXED 28u
+// The 16-byte compare-exchange's key (#3880), past the fixed helpers' 0 to 27.
+#define BUSTER_CHECK_PROGRAM_HELPER_CAS16 28u
+#define BUSTER_CHECK_PROGRAM_HELPER_FIXED 29u
 // A read/modify/write signature's key follows the others': its rule's, its width's and its format's; and an x86 leaf's
 // the read/modify/write ones', its kind's.
 #define BUSTER_CHECK_PROGRAM_HELPER_X86 (BUSTER_CHECK_PROGRAM_HELPER_FIXED + (uint32_t)BUSTER_ARRAY_LENGTH(check_builtin_atomic_rmw_rules) * 16u)
@@ -650,6 +652,10 @@ static uint32_t check_program_helper_key(CBuiltinId id, uint64_t bytes, bool rmw
     {
         key = BUSTER_CHECK_PROGRAM_HELPER_FIXED + ((uint32_t)(rule - check_builtin_atomic_rmw_rules) * 4 + width) * 4 + layout;
     }
+    else if (rule != NULL && id == CBUILTIN_ATOMIC_COMPARE_EXCHANGE_N && bytes == 16 && format == CBUILTIN_ATOMIC_RMW_INTEGER_BITS)
+    {
+        key = BUSTER_CHECK_PROGRAM_HELPER_CAS16;
+    }
     else if (!rmw && (id == CBUILTIN_ATOMIC_LOAD_N || id == CBUILTIN_ATOMIC_STORE_N) &&
              (bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8))
     {
@@ -809,6 +815,12 @@ static CheckProgramStatus check_program_helper_rmw(const CheckProgram* program, 
     const bool floating = ((rule->id == CBUILTIN_ATOMIC_EXCHANGE_N || ieee) && (plain == BUSTER_TYPE_FLOAT || plain == BUSTER_TYPE_DOUBLE)) || half;
     // A legacy release is a store, no read/modify/write of its object, and so is a clear.
     const bool release = rule->operation == CHECK_BUILTIN_ATOMIC_RMW_RELEASE || rule->operation == CHECK_BUILTIN_ATOMIC_RMW_CLEAR;
+    // GNU's compare_exchange_n of a 16-byte integer where the unit's target has CMPXCHG16B (#3880, clang's code's
+    // lock cmpxchg16b there), the one wider object a leaf takes (cbuiltin_atomic_rmw_cas16): its desired value passed by
+    // its frame object's address (check_lower_helper), its alignment checked as any other's.
+    const bool wide = compare && rule->id == CBUILTIN_ATOMIC_COMPARE_EXCHANGE_N && effect->object_size == 16 && integer && width == 128 &&
+                      effect->unsupported == BUSTER_CHECK_BUILTIN_ATOMIC_UNSUPPORTED_WIDTH && (program->target.features & BUSTER_X86_FEATURE(CX16)) != 0;
+    const uint32_t unsupported = wide ? 0 : effect->unsupported;
     if (effect->runtime_builtin != rule->id || !effect->compiler_barrier || effect->rmw == release || !valid_type ||
         effect->evaluated_operands != (UINT32_C(1) << rule->fixed_count) - 1 || arguments == BUSTER_CHECK_NONE)
     {
@@ -819,7 +831,7 @@ static CheckProgramStatus check_program_helper_rmw(const CheckProgram* program, 
         status = CHECK_PROGRAM_UNSUPPORTED;
         *reason = "a legacy atomic builtin's protected variables";
     }
-    else if (effect->unsupported != 0 || !effect->alignment_known || effect->minimum_alignment < effect->object_size)
+    else if (unsupported != 0 || !effect->alignment_known || effect->minimum_alignment < effect->object_size)
     {
         status = CHECK_PROGRAM_UNSUPPORTED;
         *reason = check_program_helper_atomic_reason(effect);

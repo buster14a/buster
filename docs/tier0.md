@@ -824,6 +824,24 @@ at the target's forms, by both of the checker's paths:
   intrinsics, shuffles of every element size, SSE4.1's and AVX2's) at the three levels natively against clang -O0's build
   at the same `-march`, and checks each refusal by name.
 
+**AVX-512F without AVX512VL (#3880).** A function whose own target has AVX-512F but not AVX512VL, as the RAD
+Debugger's `memfun.h` compiles its fast paths (`target("avx512f,avx512bw,avx512vbmi,bmi,bmi2")`) and as clang 23's
+headers mark a 512-bit intrinsic (`target("avx512bw")`), has zmm registers but no EVEX form of an xmm or a ymm one:
+
+- A row whose vectors are 4, 8 or 64 bytes and whose every form the target allows (`x86_target_requirement`) runs as it
+  is (`check_vector_wide_row`, `c_check_program_vector_forms.c`): the operation index, the x86 builtins' rows and the
+  operators' take it before the baseline row, and a 64-byte operator stays one zmm row rather than two 32-byte halves.
+  Any narrower row takes its baseline row, as at a target without AVX-512.
+- A function with a 64-byte vector and none of 16 or 32 bytes (`tier0_vector_widths`: its VECTOR entries' bytes and its
+  rows' operands' and results') takes `BUSTER_TIER0_VECTOR_WIDE` (`vector_bytes` 64): the EVEX path, whose own records
+  are AVX-512F's (`vmovdqu64` of a zmm register, EVEX's `vmovd` and `vmovq`, and `vpxord` of a zmm register for a zero),
+  and no masks. Any other such function keeps AVX's transport, and the lowering refuses one with a 64-byte row beside a
+  16- or 32-byte vector by name ("64-byte vector operations beside vectors of 16 or 32 bytes in a function whose target
+  has AVX-512F but not AVX512VL"), which no transport holds; `tier0_validate` refuses a narrower vector on the wide one.
+- Tier 1 selects such a target's forms already (#1281). Every EVEX instruction in the RAD units' objects is 512-bit at
+  both tiers. `test-checker --program-vectors`' `x86-target-avx512-without-vl` runs such functions against clang -O0's
+  code where the host has AVX-512F, BW and VBMI, and `target-avx512-without-vl-beside-16-bytes` pins the refusal.
+
 ## Masks (#179)
 
 AVX-512's opmasks are a class of their own, MASK (`BUSTER_TYPED_CLASS_MASK`, 15, the last one below the vector path's

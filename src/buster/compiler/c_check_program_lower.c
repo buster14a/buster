@@ -2976,7 +2976,8 @@ static uint32_t check_lower_operation_index(CheckLowerWriter* writer, const Tier
 {
     Tier0Operation baseline;
     const uint64_t evex = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512VL);
-    if ((writer->target.features & evex) != evex)
+    // A row of AVX-512F's own forms runs as it is at a target without AVX512VL (#3880, check_vector_wide_row).
+    if ((writer->target.features & evex) != evex && !check_vector_wide_row(&writer->target, row))
     {
         if (check_vector_baseline_row(&writer->target, row, &baseline))
         {
@@ -3194,10 +3195,6 @@ static void check_lower_vector_row(CheckLowerWriter* writer, uint32_t op, TypeId
     {
         check_lower_vector_brain(writer, op, vector, scalar_class);
     }
-    else if ((writer->target.features & evex) != evex && bytes > width && bytes % width == 0)
-    {
-        check_lower_vector_split(writer, op, vector, scalar_class, bytes, width);
-    }
     else
     {
         const bool excess = (writer->program->target.extensions & BUSTER_X86_EXTENSION(AVX512FP16)) == 0;
@@ -3208,7 +3205,16 @@ static void check_lower_vector_row(CheckLowerWriter* writer, uint32_t op, TypeId
         {
             reason = check_vector_lower_row(writer->program->types, &writer->target, excess, CHECK_OP_BIT_NOT, vector, scalar_class, &not_row);
         }
-        if (reason != NULL)
+        // At a target with AVX-512F but not AVX512VL (#3880), a 64-byte vector's rows of AVX-512F's own forms run whole
+        // (check_vector_wide_row), as clang's code takes a zmm register there: halves would leave the function vectors of
+        // 32 bytes beside its 64-byte builtins' rows, which no transport holds.
+        const bool wide = reason == NULL && bytes == 64 && check_vector_wide_row(&writer->target, &row) &&
+                          (complement == 0 || check_vector_wide_row(&writer->target, &not_row));
+        if ((writer->target.features & evex) != evex && bytes > width && bytes % width == 0 && !wide)
+        {
+            check_lower_vector_split(writer, op, vector, scalar_class, bytes, width);
+        }
+        else if (reason != NULL)
         {
             check_lower_unsupported(writer, reason);
         }
@@ -8651,9 +8657,10 @@ static void check_lower_helper(CheckLowerWriter* writer, uint32_t node)
                     // A half-precision value's bits, a U16's, zero-extended (#1843).
                     check_lower_convert(writer, BUSTER_TYPE_USHORT, BUSTER_TYPE_ULONG);
                 }
-                else if (check_lower_vector_of(writer, helper->parameter_types[a]) != 0)
+                else if (check_lower_vector_of(writer, helper->parameter_types[a]) != 0 || (helper->rmw && helper->bytes == 16 && a == 2))
                 {
-                    // The object of a vector leaf's argument, its value set into it after it is made.
+                    // The object of a vector leaf's argument, its value set into it after it is made; and so the desired
+                    // value of a 16-byte compare-exchange (#3880, cbuiltin_atomic_rmw_cas16), whose leaf reads its bytes.
                     const uint32_t local = check_lower_temporary_of(writer, checked);
                     check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
                     check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, class, local);
@@ -13661,10 +13668,12 @@ static void check_lower_x86_row_builtin(CheckLowerWriter* writer, uint32_t node)
     // 32-byte one on its halves (#2426), where it has a split and its halves' rows.
     const uint64_t evex = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512VL);
     const bool evex_target = (writer->target.features & evex) == evex;
-    // The reviewed baseline row of a target without them, computed once: the X86 entry below takes it as it is.
+    // The reviewed baseline row of a target without them, computed once: the X86 entry below takes it as it is. A row of
+    // AVX-512F's own forms at a target without AVX512VL (#3880, check_vector_wide_row) runs as it is.
     Tier0Operation baseline;
-    const bool based = reason == NULL && !reduce && !evex_target && check_vector_baseline_row(&writer->target, &row, &baseline);
-    const bool runs = reason == NULL && (reduce || evex_target || based);
+    const bool wide = reason == NULL && !reduce && !evex_target && check_vector_wide_row(&writer->target, &row);
+    const bool based = reason == NULL && !reduce && !evex_target && !wide && check_vector_baseline_row(&writer->target, &row, &baseline);
+    const bool runs = reason == NULL && (reduce || evex_target || wide || based);
     const bool lanes = !runs && constants && rule != NULL && !evex_target && rule->immediate_extra == 0 &&
                        check_lower_x86_lanes(writer, node, rule, immediate, rounded, rounded != BUSTER_CHECK_X86_NO_IMMEDIATE ? (uint64_t)immediates[1].integer : 4, strict);
     const bool split = !lanes && reason != NULL && constants && rule != NULL && rule->bytes == 32 && rule->immediate_extra == 0 &&
@@ -22797,6 +22806,30 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         function->local_count = writer->local_count;
         function->call_count = writer->call_count;
         function->argument_count = writer->argument_count;
+        // A target with AVX-512F but not AVX512VL (#3880): a function with a vector of 64 bytes and none of 16 or 32, which
+        // its rows of AVX-512F's own forms (check_vector_wide_row) make, takes the EVEX transport of such a target, whose
+        // moves are AVX-512F's alone (BUSTER_TIER0_VECTOR_WIDE); any other keeps AVX's or SSE2's.
+        if (status->status == CHECK_PROGRAM_OK && function->vectors && function->vector_bytes != 0 && (writer->target.features & BUSTER_X86_FEATURE(AVX512F)) != 0)
+        {
+            const uint32_t widths = tier0_vector_widths(function);
+            function->vector_bytes = (widths & 64) != 0 && (widths & (16 | 32)) == 0 ? BUSTER_TIER0_VECTOR_WIDE : function->vector_bytes;
+            // A row of a 64-byte vector beside vectors of 16 or 32 bytes, which neither transport holds, is refused as the
+            // row was before such a target's rows ran (Tier 0 would find it wider than its registers).
+            bool wide_rows = false;
+            for (uint32_t k = 0; function->vector_bytes != BUSTER_TIER0_VECTOR_WIDE && k < function->operation_count; k += 1)
+            {
+                const Tier0Operation* operation = &function->operations[k];
+                wide_rows |= tier0_class_vector(operation->result_class) && operation->result_bytes > function->vector_bytes;
+                for (uint32_t j = 0; j < operation->operand_count; j += 1)
+                {
+                    wide_rows |= tier0_class_vector(operation->operand_classes[j]) && operation->operand_bytes[j] > function->vector_bytes;
+                }
+            }
+            if (wide_rows)
+            {
+                check_lower_unsupported(writer, "64-byte vector operations beside vectors of 16 or 32 bytes in a function whose target has AVX-512F but not AVX512VL");
+            }
+        }
         part->entries += writer->count;
         for (uint32_t slot = shared->local_start[locals + 1]; slot < shared->local_start[locals + 2]; slot += 1)
         {

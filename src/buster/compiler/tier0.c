@@ -730,7 +730,10 @@ struct Tier0Function
     // Whether a LOAD, STORE or SET is a volatile access (#3310, BUSTER_TYPED_ACCESS_VOLATILE), which validation and
     // compilation strip as they strip the segment overrides.
     bool volatiles;
-    // Vector transport: 0 preserves the EVEX path; 16 uses SSE2 and 32 uses AVX.
+    // Vector transport: 0 preserves the EVEX path; 16 uses SSE2 and 32 uses AVX. BUSTER_TIER0_VECTOR_WIDE (64) is the
+    // EVEX path at a target with AVX-512F but not AVX512VL (#3880), for a function whose vectors are 4, 8 or 64 bytes,
+    // none 16 or 32 (tier0_vector_widths): its moves are AVX-512F's own (vmovdqu64 of a zmm register, EVEX's vmovd and
+    // vmovq), its zero vpxord's of a zmm register, and it has no masks.
     // This is the generated function's target, never the compiler host's ISA.
     uint8_t vector_bytes;
     const uint32_t* label_entries;
@@ -1375,6 +1378,55 @@ static uint32_t tier0_class_bytes(uint32_t class)
 static bool tier0_vector_bytes_valid(uint64_t bytes)
 {
     return bytes == 16 || bytes == 32 || bytes == 64;
+}
+
+// Tier0Function.vector_bytes of the EVEX path at a target with AVX-512F but not AVX512VL (#3880).
+#define BUSTER_TIER0_VECTOR_WIDE 64
+
+// Whether a function's vectors take the EVEX path (Tier0Function.vector_bytes 0, or BUSTER_TIER0_VECTOR_WIDE's at a
+// target without AVX512VL), whose own moves go through zmm16 and on.
+static bool tier0_vector_evex(const Tier0Function* function)
+{
+    return function->vector_bytes == 0 || function->vector_bytes == BUSTER_TIER0_VECTOR_WIDE;
+}
+
+// The widths of a function's vectors (#3880), each width's bit its bytes (4, 8, 16, 32 or 64), which a front end
+// choosing BUSTER_TIER0_VECTOR_WIDE and the validation read: its VECTOR entries' values (a constant's, an object's, an
+// access's, a row's result's) and its rows' vector operands and results. A copy, a call's argument or result, or a
+// return moves a value one of those made.
+static uint32_t tier0_vector_widths(const Tier0Function* function)
+{
+    uint32_t widths = 0;
+    for (uint32_t i = 0; i < function->count; i += 1)
+    {
+        const uint64_t value = function->values[i];
+        uint64_t bytes = 0;
+        if (function->classes[i] == BUSTER_TYPED_CLASS_VECTOR)
+        {
+            switch (function->kinds[i])
+            {
+                case BUSTER_TYPED_CONST: bytes = value < function->vector_constant_count ? function->vector_constant_bytes[value] : 0; break;
+                case BUSTER_TYPED_LOCAL:
+                case BUSTER_TYPED_STORE_LOCAL:
+                case BUSTER_TYPED_SET_LOCAL: bytes = value < function->local_count && function->local_sizes != 0 ? function->local_sizes[value] : 0; break;
+                case BUSTER_TYPED_LOAD:
+                case BUSTER_TYPED_STORE:
+                case BUSTER_TYPED_SET: bytes = value; break;
+                default: break;
+            }
+        }
+        widths |= bytes <= 64 ? (uint32_t)bytes : 0;
+    }
+    for (uint32_t k = 0; k < function->operation_count; k += 1)
+    {
+        const Tier0Operation* operation = &function->operations[k];
+        widths |= tier0_class_vector(operation->result_class) && operation->result_bytes <= 64 ? operation->result_bytes : 0;
+        for (uint32_t j = 0; j < operation->operand_count; j += 1)
+        {
+            widths |= tier0_class_vector(operation->operand_classes[j]) && operation->operand_bytes[j] <= 64 ? operation->operand_bytes[j] : 0;
+        }
+    }
+    return widths;
 }
 
 // Whether a VECTOR value's bytes are a width Tier 0 has: a whole vector register's (tier0_vector_bytes_valid), or 4 or
@@ -8423,7 +8475,7 @@ static uint32_t tier0_vector_store(uint32_t bytes)
 static uint32_t tier0_vector_target_load(const Tier0Function* function, uint32_t bytes)
 {
     const bool avx = function->vector_bytes == 32;
-    return function->vector_bytes == 0 ? tier0_vector_load(bytes) :
+    return tier0_vector_evex(function) ? tier0_vector_load(bytes) :
            bytes == 4 ? (avx ? X86_FORM_VMOVD_X_RM32 : X86_FORM_MOVD_X_RM32) :
            bytes == 8 ? (avx ? X86_FORM_VMOVQ_X_XM64 : X86_FORM_MOVQ_X_XM64) :
            bytes == 16 ? (avx ? X86_FORM_VMOVUPS_X_XM128 : X86_FORM_MOVUPS_X_XM) : X86_FORM_VMOVDQU_Y_YM256;
@@ -8432,7 +8484,7 @@ static uint32_t tier0_vector_target_load(const Tier0Function* function, uint32_t
 static uint32_t tier0_vector_target_store(const Tier0Function* function, uint32_t bytes)
 {
     const bool avx = function->vector_bytes == 32;
-    return function->vector_bytes == 0 ? tier0_vector_store(bytes) :
+    return tier0_vector_evex(function) ? tier0_vector_store(bytes) :
            bytes == 4 ? (avx ? X86_FORM_VMOVD_RM32_X : X86_FORM_MOVD_RM32_X) :
            bytes == 8 ? (avx ? X86_FORM_VMOVQ_XM64_X : X86_FORM_MOVQ_XM64_X) :
            bytes == 16 ? (avx ? X86_FORM_VMOVUPS_XM128_X : X86_FORM_MOVUPS_XM_X) : X86_FORM_VMOVDQU_YM256_Y;
@@ -8502,13 +8554,15 @@ static void tier0_emit_vector_value(const Tier0Function* function, const Tier0En
         const uint8_t base = tier0_integer_depths[depth - (load ? 1 : 2)];
         tier0_put(writer, tier0_instruction(form, entries->floating_depths[i], base, BUSTER_X86_MEMORY_BASE, 0, 0));
     }
-    else if (function->vector_bytes != 0 && (kind != BUSTER_TYPED_CONST || tier0_vector_zero(function, value)))
+    else if (!tier0_vector_evex(function) && (kind != BUSTER_TYPED_CONST || tier0_vector_zero(function, value)))
     {
         tier0_emit_vector_baseline(function, entries, frame, homes, i, writer);
     }
     else if (kind == BUSTER_TYPED_CONST && tier0_vector_zero(function, value))
     {
-        tier0_put(writer, (X86Instruction){ .form = X86_FORM_VPXORD_X_X_XM128, .reg = scratch, .vvvv = scratch, .rm = scratch });
+        // The xmm form zeroes the whole register; a target without AVX512VL has only the zmm one (#3880).
+        const uint32_t zero = function->vector_bytes == BUSTER_TIER0_VECTOR_WIDE ? X86_FORM_VPXORD_Z_Z_ZM512 : X86_FORM_VPXORD_X_X_XM128;
+        tier0_put(writer, (X86Instruction){ .form = zero, .reg = scratch, .vvvv = scratch, .rm = scratch });
         tier0_put(writer, tier0_vector_slot(X86_FORM_VMOVDQU64_ZM512_Z, frame, depth, scratch));
     }
     else if (kind == BUSTER_TYPED_CONST)
@@ -8581,7 +8635,7 @@ static uint32_t tier0_count_vector_value(const Tier0Function* function, const Ti
             count += tier0_vector_word_fits(function, value, w) ? 1 : 2;
         }
     }
-    else if (function->vector_bytes != 0)
+    else if (!tier0_vector_evex(function))
     {
         const uint32_t bytes = tier0_vector_baseline_copy_bytes(function, kind, value);
         const uint32_t chunks = (bytes + function->vector_bytes - 1) / function->vector_bytes;
@@ -9200,7 +9254,7 @@ static void tier0_emit_operation(const Tier0Function* function, const Tier0Entri
     }
     if (!in_register && tier0_class_vector(operation->result_class))
     {
-        tier0_put(writer, tier0_vector_slot(tier0_vector_target_store(function, function->vector_bytes == 0 ? 64 : operation->result_bytes), frame, (uint32_t)placement.result_depth, placement.vector));
+        tier0_put(writer, tier0_vector_slot(tier0_vector_target_store(function, tier0_vector_evex(function) ? 64 : operation->result_bytes), frame, (uint32_t)placement.result_depth, placement.vector));
     }
     if (entries->mask_depths != 0)
     {
@@ -9285,11 +9339,11 @@ static void tier0_vector_tops(const Tier0Function* function, const Tier0Entries*
         floating = tier0_stack(result) == 2 ? placement.result_depth : -1;
         const int32_t vectors = reach.vectors != 0 ? placement.vector + (int32_t)reach.vectors - 1 : -1;
         const bool fits = placement.vector + reach.vex_vectors <= BUSTER_TIER0_FLOATING_DEPTHS &&
-                          placement.vector + reach.vectors <= (function->vector_bytes == 0 ? 32u : BUSTER_TIER0_FLOATING_DEPTHS);
+                          placement.vector + reach.vectors <= (tier0_vector_evex(function) ? 32u : BUSTER_TIER0_FLOATING_DEPTHS);
         floating = !fits ? BUSTER_TIER0_FLOATING_DEPTHS : vectors > floating ? (vectors < BUSTER_TIER0_FLOATING_DEPTHS ? vectors : BUSTER_TIER0_FLOATING_DEPTHS - 1) : floating;
         slot = tier0_class_vector(result) && placement.result_depth == depth ? depth : -1;
     }
-    else if (function->vector_bytes != 0 && (kind != BUSTER_TYPED_CONST || tier0_vector_zero(function, function->values[i])))
+    else if (!tier0_vector_evex(function) && (kind != BUSTER_TYPED_CONST || tier0_vector_zero(function, function->values[i])))
     {
         // The first free floating register, not xmm16: selection reserves it against floating homes and the deep
         // path windows/spills a full floating stack before emission, just as it does for a row's VECTOR registers.
@@ -12802,9 +12856,13 @@ static void tier0_validate_vector(const Tier0Function* function, Tier0Validator*
 // objects' bytes, the parameters' locations and the calls' arguments. Each refusal is at node 0.
 static void tier0_validate_tables(const Tier0Function* function, Tier0Validator* validator)
 {
-    if (function->vector_bytes != 0 && function->vector_bytes != 16 && function->vector_bytes != 32)
+    if (function->vector_bytes != 0 && function->vector_bytes != 16 && function->vector_bytes != 32 && function->vector_bytes != BUSTER_TIER0_VECTOR_WIDE)
     {
         tier0_reject(validator, 0, "vector transport other than EVEX, SSE2 or AVX");
+    }
+    else if (function->vector_bytes == BUSTER_TIER0_VECTOR_WIDE && (tier0_vector_widths(function) & (16 | 32)) != 0)
+    {
+        tier0_reject(validator, 0, "a vector of 16 or 32 bytes on the EVEX path of a target without AVX512VL");
     }
     if (function->masks && (!function->vectors || function->vector_bytes != 0))
     {
@@ -12860,7 +12918,7 @@ static void tier0_validate_tables(const Tier0Function* function, Tier0Validator*
         {
             tier0_reject(validator, 0, "an operation's row Tier 0 doesn't place: its counts, classes, forms, roles or memory operands");
         }
-        else if (function->vector_bytes != 0)
+        else if (!tier0_vector_evex(function))
         {
             const Tier0Operation* operation = &function->operations[k];
             bool fits = !tier0_class_vector(operation->result_class) || operation->result_bytes <= function->vector_bytes;

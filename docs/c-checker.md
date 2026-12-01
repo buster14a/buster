@@ -971,6 +971,27 @@ conversion and constant-initializer verdicts. The original sources in
 Clang in GNU17 and C23, with one and three lanes and deferred body reading;
 a rejected object compilation must leave an existing output untouched.
 
+GNU's `__builtin_offsetof` with array indices that aren't constants (#3880,
+the RAD Debugger's `OffsetOf(LNX_DMN_UserX64, u_debugreg[n])`) is a runtime
+`size_t`, as clang's. The prepare's evaluation (`check_input_builtin_constant_prepare`)
+records each such index (`check_constant_offsetof_index`): the element's pointer
+type, made there where the reader makes types, and the index's root token, `[`
+and `]`, as entries after the head's in the reader's cached constants
+(`BUSTER_CHECK_RUNTIME_OFFSETOF`). The lanes copy, merge and remap those as any
+cached constant's, and one prepare's entries stay contiguous. The head holds the
+constant part. The index's tokens stay an expression for the walk; the rest of
+the builtin is ignored as before. At the `)`, `check_input_offsetof_runtime` adds
+`(size_t)&((E *)0)[index]` to the constant part for each index, as clang scales
+an index in `size_t`. The subscript's action gives the index clang's checks: an
+error for one that isn't an integer, at the index
+(`check_semantic_diagnostic`). The nodes are the `)`'s, so `-Wchar-subscripts`,
+which clang doesn't give there, isn't either. A negative constant index is
+refused as before. An offsetof whose indices are constants stays an integer
+constant expression, and one with a runtime index is none, where a constant
+context then reports it. `constant-sources`' `offsetof-indices-at-run-time`
+runs such offsets against clang's. Clang's "expanded from macro" note on an
+index's error inside `offsetof` isn't printed.
+
 An `offsetof` of a recovered record has its ordinary result type, but it
 cannot supply a constant offset. An enumerator that requires that offset
 reports the constant-expression error and leaves later declarations readable.

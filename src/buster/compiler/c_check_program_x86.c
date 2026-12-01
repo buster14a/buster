@@ -1838,7 +1838,9 @@ static const char* check_x86_lower_row_of(const X86Target* target, const CheckX8
         }
     }
     const uint64_t evex = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512VL);
-    if (reason == NULL && (target->features & evex) != evex)
+    // A row of AVX-512F's own forms runs as it is at a target without AVX512VL (#3880, check_vector_wide_row): its rule's
+    // requirements are checked below.
+    if (reason == NULL && (target->features & evex) != evex && !check_vector_wide_row(target, row))
     {
         Tier0Operation baseline;
         const bool older = rule->family == CHECK_X86_LOWER_BINARY || rule->family == CHECK_X86_LOWER_SHIFT ||

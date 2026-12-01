@@ -624,8 +624,41 @@ static void check_test_program_atomic_alignment(CheckTest* test, const char* cla
     }
 }
 
+// GNU's compare-exchange of 16 bytes (#3880, the RAD Debugger's lnk.c, of an __int128 in a lock-free list's head and its
+// tag): where the unit's target has CMPXCHG16B (x86-64-v2), its leaf (cbuiltin_atomic_rmw_cas16) against clang -O0's
+// lock cmpxchg16b, its success and its failure, which stores the observed value to the expected one, of objects
+// aligned to 16 by their type and by an attribute, and in a loop that pushes onto such a list; where it hasn't (x86-64),
+// refused by name, where clang calls libatomic.
+static void check_test_program_atomic_wide(CheckTest* test, const char* clang)
+{
+    static const char source[] =
+        "typedef struct N{struct N*next;}N;typedef struct L{N*head;unsigned long long tag;}__attribute__((aligned(16)))L;static L list;"
+        "static void push(N*n){L old=list;for(;;){L next={n,old.tag+1};n->next=old.head;"
+        "if(__atomic_compare_exchange_n((__int128*)&list,(__int128*)&old,*(__int128*)&next,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST))break;}}"
+        "int tested(int n){static N nodes[4];unsigned __int128 x=((unsigned __int128)(unsigned)n<<64)|(unsigned)(n*7);unsigned __int128 e=x;"
+        "unsigned __int128 d=((unsigned __int128)1<<100)|(unsigned)n;int a=__atomic_compare_exchange_n(&x,&e,d,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);"
+        "int b=__atomic_compare_exchange_n(&x,&e,~d,1,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);for(int i=0;i<4;i++)push(&nodes[i]);"
+        "return a*1000+b*100+(int)(e>>96)+(int)(unsigned)e+(int)list.tag*7+(list.head==&nodes[3])*13+(nodes[1].next==&nodes[0])*17;}";
+    X86Target v2 = { 0 };
+    X86Target baseline = { 0 };
+    const bool parsed = x86_target_parse("x86-64-v2", strlen("x86-64-v2"), &v2) && x86_target_parse("x86-64", strlen("x86-64"), &baseline);
+    check_test_expect(test, parsed, "the 16-byte compare-exchange's targets");
+    if (parsed)
+    {
+        check_test_program_build_release();
+        check_test_program_march = "-march=x86-64-v2";
+        check_test_program_source_native_limits(test, source, "atomic-compare-exchange-16-bytes", clang, false, -1, 0, &v2,
+                                                (x86_target_native().features & v2.features) == v2.features);
+        check_test_program_build_release();
+        check_test_program_march = "-march=x86-64";
+        check_test_program_boundary_target(test, source, "atomic-compare-exchange-16-bytes-without-cx16", true, false, 4, 8,
+                                           "atomic objects of other than 1, 2, 4 or 8 bytes", &baseline);
+    }
+}
+
 static void check_test_program_atomics(CheckTest* test, const char* clang)
 {
     check_test_program_atomic_sources(test, clang);
     check_test_program_atomic_alignment(test, clang);
+    check_test_program_atomic_wide(test, clang);
 }

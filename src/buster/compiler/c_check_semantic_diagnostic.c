@@ -3744,7 +3744,10 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
             {
                 open -= 1;
             }
-            *location = open;
+            // A runtime offsetof's subscript is its `)`'s (#3880, check_input_offsetof_runtime): clang's error is at the
+            // index, its first token.
+            const bool offsetof_index = parser->tree.roles[token] != PARSE_ROLE_CLOSE_SUBSCRIPT && second < count;
+            *location = offsetof_index ? check_semantic_first_token(parser, graph->tokens[second]) : open;
             result = subscriptable && report->diagnostic == CHECK_DIAG_INTEGER_REQUIRED ? "array subscript is not an integer" :
                                                                                          "subscripted value is not an array, pointer, or vector";
             if (operand < count && (!subscriptable || (check_action_kind(types, second_type) == BUSTER_TYPE_KIND_POINTER && !check_vector_type(types, operand_value_type))))

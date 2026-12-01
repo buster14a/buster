@@ -2667,7 +2667,7 @@ struct ParseVectorBuffers
 // token in order, then climbs while it is its parent's last child and comes after the parent. Children come in source
 // order, each child's subtree before the next. The benchmark's check compares the result with a depth-first walk.
 
-static uint32_t parse_postorder(const uint32_t* parents, uint32_t count, uint32_t* last_children, uint32_t* postorder)
+static __attribute__((unused)) uint32_t parse_postorder(const uint32_t* parents, uint32_t count, uint32_t* last_children, uint32_t* postorder)
 {
     for (uint32_t i = 0; i < count; i += 1)
     {

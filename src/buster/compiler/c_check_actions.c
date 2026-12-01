@@ -111,6 +111,11 @@ typedef enum CheckFault
 #define BUSTER_CHECK_INVALID_CONSTANT 0x2000000u
 // A layout query whose type was recovered after a record declaration error.
 #define BUSTER_CHECK_INVALID_RECORD_LAYOUT 0x4000000u
+// A GNU __builtin_offsetof with array indices that aren't constants (#3880), as the reader caches it
+// (CheckInputReader.cached_constants, check_input_builtin_constant_prepare): its head's value the constant part, the
+// indices its object, each an entry after it of the element's pointer type, the index's `[` as its integer, its root
+// token as its object and its `]` as its offset. Never a graph value's.
+#define BUSTER_CHECK_RUNTIME_OFFSETOF 0x8000000u
 
 // -std=gnu*. GNU's extensions themselves (void * arithmetic, sizeof(void), a void conditional arm) apply in every
 // language mode, as clang's Sema has them; GNU_CONSTANT, folding beyond ICEs, is every mode's too (c_check_constant.c).

@@ -1426,7 +1426,18 @@ code whose runs equal clang -O0's on both paths.
   resolves each to its family's builtin (`cbuiltin_sized_entry`), whose checking and
   leaves it is. `__sync_swap` is `__sync_lock_test_and_set`'s sequentially consistent
   exchange, with a rule and a leaf of its own. A 16-byte object stays refused, as
-  the unsized forms' is ("atomic objects of other than 1, 2, 4 or 8 bytes").
+  the unsized forms' is ("atomic objects of other than 1, 2, 4 or 8 bytes"), but
+  for GNU's `__atomic_compare_exchange_n` below.
+- **GNU's compare-exchange of 16 bytes (#3880)**: `__atomic_compare_exchange_n` of
+  a 16-byte integer whose alignment is known to be 16, where the unit's target has
+  CMPXCHG16B (`-mcx16`, `x86-64-v2` and up), as the RAD Debugger's `lnk.c` swaps an
+  `__int128` list head. clang inlines `lock cmpxchg16b` there; its leaf
+  (`cbuiltin_atomic_rmw_cas16`) takes the object's, the expected value's and the
+  desired value's addresses, then weak and the orders, the desired value from a
+  frame temporary (`check_lower_helper`), as a vector leaf's vectors. It loads
+  RCX:RBX (RBX kept in R9) and RDX:RAX, and stores the observed bytes back on
+  failure. Its key is `BUSTER_CHECK_PROGRAM_HELPER_CAS16`. Without CMPXCHG16B, where
+  clang calls libatomic, it stays refused.
 - **clang's legacy minimum and maximum**, `__sync_fetch_and_min`, `_max`, `_umin`
   and `_umax`: ordinary prototypes, `int (volatile int *, int)` and `unsigned int
   (volatile unsigned int *, unsigned int)` (the rule's `prototype`). Their first

@@ -3,3 +3,7 @@ buster-fixtures v1 checker-sources
 typeof-compound-immediate-unevaluated-call-and-update	typeof-compound-immediate-unevaluated-call-and-update.c	-	typeof-compound-immediate-unevaluated-call-and-update
 typeof-compound-nested-type-unevaluated-record	typeof-compound-nested-type-unevaluated-record.c	-	typeof-compound-nested-type-unevaluated-record
 variadic-type-name-constants	variadic-type-name-constants.c	-	variadic-type-name-constants
+# GNU's __builtin_offsetof with array indices that aren't constants (#3880, the RAD Debugger's OffsetOf of u_debugreg[n]):
+# one index, two in one designator, a two-dimensional array's, a negative one, a char's, one with a side effect evaluated
+# once, and one under sizeof, not evaluated; the offsets hashed against clang's.
+offsetof-indices-at-run-time	offsetof-indices-at-run-time.c	-	offsetof-indices-at-run-time

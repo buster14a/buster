@@ -327,3 +327,26 @@ static bool check_vector_baseline_row(const X86Target* target, const Tier0Operat
     }
     return valid;
 }
+
+// Whether a row runs as it is in a function whose target has AVX-512F but not AVX512VL (#3880), as RAD's memfun.h's
+// target("avx512f,avx512bw,avx512vbmi,bmi,bmi2") and clang's headers' 512-bit intrinsics (target("avx512bw")) have it:
+// its vectors of 4, 8 or 64 bytes, which such a target moves by AVX-512F's forms alone (Tier 0's transport there,
+// BUSTER_TIER0_VECTOR_WIDE), and every record's form the target's (x86_target_requirement), a zmm form's AVX-512F with
+// BW, DQ or VBMI where it needs them. A 16- or 32-byte EVEX form needs AVX512VL, so a row of narrower vectors takes its
+// baseline row (check_vector_baseline_row) as at any target without AVX512VL.
+static bool check_vector_wide_row(const X86Target* target, const Tier0Operation* row)
+{
+    const uint64_t available = target->features | BUSTER_X86_TARGET_KNOWN;
+    bool valid = (target->features & BUSTER_X86_FEATURE(AVX512F)) != 0 && row->record_count != 0;
+    valid = valid && (row->result_class != BUSTER_TYPED_CLASS_VECTOR || (row->result_bytes != 16 && row->result_bytes != 32));
+    for (uint32_t j = 0; valid && j < row->operand_count; j += 1)
+    {
+        valid = row->operand_classes[j] != BUSTER_TYPED_CLASS_VECTOR || (row->operand_bytes[j] != 16 && row->operand_bytes[j] != 32);
+    }
+    for (uint32_t r = 0; valid && r < row->record_count; r += 1)
+    {
+        const uint64_t required = x86_target_requirement(row->records[r].form);
+        valid = required != 0 && (required & ~available) == 0;
+    }
+    return valid;
+}

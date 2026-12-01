@@ -1957,6 +1957,29 @@ struct CheckDeclarationStarts
 };
 
 typedef struct CheckInputReader CheckInputReader;
+
+// A runtime __builtin_offsetof's indices as its evaluation finds them (#3880): `count` entries of
+// CheckInputReader.cached_constants from `first` on (BUSTER_CHECK_RUNTIME_OFFSETOF's), or `full` where there was no room.
+// The enumeration definitions' braces (#3880, check_input_enum_ranges): each one's `{` (PARSE_ROLE_OPEN_ENUM) and its `}`
+// (PARSE_ROLE_CLOSE_ENUM), in source order, and the index of the innermost one around it (BUSTER_CHECK_NONE for none). A
+// subtree is a run of tokens, so a token is inside a definition's subtree where it is between its braces.
+typedef struct CheckInputEnumRanges CheckInputEnumRanges;
+struct CheckInputEnumRanges
+{
+    const uint32_t* opens;
+    const uint32_t* closes;
+    const uint32_t* outer;
+    uint32_t count;
+    bool ready;
+};
+
+typedef struct CheckInputOffsetofRecord CheckInputOffsetofRecord;
+struct CheckInputOffsetofRecord
+{
+    uint32_t first;
+    uint32_t count;
+    bool full;
+};
 typedef struct CheckTypo CheckTypo;
 // #113's deferred bodies (c_check_deferred.c, included after this file): the top level's walk records where it
 // skips each body, and the bodies are read and merged before the walk's later phases.
@@ -2293,6 +2316,13 @@ struct CheckInputReader
     CheckValue* cached_constants;
     uint32_t* constant_present;
     uint32_t cached_constant_count;
+    // The room in cached_constants (#3880): a runtime offsetof takes an entry for each index past its head's.
+    uint32_t cached_constant_capacity;
+    // The enumeration definitions' braces (check_input_enum_ranges), or none where a reader was made without them.
+    CheckInputEnumRanges enum_ranges;
+    // The __builtin_offsetof whose value check_input_builtin_constant_prepare evaluates, while it does (#3880): where its
+    // indices that aren't constants go (check_constant_builtin_type), which a nested one's evaluation doesn't take.
+    CheckInputOffsetofRecord* offsetof_record;
     uint16_t* builtin_names;
     uint32_t* intrinsic_names;
     // Per row of the intrinsic catalogue (builtin_intrinsic_infos), whether a declared name's builtin stays the builtin
@@ -7909,9 +7939,79 @@ static bool check_input_enum_member(const Parser* parser, uint32_t declaration, 
     return at == close;
 }
 
+// The enumeration definitions' braces of the reader's unit (#3880, CheckInputEnumRanges), from one pass over the tokens'
+// roles, 64 at a time, and their nesting from a stack of the ones still open. check_input_enum_operand asks of each enum
+// operand whether a definition holds its operator, which a climb of the operator's parents answered: an initializer
+// list's separators chain, so in a large table every element's climb passed every element after it (Zydis's tables in
+// the RAD Debugger's raddbg_main.c: 270 million steps, 28% of its Tier 0 compile's time).
+static bool check_input_enum_ranges(CheckInputReader* reader, Arena* arena)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    const uint8_t* roles = parser->tree.roles;
+    const __m512i open = _mm512_set1_epi8((char)PARSE_ROLE_OPEN_ENUM);
+    uint32_t found = 0;
+    for (uint32_t first = 0; first < count; first += 64)
+    {
+        const uint64_t active = count - first >= 64 ? UINT64_MAX : (UINT64_C(1) << (count - first)) - 1;
+        found += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(active, _mm512_maskz_loadu_epi8(active, roles + first), open));
+    }
+    uint32_t* opens = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)found + 1);
+    uint32_t* closes = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)found + 1);
+    uint32_t* outer = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)found + 1);
+    uint32_t* stack = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)found + 1);
+    const bool valid = opens != NULL && closes != NULL && outer != NULL && stack != NULL;
+    uint32_t written = 0;
+    uint32_t depth = 0;
+    for (uint32_t first = 0; valid && first < count; first += 64)
+    {
+        const uint64_t active = count - first >= 64 ? UINT64_MAX : (UINT64_C(1) << (count - first)) - 1;
+        for (uint64_t hits = _mm512_mask_cmpeq_epi8_mask(active, _mm512_maskz_loadu_epi8(active, roles + first), open); hits != 0 && written < found;
+             hits &= hits - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctzll(hits);
+            const uint32_t close = parser->tree.parents[token];
+            while (depth != 0 && closes[stack[depth - 1]] < token)
+            {
+                depth -= 1;
+            }
+            opens[written] = token;
+            closes[written] = close > token && close < count ? close : token;
+            outer[written] = depth != 0 ? stack[depth - 1] : BUSTER_CHECK_NONE;
+            stack[depth] = written;
+            depth += 1;
+            written += 1;
+        }
+    }
+    reader->enum_ranges = (CheckInputEnumRanges){ .opens = opens, .closes = closes, .outer = outer, .count = written, .ready = valid };
+    return valid;
+}
+
+// The index of the innermost enumeration definition whose braces hold `token` (CheckInputEnumRanges), or
+// BUSTER_CHECK_NONE: the last definition opened before it, or the one around that, as their braces nest.
+static uint32_t check_input_enum_enclosing(const CheckInputEnumRanges* ranges, uint32_t token)
+{
+    uint32_t low = 0;
+    uint32_t high = ranges->count;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2;
+        low = ranges->opens[middle] < token ? middle + 1 : low;
+        high = ranges->opens[middle] < token ? high : middle;
+    }
+    uint32_t range = low != 0 ? low - 1 : BUSTER_CHECK_NONE;
+    while (range != BUSTER_CHECK_NONE && ranges->closes[range] <= token)
+    {
+        range = ranges->outer[range];
+    }
+    return range;
+}
+
 // Whether the identifier `token` is, through parentheses, an operand of an operator whose usual arithmetic conversions may
 // mix enumerations: an arithmetic, bitwise, comparison, conditional or assignment operator's. An enumerator of the
 // enumeration whose definition holds the operator is none: clang takes it as an int, its enumeration incomplete there.
+// The definition is the innermost whose braces hold the operator (check_input_enum_enclosing), where the reader has their
+// ranges, else the first by a climb of the operator's parents.
 static bool check_input_enum_operand(const CheckInputReader* reader, uint32_t token)
 {
     const Parser* parser = reader->parser;
@@ -7925,15 +8025,21 @@ static bool check_input_enum_operand(const CheckInputReader* reader, uint32_t to
                          role == PARSE_ROLE_BITWISE_AND || role == PARSE_ROLE_BITWISE_XOR || role == PARSE_ROLE_BITWISE_OR || role == PARSE_ROLE_ASSIGN ||
                          role == PARSE_ROLE_OPEN_TERNARY || role == PARSE_ROLE_CLOSE_TERNARY;
     // The enumeration definition the operator is in, if any: its closing brace.
-    uint32_t definition = parent;
-    for (uint32_t steps = 0; operand && definition < parser->tokens.count && parser->tree.roles[definition] != PARSE_ROLE_CLOSE_ENUM &&
+    const CheckInputEnumRanges* ranges = &reader->enum_ranges;
+    const uint32_t range = operand && ranges->ready ? check_input_enum_enclosing(ranges, parent) : BUSTER_CHECK_NONE;
+    uint32_t definition = range != BUSTER_CHECK_NONE ? ranges->closes[range] : ranges->ready ? parser->tokens.count : parent;
+    for (uint32_t steps = 0; operand && !ranges->ready && definition < parser->tokens.count && parser->tree.roles[definition] != PARSE_ROLE_CLOSE_ENUM &&
                              parser->tree.parents[definition] != definition && steps < parser->tokens.count; steps += 1)
     {
         definition = parser->tree.parents[definition];
     }
     const uint32_t declaration = token < reader->output->token_count ? reader->output->declarations[token] : BUSTER_CHECK_NONE;
+    // The declaration is the definition's where the definition's braces hold it, as its parents reach the `}` (a subtree
+    // is a run of tokens).
+    const bool member = range != BUSTER_CHECK_NONE ? ranges->opens[range] < declaration && declaration < definition :
+                        !ranges->ready && definition < parser->tokens.count && check_input_enum_member(parser, declaration, definition);
     const bool own = definition < parser->tokens.count && parser->tree.roles[definition] == PARSE_ROLE_CLOSE_ENUM && declaration < definition &&
-                     parser->tree.roles[declaration] != PARSE_ROLE_CLOSE_ENUM && check_input_enum_member(parser, declaration, definition);
+                     parser->tree.roles[declaration] != PARSE_ROLE_CLOSE_ENUM && member;
     return operand && !own;
 }
 
@@ -17459,10 +17565,20 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
     }
     else if (sparse && reader->constant_present[token] != 0)
     {
-        node = check_input_add(reader, CHECK_OP_VALUE, token, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
-        if (node != BUSTER_CHECK_NONE)
+        const CheckValue* cached = &reader->cached_constants[reader->constant_present[token] - 1];
+        if ((cached->flags & BUSTER_CHECK_RUNTIME_OFFSETOF) != 0)
         {
-            check_graph_set_leaf(graph, node, &reader->cached_constants[reader->constant_present[token] - 1]);
+            // GNU's offsetof with indices that aren't constants (#3880).
+            node = check_input_offsetof_runtime(reader, token, cached);
+            supported = node != BUSTER_CHECK_NONE;
+        }
+        else
+        {
+            node = check_input_add(reader, CHECK_OP_VALUE, token, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
+            if (node != BUSTER_CHECK_NONE)
+            {
+                check_graph_set_leaf(graph, node, cached);
+            }
         }
     }
     else if (sparse && check_input_selection_at(reader, token) < parser->tokens.count)
@@ -19911,8 +20027,12 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         input->asm_statements = arena_push_array(arena, input->asm_capacity, sizeof(CheckInputAsm), _Alignof(CheckInputAsm));
         valid = input->asm_statements != 0;
     }
-    reader.cached_constants = valid ? arena_push_array(scratch, (uint64_t)builtin_constants + 1, sizeof(CheckValue), _Alignof(CheckValue)) : 0;
+    // An entry a builtin, and a runtime offsetof's indices one more each (#3880), at most one a `[` (counts.subscripts
+    // counts them): the entries past those written are pages the arena never touches.
+    reader.cached_constant_capacity = builtin_constants + counts.subscripts + 1;
+    reader.cached_constants = valid ? arena_push_array(scratch, reader.cached_constant_capacity, sizeof(CheckValue), _Alignof(CheckValue)) : 0;
     valid &= reader.cached_constants != 0;
+    valid = valid && check_input_enum_ranges(&reader, scratch);
     reader.parameter_seen = valid ? arena_push_array(scratch, pp->table->count, sizeof(uint32_t), 64) : 0;
     valid &= reader.parameter_seen != 0;
     reader.member_seen = valid ? arena_push_array(scratch, pp->table->count, sizeof(uint32_t), 64) : 0;

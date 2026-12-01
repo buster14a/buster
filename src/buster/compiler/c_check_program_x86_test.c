@@ -2040,6 +2040,30 @@ static void check_test_program_x86_target_attributes(CheckTest* test, const char
                                                 "h=(h^low(x,(unsigned)i*4u))*16777619u;h=(h^plain(x))*16777619u;}return (int)h;}",
                                                 "x86-target-attributes", clang, false, -1, 0, &baseline, (native.features & needed) == needed);
         check_test_program_build_release();
+        // The RAD Debugger's memfun.h target (#3880): AVX-512F, BW and VBMI without AVX512VL, and clang 23's headers' of a
+        // 512-bit intrinsic, target("avx512bw") alone: a masked load, compares into masks, a mask test and BMI2's zero high,
+        // 64-byte generic arithmetic beside a select's row (one zmm row each, check_vector_wide_row, not halves), and a
+        // two-table permute, each function's own transport (BUSTER_TIER0_VECTOR_WIDE). Run where the host has them.
+        const uint64_t wide = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512BW) | BUSTER_X86_FEATURE(AVX512VBMI) | BUSTER_X86_FEATURE(BMI) |
+                              BUSTER_X86_FEATURE(BMI2);
+        check_test_program_source_native_limits(test,
+                                                "typedef char v64qi __attribute__((vector_size(64)));typedef unsigned char v64qu __attribute__((vector_size(64)));\n"
+                                                "#define C8(c) c,c,c,c,c,c,c,c\n#define SPLAT(c) (v64qi){C8(c),C8(c),C8(c),C8(c),C8(c),C8(c),C8(c),C8(c)}\n"
+                                                "__attribute__((target(\"avx512f,avx512bw,avx512vbmi,bmi,bmi2\"),noinline)) static unsigned find(const char*p,unsigned n,char c)"
+                                                "{unsigned long long m=__builtin_ia32_bzhi_di(~0ull,n);v64qi a=__builtin_ia32_loaddquqi512_mask((const v64qi*)p,(v64qi){0},m);"
+                                                "unsigned long long e=__builtin_ia32_ucmpb512_mask(a,SPLAT(c),0,m);"
+                                                "return __builtin_ia32_kortestzdi(e,e)?64u:(unsigned)__builtin_ia32_tzcnt_u64(e);}"
+                                                "__attribute__((target(\"avx512bw\"),noinline)) static void lower(v64qi*out,const v64qi*in){v64qi a=*in;"
+                                                "unsigned long long u=__builtin_ia32_ucmpb512_mask((v64qi)((v64qu)a-(v64qu)SPLAT('A')),SPLAT(25),2,-1);"
+                                                "*out=__builtin_ia32_selectb_512(u,(v64qi)((v64qu)a+(v64qu)SPLAT(32)),a);}"
+                                                "__attribute__((target(\"avx512f,avx512bw,avx512vbmi\"),noinline)) static void permute(v64qi*out,const v64qi*a,const v64qi*b,"
+                                                "const v64qi*i){*out=__builtin_ia32_vpermi2varqi512(*a,*i,*b);}"
+                                                "int tested(int n){char t[64];for(int i=0;i<64;i++)t[i]=(char)(n*37+i*11+(i*n>>3));unsigned h=2166136261u;"
+                                                "for(unsigned k=0;k<=64;k+=7)h=(h^find(t,k,t[(n+(int)k)&63]))*16777619u;v64qi a;__builtin_memcpy(&a,t,64);v64qi l;lower(&l,&a);"
+                                                "v64qi x;for(int i=0;i<64;i++)x[i]=(char)(i*37+n);v64qi p;permute(&p,&l,&a,&x);"
+                                                "for(int i=0;i<64;i++)h=(h^(unsigned char)l[i]^(unsigned)(unsigned char)p[i]<<8)*16777619u;return (int)h;}",
+                                                "x86-target-avx512-without-vl", clang, false, -1, 0, &baseline, (native.features & wide) == wide);
+        check_test_program_build_release();
         static const struct
         {
             const char* name;
@@ -2056,6 +2080,14 @@ static void check_test_program_x86_target_attributes(CheckTest* test, const char
         {
             check_test_program_boundary_target(test, refusals[i].source, refusals[i].name, true, false, 0, 0, refusals[i].reason, &baseline);
         }
+        // A 64-byte builtin's row beside a 16-byte vector at a target without AVX512VL (#3880), which no transport of Tier
+        // 0's holds: refused by name, not left for Tier 0 to find.
+        check_test_program_boundary_target(test,
+                                           "typedef char v64qi __attribute__((vector_size(64)));typedef char v16qi __attribute__((vector_size(16)));"
+                                           "__attribute__((target(\"avx512bw\"))) int tested(int n){v64qi a={(char)n};v16qi b={(char)n};b=b+b;"
+                                           "unsigned long long e=__builtin_ia32_ucmpb512_mask(a,a,0,-1);return (int)e+b[0];}",
+                                           "target-avx512-without-vl-beside-16-bytes", true, false, 0, 3,
+                                           "64-byte vector operations beside vectors of 16 or 32 bytes in a function whose target has AVX-512F but not AVX512VL", &baseline);
         // GNU's multiversioning by target strings (#1838): each version is lowered with its own features, a target_clones
         // body with the unit's.
         static const struct

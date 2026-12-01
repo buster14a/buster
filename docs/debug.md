@@ -272,7 +272,12 @@ sidecar is allocated on a compile without `-g`.
 Record ranges become byte ranges only after branch sizing and encoding.
 Publication groups them by source local, rejects malformed, overlapping or
 out-of-bounds intervals, removes zero-byte intervals, and intersects the result
-with the declaration's source scope. Proven incoming parameter ranges also
+with the declaration's source scope. It keeps only the ranges the debug stage
+reads (#3880): a declaration's or a parameter's local, which the stage finds by
+its token, and an expanded callee's, which it reads through its instance. The
+lowering's temporaries have no token, and their ranges go before they are
+grouped: in RAD's `raddbg_main.c`, 12.4 million of Tier 1's 13.0 million, which
+cost about 550 MB of the compile's peak. Proven incoming parameter ranges also
 cover entry and prologue PCs. Patchable entry padding shifts the recorded
 addresses without making the inserted NOPs part of a body value's range.
 

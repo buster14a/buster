@@ -43,11 +43,18 @@
 // BOOL_BITS requires canonical 0/1 stored values and arguments; AND/OR/XOR, min/max, exchange/CAS and release preserve
 // that representation. Bool ADD/SUB/NAND and floating arithmetic/CAS/min/max are explicitly unsupported here.
 //
+// GNU's compare_exchange_n of 16 bytes (#3880, lnk.c's of an __int128 in the RAD Debugger), where the unit's target has
+// CMPXCHG16B (cx16, as clang inlines it there), takes (object, expected_address, desired_address, weak, success_order,
+// failure_order): its desired value is the caller's frame object's 16 bytes, whose address it is given, as the six
+// registers hold no 128-bit value beside the rest. It loads them into RCX:RBX, RBX saved in R9 and restored, and the
+// expected ones into RDX:RAX, and stores the observed ones on failure, as the narrower CAS does
+// (cbuiltin_atomic_rmw_cas16).
 // Every call must remain an unknown-effect compiler barrier, including release. These leaves clobber only caller-
 // saved RAX/RDX/R8 and status flags, the IEEE maximum and minimum XMM0 to XMM2 too and MXCSR's exception flags as
-// clang's code does (its DAZ read), preserve callee-saved registers/RSP/FP controls, and need no stack.
-// CAS branches consume ZF before it can be overwritten. Branch records have displacement zero and explicit record
-// index targets, for normal branch sizing before either encoder. No HLE, CX16 or XADD form is required.
+// clang's code does (its DAZ read), the 16-byte CAS RCX and R9 too, preserve callee-saved registers/RSP/FP controls, and
+// need no stack. CAS branches consume ZF before it can be overwritten. Branch records have displacement zero and explicit
+// record index targets, for normal branch sizing before either encoder. No HLE or XADD form is required, and CX16's only
+// by the 16-byte CAS.
 //
 // Unsupported id/width/format and allocation exhaustion publish no records, metadata or arena-length change. One
 // allocation holds records and branch columns; inputs and output arena storage must not overlap. Capacity is at most
@@ -272,6 +279,31 @@ static void cbuiltin_atomic_rmw_cas(CBuiltinAtomicRmwRecipe* recipe, CBuiltinId 
         }
         cbuiltin_atomic_rmw_register(recipe, X86_FORM_MOVZX_R32_RM8, X86_REGISTER_RAX, X86_REGISTER_R8);
     }
+}
+
+// GNU's compare_exchange_n of 16 bytes (#3880): the desired value's 16 bytes from the address in RDX into RCX:RBX (RBX,
+// callee-saved, kept in R9), the expected ones from the address in RSI into RDX:RAX, LOCK CMPXCHG16B of the object at
+// RDI, whose ZF says it stored; the observed bytes, in RDX:RAX, stored to the expected address where it didn't; RBX back
+// and the boolean in RAX. The object must be 16-byte aligned (CMPXCHG16B faults otherwise).
+static void cbuiltin_atomic_rmw_cas16(CBuiltinAtomicRmwRecipe* recipe)
+{
+    cbuiltin_atomic_rmw_register(recipe, X86_FORM_MOV_RM64_R64, X86_REGISTER_RBX, X86_REGISTER_R9);
+    cbuiltin_atomic_rmw_memory(recipe, X86_FORM_MOV_R64_RM64, X86_REGISTER_RBX, X86_REGISTER_RDX);
+    cbuiltin_atomic_rmw_append(recipe, (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = X86_REGISTER_RCX, .rm = X86_REGISTER_RDX,
+                                                         .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 });
+    cbuiltin_atomic_rmw_memory(recipe, X86_FORM_MOV_R64_RM64, X86_REGISTER_RAX, X86_REGISTER_RSI);
+    cbuiltin_atomic_rmw_append(recipe, (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = X86_REGISTER_RDX, .rm = X86_REGISTER_RSI,
+                                                         .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 });
+    cbuiltin_atomic_rmw_append(recipe, (X86Instruction){ .form = X86_FORM_LOCK_CMPXCHG16B_M128, .rm = X86_REGISTER_RDI, .mode = BUSTER_X86_MEMORY_BASE });
+    cbuiltin_atomic_rmw_append(recipe, (X86Instruction){ .form = X86_FORM_SETE_RM8, .rm = X86_REGISTER_R8 });
+    recipe->branch = recipe->count;
+    cbuiltin_atomic_rmw_append(recipe, (X86Instruction){ .form = X86_FORM_JE_REL8 });
+    cbuiltin_atomic_rmw_memory(recipe, X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSI);
+    cbuiltin_atomic_rmw_append(recipe, (X86Instruction){ .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_RDX, .rm = X86_REGISTER_RSI,
+                                                         .mode = BUSTER_X86_MEMORY_BASE, .displacement = 8 });
+    recipe->target = recipe->count;
+    cbuiltin_atomic_rmw_register(recipe, X86_FORM_MOV_RM64_R64, X86_REGISTER_R9, X86_REGISTER_RBX);
+    cbuiltin_atomic_rmw_register(recipe, X86_FORM_MOVZX_R32_RM8, X86_REGISTER_RAX, X86_REGISTER_R8);
 }
 
 // Whether an operation is clang's IEEE maximum or minimum, of a float or a double.
@@ -515,7 +547,9 @@ static __attribute__((unused)) CBuiltinAtomicRmwHelper cbuiltin_atomic_rmw_helpe
     CBuiltinAtomicRmwHelper result = { 0 };
     result.code.error = TIER0_ERROR_UNSUPPORTED;
     const CBuiltinAtomicRmwOperation operation = cbuiltin_atomic_rmw_operation(id);
-    const bool width = bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8;
+    // GNU's compare_exchange_n of 16 bytes (#3880) is the one leaf of that width, of integer bits.
+    const bool wide = id == CBUILTIN_ATOMIC_COMPARE_EXCHANGE_N && bytes == 16 && format == CBUILTIN_ATOMIC_RMW_INTEGER_BITS;
+    const bool width = bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8 || wide;
     const bool ordered = operation == CBUILTIN_ATOMIC_RMW_MIN || operation == CBUILTIN_ATOMIC_RMW_MAX;
     // The IEEE maximum and minimum take a float's or a double's bits alone, and GNU's exchange those too.
     const bool ieee = cbuiltin_atomic_rmw_ieee(operation);
@@ -542,6 +576,10 @@ static __attribute__((unused)) CBuiltinAtomicRmwHelper cbuiltin_atomic_rmw_helpe
         else if (operation == CBUILTIN_ATOMIC_RMW_EXCHANGE || operation == CBUILTIN_ATOMIC_RMW_TEST_AND_SET)
         {
             cbuiltin_atomic_rmw_exchange(&recipe, bytes, operation == CBUILTIN_ATOMIC_RMW_TEST_AND_SET);
+        }
+        else if (wide)
+        {
+            cbuiltin_atomic_rmw_cas16(&recipe);
         }
         else if (operation == CBUILTIN_ATOMIC_RMW_COMPARE_EXCHANGE)
         {

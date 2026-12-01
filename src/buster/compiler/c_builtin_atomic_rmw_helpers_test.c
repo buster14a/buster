@@ -593,9 +593,11 @@ static void cbuiltin_atomic_rmw_test_refusals(CBuiltinAtomicRmwTest* test)
             const uint32_t bytes = w < BUSTER_ARRAY_LENGTH(widths) ? widths[w] : w == 4 ? 8 : 4;
             const CBuiltinAtomicRmwFormat format = w < 4 ? CBUILTIN_ATOMIC_RMW_INTEGER_BITS : w == 4 ? CBUILTIN_ATOMIC_RMW_BOOL_BITS :
                 w == 5 ? CBUILTIN_ATOMIC_RMW_F64_BITS : (CBuiltinAtomicRmwFormat)UINT32_MAX;
+            // GNU's compare_exchange_n of 16 integer bytes is the one 16-byte leaf (#3880, cbuiltin_atomic_rmw_test_cas16's).
+            const bool cas16 = spec.id == CBUILTIN_ATOMIC_COMPARE_EXCHANGE_N && bytes == 16 && format == CBUILTIN_ATOMIC_RMW_INTEGER_BITS;
             const CBuiltinAtomicRmwHelper rejected = cbuiltin_atomic_rmw_helper_emit(spec.id, bytes, format, &arena);
-            cbuiltin_atomic_rmw_test_expect(test, cbuiltin_atomic_rmw_test_empty(&rejected, TIER0_ERROR_UNSUPPORTED) && arena.length == 16 &&
-                memcmp(storage, snapshot, sizeof(storage)) == 0, "invalid width/format leaves every output and arena byte unchanged", i);
+            cbuiltin_atomic_rmw_test_expect(test, cas16 || (cbuiltin_atomic_rmw_test_empty(&rejected, TIER0_ERROR_UNSUPPORTED) && arena.length == 16 &&
+                memcmp(storage, snapshot, sizeof(storage)) == 0), "invalid width/format leaves every output and arena byte unchanged", i);
         }
         if ((spec.flags & BUSTER_CBUILTIN_RMW_TEST_BOOL) == 0)
         {
@@ -733,6 +735,66 @@ static bool cbuiltin_atomic_rmw_test_prepare(CBuiltinAtomicRmwTest* test, Arena*
     }
     arena_pop_to(arena, mark);
     return result;
+}
+
+// GNU's compare_exchange_n of 16 bytes (#3880, cbuiltin_atomic_rmw_cas16): its ABI (the object's, the expected value's
+// and the desired value's addresses, then weak and the orders), its one branch, CX16's requirement (x86-64-v2 has it,
+// x86-64 doesn't), RBX kept in R9 from the first record to the one before the result's, and, natively where `run`, a
+// success that stores the desired bytes and leaves the expected ones, and a failure that stores the observed bytes to
+// the expected ones and leaves the object, both halves of each different.
+// The 16-byte compare-exchange leaf at `entry`. Generated entry points have no Clang function-type prefix, which
+// -fsanitize=function reads before the callee.
+static __attribute__((no_sanitize("function"))) uint64_t cbuiltin_atomic_rmw_test_call_cas16(void* entry, volatile void* object, void* expected, const void* desired,
+                                                                                              uint32_t weak, uint32_t order, uint32_t failure)
+{
+    uint64_t (*cas)(volatile void*, void*, const void*, uint32_t, uint32_t, uint32_t) = (uint64_t (*)(volatile void*, void*, const void*, uint32_t, uint32_t, uint32_t))entry;
+    return cas(object, expected, desired, weak, order, failure);
+}
+
+static void cbuiltin_atomic_rmw_test_cas16(CBuiltinAtomicRmwTest* test, Arena* arena, bool run)
+{
+    const uint64_t mark = arena->length;
+    const CBuiltinAtomicRmwHelper helper = cbuiltin_atomic_rmw_helper_emit(CBUILTIN_ATOMIC_COMPARE_EXCHANGE_N, 16, CBUILTIN_ATOMIC_RMW_INTEGER_BITS, arena);
+    X86Target v2;
+    X86Target baseline;
+    uint8_t allowed_v2[X86_FORM_COUNT];
+    uint8_t allowed_baseline[X86_FORM_COUNT];
+    bool valid = cbuiltin_atomic_rmw_test_expect(test, x86_target_parse("x86-64-v2", 9, &v2) && x86_target_parse("x86-64", 6, &baseline), "16-byte CAS targets", 0);
+    if (valid)
+    {
+        x86_target_forms(&v2, allowed_v2);
+        x86_target_forms(&baseline, allowed_baseline);
+    }
+    const X86Instruction* records = helper.code.records;
+    const uint32_t count = helper.code.count;
+    valid = valid && cbuiltin_atomic_rmw_test_expect(test, helper.code.error == TIER0_OK && count > 4 && helper.code.branch_count == 1 &&
+        helper.code.branches[0] < count && helper.code.targets[0] < count && helper.parameter_count == 6 && helper.result_class == BUSTER_TYPED_CLASS_U64 &&
+        helper.parameter_classes[0] == BUSTER_TYPED_CLASS_U64 && helper.parameter_classes[1] == BUSTER_TYPED_CLASS_U64 &&
+        helper.parameter_classes[2] == BUSTER_TYPED_CLASS_U64 && helper.parameter_classes[3] == BUSTER_TYPED_CLASS_I32 &&
+        helper.parameter_classes[4] == BUSTER_TYPED_CLASS_I32 && helper.parameter_classes[5] == BUSTER_TYPED_CLASS_I32 && helper.required_alignment == 16 &&
+        helper.compiler_barrier && x86_validate(records, count) == count, "16-byte CAS ABI, branch, alignment and records", 0);
+    valid = valid && cbuiltin_atomic_rmw_test_expect(test, x86_target_validate(allowed_v2, records, count) == count &&
+        x86_target_validate(allowed_baseline, records, count) < count, "16-byte CAS needs CX16 alone", 0);
+    valid = valid && cbuiltin_atomic_rmw_test_expect(test, records[0].form == X86_FORM_MOV_RM64_R64 && records[0].reg == X86_REGISTER_RBX &&
+        records[0].rm == X86_REGISTER_R9 && records[count - 3].form == X86_FORM_MOV_RM64_R64 && records[count - 3].reg == X86_REGISTER_R9 &&
+        records[count - 3].rm == X86_REGISTER_RBX && records[count - 1].form == X86_FORM_RET, "16-byte CAS keeps RBX in R9", 0);
+    CBuiltinAtomicRmwTestProgram program = { 0 };
+    if (valid && run && cbuiltin_atomic_rmw_test_map(test, &helper.code, NULL, &program, 0))
+    {
+        _Alignas(16) uint64_t object[2] = { UINT64_C(0x0123456789abcdef), UINT64_C(0xfedcba9876543210) };
+        uint64_t expected[2] = { object[0], object[1] };
+        const uint64_t desired[2] = { UINT64_C(0x1111222233334444), UINT64_C(0x5555666677778888) };
+        const uint64_t stored = cbuiltin_atomic_rmw_test_call_cas16((void*)program.entry, object, expected, desired, 0, 5, 5);
+        cbuiltin_atomic_rmw_test_expect(test, stored == 1 && object[0] == desired[0] && object[1] == desired[1] &&
+            expected[0] == UINT64_C(0x0123456789abcdef) && expected[1] == UINT64_C(0xfedcba9876543210), "16-byte CAS success", 0);
+        expected[0] = desired[0];
+        expected[1] = desired[1] + 1;
+        const uint64_t failed = cbuiltin_atomic_rmw_test_call_cas16((void*)program.entry, object, expected, (const uint64_t[2]){ 0, 0 }, 1, 2, 0);
+        cbuiltin_atomic_rmw_test_expect(test, failed == 0 && object[0] == desired[0] && object[1] == desired[1] && expected[0] == desired[0] &&
+            expected[1] == desired[1], "16-byte CAS failure stores the observed bytes", 0);
+        munmap(program.mapping, program.mapping_bytes);
+    }
+    arena_pop_to(arena, mark);
 }
 
 static void cbuiltin_atomic_rmw_test_sample(CBuiltinAtomicRmwTest* test, const CBuiltinAtomicRmwTestCase* item, uint32_t path, uint32_t variant, uint64_t initial, uint64_t value, uint64_t expected_value, bool weak, int order, int failure, uint32_t ordinal)
@@ -1134,6 +1196,7 @@ static __attribute__((unused)) int run_builtin_atomic_rmw_helper_tests(int argc,
             cbuiltin_atomic_rmw_test_values(shared, items, count);
             cbuiltin_atomic_rmw_test_guards(shared, items, count);
             cbuiltin_atomic_rmw_test_threads(shared, items, count);
+            cbuiltin_atomic_rmw_test_cas16(shared, &arena, (x86_target_native().features & BUSTER_X86_FEATURE(CX16)) != 0);
             _exit(shared->failures == 0 ? 0 : 1);
         }
         int status = 0;
