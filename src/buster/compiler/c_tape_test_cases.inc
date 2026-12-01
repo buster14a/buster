@@ -2890,6 +2890,41 @@
           "}\n",
     },
     {
+        .name = "type names of function pointers and arrays in enumerators and bounds",
+        .argument = 5,
+        .expected = INT64_C(5756),
+        .source =
+          "enum { A = sizeof(int (*)(int, long, const char*, ...)), B = _Alignof(int (*)(void)), C = sizeof(int (*)()) };\n"
+          "enum { D = sizeof(unsigned long long[2][3]), E = sizeof(int (*)[4]), F = sizeof(char (*)) };\n"
+          "int sized[sizeof(int (*)(int, ...))];\n"
+          "int marked[] = { [sizeof(short[3])] = 7 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x + A * 10 + B * 100 + C * 1 + D * 100 + E + F * 2 + (long)sizeof sized + marked[6] + (long)sizeof marked * 0;\n"
+          "}\n",
+    },
+    {
+        .name = "a C99 inline definition, compiled under a symbol of its own that nothing calls",
+        .argument = 6,
+        .expected = INT64_C(42),
+        .source =
+          "inline long scaled(long x)\n"
+          "{\n"
+          "    static const long factor = 3;\n"
+          "    return x * factor;\n"
+          "}\n"
+          "inline long scaled(long x);\n"
+          "static inline long twice(long x)\n"
+          "{\n"
+          "    return x * 2;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long scaled(long);\n"
+          "    return twice(x) * 3 + x;\n"
+          "}\n",
+    },
+    {
         // The compiles are -w's (tape_test_compile): the three warnings below are off, and the unit stays. And a
         // vector's typedefs are one type: __m128i and __m128i_u, by other names.
         .name = "what -w turns off, and one vector type under two typedefs",
@@ -2930,40 +2965,5 @@
           "        r += i == i;\n"
           "    }\n"
           "    return r;\n"
-          "}\n",
-    },
-    {
-        .name = "type names of function pointers and arrays in enumerators and bounds",
-        .argument = 5,
-        .expected = INT64_C(5756),
-        .source =
-          "enum { A = sizeof(int (*)(int, long, const char*, ...)), B = _Alignof(int (*)(void)), C = sizeof(int (*)()) };\n"
-          "enum { D = sizeof(unsigned long long[2][3]), E = sizeof(int (*)[4]), F = sizeof(char (*)) };\n"
-          "int sized[sizeof(int (*)(int, ...))];\n"
-          "int marked[] = { [sizeof(short[3])] = 7 };\n"
-          "long run(long x)\n"
-          "{\n"
-          "    return x + A * 10 + B * 100 + C * 1 + D * 100 + E + F * 2 + (long)sizeof sized + marked[6] + (long)sizeof marked * 0;\n"
-          "}\n",
-    },
-    {
-        .name = "a C99 inline definition, compiled under a symbol of its own that nothing calls",
-        .argument = 6,
-        .expected = INT64_C(42),
-        .source =
-          "inline long scaled(long x)\n"
-          "{\n"
-          "    static const long factor = 3;\n"
-          "    return x * factor;\n"
-          "}\n"
-          "inline long scaled(long x);\n"
-          "static inline long twice(long x)\n"
-          "{\n"
-          "    return x * 2;\n"
-          "}\n"
-          "long run(long x)\n"
-          "{\n"
-          "    long scaled(long);\n"
-          "    return twice(x) * 3 + x;\n"
           "}\n",
     },

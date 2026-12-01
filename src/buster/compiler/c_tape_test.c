@@ -54,7 +54,7 @@ struct TapeTestRefusal
     const char* name;
     const char* source;
     const char* reason;        // where set, the path's reason must hold it: the unit leaves for this rule and no other
-    bool loud;                 // compiled without -w: the unit leaves for a warning that -w would turn off
+    bool loud;             // compiled without -w: the unit leaves for a warning that -w would turn off
 };
 
 // A unit whose functions `first` and `second` have the same statements in another order.

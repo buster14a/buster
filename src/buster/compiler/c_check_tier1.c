@@ -206,13 +206,9 @@ static uint32_t check_tier1_passes_on(const CheckTier1Lane* lane)
     return (BUSTER_CHECK_TIER1_PASSES_DEFAULT ^ lane->passes) & BUSTER_CHECK_TIER1_PASSES_ALL;
 }
 
-// The lane's arenas, reserved at its first body and emptied for each, and the forms `target` allows, built again only
-// for a target other than the last one's, with the vector operations it selects (ir_vectorize_target.c). The optional
-// passes' arenas (#866's solver's, step 7, and SROA's, LICM's and the loop vectorizer's from --tier1-passes=, steps 8,
-// 9 and 10) are reserved only where `optional` asks for them (bit k for step BUSTER_CHECK_TIER1_STEPS_ALWAYS + k), so
-// that --tier1 alone maps no address space it never uses; one a body reserved for itself (check_tier1_lane_reserve)
-// stays for the lane's later bodies. Returns false if one can't be reserved.
-static bool check_tier1_lane_prepare(CheckTier1Lane* lane, const X86Target* target, uint8_t optional)
+// Reserve the lane's required arenas and the passes requested by `optional` (bit k for step
+// BUSTER_CHECK_TIER1_STEPS_ALWAYS + k). A body can reserve more on demand. Empty them all between bodies.
+static bool check_tier1_lane_prepare(CheckTier1Lane* lane, uint8_t optional)
 {
     if (!lane->reserved || (lane->optional_reserved & optional) != optional)
     {
@@ -245,16 +241,22 @@ static bool check_tier1_lane_prepare(CheckTier1Lane* lane, const X86Target* targ
         arena_pop_to(&lane->steps[k], 0);
     }
     arena_pop_to(&lane->scratch, 0);
+    return valid;
+}
+
+// A lane can build a callee's inline summary while compiling a caller with different target attributes.
+// Refresh the shared forms for the current function before vectorizing or selecting its instructions.
+static void check_tier1_lane_target(CheckTier1Lane* lane, const X86Target* target)
+{
     const bool same = lane->targeted && lane->target.features == target->features && lane->target.extensions == target->extensions &&
                       lane->target.architecture == target->architecture && lane->target.native_znver5 == target->native_znver5;
-    if (valid && !same)
+    if (!same)
     {
         x86_target_forms(target, lane->allowed);
         ir_vectorize_target_tier1(lane->allowed, lane->vectorize);
         lane->target = *target;
         lane->targeted = true;
     }
-    return valid;
 }
 
 // Optional step BUSTER_CHECK_TIER1_STEPS_ALWAYS + k's arena, reserved where a body first needs it: #2781's passes run
@@ -814,9 +816,18 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
     // The loop vectorizer (#2743, on by default: --tier1-passes=-vectorize turns it off), in steps[10], after LICM and
     // before the optimizer, whose SCCP, dead-code removal, CFG cleanup and final verification take its result (its scalar loops
     // and its vector ones alike). A function without a loop it takes goes on as it was, borrowed.
-    if (stage == CHECK_TIER1_COMPILED && (on & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0 && !input->vectorize_volatile)
+    const bool vectorize = stage == CHECK_TIER1_COMPILED && (on & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0 && !input->vectorize_volatile &&
+                           wide.function.block_count > 1 && wide.function.label_count == 0 &&
+                           (lane->steps[10].base != 0 || ir_vectorize_candidate(&wide.function));
+    if (vectorize && !check_tier1_lane_reserve(lane, 3))
+    {
+        outcome = check_tier1_step(CHECK_TIER1_RESOURCE, CHECK_TIER1_CAUSE_ARENA, BUSTER_CHECK_TIER1_ARENA_RESERVE, BUSTER_IR_NONE, 0, NULL);
+        stage = outcome.stage;
+    }
+    if (vectorize && stage == CHECK_TIER1_COMPILED)
     {
         IrVectorizeResult vectorized = { 0 };
+        check_tier1_lane_target(lane, target);
         const IrVectorizeOptions options = { .target = lane->vectorize };
         const IrCheck check = ir_vectorize_loops(&wide.function, &options, &lane->steps[10], scratch, &vectorized);
         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, NULL);
@@ -958,15 +969,15 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
 {
     *code = (EmittedCode){ 0 };
     *counts = (CheckTier1Counts){ 0 };
-    // --tier1-passes='s SROA on every body, LICM and the loop vectorizer, each with an arena of its own.
+    // Passes requested on every body reserve their arenas up front.
     const uint32_t on = check_tier1_passes_on(lane);
     const bool sroa = (on & BUSTER_CHECK_TIER1_PASS_SROA) != 0;
     lane->preserve_local_storage = BUSTER_TIER1_PRIVATE_VALUES && (gvn || sroa);
-    // (Store motion's step, bit 5, is reserved at the lane's first function that names a listed symbol.)
+    // Vectorization reserves bit 3 at the first candidate loop, and store motion bit 5 at the first listed symbol.
     const uint8_t optional = (uint8_t)((gvn ? 1u : 0) | (sroa ? 2u : 0) | ((on & BUSTER_CHECK_TIER1_PASS_LICM) != 0 ? 4u : 0) |
-                                       ((on & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0 ? 8u : 0) | ((on & BUSTER_CHECK_TIER1_PASS_UNROLL) != 0 ? 16u : 0));
+                                       ((on & BUSTER_CHECK_TIER1_PASS_UNROLL) != 0 ? 16u : 0));
     CheckTier1Outcome outcome = check_tier1_step(CHECK_TIER1_RESOURCE, CHECK_TIER1_CAUSE_ARENA,
-                                                check_tier1_lane_prepare(lane, target, optional) ? 0 : BUSTER_CHECK_TIER1_ARENA_RESERVE, BUSTER_IR_NONE, 0, fault);
+                                                check_tier1_lane_prepare(lane, optional) ? 0 : BUSTER_CHECK_TIER1_ARENA_RESERVE, BUSTER_IR_NONE, 0, fault);
     CheckTier1Stage stage = outcome.stage;
     Arena* scratch = &lane->scratch;
     const IrType result_type = result_class == UINT8_MAX ? IR_VOID : (IrType)ir_typed_types[result_class];
@@ -1224,6 +1235,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         // Full final SSA verification produced this exact revision and these intervals. No intervening pass mutates
         // it; the revision and both owners remain live until selection and emission have finished (#1055). The plan
         // folds an unsigned I64's load where the emission's target has the conversion's memory form (#3767).
+        check_tier1_lane_target(lane, target);
         const uint8_t unsigned_qword_forms = tier1_select_unsigned_qword_forms(lane->allowed);
         const Tier1SelectError selected = tier1_select_plan_verified(ir, &dominance, function->symbol_access, function->symbol_count, unsigned_qword_forms, &lane->steps[0], scratch, &plan, &node);
         const uint32_t refused = node < ir->instruction_count ? ir->op[node] : IR_OP_COUNT;

@@ -586,23 +586,11 @@ static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inli
     bool changed = false;
     Arena* scratch = &lane->scratch;
     const uint64_t mark = scratch->length;
-    // The callees, each once (a byte a body marks the ones taken, cleared after), as keys of their symbol in the high half
-    // and their body in the low, and the caller's own last.
+    // Allocate the unit's keys and marks at the first direct candidate. External and indirect calls need neither.
     uint64_t* keys = NULL;
     uint64_t* sorting = NULL;
     uint8_t* taken = NULL;
-    if (lowered->call_count != 0)
-    {
-        const uint64_t room = (uint64_t)lowered->call_count + 1;
-        keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
-        sorting = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
-        taken = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)inlining->body_count + 1);
-        if (taken != NULL)
-        {
-            memset(taken, 0, (uint64_t)inlining->body_count + 1);
-        }
-    }
-    const bool fits = keys != NULL && sorting != NULL && taken != NULL;
+    bool fits = lowered->call_count != 0;
     // A callee is taken (1) where it is offered and every call of it matches its signature, which the inliner checks at
     // each call and refuses the whole unit for (ir_inline_signature): a call that doesn't match leaves it out (2), and its
     // calls stay calls.
@@ -621,7 +609,24 @@ static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inli
             const bool direct = call.row == 0 && call.body == 0 && lowered->a[node] < inlining->symbol_count;
             const uint32_t candidate = direct ? inlining->candidates[lowered->a[node]] : 0;
             const uint32_t b = candidate - 1;
-            if (candidate != 0 && b != caller && taken[b] != 2)
+            if (candidate == 0 || b == caller)
+            {
+                continue;
+            }
+            if (taken == NULL)
+            {
+                const uint64_t room = (uint64_t)lowered->call_count + 1;
+                keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
+                sorting = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
+                taken = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, inlining->body_count);
+                fits = keys != NULL && sorting != NULL && taken != NULL;
+                if (!fits)
+                {
+                    break;
+                }
+                memset(taken, 0, inlining->body_count);
+            }
+            if (taken[b] != 2)
             {
                 const bool first = taken[b] == 0;
                 const bool offered = !first || (inlining->cyclic[b] == 0 && check_tier1_inline_offered(inlining, b, target));
@@ -921,18 +926,23 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
     {
         Arena* scratch = &lane->scratch;
         const uint64_t mark = scratch->length;
-        uint32_t* stack = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1);
-        uint8_t* claimed = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1);
-        uint32_t depth = stack != 0 && claimed != 0 ? 1 : 0;
+        typedef struct
+        {
+            uint32_t body;
+            uint32_t next_call;
+            bool claimed;
+        } Frame;
+        Frame* stack = BUSTER_ARENA_PUSH_ARRAY(scratch, Frame, count);
+        uint32_t depth = stack != 0 ? 1 : 0;
         if (depth != 0)
         {
-            stack[0] = b;
-            claimed[0] = 0;
+            stack[0] = (Frame){ .body = b };
         }
         while (depth != 0)
         {
-            const uint32_t top = stack[depth - 1];
-            if (claimed[depth - 1] == 0)
+            Frame* frame = &stack[depth - 1];
+            const uint32_t top = frame->body;
+            if (!frame->claimed)
             {
                 uint32_t current = __atomic_load_n(&inlining->states[top], __ATOMIC_ACQUIRE);
                 uint32_t expected = BUSTER_CHECK_TIER1_INLINE_NONE;
@@ -943,7 +953,7 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
                 else if (current == BUSTER_CHECK_TIER1_INLINE_NONE &&
                          __atomic_compare_exchange_n(&inlining->states[top], &expected, BUSTER_CHECK_TIER1_INLINE_BUILDING, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
                 {
-                    claimed[depth - 1] = 1;
+                    frame->claimed = true;
                 }
                 else if (current == BUSTER_CHECK_TIER1_INLINE_BUILDING)
                 {
@@ -952,12 +962,12 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
             }
             else
             {
-                // A claimed body's first callee whose summary isn't final yet goes on the stack; with none, the body's
-                // summary is built.
+                // A child is final when it pops. Resume at the following call so each edge is visited once.
                 const Tier0Function* function = &inlining->lowered->functions[top];
                 uint32_t pending = BUSTER_IR_NONE;
-                for (uint32_t c = 0; pending == BUSTER_IR_NONE && c < function->call_count; c += 1)
+                while (pending == BUSTER_IR_NONE && frame->next_call < function->call_count)
                 {
+                    const uint32_t c = frame->next_call++;
                     const uint32_t candidate = check_tier1_inline_callee(inlining, function, c, top);
                     const uint32_t callee = candidate != 0 && inlining->cyclic[candidate - 1] == 0 ? candidate - 1 : BUSTER_IR_NONE;
                     const uint32_t callee_state = callee != BUSTER_IR_NONE ? __atomic_load_n(&inlining->states[callee], __ATOMIC_ACQUIRE) : BUSTER_CHECK_TIER1_INLINE_READY;
@@ -965,8 +975,7 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
                 }
                 if (pending != BUSTER_IR_NONE && depth < count)
                 {
-                    stack[depth] = pending;
-                    claimed[depth] = 0;
+                    stack[depth] = (Frame){ .body = pending };
                     depth += 1;
                 }
                 else
@@ -977,7 +986,7 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
             }
         }
         arena_pop_to(scratch, mark);
-        state = stack != 0 && claimed != 0 ? __atomic_load_n(&inlining->states[b], __ATOMIC_ACQUIRE) : BUSTER_CHECK_TIER1_INLINE_REFUSED;
+        state = stack != 0 ? __atomic_load_n(&inlining->states[b], __ATOMIC_ACQUIRE) : BUSTER_CHECK_TIER1_INLINE_REFUSED;
     }
     return ready && state == BUSTER_CHECK_TIER1_INLINE_READY;
 }

@@ -519,6 +519,41 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnose_empty_unit(Pr
     }
 }
 
+// The diagnostic buffer's virtual layout is independent of the compiler's two storage arenas. Each generated spelling
+// has a line break before it and a terminator after it; a new 4060-byte buffer begins its first spelling on line 2.
+#define BUSTER_PP_DIAGNOSTIC_SCRATCH_BYTES 4060u
+static uint32_t pp_scratch_diagnostic_reserve(Preprocessor* pp, uint32_t length, uint32_t breaks)
+{
+    const uint64_t consumed = (uint64_t)length + 2;
+    if (pp->scratch_diagnostic_used + consumed > BUSTER_PP_DIAGNOSTIC_SCRATCH_BYTES)
+    {
+        pp->scratch_diagnostic_used = 0;
+        pp->scratch_diagnostic_line = 0;
+    }
+    const uint32_t line = pp->scratch_diagnostic_line + 2;
+    pp->scratch_diagnostic_line += breaks + 1;
+    pp->scratch_diagnostic_used += consumed;
+    return line;
+}
+
+static uint32_t pp_scratch_diagnostic_append(Preprocessor* pp, const uint8_t* bytes, uint32_t length, uint32_t padding)
+{
+    uint32_t breaks = 0;
+    bool previous_cr = false;
+    for (uint32_t at = 0; at < length;)
+    {
+        const uint32_t loaded = length - at < 64 ? length - at : 64;
+        const uint64_t live = _bzhi_u64(UINT64_MAX, loaded);
+        const __m512i block = _mm512_maskz_loadu_epi8(live, bytes + at);
+        const uint64_t lf = _mm512_cmpeq_epi8_mask(block, _mm512_set1_epi8('\n')) & live;
+        const uint64_t cr = _mm512_cmpeq_epi8_mask(block, _mm512_set1_epi8('\r')) & live;
+        breaks += (uint32_t)__builtin_popcountll(lf | cr) - (uint32_t)__builtin_popcountll(lf & ((cr << 1) | previous_cr));
+        previous_cr = (cr >> (loaded - 1)) != 0;
+        at += loaded;
+    }
+    return pp_scratch_diagnostic_reserve(pp, length + padding, breaks);
+}
+
 // Copies `length` bytes into the scratch space, and returns their location (or 0 and a fatal error). A zero byte follows
 // them, so that an identifier spelled there ends where its spelling does when it is read as written
 // (pp_identifier_as_written), rather than running into the next spelling.
@@ -553,6 +588,7 @@ static uint32_t pp_scratch_in(Preprocessor* pp, const uint8_t* bytes, uint32_t l
 // splices and trigraphs come out when they are read.
 static uint32_t pp_scratch(Preprocessor* pp, const uint8_t* bytes, uint32_t length)
 {
+    pp_scratch_diagnostic_append(pp, bytes, length, 0);
     return pp_scratch_in(pp, bytes, length, false);
 }
 
@@ -560,6 +596,7 @@ static uint32_t pp_scratch(Preprocessor* pp, const uint8_t* bytes, uint32_t leng
 // tokens: they are read as they are, so a "??=" a stringized argument spells stays one, even with trigraphs on.
 static uint32_t pp_scratch_clean(Preprocessor* pp, const uint8_t* bytes, uint32_t length)
 {
+    pp_scratch_diagnostic_append(pp, bytes, length, 0);
     return pp_scratch_in(pp, bytes, length, true);
 }
 
@@ -3967,9 +4004,11 @@ BUSTER_INLINE bool pp_paste_with(Preprocessor* pp, PPToken left, PPToken right, 
             }
             kind = valid ? kinds[0] & 0x7F : kind;
         }
+        const uint32_t scratch_line = identifier ? pp_scratch_diagnostic_reserve(pp, length, 0) :
+                                                  pp_scratch_diagnostic_append(pp, joined, length, 0);
         if (valid)
         {
-            const uint32_t location = pp_scratch(pp, joined, length);
+            const uint32_t location = pp_scratch_in(pp, joined, length, false);
             uint32_t value = location + length;
             if (identifier)
             {
@@ -3994,6 +4033,10 @@ BUSTER_INLINE bool pp_paste_with(Preprocessor* pp, PPToken left, PPToken right, 
             const uint32_t anchor = previous != NULL && previous->kind == PP_GENERATED_PASTE && previous->expansion == pp->history_current ?
                                     previous->anchor : pp->history_spelling;
             result->origin = pp_history_generated(pp, PP_GENERATED_PASTE, location, anchor, sources, 2);
+            if (result->origin != 0)
+            {
+                pp->generated[(result->origin & BUSTER_PP_ORIGIN_INDEX) - 1].scratch_line = scratch_line;
+            }
         }
         else if (!pp->options.assembly)
         {
@@ -7751,7 +7794,8 @@ static uint32_t pp_scratch_decimal(Preprocessor* pp, uint64_t value, uint8_t suf
         rest /= 10;
     } while (rest != 0);
     *length = (uint32_t)sizeof(digits) - begin;
-    return pp_scratch_clean(pp, &digits[begin], *length);
+    pp_scratch_diagnostic_reserve(pp, *length, 0);
+    return pp_scratch_in(pp, &digits[begin], *length, true);
 }
 
 // A numeric constant spelled in the scratch space; 0 and 1, which every `defined` gives, use their ready-made spellings.
@@ -7761,6 +7805,16 @@ static PPToken pp_number_token(Preprocessor* pp, uint64_t value, uint8_t flags)
     const uint32_t location = value == 0 ? pp->zero_location : value == 1 ? pp->one_location : pp_scratch_decimal(pp, value, 0, &length);
     return (PPToken){ .kind = C_TOKEN_NUMERIC_CONSTANT, .flags = (uint8_t)(flags | BUSTER_PP_FROM_MACRO), .value = location + length, .location = location,
                       .origin = pp->history_current };
+}
+
+// A builtin expansion synthesizes a spelling even for 0 or 1, which use permanent storage here.
+static PPToken pp_expanded_number_token(Preprocessor* pp, uint64_t value, uint8_t flags)
+{
+    if (value <= 1)
+    {
+        pp_scratch_diagnostic_reserve(pp, 1, 0);
+    }
+    return pp_number_token(pp, value, flags);
 }
 
 // A feature query's answer: a numeric constant, with an L after one past 1 (a date), as clang's feature-like builtins
@@ -7774,11 +7828,15 @@ static PPToken pp_feature_token(Preprocessor* pp, uint64_t value, uint8_t flags)
         result.location = pp_scratch_decimal(pp, value, 'L', &length);
         result.value = result.location + length;
     }
+    else
+    {
+        pp_scratch_diagnostic_reserve(pp, 1, 0);
+    }
     return result;
 }
 
 // A string literal of `bytes`, with quotes and backslashes escaped, spelled in the scratch space.
-static PPToken pp_string_token(Preprocessor* pp, const uint8_t* bytes, uint32_t length, uint8_t flags)
+static PPToken pp_string_token(Preprocessor* pp, const uint8_t* bytes, uint32_t length, uint8_t flags, bool made)
 {
     Scratch scratch = scratch_begin(0);
     uint8_t* text = arena_push(scratch.arena, 2 * (uint64_t)length + 2, 1);
@@ -7805,7 +7863,11 @@ static PPToken pp_string_token(Preprocessor* pp, const uint8_t* bytes, uint32_t 
         }
         text[n] = '"';
         n += 1;
-        result.location = pp_scratch_clean(pp, text, n);
+        if (made)
+        {
+            pp_scratch_diagnostic_reserve(pp, n, 0);
+        }
+        result.location = pp_scratch_in(pp, text, n, true);
         result.value = result.location + n;
         result.origin = pp->history_current;
     }
@@ -8032,7 +8094,9 @@ static bool pp_pragma_string(Preprocessor* pp, PPToken string, uint32_t name_loc
         // Clang lexes the text with a newline after it (prepare_PragmaString), which splices away a `\` that ends it.
         text[n] = '\n';
         n += 1;
-        const uint32_t location = pp_scratch(pp, text, n);
+        // The virtual spelling has a leading space as well as the newline; the lexer reads the space implicitly.
+        const uint32_t scratch_line = pp_scratch_diagnostic_append(pp, text, n, 1);
+        const uint32_t location = pp_scratch_in(pp, text, n, false);
         const uint32_t begin = pp->arguments.count;
         bool comment = false;
         const bool lexed = pp_lex_scratch(pp, location, n, &pp->arguments, 0, &comment) != BUSTER_PP_NONE;
@@ -8045,7 +8109,9 @@ static bool pp_pragma_string(Preprocessor* pp, PPToken string, uint32_t name_loc
             const uint32_t origin = pp_history_generated(pp, PP_GENERATED_PRAGMA, location, name_location, &source, 1);
             if (origin != 0)
             {
-                pp->generated[(origin & BUSTER_PP_ORIGIN_INDEX) - 1].expansion = pp->diagnostic_origin;
+                PPGenerated* generated = &pp->generated[(origin & BUSTER_PP_ORIGIN_INDEX) - 1];
+                generated->expansion = pp->diagnostic_origin;
+                generated->scratch_line = scratch_line;
                 pp_history_fill(pp, &pp->arguments, begin, pp->arguments.count, origin);
             }
         }
@@ -8266,7 +8332,7 @@ static void pp_close_builtin(Preprocessor* pp, bool closed)
     if (!started)
     {
         pp->arguments.count = begin;
-        pp_emit(pp, include ? pp_number_token(pp, value, invocation.name_flags) : pp_feature_token(pp, value, invocation.name_flags));
+        pp_emit(pp, include ? pp_expanded_number_token(pp, value, invocation.name_flags) : pp_feature_token(pp, value, invocation.name_flags));
     }
     pp->history_current = saved_history;
     pp->diagnostic_origin = saved_origin;
@@ -8287,7 +8353,7 @@ static void pp_finish_builtin(Preprocessor* pp)
     pp->arguments.count = capture.arguments_begin;
     // __has_embed's 2 has no L (clang prints its answer as an int).
     const bool numeric = capture.builtin == PP_BUILTIN_HAS_INCLUDE || capture.builtin == PP_BUILTIN_HAS_INCLUDE_NEXT || capture.builtin == PP_BUILTIN_HAS_EMBED;
-    pp_emit(pp, numeric ? pp_number_token(pp, value, capture.flags) : pp_feature_token(pp, value, capture.flags));
+    pp_emit(pp, numeric ? pp_expanded_number_token(pp, value, capture.flags) : pp_feature_token(pp, value, capture.flags));
     pp->history_current = saved_history;
     pp->diagnostic_origin = saved_origin;
 }
@@ -8827,7 +8893,7 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
             pp_presumed(pp, where, &file_name, &file_name_length);
             const char* component = file_name;
             const uint32_t component_length = builtin == PP_BUILTIN_FILE_NAME ? pp_path_file_name(file_name, file_name_length, &component) : file_name_length;
-            pp_emit(pp, pp_string_token(pp, (const uint8_t*)component, component_length, flags));
+            pp_emit(pp, pp_string_token(pp, (const uint8_t*)component, component_length, flags, true));
             break;
         }
         case PP_BUILTIN_BASE_FILE:
@@ -8842,34 +8908,37 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
                 range = pp->ranges[range].parent;
             }
             pp_presumed(pp, at, &file_name, &file_name_length);
-            pp_emit(pp, pp_string_token(pp, (const uint8_t*)file_name, file_name_length, flags));
+            pp_emit(pp, pp_string_token(pp, (const uint8_t*)file_name, file_name_length, flags, true));
             break;
         }
         case PP_BUILTIN_LINE:
-            pp_emit(pp, pp_number_token(pp, pp_presumed(pp, where, &file_name, &file_name_length), flags));
+            pp_emit(pp, pp_expanded_number_token(pp, pp_presumed(pp, where, &file_name, &file_name_length), flags));
             break;
         case PP_BUILTIN_COUNTER:
-            pp_emit(pp, pp_number_token(pp, pp->counter, flags));
+            pp_emit(pp, pp_expanded_number_token(pp, pp->counter, flags));
             pp->counter += 1;
             break;
         case PP_BUILTIN_INCLUDE_LEVEL:
-            pp_emit(pp, pp_number_token(pp, pp->include_depth, flags));
+            pp_emit(pp, pp_expanded_number_token(pp, pp->include_depth, flags));
             break;
         case PP_BUILTIN_FLT_EVAL_METHOD:
             // The translation unit's: under -E, clang's `#pragma clang fp eval_method` doesn't change it.
             pp_eval_method_use(pp, name);
-            pp_emit(pp, pp_number_token(pp, pp->flt_eval_method, flags));
+            pp_emit(pp, pp_expanded_number_token(pp, pp->flt_eval_method, flags));
             break;
         case PP_BUILTIN_DATE:
-            if (pp_unit_time(pp, where))
-            {
-                pp_emit(pp, pp_string_token(pp, (const uint8_t*)pp->date, (uint32_t)strlen(pp->date), flags));
-            }
-            break;
         case PP_BUILTIN_TIME:
             if (pp_unit_time(pp, where))
             {
-                pp_emit(pp, pp_string_token(pp, (const uint8_t*)pp->time, (uint32_t)strlen(pp->time), flags));
+                if (!pp->scratch_diagnostic_time)
+                {
+                    // Clang synthesizes both spellings when either builtin is expanded for the first time.
+                    pp_scratch_diagnostic_reserve(pp, (uint32_t)strlen(pp->date) + 2, 0);
+                    pp_scratch_diagnostic_reserve(pp, (uint32_t)strlen(pp->time) + 2, 0);
+                    pp->scratch_diagnostic_time = true;
+                }
+                const char* time_text = builtin == PP_BUILTIN_DATE ? pp->date : pp->time;
+                pp_emit(pp, pp_string_token(pp, (const uint8_t*)time_text, (uint32_t)strlen(time_text), flags, false));
             }
             break;
         case PP_BUILTIN_TIMESTAMP:
@@ -8900,7 +8969,7 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
             }
             if (valid)
             {
-                pp_emit(pp, pp_string_token(pp, (const uint8_t*)text, (uint32_t)strlen(text), flags));
+                pp_emit(pp, pp_string_token(pp, (const uint8_t*)text, (uint32_t)strlen(text), flags, true));
             }
             break;
         }
@@ -11206,10 +11275,10 @@ static void pp_emit_pragma(Preprocessor* pp, const PPTokens* tokens, uint32_t be
     pp_emit(pp, (PPToken){ .kind = BUSTER_PP_KIND_PRAGMA_END });
 }
 
-// A token spelled in the scratch space: a pragma's '(' and ')', and its strings as clang prints them.
+// Output-only spelling for a pragma's parentheses and strings, after the directive has been handled.
 static PPToken pp_scratch_token(Preprocessor* pp, uint8_t kind, const uint8_t* bytes, uint32_t length, uint8_t flags)
 {
-    const uint32_t location = pp_scratch_clean(pp, bytes, length);
+    const uint32_t location = pp_scratch_in(pp, bytes, length, true);
     const PPToken result = { .kind = kind, .flags = flags, .value = location + length, .location = location };
     return result;
 }
@@ -11640,6 +11709,10 @@ static void pp_pragma_push_pop(Preprocessor* pp, PPPragmaKind kind, const PPToke
     const uint8_t* spelling = 0;
     const uint32_t spelled = valid && buffer != 0 ? pp_spelling(pp, C_TOKEN_STRING_LITERAL, tokens->values[begin + 1], tokens->locations[begin + 1], buffer, &spelling) : 0;
     const IdentId name = spelled >= 2 ? intern_find_or_add(pp->table, spelling + 1, spelled - 2) : 0;
+    if (spelled > 2)
+    {
+        pp_scratch_diagnostic_append(pp, spelling + 1, spelled - 2, 0);
+    }
     scratch_end(scratch);
     if (!valid)
     {
@@ -14921,9 +14994,9 @@ static bool pp_initialize_once(Preprocessor* pp, const PPOptions* options, Inter
         // SOURCE_DATE_EPOCH too, else each file's modification time (pp_expand_builtin).
         if (pp_initialize_time(pp))
         {
-            pp->zero_location = pp_scratch_clean(pp, (const uint8_t*)"0", 1);
-            pp->one_location = pp_scratch_clean(pp, (const uint8_t*)"1", 1);
-            pp->hash_location = pp_scratch_clean(pp, (const uint8_t*)"#", 1);
+            pp->zero_location = pp_scratch_in(pp, (const uint8_t*)"0", 1, true);
+            pp->one_location = pp_scratch_in(pp, (const uint8_t*)"1", 1, true);
+            pp->hash_location = pp_scratch_in(pp, (const uint8_t*)"#", 1, true);
             // The output's keyword kinds: a predefined name that is a keyword in this mode, by id (below 128).
             for (uint32_t id = 0; id < BUSTER_PP_KEYWORD_TABLE; id += 1)
             {
