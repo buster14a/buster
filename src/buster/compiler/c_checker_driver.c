@@ -8908,6 +8908,19 @@ static bool check_driver_dropped_statements(const Parser* parser, const CheckInp
     return result;
 }
 
+// Whether a statement of a statement expression's block (`block`, its `{` at `open`) before the one whose root is `root` is
+// kept, its root, a token of the block's own, not `dropped` (#1844).
+static bool check_driver_statement_expression_kept_before(const Parser* parser, const uint8_t* dropped, uint32_t block, uint32_t open, uint32_t root)
+{
+    const uint32_t start = check_driver_subtree_start(parser, 0, root);
+    bool kept = false;
+    for (uint32_t at = open + 1; at < start; at += 1)
+    {
+        kept |= parser->tree.parents[at] == block && dropped[at] == 0;
+    }
+    return kept;
+}
+
 // Whether clang reads the statement around a statement expression on past the expression's statement ending at
 // `terminator`, which its parser drops (#1844, `dropped` by check_driver_dropped_statements), and how: where that statement
 // is the expression's last and no statement before it is kept, or it is a label's (`l: ;` is kept then), the expression is
@@ -8941,14 +8954,7 @@ static bool check_driver_statement_expression_kept(const Parser* parser, const u
     bool result = false;
     if (member && last == root)
     {
-        // A statement before it is kept where its root, a token of the block's own, isn't dropped.
-        const uint32_t start = check_driver_subtree_start(parser, 0, root);
-        bool kept = false;
-        for (uint32_t at = open + 1; !labelled && at < start; at += 1)
-        {
-            kept |= parser->tree.parents[at] == block && dropped[at] == 0;
-        }
-        result = labelled || !kept;
+        result = labelled || !check_driver_statement_expression_kept_before(parser, dropped, block, open, root);
         *void_value = result;
     }
     else if (member && last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR && dropped[last] == 0)
@@ -8960,9 +8966,9 @@ static bool check_driver_statement_expression_kept(const Parser* parser, const u
     }
     else if (member && last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR && dropped[last] != 0)
     {
-        // A last statement clang drops too, which leaves the expression void (`({ undeclared; missing; })`).
-        bool last_void = false;
-        result = check_driver_statement_expression_kept(parser, dropped, last, &last_void) && last_void;
+        // A last statement clang drops too, which leaves the expression void (`({ undeclared; missing; })`) where no
+        // statement before it is kept, as above.
+        result = !check_driver_statement_expression_kept_before(parser, dropped, block, open, last);
     }
     return result;
 }
