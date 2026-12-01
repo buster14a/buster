@@ -413,6 +413,12 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "[[noreturn(1)]] void g(void);\n[[__noreturn__()]] void g2(void);\n[[maybe_unused()]] int h;\n[[__maybe_unused__(1)]] int h2;\n"
           "[[deprecated()]] int a;\n[[nodiscard()]] int b(void);\n[[_Noreturn(1)]] void e(void);\n[[gnu::noreturn(1)]] void e2(void);\n"
           "int p(int x) { [[fallthrough()]]; return x; }\n" },
+        // clang processes a label's attributes, and checks its redefinition, once it has read the label's statement (#1844):
+        // their errors follow the statement's, an inner label's first.
+        { "label errors after their statements",
+          "int f(int x) {\nl: __attribute__((section(\"s\"))) x = undeclared;\nm: ;\nm: return missing;\n}\n"
+          "int g(int x) {\n[[gnu::section(\"t\")]] a: b: __attribute__((section(\"u\"))) return absent;\n}\n"
+          "int h(int x) {\nL: L: return gone;\n}\n" },
         // A standard attribute's arguments that fail to parse drop it, and clang's parser checks the attribute parsed before it
         // instead, by that one's count, after the arguments' error (#1844); one parsed after a failed one has none before it.
         { "a failed standard attribute's list checks the one before it", "[[deprecated(\"a\"), maybe_unused(missing)]] int y;\n" },

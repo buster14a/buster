@@ -9863,7 +9863,11 @@ is "redefinition of label" at its name, with clang's "previous definition is
 here" at the first (a local label's at its name in the list). First is clang's
 order: it defines a label as its statement completes, so of a label and one
 within its statement (`L: L: ;`, `L: { L: ; }`, `L: M: L: ;`) the inner is the
-definition, which gotos reach, and the outer the redefinition. The
+definition, which gotos reach, and the outer the redefinition. The error is
+given once the label's statement is read, after that statement's errors, as
+clang's ActOnLabelStmt gives it after ParseLabeledStatement reads the
+statement and processes the label's attributes, whose diagnostics come first
+there (#1844, `check_input_label_statement_end`). The
 redefinition is recovered (#1447): clang drops the label and keeps its
 statement, so the unit is read on as a valid one, and a later duplicate case in
 the body is given too. A name that a block's lists declare

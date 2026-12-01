@@ -173,6 +173,22 @@ static bool check_input_declaration_after(const Parser* parser, uint32_t token)
            (kind == PARSE_KIND_IDENTIFIER && parser->tree.roles[token] == PARSE_ROLE_SPECIFIER);
 }
 
+// Where a label's diagnostics after its statement complete (#1844): the end of its statement, from the label's colon,
+// whose subtree holds it (`after` where that is unknown).
+static uint32_t check_input_label_statement_end(const CheckInputReader* reader, uint32_t colon, uint32_t after)
+{
+    const uint32_t count = reader->parser->tokens.count;
+    const uint32_t end = colon < count && reader->ends != NULL ? check_input_loop_statement_end(reader, colon) : after;
+    return end > after ? end : after;
+}
+
+// The order of a label's diagnostics at its statement's end (#1844): an inner label's (a later colon's) first, and within
+// one label its attributes' by their tokens, then its redefinition (`token` BUSTER_CHECK_NONE).
+static uint64_t check_input_label_suborder(const Parser* parser, uint32_t colon, uint32_t token)
+{
+    return ((uint64_t)(parser->tokens.count - colon) << 32) | (token != BUSTER_CHECK_NONE ? (uint64_t)token + 1 : UINT64_C(0xffffffff));
+}
+
 // A label's attributes from `first` to `after` (#147): GNU ones right after a named label's colon, as clang's parser takes
 // every GNU attribute there in C, whatever follows it (a null statement, another statement, a declaration, C23's
 // attributes, which are the next item's), and a statement's before a label's name (`[[x]] l:`), which clang's labeled
@@ -193,9 +209,14 @@ static void check_input_label_attributes(CheckInputReader* reader, uint32_t firs
     // The label's name: before its colon, or after the attributes before it.
     const bool colon = first >= 2 && parser->tokens.kinds[first - 1] == PARSE_KIND_COLON;
     reader->attribute_declaration = colon ? first - 1 : after + 1;
-    // Complete after the lists, before the following label's own checks (including a redefinition).
+    // clang processes a label's attributes once it has read the label's statement (#1844, ParseLabeledStatement's
+    // ProcessDeclAttributeList after ParseStatement): their subjects' diagnostics and refusals complete at the statement's
+    // end, after its own, before the label's redefinition (check_input_label_statement_end), an inner label's first.
+    const uint32_t label_colon = colon ? first - 1 : after + 1;
+    const uint32_t statement_end = check_input_label_statement_end(reader, label_colon, after);
     const uint32_t completion = reader->attribute_completion;
-    reader->attribute_completion = after;
+    const uint32_t sema_reports = reader->output->report_count;
+    reader->attribute_completion = statement_end;
     valid = valid && check_input_attribute_subjects(reader, attributes, BUSTER_CHECK_SUBJECT_LABEL, 0, first, BUSTER_CHECK_NONE);
     reader->attribute_completion = completion;
     reader->attribute_declaration = 0;
@@ -207,6 +228,12 @@ static void check_input_label_attributes(CheckInputReader* reader, uint32_t firs
         {
             check_input_report(reader, attribute->first, CHECK_INPUT_LABEL_ATTRIBUTE);
         }
+    }
+    for (uint32_t r = sema_reports; r < reader->output->report_count; r += 1)
+    {
+        CheckInputReport* report = reader->output->reports + r;
+        report->completion = report->completion < statement_end ? statement_end : report->completion;
+        report->suborder = report->suborder == 0 ? check_input_label_suborder(parser, label_colon, report->token) : report->suborder;
     }
     // An unused (or maybe_unused) attribute marks the label used for -Wunused-label (#2264): recorded at its colon.
     bool unused = false;
@@ -5210,6 +5237,10 @@ static __attribute__((always_inline)) void check_input_controls_range(CheckInput
                                 {
                                     reader->output->reports[before].note_token = local != BUSTER_CHECK_NONE ? scope : nested ? name_token : old_name;
                                     reader->output->reports[before].note_kind = CHECK_INPUT_NOTE_PREVIOUS_DEFINITION;
+                                    // At its statement's end, after its attributes' (#1844: clang's ActOnLabelStmt).
+                                    const uint32_t redefined = nested ? old : token;
+                                    reader->output->reports[before].completion = check_input_label_statement_end(reader, redefined, redefined + 1);
+                                    reader->output->reports[before].suborder = check_input_label_suborder(parser, redefined, BUSTER_CHECK_NONE);
                                     check_input_recover_reports(reader, before);
                                 }
                             }
