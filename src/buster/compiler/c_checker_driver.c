@@ -7799,6 +7799,8 @@ enum
     CHECK_DRIVER_EDIT_STATIC_VALUE = 8,
     // A rejected condition that contains a statement expression. It can carry earlier statements.
     CHECK_DRIVER_EDIT_CONDITION_VALUE = 9,
+    // A for increment can carry the same earlier statements, but stays empty when none are retained.
+    CHECK_DRIVER_EDIT_INCREMENT_VALUE = 10,
 };
 
 static bool check_driver_initializer_replacement(uint8_t edit)
@@ -7875,9 +7877,12 @@ static uint8_t check_driver_view_edit(const uint8_t* edits, const uint8_t* casts
     const uint32_t value = edit == CHECK_DRIVER_EDIT_STATIC_VALUE ? token :
                            edit == CHECK_DRIVER_EDIT_KEEP && token + 1 < count && edits[token + 1] == CHECK_DRIVER_EDIT_STATIC_VALUE ?
                            token + 1 : count;
-    const bool condition = edit == CHECK_DRIVER_EDIT_CONDITION_VALUE && (casts == NULL || (casts[token] & CHECK_DRIVER_CAST_TAIL) == 0);
+    const bool compound = edit == CHECK_DRIVER_EDIT_CONDITION_VALUE || edit == CHECK_DRIVER_EDIT_INCREMENT_VALUE;
+    const bool empty = compound && (casts == NULL || (casts[token] & CHECK_DRIVER_CAST_TAIL) == 0);
+    const uint8_t replacement = edit == CHECK_DRIVER_EDIT_INCREMENT_VALUE ?
+                                empty ? CHECK_DRIVER_EDIT_DROP : CHECK_DRIVER_EDIT_CONDITION_VALUE : empty ? CHECK_DRIVER_EDIT_VALUE : edit;
     return value < count && (casts == NULL || (casts[value] & CHECK_DRIVER_CAST_TAIL) == 0) ? CHECK_DRIVER_EDIT_DROP :
-           condition ? CHECK_DRIVER_EDIT_VALUE : edit;
+           replacement;
 }
 
 static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Parser* original, const uint8_t* edits, const uint8_t* casts, const uint32_t* owners, Arena* output,
@@ -8779,10 +8784,11 @@ static bool check_driver_edit_site(CheckDriverEditor* editor, uint32_t token)
         else if (role == PARSE_ROLE_CLOSE_FOR)
         {
             // The increment: after the header's second `;`, the init and condition clauses' own terminators.
+            // Its value is discarded, but earlier complete statements in its compounds still need their diagnostics.
             const uint32_t open = check_driver_child_before(parser, at, PARSE_ROLE_OPEN_FOR, 0, at);
             const uint32_t clause = open != BUSTER_CHECK_NONE ? check_driver_child_before(parser, at, PARSE_ROLE_TERMINATOR, open, at) : BUSTER_CHECK_NONE;
             valid = clause != BUSTER_CHECK_NONE && open != BUSTER_CHECK_NONE && open < clause && clause < token && token < at && clause + 1 < at &&
-                    check_driver_edit_apply(editor, clause + 1, at - 1, CHECK_DRIVER_EDIT_DROP);
+                    check_driver_edit_apply(editor, clause + 1, at - 1, CHECK_DRIVER_EDIT_INCREMENT_VALUE);
             done = true;
         }
         else if (at >= count || role == PARSE_ROLE_CLOSE_BODY || role == PARSE_ROLE_CLOSE_BLOCK || role == PARSE_ROLE_CLOSE_CASE ||
@@ -8860,7 +8866,7 @@ struct CheckDriverOperandSpans
     uint32_t* condition_begins;
 };
 
-// Index the edited initializers and conditions once. The parser's subtree columns let their readers
+// Index the edited initializers, conditions and increments once. The parser's subtree columns let their readers
 // test membership and find complete siblings without walking the ancestors of every token.
 static bool check_driver_operand_spans(const Parser* parser, const uint8_t* edits, bool conditions, CheckDriverOperandSpans* spans, Arena* scratch)
 {
@@ -8886,7 +8892,7 @@ static bool check_driver_operand_spans(const Parser* parser, const uint8_t* edit
         }
         for (uint32_t token = 0; token < count; token += 1)
         {
-            const bool condition = conditions && edits[token] == CHECK_DRIVER_EDIT_CONDITION_VALUE;
+            const bool condition = conditions && (edits[token] == CHECK_DRIVER_EDIT_CONDITION_VALUE || edits[token] == CHECK_DRIVER_EDIT_INCREMENT_VALUE);
             if (condition || check_driver_initializer_replacement(edits[token]))
             {
                 const uint32_t first = token;
@@ -9003,7 +9009,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
     const uint32_t count = parser->tokens.count;
     const uint64_t mark = scratch->length;
     CheckDriverOperandSpans spans = { 0 };
-    const bool replaced_condition = memchr(edits, CHECK_DRIVER_EDIT_CONDITION_VALUE, count) != NULL;
+    const bool replaced_condition = memchr(edits, CHECK_DRIVER_EDIT_CONDITION_VALUE, count) != NULL || memchr(edits, CHECK_DRIVER_EDIT_INCREMENT_VALUE, count) != NULL;
     bool condition_operands = false;
     for (uint32_t token = 0; replaced_condition && !condition_operands && token + 1 < count; token += 64)
     {
@@ -9038,6 +9044,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         while (climbing)
         {
             while (valid && parser->tree.roles[node] != PARSE_ROLE_TERMINATOR && parser->tree.roles[node] != PARSE_ROLE_CLOSE_CONDITION &&
+                   parser->tree.roles[node] != PARSE_ROLE_CLOSE_FOR &&
                    !(parser->tokens.kinds[node] == PARSE_KIND_EQUAL && owners[node] < count))
             {
                 valid = depth < CHECK_DRIVER_OPERAND_DEPTH && (node == token || check_driver_operand_path_role(parser->tree.roles[node], parser->tokens.kinds[node]));
@@ -9073,7 +9080,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         const bool indexed_initializer = kept_equal && check_driver_initializer_replacement(edits[node + 1]);
         const uint32_t condition_begin = valid && spans.condition_begins != NULL ? spans.condition_begins[node] : BUSTER_CHECK_NONE;
         const bool condition = condition_begin < count && value_count != 0;
-        valid = valid && (parser->tree.roles[node] != PARSE_ROLE_CLOSE_CONDITION || condition);
+        valid = valid && ((parser->tree.roles[node] != PARSE_ROLE_CLOSE_CONDITION && parser->tree.roles[node] != PARSE_ROLE_CLOSE_FOR) || condition);
         valid = valid && (!initializer || ((indexed_initializer && indexed) || (automatic_arithmetic && node + 1 < count &&
                        (replaced || (edits[node] == CHECK_DRIVER_EDIT_DROP && edits[node + 1] == CHECK_DRIVER_EDIT_DROP)))));
         uint32_t run_last = node + 1;
@@ -9800,7 +9807,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             const uint32_t from = view.to_original[token];
             // (A replacement takes the mask of the token before it, but a left-out declaration's `;`, which is at file
             // scope: after a masked body, that would mask a token outside every body.)
-            const bool empty = from == BUSTER_CHECK_NONE && view.parser.tokens.kinds[token] == PARSE_KIND_SEMI;
+            const bool empty = from == BUSTER_CHECK_NONE && view.parser.tokens.kinds[token] == PARSE_KIND_SEMI && view.parser.tree.parents[token] == BUSTER_PARSE_ROOT;
             view_mask[token] = from != BUSTER_CHECK_NONE ? mask[from] : token != 0 && !empty ? view_mask[token - 1] : 0;
         }
         view_mask[view.parser.tokens.count] = 0;
@@ -15748,11 +15755,12 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     }
                     original_pragmas_printed = true;
                     uint32_t unread_literals = tokens;
-                    if (ready && !quiet && !parse_failed && !repairing && !prefix_only && checking == recovered && input.report_count != 0 &&
+                    if (ready && !parse_failed && !repairing && !prefix_only && checking == recovered && input.report_count != 0 &&
                         input.walk_end != 0 && input.walk_end < tokens && !pp->fatal)
                     {
                         // The literals past where the reader's error stopped it (#1447): clang's literal parsers diagnose them as
-                        // they do the unchecked rest of a failed parse.
+                        // they do the unchecked rest of a failed parse. Their hard errors remain under -w; each warning's
+                        // own severity mapping already applies that policy.
                         unread_literals = check_driver_unread_literals(checking, pp, &input, scratch);
                     }
                     if (input_valid && dump && !prefix_only)

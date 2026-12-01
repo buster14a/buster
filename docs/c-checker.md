@@ -2405,8 +2405,12 @@ errors too. After a checker error that stops the reader, the literals it
 left unread are scanned as a failed parse's rest is
 (`check_driver_unread_literals`, from `CheckInput.walk_end` and past the last
 report's token): their errors and warnings, which clang's literal parsers give
-whatever came before. The unit's other semantic diagnostics still end there
-(semantic error recovery).
+whatever came before. This scan also runs under `-w`: warning policy suppresses
+warnings without hiding hard escape or numeric-literal errors in the unread
+suffix. The `unread-*` runtime fixtures in `tests/driver/hex_escape_recovery/`
+cover file scope, function bodies, concatenated literals, macro expansion notes,
+warning promotion and suppression, and preservation of rejected outputs.
+The unit's other semantic diagnostics still follow semantic error recovery.
 
 An ordinary character constant of more than one character
 (`CheckLiteral.characters`) has clang's warnings at it
@@ -6213,6 +6217,11 @@ to clang's error limit's cut (the error after `-ferror-limit`'s, the first with
 `-Wfatal-errors`), past which clang gives nothing: counted in the bodies that
 hold a known error (each at least one; an error's tokens may be several), the
 bodies after the one that brings them past the limit are left out whole, and
+synthetic statement terminators inside those bodies inherit that mask. Only a
+file-scope placeholder for a dropped declaration stays unmasked. This keeps a
+later rejected body from invalidating the recovery view and hiding warnings
+before the first fatal error. The runtime fixtures in
+`tests/checker/fatal-recovery/` check that boundary against Clang.
 `BUSTER_CHECK_DRIVER_REJECTED_ROUNDS` (4) more readings find what the body
 that holds it, or file scope after it, still hides; past them the unit's
 warnings aren't given. Without a limit (`-ferror-limit=0`) the rounds go on
@@ -6852,10 +6861,15 @@ The later phases are left:
   diagnostics use the written type, indexed once over the declarator tree when
   a warning needs it.
   A statement expression under an evaluated operator of a condition
-  (`if (({ x = x; s.b; }) + 1)`) keeps its earlier statements in their lexical
+  (`if (({ x = x; s.b; }) + 1)`) or a `for` increment
+  (`for (; x; ({ x = x; s.b; }))`) keeps its earlier statements in their lexical
   blocks. The view checks them before an unknown integer value takes the place
-  of the condition. The edited condition and the retained statements are
-  indexed once for all its errors. Unevaluated `sizeof` operands and the special
+  of the rejected expression. The edited expression and the retained statements
+  are indexed once for all its errors. An increment with no complete statements
+  to retain stays empty, so recovery creates no discarded-value warning. The
+  `tests/checker/for-increment-recovery/` catalog checks nested scopes, typedefs,
+  sibling failures, macro locations, quiet controls and accepted increments.
+  Unevaluated `sizeof` operands and the special
   argument rules of `__builtin_choose_expr` have separate recovery boundaries.
   A file-scope const initializer outside this expression recovery is left out alone,
   so the declaration stays bound with an unknown value (`const int c;`), as
