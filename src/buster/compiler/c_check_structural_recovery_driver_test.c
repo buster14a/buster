@@ -305,6 +305,34 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "    if (x = 3) x = 0;\n"
         "    return x << 40;\n"
         "}\n",
+        // The enclosing condition can be ill-typed after a statement expression fails. Retain complete
+        // earlier statements and their types without asking the other operator to accept the replacement.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "typedef long T;\n"
+        "int f(int x, unsigned u, int *p)\n"
+        "{\n"
+        "    if (p == ({ printf(\"%d\", 1.5); s.b; })) return 1;\n"
+        "    while (x && ({ x = x; x < u; s.b; })) x++;\n"
+        "    switch (({ x = x; s.b; }) | 1) { case 1: break; }\n"
+        "    do { x++; } while (!({ x = x; s.b; }));\n"
+        "    for (int i = 0; i && ({ x = x; s.b; }); ++i) {}\n"
+        "    if (({ T t = x; ({ typedef short T; T u = t; u = u; s.b; }); }) + 1) return 2;\n"
+        "    return x;\n"
+        "}\n",
+        // More than one failing expression can share a condition. The earlier independent member error
+        // leaves the later compound available. Valid formats and self-assignment of a volatile object stay quiet.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "int f(int x, int y)\n"
+        "{\n"
+        "    if (s.a1 || ({ x = x; s.b; })) return 1;\n"
+        "    if (({ x = x; s.b; }) + ({ y = y; s.c; })) return 2;\n"
+        "    if (x && ({ int t = printf(\"%d\", x); volatile int v = t; v = v; s.b; })) return 3;\n"
+        "    if (sizeof(({ x = x; s.b; })) + 1) return 4;\n"
+        "    if (s.b + 1) return 5;\n"
+        "    return x + y;\n"
+        "}\n",
         // A left-out initializer's complete operands (#1447): an automatic arithmetic or enumeration object's, kept as
         // `= ((void)(A), ..., -*__func__)`, a const one's and a for clause's too, and a statement expression's earlier
         // expression statements. The warnings clang gives as a full expression completes (-Wsign-compare here) aren't a

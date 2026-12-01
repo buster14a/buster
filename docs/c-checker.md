@@ -6828,8 +6828,12 @@ The later phases are left:
   its enclosing declarations remain available in the view. Self-assignment
   diagnostics use the written type, indexed once over the declarator tree when
   a warning needs it.
-  A statement expression under another operator of a condition
-  (`if (({ x = x; s.b; }) + 1)`) is replaced with the whole condition.
+  A statement expression under an evaluated operator of a condition
+  (`if (({ x = x; s.b; }) + 1)`) keeps its earlier statements in their lexical
+  blocks. The view checks them before an unknown integer value takes the place
+  of the condition. The edited condition and the retained statements are
+  indexed once for all its errors. Unevaluated `sizeof` operands and the special
+  argument rules of `__builtin_choose_expr` have separate recovery boundaries.
   A file-scope const initializer outside this expression recovery is left out alone,
   so the declaration stays bound with an unknown value (`const int c;`), as
   clang's stays valid, and the bodies that use it keep their warnings
