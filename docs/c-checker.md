@@ -12048,7 +12048,8 @@ arguments against the function. The checker now gives these as clang does.
     with the rest of the list and declaration. A function chunk's lists
     are read with the prototype's names still in scope. Evaluated attributes
     within a record or immediately after its closing brace can see fields
-    the tag walk has already declared. Type-query operands and nested enum
+    the tag walk has already declared, including fields injected from
+    anonymous members. Type-query operands and nested enum
     bodies hide the containing record's fields. A struct or union tag rejects
     `mode` before the handler checks whether its argument is an identifier.
     The reading gives up,

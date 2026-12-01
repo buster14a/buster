@@ -1755,6 +1755,10 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "struct S { int N; void (*f)(void) __attribute__((cpu_specific(-N))); };\n",
         "union U { int N; int v : 3 __attribute__((mode(~N))); };\n",
         "struct S { struct { int N; }; int v __attribute__((mode((N)))); };\n",
+        "struct S { union { struct { int n; }; }; int a __attribute__((mode(-n))); int b __attribute__((mode(sizeof n))); };\n",
+        "struct S { struct { int n; } const; int a __attribute__((mode(-n))); };\n",
+        "struct S { struct { union { int n; }; } field; int a __attribute__((mode(-n))); };\n",
+        "struct S { union { int n; }; }; struct T { int a __attribute__((mode(-n))); };\n",
         "void f(void) { struct S { int N; struct { int v __attribute__((mode(1 ? N : 2))); } i; }; }\n",
         // Every name declared, a member's, a parameter's in a function type, a label's, a predeclared type's and a
         // builtin's argument: the handler's error.
