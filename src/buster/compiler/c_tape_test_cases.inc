@@ -259,6 +259,18 @@
           "}\n",
     },
     {
+        .name = "an object's address as a _Bool in a static initializer",
+        .argument = 5,
+        .expected = INT64_C(6),
+        .source =
+          "static long s;\n"
+          "static const _Bool b = (_Bool)&s;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x + b + s;\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

@@ -1936,7 +1936,9 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     {
         const TapeValue* const binding = cc->bindings + cc->data[cc->pos];
         const uint32_t binding_kind = binding->kind;
-        if (binding_kind != TAPE_VALUE_LOCAL && binding_kind != TAPE_VALUE_GLOBAL && binding_kind != TAPE_VALUE_IMM)
+        // (An object another module may define, or a thread's, has its type here too, #3820.)
+        if (binding_kind != TAPE_VALUE_LOCAL && binding_kind != TAPE_VALUE_GLOBAL && binding_kind != TAPE_VALUE_GLOBAL_GOT && binding_kind != TAPE_VALUE_TLS &&
+            binding_kind != TAPE_VALUE_IMM)
         {
             tape_cc_bail(cc, "sizeof of a name that isn't an object, inside a type's constant");
         }

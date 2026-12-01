@@ -690,6 +690,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "_Alignas",
     },
     {
+        .name = "a weak symbol's address as a _Bool in a static initializer, which isn't a constant",
+        .source = "extern long w __attribute__((weak));\n_Bool b = (_Bool)&w;\nlong run(long x)\n{\n    return x + b;\n}\n",
+        .reason = "isn't a constant",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

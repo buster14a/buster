@@ -1535,6 +1535,13 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
             {
                 v->imm = v->imm != 0;
             }
+            else if (__builtin_expect(cc->constant != 0, 0) && kind == TAPE_VALUE_ADDR_GLOBAL && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) == 0)
+            {
+                // A constant expression's address of a symbol that isn't weak, as a _Bool: 1, an arithmetic constant a
+                // static initializer takes (#3820).
+                v->kind = TAPE_VALUE_IMM;
+                v->imm = 1;
+            }
             else
             {
                 tape_cc_to_flags(cc, v, from);
