@@ -37,7 +37,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `rerun / setup failures re-run once` | `tools/ci/rerun.c`, `tools/ci/rerun.sh` | [ci](ci.md#setup-failures-re-run-once) |
 | `measure-compile, --time-stages` | `c_check_clock.c` | [compile-time](compile-time.md) |
 | `allcore counted, sampled, table, compare` (the all-core gauge) | `tools/allcore/allcore.c` | [all-core](all-core.md) |
-| `test-c-testsuite, test-sqlite, test-sqlite-testfixture` | `c_testsuite.c`, `sqlite_test.c`, `sqlite_testfixture.c` | [c-testsuite](c-testsuite.md) |
+| `test-c-testsuite, test-sqlite, test-sqlite-testfixture, test-raddebugger` | `c_testsuite.c`, `sqlite_test.c`, `sqlite_testfixture.c`, `raddebugger_test.c` | [c-testsuite](c-testsuite.md) |
 | `dco status, audit, compose` | `tools/dco/dco.c` | [dco](dco.md) |
 | `test-dataflow, benchmark-dataflow` | `dataflow.c` | [dataflow](dataflow.md) |
 | `test-debug, benchmark-debug` | `debug.c` | [debug](debug.md) |

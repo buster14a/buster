@@ -337,6 +337,8 @@ The programs were run against `build.sh`'s clang 23.1 build of the same commit, 
 that PDB, and `raddbg --bin`'s conversions are byte for byte clang's; `raddbg`'s window under Xvfb is clang's, pixel
 for pixel. (`radbin --dump`'s text differs from run to run in clang's build too.) The record, with its scripts, is
 [tape-raddebugger-3743-2026-11-30](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-raddebugger-3743-2026-11-30).
+Since #3880 every correctness row does the same but the window, with `-g`: `test-raddebugger` builds the five units by
+the path and by clang and compares the eight runs ([its guide](commands/c-testsuite.md#the-rad-debuggers-programs-3880)).
 
 What the units take on the 9700X, whole processes on one core (a unit's bytes are the files it enters, each once;
 [the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29/small-units/long-double)

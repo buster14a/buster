@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-# Network-free tests of the 9700X's verified caches (#1207): cached-download.sh, fetch-c-testsuite.sh and
-# fetch-sqlite.sh (#146) and fetch-performance.sh (#2629), through a hit, a miss and a corrupted entry each, and tree-manifest.sh, through a
-# tree changed in each way it can be.
+# Network-free tests of the 9700X's verified caches (#1207): cached-download.sh, fetch-c-testsuite.sh,
+# fetch-sqlite.sh (#146), fetch-raddebugger.sh (#3880) and fetch-performance.sh (#2629), through a hit, a miss and a
+# corrupted entry each, and tree-manifest.sh, through a tree changed in each way it can be.
 set -euo pipefail
 root=$(pwd)
 work=$(mktemp -d)
@@ -95,6 +95,41 @@ if bash tools/ci/fetch-sqlite.sh "$work/sqlite-4" 2> /dev/null; then
 fi
 unset BUSTER_SQLITE_URL BUSTER_SQLITE_COMMIT
 
+# fetch-raddebugger.sh (#3880): the same, for the RAD Debugger's tree, which must hold the five units test-raddebugger
+# builds and the blake3 assembly they link.
+upstream="$work/raddebugger-upstream"
+git init -q -b main "$upstream"
+rad_files=(raddbg/raddbg_main.c radbin/radbin_main.c raddbg_server/raddbg_server_main.c linker/lnk.c metagen/metagen_main.c
+    third_party/blake3/blake3_avx512_x86-64_unix.S)
+for file in "${rad_files[@]}"; do
+    mkdir -p "$upstream/src/$(dirname "$file")"
+    printf 'int unit;\n' > "$upstream/src/$file"
+done
+git -C "$upstream" add -A
+git -C "$upstream" -c user.name=t -c user.email=t@example.com commit -q -m tree
+git -C "$upstream" config uploadpack.allowAnySHA1InWant true
+pinned=$(git -C "$upstream" rev-parse HEAD)
+export BUSTER_RADDEBUGGER_URL="file://$upstream" BUSTER_RADDEBUGGER_COMMIT="$pinned"
+bash tools/ci/fetch-raddebugger.sh "$work/raddebugger-1"
+test "$(git -C "$work/raddebugger-1" rev-parse HEAD)" = "$pinned" || fail 'the RAD Debugger checkout is the pinned commit'
+git -C "$BUSTER_CI_CACHE/raddebugger.git" cat-file -e "refs/pinned/$pinned^{commit}" || fail 'the RAD Debugger mirror keeps the commit'
+mv "$upstream" "$upstream.moved"
+bash tools/ci/fetch-raddebugger.sh "$work/raddebugger-2"
+cmp "$work/raddebugger-2/src/linker/lnk.c" "$upstream.moved/src/linker/lnk.c" || fail 'the RAD Debugger mirror serves the commit without the upstream'
+mv "$upstream.moved" "$upstream"
+find "$BUSTER_CI_CACHE/raddebugger.git/objects" -type f -name '*.pack' -exec sh -c 'chmod u+w "$1" && printf garbage > "$1"' _ {} \;
+find "$BUSTER_CI_CACHE/raddebugger.git/objects" -type f ! -name '*.pack' ! -name '*.idx' ! -path '*/info/*' -exec sh -c 'chmod u+w "$1" && printf garbage > "$1"' _ {} \;
+bash tools/ci/fetch-raddebugger.sh "$work/raddebugger-3" 2> "$work/log"
+test "$(git -C "$work/raddebugger-3" rev-parse HEAD)" = "$pinned" || fail 'a corrupted RAD Debugger mirror is fetched again'
+git -C "$work/raddebugger-3" fsck --no-progress > /dev/null 2>&1 || fail 'the RAD Debugger checkout is intact'
+git -C "$upstream" rm -q src/linker/lnk.c
+git -C "$upstream" -c user.name=t -c user.email=t@example.com commit -q -m other
+export BUSTER_RADDEBUGGER_COMMIT="$(git -C "$upstream" rev-parse HEAD)"
+if bash tools/ci/fetch-raddebugger.sh "$work/raddebugger-4" 2> /dev/null; then
+    fail 'a RAD Debugger tree without one of its units was accepted'
+fi
+unset BUSTER_RADDEBUGGER_URL BUSTER_RADDEBUGGER_COMMIT
+
 # fetch-performance.sh (#2629): a pinned commit's directory alone, through the mirror, which keeps each commit it was
 # asked for; the same commit again without the upstream; a corrupted mirror fetched again; and refusals.
 upstream="$work/performance-upstream"
@@ -166,4 +201,4 @@ printf 'library\n' > "$tree/lib/libclang-cpp.so"
 bash tools/ci/tree-manifest.sh check "$tree" || fail 'the restored tree matches again'
 
 cd "$root"
-printf 'caches: downloads, c-testsuite, SQLite and buster-performance mirrors and tree manifests through hits, misses, corruption and changes checked\n'
+printf 'caches: downloads, c-testsuite, SQLite, RAD Debugger and buster-performance mirrors and tree manifests through hits, misses, corruption and changes checked\n'

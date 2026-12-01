@@ -4,8 +4,8 @@
 #
 # The hosted jobs' external inputs besides the release inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the
 # apt packages setup-hosted.sh installs, the frozen corpus
-# (fetch-corpus.sh), c-testsuite's and SQLite's pinned commits (fetch-c-testsuite.sh, fetch-sqlite.sh), and Lua's release
-# archive (this script's lua command). The
+# (fetch-corpus.sh), c-testsuite's, SQLite's and the RAD Debugger's pinned commits (fetch-c-testsuite.sh,
+# fetch-sqlite.sh, fetch-raddebugger.sh), and Lua's release archive (this script's lua command). The
 # preparation job acquires them once per run into a bundle, ROOT, which every hosted job then reads with no network:
 #
 #   ROOT/apt/MANIFEST, ROOT/apt/*.deb  The .debs that apt-get --download-only fetched for the package list on this
@@ -45,10 +45,12 @@ format='buster-hosted-apt 2'
 # tools/ci/setup-hosted.sh's packages. The bundle holds what this runner image lacks of their closure, so it is the
 # image's: its cache key names the image. No valgrind: nothing hosted has run it since the scalar host went (#2924), and
 # its libc6-dbg pins the image's libc6 exactly, which dropped merge-queue candidates during an image rollout (#2974).
-packages=(gcc g++ binutils libc6-dev gdb tcc zstd linux-perf qemu-user libzstd-dev libxml2-dev zlib1g-dev tcl8.6-dev)
+# pkg-config and the development packages after tcl8.6-dev are the RAD Debugger's Linux build's (its build.sh's list,
+# test-raddebugger's raddbg; tools/ci/raddebugger-packages.sh pins their versions, #3880).
+packages=(gcc g++ binutils libc6-dev gdb tcc zstd linux-perf qemu-user libzstd-dev libxml2-dev zlib1g-dev tcl8.6-dev pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev libegl-dev)
 # The inputs under ROOT/ci, each acquired and checked by its own script, and the scripts whose contents pin them.
-ci_inputs=(corpus c-testsuite sqlite lua)
-ci_scripts=(fetch-corpus.sh fetch-c-testsuite.sh fetch-sqlite.sh cached-download.sh hosted-offline.sh)
+ci_inputs=(corpus c-testsuite sqlite raddebugger lua)
+ci_scripts=(fetch-corpus.sh fetch-c-testsuite.sh fetch-sqlite.sh fetch-raddebugger.sh cached-download.sh hosted-offline.sh)
 # The pause before a failed acquisition's next attempt, times the attempt's number: 20 and 40 s. The fixtures set it
 # to 0.
 retry_seconds=${BUSTER_HOSTED_RETRY_SECONDS:-20}
@@ -428,6 +430,8 @@ run_ci_input()
             BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/fetch-c-testsuite.sh" "$scratch/c-testsuite" ;;
         sqlite)
             BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/fetch-sqlite.sh" "$scratch/sqlite" ;;
+        raddebugger)
+            BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/fetch-raddebugger.sh" "$scratch/raddebugger" ;;
         lua)
             BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/hosted-offline.sh" lua "$scratch/lua" ;;
     esac > "$scratch.log" 2>&1
