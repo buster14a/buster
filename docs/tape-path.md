@@ -415,6 +415,57 @@ written by the tape path.
 SQLite's wall-time difference was 0.006 ms. Independent five-run medians showed 0.27% fewer instructions
 on SQLite, and the 9700X job's three-run command set the new reference at 162,615,308. [All timings, compiler identities and replay commands](https://github.com/buster14a/buster-performance/tree/69b2d6b4555399796d1b970155fb0dd0db8052eb/docs/measurements/tape-rad-9700x-2026-12-01/byte-initializers)
 
+### Static tables' entries (#3743)
+
+Zydis, which `raddbg_main.c` includes, is 11.9 MB of C, 94% of it the rows of static tables whose members are
+bit-fields: 1.45 M tokens. Once the hexadecimal assets were out of the way it was the unit's largest single cost,
+with `tape_cc_constant`, `tape_cc_init_store` and `tape_cc_initializer` at 16% of its user cycles. A profile of the
+9700X's found three things in an entry's way:
+
+- **The expression's engine, for one token.** Most entries are one token before a `,` or a `}`: an integer
+  constant, a number with a suffix or past an `int`, or an enumerator's name. Each went through `tape_cc_constant`,
+  which enters the engine, has it push one operand and leaves. `tape_cc_constant_token` reads such an entry's value
+  where it stands. Beyond the value, all the engine does for a lone operand is clear the last operation's shape
+  (`TapeCC.last`), which the store's checks read, so the token's way clears it too. Its first version didn't, and an
+  entry took the shape of the one before it: a `0` for a pointer after a `-16` left the path as a 0 an operation
+  made. Any other entry is the engine's, as before.
+- **A unit read back through the stack.** A bit-field's unit was copied into a word of the stack by its size,
+  changed and copied back. A copy of a size known only at run time is written in pieces, and the word's load after
+  it waits for them to retire; a row fills one unit field after field. 61% of `tape_cc_init_store`'s samples were
+  on the instruction after that load. The unit is read and written by its own size's load and store now.
+- **Every constant sent to the cold check.** A bit-field's class has no range to test a constant against, so each
+  one was sent to `tape_cc_conversion_check`. A constant that isn't negative, leaves a signed field its sign bit and
+  has no address's truth behind it (`0 && &x` is such a constant, and a `_Bool`'s field warns of it) is one that
+  check asks nothing of (`tape_cc_bitfield_plain`); every other constant goes to it as before.
+
+Both shortcuts must leave every verdict and every byte as they were. The record's `tables_fuzz.py` writes random
+tables (rows of bit-fields, integers, floating members and pointers; entries of one token and of operations, in any
+order; scalars declared together) and compiles each with the tree before and the tree after, with `-w` and without:
+the reason for leaving, the exit status, what is printed and the object must be the same. 10,000 units are; the
+two mistakes above and three more faults, planted one at a time, each differ within 600.
+
+Eight placements of each tree, five rounds of whole processes on CPU 2
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-tables-3743-2026-12-01)):
+
+| | before | after | |
+| --- | ---: | ---: | ---: |
+| `raddbg_main.c`, a process | 85.55 ms | 79.94 ms | -6.6% |
+| its user cycles | 394.6 M | 363.7 M | -7.8% |
+| its instructions | 1,487.7 M | 1,339.2 M | -10.0% |
+| its mispredicted branches | 2,416 K | 2,284 K | -5.5% |
+| the other four units' user cycles | 360.0 M | 359.5 M | -0.1% |
+| `sqlite3.c`'s user cycles | 68.46 M | 68.32 M | -0.2% |
+
+The five units' objects and `sqlite3.c`'s are the same bytes, and `sqlite3.c` takes 162,854 K instructions for
+162,977 K. (The sweep's machine had few huge pages at hand, so its times are longer than those of the default
+placement's fifteen rounds minutes before it: the kernel had 79 M cycles of `raddbg_main.c`'s compile in the sweep
+and 52 M there. At the default placement the unit read 80.25 ms before and 74.44 ms after, and the five units
+together 156.4 and 150.5.)
+
+Left to the engine: 31 thousand entries that are an `|` of enumerators (Zydis's attribute masks), and the
+strings and `sizeof`s of RAD's own generated tables. An `|` folded outside the engine would have to repeat its
+precedence and shape rules, which the strictness checks read.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
