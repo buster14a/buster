@@ -766,19 +766,19 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an enum tag that isn't one defined enum's",
     },
     {
-        .name = "the address of a packed record's member (-Waddress-of-packed-member)",
+        .name = "the address of a packed record's member as a long* (-Waddress-of-packed-member)",
         .source = "struct __attribute__((packed)) P { char c; long v; };\nstruct P p;\nlong run(long x)\n{\n    long* q = &(p.v);\n    return x + *q;\n}\n",
-        .reason = "-Waddress-of-packed-member",
+        .reason = "aren't compatible",
     },
     {
-        .name = "the address of a packed member, through a pointer (-Waddress-of-packed-member)",
-        .source = "struct S { char c; long v __attribute__((packed)); };\nlong run(long x)\n{\n    struct S s = { 1, 2 };\n    struct S* p = &s;\n    return x + *&p->v;\n}\n",
-        .reason = "-Waddress-of-packed-member",
+        .name = "the address of a packed member, through a pointer, as a long* (-Waddress-of-packed-member)",
+        .source = "struct S { char c; long v __attribute__((packed)); };\nlong run(long x)\n{\n    struct S s = { 1, 2 };\n    struct S* p = &s;\n    long* q = &p->v;\n    return x + *q;\n}\n",
+        .reason = "aren't compatible",
     },
     {
-        .name = "the address of a member of a record packed after its body, as a short* (-Waddress-of-packed-member)",
-        .source = "struct P { int a; int b; } __attribute__((packed));\nstruct P p;\nlong run(long x)\n{\n    short* q = (short*)&p.b;\n    return x + *q;\n}\n",
-        .reason = "-Waddress-of-packed-member",
+        .name = "the address of a member of a record packed after its body, passed as an int* (-Waddress-of-packed-member)",
+        .source = "struct P { int a; int b; } __attribute__((packed));\nstruct P p;\nstatic long get(int* q)\n{\n    return *q;\n}\nlong run(long x)\n{\n    return x + get(&p.b);\n}\n",
+        .reason = "aren't compatible",
     },
     {
         .name = "a local declared twice in one block (clang's redefinition)",

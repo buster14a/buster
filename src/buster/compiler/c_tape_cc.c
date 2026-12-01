@@ -512,7 +512,7 @@ static void tape_cc_init_designate(TapeCC* cc, TapeInitFrame* frames, uint32_t* 
     {
         TapeInitFrame* const f = frames + *depth - 1u;
         const TapeType* const record = cc->types + (f->type >> BUSTER_TAPE_TYPE_SHIFT);
-        const TapeMemberSlot* const slot = f->is_array ? NULL : tape_cc_member_find_any(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, name);
+        const TapeMemberSlot* const slot = f->is_array ? NULL : tape_cc_member_find(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, name);
         uint32_t index = record->count;
         if (slot != NULL)
         {
@@ -524,7 +524,7 @@ static void tape_cc_init_designate(TapeCC* cc, TapeInitFrame* frames, uint32_t* 
             for (uint32_t m = 0; m < record->count && index == record->count; m += 1)
             {
                 const TapeMember* const member = cc->members + record->first + m;
-                if (member->name == 0 && tape_cc_class(cc, member->type) == TAPE_CLASS_RECORD && tape_cc_member_find_any(cc, member->type >> BUSTER_TAPE_TYPE_SHIFT, name) != NULL)
+                if (member->name == 0 && tape_cc_class(cc, member->type) == TAPE_CLASS_RECORD && tape_cc_member_find(cc, member->type >> BUSTER_TAPE_TYPE_SHIFT, name) != NULL)
                 {
                     index = m;
                 }
@@ -2616,7 +2616,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 copy.size = (copy.size + wanted_align - 1u) & ~(wanted_align - 1u);
                 copy.abi = copy.size > 16u ? BUSTER_TAPE_ABI_MEMORY : copy.abi;
                 const uint32_t aligned = tape_cc_type_new(cc, copy, TAPE_CLASS_RECORD);
-                tape_cc_members_flatten(cc, (aligned >> BUSTER_TAPE_TYPE_SHIFT) | ((cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_PACKED) != 0 ? BUSTER_TAPE_MEMBER_PACKED : 0u), type, 0);
+                tape_cc_members_flatten(cc, aligned >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_PACKED) != 0);
                 type = aligned | (type & BUSTER_TAPE_TYPE_CONST);
             }
             else if (wanted_align > tape_cc_align(cc, type) && cls != TAPE_CLASS_UNSUPPORTED)

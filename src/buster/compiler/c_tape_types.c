@@ -496,14 +496,6 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
     return result;
 }
 
-// A record's member by name, a packed record's too (BUSTER_TAPE_MEMBER_PACKED), or NULL: for the paths that aren't a
-// member access's (a designator's, offsetof's).
-static const TapeMemberSlot* tape_cc_member_find_any(const TapeCC* cc, uint32_t record, uint32_t name)
-{
-    const TapeMemberSlot* const member = tape_cc_member_find(cc, record, name);
-    return member != NULL ? member : tape_cc_member_find(cc, record | BUSTER_TAPE_MEMBER_PACKED, name);
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Attributes.
 
@@ -2077,7 +2069,7 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
             {
                 type = tape_cc_pointee(cc, type);
             }
-            const TapeMemberSlot* const member = tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_class(cc, type) == TAPE_CLASS_RECORD ? tape_cc_member_find_any(cc, type >> BUSTER_TAPE_TYPE_SHIFT, cc->data[cc->pos]) : NULL;
+            const TapeMemberSlot* const member = tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_class(cc, type) == TAPE_CLASS_RECORD ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, cc->data[cc->pos]) : NULL;
             if (member == NULL)
             {
                 tape_cc_bail(cc, "a member the record doesn't have");
@@ -2193,7 +2185,7 @@ static int64_t tape_cc_offsetof(TapeCC* cc, uint32_t type, uint32_t* variable, u
         }
         if (more)
         {
-            const TapeMemberSlot* const member = tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_class(cc, type) == TAPE_CLASS_RECORD ? tape_cc_member_find_any(cc, type >> BUSTER_TAPE_TYPE_SHIFT, cc->data[cc->pos]) : NULL;
+            const TapeMemberSlot* const member = tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_class(cc, type) == TAPE_CLASS_RECORD ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, cc->data[cc->pos]) : NULL;
             if (member == NULL || tape_cc_class(cc, member->type) == TAPE_CLASS_BITFIELD)
             {
                 tape_cc_bail(cc, "offsetof of something that isn't a member");
@@ -3355,9 +3347,29 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
     return abi;
 }
 
-// A packed attribute after a record's body (#3820): its members, keyed as a record's that isn't packed when they were
-// declared, are keyed again as a packed record's (BUSTER_TAPE_MEMBER_PACKED). Each old slot keeps its place in its
-// chain under a name no member has (0). An anonymous record's members leave.
+// What a member access of a packed record's member, or of a packed member, is (#3820): a scalar whose type wants more
+// alignment than packing gives is a copy of its type, the same class, size and alignment under a handle of its own.
+// Every operation on the value goes by its class, as on the type's; `&` of it is a pointer to the copy, which no
+// pointer of the type is compatible with, so storing it in an `int*`, passing it or returning it leaves as clang's
+// -Waddress-of-packed-member does, and a cast to a pointer to bytes or void, which clang takes as said on purpose,
+// doesn't. The record's own members (its layout, initializers, -g's entries) keep the type: only the lookup's slot has
+// the copy, so a member access costs what it did. (Narrower than clang: a record, an array or a pointer member, the
+// address compared, in sizeof's operand or cast to another aligned pointer.)
+static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view(TapeCC* cc, uint32_t type)
+{
+    const uint32_t cls = tape_cc_class(cc, type);
+    uint32_t view = type;
+    if ((type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_align(cc, type) > 1u && cls != TAPE_CLASS_RECORD && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_BITFIELD &&
+        cls != TAPE_CLASS_FUNCTION)
+    {
+        const uint32_t copy = tape_cc_type_new(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT], cls);
+        view = copy == BUSTER_TAPE_T_UNSUPPORTED ? type : copy | (type & BUSTER_TAPE_TYPE_CONST);
+    }
+    return view;
+}
+
+// A packed attribute after a record's body (#3820): its members' slots take their packed views (tape_cc_packed_view).
+// An anonymous record's members leave.
 static __attribute__((noinline, cold)) void tape_cc_members_packed_after(TapeCC* cc, uint32_t record, const TapeMember* members, uint32_t count)
 {
     for (uint32_t m = 0; m < count && cc->bail == NULL; m += 1)
@@ -3371,9 +3383,7 @@ static __attribute__((noinline, cold)) void tape_cc_members_packed_after(TapeCC*
             }
             else
             {
-                const TapeMemberSlot moved = *slot;
-                slot->name = 0;
-                tape_cc_member_insert(cc, record | BUSTER_TAPE_MEMBER_PACKED, moved.name, moved.type, moved.offset);
+                slot->type = tape_cc_packed_view(cc, slot->type);
             }
         }
         else if (tape_cc_class(cc, members[m].type) == TAPE_CLASS_RECORD)
@@ -3383,8 +3393,9 @@ static __attribute__((noinline, cold)) void tape_cc_members_packed_after(TapeCC*
     }
 }
 
-// An anonymous record member's members become the outer record's by name, at their offsets from its start.
-static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonymous_type, uint32_t offset)
+// An anonymous record member's members become the outer record's by name, at their offsets from its start (a packed
+// record's as their packed views, tape_cc_packed_view).
+static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonymous_type, uint32_t offset, bool packed)
 {
     uint32_t stack_types[8];
     uint32_t stack_offsets[8];
@@ -3408,7 +3419,7 @@ static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonym
             stack_next[depth] += 1;
             if (member->name != 0)
             {
-                tape_cc_member_insert(cc, record, member->name, member->type, stack_offsets[depth] + member->offset);
+                tape_cc_member_insert(cc, record, member->name, packed ? tape_cc_packed_view(cc, member->type) : member->type, stack_offsets[depth] + member->offset);
             }
             else if (tape_cc_class(cc, member->type) == TAPE_CLASS_RECORD)
             {
@@ -3944,14 +3955,13 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     {
                         align = wanted;
                     }
-                    // A packed record's members, and a packed member, are keyed apart (BUSTER_TAPE_MEMBER_PACKED). A packed
-                    // member's alignment is 1, or its aligned attribute's (#3820); a packed bit-field or anonymous record
-                    // leaves.
-                    uint32_t member_key = (f->type >> BUSTER_TAPE_TYPE_SHIFT) | (f->packed ? BUSTER_TAPE_MEMBER_PACKED : 0u);
+                    // A packed member's alignment is 1, or its aligned attribute's (#3820); its slot, as a packed record's
+                    // members' are, is its packed view (tape_cc_packed_view). A packed bit-field or anonymous record leaves.
+                    bool packed_member = f->packed != 0;
                     if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_PACKED) != 0)
                     {
                         align = wanted > 1u ? wanted : 1u;
-                        member_key |= BUSTER_TAPE_MEMBER_PACKED;
+                        packed_member = true;
                         if (tape_cc_peek(cc, 0) == TAPE_COLON || declarator.name == 0)
                         {
                             tape_cc_bail(cc, "a packed bit-field or anonymous member");
@@ -4042,18 +4052,18 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                         // (A packed record is memory's where a member isn't at a multiple of its type's alignment,
                         // as clang classes it; one whose members all are keeps their classes. A long double makes
                         // its record memory's here: tape_cc_record_x87 looks again at the record's end.)
-                        if (cls == TAPE_CLASS_UNSUPPORTED || ((member_key & BUSTER_TAPE_MEMBER_PACKED) != 0 && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &f->abi, type, offset))
+                        if (cls == TAPE_CLASS_UNSUPPORTED || (packed_member && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &f->abi, type, offset))
                         {
                             f->memory = 1;
                         }
                     }
                     if (declarator.name == 0 && tape_cc_class(cc, type) == TAPE_CLASS_RECORD)
                     {
-                        tape_cc_members_flatten(cc, member_key, type, offset);
+                        tape_cc_members_flatten(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, type, offset, packed_member);
                     }
                     else if (declarator.name != 0)
                     {
-                        tape_cc_member_insert(cc, member_key, declarator.name, type, offset);
+                        tape_cc_member_insert(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, declarator.name, __builtin_expect(packed_member, 0) ? tape_cc_packed_view(cc, type) : type, offset);
                     }
                     if (staged >= BUSTER_TAPE_RECORD_STAGE)
                     {

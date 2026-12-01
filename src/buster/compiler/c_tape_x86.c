@@ -276,10 +276,6 @@ struct TapeMemberSlot
     uint32_t offset;       // from the record's start, an anonymous member's members included
 };
 
-// A packed record's members are keyed by its base index with this bit (#3820): a member access's lookup misses them,
-// and its cold path (tape_cc_member_packed) finds them and looks for the `&` clang questions there.
-#define BUSTER_TAPE_MEMBER_PACKED 0x80000000u
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Values. An operand of an expression is 16 bytes, written and copied whole. It describes where the value is, and
 // code is made for it as late as its use allows: an object named in the source stays a memory operand until an

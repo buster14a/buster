@@ -613,13 +613,16 @@ is one test where the code is hot, without a branch inside, and a cold function 
   the placeholder (`tape_cc_enum_forward`, cold). The definition gives the file-scope typedefs of the placeholder the
   enum's type, and with `-g` their entries the enum's (`tape_cc_enum_complete`). A block's definition of such a tag
   leaves.
-- **Packed members' addresses** (`-Waddress-of-packed-member`): a packed record's members, and a member with its own
-  packed attribute (laid out at alignment 1, or its aligned attribute's), are keyed apart in the members' table
-  (`BUSTER_TAPE_MEMBER_PACKED`), so a member access's lookup misses them and its cold path finds them
-  (`tape_cc_member_packed`). There, `&` waiting for the operand (through parentheses) of a member whose type wants
-  more alignment leaves, unless a cast to an integer or to a pointer to bytes or void waits for the address, as clang
-  takes it. Wider than clang: a subscript of such a member, and the address made `void*` without a cast. A record packed
-  after its body has its members keyed again; one with an anonymous member leaves, as does a packed bit-field member.
+- **Packed members' addresses** (`-Waddress-of-packed-member`): a member with its own packed attribute is laid out at
+  alignment 1, or its aligned attribute's. A packed record's members, and such a member, have in the lookup's slot a
+  packed view of their type where it is a scalar that wants more alignment: a copy of the type, of the same class, size
+  and alignment, under a handle of its own (`tape_cc_packed_view`, cold); the record's own members keep the type. A
+  member access finds them as any other, at no cost, and `&` of one is a pointer to the copy, which no pointer of the
+  type is compatible with: stored as an `int*`, passed or returned, it leaves as clang's warning does, while a cast to
+  an integer or to a pointer to bytes or void, or a conversion to `void*`, which clang takes as said on purpose,
+  doesn't. A record packed after its body gives its members' slots their views; one with an anonymous member leaves, as
+  does a packed bit-field member. Narrower than clang: a record, an array or a pointer member, and the address
+  compared, in sizeof's operand or cast to another aligned pointer.
 - **Packed bit-fields at a record's end**: a packed bit-field whose unit (4 or 8 bytes, placed from the record's
   start) would pass its record's end keeps the unit's bytes that are in the record (TapeType.count: 3, or 5 to 7) and
   is read and written in an 8-byte unit's code as two overlapping loads and stores of 2 or 4 bytes
