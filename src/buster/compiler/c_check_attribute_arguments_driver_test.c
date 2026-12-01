@@ -1650,6 +1650,16 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "int v __attribute__((mode(sizeof \\\n  y))); int w = missing;\n",
         "int v = \\\ny; int w = \\\n  z;\n",
         "#define CAT(a, b) a##b\nint v __attribute__((mode(sizeof CAT(y, z))));\n",
+        "int v __attribute__((mode(sizeof y + z), aligned(3))); int q = missing;\n",
+        "int v __attribute__((mode(sizeof y++))); int q = missing;\n",
+        "int x; int v __attribute__((mode(sizeof x++))); int q = missing;\n",
+        "int v [[gnu::mode(sizeof y + z)]]; int q = missing;\n",
+        "int v __attribute__((mode((__auto_type)y))); int q = missing;\n",
+        "int v [[gnu::mode((__auto_type)y)]]; int q = missing;\n",
+        "int v = sizeof(int __attribute__((mode(sizeof y)))); int q = missing;\n",
+        "int y; int v = sizeof(int __attribute__((mode(sizeof y))));\n",
+        "int v = sizeof(int __attribute__((mode(QI))));\n",
+        "void g(void) { int v __attribute__((cleanup((int)y + z))); int q = missing; }\n",
         "int v __attribute__((__mode__((int)y)));\n",
         "int v __attribute__((mode(sizeof y), aligned(3)));\n",
         "int v __attribute__((mode(sizeof y))); int w = \"s\";\n",
@@ -1826,7 +1836,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
     }
     // The shapes check_input_attribute_undeclared gives up on where clang's error isn't the handler's either (#1447),
     // frozen as main gives them: a name in a record's braces or in the GNU lists right after its `}` (a member's, to
-    // clang, or none), a C23 attribute's `[[` or `__auto_type` in a type name, and a paste's name;
+    // clang, or none), a C23 attribute's `[[` in a type name, and a paste's name;
     // an invalid C23-spelled expression argument (`-1 y`); and the declaration's later arguments after one the reading gave up on (a name clang's typo
     // correction may correct, a builtin's, an abstract declarator's parentheses that hold more than `*`s), whose error
     // clang gives first, or after one that starts with an identifier but is more (clang's "expected ')'").
@@ -1845,7 +1855,6 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
           "1:52: error: 'mode' attribute requires an identifier\n1:63: error: invalid or unsupported declaration\n" },
         { "struct S { int N; void (*f)(void) __attribute__((cleanup(-N))); };\n", "1:50: error: invalid or unsupported declaration\n" },
         { "int v __attribute__((mode((int [[gnu::aligned(4)]])y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
-        { "int v __attribute__((mode((__auto_type)y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
     };
     for (uint32_t unit = 0; unit < BUSTER_ARRAY_LENGTH(frozen); unit += 1)
     {
