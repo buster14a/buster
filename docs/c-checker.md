@@ -12300,6 +12300,15 @@ arguments against the function. The checker now gives these as clang does.
     A GNU declaration attribute on a type name reads these operands
     before it issues the type-placement warning.
 
+    The library lookup limitation above has a file-scope exception. The
+    bounded declaration reader can introduce a catalogued C library
+    function while reading an attribute's operand, including
+    `mode(sizeof printf)`. It uses the ordinary implicit declaration and
+    header-note diagnostics. A disabled library name uses ordinary lookup.
+    Library declarations introduced inside function bodies follow their
+    existing source-order linkage rules. The ordering between parser
+    diagnostics and handlers in mixed attribute lists remains incomplete.
+
     The attribute reader shares the ordered typo budget. In expression
     operands of identifier arguments, a correction to a visible value
     retains its declaration note and lets the handler run. A keyword or

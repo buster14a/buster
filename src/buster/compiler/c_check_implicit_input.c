@@ -42,7 +42,7 @@ static bool check_input_library_enabled(const BuiltinIntrinsicInfo* info, const 
 // The only newly scanned list is the explicitly supplied disabling names, on a missing library name alone. Ordinary
 // operands reuse the intrinsic adapter's deduplicated name cache. Source-order binding itself cannot be reordered.
 // Always inlined (#880), as profile-guided builds do; hot caller: check_input_resolve_range.
-static inline __attribute__((always_inline)) void check_input_implicit_function(CheckInputReader* reader, uint32_t token)
+static inline __attribute__((always_inline)) void check_input_implicit_function_known(CheckInputReader* reader, uint32_t token, const BuiltinIntrinsicInfo* known)
 {
     const Parser* parser = reader->parser;
     const uint32_t name = parser->tokens.names[token];
@@ -52,7 +52,7 @@ static inline __attribute__((always_inline)) void check_input_implicit_function(
     const bool explicit_builtin = intern_length(reader->pp->table, name) >= 10 && memcmp(intern_bytes(reader->pp->table, name), "__builtin_", 10) == 0;
     if (missing)
     {
-        const BuiltinIntrinsicInfo* info = check_input_implicit_info(reader, name);
+        const BuiltinIntrinsicInfo* info = known != NULL ? known : check_input_implicit_info(reader, name);
         const bool library_name = !explicit_builtin && info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL;
         const bool eligible = library_name && check_input_library_enabled(info, &reader->pp->options);
         // The intrinsic prototype becomes available when the translation unit first defines FILE. Declaration
@@ -188,4 +188,9 @@ static inline __attribute__((always_inline)) void check_input_implicit_function(
             }
         }
     }
+}
+
+static inline __attribute__((always_inline)) void check_input_implicit_function(CheckInputReader* reader, uint32_t token)
+{
+    check_input_implicit_function_known(reader, token, NULL);
 }
