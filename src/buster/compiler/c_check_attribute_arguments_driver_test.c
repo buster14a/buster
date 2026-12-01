@@ -2011,6 +2011,7 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "__attribute__((no_builtin(\"printf\"), always_inline, target(\"default\"))) int f(void);\nint g = missing;\n", NULL },
         { "int f(void) __attribute__((no_builtin(\"memcpy\"), weakref(\"x\")));\n", NULL },
         { "int f(void) __attribute__((weakref(\"x\"), no_builtin(\"memcpy\")));\n", NULL },
+        { "int f(void) __attribute__((no_builtin(\"memcpy\"), weakref(\"x\"), target(\"default\")));\n", NULL },
         { "int f(void) __attribute__((no_builtin(1)));\nint g = missing;\n", NULL },
         { "__attribute__((no_builtin(\"strlen\"))) int f(const char *s) { return __builtin_strlen(s) == 3; }\n"
           "int main(void) { return !f(\"abc\"); }\n", NULL },

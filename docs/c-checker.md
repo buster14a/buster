@@ -5000,10 +5000,13 @@ What the lowering covers past scalars (#145's programs):
   fixture compares full diagnostic streams under both language modes,
   warning/error-limit policies, both readers and deferred bodies, including
   preservation of an existing output on rejection. The checker also diagnoses
-  a weakref with external linkage, in a block, without a target or on a typedef. A static variable's
-  alias or weakref is no tentative definition, and an alias, ifunc or weakref
-  target defines its entity for later redeclarations, functions' and
-  variables'. A variable's alias right after a tentative definition (the
+  a weakref with external linkage, in a block, without a target or on a typedef.
+  The external-linkage check uses the effective linkage, then drops the
+  weakref and its alias from the rejected declarator. Later source sees its
+  ordinary declaration and the other attributes. A static variable's alias or
+  weakref is no tentative definition, and an alias, ifunc or weakref target
+  defines its entity for later redeclarations, functions' and variables'. A
+  variable's alias right after a tentative definition (the
   previous declaration one, as clang's `getActingDefinition` requires) is
   clang's "alias definition of 'w' after tentative definition" at its name,
   with "previous definition is here" at the last one

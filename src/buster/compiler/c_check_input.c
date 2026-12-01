@@ -13925,15 +13925,6 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                                       (!is_typedef && !function && !file && is_static) || loader != NULL) &&
                                      !global_register;
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_DEFINED, defines);
-                // A function's or variable's alias, ifunc or weakref target defines it (#147).
-                const bool alias_definition = !is_typedef && check_input_attribute_alias_definition(attributes);
-                // A block-scope alias changes the linked entity's definition history outside this body. A deferred
-                // lane cannot publish that change in source order, so let the serial reader handle the unit.
-                check_input_lane_refuse(reader, reader->lane && alias_definition, "a body's alias changes its linked entity's definition history");
-                reader->definition_origins[name] = check_input_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_DEFINED) || alias_definition ? name + 1 : 0;
-                // A static variable's alias or weakref is its definition, not a tentative one: it has no storage of its own.
-                check_input_set_bit(reader->output->declaration_bits, name, BUSTER_CHECK_BITS_TENTATIVE, !is_typedef && !function && file && storage != C_NAME_EXTERN && !global_register && !initialized && !alias_definition &&
-                                    loader == NULL);
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_STATIC, !is_typedef && (is_static || function || storage == C_NAME_EXTERN || reader->function_result == 0));
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_REGISTER, storage == C_NAME_REGISTER);
                 check_input_set_bit(reader->output->declaration_bits, name, BUSTER_CHECK_BITS_THREAD_LOCAL, thread_local);
@@ -13980,22 +13971,21 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // GNU's weak attribute needs external linkage (#147). A redeclaration of an already defined linked
                 // entity is different: clang drops a new attribute before checking its linkage. The binding walk later
                 // diagnoses and drops it (check_input_attribute_late). Do not use a shadowed local as that entity.
-                // GNU's weakref attribute needs internal linkage: clang's error at the attribute, after its others
-                // (checkAttributesAfterMerging).
+                // Clang's checkAttributesAfterMerging drops an external weakref and its alias. Its declaration stays
+                // available to later lookup, with the remaining attributes and an ordinary address.
+                const CheckInputAttribute* external_weakref = NULL;
                 for (uint32_t a = 0; reader->weak_attributes && attributes != 0 && a < attributes->count; a += 1)
                 {
                     CheckInputAttribute* attribute = attributes->records + a;
                     attribute->ignored |= attribute->kind == CHECK_ATTRIBUTE_WEAK && is_typedef;
-                    const bool weak_address = !attribute->ignored && (attribute->kind == CHECK_ATTRIBUTE_WEAK || attribute->kind == CHECK_ATTRIBUTE_WEAKREF ||
+                    const bool weakref = !attribute->ignored && attribute->kind == CHECK_ATTRIBUTE_WEAKREF;
+                    const bool external = weakref && check_input_linkage(reader->declaration_bits, name) != 1;
+                    external_weakref = external && external_weakref == NULL ? attribute : external_weakref;
+                    const bool weak_address = !attribute->ignored && (attribute->kind == CHECK_ATTRIBUTE_WEAK || (weakref && !external) ||
                                                                        attribute->kind == CHECK_ATTRIBUTE_WEAK_IMPORT);
                     if (weak_address)
                     {
                         check_input_note_weak_name(reader, parser->tokens.names[name], name);
-                    }
-                    if (valid && attribute->kind == CHECK_ATTRIBUTE_WEAKREF && !attribute->ignored && check_input_linkage(reader->declaration_bits, name) != 1)
-                    {
-                        check_input_attribute_after_handlers(reader, attributes, attribute, CHECK_INPUT_WEAKREF_LINKAGE, name, attribute_handler_end);
-                        valid = false;
                     }
                     if (attribute->kind == CHECK_ATTRIBUTE_WEAK && !attribute->ignored && check_input_linkage(reader->declaration_bits, name) != 2)
                     {
@@ -14011,6 +14001,25 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                         }
                     }
                 }
+                if (valid && external_weakref != NULL)
+                {
+                    valid = check_input_attribute_after_handlers(reader, attributes, external_weakref, CHECK_INPUT_WEAKREF_LINKAGE, name, attribute_handler_end);
+                    if (valid)
+                    {
+                        attributes = check_input_attribute_drop_weakref(reader, attributes, attributes == common_attributes);
+                        valid = attributes != NULL;
+                        check_input_set_attributes_at(reader->output, name, attributes);
+                    }
+                }
+                // A function's or variable's retained alias, ifunc or weakref target defines it (#147).
+                const bool alias_definition = !is_typedef && check_input_attribute_alias_definition(attributes);
+                // A block-scope alias changes the linked entity's definition history outside this body. A deferred
+                // lane cannot publish that change in source order, so let the serial reader handle the unit.
+                check_input_lane_refuse(reader, reader->lane && alias_definition, "a body's alias changes its linked entity's definition history");
+                reader->definition_origins[name] = check_input_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_DEFINED) || alias_definition ? name + 1 : 0;
+                // A static variable's alias or weakref is its definition, not a tentative one: it has no storage of its own.
+                check_input_set_bit(reader->output->declaration_bits, name, BUSTER_CHECK_BITS_TENTATIVE, !is_typedef && !function && file && storage != C_NAME_EXTERN && !global_register && !initialized && !alias_definition &&
+                                    loader == NULL);
                 if (function && kind == PARSE_KIND_L_BRACE)
                 {
                     reader->parameter_vla_begin = vla_begin;

@@ -81,3 +81,9 @@ pragma-only-overload	pragma-only-overload.c	-	pragma-only function overloads ret
 pragma-only-ambiguous	pragma-only-ambiguous.c	rejected	pragma-only mixed lookup is ambiguous and identical pending clones contribute one candidate
 pragma-only-source-order	pragma-only-source-order.c	rejected	a forward pragma does not expose the name until its target is declared
 pragma-only-prototype	pragma-only-prototype.c	rejected	a pragma-only function has the cloned prototype and its diagnostic points to the pragma
+external-weakref-function	external-weakref-function.c	rejected	a discarded weakref keeps the function type and permits a later definition
+external-weakref-object	external-weakref-object.c	rejected	a discarded weakref also drops an explicitly written alias
+external-weakref-shared	external-weakref-shared.c	rejected	each external declarator diagnoses the shared weakref while an internal one retains it
+external-weakref-address	external-weakref-address.c	rejected	a discarded weakref leaves the function address strong and its declaration visible
+external-weakref-late-checks	external-weakref-late-checks.c	rejected	the weakref linkage error precedes the no_builtin error and the reader continues
+internal-weakref-inherited	internal-weakref-inherited.c	-	an extern redeclaration retains the internal linkage and valid weakref of its entity
