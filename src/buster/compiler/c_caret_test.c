@@ -4,14 +4,14 @@
 // test-carets (#2376): clang's caret display (pp_diagnostic_snippet), compared whole with clang's own. Each case of the
 // catalog, tests/carets/catalog.tsv (runtime data, #2053), is a file and the options to compile it with; this
 // executable and clang run that command line alike, carets on as both have them by default, and their exit statuses
-// and standard errors must be the same, byte for byte, apart from scratch-space allocation line numbers (see below).
+// and standard errors must be the same, byte for byte. Unless flagged `scratch-lines`, cases normalize scratch-space allocation line numbers.
 // A case flagged `prefix` is a command line both refuse for its
 // options, where ours prints its usage text after the error clang prints alone: clang's text must start ours.
 // Included by main.c in the driver's unit, which runs the command.
 //
 // The catalog's first line is `buster-fixtures v1 carets`. Each later line not starting with '#' is a case, five
 // tab-separated fields: ID, unique, of letters, digits, '.', '_' and '-'; FILE, in the catalog's directory, of the same
-// characters; FLAGS, `-` or `prefix`; OPTIONS, the arguments before the file, separated by single spaces; and NAME, what
+// characters; FLAGS, `-`, `prefix` or `scratch-lines`; OPTIONS, arguments before the file separated by single spaces; and NAME, what
 // the case checks. Every .c file in the directory must be some case's (a header is an input of the cases that include
 // it). A missing or malformed catalog, a missing file, a repeated ID or an empty catalog fails the run.
 
@@ -185,7 +185,7 @@ static void caret_test_report(const char* id, const char* name, char* const* arg
 }
 
 // One case: whether ours and clang's runs agree. `options` is the OPTIONS field, which the arguments point into.
-static bool caret_test_case(const char* clang, const char* directory, const char* id, const char* file, bool prefix, char* options, const char* name, uint32_t* shown)
+static bool caret_test_case(const char* clang, const char* directory, const char* id, const char* file, const char* flags, char* options, const char* name, uint32_t* shown)
 {
     char path[PATH_MAX];
     const int written = snprintf(path, sizeof(path), "%s/%s", directory, file);
@@ -212,8 +212,12 @@ static bool caret_test_case(const char* clang, const char* directory, const char
         CaretTestRun theirs = caret_test_run(arguments);
         arguments[0] = "/proc/self/exe";
         CaretTestRun ours = caret_test_run(arguments);
-        caret_test_normalize_scratch(&theirs);
-        caret_test_normalize_scratch(&ours);
+        if (strcmp(flags, "scratch-lines") != 0)
+        {
+            caret_test_normalize_scratch(&theirs);
+            caret_test_normalize_scratch(&ours);
+        }
+        const bool prefix = strcmp(flags, "prefix") == 0;
         const bool ran = theirs.status >= 0 && ours.status >= 0 && theirs.errors != NULL && ours.errors != NULL;
         const bool texts = ran && (prefix ? ours.length >= theirs.length && memcmp(ours.errors, theirs.errors, theirs.length) == 0 :
                                             ours.length == theirs.length && memcmp(ours.errors, theirs.errors, ours.length) == 0);
@@ -321,7 +325,7 @@ static int run_caret_tests(int argc, char** argv)
             }
             char needle[256];
             const int needed = count == 5 ? snprintf(needle, sizeof(needle), "\n%s\n", fields[0]) : -1;
-            const bool flags = count == 5 && (strcmp(fields[2], "-") == 0 || strcmp(fields[2], "prefix") == 0);
+            const bool flags = count == 5 && (strcmp(fields[2], "-") == 0 || strcmp(fields[2], "prefix") == 0 || strcmp(fields[2], "scratch-lines") == 0);
             read = flags && strchr(fields[4], '\t') == NULL && fields[4][0] != 0 && fields[3][0] != 0 && caret_test_word(fields[0]) && caret_test_word(fields[1]) &&
                    needed > 0 && (uint64_t)needed < sizeof(needle) && strstr(ids, needle) == NULL;
             if (read)
@@ -329,7 +333,7 @@ static int run_caret_tests(int argc, char** argv)
                 ids_length += (uint64_t)snprintf(ids + ids_length, length + 2 - ids_length, "%s\n", fields[0]);
                 files_length += (uint64_t)snprintf(files + files_length, length + 2 - files_length, "%s\n", fields[1]);
                 cases += 1;
-                differ += caret_test_case(clang, directory, fields[0], fields[1], strcmp(fields[2], "prefix") == 0, fields[3], fields[4], &shown) ? 0 : 1;
+                differ += caret_test_case(clang, directory, fields[0], fields[1], fields[2], fields[3], fields[4], &shown) ? 0 : 1;
             }
             else
             {

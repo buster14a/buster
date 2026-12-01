@@ -12117,10 +12117,9 @@ arguments against the function. The checker now gives these as clang does.
       an array type with a grouped pointer `[[gnu::mode(sizeof(int (*)[y]))]]`;
     - a C23 attribute's `[[`, whose names aren't uses and whose own errors
       clang may give first, or `__auto_type`, which clang refuses in a type
-      name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`;
-    - a name spelled by a paste, such as `mode(sizeof CAT(y, z))`.
-      Clang numbers its scratch space's lines from its earlier spellings.
+      name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`.
 
+    Pasted operands retain the expansion notes and virtual scratch line.
     The name's diagnostic uses its lexed start. An adjacent line splice
     begins the token at the backslash. Whitespace after a splice leaves
     the caret on the identifier's physical line.

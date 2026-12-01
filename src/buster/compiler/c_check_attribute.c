@@ -1314,14 +1314,12 @@ static bool check_input_attribute_record_scope(CheckInputReader* reader, uint32_
     return reader->attribute_scopes == NULL || token >= count || (reader->attribute_scopes[token] & 1) != 0;
 }
 
-// Pasted names still lack Clang's scratch space line in the macro note.
+// Attribute recovery needs an output token with a source location for the primary and macro notes.
 static bool check_input_attribute_misplaced(CheckInputReader* reader, uint32_t token)
 {
     const Preprocessor* pp = reader->pp;
     const uint32_t source = token < reader->parser->tokens.count ? parse_source_index(&reader->parser->tokens, token) : BUSTER_PP_NONE;
-    const uint32_t location = pp != NULL && source < pp->output.count && pp->output.locations != NULL ? pp->output.locations[source] : 0;
-    const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
-    return range == BUSTER_PP_NONE || pp->ranges[range].file == BUSTER_PP_NONE;
+    return pp == NULL || source >= pp->output.count || pp->output.locations == NULL || pp->output.locations[source] == 0;
 }
 
 // The first name that names nothing in an attribute's argument from `first` to `end` that clang's parser reads as an

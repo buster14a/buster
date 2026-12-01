@@ -53,6 +53,7 @@ struct PPDiagnosticSource
     uint32_t column;
     // The generated spelling's beginning, and the space Clang prepends to a destringized _Pragma.
     uint32_t scratch;
+    uint32_t scratch_line;
     bool pragma;
 };
 
