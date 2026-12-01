@@ -2072,7 +2072,7 @@ static bool check_constant_type_builtin_prepare(CheckConstantInput* input, uint3
 
 // Attribute syntax is scanned once, without evaluating its operands. Each group is an explicit dependency job:
 // normal expressions complete it at the group's postorder close; raw attribute tokens complete it inside out.
-static bool check_constant_attribute_prepare(CheckConstantInput* input, uint32_t owner, uint32_t* cursor)
+static bool check_constant_attribute_prepare(CheckConstantInput* input, uint32_t owner, uint32_t* cursor, bool type_specifiers)
 {
     CheckInputReader* reader = input->reader;
     const uint32_t first = *cursor;
@@ -2089,7 +2089,7 @@ static bool check_constant_attribute_prepare(CheckConstantInput* input, uint32_t
                 .owner = owner,
                 .publish = !input->cached && check_input_attributes_at(reader->output, owner) == 0,
             };
-            valid = check_input_attributes(reader, cursor, input->end, &job->parsed);
+            valid = check_input_attributes_in_place(reader, cursor, input->end, &job->parsed, type_specifiers);
         }
         if (valid)
         {
@@ -2132,13 +2132,13 @@ static bool check_constant_tag_prepare(CheckConstantInput* input, uint32_t token
     CheckInputReader* reader = input->reader;
     const Parser* parser = reader->parser;
     uint32_t cursor = token + 1;
-    bool valid = check_constant_attribute_prepare(input, token, &cursor);
+    bool valid = check_constant_attribute_prepare(input, token, &cursor, false);
     if (valid && cursor < input->end && parser->tokens.kinds[cursor] == PARSE_KIND_IDENTIFIER)
     {
         input->attribute_syntax[cursor - input->first] = true;
         cursor += 1;
     }
-    valid = valid && check_constant_attribute_prepare(input, token, &cursor);
+    valid = valid && check_constant_attribute_prepare(input, token, &cursor, false);
     if (valid)
     {
         input->tag_next[token - input->first] = input->tag_finishes[cursor - input->first];
@@ -2700,7 +2700,7 @@ static bool check_constant_bind(CheckConstantInput* input, bool type_name)
         if (input->syntax[index] && check_input_attribute_starts(parser, token, input->end))
         {
             uint32_t after = token;
-            valid = check_constant_attribute_prepare(input, token, &after);
+            valid = check_constant_attribute_prepare(input, token, &after, false);
             if (valid)
             {
                 input->attribute_starts[index]->publish = false;
@@ -5160,7 +5160,18 @@ static bool check_constant_raw_bind(CheckConstantInput* input, bool type_name)
         if (input->syntax[index] && check_input_attribute_starts(parser, token, input->end))
         {
             uint32_t after = token;
-            valid = check_constant_attribute_prepare(input, token, &after);
+            // Inside a proven type range the raw tokens do not carry the full parser's type-specifier roles.
+            // A list immediately after a builtin or typedef specifier belongs to that type.
+            uint32_t prefix = token;
+            // Each qualifier run belongs to at most one list sequence, consumed together below.
+            while (kind == PARSE_KIND_L_SQUARE && prefix > input->first && parser->tokens.kinds[prefix - 1] == PARSE_KIND_QUALIFIER)
+            {
+                prefix -= 1;
+            }
+            const uint8_t prior = prefix > input->first ? parser->tokens.kinds[prefix - 1] : PARSE_KIND_END;
+            const bool type_specifiers = kind == PARSE_KIND_L_SQUARE && (prior == PARSE_KIND_TYPE ||
+                                         (prior == PARSE_KIND_IDENTIFIER && check_constant_raw_type_start(input, prefix - 1)));
+            valid = check_constant_attribute_prepare(input, token, &after, type_specifiers);
             if (valid)
             {
                 input->attribute_starts[index]->publish = false;
@@ -5934,16 +5945,21 @@ static bool check_input_constant(CheckInputReader* reader, uint32_t first, uint3
     return check_input_constant_value(reader, first, end, number, &value);
 }
 
+static bool check_input_constant_ice_value(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value, int64_t* number)
+{
+    const bool valid = check_input_const_rvalue(reader, end, value) && check_input_integer_attribute(reader, value) &&
+                       check_action_i64(reader->types, value, number);
+    if (valid)
+    {
+        check_input_constant_warning(reader, first, end, value, true);
+    }
+    return valid;
+}
+
 static __attribute__((unused)) bool check_input_constant_ice(CheckInputReader* reader, uint32_t first, uint32_t end, int64_t* number)
 {
     CheckValue value = { 0 };
-    const bool valid = check_input_evaluate(reader, first, end, &value) && check_input_const_rvalue(reader, end, &value) && check_input_integer_attribute(reader, &value) &&
-                       check_action_i64(reader->types, &value, number);
-    if (valid)
-    {
-        check_input_constant_warning(reader, first, end, &value, true);
-    }
-    return valid;
+    return check_input_evaluate(reader, first, end, &value) && check_input_constant_ice_value(reader, first, end, &value, number);
 }
 
 // An attribute's integer argument clang reads in 32 bits (#147, makeAttributeArgExpr's and checkUInt32Argument's): whether
