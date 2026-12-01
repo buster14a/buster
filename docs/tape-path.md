@@ -276,8 +276,10 @@ The path is opt-in because of these, each a place to extend it:
   `check_driver_direct_warnings`, which this path shares). `-g` it takes: [Debug information](#debug-information-3743).
 - **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
   type too (`long f(int)`), which an assertion's message shows.
-- **Tests in CI.** `test-tape` runs in the correctness inventory. The c-testsuite and SQLite's tests were run through
-  the path's harness during development; they are not CI rows for it yet.
+- **Tests in CI.** `test-tape` runs in the correctness inventory, and the tape path is a build of
+  [`test-sqlite` and `test-sqlite-testfixture`](commands/c-testsuite.md#sqlites-tests-146): SQLite's CLI tests and
+  the Tcl suite's subset on every row, its full permutation nightly. The c-testsuite was run through the path's
+  harness during development; it is not a CI row for it yet.
 
 ## The RAD Debugger (#3743)
 
