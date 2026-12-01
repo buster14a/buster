@@ -142,6 +142,40 @@
           "}\n",
     },
     {
+        .name = "typedefs named again with the same type, enumerators in a block, a flexible struct as the last member",
+        .argument = 5,
+        .expected = INT64_C(25),
+        .source =
+          "typedef long Row[3];\n"
+          "typedef long Row[3];\n"
+          "typedef long (*Getter)(long);\n"
+          "typedef long (*Getter)(long);\n"
+          "enum Small\n"
+          "{\n"
+          "    ONE = 1,\n"
+          "    TWO\n"
+          "};\n"
+          "struct S\n"
+          "{\n"
+          "    long n;\n"
+          "    long a[];\n"
+          "};\n"
+          "struct P\n"
+          "{\n"
+          "    long before;\n"
+          "    struct S s;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    enum Inner\n"
+          "    {\n"
+          "        TWO_INNER = TWO + 1\n"
+          "    };\n"
+          "    Row row = { x, ONE, TWO_INNER };\n"
+          "    return row[0] + row[1] + row[2] + (long)sizeof(struct P);\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

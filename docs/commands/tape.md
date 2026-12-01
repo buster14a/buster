@@ -549,6 +549,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Builtins and attributes**: va_arg of a pointer that isn't a va_list's, `__builtin_assume` of a value that isn't
   scalar, `__builtin_prefetch`'s access or locality that isn't a constant in range, and a `warn_unused_result` typedef
   (the full pipeline makes the calls of its functions must-use ones; the path's call marks don't carry that).
+- **Names and records declared again**: an enumerator whose name a file-scope declaration already has, or with a
+  mode; a file-scope typedef named again with another handle that isn't the same type (`tape_cc_typedef_again`:
+  arrays' sizes and functions' prototypes count, a builtin typedef's type too); a struct that ends with a flexible
+  array member (its record is marked FLEXIBLE) before another member (`-Wgnu-variable-sized-type-not-at-end`).
 - **Sizes clang questions**, at sizeof's reduce: of a parameter declared as an array (`-Wsizeof-array-argument`; the
   declarator marks such a definition's parameters, and their bindings get `BUSTER_TAPE_LOCAL_ARRAY_PARAM` only where
   one has it), and of a pointer object as a memory function's length beside the same object as its pointer

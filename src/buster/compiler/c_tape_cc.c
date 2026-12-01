@@ -958,6 +958,26 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
 }
 
 // The object symbol of a name with linkage, made at its first declaration.
+// A typedef named again at file scope with another handle (#3820): it must be the same type, which arrays and
+// functions (fresh entries at each declaration) can be with another handle; an array's size and a function's prototype
+// count, where compatibility would let them differ. clang's "typedef redefinition with different types".
+static __attribute__((noinline, cold)) void tape_cc_typedef_again(TapeCC* cc, uint32_t before, uint32_t type)
+{
+    bool same = tape_cc_types_compatible(cc, before, type);
+    for (uint32_t steps = 0; same && steps < 8u && ((before | type) & BUSTER_TAPE_TYPE_DEPTH) == 0; steps += 1)
+    {
+        const TapeType* const a = cc->types + (before >> BUSTER_TAPE_TYPE_SHIFT);
+        const TapeType* const b = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+        same = a->kind != TAPE_TYPE_ARRAY || (a->count == b->count && ((a->flags ^ b->flags) & BUSTER_TAPE_TYPE_FLEXIBLE) == 0);
+        before = a->kind == TAPE_TYPE_ARRAY ? a->inner : BUSTER_TAPE_T_VOID + 1u;
+        type = b->kind == TAPE_TYPE_ARRAY ? b->inner : BUSTER_TAPE_T_VOID + 1u;
+    }
+    if (!same)
+    {
+        tape_cc_bail(cc, "a typedef named again with another type");
+    }
+}
+
 // A declaration of a symbol a block declares, or one in a block (#3820): its type must be compatible with the symbol's
 // (clang's "conflicting types"; a function declared without a prototype takes any function of its result). A
 // declaration at file scope that isn't one of those isn't compared: that would cost every definition after its
@@ -2435,6 +2455,11 @@ static bool tape_cc_declaration(TapeCC* cc)
             else if (wanted_align > tape_cc_align(cc, type) && cls != TAPE_CLASS_UNSUPPORTED)
             {
                 tape_cc_bail(cc, "a typedef with an alignment of its own");
+            }
+            // A file-scope typedef named again must name the same type (#3820): another handle is looked at.
+            if (__builtin_expect(cc->scope_depth == 0 && cc->bindings[name].kind == TAPE_VALUE_TYPEDEF && cc->bindings[name].type != type, 0))
+            {
+                tape_cc_typedef_again(cc, cc->bindings[name].type, type);
             }
 #if BUSTER_TAPE_DWARF
             // (A type the declaration changed after its declarator, a vector's or an aligned record's, is spelled by its handle.)

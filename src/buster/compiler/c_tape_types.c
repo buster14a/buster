@@ -3254,6 +3254,12 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
             cc->pos += 1;
             TapeAttributes ignored = { 0 };
             tape_cc_attributes(cc, &ignored);
+            // A name a file-scope declaration already has, an enumerator's among them, or a mode on an enumerator:
+            // clang's errors (#3820). (A block's enumerator may shadow an outer name: not looked at.)
+            if (__builtin_expect((cc->scope_depth == 0 && cc->bindings[ident].kind != TAPE_VALUE_NONE) || ignored.mode != 0, 0))
+            {
+                tape_cc_bail(cc, "an enumerator that redefines a name, or one with a mode");
+            }
             if (tape_cc_accept(cc, TAPE_ASSIGN))
             {
                 next = tape_cc_const_int_value(cc);
@@ -3535,7 +3541,12 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 }
                 record->size = (uint32_t)size;
                 record->align = f->align;
-                record->flags |= BUSTER_TAPE_TYPE_COMPLETE | (f->packed ? BUSTER_TAPE_TYPE_PACKED : 0);
+                // (A struct whose last member is a flexible array, or a struct that ends with one, is marked FLEXIBLE.)
+                const uint32_t last = count != 0 ? stage[f->stage_base + count - 1u].type : 0u;
+                const bool flexible = !f->is_union && count != 0 && (last & BUSTER_TAPE_TYPE_DEPTH) == 0 &&
+                                      (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, last)) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_RECORD))) != 0 &&
+                                      (cc->types[last >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
+                record->flags |= BUSTER_TAPE_TYPE_COMPLETE | (f->packed ? BUSTER_TAPE_TYPE_PACKED : 0) | (flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : 0);
                 record->abi = f->memory || size > 16u || size == 0 ? BUSTER_TAPE_ABI_MEMORY : f->abi;
                 if (size == 16u && f->memory && cc->bail == NULL)
                 {
@@ -3586,11 +3597,14 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 }
                 while (declaring && cc->bail == NULL)
                 {
-                    // A flexible array member is a struct's last (#3820); a union's members may follow it.
-                    if (!f->is_union && staged > f->stage_base && tape_cc_class(cc, stage[staged - 1u].type) == TAPE_CLASS_ARRAY &&
+                    // A flexible array member is a struct's last (#3820); a union's members may follow it. A struct that
+                    // ends with one (its record's FLEXIBLE mark) before another member is
+                    // -Wgnu-variable-sized-type-not-at-end's.
+                    if (!f->is_union && staged > f->stage_base &&
+                        (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, stage[staged - 1u].type)) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_RECORD))) != 0 &&
                         (cc->types[stage[staged - 1u].type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0)
                     {
-                        tape_cc_bail(cc, "a member after a flexible array member");
+                        tape_cc_bail(cc, "a member after a flexible array member, or after a struct that ends with one");
                     }
                     TapeDeclarator declarator = { .type = member_base };
 #if BUSTER_TAPE_DWARF

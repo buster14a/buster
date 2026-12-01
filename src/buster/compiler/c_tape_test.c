@@ -600,6 +600,26 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wsizeof-pointer-memaccess",
     },
     {
+        .name = "an enumerator named twice",
+        .source = "enum E\n{\n    A = 1,\n    A = 2\n};\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "enumerator",
+    },
+    {
+        .name = "an enumerator with a mode",
+        .source = "enum E\n{\n    A __attribute__((mode(QI))) = 1\n};\nlong run(long x)\n{\n    return x + A;\n}\n",
+        .reason = "enumerator",
+    },
+    {
+        .name = "a typedef of an array named again with a size",
+        .source = "typedef long Row[];\ntypedef long Row[3];\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "typedef named again",
+    },
+    {
+        .name = "a struct that ends with a flexible array member before another member",
+        .source = "struct S\n{\n    long n;\n    long a[];\n};\nstruct P\n{\n    struct S s;\n    long after;\n};\nlong run(long x)\n{\n    return x + (long)sizeof(struct P);\n}\n",
+        .reason = "flexible array member",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
