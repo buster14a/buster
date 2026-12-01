@@ -8878,6 +8878,120 @@ static bool check_driver_edit_declaration(CheckDriverEditor* editor, uint32_t lo
     return valid;
 }
 
+// The statements clang's parser drops (#1844, check_input_statement_discarded): `dropped` by their roots (an expression
+// statement's terminator), their failures `input`'s undeclared names, bare builtins and void casts', reported or
+// recovered, as check_driver_statement_attributes reads them. False where there was no room.
+static bool check_driver_dropped_statements(const Parser* parser, const CheckInput* input, uint8_t* dropped, Arena* scratch)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint64_t mark = scratch->length;
+    uint8_t* failures = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1);
+    bool result = failures != NULL;
+    if (result)
+    {
+        memset(failures, 0, count);
+        for (uint32_t token = 0; input->statement_void_casts != NULL && token < count; token += 1)
+        {
+            failures[token] = (input->statement_void_casts[token >> 6] >> (token & 63) & 1u) != 0 ? 4u : 0u;
+        }
+        for (uint32_t r = 0; r < input->report_count + input->recovered_count; r += 1)
+        {
+            const CheckInputReport* report = r < input->report_count ? input->reports + r : input->recovered_reports + (r - input->report_count);
+            if (report->pragma == 0 && report->token < count)
+            {
+                failures[report->token] |= report->message == CHECK_INPUT_UNDECLARED ? 1u : report->message == CHECK_INPUT_BUILTIN_NOT_CALLED ? 2u : 0u;
+            }
+        }
+        result = check_input_statement_discarded(parser, failures, dropped, scratch);
+    }
+    arena_pop_to(scratch, mark);
+    return result;
+}
+
+// Whether clang reads the statement around a statement expression on past the expression's statement ending at
+// `terminator`, which its parser drops (#1844, `dropped` by check_driver_dropped_statements), and how: where that statement
+// is the expression's last and no statement before it is kept, or it is a label's (`l: ;` is kept then), the expression is
+// void (`({ undeclared; })`: `*void_value`); where the expression's last statement is another, an expression statement clang
+// keeps, its value is that one's (`({ undeclared; x; })`). Otherwise clang makes the expression invalid
+// (`({ x++; undeclared; })`, `({ undeclared; ; })`), and the statement around it has nothing more.
+static bool check_driver_statement_expression_kept(const Parser* parser, const uint8_t* dropped, uint32_t terminator, bool* void_value)
+{
+    const uint32_t count = parser->tokens.count;
+    *void_value = false;
+    const uint32_t holder = terminator < count && dropped != NULL && dropped[terminator] != 0 ? parser->tree.parents[terminator] : count;
+    const bool labelled = holder < count && parser->tree.roles[holder] == PARSE_ROLE_LABEL;
+    // The statement's root in the expression's block: past its labels.
+    uint32_t root = terminator;
+    uint32_t block = holder;
+    for (uint32_t steps = 0; block < count && (parser->tree.roles[block] == PARSE_ROLE_LABEL || parser->tree.roles[block] == PARSE_ROLE_CLOSE_CASE) &&
+         steps < count; steps += 1)
+    {
+        root = block;
+        block = parser->tree.parents[block];
+    }
+    const uint32_t group = block < count && parser->tree.roles[block] == PARSE_ROLE_CLOSE_BLOCK ? parser->tree.parents[block] : count;
+    const bool member = group < count && parser->tree.roles[group] == PARSE_ROLE_CLOSE_GROUP && group == block + 1;
+    // The block's last statement: the root of the token before its `}`.
+    uint32_t last = member && block > 0 ? block - 1 : count;
+    for (uint32_t steps = 0; last < count && parser->tree.parents[last] != block && steps < count; steps += 1)
+    {
+        last = parser->tree.parents[last];
+    }
+    const uint32_t open = member ? check_driver_subtree_start(parser, 0, block) : count;
+    bool result = false;
+    if (member && last == root)
+    {
+        // A statement before it is kept where its root, a token of the block's own, isn't dropped.
+        const uint32_t start = check_driver_subtree_start(parser, 0, root);
+        bool kept = false;
+        for (uint32_t at = open + 1; !labelled && at < start; at += 1)
+        {
+            kept |= parser->tree.parents[at] == block && dropped[at] == 0;
+        }
+        result = labelled || !kept;
+        *void_value = result;
+    }
+    else if (member && last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR && dropped[last] == 0)
+    {
+        const uint32_t first = check_driver_subtree_start(parser, 0, last);
+        const uint8_t kind = parser->tokens.kinds[first];
+        result = first < last && (kind == PARSE_KIND_NUMBER || kind == PARSE_KIND_STRING || kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_STAR ||
+                                  (kind == PARSE_KIND_IDENTIFIER && !check_input_declaration_after(parser, first)));
+    }
+    else if (member && last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR && dropped[last] != 0)
+    {
+        // A last statement clang drops too, which leaves the expression void (`({ undeclared; missing; })`).
+        bool last_void = false;
+        result = check_driver_statement_expression_kept(parser, dropped, last, &last_void) && last_void;
+    }
+    return result;
+}
+
+// What the view does with a statement expression's statement ending at `terminator` (#1844), where clang's parser drops it
+// (check_driver_statement_expression_kept): 1 leaves it out, the expression void; 2 replaces it (`{` `}`), the expression
+// the value of its last statement; 3 leaves out the statement around the expression, which clang makes invalid; 0 where it
+// is no such statement.
+static uint32_t check_driver_statement_expression_fate(const Parser* parser, const CheckInput* input, uint32_t terminator)
+{
+    const uint32_t count = parser->tokens.count;
+    Scratch scratch = scratch_begin(0);
+    uint8_t* dropped = terminator < count ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)count + 1) : NULL;
+    const bool classified = dropped != NULL && check_driver_dropped_statements(parser, input, dropped, scratch.arena) && dropped[terminator] != 0;
+    // A member of a statement expression's block, past its labels.
+    uint32_t block = classified ? parser->tree.parents[terminator] : count;
+    for (uint32_t steps = 0; block < count && (parser->tree.roles[block] == PARSE_ROLE_LABEL || parser->tree.roles[block] == PARSE_ROLE_CLOSE_CASE) &&
+         steps < count; steps += 1)
+    {
+        block = parser->tree.parents[block];
+    }
+    const bool member = block < count && parser->tree.roles[block] == PARSE_ROLE_CLOSE_BLOCK && block + 1 < count &&
+                        parser->tree.parents[block] == block + 1 && parser->tree.roles[block + 1] == PARSE_ROLE_CLOSE_GROUP;
+    bool void_value = false;
+    const bool kept = member && check_driver_statement_expression_kept(parser, dropped, terminator, &void_value);
+    scratch_end(scratch);
+    return !member ? 0u : kept && void_value ? 1u : kept ? 2u : 3u;
+}
+
 // Leave out the part of the statement ending at `terminator` that holds `token`: a for clause; a statement expression's
 // last statement's value, which is its expression's (`token` is then the expression's `(`, queued); a declaration's
 // declarator (check_driver_edit_declaration); else the statement, which `{` `}` replace. Only a body's statements.
@@ -8931,7 +9045,26 @@ static bool check_driver_edit_statement(CheckDriverEditor* editor, uint32_t term
         holder = parser->tree.parents[holder];
     }
     const bool conditional = holder < count && parser->tree.roles[holder] == PARSE_ROLE_CLOSE_CONDITION && low < terminator;
-    if (valid && value && conditional)
+    // A statement expression's statement clang's parser drops (#1844, check_driver_statement_expression_fate): one that
+    // leaves the expression void is left out (`({ undeclared; })`), and the statement around it read on with that value,
+    // as clang reads it ("returning 'void'"; check_driver_rejected_trusted takes that statement's new errors); one that
+    // makes it invalid leaves out the statement around it (`({ x++; undeclared; })`, `({ undeclared; ; })`).
+    const uint32_t fate = valid && !declares && !clause ? check_driver_statement_expression_fate(parser, editor->input, terminator) : 0;
+    uint32_t expression = block;
+    while (fate == 3 && expression < count && parser->tree.roles[expression] != PARSE_ROLE_CLOSE_BLOCK)
+    {
+        expression = parser->tree.parents[expression];
+    }
+    const uint32_t opener = fate == 3 && expression < count ? check_driver_child_before(parser, expression, PARSE_ROLE_OPEN_BLOCK, 0, terminator) : BUSTER_CHECK_NONE;
+    if (fate == 1)
+    {
+        valid = check_driver_edit_apply(editor, low, terminator, CHECK_DRIVER_EDIT_DROP);
+    }
+    else if (fate == 3 && opener != BUSTER_CHECK_NONE && opener > 0)
+    {
+        valid = check_driver_edit_queue(editor, opener - 1);
+    }
+    else if (valid && value && conditional)
     {
         valid = check_driver_edit_apply(editor, low, terminator - 1, CHECK_DRIVER_EDIT_VALUE);
     }
@@ -9946,7 +10079,30 @@ static uint32_t check_driver_prototype_scope(const Parser* parser, uint32_t toke
 
 // Whether a declaration the first reading bound at `declaration` is one an edited view changed (#2120): its tokens, or its
 // initializer's, hold a part left out, or its name's other declarations (a function's) are left out.
-static bool check_driver_rejected_changed(const Parser* parser, const CheckInput* input, const uint8_t* edits, uint32_t declaration)
+// The terminator of the statement that holds `token`, the nearest one above it, or the token count past a block's or a
+// body's end.
+static uint32_t check_driver_statement_terminator(const Parser* parser, uint32_t token)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t at = token;
+    for (uint32_t steps = 0; at < count && parser->tree.roles[at] != PARSE_ROLE_TERMINATOR && steps < count; steps += 1)
+    {
+        const uint8_t role = parser->tree.roles[at];
+        at = role == PARSE_ROLE_CLOSE_BODY || role == PARSE_ROLE_CLOSE_BLOCK ? count : parser->tree.parents[at];
+    }
+    return at;
+}
+
+// Whether the view's edit at `token` leaves out a statement expression's statement clang's parser drops (#1844, `dropped`
+// by check_driver_dropped_statements, or NULL for none), which clang reads the statement around it on without.
+static bool check_driver_rejected_excused(const Parser* parser, const uint8_t* edits, const uint8_t* dropped, uint32_t token)
+{
+    const uint32_t terminator = dropped != NULL && edits[token] != CHECK_DRIVER_EDIT_KEEP ? check_driver_statement_terminator(parser, token) : parser->tokens.count;
+    bool void_value = false;
+    return terminator < parser->tokens.count && check_driver_statement_expression_kept(parser, dropped, terminator, &void_value);
+}
+
+static bool check_driver_rejected_changed(const Parser* parser, const CheckInput* input, const uint8_t* edits, uint32_t declaration, const uint8_t* dropped)
 {
     const uint32_t count = parser->tokens.count;
     bool changed = declaration < count && edits[declaration] != CHECK_DRIVER_EDIT_KEEP;
@@ -9960,7 +10116,7 @@ static bool check_driver_rejected_changed(const Parser* parser, const CheckInput
     const uint32_t first = !changed && statement < count ? check_driver_subtree_start(parser, 0, statement) : BUSTER_CHECK_NONE;
     for (uint32_t at = first; !changed && statement < count && at <= statement; at += 1)
     {
-        changed = edits[at] != CHECK_DRIVER_EDIT_KEEP;
+        changed = edits[at] != CHECK_DRIVER_EDIT_KEEP && !check_driver_rejected_excused(parser, edits, dropped, at);
     }
     const uint32_t name = declaration < count ? parser->tokens.names[declaration] : 0;
     for (uint32_t at = 0; !changed && declaration < count && at < count; at += 1)
@@ -10080,17 +10236,31 @@ static bool check_driver_rejected_trusted(const Parser* parser, const CheckInput
     }
     trusted = trusted && statement < count;
     const uint32_t first = trusted ? check_driver_subtree_start(parser, 0, statement) : statement;
+    // A statement expression's statement clang's parser drops, which the view left out, leaves the statement around it as
+    // clang reads it on (#1844: `return ({ undeclared; });`'s void value): its tokens and the known errors in it don't
+    // count against that statement. The unit's dropped statements are classified once, where an edit or an error asks.
+    Scratch scratch = scratch_begin(0);
+    bool edited_statement = false;
+    for (uint32_t at = first; trusted && !edited_statement && at <= statement; at += 1)
+    {
+        edited_statement = edits[at] != CHECK_DRIVER_EDIT_KEEP;
+    }
+    uint8_t* dropped = edited_statement ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)count + 1) : NULL;
+    dropped = dropped != NULL && check_driver_dropped_statements(parser, input, dropped, scratch.arena) ? dropped : NULL;
     for (uint32_t at = first; trusted && at <= statement; at += 1)
     {
+        const bool edited = edits[at] != CHECK_DRIVER_EDIT_KEEP;
+        const bool excused = check_driver_rejected_excused(parser, edits, dropped, at);
         const uint32_t declaration = parser->tokens.kinds[at] == PARSE_KIND_IDENTIFIER ? input->declarations[at] : BUSTER_CHECK_NONE;
-        trusted = edits[at] == CHECK_DRIVER_EDIT_KEEP && (casts == NULL || casts[at] == 0) &&
-                  (declaration >= count || !check_driver_rejected_changed(parser, input, edits, declaration));
+        trusted = excused || (!edited && (casts == NULL || casts[at] == 0) &&
+                              (declaration >= count || !check_driver_rejected_changed(parser, input, edits, declaration, dropped)));
     }
     // Nor does the statement hold a known error (an error the first reading found at another of its tokens).
     for (uint32_t e = 0; trusted && e < error_count; e += 1)
     {
-        trusted = errors[e] < first || errors[e] > statement;
+        trusted = errors[e] < first || errors[e] > statement || check_driver_rejected_excused(parser, edits, dropped, errors[e]);
     }
+    scratch_end(scratch);
     return trusted;
 }
 

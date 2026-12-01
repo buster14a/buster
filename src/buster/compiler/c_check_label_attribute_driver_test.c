@@ -413,6 +413,14 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "[[noreturn(1)]] void g(void);\n[[__noreturn__()]] void g2(void);\n[[maybe_unused()]] int h;\n[[__maybe_unused__(1)]] int h2;\n"
           "[[deprecated()]] int a;\n[[nodiscard()]] int b(void);\n[[_Noreturn(1)]] void e(void);\n[[gnu::noreturn(1)]] void e2(void);\n"
           "int p(int x) { [[fallthrough()]]; return x; }\n" },
+        // A statement expression whose statement clang's parser drops: void where no statement before it is kept or a label
+        // keeps it, the value of a later expression statement, and invalid otherwise, the statement around it read on as
+        // clang reads it (#1844).
+        { "statement expressions of dropped statements",
+          "int g(int);\nint f1(void) { return ({ undeclared; }); }\nint f2(void) { int y = ({ missing; }); return y; }\n"
+          "int f3(int x) { if (({ absent; })) return 1; return x; }\nint f4(int x) { return g(({ gone; })); }\n"
+          "int f5(int x) { int *p = ({ x++; lost; }); return x; }\nint f6(int x) { int *p = ({ none; x; }); return x; }\n"
+          "int f7(int x) { return ({ x++; l: away; }); }\nint f8(int x) { return ({ first; second; }); }\n" },
         // clang processes a label's attributes, and checks its redefinition, once it has read the label's statement (#1844):
         // their errors follow the statement's, an inner label's first.
         { "label errors after their statements",

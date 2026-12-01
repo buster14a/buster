@@ -10405,6 +10405,16 @@ change, it refused such a declaration by name.
   statement survives invalid children; an `if` survives when either branch
   survives, including an invalid branch replaced by a null statement, but
   loses its attributes when its only branch or both branches are invalid.
+  A statement expression's statement clang's parser drops leaves the
+  expression void where no statement before it is kept or a label keeps it
+  (`({ undeclared; })`, `({ x++; l: undeclared; })`), the value of its last
+  statement where that is an expression statement clang keeps
+  (`({ undeclared; x; })`), and makes it invalid otherwise
+  (`({ x++; undeclared; })`): a rejected unit's view leaves the statement
+  out, replaces it, or leaves out the statement around the expression
+  (`check_driver_statement_expression_fate`), and takes that statement's new
+  errors where clang reads it on (`check_driver_rejected_trusted`'s
+  excused statements: "returning 'void'", #1844).
   Corrected typos retain their statements and source notes. These rules
   apply to known unscoped attributes with arguments too, such as
   `[[deprecated("x")]]`, and to musttail's recovered handler errors.
