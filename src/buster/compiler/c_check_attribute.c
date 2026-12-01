@@ -9665,7 +9665,17 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
             };
             if (!unknown->single_warning || !*unknown->warned_shared)
             {
+                const uint32_t warned = reader->warning_events.count;
                 check_input_attribute_named_event(reader, &attribute, CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE, CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE);
+                // Clang's parser warns about an unknown GNU-scoped standard attribute before building the parameter.
+                // Other unknown spellings are handled with its declaration attributes.
+                const bool parser_warning = unknown->single_warning && (declaration & BUSTER_CHECK_SUBJECT_PARAMETER) != 0;
+                if (ordering != NULL && !parser_warning && warned < reader->warning_events.count)
+                {
+                    CheckWarningEvent* event = reader->warning_events.events + warned;
+                    event->suborder = (uint64_t)event->completion + 1;
+                    event->completion = completion;
+                }
                 *unknown->warned_shared = true;
             }
             unknown = unknown->next;
@@ -10108,10 +10118,12 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
     // retaining each handler's earlier ordering key separately, so its introductory warning still precedes its error
     // and the final kernel checks follow both. Keep parameters before the containing declarator's checks. Parser macro
     // warnings retain their own lexical boundaries, including any read by an attribute's nested type expression.
+    // An ordered declaration's unknown attributes selected their phase above.
     for (uint32_t w = warning_begin; w < reader->warning_events.count; w += 1)
     {
         CheckWarningEvent* event = reader->warning_events.events + w;
-        if (event->kind != CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE && event->completion_kind == CHECK_WARNING_COMPLETE_AT_TOKEN &&
+        if (event->kind != CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE && (ordering == NULL || event->kind != CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE) &&
+            event->completion_kind == CHECK_WARNING_COMPLETE_AT_TOKEN &&
             event->completion < completion)
         {
             event->suborder = (uint64_t)event->completion + 1;

@@ -5563,10 +5563,11 @@ error.
 On a named parameter, an early argument value check for a declaration
 attribute, the subject checks and the function-type handlers share the
 parameter's completion boundary. They retain each attribute's place in the
-list. Type construction errors, such as `regparm(9)`, complete first. An
-enclosing declarator's handlers complete after its parameters when one of
-them diagnosed an attribute, including handlers for attributes written before
-the declarator. This ordering also applies through nested prototypes.
+list. Parser warnings and type construction errors, such as `regparm(9)`,
+complete first. When a parameter diagnoses an attribute, its enclosing
+declarator's handlers complete after the parameter list, including handlers for
+attributes written before the declarator. This also applies through nested
+prototypes.
 
 Unnamed parameters still skip the function handler pass for attributes such as
 `format` and `alloc_size`. On other declarators, the
