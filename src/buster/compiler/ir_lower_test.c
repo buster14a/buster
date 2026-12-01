@@ -1649,10 +1649,11 @@ static void ir_lower_test_noreturn(IrLowerTestTally* tally)
     g.count = BUSTER_ARRAY_LENGTH(g_kinds);
     g.calls = &value_call;
     g.call_noreturn = &marked;
-    Arena output = arena_reserve(1ull << 20);
-    Arena scratch = arena_reserve(1ull << 20);
+    Arena output = arena_reserve(1ull << 24);
+    Arena scratch = arena_reserve(1ull << 24);
     Arena execution = arena_reserve(1ull << 28);
-    const bool ready = output.base != 0 && scratch.base != 0 && execution.base != 0;
+    Arena promoted = arena_reserve(1ull << 24);
+    const bool ready = output.base != 0 && scratch.base != 0 && execution.base != 0 && promoted.base != 0;
     const InterpreterNativeBinding native = { .symbol = native_symbol, .address = (void*)ir_lower_test_noreturn_native };
     const SymbolId symbol = 1;
     for (uint32_t variant = 0; ready && variant < 3; variant += 1)
@@ -1678,7 +1679,7 @@ static void ir_lower_test_noreturn(IrLowerTestTally* tally)
             const bool goes_on = call != BUSTER_IR_NONE && end > call + 1 && lowered.op[end - 1] == IR_BR;
             ir_lower_test_expect(tally, variant == 0 ? goes_on : stops,
                                  variant == 0 ? "an unmarked call's block goes on past it" : "a call that never returns ends its block in an unreachable, which no edge leaves", 0, variant);
-            ir_lower_test_promote(tally, &lowered, &output, &scratch, 0, variant);
+            ir_lower_test_promote(tally, &lowered, &promoted, &scratch, 0, variant);
             const IrInterpreterFunction code = { .symbol = symbol, .function = &lowered };
             const IrInterpreterProgram program = { .functions = &code, .function_count = 1, .natives = &native, .native_count = 1 };
             const InterpreterValue passing[2] = { { .low = 7 }, { .low = 5 } };
@@ -1693,7 +1694,9 @@ static void ir_lower_test_noreturn(IrLowerTestTally* tally)
         arena_pop_to(&output, 0);
         arena_pop_to(&scratch, 0);
         arena_pop_to(&execution, 0);
+        arena_pop_to(&promoted, 0);
     }
+    arena_release(&promoted);
     arena_release(&output);
     arena_release(&scratch);
     arena_release(&execution);
