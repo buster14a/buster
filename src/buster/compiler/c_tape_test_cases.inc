@@ -248,6 +248,17 @@
           "}\n",
     },
     {
+        .name = "an object compared with a cast of itself",
+        .argument = 5,
+        .expected = INT64_C(6),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long long t = x;\n"
+          "    return x + ((long long)(long)t != t) + ((long)t == x);\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

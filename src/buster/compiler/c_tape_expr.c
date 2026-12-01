@@ -2640,7 +2640,7 @@ static __attribute__((noinline, cold)) void tape_cc_logical_constant_check(TapeC
 // shift of the constant 0. Only those operators come here, by one bit of a table (tape_cc_reduce); a comparison with a
 // constant is looked at in tape_cc_binary's path for it. What this returns is the result's shape beside its
 // operator's: a shift of 0 is a truth clang knows, and an == of a modifiable object is -Wparentheses-equality's.
-static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32_t left)
+static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32_t left, uint32_t right)
 {
     const TapeValue* const a = cc->vtop - 1;
     const TapeValue* const b = cc->vtop;
@@ -2653,8 +2653,10 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
     else if (__builtin_expect(a->kind == b->kind && ((BUSTER_TAPE_KINDS_MEMORY >> a->kind) & 1u) != 0 && a->disp == b->disp && a->sym == b->sym &&
                               (a->reg == b->reg || (a->kind == TAPE_VALUE_IND && a->sym != 0)) && a->index == b->index && a->type == b->type &&
                               (a->kind != TAPE_VALUE_IND || (a->sym != 0 && a->index == 0)), 0) &&
-             !tape_class_in(tape_cc_class(cc, a->type), BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
+             !tape_class_in(tape_cc_class(cc, a->type), BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)) &&
+             ((left | right) & BUSTER_TAPE_LAST_CAST) == 0)
     {
+        // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
         tape_cc_bail(cc, "a comparison of an object with itself (-Wtautological-compare)");
     }
     return shape | (token == TAPE_EQ ? tape_cc_eq_object(cc, left) : 0u);
@@ -2733,7 +2735,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             uint32_t shape = tape_binary_shapes[at];
             if (((BUSTER_TAPE_BINARY_OPERANDS >> at) & 1u) != 0)
             {
-                shape |= tape_cc_operands_check(cc, op.token, op.a);
+                shape |= tape_cc_operands_check(cc, op.token, op.a, before);
             }
             tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
             cc->vtop -= 1;
