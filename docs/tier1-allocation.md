@@ -3180,6 +3180,105 @@ tied to a phi, whose chain has no root, which keeps its operand's register.
 Disabling the rule, or only its walk along ties, fails them, as do counting a
 chain without a root as rooted (6 checks) and opening the rule to phis (4).
 
+### A loop's unread values, evicted inside it (#3893)
+
+The scan fixes each block's places in layout order, before it meets the blocks
+after. Where a loop's own values outnumber its registers only inside its body,
+the scan has already left the loop's blocks laid out first a value the loop
+never reads in a register. It then evicts that value in the body, on every
+iteration, for a value those blocks left in its slot, and the back edge puts
+both back. `sqlite3VdbeExec`'s OP_Column parses a record's header in such a
+loop, 1.07 M iterations on speedtest1. Its seven values all cross calls
+elsewhere in the handler, so they share the six callee-saved registers with
+`aMem` and `pOp`, which the loop never reads. Each iteration stored `aMem` and
+`pOp`, reloaded `aOffset` and `p2` into their registers, and the back edge
+reloaded `aMem` and `pOp`: about six instructions.
+
+`tier1_cfg_loop_swaps` runs after each assignment. Where the assignment evicts
+a value v from register r in a block that dominates every latch of a loop's
+header (every iteration runs the eviction; the nearest such loop around the
+block), and the same position reloads a value w of the class into r, both
+defined outside the loop and v never read in it, the two change places in the
+loop. In each of v's pieces in r in the loop's blocks, where w's range lies in
+its slot throughout and w may take r, w takes r and v its slot. The register
+holds one value at each position, as before, so the pair moves nothing else:
+v is stored on the loop's entry, unless its slot is current, and w reloaded
+there, rather than both on every iteration. A pair whose pieces don't all fit,
+or that touches a range another pair changed, stays as it was. The preparation
+keeps the dominator tree `tier1_cfg_anchors` reads or analyzes for it.
+
+A second assignment did a little more, and cost too much. It rested the loop's
+unread values in their slots (`resting`, #3824's column) and gave the values
+the first assignment reloaded a register where the scan enters the loop, and
+stood where the marked loops' transitions and back-edge moves fell. speedtest1
+ran 8.84 M fewer instructions, `sqlite3VdbeExec` 4.34 M, and `tables.lua` 1.11 M.
+But its marked loops held 57% of sqlite3.c's intervals, so sqlite3.c's
+`--tier1` compile ran 4.1% more instructions and 2.9% more cycles in the same
+executable. On the way there (callgrind, #1189's tags):
+
+- A header laid out after one of its latches took its places from that latch
+  where its body lay before it, else from its dominator (OP_Column's
+  `op_column_restart`, whose cache-miss path holds the only such latch):
+  `sqlite3VdbeExec` +4.2 M. The step counter's eviction there is pressure, not
+  placement: on the hit path `db`, `pC`, `p2`, `aOffset`, `pOp` and `aMem` hold
+  the six callee-saved registers.
+- Resting without taking: the reloaded values waited in their slots at the
+  header, and the loop's conflict moved to the next value (`balance_nonroot`'s
+  732 K-iteration loop stored a third value each iteration, +0.73 M stores).
+- Every loop, not only innermost ones: an outer loop's value reloaded once per
+  outer iteration took a register through the inner loops and crowded them
+  (`balance_nonroot`'s 286 K-iteration loop went from four spill instructions
+  to eight).
+- Taking at the header rather than at the loop's first block: in a rotated loop
+  the body, allocated first, kept the values in their slots, and the back edge
+  reloaded them (`wherePathSolver` +0.40 M).
+- Victims whose slot #3847's definition stores keep current, ranked as cheap as
+  recipes: `sqlite3VdbeExec` +1.3 M, `jsonTranslateTextToBlob` +0.77 M.
+
+By callgrind, main `33996a14` against the swap
+([the record](https://github.com/buster14a/buster-performance/tree/40ae8813a2a3ba27e95946cccc5586383b53d108/docs/measurements/tier1-loop-rests-3893-2026-12-01)):
+
+| | main | swap |
+| --- | ---: | ---: |
+| speedtest1 | 2,214.65 M | 2,208.83 M (−5.82 M) |
+| `sqlite3VdbeExec` | 444.96 M | 441.71 M |
+| its spills and reloads in blocks (S+L) | 18.21 M | 13.74 M |
+| its edge moves (e+h+x) | 10.57 M | 11.13 M |
+| its edge stores and reloads (T+t+U+u) | 37.19 M | 37.85 M |
+
+OP_Column's loop now reloads only `p2`, which its compare needs in a register,
+on the back edge, and `zEndHdr`: at its entry `aOffset` moves into `aMem`'s
+register where main stored it, which is the edge moves' rise. `balance_nonroot`
+runs 2.02 M fewer, `vdbeSorterCompareInt` 0.20 M and `rtreeStepToLeaf` 0.18 M;
+29 functions change, `sqlite3Insert` +0.04 M the most. Spill stores rise only
+in `wherePathSolver` (+14 K, which runs 12 K fewer instructions). Lua's five
+scripts run the same instructions to within 53. speedtest1's `--verify` hash and
+Lua's outputs are unchanged. On the 9700X (#3872's method: 32 paddings, 15
+rounds, 960 runs), speedtest1 runs 0.25% fewer instructions at every padding
+and the same cycles, +0.02% (95% interval −0.23 to +0.27), slower at 16 of 32
+paddings: L1 instruction-cache misses, which move by about 2 M with the
+padding, decide its cycles.
+
+An assignment with no cut range, or a function with no loop, stops at once; the
+cut ranges are found sixteen intervals' fragment counts at a time, and only the
+intervals a pair changed are rebuilt, the others copied whole. sqlite3.c's
+`--tier1` compile runs 0.10% more instructions with the swaps on than off in
+the same executable (6,655.6 M against 6,649.2 M), and 0.11% more instructions
+and cycles than main's; lvm.c's 0.03% more. A form that walked every interval's
+fragments three times and rebuilt them all on any change cost 0.36%.
+
+The edge moves left in `sqlite3VdbeExec` are mostly handlers that continue
+their layout predecessor's ranges (#3894): one handler moves `db` from r14 to
+r12 and back on each of its 1.03 M runs, and OP_Next's family moves the step
+counter from r13 to r15 and back, 1.0 M.
+
+**Tests.** `tier1_cfg_test.c`'s loop-rests fixture: a loop's latch evicts a
+value the loop never reads for one its header left in its slot. The two change
+places, so that the loop evicts, reloads and moves nothing; its control, with a
+third register, keeps the first value's register. `test-tier1-cfg-source`
+certifies sqlite3.c's and Lua's allocations with the swap, and its one-call and
+two-call orders agree.
+
 ## Rematerialization
 
 `Tier1RematerializationInput` is a borrowed column view of selection facts,

@@ -843,6 +843,10 @@ static Tier1CfgTwoOrders tier1_cfg_test_two_orders(const Tier1CfgInput* plain, c
         Tier1CfgInput standing = taken ? preferred_two : one;
         Tier1CfgCheck check;
         outcome.verified = tier1_cfg_verify(&standing, &result, scratch, &check);
+        if (!outcome.verified)
+        {
+            printf("test-tier1-cfg: two problems: the checker refuses the allocation that stands: %s (block %u, value %u, position %u)\n", check.reason, check.block, check.value, check.position);
+        }
         outcome.allocated = true;
         outcome.taken = taken;
         outcome.freed = plain->definition_registers != 0 && one.definition_registers == 0;
@@ -2510,6 +2514,110 @@ static void tier1_cfg_test_dispatch_rests(Tier1CfgTestTally* tally, Arena* outpu
     arena_pop_to(output, saved);
 }
 
+// #3893: a loop's value that the first assignment evicts inside it (tier1_cfg_loop_swaps). Block 0 defines y, a, a
+// temporary t and x0, and reads a before the loop: t's definition evicts y, whose next read is the farther. Block 1, the
+// loop's header, has the phi i (x0, i1) and reads i; block 2, its latch, reads i and y together and defines i1; block 3, after
+// the loop, reads a. With two registers the header keeps a and i in them and y waits in its slot, so the scan evicts a, which
+// the loop never reads, in block 2, on every iteration, for y, and the back edge puts both back. The two change places in
+// the loop: a lies in its slot and y in a's register from the header on, so that nothing moves in the loop or on its back
+// edge. With `crowded` false the class has a third register, and a keeps its register through the loop.
+static void tier1_cfg_test_loop_rests(Tier1CfgTestTally* tally, Arena* output, Arena* scratch, bool crowded)
+{
+    static Tier1CfgTestBuilder builder;
+    memset(&builder, 0, sizeof(builder));
+    builder.block_count = 4;
+    builder.instructions[0] = 6;
+    builder.instructions[1] = 1;
+    builder.instructions[2] = 3;
+    builder.instructions[3] = 1;
+    builder.registers[BUSTER_TIER1_ALLOCATE_GPR] = crowded ? 0x3 : 0x7;
+    builder.registers[BUSTER_TIER1_ALLOCATE_VECTOR] = 0xf;
+    builder.registers[BUSTER_TIER1_ALLOCATE_MASK] = 0x1e;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_GPR] = 11;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_VECTOR] = 15;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_MASK] = 0;
+    const uint32_t registers = builder.registers[BUSTER_TIER1_ALLOCATE_GPR];
+    tier1_cfg_test_edge(&builder, 0, 1);
+    tier1_cfg_test_edge(&builder, 2, 1);
+    tier1_cfg_test_edge(&builder, 1, 2);
+    tier1_cfg_test_edge(&builder, 2, 3);
+    const uint32_t y = tier1_cfg_test_value(&builder, 0, 0, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t a = tier1_cfg_test_value(&builder, 0, 1, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t t = tier1_cfg_test_value(&builder, 0, 2, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t x0 = tier1_cfg_test_value(&builder, 0, 5, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t i1 = tier1_cfg_test_value(&builder, 2, 2, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t operands[] = {
+        x0,
+        i1,
+    };
+    const uint32_t i = tier1_cfg_test_phi(&builder, 1, BUSTER_TIER1_ALLOCATE_GPR, operands);
+    tier1_cfg_test_definition_use(&builder, y);
+    tier1_cfg_test_definition_use(&builder, a);
+    tier1_cfg_test_definition_use(&builder, t);
+    tier1_cfg_test_definition_use(&builder, x0);
+    tier1_cfg_test_definition_use(&builder, i1);
+    tier1_cfg_test_use(&builder, t, 0, 3, true);
+    tier1_cfg_test_use(&builder, a, 0, 4, true);
+    tier1_cfg_test_use(&builder, i, 1, 0, true);
+    tier1_cfg_test_use(&builder, i, 2, 1, true);
+    tier1_cfg_test_use(&builder, y, 2, 1, true);
+    tier1_cfg_test_use(&builder, a, 3, 0, true);
+    const uint64_t saved = output->length;
+    Tier1CfgInput input = { 0 };
+    const bool built = tier1_cfg_test_build(&builder, output, &input);
+    tier1_cfg_test_expect(tally, built, "loop-rests fixture builds");
+    if (built)
+    {
+        const uint64_t mark = output->length;
+        Tier1CfgAllocation result = { 0 };
+        const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
+        tier1_cfg_test_expect(tally, error == TIER1_CFG_OK, "loop-rests fixture allocates");
+        // a's and y's places at the loop's two blocks' starts: a in its slot and y in a register where the class is crowded,
+        // a in a register where it isn't.
+        bool swapped = true;
+        bool kept = true;
+        for (uint32_t b = 1; b <= 2; b += 1)
+        {
+            const uint32_t rested = tier1_cfg_interval_oracle(&result, a, input.block_starts[b]);
+            const uint32_t taken = tier1_cfg_interval_oracle(&result, y, input.block_starts[b]);
+            const uint8_t a_kind = rested != BUSTER_TIER1_CFG_NONE ? result.allocation.kinds[tier1_cfg_interval_fragment(&result, rested, input.block_starts[b])] : UINT8_MAX;
+            const uint8_t y_kind = taken != BUSTER_TIER1_CFG_NONE ? result.allocation.kinds[tier1_cfg_interval_fragment(&result, taken, input.block_starts[b])] : UINT8_MAX;
+            swapped = swapped && a_kind == BUSTER_TIER1_ALLOCATE_SPILL && y_kind == BUSTER_TIER1_ALLOCATE_REGISTER;
+            kept = kept && a_kind == BUSTER_TIER1_ALLOCATE_REGISTER;
+        }
+        if (error == TIER1_CFG_OK && crowded)
+        {
+            tier1_cfg_test_expect(tally, swapped, "a value the loop never reads lies in its slot through it, and the value it was evicted for in its register");
+            // No transition in the loop's blocks, and no move on its back edge.
+            uint32_t transitions = 0;
+            for (uint32_t k = 0; k < result.allocation.interval_count; k += 1)
+            {
+                for (uint32_t f = result.allocation.fragment_offsets[k] + 1; f < result.allocation.fragment_offsets[k + 1]; f += 1)
+                {
+                    const uint32_t at = result.allocation.starts[f];
+                    transitions += at >= input.block_starts[1] && at < input.block_starts[3] && result.allocation.kinds[f - 1] != result.allocation.kinds[f] ? 1 : 0;
+                }
+            }
+            tier1_cfg_test_expect(tally, transitions == 0 && tier1_cfg_test_edge_moves(&input, &result, 2, 1) == 0, "the loop evicts and reloads nothing, and its back edge moves nothing");
+        }
+        if (error == TIER1_CFG_OK && !crowded)
+        {
+            tier1_cfg_test_expect(tally, kept, "a loop with a register for each value it holds keeps its unread value's register");
+        }
+        if (error == TIER1_CFG_OK)
+        {
+            Tier1CfgCheck check;
+            tier1_cfg_test_expect(tally, tier1_cfg_verify(&input, &result, scratch, &check), "the independent checker accepts the loop-rests fixture");
+        }
+        arena_pop_to(output, mark);
+    }
+    if (built)
+    {
+        tier1_cfg_test_case(tally, &input, output, scratch, crowded ? "loop rests" : "loop rests' control", true, 0, 0, true);
+    }
+    arena_pop_to(output, saved);
+}
+
 static void tier1_cfg_test_phi_storage(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
 {
     const uint32_t widths[] = {
@@ -3253,7 +3361,7 @@ static void tier1_cfg_test_anchors(Tier1CfgTestTally* tally, const Tier1CfgInput
     const uint64_t scratch_mark = scratch->length;
     uint32_t* anchors = arena_push_array(scratch, (uint64_t)input->block_count + 1, sizeof(uint32_t), _Alignof(uint32_t));
     uint32_t* chosen = arena_push_array(scratch, (uint64_t)input->block_count + 1, sizeof(uint32_t), _Alignof(uint32_t));
-    bool same = anchors != 0 && chosen != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen, 0, 0) && output->length == output_mark;
+    bool same = anchors != 0 && chosen != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen, 0, 0, 0, 0, 0) && output->length == output_mark;
     for (uint32_t b = 0; same && b < input->block_count; b += 1)
     {
         // The chosen predecessor as a block, to compare it with the expected one.
@@ -3335,7 +3443,7 @@ static void tier1_cfg_test_given_tree(Tier1CfgTestTally* tally, const Tier1CfgIn
         Tier1CfgInput given = plain;
         given.dominators = &tree;
         given.dominator_shift = shift;
-        same = tier1_cfg_anchors(&plain, output, scratch, anchors, chosen, entries, 0) && tier1_cfg_anchors(&given, output, scratch, given_anchors, given_chosen, given_entries, 0);
+        same = tier1_cfg_anchors(&plain, output, scratch, anchors, chosen, entries, 0, 0, 0, 0) && tier1_cfg_anchors(&given, output, scratch, given_anchors, given_chosen, given_entries, 0, 0, 0, 0);
         for (uint32_t b = 0; same && b < plain.block_count; b += 1)
         {
             // A dominating predecessor is one laid out before its block, and its block's immediate dominator.
@@ -3390,10 +3498,10 @@ static void tier1_cfg_test_tree_read(Tier1CfgTestTally* tally, const Tier1CfgInp
     Tier1CfgInput given = *input;
     given.dominators = &trees[0];
     given.dominator_shift = 0;
-    const bool read = given.block_count == 3 && tier1_cfg_anchors(&given, output, scratch, anchors, chosen, 0, 0) && anchors[2] == 1 && anchors[1] == 0;
+    const bool read = given.block_count == 3 && tier1_cfg_anchors(&given, output, scratch, anchors, chosen, 0, 0, 0, 0, 0) && anchors[2] == 1 && anchors[1] == 0;
     tier1_cfg_test_expect(tally, read, "the anchors read the given tree (#2611)");
     given.dominators = &trees[1];
-    const bool other = given.block_count == 3 && tier1_cfg_anchors(&given, output, scratch, anchors, chosen, 0, 0) && anchors[2] == 0 && anchors[1] == 0;
+    const bool other = given.block_count == 3 && tier1_cfg_anchors(&given, output, scratch, anchors, chosen, 0, 0, 0, 0, 0) && anchors[2] == 0 && anchors[1] == 0;
     tier1_cfg_test_expect(tally, other, "a given tree of another size leaves the anchors to the analysis (#2611)");
     arena_pop_to(output, output_mark);
     arena_pop_to(scratch, scratch_mark);
@@ -5386,6 +5494,8 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
             tier1_cfg_test_definition_stores(&tally, &output, &scratch, false);
             tier1_cfg_test_dispatch_rests(&tally, &output, &scratch, true);
             tier1_cfg_test_dispatch_rests(&tally, &output, &scratch, false);
+            tier1_cfg_test_loop_rests(&tally, &output, &scratch, true);
+            tier1_cfg_test_loop_rests(&tally, &output, &scratch, false);
             tier1_cfg_test_definition_body(&tally, &output, &scratch);
             tier1_cfg_test_definition_argument(&tally, &output, &scratch);
             tier1_cfg_test_definition_hint_guards(&tally, &output);

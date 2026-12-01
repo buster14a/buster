@@ -1215,6 +1215,15 @@ static bool tier1_cfg_dominates(const Dominators* tree, uint32_t shift, uint32_t
 // successors share one entry convention (#2782).
 #define BUSTER_TIER1_CFG_MULTIWAY 3u
 
+// Whether the input's dominator tree (#2611) covers the CFG but its added entry, so that tier1_cfg_anchors reads it rather
+// than analyzing the CFG.
+static bool tier1_cfg_tree_given(const Tier1CfgInput* input)
+{
+    const Dominators* given = input->dominators;
+    return given != 0 && input->dominator_shift <= 1 && given->block_count + input->dominator_shift == input->block_count && given->idom != 0 && given->preorder != 0 &&
+           given->subtree_end != 0;
+}
+
 // Each block's anchor and chosen predecessor (#2553), from dominators.c's tree, which `scratch` holds until they are read,
 // with its temporaries on `output`; both arenas end as they began, but for the caller's columns. False where the
 // analysis fails.
@@ -1233,7 +1242,9 @@ static bool tier1_cfg_dominates(const Dominators* tree, uint32_t shift, uint32_t
 //   block, or none: a loop's entry from the block that dominates it, whatever the chosen predecessor (#3479).
 // - With `headers`, the block's immediate dominator where the block has no anchor and that dominator, laid out after it,
 //   ends in no dispatch's multiway branch, or none: a loop's body laid out before its header (#3479).
-static bool tier1_cfg_anchors(const Tier1CfgInput* input, Arena* output, Arena* scratch, uint32_t* anchors, uint32_t* chosen, uint32_t* entries, uint32_t* headers)
+// - With `kept`, the tree for the assignments' loops (tier1_cfg_loop_swaps, #3893): the input's, or the analysis's idom,
+//   preorder and subtree_end copied to `columns` (3 * block_count words, which the caller holds), its shift in `*kept_shift`.
+static bool tier1_cfg_anchors(const Tier1CfgInput* input, Arena* output, Arena* scratch, uint32_t* anchors, uint32_t* chosen, uint32_t* entries, uint32_t* headers, uint32_t* columns, Dominators* kept, uint32_t* kept_shift)
 {
     const uint64_t mark = scratch->length;
     const DominatorCfg graph = {
@@ -1251,9 +1262,29 @@ static bool tier1_cfg_anchors(const Tier1CfgInput* input, Arena* output, Arena* 
     // The tree the input gives (#2611), where it covers the CFG but its added entry, or the CFG's own.
     const Dominators* given = input->dominators;
     const uint32_t shift = input->dominator_shift;
-    const bool reused = given != 0 && shift <= 1 && given->block_count + shift == input->block_count && given->idom != 0 && given->preorder != 0 && given->subtree_end != 0;
+    const bool reused = tier1_cfg_tree_given(input);
     const bool analyzed = reused || dominators_analyze(scratch, output, &graph, options, &analysis) == DOMINATOR_OK;
     const Dominators* tree = reused ? given : &analysis;
+    if (analyzed && kept != 0 && reused)
+    {
+        *kept = *given;
+        *kept_shift = shift;
+    }
+    else if (analyzed && kept != 0 && columns != 0)
+    {
+        const uint64_t bytes = (uint64_t)input->block_count * sizeof(uint32_t);
+        memcpy(columns, analysis.idom, bytes);
+        memcpy(columns + input->block_count, analysis.preorder, bytes);
+        memcpy(columns + 2 * (uint64_t)input->block_count, analysis.subtree_end, bytes);
+        *kept = (Dominators){
+            .block_count = analysis.block_count,
+            .entry = analysis.entry,
+            .idom = columns,
+            .preorder = columns + input->block_count,
+            .subtree_end = columns + 2 * (uint64_t)input->block_count,
+        };
+        *kept_shift = 0;
+    }
     for (uint32_t b = 0; analyzed && b < input->block_count; b += 1)
     {
         const uint32_t dominator = b != 0 ? tier1_cfg_dominator(tree, reused ? shift : 0, b) : BUSTER_TIER1_CFG_NONE;
@@ -2903,6 +2934,10 @@ struct Tier1CfgPrepared
     uint32_t* carried_offsets;
     uint32_t* carried;
     uint32_t dispatch_count;
+    // The CFG's dominator tree, block b's node b - tree_shift (tier1_cfg_anchors' `kept`), for a loop's blocks in each
+    // assignment (tier1_cfg_loop_swaps, #3893); its columns are the input's or the scratch arena's.
+    Dominators tree;
+    uint32_t tree_shift;
     uint64_t output_saved;
     uint64_t scratch_saved;
 };
@@ -3144,7 +3179,13 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
         uint32_t* chosen = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         uint32_t* entries = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         uint32_t* headers = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
-        ready = ready && anchors != 0 && chosen != 0 && entries != 0 && headers != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen, entries, headers);
+        // And the dominator tree the assignments read a loop's blocks from (tier1_cfg_loop_swaps, #3893): the input's, or a
+        // copy of the one the anchors analyze, held until the preparation is released.
+        Dominators tree = { 0 };
+        uint32_t tree_shift = 0;
+        uint32_t* tree_columns = ready && !tier1_cfg_tree_given(input) ? arena_push_array(scratch, 3 * (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+        ready = ready && (tier1_cfg_tree_given(input) || tree_columns != 0);
+        ready = ready && anchors != 0 && chosen != 0 && entries != 0 && headers != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen, entries, headers, tree_columns, &tree, &tree_shift);
         // Each phi's hint: its operand from its block's chosen predecessor, or else from its first predecessor.
         uint32_t* phi_hints = ready ? arena_push_array(scratch, (uint64_t)values + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         ready = ready && phi_hints != 0;
@@ -3738,6 +3779,8 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
                 .carried_offsets = carried_offsets,
                 .carried = carried,
                 .dispatch_count = dispatch_count,
+                .tree = tree,
+                .tree_shift = tree_shift,
                 .output_saved = output_saved,
                 .scratch_saved = scratch_saved,
             };
@@ -3873,6 +3916,356 @@ static bool tier1_cfg_resting(const Tier1CfgPrepared* prepared, const uint32_t* 
     return (prepared->dispatch_count == 0 || crowded != 0) && (!crowds || resting != 0);
 }
 
+// Ascending 64-bit keys, and edits (four words: interval, start, end, register) by interval then start (#3893).
+static int tier1_cfg_lookup_ascending(const void* left, const void* right)
+{
+    const uint64_t a = *(const uint64_t*)left;
+    const uint64_t b = *(const uint64_t*)right;
+    return (a > b) - (a < b);
+}
+
+static int tier1_cfg_edit_order(const void* left, const void* right)
+{
+    const uint32_t* a = (const uint32_t*)left;
+    const uint32_t* b = (const uint32_t*)right;
+    const int interval = (a[0] > b[0]) - (a[0] < b[0]);
+    return interval != 0 ? interval : (a[1] > b[1]) - (a[1] < b[1]);
+}
+
+// A loop's value that the first assignment evicts inside it, for a value it reloads there (#3893). The scan fixes each
+// block's places in layout order, before it meets the blocks after: where a loop's own values outnumber its registers only
+// inside its body, the scan has already left the loop's blocks laid out first a value the loop never reads in a register,
+// and evicts it in the body, on every iteration, for a value those blocks left in its slot; the back edge puts both back.
+// sqlite3VdbeExec's OP_Column parses a record's header in such a loop (1.07 M iterations on speedtest1): each iteration
+// stored aMem and pOp, which the loop never reads, reloaded aOffset and p2 into their registers, and the back edge reloaded
+// aMem and pOp.
+//
+// So where the first assignment evicts a value v from register r, in a block that dominates every latch of a loop's header
+// (every iteration runs it; the nearest such loop around the block), and the same position reloads a value w into r, both
+// defined outside the loop and v never read in it, the two change places in the loop: in each of v's pieces in r in the
+// loop's blocks, where w's range lies in its slot throughout, w takes r and v its slot. The register holds one value at
+// each position, as before, so the pair moves nothing else: v is stored on the loop's entry, unless its slot is current,
+// and w reloaded there, rather than on every iteration. A pair whose pieces don't all fit, or that touches a range another
+// pair changed, stays as it was. An assignment with no cut range or a function with no loop stops at once; the cut ranges
+// are found sixteen intervals at a time, and the fragments rebuilt by copying the unchanged intervals' whole.
+//
+// A second assignment with the loop's unread values resting and the reloaded ones taking registers where the scan enters
+// the loop did as well on speedtest1 but cost sqlite3.c's --tier1 compile 4% more instructions: its marked loops held 57% of
+// the intervals (the record's variants).
+static void tier1_cfg_loop_swaps(const Tier1CfgInput* input, const Tier1CfgPrepared* prepared, Arena* output, Tier1CfgAllocation* candidate)
+{
+    Tier1Allocation* allocation = &candidate->allocation;
+    const Dominators* tree = &prepared->tree;
+    const uint32_t shift = prepared->tree_shift;
+    const uint32_t count = allocation->interval_count;
+    const uint32_t blocks = input->block_count;
+    // Each eviction and reload is a cut, one of `splits`: none, nothing to swap.
+    const uint32_t most = allocation->splits;
+    const uint64_t mark = output->length;
+    // Per header, its latches' meet in the dominator tree (none where no latch enters it: no loop, nothing to swap); per
+    // block, the nearest loop around it whose every iteration runs it (BUSTER_TIER1_CFG_LATER while unknown); the loop whose
+    // blocks `stamps` holds, and its blocks.
+    uint32_t* meets = tree->idom != 0 && most != 0 ? arena_push_array(output, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* nearest = meets != 0 ? arena_push_array(output, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* stamps = nearest != 0 ? arena_push_array(output, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* body = stamps != 0 ? arena_push_array(output, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    bool looped = false;
+    for (uint32_t b = 0; body != 0 && b < blocks; b += 1)
+    {
+        uint32_t meet = BUSTER_TIER1_CFG_NONE;
+        for (uint32_t k = input->predecessor_offsets[b]; b >= shift && k < input->predecessor_offsets[b + 1]; k += 1)
+        {
+            const uint32_t p = input->predecessors[k];
+            const bool latch = p >= shift && tier1_cfg_dominates(tree, shift, b, p);
+            uint32_t up = latch && meet != BUSTER_TIER1_CFG_NONE ? meet : p;
+            while (latch && up != BUSTER_TIER1_CFG_NONE && !tier1_cfg_dominates(tree, shift, up, p))
+            {
+                up = tier1_cfg_dominator(tree, shift, up);
+            }
+            meet = latch ? up : meet;
+        }
+        meets[b] = meet;
+        nearest[b] = BUSTER_TIER1_CFG_LATER;
+        stamps[b] = BUSTER_TIER1_CFG_NONE;
+        looped = looped || meet != BUSTER_TIER1_CFG_NONE;
+    }
+    // The reloads (a fragment in the value's slot, the next in a register) by position and location (class * 32 +
+    // register), then interval: (position << 40) | (location << 32) | interval; the evictions (the reverse), each its
+    // interval and fragment; then the candidates, an eviction whose register a reload takes at its position, by the loop
+    // they lie in: (header << 32) | their index, each one's evicted interval and fragment and the reloaded interval.
+    uint64_t* reloads = looped ? arena_push_array(output, (uint64_t)most + 1, sizeof(uint64_t), _Alignof(uint64_t)) : 0;
+    uint32_t* evicted = reloads != 0 ? arena_push_array(output, 2 * (uint64_t)most + 2, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint64_t* order = evicted != 0 ? arena_push_array(output, (uint64_t)most + 1, sizeof(uint64_t), _Alignof(uint64_t)) : 0;
+    uint32_t* pairs = order != 0 ? arena_push_array(output, 3 * (uint64_t)most + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint8_t* touched = pairs != 0 ? arena_push(output, (uint64_t)count + 1, 1) : 0;
+    // The changes, (interval, start, end, register or none for the slot), at most `capacity`.
+    const uint32_t capacity = allocation->fragment_count + blocks + 16;
+    uint32_t* edits = touched != 0 ? arena_push_array(output, 4 * (uint64_t)capacity, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t edit_count = 0;
+    uint32_t candidates = 0;
+    if (edits != 0)
+    {
+        memset(touched, 0, count);
+        // The ranges cut at least once, sixteen intervals' fragment counts at a time; then each one's cuts, scalar, for
+        // they are few (on sqlite3.c's --tier1 compile the swaps cost 0.25% of the instructions when every interval's
+        // fragments were walked, half of it this walk and the reloads' and evictions' searches).
+        const __m512i one = _mm512_set1_epi32(1);
+        uint32_t reload_count = 0;
+        uint32_t eviction_count = 0;
+        for (uint32_t i = 0; i < count; i += 16)
+        {
+            const uint32_t left = count - i;
+            const __mmask16 lanes = left >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << left) - 1);
+            const __m512i first = _mm512_maskz_loadu_epi32(lanes, allocation->fragment_offsets + i);
+            const __m512i end = _mm512_maskz_loadu_epi32(lanes, allocation->fragment_offsets + i + 1);
+            uint32_t cut = _mm512_mask_cmpgt_epu32_mask(lanes, _mm512_sub_epi32(end, first), one);
+            while (cut != 0)
+            {
+                const uint32_t j = i + (uint32_t)__builtin_ctz(cut);
+                cut &= cut - 1;
+                for (uint32_t f = allocation->fragment_offsets[j] + 1; f < allocation->fragment_offsets[j + 1]; f += 1)
+                {
+                    const bool reload = allocation->kinds[f - 1] == BUSTER_TIER1_ALLOCATE_SPILL && allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER && reload_count < most;
+                    const bool eviction = allocation->kinds[f - 1] == BUSTER_TIER1_ALLOCATE_REGISTER && allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_SPILL && eviction_count < most;
+                    reloads[reload_count] = ((uint64_t)allocation->starts[f] << 40) | ((uint64_t)(candidate->intervals.classes[j] * 32u + allocation->registers[f]) << 32) | j;
+                    reload_count += reload ? 1 : 0;
+                    evicted[2 * eviction_count] = j;
+                    evicted[2 * eviction_count + 1] = f;
+                    eviction_count += eviction ? 1 : 0;
+                }
+            }
+        }
+        qsort(reloads, reload_count, sizeof(uint64_t), tier1_cfg_lookup_ascending);
+        for (uint32_t x = 0; reload_count != 0 && x < eviction_count; x += 1)
+        {
+            const uint32_t i = evicted[2 * x];
+            const uint32_t f = evicted[2 * x + 1];
+            const uint64_t key = ((uint64_t)allocation->starts[f] << 40) | ((uint64_t)(candidate->intervals.classes[i] * 32u + allocation->registers[f - 1]) << 32);
+            uint32_t low = 0;
+            uint32_t high = reload_count;
+            while (low < high)
+            {
+                const uint32_t middle = low + (high - low) / 2;
+                low = (reloads[middle] & ~0xffffffffull) < key ? middle + 1 : low;
+                high = (reloads[middle] & ~0xffffffffull) < key ? high : middle;
+            }
+            const bool taken = low < reload_count && (reloads[low] & ~0xffffffffull) == key;
+            const uint32_t at = taken ? tier1_cfg_block_at(input, candidate, allocation->starts[f]) : BUSTER_TIER1_CFG_NONE;
+            // The nearest loop around the eviction's block whose every iteration runs it, found once per block.
+            uint32_t h = at != BUSTER_TIER1_CFG_NONE && at >= shift && nearest[at] == BUSTER_TIER1_CFG_LATER ? at : BUSTER_TIER1_CFG_NONE;
+            while (h != BUSTER_TIER1_CFG_NONE && h >= shift && !(meets[h] != BUSTER_TIER1_CFG_NONE && tier1_cfg_dominates(tree, shift, at, meets[h])))
+            {
+                h = tier1_cfg_dominator(tree, shift, h);
+            }
+            if (at != BUSTER_TIER1_CFG_NONE && at >= shift && nearest[at] == BUSTER_TIER1_CFG_LATER)
+            {
+                nearest[at] = h != BUSTER_TIER1_CFG_NONE && h >= shift ? h : BUSTER_TIER1_CFG_NONE;
+            }
+            const uint32_t loop = at != BUSTER_TIER1_CFG_NONE && at >= shift ? nearest[at] : BUSTER_TIER1_CFG_NONE;
+            if (loop != BUSTER_TIER1_CFG_NONE)
+            {
+                order[candidates] = ((uint64_t)loop << 32) | candidates;
+                pairs[3 * candidates] = i;
+                pairs[3 * candidates + 1] = f;
+                pairs[3 * candidates + 2] = (uint32_t)(reloads[low] & 0xffffffffu);
+                candidates += 1;
+            }
+        }
+        qsort(order, candidates, sizeof(uint64_t), tier1_cfg_lookup_ascending);
+    }
+    for (uint32_t c = 0; c < candidates; c += 1)
+    {
+        const uint32_t h = (uint32_t)(order[c] >> 32);
+        const uint32_t index = (uint32_t)(order[c] & 0xffffffffu);
+        const uint32_t i = pairs[3 * index];
+        const uint32_t f = pairs[3 * index + 1];
+        const uint32_t j = pairs[3 * index + 2];
+        const uint32_t v = candidate->intervals.values[i];
+        const uint32_t w = candidate->intervals.values[j];
+        const uint32_t r = allocation->registers[f - 1];
+        // The loop's blocks, walked once for the candidates in it: the header, and the blocks that reach a latch without
+        // passing it.
+        uint32_t size = 0;
+        if (c == 0 || (uint32_t)(order[c - 1] >> 32) != h)
+        {
+            stamps[h] = h;
+            body[size] = h;
+            size += 1;
+            for (uint32_t k = input->predecessor_offsets[h]; k < input->predecessor_offsets[h + 1]; k += 1)
+            {
+                const uint32_t p = input->predecessors[k];
+                if (p >= shift && stamps[p] != h && tier1_cfg_dominates(tree, shift, h, p))
+                {
+                    stamps[p] = h;
+                    body[size] = p;
+                    size += 1;
+                }
+            }
+            for (uint32_t walked = 1; walked < size; walked += 1)
+            {
+                const uint32_t y = body[walked];
+                for (uint32_t k = input->predecessor_offsets[y]; k < input->predecessor_offsets[y + 1]; k += 1)
+                {
+                    const uint32_t p = input->predecessors[k];
+                    if (stamps[p] != h)
+                    {
+                        stamps[p] = h;
+                        body[size] = p;
+                        size += 1;
+                    }
+                }
+            }
+            body[blocks] = size;
+        }
+        size = body[blocks];
+        // Both defined outside the loop, unchanged by an earlier pair, and v never read in it.
+        bool fits = w != v && touched[i] == 0 && touched[j] == 0 && stamps[tier1_cfg_block_at(input, candidate, input->definitions[v])] != h &&
+                    stamps[tier1_cfg_block_at(input, candidate, input->definitions[w])] != h;
+        for (uint32_t k = 0; fits && k < size; k += 1)
+        {
+            const uint32_t from = input->block_starts[body[k]];
+            uint32_t low = input->use_offsets[v];
+            uint32_t high = input->use_offsets[v + 1];
+            while (low < high)
+            {
+                const uint32_t middle = low + (high - low) / 2;
+                low = input->use_positions[middle] < from ? middle + 1 : low;
+                high = input->use_positions[middle] < from ? high : middle;
+            }
+            fits = low == input->use_offsets[v + 1] || input->use_positions[low] >= input->block_starts[body[k] + 1];
+        }
+        // v's pieces in r in the loop's blocks, each where w lies in its slot throughout and may take r.
+        const uint32_t first_edit = edit_count;
+        for (uint32_t k = 0; fits && k < size; k += 1)
+        {
+            const uint32_t b = body[k];
+            const uint32_t held_interval = tier1_cfg_interval_oracle(candidate, v, input->block_starts[b]);
+            for (uint32_t g = held_interval != BUSTER_TIER1_CFG_NONE ? allocation->fragment_offsets[held_interval] : 0; held_interval != BUSTER_TIER1_CFG_NONE && fits && g < allocation->fragment_offsets[held_interval + 1]; g += 1)
+            {
+                const uint32_t a = input->block_starts[b] > allocation->starts[g] ? input->block_starts[b] : allocation->starts[g];
+                const uint32_t e = input->block_starts[b + 1] < allocation->ends[g] ? input->block_starts[b + 1] : allocation->ends[g];
+                const bool held = a < e && allocation->kinds[g] == BUSTER_TIER1_ALLOCATE_REGISTER && allocation->registers[g] == r;
+                const uint32_t o = held ? tier1_cfg_interval_oracle(candidate, w, a) : BUSTER_TIER1_CFG_NONE;
+                bool lies = o != BUSTER_TIER1_CFG_NONE && candidate->intervals.ends[o] >= e && touched[o] == 0 && touched[held_interval] == 0 && ((candidate->intervals.allowed_registers[o] >> r) & 1) != 0;
+                for (uint32_t q = lies ? allocation->fragment_offsets[o] : 0; lies && q < allocation->fragment_offsets[o + 1]; q += 1)
+                {
+                    lies = allocation->ends[q] <= a || allocation->starts[q] >= e || allocation->kinds[q] == BUSTER_TIER1_ALLOCATE_SPILL;
+                }
+                fits = !held || (lies && edit_count + 2 <= capacity);
+                if (held && fits)
+                {
+                    edits[4 * edit_count] = held_interval;
+                    edits[4 * edit_count + 1] = a;
+                    edits[4 * edit_count + 2] = e;
+                    edits[4 * edit_count + 3] = UINT8_MAX;
+                    edits[4 * edit_count + 4] = o;
+                    edits[4 * edit_count + 5] = a;
+                    edits[4 * edit_count + 6] = e;
+                    edits[4 * edit_count + 7] = r;
+                    edit_count += 2;
+                }
+            }
+        }
+        // All or nothing; then no other pair changes these ranges.
+        edit_count = fits ? edit_count : first_edit;
+        for (uint32_t m = first_edit; m < edit_count; m += 1)
+        {
+            touched[edits[4 * m]] = 1;
+        }
+    }
+    if (edit_count != 0)
+    {
+        // The fragments again: the intervals no pair changed copied whole between those it changed, their offsets moved;
+        // each changed one's with its changes laid over them in position order, adjacent pieces alike merged.
+        qsort(edits, edit_count, 4 * sizeof(uint32_t), tier1_cfg_edit_order);
+        const uint32_t room = allocation->fragment_count + 2 * edit_count + 1;
+        uint32_t* offsets = arena_push_array(output, (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t));
+        uint32_t* starts = offsets != 0 ? arena_push_array(output, room, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+        uint32_t* ends = starts != 0 ? arena_push_array(output, room, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+        uint8_t* kinds = ends != 0 ? arena_push(output, room, 1) : 0;
+        uint8_t* registers = kinds != 0 ? arena_push(output, room, 1) : 0;
+        uint32_t next = 0;
+        uint32_t m = 0;
+        uint32_t copied = 0;
+        uint32_t splits = allocation->splits;
+        while (registers != 0 && copied < count)
+        {
+            const uint32_t i = m < edit_count ? edits[4 * m] : count;
+            const uint32_t from = allocation->fragment_offsets[copied];
+            const uint32_t to = allocation->fragment_offsets[i];
+            memcpy(starts + next, allocation->starts + from, (uint64_t)(to - from) * sizeof(uint32_t));
+            memcpy(ends + next, allocation->ends + from, (uint64_t)(to - from) * sizeof(uint32_t));
+            memcpy(kinds + next, allocation->kinds + from, to - from);
+            memcpy(registers + next, allocation->registers + from, to - from);
+            const __m512i moved = _mm512_set1_epi32((int32_t)(next - from));
+            for (uint32_t k = copied; k < i; k += 16)
+            {
+                const uint32_t left = i - k;
+                const __mmask16 lanes = left >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << left) - 1);
+                _mm512_mask_storeu_epi32(offsets + k, lanes, _mm512_add_epi32(_mm512_maskz_loadu_epi32(lanes, allocation->fragment_offsets + k), moved));
+            }
+            next += to - from;
+            copied = i;
+            if (i < count)
+            {
+                offsets[i] = next;
+                for (uint32_t g = allocation->fragment_offsets[i]; g < allocation->fragment_offsets[i + 1]; g += 1)
+                {
+                    uint32_t at = allocation->starts[g];
+                    while (at < allocation->ends[g])
+                    {
+                        const bool edited = m < edit_count && edits[4 * m] == i && edits[4 * m + 1] <= at;
+                        const uint32_t upto = edited ? edits[4 * m + 2] : m < edit_count && edits[4 * m] == i && edits[4 * m + 1] < allocation->ends[g] ? edits[4 * m + 1] : allocation->ends[g];
+                        const uint32_t until = upto < allocation->ends[g] ? upto : allocation->ends[g];
+                        const uint8_t kind = edited ? (edits[4 * m + 3] == UINT8_MAX ? BUSTER_TIER1_ALLOCATE_SPILL : BUSTER_TIER1_ALLOCATE_REGISTER) : allocation->kinds[g];
+                        const uint8_t reg = edited ? (uint8_t)edits[4 * m + 3] : allocation->registers[g];
+                        const bool same = next > offsets[i] && kinds[next - 1] == kind && registers[next - 1] == reg && ends[next - 1] == at;
+                        if (same)
+                        {
+                            ends[next - 1] = until;
+                        }
+                        else
+                        {
+                            starts[next] = at;
+                            ends[next] = until;
+                            kinds[next] = kind;
+                            registers[next] = reg;
+                            next += 1;
+                        }
+                        m += edited && until == edits[4 * m + 2] ? 1 : 0;
+                        at = until;
+                    }
+                }
+                while (m < edit_count && edits[4 * m] == i)
+                {
+                    m += 1;
+                }
+                splits = splits + (next - offsets[i]) - (allocation->fragment_offsets[i + 1] - allocation->fragment_offsets[i]);
+                copied = i + 1;
+            }
+        }
+        if (registers != 0)
+        {
+            offsets[count] = next;
+            for (uint32_t k = 0; k < edit_count; k += 1)
+            {
+                allocation->value_registers[candidate->intervals.values[edits[4 * k]]] = UINT8_MAX;
+            }
+            allocation->fragment_offsets = offsets;
+            allocation->starts = starts;
+            allocation->ends = ends;
+            allocation->kinds = kinds;
+            allocation->registers = registers;
+            allocation->fragment_count = next;
+            allocation->splits = splits;
+        }
+    }
+    else
+    {
+        arena_pop_to(output, mark);
+    }
+}
+
 // One assignment (3. above) over the prepared intervals, for `input`'s registers and `column`, the registers each
 // interval may take: null for the prepared column, the input the preparation was given; else tier1_cfg_column's for
 // another problem over the same values; with the ranges it rests (tier1_cfg_resting). Failure leaves the result unchanged
@@ -3892,6 +4285,7 @@ static Tier1CfgError tier1_cfg_assign(const Tier1CfgInput* input, const Tier1Cfg
     }
     else
     {
+        tier1_cfg_loop_swaps(input, prepared, output, &candidate);
         if (candidate.allocation.splits != 0)
         {
             tier1_cfg_keep_unread_spills(input, &candidate);
@@ -4758,6 +5152,7 @@ static Tier1CfgError tier1_cfg_assign_verdict(const Tier1CfgInput* input, const 
     }
     else
     {
+        tier1_cfg_loop_swaps(input, prepared, output, &candidate);
         if (candidate.allocation.splits != 0)
         {
             tier1_cfg_keep_unread_spills(input, &candidate);
