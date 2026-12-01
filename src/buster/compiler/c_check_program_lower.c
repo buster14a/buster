@@ -8635,9 +8635,10 @@ static void check_lower_helper(CheckLowerWriter* writer, uint32_t node)
                     // A half-precision value's bits, a U16's, zero-extended (#1843).
                     check_lower_convert(writer, BUSTER_TYPE_USHORT, BUSTER_TYPE_ULONG);
                 }
-                else if (check_lower_vector_of(writer, helper->parameter_types[a]) != 0)
+                else if (check_lower_vector_of(writer, helper->parameter_types[a]) != 0 || (helper->rmw && helper->bytes == 16 && a == 2))
                 {
-                    // The object of a vector leaf's argument, its value set into it after it is made.
+                    // The object of a vector leaf's argument, its value set into it after it is made; and so the desired
+                    // value of a 16-byte compare-exchange (#3880, cbuiltin_atomic_rmw_cas16), whose leaf reads its bytes.
                     const uint32_t local = check_lower_temporary_of(writer, checked);
                     check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
                     check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, class, local);
