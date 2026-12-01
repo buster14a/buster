@@ -252,6 +252,9 @@ incomplete-call-arguments	incomplete-call-arguments.c	0	12	11	-	-Wall -Wextra	in
 incomplete-call-arguments-gnu23	incomplete-call-arguments.c	0	12	11	-	-std=gnu23 -Wall -Wextra	incomplete fixed and variadic argument types in GNU23
 incomplete-fixed-argument-admission	incomplete-call-admission.c	0	1	1	-	-	incomplete fixed argument through object compilation
 incomplete-variadic-argument-admission	incomplete-variadic-admission.c	0	1	1	-	-std=gnu23	incomplete variadic argument through object compilation in GNU23
+incomplete-variadic-sequence-gnu17	incomplete-variadic-sequence.c	0	10	8	-	-std=gnu17 -Wall -Wextra	independent variadic argument diagnostics and type notes in GNU17
+incomplete-variadic-sequence-gnu23	incomplete-variadic-sequence.c	0	10	8	-	-std=gnu23 -Wall -Wextra	independent variadic argument diagnostics and type notes in GNU23
+incomplete-variadic-boundaries	incomplete-variadic-boundaries.c	1	4	3	-	-std=gnu17 -Wall -Wextra	boundaries for fixed parameters, unprototyped calls and invalid operands
 # A rejected definition keeps its own signature and body diagnostics. Its previous declaration still
 # supplies the recursive and later calls, and only valid bodies diagnose their unused declarations.
 conflicting-definition-after-prototype	conflicting-definition-after-prototype.c	4	2	3	-	-std=gnu23 -Wall -Wextra	conflicting definition after a prototype
