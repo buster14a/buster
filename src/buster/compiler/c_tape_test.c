@@ -417,6 +417,22 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    const long y;\n    return x + (&y != 0);\n}\n",
     },
     {
+        .name = "an integer made a pointer without a cast (-Wint-conversion)",
+        .source = "long run(long x)\n{\n    long* p = x;\n    return p != 0;\n}\n",
+    },
+    {
+        .name = "a pointer made an integer without a cast (-Wint-conversion)",
+        .source = "long run(long x)\n{\n    long y = &x;\n    return y != 0;\n}\n",
+    },
+    {
+        .name = "a pointer to long made a pointer to int (-Wincompatible-pointer-types)",
+        .source = "static int first(int* p)\n{\n    return *p;\n}\nlong run(long x)\n{\n    return first(&x);\n}\n",
+    },
+    {
+        .name = "a pointer to char made a pointer to unsigned char (-Wpointer-sign)",
+        .source = "long run(long x)\n{\n    char c = (char)x;\n    unsigned char* u = &c;\n    return *u;\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

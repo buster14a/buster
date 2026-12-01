@@ -368,6 +368,53 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 5: y++; switch (c) { case 1: default: l: return 0; } __attribute__((fallthrough)); x++;\n"
           "case 6: y++; switch (c) default: return 0; __attribute__((fallthrough)); x++;\n"
           "case 7: y++; { y++; case 8: return 0; } __attribute__((fallthrough)); x++;\ncase 9: return 1;\n}\nreturn 0;\n}\n" },
+        // After a statement that never completes, a case or default label nested in a later statement lets control in
+        // again past that statement where its path reaches the statement's end, as clang's CFG takes every case label
+        // for a root: out of blocks, branches and loops that end, and past the switch or loop a break leaves (#1844).
+        { "a misplaced fallthrough after a block that holds a case label",
+          "void die(void) __attribute__((noreturn));\nint f(int x) {\nswitch (x) {\ncase 1: die(); { case 5: x++; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after an inner switch whose default breaks",
+          "void die(void) __attribute__((noreturn));\nint f(int x, int c) {\nswitch (x) {\ncase 1: die(); switch (c) { default: break; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a loop that holds a case label",
+          "void die(void) __attribute__((noreturn));\nint f(int x, int c) {\nswitch (x) {\ncase 1: die(); while (c) { case 7: x++; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "unreachable fallthroughs after statements whose case labels never reach their end",
+          "void die(void) __attribute__((noreturn));\nint f(int x, int c) {\nswitch (x) {\n"
+          "case 1: die(); { case 5: return 0; } __attribute__((fallthrough)); x++;\ncase 2: die(); switch (c) { default: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 3: die(); while (1) { case 9: x++; } __attribute__((fallthrough)); x++;\ncase 4: die(); { case 12: break; } __attribute__((fallthrough)); x++;\n"
+          "case 6: die(); if (c) { case 11: return 1; } else { x++; } __attribute__((fallthrough)); x++;\ncase 8: return 1;\n}\nreturn 0;\n}\n" },
+        // Clang's analysis of a function runs at its end only where no error came before it, the type checker's too: an
+        // earlier function's, or one later in the function; a later function's error doesn't stop it (#1844).
+        { "no misplaced fallthrough after an earlier function's type error",
+          "int g(void) { int *p = 1.5; return 0; }\nint f(int x) {\nswitch (x) {\ncase 1: __attribute__((fallthrough)); x++;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "no misplaced fallthrough before a type error in its function",
+          "int f(int x) {\nswitch (x) {\ncase 1: __attribute__((fallthrough)); x++; int *p = 1.5; (void)p;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough before a later function's type error",
+          "int f(int x) {\nswitch (x) {\ncase 1: __attribute__((fallthrough)); x++;\ncase 2: return 1;\n}\nreturn 0;\n}\nint h(void) { int *q = 2.5; return 0; }\n" },
+        { "a misplaced fallthrough stops a later function's analysis, not its type errors",
+          "int g(int d) {\nswitch (d) {\ncase 1: __attribute__((fallthrough)); d++;\ncase 2: break;\n}\nreturn d;\n}\n"
+          "int f(int x) {\nswitch (x) {\ncase 1: __attribute__((fallthrough)); x++; int *p = 1.5; (void)p;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        // A switch of no default whose constant condition one of its case labels takes, or whose enumeration's every
+        // enumerator they take, closes too, its case labels and its default wherever in its body (#1844).
+        { "unreachable fallthroughs after switches a constant or an enumeration covers",
+          "enum E { A, B };\n"
+          "int f(int x, int c, int y, enum E e) {\nswitch (x) {\n"
+          "case 1: y++; switch (1) { case 1: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 2: y++; switch (3) { case 1: return 0; case 3: return 1; } __attribute__((fallthrough)); x++;\n"
+          "case 3: y++; switch (1) { case 0 ... 3: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 4: y++; switch (e) { case A: return 0; case B: return 1; } __attribute__((fallthrough)); x++;\n"
+          "case 5: y++; switch (e) { case A ... B: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 6: y++; switch (e) { case A: return 0; { case B: return 1; } } __attribute__((fallthrough)); x++;\n"
+          "case 7: y++; switch (c) { { default: return 0; } } __attribute__((fallthrough)); x++;\n"
+          "case 8: y++; switch (c) { case 1: { default: return 0; } } __attribute__((fallthrough)); x++;\ncase 9: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a switch an enumeration doesn't cover",
+          "enum E { A, B };\nint f(int x, int y, enum E e) {\nswitch (x) {\ncase 1: y++; switch (e) { case A: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a switch whose only default is an inner switch's",
+          "int f(int x, int c, int y) {\nswitch (x) {\ncase 1: y++; switch (c) { case 1: switch (y) { default: return 0; } } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
         { "a misplaced fallthrough after a switch whose default breaks",
           "int f(int x, int c, int y) {\nswitch (x) {\ncase 1: y++; switch (c) { default: if (y) break; return 0; } __attribute__((fallthrough)); x++;\n"
           "case 2: return 1;\n}\nreturn 0;\n}\n" },

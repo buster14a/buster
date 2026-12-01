@@ -1969,6 +1969,11 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         // Recovery keeps the other attributes and the type through redeclarations.
         { "int f(const char *, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2)));\n"
           "int f(const char *, ...);\nint main(void) { return f(\"%d\", \"bad\"); }\n", NULL },
+        // The type check and each application of a shared alignment precede the ordinary handlers.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), regparm(9)));\n", NULL },
+        { "int f(int, ...) __attribute__((regparm(9), format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "__attribute__((aligned(3))) int f(int, ...), g(int, ...) __attribute__((alloc_size(1)));\n", "-Werror" },
+        { "__attribute__((aligned(3))) int f(int, ...), g(int, ...) __attribute__((tls_model(\"global-dynamic\"), alloc_size(1)));\n", NULL },
     };
     static const CheckAttributeOrderUnit ranges[] = {
         { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
@@ -2015,6 +2020,31 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "int f(void) __attribute__((no_builtin(1)));\nint g = missing;\n", NULL },
         { "__attribute__((no_builtin(\"strlen\"))) int f(const char *s) { return __builtin_strlen(s) == 3; }\n"
           "int main(void) { return !f(\"abc\"); }\n", NULL },
+        // The sentinel count belongs to the ordinary handler list, including a shared specifier list.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), sentinel(1, 2, 3)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(bar, 1, 2), sentinel(1, 2, 3), format(bar, 1, 2)));\n", "-Werror" },
+        { "void g(int (*f)(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), sentinel(1, 2, 3))));\n", NULL },
+        { "__attribute__((sentinel(1, 2, 3))) int f(int, ...) __attribute__((format(printf, 1, 2))),\n"
+          "    g(int, ...) __attribute__((format(bar, 1, 2)));\nint datum = missing;\n", NULL },
+        { "int v __attribute__((sentinel(1, 2, 3)));\n", NULL },
+        // Trailing diagnose_if is late, while a specifier's instance follows its position in the handler list.
+        { "int f(int, ...) __attribute__((diagnose_if(1, \"bad\", \"notice\"), format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "__attribute__((format(printf, 1, 2), diagnose_if(1, \"bad\", \"notice\"), format(bar, 1, 2))) int f(int, ...);\n", NULL },
+        { "__attribute__((diagnose_if(1, \"bad\", \"notice\"))) int f(int, ...) __attribute__((format(bar, 1, 2))),\n"
+          "    g(int, ...) __attribute__((format(printf, 1, 2)));\nint datum = missing;\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), diagnose_if(1, \"bad\", (\"notice\"))));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), diagnose_if(missing, \"bad\", \"notice\")));\nint g = other;\n", NULL },
+        { "void g(int (*f)(int, ...) __attribute__((format(printf, 1, 2), diagnose_if(1, \"bad\", \"notice\"))));\n", NULL },
+        { "int f(const char *, ...) __attribute__((format(printf, 1, 2), sentinel(0, 0), diagnose_if(1, \"bad\", \"warning\")));\n", NULL },
+        // Declaration subjects, unknown attributes and function handlers share the completed declarator.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), tls_model(\"global-dynamic\"), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((tls_model(\"global-dynamic\"), format(printf, 1, 2), alloc_size(1)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((unknown_attr_xyz, format(printf, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), unknown_attr_xyz, format(bar, 1, 2)));\nint datum = missing;\n", NULL },
+        { "[[gnu::unknown_attr_xyz]] int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "int main(void) {\n    int (*f)(int, ...) __attribute__((format(printf, 1, 2), tls_model(\"global-dynamic\"), alloc_size(1)));\n"
+          "    return missing;\n}\n", NULL },
+        { "int *f(const char *, int, ...) __attribute__((format(printf, 1, 3), alloc_size(2), regparm(2)));\n", NULL },
     };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);

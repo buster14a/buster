@@ -302,7 +302,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
     const uint32_t from = tape_cc_class(cc, value->type);
     const uint32_t to = tape_cc_class(cc, type);
-    if (BUSTER_TAPE_QUALIFIERS_DIFFER(value->type, type) || __builtin_expect(from == TAPE_CLASS_ARRAY, 0))
+    if (BUSTER_TAPE_POINTERS_DIFFER(value->type, type, from))
     {
         tape_cc_qualifier_check(cc, value, type);
     }
@@ -3095,7 +3095,7 @@ static void tape_cc_return(TapeCC* cc)
         {
             tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
         }
-        if (BUSTER_TAPE_QUALIFIERS_DIFFER(v->type, result_type))
+        if (BUSTER_TAPE_POINTERS_DIFFER(v->type, result_type, from))
         {
             tape_cc_qualifier_check(cc, v, result_type);
         }

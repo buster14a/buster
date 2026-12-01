@@ -460,7 +460,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 203 --tape-floor 484 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 183 --tape-floor 485 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -471,7 +471,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 203 and 484 (183 differ after step 1's checks so far, the strictness below: the ceiling
+  files") holds `tests/` at 183 and 485 (163 differ after step 1's checks so far, the strictness below: the ceiling
   has 20 of room for fixtures other changes add) and c-testsuite's programs at 3 and 198. A change of the path may lower
   the ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
   full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
@@ -523,7 +523,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
   elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
   its pointee's const (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested where the two
-  types' const bits differ. The handle's const bit is the base's, so a pointer's own const (`int *const p`) and
+  types' const bits differ. The same test, a pointer's target of another type, finds a pointer converted to an
+  incompatible one (`-Wincompatible-pointer-types`, `-Wpointer-sign` between signednesses; `void *` takes and gives
+  any), and the conversion table finds an integer made a pointer, but for a constant 0, or a pointer made an integer
+  (`-Wint-conversion`). The handle's const bit is the base's, so a pointer's own const (`int *const p`) and
   `volatile` aren't kept: those cases are misses yet. A transparent union's parameter takes any member's type.
 - **Formats** (`tape_cc_format_check`, cold): a call of a printf or a scanf, the library's (the driver's builtin
   metadata marks them, with the format's index) or a `format` attribute's, rides its callee's marks

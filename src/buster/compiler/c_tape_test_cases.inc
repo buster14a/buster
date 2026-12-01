@@ -2497,3 +2497,27 @@
           "    return r;\n"
           "}\n",
     },
+    {
+        .name = "a function pointer's parameter that is a function pointer, from two declarations",
+        .argument = 5,
+        .expected = INT64_C(9),
+        .source =
+          "typedef struct Api\n"
+          "{\n"
+          "    long (*bind)(long, void (*)(void*), const int);\n"
+          "} Api;\n"
+          "static long bind_one(long x, void (*destroy)(void*), int n)\n"
+          "{\n"
+          "    return x + (destroy != 0) + n;\n"
+          "}\n"
+          "static void drop(void* p)\n"
+          "{\n"
+          "    (void)p;\n"
+          "}\n"
+          "static const Api api = { bind_one };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long (*bind)(long, void (*)(void*), int) = bind_one;\n"
+          "    return api.bind(x, drop, 3) + bind(0, 0, 3) - 3;\n"
+          "}\n",
+    },

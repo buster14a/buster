@@ -2,6 +2,6 @@
 # job's build counts them (#3818): "Hold sqlite3.c's compile to its instructions' baseline" fails the run where the
 # median of three compiles is more than half a percent from this count, above or below (docs/commands/ci.md). A change
 # that means to move the count, a feature's cost or a cut's gain, writes the count that step prints here.
-# The Release build with batched static byte-array initializers measured 162,615,308 on CPU 2 (median of three).
-# The prior reference was 163,547,366 after #3820's third part. #3817 holds step 1's moves to zero or less.
-162615308
+# After #3820's fourth part (163,834,655), the short-hex lexer and batched byte initializers from #3866 measured
+# 162,920,467 on CPU 2 in the Release build. #3817 holds step 1's moves to zero or less.
+162920467
