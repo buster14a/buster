@@ -282,6 +282,18 @@ forest, binding history, diagnostic gate and deferred type replay. Installed
 Clang 23.1.4 supplies independent behavior and diagnostic-order observations;
 no compiler implementation, external fixture or generated corpus is imported.
 
+The statement-attribute survival and diagnostic completion work, musttail
+subject/count recovery, and nested break/fallthrough reachability fixes (#1844)
+in `c_check_statement_recovery.c`, the existing checker reader/driver units,
+and the original runtime catalogs `tests/checker/statement-attribute-recovery/`,
+`tests/checker/musttail-recovery/` and `tests/driver/fallthrough-branches/` use
+the project default terms. Clang 23.1.4 runs externally as the diagnostic
+oracle. LLVM revision `7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`'s
+`clang/lib/Parse/ParseStmt.cpp`, `ParseExpr.cpp`,
+`clang/lib/Sema/SemaStmt.cpp` and `SemaStmtAttr.cpp` were consulted for
+statement recovery and attribute-handler behavior. No upstream implementation
+or test fixture is imported.
+
 The deep aggregate-call setup, argument bound and extended generated/guarded
 native fixtures in `tier0.c`, `tier0_generate.c`, `tier0_test.c`,
 `tier0_validate_test.c` and `c_check_program_test.c` (#668/#663) are original

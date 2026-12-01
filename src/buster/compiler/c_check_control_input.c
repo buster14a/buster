@@ -387,7 +387,11 @@ static uint32_t check_input_statement_call(const CheckInputReader* reader, uint3
         const bool skipped = kind == PARSE_KIND_SIZEOF || kind == PARSE_KIND_TYPEOF || kind == PARSE_KIND_ATTRIBUTE;
         const bool declarator = at > 0 && reader->declaration_kinds[at - 1] != 0;
         const bool reached = unselected == NULL || unselected[at - base] == 0;
-        result = reached && ((role == PARSE_ROLE_OPEN_CALL && !declarator) || role == PARSE_ROLE_OPEN_ASM) ? at : end;
+        const uint32_t close = parser->tree.parents[at];
+        const bool recovered = reader->statement_ignored_calls != NULL &&
+                               (reader->statement_ignored_calls[at] != 0 || (role == PARSE_ROLE_OPEN_CALL && close < parser->tokens.count &&
+                                                                                          reader->statement_ignored_calls[close] != 0));
+        result = reached && !recovered && ((role == PARSE_ROLE_OPEN_CALL && !declarator) || role == PARSE_ROLE_OPEN_ASM) ? at : end;
         at = reached && skipped && grouped ? parser->tree.parents[at + 1] + 1 : reached && skipped && kind != PARSE_KIND_ATTRIBUTE ? reader->ends[at] + 1 : at + 1;
     }
     return result;
@@ -406,7 +410,7 @@ static uint8_t* check_input_statement_unselected(CheckInputReader* reader, uint3
     return result;
 }
 
-// A statement attribute's check that waits for the selections (#147, CheckInputReader.deferred_statements): a copy of
+// A statement attribute's check that waits for binding and selections (#147, #1844, CheckInputReader.deferred_statements): a copy of
 // the attribute, the statement's first token, and the check (CheckInputDeferredCheck).
 typedef enum CheckInputDeferredCheck
 {
@@ -422,10 +426,56 @@ struct CheckInputDeferredStatement
     uint8_t check;
 };
 
+// The syntax-tree root of a statement beginning at its keyword or expression, after any attributes.
+static uint32_t check_input_statement_subject(const Parser* parser, uint32_t statement)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t root = statement;
+    while (root < count)
+    {
+        const uint8_t role = parser->tree.roles[root];
+        if (role == PARSE_ROLE_TERMINATOR || role == PARSE_ROLE_CLOSE_CONDITION || role == PARSE_ROLE_CLOSE_FOR ||
+            role == PARSE_ROLE_CLOSE_BLOCK || role == PARSE_ROLE_LABEL || role == PARSE_ROLE_CLOSE_CASE)
+        {
+            break;
+        }
+        root = parser->tree.parents[root];
+    }
+    return root;
+}
+
+// Only this call's private suffix is changed. Sema processes a statement's attributes after the complete statement;
+// the subject token permits the rejected-unit pass to discard them without changing argument/parser diagnostics.
+static void check_input_statement_warnings(CheckInputReader* reader, uint32_t first, uint32_t sema, uint32_t prefix, uint32_t statement)
+{
+    const uint32_t count = reader->parser->tokens.count;
+    const uint32_t subject = check_input_statement_subject(reader->parser, statement);
+    const uint32_t end = statement < count ? check_input_loop_statement_end(reader, statement) : statement;
+    for (uint32_t i = first; i < reader->warning_events.count; i += 1)
+    {
+        CheckWarningEvent* event = reader->warning_events.events + i;
+        if (subject < count && check_warning_statement_attribute(event->kind) && (i >= sema || event->kind == CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE))
+        {
+            event->flags |= BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE;
+            event->flags |= reader->statement_ignored_calls != NULL && reader->statement_ignored_calls[subject] != 0 ? BUSTER_CHECK_WARNING_SUPPRESSED : 0;
+            event->detail = subject + 1;
+            event->completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN;
+            event->completion = event->completion < end ? end : event->completion;
+            // Inner statements complete before their enclosing statements; siblings in one attribute prefix keep
+            // source order even when parsing discovered an unknown attribute before Sema ran the earlier handlers.
+            const uint32_t attribute = event->kind == CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE ? event->token : prefix;
+            event->suborder = event->suborder == 0 ? ((uint64_t)(count - statement) << 32) | ((uint64_t)attribute + 1) : event->suborder;
+        }
+    }
+}
+
 // Records a statement attribute's check for check_input_statement_deferred, in the reader's arena, which grows the list
 // by doubling.
 static void check_input_statement_defer(CheckInputReader* reader, const CheckInputAttribute* attribute, uint32_t statement, CheckInputDeferredCheck check)
 {
+    // A body's lane does not publish this queue. Replay in source order so binding failures can distinguish a
+    // recovery expression from a call before the handler runs.
+    check_input_lane_refuse(reader, reader->lane, "a body has a statement attribute whose calls require binding");
     if (reader->deferred_statement_count == reader->deferred_statement_capacity)
     {
         const uint32_t capacity = reader->deferred_statement_capacity == 0 ? 8 :
@@ -459,9 +509,10 @@ static bool check_input_statement_calls(CheckInputReader* reader, uint32_t state
 {
     const uint64_t mark = reader->scratch->length;
     const uint32_t end = check_input_loop_statement_end(reader, statement);
-    const uint8_t* unselected = selected ? check_input_statement_unselected(reader, statement, end) : NULL;
+    const bool selects = selected && check_input_statement_selects(reader, statement, end);
+    const uint8_t* unselected = selects ? check_input_statement_unselected(reader, statement, end) : NULL;
     // Without the marks (a resource failure), as if it had one: no warning.
-    const bool result = (selected && unselected == NULL) || check_input_statement_call(reader, statement, end, unselected, statement) < end;
+    const bool result = (selects && unselected == NULL) || check_input_statement_call(reader, statement, end, unselected, statement) < end;
     arena_pop_to(reader->scratch, mark);
     return result;
 }
@@ -509,9 +560,10 @@ static void check_input_statement_inline_calls(CheckInputReader* reader, const C
     const uint32_t count = parser->tokens.count;
     const uint64_t mark = reader->scratch->length;
     const uint32_t end = check_input_loop_statement_end(reader, statement);
-    const uint8_t* unselected = selected ? check_input_statement_unselected(reader, statement, end) : NULL;
+    const bool selects = selected && check_input_statement_selects(reader, statement, end);
+    const uint8_t* unselected = selects ? check_input_statement_unselected(reader, statement, end) : NULL;
     const CheckInputAttributeKind other = noinline ? CHECK_ATTRIBUTE_ALWAYS_INLINE : CHECK_ATTRIBUTE_NOINLINE;
-    const bool scanned = !selected || unselected != NULL;
+    const bool scanned = !selects || unselected != NULL;
     uint32_t call = scanned ? check_input_statement_call(reader, statement, end, unselected, statement) : end;
     if (scanned && call == end)
     {
@@ -556,7 +608,7 @@ static void check_input_statement_inline_calls(CheckInputReader* reader, const C
     arena_pop_to(reader->scratch, mark);
 }
 
-// The statement attributes' checks that waited for the selections (#147, check_input_statement_defer): each as at its
+// The statement attributes' checks that waited for binding and selections (#147, #1844, check_input_statement_defer): each as at its
 // statement, with its selections' selected arms' calls alone (clang's CallExprFinder visits a selection's result), and
 // its callees' declarations as the bindings resolved them. In the order they were recorded, the statements' order.
 static void check_input_statement_deferred(CheckInputReader* reader)
@@ -564,6 +616,7 @@ static void check_input_statement_deferred(CheckInputReader* reader)
     for (uint32_t i = 0; i < reader->deferred_statement_count; i += 1)
     {
         const CheckInputDeferredStatement* item = reader->deferred_statements + i;
+        const uint32_t warnings = reader->warning_events.count;
         if (item->check == CHECK_INPUT_DEFERRED_NOMERGE && !check_input_statement_calls(reader, item->statement, true))
         {
             check_input_attribute_named_event_at(reader, &item->attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_NO_CALLS, item->statement,
@@ -573,6 +626,7 @@ static void check_input_statement_deferred(CheckInputReader* reader)
         {
             check_input_statement_inline_calls(reader, &item->attribute, item->statement, item->check == CHECK_INPUT_DEFERRED_NOINLINE, true);
         }
+        check_input_statement_warnings(reader, warnings, warnings, item->attribute.first, item->statement);
     }
     reader->deferred_statement_count = 0;
 }
@@ -621,6 +675,7 @@ static bool check_input_statement_attribute_kinds(CheckInputReader* reader, Chec
         const bool nomerge = !msvc && check_input_attribute_equal(generic, "nomerge");
         const bool loop = next == PARSE_KIND_FOR || next == PARSE_KIND_WHILE || next == PARSE_KIND_DO;
         const uint32_t reported = reader->output->report_count;
+        const uint32_t warned = reader->warning_events.count;
         if (code_align || unroll)
         {
             // Loops' hints (#147), which change nothing at -O0: clang's subject first, then the count, the constant and its
@@ -790,11 +845,15 @@ static bool check_input_statement_attribute_kinds(CheckInputReader* reader, Chec
         }
         else if (kind == CHECK_ATTRIBUTE_MUSTTAIL)
         {
-            *musttail = *musttail == BUSTER_CHECK_NONE ? attribute->first : *musttail;
-            valid = returns;
+            const bool arguments = attribute->argument_end > attribute->argument_first;
+            valid = returns && !arguments;
             if (!valid)
             {
-                check_input_report(reader, attribute->first, CHECK_INPUT_MUSTTAIL_STATEMENT);
+                check_input_report(reader, attribute->first, returns ? CHECK_INPUT_MUSTTAIL_ARGUMENTS : CHECK_INPUT_MUSTTAIL_STATEMENT);
+            }
+            else
+            {
+                *musttail = *musttail == BUSTER_CHECK_NONE ? attribute->first : *musttail;
             }
         }
         else if (kind == CHECK_ATTRIBUTE_FALLTHROUGH)
@@ -815,16 +874,8 @@ static bool check_input_statement_attribute_kinds(CheckInputReader* reader, Chec
         }
         else if ((kind == CHECK_ATTRIBUTE_NOINLINE || kind == CHECK_ATTRIBUTE_ALWAYS_INLINE) && !attribute->keyword && statement < reader->parser->tokens.count)
         {
-            // clang's statement spellings, which change nothing at -O0 (check_input_statement_inline_calls), after the
-            // selections where the statement has one.
-            if (check_input_statement_selects(reader, statement, check_input_loop_statement_end(reader, statement)))
-            {
-                check_input_statement_defer(reader, attribute, statement, kind == CHECK_ATTRIBUTE_NOINLINE ? CHECK_INPUT_DEFERRED_NOINLINE : CHECK_INPUT_DEFERRED_ALWAYS_INLINE);
-            }
-            else
-            {
-                check_input_statement_inline_calls(reader, attribute, statement, kind == CHECK_ATTRIBUTE_NOINLINE, false);
-            }
+            // Binding recovery can retain the statement while replacing a call by a recovery expression.
+            check_input_statement_defer(reader, attribute, statement, kind == CHECK_ATTRIBUTE_NOINLINE ? CHECK_INPUT_DEFERRED_NOINLINE : CHECK_INPUT_DEFERRED_ALWAYS_INLINE);
             attribute->ignored = true;
         }
         else if ((msvc_noinline || msvc_force || nomerge) && attribute->count_check != BUSTER_CHECK_COUNT_NONE)
@@ -834,14 +885,7 @@ static bool check_input_statement_attribute_kinds(CheckInputReader* reader, Chec
         }
         else if (msvc_noinline && statement < reader->parser->tokens.count)
         {
-            if (check_input_statement_selects(reader, statement, check_input_loop_statement_end(reader, statement)))
-            {
-                check_input_statement_defer(reader, attribute, statement, CHECK_INPUT_DEFERRED_NOINLINE);
-            }
-            else
-            {
-                check_input_statement_inline_calls(reader, attribute, statement, true, false);
-            }
+            check_input_statement_defer(reader, attribute, statement, CHECK_INPUT_DEFERRED_NOINLINE);
             attribute->ignored = true;
         }
         else if (msvc_force && statement < reader->parser->tokens.count)
@@ -851,17 +895,10 @@ static bool check_input_statement_attribute_kinds(CheckInputReader* reader, Chec
                                                  BUSTER_CHECK_WARNING_NO_SOURCE);
             attribute->ignored = true;
         }
-        else if (kind == CHECK_ATTRIBUTE_NOMERGE && statement < reader->parser->tokens.count &&
-                 check_input_statement_selects(reader, statement, check_input_loop_statement_end(reader, statement)))
+        else if (kind == CHECK_ATTRIBUTE_NOMERGE && statement < reader->parser->tokens.count)
         {
-            // Its calls are its selections' selected arms' alone, once they are read (check_input_statement_deferred).
+            // A failed call's usable arguments remain visible, but its RecoveryExpr does not count as a CallExpr.
             check_input_statement_defer(reader, attribute, statement, CHECK_INPUT_DEFERRED_NOMERGE);
-            attribute->ignored = true;
-        }
-        else if (kind == CHECK_ATTRIBUTE_NOMERGE && statement < reader->parser->tokens.count && !check_input_statement_calls(reader, statement, false))
-        {
-            check_input_attribute_named_event_at(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_NO_CALLS, statement,
-                                                 BUSTER_CHECK_WARNING_NO_SOURCE);
             attribute->ignored = true;
         }
         else if (check_input_attribute_equal(generic, "likely") || check_input_attribute_equal(generic, "unlikely"))
@@ -913,6 +950,14 @@ static bool check_input_statement_attribute_kinds(CheckInputReader* reader, Chec
             else
             {
                 check_input_report(reader, attribute->first, CHECK_INPUT_STATEMENT_ATTRIBUTE);
+            }
+        }
+        for (uint32_t w = warned; w < reader->warning_events.count; w += 1)
+        {
+            CheckWarningEvent* event = reader->warning_events.events + w;
+            if (check_warning_statement_attribute(event->kind) && event->suborder == 0)
+            {
+                event->suborder = ((uint64_t)(parser->tokens.count - statement) << 32) | ((uint64_t)attribute->first + 1);
             }
         }
     }
@@ -987,51 +1032,33 @@ static void check_input_asm_statement_attributes(CheckInputReader* reader, uint3
     }
 }
 
-// The name that is the whole expression of the return or the expression statement at `statement` (its first token, after
-// its attributes), in parentheses or not (`return undeclared;`, `(undeclared);`): its token, else BUSTER_CHECK_NONE
-// (#1844, check_input_statement_dropped).
-static uint32_t check_input_statement_name(const Parser* parser, uint32_t statement)
-{
-    const uint32_t count = parser->tokens.count;
-    uint32_t token = statement < count && parser->tokens.kinds[statement] == PARSE_KIND_RETURN ? statement + 1 : statement;
-    uint32_t depth = 0;
-    while (token < count && parser->tokens.kinds[token] == PARSE_KIND_L_PAREN)
-    {
-        depth += 1;
-        token += 1;
-    }
-    const uint32_t name = token < count && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER ? token : BUSTER_CHECK_NONE;
-    uint32_t close = name < count ? name + 1 : count;
-    while (close < count && depth != 0 && parser->tokens.kinds[close] == PARSE_KIND_R_PAREN)
-    {
-        depth -= 1;
-        close += 1;
-    }
-    return depth == 0 && close < count && parser->tokens.kinds[close] == PARSE_KIND_SEMI ? name : BUSTER_CHECK_NONE;
-}
+#include "buster/compiler/c_check_statement_recovery.c"
 
-// clang's parser drops a return or an expression statement whose whole expression is a name that names nothing, in
-// parentheses or not (ParseReturnStatement's and ParseStatementOrDeclaration's StmtError for the name's ExprError), and
-// with it the statement's attributes, which Sema then never processes: `[[clang::nomerge(1)]] return undeclared;` has the
-// name's error alone (#1844). Once the unit's missing names are known (check_input_bindings), this removes the recovered
-// errors check_input_statement_attributes gave such a statement's attributes (CheckInputReport.dropped_name) where its
-// name has CHECK_INPUT_UNDECLARED's error: not a corrected typo's, a builtin's or a library function's, whose statements
-// clang keeps. Rejected units with such errors alone pay for it.
+// The missing names and bare builtins known after binding can discard a statement before its attributes reach Sema.
+// Keep parser/argument diagnostics and surviving statements' attributes. Typed cast/subscript failures are handled
+// after the checked graph is available (check_driver_statement_attributes), with the same statement classifier.
 static void check_input_statement_dropped(CheckInputReader* reader)
 {
     CheckInput* input = reader->output;
     const uint32_t count = reader->parser->tokens.count;
-    bool candidates = false;
-    for (uint32_t r = 0; r < input->recovered_count; r += 1)
+    const bool rejected = input->report_count != 0 || input->recovered_count != 0;
+    bool candidates = rejected && reader->deferred_statement_count != 0;
+    for (uint32_t r = 0; rejected && !candidates && r < input->recovered_count; r += 1)
     {
-        candidates |= input->recovered_reports[r].dropped_name != 0;
+        candidates |= input->recovered_reports[r].statement != 0;
+    }
+    for (uint32_t w = 0; rejected && !candidates && w < reader->warning_events.count; w += 1)
+    {
+        candidates = (reader->warning_events.events[w].flags & BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE) != 0;
     }
     const uint64_t mark = reader->scratch->length;
-    uint8_t* undeclared = candidates ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, count) : NULL;
-    input->resource |= candidates && undeclared == NULL;
-    if (undeclared != NULL)
+    uint8_t* failures = candidates ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, count) : NULL;
+    uint8_t* dropped = candidates ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, count) : NULL;
+    input->resource |= candidates && (failures == NULL || dropped == NULL);
+    if (failures != NULL && dropped != NULL)
     {
-        memset(undeclared, 0, count);
+        memset(failures, 0, count);
+        bool failed = false;
         for (uint32_t list = 0; list < 2; list += 1)
         {
             const CheckInputReport* reports = list == 0 ? input->reports : input->recovered_reports;
@@ -1039,28 +1066,44 @@ static void check_input_statement_dropped(CheckInputReader* reader)
             for (uint32_t r = 0; r < report_count; r += 1)
             {
                 const CheckInputReport* report = reports + r;
-                if (report->message == CHECK_INPUT_UNDECLARED && report->pragma == 0 && report->token < count)
+                if (report->pragma == 0 && report->token < count)
                 {
-                    undeclared[report->token] = 1;
+                    const uint8_t failure = report->message == CHECK_INPUT_UNDECLARED ? 1u :
+                                            report->message == CHECK_INPUT_BUILTIN_NOT_CALLED ? 2u : 0u;
+                    failures[report->token] |= failure;
+                    failed |= failure != 0;
                 }
             }
         }
+        uint8_t* calls = failed && reader->deferred_statement_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint8_t, count) : NULL;
+        const bool call_room = !failed || reader->deferred_statement_count == 0 || calls != NULL;
+        const bool classified = failed && call_room && check_input_statement_recovery(reader->parser, failures, dropped, calls, reader->scratch);
+        input->resource |= failed && !classified;
+        reader->statement_ignored_calls = classified ? calls : NULL;
         uint32_t kept = 0;
         uint32_t pending = reader->recovered_pending;
         for (uint32_t r = 0; r < input->recovered_count; r += 1)
         {
             const CheckInputReport report = input->recovered_reports[r];
-            const bool dropped = report.dropped_name != 0 && report.dropped_name <= count && undeclared[report.dropped_name - 1] != 0;
-            if (dropped)
+            const bool discard = classified && report.statement != 0 && report.statement <= count && dropped[report.statement - 1] != 0;
+            if (discard)
             {
                 check_input_forget_report(reader, &report);
             }
-            pending -= dropped && r < reader->recovered_pending ? 1 : 0;
+            pending -= discard && r < reader->recovered_pending ? 1 : 0;
             input->recovered_reports[kept] = report;
-            kept += dropped ? 0 : 1;
+            kept += discard ? 0 : 1;
         }
         input->recovered_count = kept;
         reader->recovered_pending = pending;
+        for (uint32_t w = 0; classified && w < reader->warning_events.count; w += 1)
+        {
+            CheckWarningEvent* event = reader->warning_events.events + w;
+            if ((event->flags & BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE) != 0 && event->detail != 0 && event->detail <= count && dropped[event->detail - 1] != 0)
+            {
+                event->flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
+            }
+        }
     }
     arena_pop_to(reader->scratch, mark);
 }
@@ -1152,6 +1195,7 @@ static void check_input_statement_attributes(CheckInputReader* reader, uint32_t 
     else if (body && (empty || keyword || expression))
     {
         const uint32_t statement_reports = reader->output->report_count;
+        const uint32_t statement_warnings = reader->warning_events.count;
         uint32_t cursor = first;
         CheckInputAttributes* attributes = 0;
         // Dropping every suppress, or retaining a declaration-only sibling in a mixed prefix, makes this a failed
@@ -1183,6 +1227,7 @@ static void check_input_statement_attributes(CheckInputReader* reader, uint32_t 
         // declaration (#2332).
         const bool kept = valid;
         const uint32_t sema_reports = reader->output->report_count;
+        const uint32_t sema_warnings = reader->warning_events.count;
         uint32_t musttail = BUSTER_CHECK_NONE;
         valid = valid && check_input_statement_attribute_kinds(reader, attributes, empty, returns, after, &musttail);
         if (valid && before == PARSE_ROLE_ELSE && parser->tree.parents[first - 1] < count)
@@ -1205,6 +1250,8 @@ static void check_input_statement_attributes(CheckInputReader* reader, uint32_t 
                     // Once the if's statement is read, after its branches' own warnings, as clang's ActOnIfStmt gives it.
                     .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
                     .completion = after < count ? check_input_loop_statement_end(reader, after) : then,
+                    // This cross-branch warning follows all handlers on the completed else branch.
+                    .suborder = ((uint64_t)(count - after) << 32) | ((uint64_t)after + 1),
                     .payload = { .name = parser->tokens.names[then + 3], .token = BUSTER_CHECK_WARNING_NO_SOURCE,
                                  .data = parser->tokens.names[then] | BUSTER_CHECK_WARNING_STANDARD_ATTRIBUTE },
                 };
@@ -1244,25 +1291,19 @@ static void check_input_statement_attributes(CheckInputReader* reader, uint32_t 
         if (kept && reader->output->report_count > statement_reports && !reader->output->resource)
         {
             const uint32_t end = after < count ? check_input_loop_statement_end(reader, after) : after;
-            // A return or an expression statement that is a name alone goes, with these errors, where the name names
-            // nothing (check_input_statement_dropped); not where a C23 list of its own has an attribute clang knows without a
-            // scope with an argument list, which clang's parser checks, nor an error at an argument's name.
-            bool standard_arguments = false;
-            for (uint32_t i = 0; attributes != 0 && i < attributes->count; i += 1)
-            {
-                const CheckInputAttribute* attribute = attributes->records + i;
-                standard_arguments |= attribute->standard && !attribute->keyword && attribute->first == attribute->name_token &&
-                                      attribute->name_token + 1 < count && parser->tokens.kinds[attribute->name_token + 1] == PARSE_KIND_L_PAREN;
-            }
-            const uint32_t name = (returns || expression) && !standard_arguments ? check_input_statement_name(parser, after) : BUSTER_CHECK_NONE;
+            const uint32_t subject = check_input_statement_subject(parser, after);
             for (uint32_t r = sema_reports; r < reader->output->report_count; r += 1)
             {
                 CheckInputReport* report = reader->output->reports + r;
                 report->completion = report->completion < end ? end : report->completion;
-                report->suborder = report->suborder == 0 ? (uint64_t)(count - first) : report->suborder;
-                report->dropped_name = name < count && report->message != CHECK_INPUT_UNDECLARED && report->message != CHECK_INPUT_UNSUPPORTED ? name + 1 : 0;
+                report->suborder = report->suborder == 0 ? ((uint64_t)(count - after) << 32) | ((uint64_t)report->token + 1) : report->suborder;
+                report->statement = subject < count && report->message != CHECK_INPUT_UNDECLARED && report->message != CHECK_INPUT_UNSUPPORTED ? subject + 1 : 0;
             }
             check_input_recover_reports(reader, statement_reports);
+        }
+        if (kept)
+        {
+            check_input_statement_warnings(reader, statement_warnings, sema_warnings, first, after);
         }
         for (uint32_t token = first; token < after; token += 1)
         {
@@ -3953,11 +3994,13 @@ static bool check_input_fallthrough_stops(CheckInputReader* reader, uint32_t fir
 }
 
 // The flags of CheckInputReader.fallthrough_targets' bytes: a plain label control can enter, a function with an indirect
-// goto (its top node), a switch with a default label of its own (its condition's `)`).
+// goto (its top node), a switch with a default label of its own (its condition's `)`), and statements holding a case or
+// a break that leaves them.
 #define BUSTER_CHECK_FALLTHROUGH_ENTERED 1u
 #define BUSTER_CHECK_FALLTHROUGH_INDIRECT 2u
 #define BUSTER_CHECK_FALLTHROUGH_DEFAULTED 4u
 #define BUSTER_CHECK_FALLTHROUGH_HOLDS_CASE 8u
+#define BUSTER_CHECK_FALLTHROUGH_BREAKS_OUT 16u
 
 // The switch a case or default label (`label`, its colon) belongs to: the nearest around it, by its condition's `)`, or
 // BUSTER_CHECK_NONE. A walk up the label's ancestors.
@@ -4323,6 +4366,64 @@ static uint32_t check_input_fallthrough_broken(const CheckInputReader* reader, u
     return broken;
 }
 
+// A reachable break leaving `item`, a block, label or branch below its owning loop or switch. The target pass marks
+// only those ancestors below that owner, so nested loops' and switches' own breaks add no outward edge here. A break
+// in a pruned branch, or after a statement that never completes in a block on its path, cannot take this edge.
+static uint32_t check_input_fallthrough_branch_exit(CheckInputReader* reader, uint32_t item)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    const bool marked = reader->fallthrough_targets != NULL && item < count && (reader->fallthrough_targets[item] & BUSTER_CHECK_FALLTHROUGH_BREAKS_OUT) != 0;
+    const uint32_t end = marked ? reader->ends[item] + 1 : 0;
+    uint32_t exit = BUSTER_CHECK_NONE;
+    for (uint32_t first = marked ? check_input_fallthrough_first(reader, item) : end; exit == BUSTER_CHECK_NONE && first < end; first += 64)
+    {
+        for (uint64_t candidates = check_input_scan_equal(parser->tokens.kinds, first, end, PARSE_KIND_BREAK); exit == BUSTER_CHECK_NONE && candidates != 0; candidates &= candidates - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctzll(candidates);
+            const uint32_t statement = parser->tree.parents[token];
+            const uint32_t owner = check_input_fallthrough_broken(reader, statement);
+            bool live = owner < count && owner != item && !check_input_fallthrough_inside(parser, owner, item);
+            uint32_t at = statement;
+            while (live && at != item && at < count)
+            {
+                const uint32_t parent = parser->tree.parents[at];
+                const uint8_t role = parent < count ? parser->tree.roles[parent] : PARSE_ROLE_NONE;
+                const uint32_t keyword = role == PARSE_ROLE_CLOSE_CONDITION ? check_input_statement_keyword(reader, parent) : count;
+                if (role == PARSE_ROLE_CLOSE_BLOCK)
+                {
+                    for (uint32_t sibling = reader->first_child[parent]; live && sibling != BUSTER_CHECK_NONE && sibling != at; sibling = reader->next_child[sibling])
+                    {
+                        live = parser->tree.roles[sibling] == PARSE_ROLE_OPEN_BLOCK || !check_input_fallthrough_leaves(reader, sibling);
+                    }
+                }
+                else if (keyword < count && parser->tokens.kinds[keyword] == PARSE_KIND_IF && at > parent)
+                {
+                    uint32_t open = BUSTER_CHECK_NONE;
+                    for (uint32_t child = reader->first_child[parent]; child != BUSTER_CHECK_NONE; child = reader->next_child[child])
+                    {
+                        open = parser->tree.roles[child] == PARSE_ROLE_OPEN_CONDITION ? child : open;
+                    }
+                    const bool stops = open != BUSTER_CHECK_NONE && check_input_fallthrough_stops(reader, open + 1, parent);
+                    const uint32_t condition = open != BUSTER_CHECK_NONE && !stops ? check_input_fallthrough_branches(reader, open + 1, parent) : 2;
+                    const bool otherwise = parser->tokens.kinds[at] == PARSE_KIND_ELSE;
+                    live = !stops && !(otherwise && condition == 1) && !(!otherwise && condition == 0);
+                }
+                else
+                {
+                    // This edge is proved through statements alone. In particular, a GNU statement expression may
+                    // follow an operand that never returns (`die(), ({ if (x) break; 0; })`); its expression's evaluation
+                    // order is not established by this statement walk.
+                    live = role == PARSE_ROLE_LABEL || role == PARSE_ROLE_CLOSE_CASE || (parent < count && parser->tokens.kinds[parent] == PARSE_KIND_ELSE);
+                }
+                at = parent;
+            }
+            exit = live && at == item ? owner : exit;
+        }
+    }
+    return exit;
+}
+
 // Whether control that enters case or default label `label` reaches the end of statement `item`, which holds it, as
 // clang's CFG takes every case label for a root (FallthroughMapper::fillReachableBlocks, #1844): its statement through
 // its labels, then the statements after it in each block around it, out of an if's branches and a switch's body, out of
@@ -4340,6 +4441,14 @@ static bool check_input_fallthrough_reaches(CheckInputReader* reader, uint32_t l
     const bool breaking = inner < count && parser->tokens.kinds[inner] == PARSE_KIND_SEMI && parser->tokens.kinds[check_input_fallthrough_first(reader, inner)] == PARSE_KIND_BREAK;
     uint32_t at = breaking ? check_input_fallthrough_broken(reader, inner) : label;
     bool open = breaking ? at < count : inner < count && !check_input_fallthrough_leaves(reader, label);
+    uint32_t exit = breaking ? BUSTER_CHECK_NONE : check_input_fallthrough_branch_exit(reader, inner);
+    exit = exit < count && check_input_fallthrough_inside(parser, exit, item) ? exit : BUSTER_CHECK_NONE;
+    if (!open && exit < count)
+    {
+        at = exit;
+        exit = BUSTER_CHECK_NONE;
+        open = true;
+    }
     for (uint32_t steps = 0; open && at != item && at < count && steps < count; steps += 1)
     {
         const uint32_t parent = parser->tree.parents[at];
@@ -4353,6 +4462,8 @@ static bool check_input_fallthrough_reaches(CheckInputReader* reader, uint32_t l
             // completes stops the walk.
             for (uint32_t child = reader->next_child[at]; open && next == parent && child != BUSTER_CHECK_NONE; child = reader->next_child[child])
             {
+                const uint32_t branch_exit = check_input_fallthrough_branch_exit(reader, child);
+                exit = branch_exit < count && check_input_fallthrough_inside(parser, branch_exit, item) ? branch_exit : exit;
                 const bool brake = parser->tokens.kinds[child] == PARSE_KIND_SEMI && parser->tokens.kinds[check_input_fallthrough_first(reader, child)] == PARSE_KIND_BREAK;
                 next = brake ? check_input_fallthrough_broken(reader, child) : next;
                 open = brake ? next < count : !(parser->tree.roles[child] != PARSE_ROLE_OPEN_BLOCK && check_input_fallthrough_leaves(reader, child));
@@ -4365,6 +4476,14 @@ static bool check_input_fallthrough_reaches(CheckInputReader* reader, uint32_t l
         // The item itself is the walk's end, however it ends: its own end, which an inner break or the label reached.
         open = open && parent < count;
         at = next;
+        // A branch may have left its enclosing loop or switch even when the path through the following statements
+        // ends. Until the normal path reaches that same ancestor, keep its one outward continuation (#1844).
+        if (!open && exit < count)
+        {
+            at = exit;
+            open = true;
+        }
+        exit = at == exit ? BUSTER_CHECK_NONE : exit;
     }
     return open && at == item;
 }
@@ -4574,6 +4693,26 @@ static void check_input_fallthrough_targets(const CheckInputReader* reader, uint
     memset(targets, 0, count);
     for (uint32_t first = 0; first < count; first += 64)
     {
+        for (uint64_t breaks = check_input_scan_equal(parser->tokens.kinds, first, count, PARSE_KIND_BREAK); breaks != 0; breaks &= breaks - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctzll(breaks);
+            const uint32_t statement = parser->tree.parents[token];
+            // Stop at the nearest owner or an already marked ancestor: every outward node is marked once, without
+            // finding the same enclosing loop or switch again for every break in a deep block.
+            bool below = true;
+            for (uint32_t at = statement; below && at < count && (targets[at] & BUSTER_CHECK_FALLTHROUGH_BREAKS_OUT) == 0; at = parser->tree.parents[at])
+            {
+                const uint8_t role = parser->tree.roles[at];
+                const uint32_t keyword = role == PARSE_ROLE_CLOSE_CONDITION || role == PARSE_ROLE_CLOSE_FOR ? check_input_statement_keyword(reader, at) : count;
+                const uint8_t kind = keyword < count ? parser->tokens.kinds[keyword] : 0;
+                const bool doing = parser->tokens.kinds[at] == PARSE_KIND_SEMI && parser->tokens.kinds[check_input_fallthrough_first(reader, at)] == PARSE_KIND_DO;
+                below = kind != PARSE_KIND_SWITCH && kind != PARSE_KIND_WHILE && kind != PARSE_KIND_FOR && !doing;
+                if (below)
+                {
+                    targets[at] |= BUSTER_CHECK_FALLTHROUGH_BREAKS_OUT;
+                }
+            }
+        }
         for (uint64_t labels = check_input_scan_equal(parser->tree.roles, first, count, PARSE_ROLE_CLOSE_CASE); labels != 0; labels &= labels - 1)
         {
             const uint32_t label = first + (uint32_t)__builtin_ctzll(labels);

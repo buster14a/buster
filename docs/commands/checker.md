@@ -339,7 +339,14 @@ unused-warning fixtures also check exact scope-completion tokens.
   `.cases` file records case number, expected exit status and whether the first
   error must be the string-literal error. `--label-attributes-only` runs these
   cases plus the existing label and unknown-attribute suites, including the
-  label execution controls. Attributed declarations without a type (#2332)
+  label execution controls. It also runs the GNU17/GNU23 runtime catalogs
+  `checker/musttail-recovery`, `checker/statement-attribute-recovery` and
+  `driver/fallthrough-branches` (#1844): subject/count precedence, statement
+  survival and handler ordering, and nested break paths that make a
+  fallthrough reachable after a noreturn call. The common harness compares
+  complete diagnostics, exit status, warning policies, requested lanes and
+  syntax/object routes, preserving existing output on rejection.
+  Attributed declarations without a type (#2332)
   compare complete GNU99/GNU17/C23 diagnostics on both readers and deferred checking
   with one, two and three lanes. C23 invalid declarations retain their initializer
   checks and the earlier binding in the same scope. The runtime

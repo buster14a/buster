@@ -1,0 +1,25 @@
+buster-fixtures v2 checker-warnings
+call-children-gnu17	call-children.c	2	6	0	-	-	recovery calls retain valid sibling arguments and discard invalid whole arguments
+call-children-gnu23	call-children.c	2	6	0	-	-std=gnu23	recovery calls retain valid sibling arguments and discard invalid whole arguments
+dropped-controls-gnu17	dropped-controls.c	0	7	0	-	-	dropped conditional and loop bodies discard their statement attributes
+dropped-controls-gnu23	dropped-controls.c	0	7	0	-	-std=gnu23	dropped conditional and loop bodies discard their statement attributes
+dropped-values-gnu17	dropped-values.c	1	5	0	-	-	expression failures drop attributes while implicit function recovery keeps its attribute
+dropped-values-gnu23	dropped-values.c	0	5	0	-	-std=gnu23	expression failures drop attributes while implicit function recovery keeps its attribute
+hard-controls-gnu17	hard-controls.c	0	3	0	-	-	hard statement attribute errors remain on otherwise valid subjects
+hard-controls-gnu23	hard-controls.c	0	3	0	-	-std=gnu23	hard statement attribute errors remain on otherwise valid subjects
+surviving-binary-gnu17	surviving-binary.c	3	5	0	-	-	valid left operands retain recovery subjects and following attribute diagnostics
+surviving-binary-gnu23	surviving-binary.c	3	5	0	-	-std=gnu23	valid left operands retain recovery subjects and following attribute diagnostics
+surviving-blocks-gnu17	surviving-blocks.c	3	5	0	-	-	blocks survive rejected child statements and retain their attributes
+surviving-blocks-gnu23	surviving-blocks.c	3	5	0	-	-std=gnu23	blocks survive rejected child statements and retain their attributes
+surviving-branches-gnu17	surviving-branches.c	5	8	0	-	-	one surviving branch or recovered condition retains statement attributes
+surviving-branches-gnu23	surviving-branches.c	5	8	0	-	-std=gnu23	one surviving branch or recovered condition retains statement attributes
+surviving-builtins-gnu17	surviving-builtins.c	3	7	0	-	-	return conversion recovery keeps attributes after builtin reference errors
+surviving-builtins-gnu23	surviving-builtins.c	3	7	0	-	-std=gnu23	return conversion recovery keeps attributes after builtin reference errors
+surviving-calls-gnu17	surviving-calls.c	6	9	0	-	-	known callees retain recovered arguments and statement attribute diagnostics
+surviving-calls-gnu23	surviving-calls.c	6	9	0	-	-std=gnu23	known callees retain recovered arguments and statement attribute diagnostics
+typo-recovery-gnu17	typo-recovery.c	2	4	3	-	-	corrected names retain source notes and following statement attributes
+typo-recovery-gnu23	typo-recovery.c	2	4	3	-	-std=gnu23	corrected names retain source notes and following statement attributes
+valid-controls-gnu17	valid-controls.c	0	0	0	-	-	valid nomerge call statements retain clean diagnostics and object output
+valid-controls-gnu23	valid-controls.c	0	0	0	-	-std=gnu23	valid nomerge call statements retain clean diagnostics and object output
+warning-order-gnu17	warning-order.c	16	8	1	-	-	sibling attributes follow surviving subjects in source handler order
+warning-order-gnu23	warning-order.c	16	8	1	-	-std=gnu23	sibling attributes follow surviving subjects in source handler order

@@ -1,0 +1,21 @@
+buster-fixtures v2 checker-warnings
+conditional-gnu17	conditional.c	0	1	0	-	-	conditional
+conditional-c23	conditional.c	0	1	0	c23	-	conditional
+else-gnu17	else.c	0	1	0	-	-	else
+else-c23	else.c	0	1	0	c23	-	else
+taken-gnu17	taken.c	0	1	0	-	-	taken
+taken-c23	taken.c	0	1	0	c23	-	taken
+block-gnu17	block.c	0	1	0	-	-	block
+block-c23	block.c	0	1	0	c23	-	block
+sibling-gnu17	sibling.c	0	1	0	-	-	sibling
+sibling-c23	sibling.c	0	1	0	c23	-	sibling
+while-gnu17	while.c	0	1	0	-	-	while
+while-c23	while.c	0	1	0	c23	-	while
+do-gnu17	do.c	0	1	0	-	-	do
+do-c23	do.c	0	1	0	c23	-	do
+sequential-gnu17	sequential.c	0	1	0	-	-	sequential
+sequential-c23	sequential.c	0	1	0	c23	-	sequential
+deep-gnu17	deep.c	0	1	0	-	-	deep
+deep-c23	deep.c	0	1	0	c23	-	deep
+controls-gnu17	controls.c	0	0	0	-	-	controls
+controls-c23	controls.c	0	0	0	c23	-	controls

@@ -1062,6 +1062,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "deferred_statements", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "deferred_statement_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "deferred_statement_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "statement_ignored_calls", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "selection_arms", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "selection_arm_base", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "selection_arm_end", CHECK_ATTESTED_FIELD_TRANSIENT },
