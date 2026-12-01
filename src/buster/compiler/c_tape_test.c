@@ -349,6 +349,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    short s = 70000;\n    return x + s;\n}\n",
     },
     {
+        .name = "a narrowing value inside a group of signed char initializers",
+        .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
+    },
+    {
+        .name = "a byte after a full array of sixteen elements",
+        .source = "unsigned char bytes[16] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };\n",
+    },
+    {
         .name = "an assignment of a const record's member through a pointer",
         .source = "struct S { long value; };\nstatic void set(const struct S* p, long x)\n{\n    p->value = x;\n}\nlong run(long x)\n{\n    struct S s = { 0 };\n    set(&s, x);\n    return s.value;\n}\n",
     },

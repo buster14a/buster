@@ -390,6 +390,31 @@ The GUI's elapsed time fell 12.2% (11.7–12.5% across placements) and its user 
 complete RAD units each moved less than 0.4% in median elapsed time. The SQLite placement comparisons ranged
 from 0.34% faster to 0.23% slower. [Raw timings, source bundle and reproduction commands](https://github.com/buster14a/buster-performance/tree/5dd464c0abf2d4a15020b8626ac09a7b5a0067fc/docs/measurements/tape-rad-9700x-2026-12-01)
 
+### Static byte-array initializers
+
+With the short-hex lexer in place, the generator spent 49.9% of sampled user cycles on the standalone RAD assets
+in `tape_cc_initializer`. At the start of a static character array it now checks 16 consecutive integer/comma
+pairs, checks every value against the element type's range, and writes 16 bytes in one store. A partial group,
+designator, expression or narrowing conversion resumes at the first unconsumed token.
+
+| Input on one 9700X core | Before | After |
+| --- | ---: | ---: |
+| RAD GUI | 87.955 ms | 82.436 ms |
+| RAD assets alone | 11.003 ms | 5.552 ms |
+| SQLite amalgamation | 14.111 ms | 14.117 ms |
+| Lua 5.4.8, all 33 units | 47.649 ms | 47.645 ms |
+| musl, all 1,355 units | 2,319.103 ms | 2,304.431 ms |
+
+The full GUI comparison used `40feac918` with the short-hex lexer on both sides. Wall time fell by 5.26–6.83%
+at the four code placements. The four other complete RAD units were each within 0.45% of their previous median.
+Both builds at the PR baseline `ddae7c745` still left all five complete RAD units at the unused-value check.
+That baseline ran the other four table rows. The Lua and musl rows time each full build with the usual driver
+fallbacks. All 1,388 objects were byte-identical across builds, including the 32 Lua and 1,064 musl objects
+written by the tape path.
+
+SQLite's wall-time difference was 0.006 ms. Independent five-run medians showed 0.27% fewer instructions
+on SQLite, and the 9700X job's three-run command set the new reference at 162,615,308. [All timings, compiler identities and replay commands](https://github.com/buster14a/buster-performance/tree/69b2d6b4555399796d1b970155fb0dd0db8052eb/docs/measurements/tape-rad-9700x-2026-12-01/byte-initializers)
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

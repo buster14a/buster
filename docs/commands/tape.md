@@ -118,14 +118,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 76 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 77 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
   and called. The expected results are frozen in `c_tape_test_cases.inc`: they
   are clang 23.1's for the same sources at `-O0` and at `-O2` with `-fwrapv`,
   each also run under clang's undefined-behaviour sanitizer when the table was
-  made. A new case needs its result from clang the same way. Two of them are
+  made. A new case needs its result from clang the same way. A byte-array case crosses window boundaries,
+  checks signed and unsigned elements and resumes at a designator after two groups of literals. Two of them are
   the front's macro plans and kept expansions (nested invocations that paste,
   arguments that are macros, a name defined after an expansion was kept): each
   check a plan's use makes was taken out in turn, and the program failed.
@@ -271,7 +272,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 65 units the path must leave (a syntax error, an
+- **Refusals.** 87 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists

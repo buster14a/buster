@@ -1074,6 +1074,22 @@
           "}\n",
     },
     {
+        .name = "byte array initializers across tape windows",
+        .argument = 0,
+        .expected = INT64_C(113520),
+        .source =
+          "#define ROW 0,1,15,16,31,32,63,64,127,128,129,160,192,224,254,255\n"
+          "static const unsigned char bytes[] = { ROW, ROW, [35] = (1u << 7), 7 };\n"
+          "static const signed char signs[18] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,127,-1,3 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long sum = x + (long)sizeof(bytes) * 1000 + (long)sizeof(signs);\n"
+          "    for (unsigned i = 0; i < sizeof(bytes); ++i) sum += (long)(i + 1) * bytes[i];\n"
+          "    for (unsigned i = 0; i < sizeof(signs); ++i) sum += (long)(i + 1) * signs[i];\n"
+          "    return sum;\n"
+          "}\n",
+    },
+    {
         .name = "a kept expansion and a later definition",
         .argument = 3,
         .expected = INT64_C(1007324),
