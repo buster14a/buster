@@ -1079,3 +1079,20 @@ The [disabled integration-canary study](../performance/integration-canary.md)
 calibration trials. Its result is informational only; it requests no hardware
 and changes no required check or nightly obligation. Native detection and
 capacity evidence remain outstanding.
+
+## Hosted measurement bundle qualification
+
+`zen5-bundle.yml` prepares explicit Zen 5 products and verifies their relocation
+on hosted runners without executing target code. `9700x.yml`'s optional
+`measurement_bundle=qualify` dispatch waits for that preparation before
+requesting the measurement runner, then captures compatibility under the
+existing lock and compares it in a hosted job. Ordinary requests, merge
+qualification, nightly inventories and production measurements retain their
+current path. Missing/corrupt/mismatched bundles and incomplete captures fail;
+there is no fallback build that silently passes qualification.
+
+The product keeps both source revisions, placements, runtime resources and
+their content identities. Target baking is deferred to a qualified CPU and
+reported separately. Cross-host equivalence and actual lock savings remain a
+reviewed rollout gate. See [the complete bundle contract](../ci-builds.md#immutable-hosted-zen-5-bundles-2035)
+for the artifact layout, verification, capabilities and qualification fixtures.
