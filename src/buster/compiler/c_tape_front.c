@@ -106,6 +106,10 @@ typedef enum TapeFrontKind
 #define BUSTER_FRONT_MACRO_DISABLED 16u // being expanded: its name is painted
 #define BUSTER_FRONT_MACRO_SIMPLE 32u   // the lexer replaces it itself (the slot holds its one token)
 #define BUSTER_FRONT_MACRO_NAMED_REST 64u // GNU's `name...`: the variadic parameter has a name
+// A function-like macro whose #define line is read where the macro is first used (front_macro_use), not where it is
+// defined: `body` is the line's offset in the text past `define`, `parameters` its file's info; until it is read it
+// looks like a macro of no parameters and an empty body.
+#define BUSTER_FRONT_MACRO_LAZY 128u
 
 typedef enum FrontBuiltin
 {
@@ -392,6 +396,11 @@ struct TapeFront
     FrontTok* line_toks;
     uint32_t line_tok_count;
     uint32_t line_tok_capacity;
+    // A lazy macro's line, read where it is used: maybe while a directive's own line (line, line_toks) is expanded.
+    FrontSink lazy_line;
+    FrontTok* lazy_toks;
+    uint32_t lazy_tok_count;
+    uint32_t lazy_tok_capacity;
 
     // Macros.
     FrontMacro* macros;        // index 0 is none
@@ -2512,9 +2521,9 @@ static inline uint32_t front_line_place(const TapeFront* F, uint32_t offset)
 // ---------------------------------------------------------------------------------------------------------------------
 // A directive's tokens, with their places: the line sink's (or a paste's) as the expansion's lists have them.
 
-static bool front_line_tokens(TapeFront* F, const FrontSink* sink)
+static bool front_line_tokens_into(TapeFront* F, const FrontSink* sink, FrontTok** toks, uint32_t* capacity, uint32_t* count)
 {
-    const bool ok = front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, sink->count, sizeof(FrontTok), 0);
+    const bool ok = front_reserve(F, toks, capacity, 0, sink->count, sizeof(FrontTok), 0);
     uint32_t n = 0;
     for (uint32_t r = 0; ok && r < sink->record_count; r += 1)
     {
@@ -2522,13 +2531,18 @@ static bool front_line_tokens(TapeFront* F, const FrontSink* sink)
         while (starts != 0)
         {
             const uint32_t offset = sink->records[r].text + (uint32_t)_tzcnt_u64(starts);
-            F->line_toks[n] = (FrontTok){ .data = sink->data[n], .spell = offset, .kind = sink->kinds[n], .flags = (uint8_t)(BUSTER_FRONT_TOK_SOURCE | (front_space_before(F, offset) ? BUSTER_FRONT_TOK_SPACE : 0)) };
+            (*toks)[n] = (FrontTok){ .data = sink->data[n], .spell = offset, .kind = sink->kinds[n], .flags = (uint8_t)(BUSTER_FRONT_TOK_SOURCE | (front_space_before(F, offset) ? BUSTER_FRONT_TOK_SPACE : 0)) };
             n += 1;
             starts = _blsr_u64(starts);
         }
     }
-    F->line_tok_count = ok ? n : 0;
+    *count = ok ? n : 0;
     return ok;
+}
+
+static bool front_line_tokens(TapeFront* F, const FrontSink* sink)
+{
+    return front_line_tokens_into(F, sink, &F->line_toks, &F->line_tok_capacity, &F->line_tok_count);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2620,6 +2634,7 @@ static uint8_t* front_scratch(TapeFront* F, uint32_t bytes)
 // ---------------------------------------------------------------------------------------------------------------------
 // Macros.
 
+// The macro named `id`, or 0: a lazy one's body unread (front_macro_use reads it).
 static inline uint32_t front_macro_of(const TapeFront* F, uint32_t id)
 {
     return id < F->macro_of_capacity ? F->macro_of[id] : 0;
@@ -2881,16 +2896,20 @@ static bool front_define_simple(TapeFront* F, FrontCursor* cursor)
     return ok;
 }
 
-static void front_define(TapeFront* F)
+static uint32_t front_macro_use(TapeFront* F, uint32_t id);
+
+// A #define from its line's tokens (from the macro's name on). `existing`: the macro the name is now, its body read
+// (front_define looks it up, so that nothing here reads a lazy line: this also fills one). `lazy`: 0, or the lazy macro
+// whose line the tokens are, read where it is first used: its record is filled where it stands, as the #define would
+// have made it then (it was defined where no other definition stood, so there is none to compare).
+static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, uint32_t existing, uint32_t lazy)
 {
-    const FrontTok* toks = F->line_toks;
-    const uint32_t n = F->line_tok_count;
+    const FrontTok* toks = *line;
     uint32_t parameter_ids[BUSTER_FRONT_PARAMETERS + 1u];
     uint32_t parameter_count = 0;
     uint8_t flags = 0;
     bool ok = n != 0 && front_kind_is_name(toks[0].kind) && toks[0].data != F->id_defined;
     const uint32_t id = ok ? toks[0].data : 0;
-    const uint32_t existing = ok ? front_macro_of(F, id) : 0;
     uint32_t i = 1;
     if (ok && n > 1 && toks[1].kind == TAPE_LPAREN && (toks[1].flags & BUSTER_FRONT_TOK_SPACE) == 0)
     {
@@ -2960,7 +2979,7 @@ static void front_define(TapeFront* F)
     uint32_t used = 0;
     ok = ok && front_body_reserve(F, n - i + 1u);
     // The tokens may have moved with the line's table; the body's are written past body_count and kept only at the end.
-    toks = F->line_toks;
+    toks = *line;
     const bool function = (flags & BUSTER_FRONT_MACRO_FUNCTION) != 0;
     while (ok && i < n)
     {
@@ -3025,10 +3044,28 @@ static void front_define(TapeFront* F)
             plain |= kind == TAPE_FRONT_PARAMETER && !pasted ? bit : 0;
         }
     }
-    bool add = ok && existing == 0;
+    bool add = ok && existing == 0 && lazy == 0;
     if (!ok)
     {
         front_bail(F, "a macro's body the front doesn't take");
+    }
+    else if (lazy != 0)
+    {
+        // The lazy record filled: the line's parameters and body, kept as the #define would have kept them.
+        if (front_reserve(F, &F->parameter_ids, &F->parameter_capacity, F->parameter_count, (uint64_t)F->parameter_count + parameter_count, 4, 0))
+        {
+            FrontMacro* const macro = F->macros + lazy;
+            memcpy(F->parameter_ids + F->parameter_count, parameter_ids, (uint64_t)parameter_count * 4u);
+            macro->body = body;
+            macro->body_count = count;
+            macro->parameters = F->parameter_count;
+            macro->plain = plain;
+            macro->used = used;
+            macro->parameter_count = (uint16_t)parameter_count;
+            macro->flags = (uint8_t)((macro->flags & BUSTER_FRONT_MACRO_DISABLED) | flags);
+            F->parameter_count += parameter_count;
+            F->body_count = body + count;
+        }
     }
     else if (existing != 0)
     {
@@ -3074,6 +3111,208 @@ static void front_define(TapeFront* F)
             front_macro_simplify(F, m);
         }
     }
+}
+
+static void front_define(TapeFront* F)
+{
+    const FrontTok* const toks = F->line_toks;
+    const uint32_t n = F->line_tok_count;
+    // The macro the name is now, a lazy one's line read: a redefinition is compared with it.
+    const uint32_t existing = n != 0 && front_kind_is_name(toks[0].kind) && toks[0].data != F->id_defined ? front_macro_use(F, toks[0].data) : 0;
+    front_define_from(F, &F->line_toks, n, existing, 0);
+}
+
+// A lazy macro's #define line read as its #define would have read it, from the same place in the same text: its
+// record is a whole macro's from now on. The line is lexed into lazy_line, apart from the directive line that a use
+// may be expanding. Where the front doesn't take the line, the unit leaves and the macro stays lazy, so that each use
+// leaves again (a trial's ends, and the use outside it leaves).
+static __attribute__((noinline, cold)) void front_macro_read(TapeFront* F, uint32_t m)
+{
+    const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_DEFINE);
+    const FrontFileInfo* const info = F->infos + F->macros[m].parameters;
+    FrontCursor cursor = { .cur = F->text + F->macros[m].body, .end = F->text + info->text + info->text_length, .start = F->text + info->text };
+    const bool ok = (F->lazy_line.kinds != NULL || front_sink_init(F, &F->lazy_line, 256, false)) && front_lex_line(F, &F->lazy_line, &cursor) == FRONT_STOP_LINE &&
+                    front_line_tokens_into(F, &F->lazy_line, &F->lazy_toks, &F->lazy_tok_capacity, &F->lazy_tok_count);
+    if (ok)
+    {
+        front_define_from(F, &F->lazy_toks, F->lazy_tok_count, 0, m);
+    }
+    else
+    {
+        front_bail(F, "a macro's #define line the front can't read again");
+    }
+    (void)front_clock(clock);
+}
+
+// The macro named `id` where its body is wanted (to expand it, to plan it, to compare a redefinition with it): a lazy
+// one's line read first. Where only whether a name is a macro matters, front_macro_of.
+static uint32_t front_macro_use(TapeFront* F, uint32_t id)
+{
+    const uint32_t m = front_macro_of(F, id);
+    if (__builtin_expect(m != 0 && (F->macros[m].flags & BUSTER_FRONT_MACRO_LAZY) != 0, 0))
+    {
+        front_macro_read(F, m);
+    }
+    return m;
+}
+
+// A function-like #define whose line can be read where the macro is first used, recorded without reading it: the
+// cursor at the line's first byte past `define`. True with the macro defined and the cursor at the line's newline, or
+// false with nothing changed (the line is read now, as before).
+//
+// Reading the line later gives the same macro, since a #define's tokens are its text's (no macro is expanded in a
+// body); what a later read can't do is say something where the #define would have. So the line is taken only where
+// nothing in it can be what the front or clang says something of: a name of ASCII letters, digits and underscores, a
+// `(` right after it, parameters that are distinct such names (no `...`), and a body of such names, numbers, white
+// space, spliced lines' ends and the punctuators `()[]{},;+-*<>=!&|^~.:?`. No `#` (a # or ## to check), no `%` (`%:`
+// is one), no `/` (a comment), no quote, no other backslash, no byte past ASCII, no `$`, no `__VA_`, and a newline at
+// its end. And the name must be no macro yet (a redefinition is compared now) and not `defined`. A number that the
+// front doesn't take leaves the unit where the macro is used, and not at all if it isn't: clang says nothing of an
+// unused body's numbers either.
+// The bytes a lazy macro's line may have (front_define_lazy): ASCII letters, digits and underscores, a space or a
+// tab, and the punctuators `()[]{},;+-*<>=!&|^~.:?`. A backslash and a newline are looked at apart.
+static const uint8_t front_lazy_bytes[128] __attribute__((aligned(64))) = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0xff, 0xff, 0, 0, 0, 0, 0xff, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0xff, 0xff, 0xff,
+    0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0,
+};
+
+// Where a lazy macro's line ends, from `p`: its first newline that no backslash splices. NULL where a byte before it
+// is none of front_lazy_bytes, a backslash isn't a newline's, or `__VA_` is: 64 bytes a step. (A text's padding is
+// zeros, which end the scan; the loads past a block read into it.)
+static const uint8_t* front_lazy_line_end(const uint8_t* p)
+{
+    const __m512i table_low = _mm512_load_si512(front_lazy_bytes);
+    const __m512i table_high = _mm512_load_si512(front_lazy_bytes + 64);
+    const uint8_t* result = NULL;
+    uint64_t spliced = 0;
+    bool scanning = true;
+    while (scanning)
+    {
+        const __m512i v0 = _mm512_loadu_si512(p);
+        const __m512i v1 = _mm512_loadu_si512(p + 1);
+        const uint64_t ascii = ~_mm512_movepi8_mask(v0);
+        const uint64_t allowed = _mm512_test_epi8_mask(_mm512_permutex2var_epi8(table_low, v0, table_high), _mm512_set1_epi8(-1)) & ascii;
+        const uint64_t newline = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('\n'));
+        const uint64_t backslash = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('\\'));
+        const uint64_t before_newline = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('\n'));
+        const uint64_t va = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('_')) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('_')) &
+                            _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 2), _mm512_set1_epi8('V')) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 3), _mm512_set1_epi8('A')) &
+                            _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 4), _mm512_set1_epi8('_'));
+        const uint64_t splices = backslash & before_newline;
+        // A newline a splice's backslash stands before (in this block, or as the last block's last byte) isn't the end.
+        const uint64_t ends = newline & ~((splices << 1) | spliced);
+        const uint64_t bad = (~allowed & ~newline & ~backslash) | (backslash & ~before_newline) | va;
+        const uint64_t first = _blsmsk_u64(ends);
+        if ((bad & first & ~ends) != 0)
+        {
+            scanning = false;
+        }
+        else if (ends != 0)
+        {
+            result = p + _tzcnt_u64(ends);
+            scanning = false;
+        }
+        else
+        {
+            spliced = splices >> 63;
+            p += 64;
+        }
+    }
+    return result;
+}
+
+static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
+{
+    // Only a system header's: there most macros are never used, while a user's file uses most of its own, and each of
+    // those would be read twice. The name and `(` right after it first, which an object-like macro's line hasn't: its
+    // bytes aren't scanned then.
+    const uint8_t* q = cursor->cur;
+    bool ok = F->files[F->file_depth - 1u].system != 0;
+    while (ok && (*q == ' ' || *q == '\t'))
+    {
+        q += 1;
+    }
+    const uint8_t* const name = q;
+    ok = ok && ((uint8_t)((*q | 0x20u) - 'a') < 26u || *q == '_');
+    while (ok && ((uint8_t)((*q | 0x20u) - 'a') < 26u || *q == '_' || front_is_digit(*q)))
+    {
+        q += 1;
+    }
+    const uint32_t name_length = (uint32_t)(q - name);
+    ok = ok && *q == '(';
+    q += ok ? 1u : 0u;
+    // Then the whole line's bytes, to its newline. (A file's text reaches its end only through its padding, whose zeros
+    // the scan refuses. No splice can stand between a name and its `(`: the line's bytes have one only before a
+    // newline, and the `(` came right after the name.)
+    const uint8_t* const line_end = ok ? front_lazy_line_end(cursor->cur) : NULL;
+    ok = line_end != NULL && line_end < cursor->end;
+    // Then the parameters: distinct names to `)`.
+    const uint8_t* parameters[BUSTER_FRONT_PARAMETERS];
+    uint32_t lengths[BUSTER_FRONT_PARAMETERS];
+    uint32_t count = 0;
+    bool listing = ok;
+    while (listing)
+    {
+        while (*q == ' ' || *q == '\t' || (*q == '\\' && q[1] == '\n'))
+        {
+            q += *q == '\\' ? 2u : 1u;
+        }
+        if (*q == ')' && count == 0)
+        {
+            q += 1;
+            listing = false;
+        }
+        else
+        {
+            const uint8_t* const parameter = q;
+            ok = (uint8_t)((*q | 0x20u) - 'a') < 26u || *q == '_';
+            while (ok && ((uint8_t)((*q | 0x20u) - 'a') < 26u || *q == '_' || front_is_digit(*q)))
+            {
+                q += 1;
+            }
+            const uint32_t length = (uint32_t)(q - parameter);
+            for (uint32_t k = 0; ok && k < count; k += 1)
+            {
+                ok = lengths[k] != length || memcmp(parameters[k], parameter, length) != 0;
+            }
+            ok = ok && count < BUSTER_FRONT_PARAMETERS;
+            if (ok)
+            {
+                parameters[count] = parameter;
+                lengths[count] = length;
+                count += 1;
+            }
+            while (*q == ' ' || *q == '\t' || (*q == '\\' && q[1] == '\n'))
+            {
+                q += *q == '\\' ? 2u : 1u;
+            }
+            ok = ok && (*q == ',' || *q == ')');
+            listing = ok && *q == ',';
+            q += ok ? 1u : 0u;
+        }
+    }
+    q = line_end;
+    const TapeSlot* const slot = ok ? tape_intern_slot(&F->tape->idents, name, name_length) : NULL;
+    const uint32_t id = slot != NULL ? slot->id : 0;
+    ok = id != 0 && id != F->id_defined && front_macro_of(F, id) == 0;
+    if (ok)
+    {
+        const FrontMacro macro = { .body = (uint32_t)(cursor->cur - F->text), .parameters = F->files[F->file_depth - 1u].info, .flags = BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_LAZY };
+        const bool aliased = (slot->flags & BUSTER_FRONT_SLOT_ALIASED) != 0;
+        ok = front_macro_add(F, id, &macro) != 0;
+        if (ok && aliased)
+        {
+            front_unalias(F, id);
+        }
+        cursor->cur = q;
+    }
+    return ok;
 }
 
 static void front_undefine(TapeFront* F, uint32_t id)
@@ -4348,7 +4587,7 @@ static FrontEngineStatus front_engine(TapeFront* F)
             }
             else if (front_kind_is_name(tok.kind) && (tok.flags & BUSTER_FRONT_TOK_NOEXPAND) == 0)
             {
-                const uint32_t m = front_macro_of(F, tok.data);
+                const uint32_t m = front_macro_use(F, tok.data);
                 if (m != 0)
                 {
                     front_engine_name(F, &tok, m);
@@ -5863,6 +6102,9 @@ static void front_directive(TapeFront* F, bool inside)
             if (inside)
             {
                 front_bail(F, "a #define between a macro's arguments");
+            }
+            else if (front_define_lazy(F, cursor))
+            {
             }
             else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
             {
@@ -7465,7 +7707,7 @@ static bool front_plan_use(TapeFront* F, uint32_t m, const uint32_t* starts, con
 static bool front_expand_fast(TapeFront* F)
 {
     const uint32_t at = F->raw_pos;
-    const uint32_t m = F->raw.kinds[at] == TAPE_FRONT_MACRO ? front_macro_of(F, F->raw.data[at]) : 0;
+    const uint32_t m = F->raw.kinds[at] == TAPE_FRONT_MACRO ? front_macro_use(F, F->raw.data[at]) : 0;
     bool done = false;
     if (m == 0 || (F->macros[m].flags & BUSTER_FRONT_MACRO_BUILTIN) != 0)
     {
@@ -7584,7 +7826,7 @@ static void front_expand_hit(TapeFront* F)
     F->raw_pos += 1;
     F->current_end = front_line_place(F, tok.spell);
     F->pending_space = false;
-    const uint32_t m = front_kind_is_name(tok.kind) ? front_macro_of(F, tok.data) : 0;
+    const uint32_t m = front_kind_is_name(tok.kind) ? front_macro_use(F, tok.data) : 0;
     if (m == 0)
     {
         front_emit(F, &tok);

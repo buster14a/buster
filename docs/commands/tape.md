@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 98 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 99 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -260,7 +260,16 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `0` for a pointer comes after a negated entry, whose shape it must not
   take. One is packed static rows of nine bytes whose bit-fields' units of
   2 and 4 bytes lie at every byte of an 8-byte word in turn, some crossing
-  into the next word.
+  into the next word. One is function-like macros whose `#define` lines
+  are read where they are first used
+  ([why](../tape-path.md#function-like-macros-read-where-they-are-used-3743)):
+  in an `#if`'s line, in another's body and as another's argument; a body
+  naming a macro defined after it; one defined twice the same, one
+  undefined and defined again, one put away and given back (`push_macro`,
+  `pop_macro`); one asked of `#ifdef` and never read; one of no
+  parameters; a line spliced three times; and two never used, one with a
+  number the front doesn't take. Defined in the program's own file they are
+  read at once; the lazy macros' test below has them in system headers.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
@@ -273,10 +282,19 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   another case; a name with a byte past ASCII, which no list answers for;
   and two headers large enough to be mapped, one of exactly 64 KiB and
   one that includes it in its middle, stringifies a parameter after it and
-  ends without a newline. The program must run with its frozen result,
+  ends without a newline. Two of the headers, one of them mapped, define
+  function-like macros that are read where `run` uses them. The program must run with its frozen result,
   and the lists must have answered exactly nineteen questions: a directory
   wrongly trusted or never listed changes the count. A directory asked of
   `__has_include` must leave the path.
+- **Lazy macros** (#3743). A system directory with a small header and one
+  the front maps. The program of function-like macros above, its
+  definitions split between them, must give the same result where they are
+  read at first use; one has a line its 64-byte scan must cross on a
+  splice. A comment over two lines in a macro's line must be read at once.
+  Four units must leave: a spaced splice, a header's macro defined again
+  with another body in the unit's file, one used with an argument too few,
+  and an unused one whose `#` stringifies no parameter.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -313,7 +331,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 168 units the path must leave (a syntax error, an
+- **Refusals.** 171 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -378,7 +396,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   the entry's shortcuts must not hide: an unsigned constant past a field's
   width after a negated entry (the shape of the entry before would pass it
   as one unary `-` made), and `0 && &x` in a `_Bool`'s field, a constant
-  the field's width holds that an address's truth made.
+  the field's width holds that an address's truth made. Three are a
+  function-like macro defined again with another body, one used with an
+  argument too few, and an unused one whose `#` stringifies no parameter,
+  which is clang's error where it is defined.
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
   `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
