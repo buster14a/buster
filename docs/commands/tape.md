@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 107 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 108 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -743,6 +743,25 @@ is one test where the code is hot, without a branch inside, and a cold function 
     enumerator, which is an int) checks its cases at its end: a case no enumerator has, and without a default an
     enumerator no case has.
   - Each leaves but under `-w`.
+- **Pointers compared with integers** (`-Wpointer-integer-compare` and its ordered form): in
+  `tape_cc_binary_pointer`'s comparison, each test where the code already tells the operands apart. An integer on the
+  left is in its own branch; a constant on the right is looked at where its compare is made, past the null constant's
+  `test` (or behind `b->imm != 0` against an object). Not a variable on the right, nor pointers of distinct types
+  (`-Wcompare-distinct-pointer-types`): with them the checks cost 37.6 K instructions on `sqlite3.c`.
+- **A pointer cast to a smaller integer** (`-Wpointer-to-int-cast`): one test of the cast's source class, in the cast's
+  reduction (14 K instructions on `sqlite3.c`), which a static initializer's constant cast reaches too.
+- **Absolute value functions** (`-Wabsolute-value`): abs, labs, llabs, fabs, fabsf and fabsl, by their names when
+  `tape_cc_call_ask` first sees an external symbol (`BUSTER_TAPE_CALL_ABS`), ride the format check's mark: an
+  argument of an unsigned type (`_Bool`, an unsigned char), of the other kind, or wider than the parameter, leaves.
+- **A statement expression's value** is no literal (`TapeCC.last` takes the cast's mark at its end): its 0 made a
+  pointer leaves, as clang's `-Wint-conversion` error.
+- **A declaration's attribute in a type name** (`-Wignored-attributes`): an attribute list marks the record it fills
+  (`BUSTER_TAPE_ATTR_LISTED`), and a type name's multi-token reader reads its lists again where one was marked: any
+  attribute but a type's (noreturn, vector_size, may_alias, cdecl) leaves. One inside the declarator
+  (`int (__attribute__((x)) *)`) isn't looked at: its test at every type name cost 14 K instructions.
+- **Not placed:** a comma's value as an object (`&(f(), x)`, `(f(), x) = 1`). Each placement measured on the
+  expression engine made it slower: a frame kind of its own and the next token's kind at every close, +131 K
+  instructions on `sqlite3.c`; a cold call at a parenthesis's first comma, +1 M (the engine's registers).
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.

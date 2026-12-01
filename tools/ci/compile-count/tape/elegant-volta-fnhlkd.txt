@@ -1,1 +1,1 @@
-+0.08 #3820, step 1's seventh part: enums' own types and their warnings (-Wenum-compare, -Wimplicit-enum-enum-cast and -Wswitch); step 1 stated +1.34, -0.08, +0.17, +0.26, -0.38 and +0.03 before
++0.03 #3820, step 1's eighth part: pointers compared with integers and other pointers, pointers cast to smaller integers, abs and its kin, a statement expression's 0 and a type name's attributes; step 1 stated +1.34, -0.08, +0.17, +0.26, -0.38, +0.03 and +0.08 before

@@ -702,6 +702,7 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_MUST_USE  0x1000u // warn_unused_result: a discarded call is -Wunused-result's (#3820)
 #define BUSTER_TAPE_ATTR_ALIGNAS   0x2000u // _Alignas, a variable's or a member's alone (#3820)
 #define BUSTER_TAPE_ATTR_DEPRECATED 0x4000u // deprecated or unavailable: a function's call, an enumerator, leave (#3820)
+#define BUSTER_TAPE_ATTR_LISTED     0x8000u // an __attribute__ list was read: a type name's are looked at (#3820)
 _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
                 BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
                 BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE) ==
@@ -751,8 +752,17 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_DEPRECATED,
     TAPE_ATTRIBUTE_FORMAT,
     TAPE_ATTRIBUTE_NONNULL,
-    TAPE_ATTRIBUTE_TARGET
+    TAPE_ATTRIBUTE_TARGET,
+    TAPE_ATTRIBUTE_TYPE        // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
 } TapeAttributeAction;
+
+// Whether each action's attribute is a type's (noreturn, vector_size, may_alias, cdecl), which a type name takes: clang
+// ignores any other there, with -Wignored-attributes (#3820, tape_cc_type_name_attributes).
+static const uint8_t tape_attribute_of_types[] = {
+    [TAPE_ATTRIBUTE_NORETURN] = 1,
+    [TAPE_ATTRIBUTE_VECTOR_SIZE] = 1,
+    [TAPE_ATTRIBUTE_TYPE] = 1,
+};
 
 typedef struct TapeAttributeName TapeAttributeName;
 struct TapeAttributeName
@@ -801,14 +811,14 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "no_sanitize", TAPE_ATTRIBUTE_IGNORE },
     { "no_instrument_function", TAPE_ATTRIBUTE_IGNORE },
     { "nonstring", TAPE_ATTRIBUTE_IGNORE },
-    { "may_alias", TAPE_ATTRIBUTE_IGNORE },
+    { "may_alias", TAPE_ATTRIBUTE_TYPE },
     { "warning", TAPE_ATTRIBUTE_IGNORE },
     { "error", TAPE_ATTRIBUTE_IGNORE },
     { "noescape", TAPE_ATTRIBUTE_IGNORE },
     { "nodiscard", TAPE_ATTRIBUTE_IGNORE },
     { "maybe_unused", TAPE_ATTRIBUTE_IGNORE },
     { "flatten", TAPE_ATTRIBUTE_IGNORE },
-    { "cdecl", TAPE_ATTRIBUTE_IGNORE },
+    { "cdecl", TAPE_ATTRIBUTE_TYPE },
     { "optimize", TAPE_ATTRIBUTE_IGNORE },
     // The intrinsic headers' (clang's immintrin.h): their functions, each static and nodebug, wait for a use.
     { "nodebug", TAPE_ATTRIBUTE_NODEBUG },
@@ -1045,6 +1055,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
         const uint32_t kind = tape_cc_peek(cc, 0);
         if (kind == TAPE_KW_ATTRIBUTE)
         {
+            attributes->flags |= BUSTER_TAPE_ATTR_LISTED;
             cc->pos += 1;
             tape_cc_expect(cc, TAPE_LPAREN, "expected (( after __attribute__");
             tape_cc_expect(cc, TAPE_LPAREN, "expected (( after __attribute__");

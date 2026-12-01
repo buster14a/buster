@@ -69,6 +69,8 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_CALL_FORMAT   0x08u
 // A deprecated or unavailable function's: a call is clang's -Wdeprecated-declarations, or its error (#3820).
 #define BUSTER_TAPE_CALL_DEPRECATED 0x10u
+// The library's abs, labs, llabs, fabs, fabsf or fabsl: its argument's type is looked at (-Wabsolute-value, #3820).
+#define BUSTER_TAPE_CALL_ABS      0x20u
 // The driver was asked whether the function is one of the library's builtins that are const or pure (`abs`, `isalpha`).
 #define BUSTER_TAPE_CALL_ASKED    0x80u
 
