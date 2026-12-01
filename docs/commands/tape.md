@@ -557,7 +557,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   error): the front takes `ignored`, `push` and `pop` alone, since clang has many warnings off that the path doesn't
   look for. A deprecated or unavailable function's call (`BUSTER_TAPE_CALL_DEPRECATED`, beside the format mark's
   test), a deprecated enumerator where it is declared (wider: clang speaks where it is used), and `_Alignas` on a
-  typedef or a function (the declarations' existing attribute tests).
+  typedef or a function (the declarations' existing attribute tests), and `_Alignas` asking less than a file-scope
+  object's type's alignment (beside the weak attribute's test).
 - **Objects and builtins**: `*` of a null pointer constant where clang's run-time diagnostics speak
   (`-Wnull-dereference`: the dereference's own case for a constant, from the unary operator alone, not `->`), an
   atomic builtin that changes a const object, and a builtin function's name cast to void instead of called.

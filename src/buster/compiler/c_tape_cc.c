@@ -1104,9 +1104,15 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
                                               ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 ? BUSTER_TAPE_CALL_MUST_USE : 0u) |
                                               ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0 ? BUSTER_TAPE_CALL_DEPRECATED : 0u));
     }
-    if ((flags & BUSTER_TAPE_ATTR_WEAK) != 0)
+    if ((flags & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_ALIGNAS)) != 0)
     {
-        symbol->flags |= BUSTER_TAPE_SYM_WEAK;
+        symbol->flags |= (uint8_t)((flags & BUSTER_TAPE_ATTR_WEAK) != 0 ? BUSTER_TAPE_SYM_WEAK : 0u);
+        // _Alignas asking less than the object's type's alignment: clang's error (#3820; an attribute's is ignored).
+        const uint32_t asked = attributes->aligned > spec->attributes.aligned ? attributes->aligned : spec->attributes.aligned;
+        if ((flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0 && !is_function && asked != 0 && asked < tape_cc_align(cc, type))
+        {
+            tape_cc_bail(cc, "_Alignas asking less than the type's alignment");
+        }
     }
     if (__builtin_expect((symbol->flags & (BUSTER_TAPE_SYM_WEAK | BUSTER_TAPE_SYM_STATIC)) == (BUSTER_TAPE_SYM_WEAK | BUSTER_TAPE_SYM_STATIC), 0))
     {

@@ -685,6 +685,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wnon-literal-null-conversion",
     },
     {
+        .name = "_Alignas asking less than the type's alignment",
+        .source = "_Alignas(1) long shared;\nlong run(long x)\n{\n    return x + shared;\n}\n",
+        .reason = "_Alignas",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
