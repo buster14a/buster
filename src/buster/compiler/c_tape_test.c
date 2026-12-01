@@ -701,6 +701,15 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "isn't a constant",
     },
     {
+        .name = "a void parameter beside others in a type name in an enumerator",
+        .source = "enum { A = sizeof(int (*)(void, int)) };\nlong run(long x)\n{\n    return x + A;\n}\n",
+        .reason = "void parameter",
+    },
+    {
+        .name = "a zero array bound in a type name in an enumerator",
+        .source = "enum { A = sizeof(int[0]) + 1 };\nlong run(long x)\n{\n    return x + A;\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

@@ -2871,3 +2871,17 @@
           "    return api.bind(x, drop, 3) + bind(0, 0, 3) - 3;\n"
           "}\n",
     },
+    {
+        .name = "type names of function pointers and arrays in enumerators and bounds",
+        .argument = 5,
+        .expected = INT64_C(5756),
+        .source =
+          "enum { A = sizeof(int (*)(int, long, const char*, ...)), B = _Alignof(int (*)(void)), C = sizeof(int (*)()) };\n"
+          "enum { D = sizeof(unsigned long long[2][3]), E = sizeof(int (*)[4]), F = sizeof(char (*)) };\n"
+          "int sized[sizeof(int (*)(int, ...))];\n"
+          "int marked[] = { [sizeof(short[3])] = 7 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x + A * 10 + B * 100 + C * 1 + D * 100 + E + F * 2 + (long)sizeof sized + marked[6] + (long)sizeof marked * 0;\n"
+          "}\n",
+    },

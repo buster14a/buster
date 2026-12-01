@@ -261,6 +261,7 @@ static inline uint32_t tape_cc_pointee(const TapeCC* cc, uint32_t type)
 // parameter's own qualifier doesn't count, #3820). A qualifier on the base type counts. The pairs still to compare wait
 // on a stack of their own; a type deeper than it holds is called incompatible.
 #define BUSTER_TAPE_COMPATIBLE_PAIRS 32u
+#define BUSTER_TAPE_SIMPLE_PARAMS 16u   // a function pointer's parameters inside a type's constant (#3820)
 
 static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
 {
@@ -1768,6 +1769,104 @@ static uint32_t tape_const_questioned(uint32_t token, TapeConst a, TapeConst b)
     return questioned;
 }
 
+// `(*)(PARAMETERS)` after a type name's specifiers and stars, at the current token (#3820): a pointer to a function
+// returning `result`, whose parameters are specifiers and stars each (or `void` alone, or none), `...` last. Its type.
+// (A parameter that is more leaves, as the simple type name does: these are read without the declarator's frames.)
+static __attribute__((noinline, cold)) uint32_t tape_cc_simple_function_pointer(TapeCC* cc, uint32_t result)
+{
+    cc->pos += 4;
+    uint32_t params[BUSTER_TAPE_SIMPLE_PARAMS];
+    uint32_t count = 0;
+    uint8_t flags = 0;
+    if (tape_cc_peek(cc, 0) == TAPE_RPAREN)
+    {
+        flags = BUSTER_TAPE_TYPE_OLD_STYLE;
+    }
+    else if (tape_cc_peek(cc, 0) == TAPE_KW_VOID && tape_cc_peek(cc, 1) == TAPE_RPAREN)
+    {
+        cc->pos += 1;
+    }
+    else
+    {
+        bool reading = true;
+        while (reading && cc->bail == NULL)
+        {
+            if (tape_cc_peek(cc, 0) == TAPE_ELLIPSIS && count != 0)
+            {
+                cc->pos += 1;
+                flags = BUSTER_TAPE_TYPE_VARIADIC;
+                reading = false;
+            }
+            else if (count == BUSTER_TAPE_SIMPLE_PARAMS || !tape_cc_starts_type_at(cc, 0))
+            {
+                tape_cc_bail(cc, "a function pointer's parameter inside a type's constant the path doesn't read");
+                reading = false;
+            }
+            else
+            {
+                TapeSpec spec;
+                (void)tape_cc_specifiers_constant(cc, &spec);
+                uint32_t param = spec.type;
+                while (tape_cc_peek(cc, 0) == TAPE_STAR || tape_cc_peek(cc, 0) == TAPE_KW_CONST || tape_cc_peek(cc, 0) == TAPE_KW_VOLATILE || tape_cc_peek(cc, 0) == TAPE_KW_RESTRICT)
+                {
+                    param = tape_cc_peek(cc, 0) == TAPE_STAR ? tape_cc_pointer_to(cc, param) : param;
+                    cc->pos += 1;
+                }
+                if (tape_cc_class(cc, param) == TAPE_CLASS_VOID)
+                {
+                    tape_cc_bail(cc, "a void parameter that isn't the list's only one");
+                }
+                params[count] = param;
+                count += 1;
+                reading = tape_cc_accept(cc, TAPE_COMMA);
+            }
+        }
+    }
+    tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a function pointer's parameters");
+    uint32_t type = BUSTER_TAPE_T_INT;
+    if (cc->param_count + count > cc->param_capacity)
+    {
+        tape_cc_bail(cc, "the parameter table is full");
+    }
+    else if (cc->bail == NULL)
+    {
+        const uint32_t first = cc->param_count;
+        memcpy(cc->params + first, params, (uint64_t)count * 4u);
+        cc->param_count += count;
+        const uint32_t function = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_FUNCTION, .flags = (uint8_t)(flags | BUSTER_TAPE_TYPE_COMPLETE), .abi = BUSTER_TAPE_ABI_MEMORY, .size = 1, .align = 1,
+                                                                   .inner = result, .count = count, .first = first }, TAPE_CLASS_FUNCTION);
+        type = tape_cc_pointer_to(cc, function);
+    }
+    return type;
+}
+
+// Array suffixes of literal sizes after a type name's specifiers, `[2][3]`, at the current token (#3820): the arrays of
+// `element` they make. (A size that isn't a literal would read a constant inside this one's: it leaves.)
+static __attribute__((noinline, cold)) uint32_t tape_cc_simple_arrays(TapeCC* cc, uint32_t element)
+{
+    uint64_t counts[8];
+    uint32_t suffixes = 0;
+    while (tape_cc_peek(cc, 0) == TAPE_LBRACKET && cc->bail == NULL)
+    {
+        if (suffixes == 8u || tape_cc_peek(cc, 1) != TAPE_INT || tape_cc_peek(cc, 2) != TAPE_RBRACKET || cc->data[cc->pos + 1u] == 0)
+        {
+            tape_cc_bail(cc, "an array's size inside a type's constant that isn't a literal");
+        }
+        else
+        {
+            counts[suffixes] = cc->data[cc->pos + 1u];
+            suffixes += 1;
+            cc->pos += 3;
+        }
+    }
+    uint32_t type = element;
+    for (uint32_t i = suffixes; i != 0 && cc->bail == NULL; i -= 1)
+    {
+        type = tape_cc_array_of(cc, type, counts[i - 1u], false);
+    }
+    return type;
+}
+
 // A type name of specifiers and pointer stars, at the current token: its type.
 static uint32_t tape_cc_simple_type_name(TapeCC* cc)
 {
@@ -1791,6 +1890,20 @@ static uint32_t tape_cc_simple_type_name(TapeCC* cc)
         {
             more = false;
         }
+    }
+    if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_peek(cc, 1) == TAPE_STAR && tape_cc_peek(cc, 2) == TAPE_RPAREN && tape_cc_peek(cc, 3) == TAPE_LPAREN)
+    {
+        type = tape_cc_simple_function_pointer(cc, type);
+    }
+    else if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_peek(cc, 1) == TAPE_STAR && tape_cc_peek(cc, 2) == TAPE_RPAREN)
+    {
+        // `(*)`, and a pointer to the array its suffixes make (#3820).
+        cc->pos += 3;
+        type = tape_cc_pointer_to(cc, tape_cc_simple_arrays(cc, type));
+    }
+    else if (tape_cc_peek(cc, 0) == TAPE_LBRACKET)
+    {
+        type = tape_cc_simple_arrays(cc, type);
     }
     if (tape_cc_peek(cc, 0) != TAPE_RPAREN && tape_cc_peek(cc, 0) != TAPE_COMMA)
     {

@@ -566,6 +566,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.
+- **Type names in types' constants**: `sizeof` and `_Alignof` there read a function pointer's type name (parameters
+  of plain specifiers with stars and qualifiers, `...`, `()` and `(void)`; `void` beside other parameters leaves, as the
+  full pipeline refuses it) and arrays of literal bounds, or a pointer to them (`tape_cc_simple_function_pointer`,
+  `tape_cc_simple_arrays`, both cold). A zero bound, more than eight bounds or sixteen parameters leave.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.
