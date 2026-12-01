@@ -1646,8 +1646,20 @@ static __attribute__((noinline)) const uint8_t* front_number(TapeFront* F, const
 // ---------------------------------------------------------------------------------------------------------------------
 // Identifiers.
 
-// The slot of the name at `q`, by the whole table's rules (a second probe, a new name, a name over 16 bytes): NULL
-// when the tables are full or the name is too long.
+// The longest name the lexer's own lookup compares whole: 16 bytes in the slot and 64 against the name's text.
+#define BUSTER_FRONT_IDENT_INLINE 80u
+
+// Whether the name of `length` (17 to BUSTER_FRONT_IDENT_INLINE) bytes at `q` goes on past its first 16 bytes as a
+// slot's whole text of the same length does (the slot's key holds the first 16). One masked compare of 64 bytes.
+static inline bool front_ident_rest_same(const uint8_t* q, uint32_t length, const uint8_t* slot_text)
+{
+    const __mmask64 rest = _bzhi_u64(~UINT64_C(0), length - 16u);
+    return length <= BUSTER_FRONT_IDENT_INLINE && _mm512_mask_cmpneq_epi8_mask(rest, _mm512_maskz_loadu_epi8(rest, q + 16), _mm512_maskz_loadu_epi8(rest, slot_text + 16)) == 0;
+}
+
+// The slot of the name at `q`, by the whole table's rules (a new name, one of more than BUSTER_FRONT_IDENT_INLINE
+// bytes, one in the second slot of its pair behind a name of the same first 16 bytes and length, which the lexer's
+// probe passes): NULL when the tables are full or the name is too long.
 static __attribute__((noinline)) const TapeSlot* front_ident_slow(TapeFront* F, const uint8_t* q, uint32_t length)
 {
     BUSTER_FRONT_COUNT(17, 1);
@@ -2341,8 +2353,9 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             const uint8_t* const q = text + names[k * 2u];
             const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
             const uint32_t index = word_tokens[k];
-            const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
-            const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
+            const __m256i first32 = tape_ident_first32(q, length);
+            const __m128i key = _mm256_castsi256_si128(first32);
+            const uint32_t hash = tape_ident_hash(tape_ident_fold(first32), length);
             // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
@@ -2351,19 +2364,19 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             bool found = (differs_first == 0) | (differs_second == 0);
             if (__builtin_expect(length > 16u, 0))
             {
-                // A name of 17 to 32 bytes: its tail against the slot's name's, 16 bytes at most.
-                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length - 16u);
-                found = found && length <= 32u && _mm_mask_cmpneq_epi8_mask(rest, _mm_loadu_si128((const __m128i*)(q + 16)), _mm_loadu_si128((const __m128i*)(name_bytes + slot->text + 16u))) == 0;
+                found = found && front_ident_rest_same(q, length, name_bytes + slot->text);
             }
             if (__builtin_expect(!found, 0))
             {
                 // A name that found its pair full went on to the next free slot: the slots after the pair, up to a
-                // free one. A new name, or one longer than a slot's 16 bytes, is the table's to find or add.
+                // free one. A new name, or one longer than BUSTER_FRONT_IDENT_INLINE bytes, is the table's to find or
+                // add.
                 uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
                 slot = NULL;
-                while (length <= 16u && slot == NULL && slots[near].id != 0)
+                while (length <= BUSTER_FRONT_IDENT_INLINE && slot == NULL && slots[near].id != 0)
                 {
-                    if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length)
+                    if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length &&
+                        (length <= 16u || front_ident_rest_same(q, length, name_bytes + slots[near].text)))
                     {
                         slot = slots + near;
                     }

@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 99 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 105 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -270,6 +270,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   parameters; a line spliced three times; and two never used, one with a
   number the front doesn't take. Defined in the program's own file they are
   read at once; the lazy macros' test below has them in system headers.
+  Two are names the identifier table must tell apart
+  ([why](../tape-path.md#the-identifier-tables-hash-and-growth-3743)):
+  forty enumerators of 19 bytes with the same first 16, and pairs of 32 to
+  100 bytes the same but for their last two bytes, within and past the 32
+  bytes the hash takes and the 80 the lexer compares itself; and six
+  thousand enumerators of 26 bytes with the same first 16, pasted by
+  macros, so that the table grows while they are made, sixty of them
+  looked up by the lexer after.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
@@ -331,7 +339,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 171 units the path must leave (a syntax error, an
+- **Refusals.** 180 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
