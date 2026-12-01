@@ -80,7 +80,8 @@ the advice is only where the layout doesn't decide:
 - `MADV_HUGEPAGE` from `base + small` to the mapping's end at the first commit
   that reaches past `base + small` (`Arena.huge`, which the pool keeps), which a
   host whose transparent huge pages are `madvise` needs, and which makes the
-  kernel compact for them where they are `always`.
+  kernel compact for them where they are `always` (not a compile's there:
+  below).
 
 A busy host that gives pages of 64 KB (#2536, `arena_pages_medium`,
 [the units' design](translation-units.md#medium-pages-on-a-busy-host-2536))
@@ -105,6 +106,30 @@ and no advice call splits the reservation or takes the address space's lock.
 The pages are the same either way; on an older kernel, or in a process that
 doesn't set the page policy, the reservations advise as before. `test-lanes`
 reads both back.
+
+A compile on a host whose transparent huge pages are `always` gives no
+`MADV_HUGEPAGE` at all (#1213, `arena_pages_unadvised`, which
+`arena_page_policy` sets once for the commands that compile a source, those
+`main_driver` advises `.bss` for, on an idle host). The kernel gives an
+unadvised mapping a huge page where a free 2 MB block is at hand and a base
+page at once where none is; an advised mapping's fault may first reclaim and
+compact the host's memory (`defrag` `madvise`, its default). On the 9700X with
+3.6 to 5.9 GB free, an 8-lane command stalled in compaction 56 to 171 times,
+nearly always in vain, and each page it moved was a TLB shootdown to the lanes.
+Without the advice, musl's units on eight lanes took 14.7% less wall time,
+synth's 11.6% and Lua's link 26.1%, with no compaction stall and 2% to 4% less
+peak RSS, while one-lane `sqlite3.c` took 1.7% more: the huge pages that direct
+reclaim, which the advice allows too, found for it
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/lane-acceptance-1213-2026-12-01)).
+So the region's upper half isn't advised and commits advise nothing. A
+reservation with base pages of 2 MB or more and huge pages past them isn't
+mapped `MAP_STACK`, whose `VM_NOHUGEPAGE` only `MADV_HUGEPAGE` lifts; its base
+pages are advised by a call instead. An arena of tables advises the base pages
+around its tables' huge pages, a call for each stretch. The base pages are the
+same as before. Tests and benchmarks keep the advice, whose flags `test-lanes`
+and `test-checker-deferred` read; `BUSTER_TEST_HUGE_ADVICE` (`0` or `1`)
+decides instead of the host's knob, and `test-lanes` checks an arena and an
+arena of tables in the unadvised mode too.
 
 An arena that stays in its base pages, as most of a small unit's do, takes one
 `mmap` and one `mprotect` and no advice. An empty file's `-fsyntax-only` made
