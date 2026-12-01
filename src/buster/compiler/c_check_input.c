@@ -387,9 +387,9 @@ typedef enum CheckInputMessage
     // object may not be initialized", at the outermost bound for a list, else at the name; recovered, the declaration
     // valid and its initializer unchecked (CheckInputReader.vla_initializer_dropped).
     CHECK_INPUT_VLA_INITIALIZER,
-    // clang's parser's second error after a GNU suppress it drops for a malformed argument (#1844,
-    // check_input_suppress_dropped): the statement after it, its block item's GNU attributes all gone, parsed as a
-    // declaration, whose first token starts no declarator.
+    // clang's parser's second error after a GNU suppress it drops for a malformed argument, or a GNU statement attribute
+    // whose argument names nothing (#1844, check_input_statement_attribute_scan): the statement after it, its block item's
+    // GNU attributes all gone, parsed as a declaration, whose first token starts no declarator.
     CHECK_INPUT_DROPPED_SUPPRESS_DECLARATION,
 
     // A use of an invalid declaration (#1447, check_input_invalid_declare), at its name: no diagnostic of its own, as

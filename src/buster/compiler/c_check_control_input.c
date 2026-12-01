@@ -1273,6 +1273,7 @@ static void check_input_statement_attributes(CheckInputReader* reader, uint32_t 
         if (rejected)
         {
             const uint32_t reports = reader->output->report_count;
+            check_input_statement_unnamed_arguments(reader, first, after);
             check_input_report(reader, after, CHECK_INPUT_DROPPED_SUPPRESS_DECLARATION);
             if (reader->output->report_count > reports)
             {

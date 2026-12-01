@@ -413,6 +413,12 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "[[noreturn(1)]] void g(void);\n[[__noreturn__()]] void g2(void);\n[[maybe_unused()]] int h;\n[[__maybe_unused__(1)]] int h2;\n"
           "[[deprecated()]] int a;\n[[nodiscard()]] int b(void);\n[[_Noreturn(1)]] void e(void);\n[[gnu::noreturn(1)]] void e2(void);\n"
           "int p(int x) { [[fallthrough()]]; return x; }\n" },
+        // A GNU statement attribute whose argument names nothing is dropped by clang's parser, which then parses the statement
+        // as a declaration where no GNU attribute is left: the argument's error, then "expected identifier or '('" (#1844).
+        { "GNU statement attributes of undeclared arguments",
+          "int g(void);\nint f(int x) { __attribute__((nomerge(undeclared))) x = 1; return x; }\n"
+          "int h(int x) { __attribute__((nomerge(missing))) g(); return x; }\n"
+          "int k(int x) { __attribute__((nomerge(a, b))) __attribute__((noinline(c))) x = 1; return x; }\n" },
         // A statement expression whose statement clang's parser drops: void where no statement before it is kept or a label
         // keeps it, the value of a later expression statement, and invalid otherwise, the statement around it read on as
         // clang reads it (#1844).

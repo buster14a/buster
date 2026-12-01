@@ -3055,7 +3055,18 @@ static CheckInputStatementAttributes check_input_statement_attribute_scan(CheckI
                                       (!standard || (scoped && (check_input_attribute_equal(scope, "clang") || check_input_attribute_equal(scope, "_Clang"))));
                 bool tail = false;
                 valid = name.length != 0 && (!arguments || (argument_end > next && argument_end < list_end));
-                const bool kept = valid && (!suppress || !arguments || check_input_attribute_suppress_kept(parser, next + 1, argument_end, &tail));
+                // A GNU statement attribute's argument that names nothing (#1844): clang's parser reads its arguments as
+                // expressions, and drops it where one fails (`__attribute__((nomerge(undeclared))) x = 1;`). None takes
+                // an identifier argument.
+                bool unnamed = false;
+                for (uint32_t at = next + 1; valid && !standard && !suppress && arguments && !unnamed && at < argument_end; at += 1)
+                {
+                    const uint8_t previous = parser->tokens.kinds[at - 1];
+                    unnamed = parser->tokens.kinds[at] == PARSE_KIND_IDENTIFIER && previous != PARSE_KIND_PERIOD && previous != PARSE_KIND_ARROW &&
+                              c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[at]) == 0;
+                }
+                unnamed &= check_input_statement_attribute_name(scope, name, false);
+                const bool kept = valid && !unnamed && (!suppress || !arguments || check_input_attribute_suppress_kept(parser, next + 1, argument_end, &tail));
                 result.named = true;
                 result.kept |= kept;
                 result.statements &= !kept || check_input_statement_attribute_name(scope, name, standard);
@@ -3068,6 +3079,49 @@ static CheckInputStatementAttributes check_input_statement_attribute_scan(CheckI
     }
     result.statements &= valid;
     return result;
+}
+
+// The undeclared names that drop a block prefix's GNU statement attributes (#1844, check_input_statement_attribute_scan's
+// unnamed arguments), which a rejected item reads as a declaration's, its statement attributes unparsed: each one's first,
+// as clang's parser stops reading its arguments there.
+static void check_input_statement_unnamed_arguments(CheckInputReader* reader, uint32_t first, uint32_t after)
+{
+    const Parser* parser = reader->parser;
+    uint32_t token = first;
+    bool valid = after <= parser->tokens.count;
+    while (valid && token < after)
+    {
+        const bool gnu = parser->tokens.kinds[token] == PARSE_KIND_ATTRIBUTE;
+        const uint32_t open = gnu ? token + 1 : token;
+        valid = open + 1 < after;
+        const uint32_t close = valid ? parser->tree.parents[open] : after;
+        const uint32_t list_end = valid ? parser->tree.parents[open + 1] : after;
+        valid = valid && close < after && list_end > open + 1 && list_end + 1 == close;
+        uint32_t item = open + 2;
+        while (valid && gnu && item < list_end)
+        {
+            const uint32_t next = item + 1;
+            const bool named = parser->tokens.kinds[item] != PARSE_KIND_COMMA && parser->tokens.names[item] != 0;
+            const bool arguments = named && next < list_end && parser->tokens.kinds[next] == PARSE_KIND_L_PAREN;
+            const uint32_t argument_end = arguments ? parser->tree.parents[next] : next;
+            const String8 name = named ? check_input_attribute_name(reader, parser->tokens.names[item]) : (String8){ 0 };
+            const bool statement = arguments && argument_end < list_end && !check_input_attribute_suppress_name(name) &&
+                                   check_input_statement_attribute_name((String8){ 0 }, name, false);
+            uint32_t unnamed = BUSTER_CHECK_NONE;
+            for (uint32_t at = next + 1; statement && unnamed == BUSTER_CHECK_NONE && at < argument_end; at += 1)
+            {
+                const uint8_t previous = parser->tokens.kinds[at - 1];
+                unnamed = parser->tokens.kinds[at] == PARSE_KIND_IDENTIFIER && previous != PARSE_KIND_PERIOD && previous != PARSE_KIND_ARROW &&
+                          c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[at]) == 0 ? at : BUSTER_CHECK_NONE;
+            }
+            if (unnamed != BUSTER_CHECK_NONE)
+            {
+                check_input_report(reader, unnamed, CHECK_INPUT_UNDECLARED);
+            }
+            item = !named ? item + 1 : arguments && argument_end < list_end ? argument_end + 1 : next;
+        }
+        token = valid ? close + 1 : after;
+    }
 }
 
 // A rejected block item's tail is unread by clang. Discard only a complete, balanced semicolon-bounded item, never
