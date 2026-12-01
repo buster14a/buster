@@ -195,7 +195,8 @@ static inline bool tape_cc_is_pointer(uint32_t type)
 static uint32_t tape_cc_type_new(TapeCC* cc, TapeType record, uint32_t cls)
 {
     uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
-    if (cc->type_count < cc->type_capacity - BUSTER_TAPE_ENUM_TYPES)
+    // (Below the enums' entries, BUSTER_TAPE_ENUM_FIRST up: one compare with a constant, as the table's size was.)
+    if (cc->type_count < BUSTER_TAPE_ENUM_FIRST)
     {
         const uint32_t base = cc->type_count;
         cc->types[base] = record;
