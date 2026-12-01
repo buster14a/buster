@@ -3522,19 +3522,24 @@ static bool parse_scalar_statement_attribute(const ParseScalar* parser, IdentId 
 }
 
 // Whether an identifier's spelling, a keyword's surrounding underscores stripped where `strip` says, is `expected`.
-static bool parse_scalar_attribute_spelled(const ParseScalar* parser, IdentId name, bool strip, const char* expected)
+static bool parse_attribute_spelled(const InternTable* table, IdentId name, bool strip, const char* expected)
 {
     bool result = false;
-    if (parser->table != 0 && name != 0 && name < parser->table->count)
+    if (table != NULL && name != 0 && name < table->count)
     {
-        const uint8_t* bytes = intern_bytes(parser->table, name);
-        uint32_t length = intern_length(parser->table, name);
+        const uint8_t* bytes = intern_bytes(table, name);
+        uint32_t length = intern_length(table, name);
         const bool alternate = strip && length >= 4 && bytes[0] == '_' && bytes[1] == '_' && bytes[length - 2] == '_' && bytes[length - 1] == '_';
         bytes += alternate ? 2 : 0;
         length -= alternate ? 4 : 0;
         result = length == strlen(expected) && memcmp(bytes, expected, length) == 0;
     }
     return result;
+}
+
+static bool parse_scalar_attribute_spelled(const ParseScalar* parser, IdentId name, bool strip, const char* expected)
+{
+    return parse_attribute_spelled(parser->table, name, strip, expected);
 }
 
 // The C23 spellings of clang 23's statement attributes (#147, its Attr.td's StmtAttr and DeclOrStmtAttr): what a block
@@ -3661,23 +3666,31 @@ static bool parse_scalar_custom_attribute(const ParseScalar* parser, IdentId nam
            parse_scalar_attribute_spelled(parser, name, true, "swift_wrapper") || parse_scalar_attribute_spelled(parser, name, true, "suppress");
 }
 
-// An expression parse failure inside a GNU attribute can follow an earlier malformed string slot. Clang's
-// ParseAttributeArgsCommon diagnoses that slot before parsing expressions (section(1,), for example). Only this
-// already-failed path consults the shared generated argument/fact rows; ordinary attribute parsing pays no lookup.
-static bool parse_scalar_attribute_string_error(ParseScalar* parser, uint32_t token, const ParseFrame* frame)
+typedef struct ParseAttributeArguments ParseAttributeArguments;
+struct ParseAttributeArguments
 {
-    typedef struct ParseAttributeStrings ParseAttributeStrings;
-    struct ParseAttributeStrings
-    {
-        const char* name;
-        uint32_t flags;
-        uint32_t strings;
-    };
-    static const ParseAttributeStrings rows[] = {
+    const char* name;
+    uint32_t flags;
+    uint32_t strings;
+};
+
+static const ParseAttributeArguments* parse_attribute_arguments(const InternTable* table, IdentId name)
+{
+    static const ParseAttributeArguments rows[] = {
 #define BUSTER_CHECK_ARGUMENTS(name, flags, strings) { name, flags, strings },
 #include "c_check_attribute_arguments.inc"
 #undef BUSTER_CHECK_ARGUMENTS
     };
+    const ParseAttributeArguments* result = NULL;
+    for (uint32_t r = 0; name != 0 && result == NULL && r < sizeof(rows) / sizeof(rows[0]); r += 1)
+    {
+        result = parse_attribute_spelled(table, name, true, rows[r].name) ? rows + r : NULL;
+    }
+    return result;
+}
+
+static bool parse_attribute_common(const InternTable* table, IdentId name)
+{
     static const char* const common[] = {
 #define BUSTER_CHECK_SUBJECT_GNU(spelling, subjects, error, message)
 #define BUSTER_CHECK_SUBJECT_C23(spelling, subjects, error, message)
@@ -3691,6 +3704,18 @@ static bool parse_scalar_attribute_string_error(ParseScalar* parser, uint32_t to
 #undef BUSTER_CHECK_SUBJECT_C23
 #undef BUSTER_CHECK_SUBJECT_GNU
     };
+    bool known = false;
+    for (uint32_t r = 0; !known && r < sizeof(common) / sizeof(common[0]); r += 1)
+    {
+        known = common[r] != NULL && parse_attribute_spelled(table, name, true, common[r]);
+    }
+    return known;
+}
+
+// An expression parse failure inside a GNU attribute can follow an earlier malformed string slot. Clang's
+// ParseAttributeArgsCommon diagnoses that slot before parsing expressions (section(1,), for example).
+static bool parse_scalar_attribute_string_error(ParseScalar* parser, uint32_t token, const ParseFrame* frame)
+{
     const ParseFrame* arguments = frame;
     while (arguments > parser->frames && !(arguments->role == PARSE_ROLE_OPEN_CALL && parse_scalar_gnu_attribute_group(parser, arguments)))
     {
@@ -3698,20 +3723,9 @@ static bool parse_scalar_attribute_string_error(ParseScalar* parser, uint32_t to
     }
     const uint32_t name_token = arguments > parser->frames ? arguments->opener - 1 : BUSTER_PARSE_NONE;
     const IdentId name = name_token != BUSTER_PARSE_NONE ? parser->names[name_token] : 0;
-    const ParseAttributeStrings* row = NULL;
-    for (uint32_t r = 0; name != 0 && row == NULL && r < sizeof(rows) / sizeof(rows[0]); r += 1)
-    {
-        // Variadic/strict identifier lists and type arguments use their own grammar, not string slots.
-        if (rows[r].strings != 0 && (rows[r].flags & 0xeu) == 0 && parse_scalar_attribute_spelled(parser, name, true, rows[r].name))
-        {
-            row = rows + r;
-        }
-    }
-    bool known = false;
-    for (uint32_t r = 0; row != NULL && !known && r < sizeof(common) / sizeof(common[0]); r += 1)
-    {
-        known = common[r] != NULL && parse_scalar_attribute_spelled(parser, name, true, common[r]);
-    }
+    const ParseAttributeArguments* row = parse_attribute_arguments(parser->table, name);
+    // Variadic/strict identifier lists and type arguments use their own grammar.
+    const bool known = row != NULL && row->strings != 0 && (row->flags & 0xeu) == 0 && parse_attribute_common(parser->table, name);
     uint32_t first = known ? arguments->opener + 1 : token + 1;
     bool reported = false;
     for (uint32_t index = 0; !reported && first <= token; index += 1)
@@ -3736,6 +3750,15 @@ static bool parse_scalar_attribute_string_error(ParseScalar* parser, uint32_t to
         first = end + 1;
     }
     return reported;
+}
+
+// A leading name in an identifier slot ends that argument. Only the possible continuation consults the spelling rows.
+static bool parse_attribute_identifier_slot(const InternTable* table, IdentId name, bool first)
+{
+    const ParseAttributeArguments* row = parse_attribute_arguments(table, name);
+    // Identifier, variadic identifiers, strict identifiers. These are the generated argument-table flags.
+    const uint32_t slots = first ? 0x7u : 0x6u;
+    return row != NULL && (row->flags & slots) != 0 && parse_attribute_common(table, name);
 }
 
 static void parse_scalar_operand(ParseScalar* parser, uint32_t i, ParseFrame* frame, ParseStep* step)
