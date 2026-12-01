@@ -2199,6 +2199,19 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
     return state;
 }
 
+// An automatic object declared where its name is a local already (#3820): one of the same scope is clang's
+// redefinition. The innermost control is the scope's (a block's, a for's, the function's, whose body's outermost
+// block holds its parameters too): a local of it was given its slot after the scope began. (An overaligned local's
+// binding isn't a local's: a name declared twice there stays unseen, as a static's or an extern's does.)
+static __attribute__((noinline, cold)) void tape_cc_local_again(TapeCC* cc, uint32_t name)
+{
+    const bool function_scope = cc->control_count == 0 || cc->controls[cc->control_count - 1u].kind == TAPE_CONTROL_FUNCTION;
+    if (function_scope || cc->bindings[name].disp < -(int32_t)cc->controls[cc->control_count - 1u].locals_mark)
+    {
+        tape_cc_bail(cc, "a name declared twice in one scope (clang's redefinition)");
+    }
+}
+
 // A function's static object's symbol: local, named after the object and a number the unit's others don't have.
 // 0, with the path left, when the table is full.
 static uint32_t tape_cc_local_static_symbol(TapeCC* cc, uint32_t name, uint32_t type)
@@ -2672,7 +2685,12 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         else if (local && spec.storage != TAPE_STORAGE_STATIC && spec.storage != TAPE_STORAGE_EXTERN)
         {
-            // An automatic object: a slot of the frame.
+            // An automatic object: a slot of the frame. A name that is a local already may be one of this scope's
+            // (tape_cc_local_again).
+            if (__builtin_expect(cc->bindings[name].kind == TAPE_VALUE_LOCAL, 0))
+            {
+                tape_cc_local_again(cc, name);
+            }
             const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
             const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
             if (__builtin_expect(!initialized, 0) && ((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST || (cls == TAPE_CLASS_ARRAY && tape_cc_const_base(cc, type))))
@@ -3631,6 +3649,11 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
         if (__builtin_expect(name == 0, 0) && !cc->request->c23)
         {
             tape_cc_bail(cc, "a definition's unnamed parameter (-Wc23-extensions)");
+        }
+        // (A name a parameter before it took is a local already: clang's redefinition of a parameter.)
+        if (__builtin_expect(name != 0 && cc->bindings[name].kind == TAPE_VALUE_LOCAL, 0))
+        {
+            tape_cc_bail(cc, "a parameter named twice (clang's redefinition)");
         }
         TapeValue binding = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .sym = i < 32u ? ((cc->register_params >> i) & 1u) * BUSTER_TAPE_LOCAL_REGISTER : 0u };
         if (cls == TAPE_CLASS_RECORD)

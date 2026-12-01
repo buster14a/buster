@@ -781,6 +781,26 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Waddress-of-packed-member",
     },
     {
+        .name = "a local declared twice in one block (clang's redefinition)",
+        .source = "long run(long x)\n{\n    long y = x;\n    long y = 2;\n    return y;\n}\n",
+        .reason = "declared twice in one scope",
+    },
+    {
+        .name = "a parameter's name declared again in the body's outermost block (clang's redefinition)",
+        .source = "long run(long x)\n{\n    long x = 2;\n    return x;\n}\n",
+        .reason = "declared twice in one scope",
+    },
+    {
+        .name = "a for's declaration naming one object twice (clang's redefinition)",
+        .source = "long run(long x)\n{\n    long s = 0;\n    for (long i = 0, i = 1; i < x; i++)\n        s += i;\n    return s;\n}\n",
+        .reason = "declared twice in one scope",
+    },
+    {
+        .name = "a parameter named twice in a definition (clang's redefinition)",
+        .source = "static long twice(long a, long a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return twice(x, x);\n}\n",
+        .reason = "a parameter named twice",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

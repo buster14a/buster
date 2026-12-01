@@ -624,6 +624,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   start) would pass its record's end keeps the unit's bytes that are in the record (TapeType.count: 3, or 5 to 7) and
   is read and written in an 8-byte unit's code as two overlapping loads and stores of 2 or 4 bytes
   (`tape_cc_bitfield_spans`, `tape_cc_bitfield_span_load`); a static initializer writes those bytes alone.
+- **Names declared twice in one scope** (clang's redefinition): an automatic object declared where its name is a local
+  already (one test of the binding's kind, which is rarely a local's) is one of the same scope where its slot came after
+  the innermost control's start, or where that control is the function's, whose body's outermost block holds the
+  parameters too (`tape_cc_local_again`, cold). A parameter whose name a parameter before it took leaves the same way.
+  Narrower: a prototype's parameters named twice, and a static's, an extern's or an overaligned local's name again.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.
