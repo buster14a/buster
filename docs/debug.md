@@ -439,6 +439,45 @@ origin column's raw rows, a line past the function's span):
   together, and the unit's file table is built by key without comparing
   names.
 
+### Per-function debug work on lanes (#2540)
+
+`check_program_debug_build` reuses the code emission's worker selection rule
+for the remaining per-function debug work. A single-source command runs debug
+rounds in its existing `LaneFlow`, with the extra workers held under one
+worker-budget lease. In a command with several source files, a unit publishes
+debug parts on `CheckEmitBoard`; workers that finished their units take those
+parts through the same epoch and completion handshake as code emission.
+No nested team or extra jobserver slot is created for a unit on that board.
+Small units and a one-worker grant use the existing serial invocation.
+
+The row producer resolves and compacts independent function slices. Before
+dispatch, the calling thread prepares each loaded source-data record's line
+index, since its lazy initialization writes the preprocessor's shared arena.
+Cached failed include probes have no source data and are skipped. A failed
+preparation keeps that pass serial. Each raw slice has sixteen rows of private
+slack for the vector compactor's full stores; keys and lines compact in place. Once
+every worker finishes, the caller packs the slices and assigns file numbers
+in body order, visiting each declaration, its inline call sites, and then its
+kept rows. Scheduling therefore cannot change the file table or line program.
+
+The value writer keeps the unit's type closure, type offsets and file-scope
+entries on the caller, then writes contiguous body partitions into private
+section streams. Parts share prepared immutable tables; their traversal
+stacks, span indexes, stream growth and failure state belong to the part.
+Bodies that share source tokens, such as `target_clones` copies, stay in one
+partition. Joining in body order establishes the final section bases and
+rebases range/location references, relocation descriptors and abstract DIE
+offsets before forward references are resolved. Neither a worker's completion
+order nor its identity changes the published sections.
+
+All borrowed inputs remain live and unchanged through the completion
+handshake. Optional parallel storage is released after the join; an allocation
+failure rolls back the build and retries the same producer on the calling
+thread. A worker startup or pinning failure drains only unclaimed tasks.
+The regression suite compares all six debug sections, relocation tables and
+complete ELF objects across lane counts, including the units-board path.
+Target-host performance for this parallel split is not yet measured.
+
 The lowering and its loop over tasks are each compiled twice from one
 always-inlined body (`check_program_lower_body`, `check_lower_drain_body`):
 `check_program_lower` and `check_lower_drain`, which every compile without

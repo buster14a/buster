@@ -117,8 +117,12 @@ struct CheckDebugStream
 };
 
 // A reference to an abstract instance written after it (check_debug_value_origin): kept as the reference's offset in
-// .debug_info, shifted left once, and this bit where it names the body's DW_TAG_subprogram rather than an entry of it.
+// .debug_info, shifted left twice, and this bit where it names the body's DW_TAG_subprogram rather than an entry of it.
 #define CHECK_DEBUG_ORIGIN_FUNCTION 1u
+// A partition's reference to an abstract instance it has already written: its stored offset is relative to that
+// partition, rather than a body or token index. Retaining that offset preserves an earlier target_clones copy's
+// parameter reference before a later copy overwrites the same parameter_dies entry.
+#define BUSTER_CHECK_DEBUG_ORIGIN_LOCAL 2u
 // The most bytes a DIE of the writer's other than a type's has but its name's: a DW_TAG_subprogram's, its code, its
 // name's end, its type, address index, size, file and line, 25.
 #define CHECK_DEBUG_DIE_BYTES 32u
@@ -171,6 +175,10 @@ struct CheckDebugValues
     CheckDebugStream fields;
     CheckDebugStream addresses;
     CheckDebugStream origins;
+    // A partition defers every abstract reference until its streams have their final bases. References to its own
+    // earlier bodies keep their already-known local offsets; the rest keep the body or token index until the join.
+    bool partitioned;
+    uint32_t first_body;
     // The spans' index of the function `span_body` names (#1640, check_debug_value_index): each span's next address break,
     // the starts of its runs of non-decreasing tokens (and the span count after them), and the runs' token tree. Null where
     // the scratch had no room, which leaves every list to check_debug_value_range_scan.
@@ -260,12 +268,13 @@ static void check_debug_value_close(CheckDebugValues* values)
 // reference holds the index it reads that offset at, the token or the callee.
 static void check_debug_value_origin(CheckDebugValues* values, uint32_t body, uint32_t callee, uint32_t token, bool entry)
 {
-    const bool written = callee <= body;
+    const bool written = callee <= body && !values->partitioned;
+    const bool local = values->partitioned && callee >= values->first_body && callee <= body;
     const uint32_t index = entry ? token : callee;
-    const uint32_t offset = !written ? index : entry ? values->parameter_dies[token] : values->function_offsets[callee];
+    const uint32_t offset = !written && !local ? index : entry ? values->parameter_dies[token] : values->function_offsets[callee];
     if (!written)
     {
-        const uint64_t origin = values->info.out.size << 1 | (entry ? 0 : CHECK_DEBUG_ORIGIN_FUNCTION);
+        const uint64_t origin = values->info.out.size << 2 | (entry ? 0 : CHECK_DEBUG_ORIGIN_FUNCTION) | (local ? BUSTER_CHECK_DEBUG_ORIGIN_LOCAL : 0);
         debug_integer(check_debug_value_room(&values->origins, sizeof(origin)), origin, sizeof(origin));
     }
     debug_integer(&values->info.out, offset, 4);
@@ -1405,7 +1414,7 @@ static void check_debug_value_own_blocks(CheckDebugValues* values, uint32_t b, u
 // file scope's typedefs and objects; and each body's abstract instance, where some instance expands it, and its own
 // DW_TAG_subprogram with what it holds. Each DIE and list is given its room before it is written (check_debug_value_room),
 // and a reference to an abstract instance written later is patched afterwards (check_debug_value_origins).
-static void check_debug_values_write(CheckDebugValues* values)
+static void check_debug_values_prefix(CheckDebugValues* values)
 {
     const CheckProgram* program = values->program;
     const CheckInput* input = program->input;
@@ -1452,159 +1461,108 @@ static void check_debug_values_write(CheckDebugValues* values)
             check_debug_value_variable(values, token, program->body_count, input->token_count, false);
         }
     }
-    for (uint32_t b = 0; b < program->body_count; b += 1)
+}
+
+// One body, including its abstract instance, in source order within its partition. Unit-wide lookup tables are
+// prepared before workers begin; only this body's token slots and the partition's own streams/scratch are written.
+static void check_debug_values_body(CheckDebugValues* values, uint32_t b)
+{
+    const CheckProgram* program = values->program;
+    const CheckInput* input = program->input;
+    const Parser* parser = values->parser;
+    const CheckDebug* original = values->original;
+    const CheckProgramBody body = program->bodies[b];
+    const DebugFunction function = original->bodies[b];
+    const uint32_t closing = parser->tree.parents[body.opening];
+    const TypeId type = input->declared_types[body.declaration];
+    // The abstract instance its instances refer to (#2541 step 3): its name, type, line and parameters, no code.
+    if (values->expanded[b] != 0)
     {
-        const CheckProgramBody body = program->bodies[b];
-        const DebugFunction function = original->bodies[b];
-        const uint32_t closing = parser->tree.parents[body.opening];
-        const TypeId type = input->declared_types[body.declaration];
-        // The abstract instance its instances refer to (#2541 step 3): its name, type, line and parameters, no code.
-        if (values->expanded[b] != 0)
+        DebugWriter* info = check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES + function.name.length);
+        values->function_offsets[b] = (uint32_t)info->size;
+        debug_uleb(info, CHECK_DEBUG_ABSTRACT);
+        debug_string(info, function.name);
+        check_debug_type_reference(values, type_return(program->types, type));
+        debug_uleb(info, function.file);
+        debug_uleb(info, function.line);
+        debug_integer(info, 1, 1); // DW_INL_inlined
+        for (uint32_t p = check_sparse_get(input->parameters, body.opening); p != BUSTER_CHECK_NONE; p = check_sparse_get(input->parameter_next, p))
         {
-            DebugWriter* info = check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES + function.name.length);
-            values->function_offsets[b] = (uint32_t)info->size;
-            debug_uleb(info, CHECK_DEBUG_ABSTRACT);
-            debug_string(info, function.name);
-            check_debug_type_reference(values, type_return(program->types, type));
-            debug_uleb(info, function.file);
-            debug_uleb(info, function.line);
-            debug_integer(info, 1, 1); // DW_INL_inlined
-            for (uint32_t p = check_sparse_get(input->parameters, body.opening); p != BUSTER_CHECK_NONE; p = check_sparse_get(input->parameter_next, p))
-            {
-                const String8 name = check_debug_name(values, parser->tokens.names[p]);
-                check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES + name.length);
-                values->parameter_dies[p] = (uint32_t)info->size;
-                debug_uleb(info, CHECK_DEBUG_UNAVAILABLE_PARAMETER);
-                debug_string(info, name);
-                check_debug_type_reference(values, input->declared_types[p]);
-            }
-            // Its automatic locals, without a location (each instance's has its own, #2541), so that a debugger in an
-            // instance's frame names them; flat, as gdb takes a lexical block without addresses.
-            const uint32_t end = parser->tree.parents[body.opening];
-            for (uint32_t e = check_debug_value_at_or_past(values->events, values->event_count, body.opening + 1); e < values->event_count && values->events[e] <= end; e += 1)
-            {
-                const uint32_t token = values->events[e];
-                if (check_debug_abstract_local(values, token))
-                {
-                    const String8 name = check_debug_name(values, parser->tokens.names[token]);
-                    check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES + name.length);
-                    values->parameter_dies[token] = (uint32_t)info->size;
-                    debug_uleb(info, CHECK_DEBUG_UNAVAILABLE_LOCAL);
-                    debug_string(info, name);
-                    check_debug_type_reference(values, input->declared_types[token]);
-                }
-            }
-            check_debug_value_close(values); // abstract instance children
+            const String8 name = check_debug_name(values, parser->tokens.names[p]);
+            check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES + name.length);
+            values->parameter_dies[p] = (uint32_t)info->size;
+            debug_uleb(info, CHECK_DEBUG_UNAVAILABLE_PARAMETER);
+            debug_string(info, name);
+            check_debug_type_reference(values, input->declared_types[p]);
         }
-        // Its own DW_TAG_subprogram and what it holds, but for a dead body (CheckProgramRows.dead), which has no code.
-        if (values->address_indices[b] != BUSTER_CHECK_NONE)
+        // Its automatic locals, without a location (each instance's has its own, #2541), so that a debugger in an
+        // instance's frame names them; flat, as gdb takes a lexical block without addresses.
+        const uint32_t end = parser->tree.parents[body.opening];
+        for (uint32_t e = check_debug_value_at_or_past(values->events, values->event_count, body.opening + 1); e < values->event_count && values->events[e] <= end; e += 1)
         {
-            // Its top-level described instances (#2541 step 3) by call token, written where the walk reaches their call,
-            // in the scope that holds it; those whose call is outside the body's tokens after them.
-            const CheckDebugBody* source = values->rows->values + b;
-            uint32_t ordered = 0;
-            for (uint32_t k = 0; k < source->inline_count; k += 1)
+            const uint32_t token = values->events[e];
+            if (check_debug_abstract_local(values, token))
             {
-                if (source->inlines[k].parent == BUSTER_CHECK_NONE && source->inlines[k].described)
-                {
-                    values->inline_order[ordered++] = (uint64_t)source->inlines[k].call_token << 32 | k;
-                }
+                const String8 name = check_debug_name(values, parser->tokens.names[token]);
+                check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES + name.length);
+                values->parameter_dies[token] = (uint32_t)info->size;
+                debug_uleb(info, CHECK_DEBUG_UNAVAILABLE_LOCAL);
+                debug_string(info, name);
+                check_debug_type_reference(values, input->declared_types[token]);
             }
-            if (ordered != 0 && source->inline_count > 1 && values->inline_spans != NULL)
+        }
+        check_debug_value_close(values); // abstract instance children
+    }
+    // Its own DW_TAG_subprogram and what it holds, but for a dead body (CheckProgramRows.dead), which has no code.
+    if (values->address_indices[b] != BUSTER_CHECK_NONE)
+    {
+        // Its top-level described instances (#2541 step 3) by call token, written where the walk reaches their call,
+        // in the scope that holds it; those whose call is outside the body's tokens after them.
+        const CheckDebugBody* source = values->rows->values + b;
+        uint32_t ordered = 0;
+        for (uint32_t k = 0; k < source->inline_count; k += 1)
+        {
+            if (source->inlines[k].parent == BUSTER_CHECK_NONE && source->inlines[k].described)
             {
-                check_debug_inline_span_bounds(source, values->inline_spans);
+                values->inline_order[ordered++] = (uint64_t)source->inlines[k].call_token << 32 | k;
             }
-            qsort(values->inline_order, ordered, sizeof(uint64_t), check_debug_inline_compare);
-            uint32_t next_inline = 0;
-            while (next_inline < ordered && (uint32_t)(values->inline_order[next_inline] >> 32) <= body.opening)
-            {
-                next_inline += 1;
-            }
-            const uint32_t first_inline = next_inline;
-            DebugWriter* info = check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES + function.name.length);
-            debug_uleb(info, CHECK_DEBUG_FUNCTION);
-            debug_string(info, function.name);
-            check_debug_type_reference(values, type_return(program->types, type));
-            debug_uleb(info, values->address_indices[b]);
-            debug_integer(info, function.size, 4);
-            debug_uleb(info, function.file);
-            debug_uleb(info, function.line);
-            for (uint32_t p = check_sparse_get(input->parameters, body.opening); p != BUSTER_CHECK_NONE; p = check_sparse_get(input->parameter_next, p))
-            {
-                check_debug_value_variable(values, p, b, closing, true);
-            }
-            check_debug_value_own_blocks(values, b, body.opening, closing);
-            uint32_t depth = 0;
-            // The body's events and its instances' calls, in token order; nothing else in it opens, declares or calls.
-            // A scope that ended before the next of them closes first, as it would have at its end's token.
-            uint32_t e = check_debug_value_at_or_past(values->events, values->event_count, body.opening + 1);
-            while ((e < values->event_count && values->events[e] <= closing) ||
-                   (next_inline < ordered && (uint32_t)(values->inline_order[next_inline] >> 32) <= closing))
-            {
-                const uint32_t event = e < values->event_count && values->events[e] <= closing ? values->events[e] : UINT32_MAX;
-                const uint32_t call = next_inline < ordered ? (uint32_t)(values->inline_order[next_inline] >> 32) : UINT32_MAX;
-                const uint32_t token = event < call ? event : call;
-                e += event == token ? 1 : 0;
-                while (depth != 0 && values->scopes[depth - 1] < token)
-                {
-                    if (values->scope_tokens[depth - 1] != BUSTER_CHECK_NONE)
-                    {
-                        check_debug_value_close(values);
-                    }
-                    depth -= 1;
-                }
-                const uint32_t role = parser->tree.roles[token];
-                const bool block = role == PARSE_ROLE_OPEN_BLOCK || role == PARSE_ROLE_OPEN_FOR || role == PARSE_ROLE_OPEN_CONDITION;
-                if (block && values->ends == NULL)
-                {
-                    values->ends_ready[b] = values->ends_ready[b] != 0 || check_debug_body_ends(values, body.opening, closing);
-                    values->ends_failed = values->ends_failed || values->ends_ready[b] == 0;
-                }
-                if (block)
-                {
-                    const uint32_t parent = parser->tree.parents[token];
-                    const uint32_t* ends = values->ends != NULL ? values->ends : values->derived_ends;
-                    const uint32_t end = parent < input->token_count ? ends[parent] : input->token_count;
-                    // (Its own declarations' block alone, #2543: a block's without puts its children in its parent.)
-                    const bool own = (values->marks[token] & CHECK_DEBUG_OWN) != 0;
-                    if (own)
-                    {
-                        debug_uleb(check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES), CHECK_DEBUG_BLOCK);
-                        check_debug_value_field(values, DEBUG_SECTION_RNGLISTS, values->ranges.out.size);
-                        check_debug_value_range(values, b, token, end, NULL, 0);
-                    }
-                    values->scopes[depth] = end;
-                    values->scope_tokens[depth] = own ? token : BUSTER_CHECK_NONE;
-                    depth += 1;
-                }
-                // (check_debug_value_scoped's test, which marks the blocks.)
-                if (check_debug_value_declaration(input, token) && type_is_valid(program->types, input->declared_types[token]) && parser->tokens.names[token] != 0)
-                {
-                    if (input->declaration_kinds[token] == C_BINDING_OBJECT)
-                    {
-                        check_debug_value_variable(values, token, b, depth != 0 ? values->scopes[depth - 1] : closing, false);
-                    }
-                    else if (input->declaration_kinds[token] == C_BINDING_TYPEDEF)
-                    {
-                        check_debug_value_typedef(values, token);
-                    }
-                }
-                while (next_inline < ordered && (uint32_t)(values->inline_order[next_inline] >> 32) == token)
-                {
-                    check_debug_inline_write(values, b, (uint32_t)values->inline_order[next_inline]);
-                    next_inline += 1;
-                }
-                while (depth != 0 && values->scopes[depth - 1] <= token)
-                {
-                    if (values->scope_tokens[depth - 1] != BUSTER_CHECK_NONE)
-                    {
-                        check_debug_value_close(values);
-                    }
-                    depth -= 1;
-                }
-            }
-            // The scopes that end at the closing brace, as its token closed them.
-            while (depth != 0 && values->scopes[depth - 1] <= closing)
+        }
+        if (ordered != 0 && source->inline_count > 1 && values->inline_spans != NULL)
+        {
+            check_debug_inline_span_bounds(source, values->inline_spans);
+        }
+        qsort(values->inline_order, ordered, sizeof(uint64_t), check_debug_inline_compare);
+        uint32_t next_inline = 0;
+        while (next_inline < ordered && (uint32_t)(values->inline_order[next_inline] >> 32) <= body.opening)
+        {
+            next_inline += 1;
+        }
+        const uint32_t first_inline = next_inline;
+        DebugWriter* info = check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES + function.name.length);
+        debug_uleb(info, CHECK_DEBUG_FUNCTION);
+        debug_string(info, function.name);
+        check_debug_type_reference(values, type_return(program->types, type));
+        debug_uleb(info, values->address_indices[b]);
+        debug_integer(info, function.size, 4);
+        debug_uleb(info, function.file);
+        debug_uleb(info, function.line);
+        for (uint32_t p = check_sparse_get(input->parameters, body.opening); p != BUSTER_CHECK_NONE; p = check_sparse_get(input->parameter_next, p))
+        {
+            check_debug_value_variable(values, p, b, closing, true);
+        }
+        check_debug_value_own_blocks(values, b, body.opening, closing);
+        uint32_t depth = 0;
+        // The body's events and its instances' calls, in token order; nothing else in it opens, declares or calls.
+        // A scope that ended before the next of them closes first, as it would have at its end's token.
+        uint32_t e = check_debug_value_at_or_past(values->events, values->event_count, body.opening + 1);
+        while ((e < values->event_count && values->events[e] <= closing) ||
+               (next_inline < ordered && (uint32_t)(values->inline_order[next_inline] >> 32) <= closing))
+        {
+            const uint32_t event = e < values->event_count && values->events[e] <= closing ? values->events[e] : UINT32_MAX;
+            const uint32_t call = next_inline < ordered ? (uint32_t)(values->inline_order[next_inline] >> 32) : UINT32_MAX;
+            const uint32_t token = event < call ? event : call;
+            e += event == token ? 1 : 0;
+            while (depth != 0 && values->scopes[depth - 1] < token)
             {
                 if (values->scope_tokens[depth - 1] != BUSTER_CHECK_NONE)
                 {
@@ -1612,21 +1570,442 @@ static void check_debug_values_write(CheckDebugValues* values)
                 }
                 depth -= 1;
             }
-            // The instances whose call is outside the body's tokens (before its opening brace, or past its closing one).
-            for (uint32_t k = 0; k < ordered; k += 1)
+            const uint32_t role = parser->tree.roles[token];
+            const bool block = role == PARSE_ROLE_OPEN_BLOCK || role == PARSE_ROLE_OPEN_FOR || role == PARSE_ROLE_OPEN_CONDITION;
+            if (block && values->ends == NULL)
             {
-                if (k < first_inline || k >= next_inline)
+                values->ends_ready[b] = values->ends_ready[b] != 0 || check_debug_body_ends(values, body.opening, closing);
+                values->ends_failed = values->ends_failed || values->ends_ready[b] == 0;
+            }
+            if (block)
+            {
+                const uint32_t parent = parser->tree.parents[token];
+                const uint32_t* ends = values->ends != NULL ? values->ends : values->derived_ends;
+                const uint32_t end = parent < input->token_count ? ends[parent] : input->token_count;
+                // (Its own declarations' block alone, #2543: a block's without puts its children in its parent.)
+                const bool own = (values->marks[token] & CHECK_DEBUG_OWN) != 0;
+                if (own)
                 {
-                    check_debug_inline_write(values, b, (uint32_t)values->inline_order[k]);
+                    debug_uleb(check_debug_value_room(&values->info, CHECK_DEBUG_DIE_BYTES), CHECK_DEBUG_BLOCK);
+                    check_debug_value_field(values, DEBUG_SECTION_RNGLISTS, values->ranges.out.size);
+                    check_debug_value_range(values, b, token, end, NULL, 0);
+                }
+                values->scopes[depth] = end;
+                values->scope_tokens[depth] = own ? token : BUSTER_CHECK_NONE;
+                depth += 1;
+            }
+            // (check_debug_value_scoped's test, which marks the blocks.)
+            if (check_debug_value_declaration(input, token) && type_is_valid(program->types, input->declared_types[token]) && parser->tokens.names[token] != 0)
+            {
+                if (input->declaration_kinds[token] == C_BINDING_OBJECT)
+                {
+                    check_debug_value_variable(values, token, b, depth != 0 ? values->scopes[depth - 1] : closing, false);
+                }
+                else if (input->declaration_kinds[token] == C_BINDING_TYPEDEF)
+                {
+                    check_debug_value_typedef(values, token);
                 }
             }
-            check_debug_value_close(values); // subprogram children
+            while (next_inline < ordered && (uint32_t)(values->inline_order[next_inline] >> 32) == token)
+            {
+                check_debug_inline_write(values, b, (uint32_t)values->inline_order[next_inline]);
+                next_inline += 1;
+            }
+            while (depth != 0 && values->scopes[depth - 1] <= token)
+            {
+                if (values->scope_tokens[depth - 1] != BUSTER_CHECK_NONE)
+                {
+                    check_debug_value_close(values);
+                }
+                depth -= 1;
+            }
         }
+        // The scopes that end at the closing brace, as its token closed them.
+        while (depth != 0 && values->scopes[depth - 1] <= closing)
+        {
+            if (values->scope_tokens[depth - 1] != BUSTER_CHECK_NONE)
+            {
+                check_debug_value_close(values);
+            }
+            depth -= 1;
+        }
+        // The instances whose call is outside the body's tokens (before its opening brace, or past its closing one).
+        for (uint32_t k = 0; k < ordered; k += 1)
+        {
+            if (k < first_inline || k >= next_inline)
+            {
+                check_debug_inline_write(values, b, (uint32_t)values->inline_order[k]);
+            }
+        }
+        check_debug_value_close(values); // subprogram children
     }
+}
+
+static void check_debug_values_finish(CheckDebugValues* values)
+{
     check_debug_value_close(values); // compilation unit children
     debug_length(&values->info.out, 0, values->info.out.size - 4);
     debug_length(&values->ranges.out, 0, values->ranges.out.size - 4);
     debug_length(&values->locations.out, 0, values->locations.out.size - 4);
+}
+
+static void check_debug_values_write(CheckDebugValues* values)
+{
+    check_debug_values_prefix(values);
+    const uint32_t bodies = values->program->body_count;
+    for (uint32_t b = 0; b < bodies; b += 1)
+    {
+        check_debug_values_body(values, b);
+    }
+    check_debug_values_finish(values);
+}
+
+// Each partition owns one arena, reserved by the caller before any worker starts. Its scratch is bounded by the
+// largest body in the partition; its six append-only streams grow there. The virtual ceiling leaves room for DWARF32
+// sections and their growth copies without committing unused pages. A shortened reservation or a failed push retries
+// the original writer after these arenas have been released.
+#define BUSTER_CHECK_DEBUG_PART_BYTES (UINT64_C(1) << 36)
+
+typedef struct CheckDebugValuePart CheckDebugValuePart;
+struct CheckDebugValuePart
+{
+    CheckDebugValues values;
+    Arena arena;
+    uint32_t first;
+    uint32_t end;
+    bool ready;
+};
+
+static bool check_debug_values_valid(const CheckDebugValues* values)
+{
+    return !values->ends_failed && !values->info.failed && !values->ranges.failed && !values->locations.failed &&
+           !values->fields.failed && !values->addresses.failed && !values->origins.failed &&
+           values->info.out.size < BUSTER_DEBUG_DWARF32_LIMIT && values->ranges.out.size < BUSTER_DEBUG_DWARF32_LIMIT &&
+           values->locations.out.size < BUSTER_DEBUG_DWARF32_LIMIT;
+}
+
+// Body tokens pay for statement ends, spans for their index, and declarations/instances for their DIEs and lists.
+// These are scheduling weights only: neither their totals nor the partition boundaries change emitted bytes.
+static uint64_t check_debug_values_cost(const CheckDebugValues* values, uint32_t body)
+{
+    const uint32_t opening = values->program->bodies[body].opening;
+    const uint32_t closing = values->parser->tree.parents[opening];
+    const CheckDebugBody* source = values->rows->values + body;
+    return (uint64_t)closing - opening + 1 + source->span_count + 8 * ((uint64_t)source->local_count + source->inline_count);
+}
+
+static bool check_debug_values_part_prepare(CheckDebugValuePart* part, const CheckDebugValues* shared)
+{
+    uint64_t most_tokens = 0;
+    uint32_t most_spans = 0;
+    uint32_t most_inlines = 0;
+    for (uint32_t b = part->first; b < part->end; b += 1)
+    {
+        const uint32_t opening = shared->program->bodies[b].opening;
+        const uint64_t tokens = (uint64_t)shared->parser->tree.parents[opening] - opening + 1;
+        const CheckDebugBody* source = shared->rows->values + b;
+        most_tokens = tokens > most_tokens ? tokens : most_tokens;
+        most_spans = source->span_count > most_spans ? source->span_count : most_spans;
+        most_inlines = source->inline_count > most_inlines ? source->inline_count : most_inlines;
+    }
+    part->arena = arena_reserve_small(BUSTER_CHECK_DEBUG_PART_BYTES, BUSTER_CHECK_DEBUG_PART_BYTES);
+    Arena* arena = &part->arena;
+    CheckDebugValues* values = &part->values;
+    *values = *shared;
+    values->partitioned = true;
+    values->first_body = part->first;
+    values->ends_failed = false;
+    values->scopes = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, most_tokens + 1);
+    values->scope_tokens = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, most_tokens + 1);
+    values->ends_queue = values->ends == NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, most_tokens + 1) : NULL;
+    values->inline_open = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)most_inlines + 1);
+    values->inline_order = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)most_inlines + 1);
+    values->span_breaks = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)most_spans + 1);
+    values->span_segments = values->span_breaks != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)most_spans + 1) : NULL;
+    values->span_tree = values->span_segments != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, 4 * (uint64_t)check_debug_value_leaves(most_spans + 1)) : NULL;
+    values->span_breaks = values->span_tree != NULL ? values->span_breaks : NULL;
+    values->span_body = BUSTER_CHECK_NONE;
+    values->inline_spans = most_inlines > 1 ? BUSTER_ARENA_PUSH_ARRAY(arena, CheckDebugInlineSpans, most_inlines) : NULL;
+    values->info = check_debug_value_stream(arena, CHECK_DEBUG_STREAM_BYTES);
+    values->fields = check_debug_value_stream(arena, CHECK_DEBUG_STREAM_BYTES);
+    values->addresses = check_debug_value_stream(arena, CHECK_DEBUG_STREAM_BYTES);
+    values->origins = check_debug_value_stream(arena, CHECK_DEBUG_STREAM_BYTES);
+    values->ranges = check_debug_value_stream(arena, CHECK_DEBUG_STREAM_BYTES);
+    values->locations = check_debug_value_stream(arena, CHECK_DEBUG_STREAM_BYTES);
+    part->ready = values->scopes != NULL && values->scope_tokens != NULL && (values->ends != NULL || values->ends_queue != NULL) &&
+                  values->inline_open != NULL && values->inline_order != NULL && check_debug_values_valid(values);
+    return part->ready;
+}
+
+// The common debug dispatcher calls each partition exactly once, on any granted lane. Body token ranges are disjoint
+// between partitions, and target_clones copies stay together, so marks/ends/abstract offsets have one writer per slot.
+static void check_debug_values_part(void* context, uint32_t index)
+{
+    CheckDebugValuePart* part = (CheckDebugValuePart*)context + index;
+    const uint32_t end = part->end;
+    for (uint32_t b = part->first; part->ready && b < end; b += 1)
+    {
+        check_debug_values_body(&part->values, b);
+        part->ready = check_debug_values_valid(&part->values);
+    }
+}
+
+// Give abstract definitions their CU-relative offsets after the byte prefix sum. Copies share parameter tokens, so
+// their final parameter_dies entries are rebased once per opening, after the last copy's write, just as serial order
+// leaves them. Already-written references within a partition retain their own snapshots in its origin log.
+static void check_debug_values_part_definitions(CheckDebugValuePart* part, uint32_t base)
+{
+    CheckDebugValues* values = &part->values;
+    const CheckProgram* program = values->program;
+    const CheckInput* input = program->input;
+    const uint32_t end = part->end;
+    for (uint32_t first = part->first; first < end;)
+    {
+        const uint32_t opening = program->bodies[first].opening;
+        uint32_t next = first;
+        bool expanded = false;
+        while (next < end && program->bodies[next].opening == opening)
+        {
+            if (values->expanded[next] != 0)
+            {
+                values->function_offsets[next] += base;
+                expanded = true;
+            }
+            next += 1;
+        }
+        if (expanded)
+        {
+            for (uint32_t p = check_sparse_get(input->parameters, opening); p != BUSTER_CHECK_NONE; p = check_sparse_get(input->parameter_next, p))
+            {
+                values->parameter_dies[p] += base;
+            }
+            const uint32_t closing = values->parser->tree.parents[opening];
+            for (uint32_t e = check_debug_value_at_or_past(values->events, values->event_count, opening + 1); e < values->event_count && values->events[e] <= closing; e += 1)
+            {
+                const uint32_t token = values->events[e];
+                if (check_debug_abstract_local(values, token))
+                {
+                    values->parameter_dies[token] += base;
+                }
+            }
+        }
+        first = next;
+    }
+}
+
+// A partition's section fields, eight at a time: its info offsets and the four-byte section addends at those places.
+// Both fields of NativeDebugField are uint32_t, in offset/section order; only ranges and locations are emitted here.
+// Every gather/scatter uses a 64-bit byte offset, including a DWARF32 offset past INT32_MAX. Masked tails touch exactly
+// the records present, with no readable or writable slack required from any stream.
+static void check_debug_values_part_fields(CheckDebugValues* joined, const CheckDebugValues* part, uint32_t info_base, uint32_t range_base, uint32_t location_base)
+{
+    const uint64_t count = part->fields.out.size / sizeof(NativeDebugField);
+    const uint8_t* source = part->fields.out.bytes;
+    uint8_t* destination = joined->fields.out.bytes + joined->fields.out.size;
+    uint8_t* info = joined->info.out.bytes + info_base;
+    const __m512i offset_mask = _mm512_set1_epi64(UINT32_MAX);
+    const __m512i base = _mm512_set1_epi64(info_base);
+    const __m256i ranges = _mm256_set1_epi32((int)range_base);
+    const __m256i locations = _mm256_set1_epi32((int)location_base);
+    for (uint64_t at = 0; at < count; at += 8)
+    {
+        const uint32_t take = count - at < 8 ? (uint32_t)(count - at) : 8;
+        const __mmask8 valid = (__mmask8)_bzhi_u32(0xff, take);
+        const __m512i fields = _mm512_maskz_loadu_epi64(valid, source + at * sizeof(NativeDebugField));
+        const __m512i place = _mm512_and_si512(fields, offset_mask);
+        const __m256i sections = _mm512_cvtepi64_epi32(_mm512_srli_epi64(fields, 32));
+        const __mmask8 range = _mm256_cmpeq_epi32_mask(sections, _mm256_set1_epi32(DEBUG_SECTION_RNGLISTS));
+        const __m256i addend = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), valid, place, info, 1);
+        const __m256i offset = _mm256_add_epi32(addend, _mm256_mask_blend_epi32(range, locations, ranges));
+        _mm512_mask_i64scatter_epi32(info, valid, place, offset, 1);
+        _mm512_mask_storeu_epi64(destination + at * sizeof(NativeDebugField), valid, _mm512_add_epi64(fields, base));
+    }
+    joined->fields.out.size += part->fields.out.size;
+}
+
+// Four address records per vector: rebase each first qword's offset/identity pair, preserving its second qword's
+// addend. Their DW_OP_addr fields stay zero until native linking.
+static void check_debug_values_part_addresses(CheckDebugValues* joined, const CheckDebugValues* part, uint32_t info_base)
+{
+    const uint64_t count = part->addresses.out.size / sizeof(NativeDebugAddress);
+    const uint8_t* source = part->addresses.out.bytes;
+    uint8_t* destination = joined->addresses.out.bytes + joined->addresses.out.size;
+    const __m512i base = _mm512_maskz_set1_epi64(0x55, info_base);
+    for (uint64_t at = 0; at < count; at += 4)
+    {
+        const uint32_t take = count - at < 4 ? (uint32_t)(count - at) : 4;
+        const __mmask8 valid = (__mmask8)_bzhi_u32(0xff, 2 * take);
+        const __m512i addresses = _mm512_maskz_loadu_epi64(valid, source + at * sizeof(NativeDebugAddress));
+        _mm512_mask_storeu_epi64(destination + at * sizeof(NativeDebugAddress), valid, _mm512_add_epi64(addresses, base));
+    }
+    joined->addresses.out.size += part->addresses.out.size;
+}
+
+static void check_debug_values_part_origins(CheckDebugValues* joined, const CheckDebugValues* part, uint32_t info_base)
+{
+    const uint64_t count = part->origins.out.size / sizeof(uint64_t);
+    const uint8_t* source = part->origins.out.bytes;
+    uint8_t* info = joined->info.out.bytes + info_base;
+    const __m512i local_bit = _mm512_set1_epi64(BUSTER_CHECK_DEBUG_ORIGIN_LOCAL);
+    const __m512i base = _mm512_set1_epi64((uint64_t)info_base << 2);
+    const __m256i offset_base = _mm256_set1_epi32((int)info_base);
+    for (uint64_t at = 0; at < count; at += 8)
+    {
+        const uint32_t take = count - at < 8 ? (uint32_t)(count - at) : 8;
+        const __mmask8 valid = (__mmask8)_bzhi_u32(0xff, take);
+        const __m512i origins = _mm512_maskz_loadu_epi64(valid, source + at * sizeof(uint64_t));
+        const __mmask8 local = _mm512_mask_test_epi64_mask(valid, origins, local_bit);
+        const __m512i place = _mm512_srli_epi64(origins, 2);
+        const __m256i offsets = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), local, place, info, 1);
+        _mm512_mask_i64scatter_epi32(info, local, place, _mm256_add_epi32(offsets, offset_base), 1);
+        const __mmask8 pending = valid & ~local;
+        _mm512_mask_compressstoreu_epi64(joined->origins.out.bytes + joined->origins.out.size, pending, _mm512_add_epi64(origins, base));
+        joined->origins.out.size += (uint64_t)__builtin_popcount(pending) * sizeof(uint64_t);
+    }
+}
+
+_Static_assert(sizeof(NativeDebugField) == sizeof(uint64_t) && offsetof(NativeDebugField, offset) == 0 && offsetof(NativeDebugField, section) == 4 &&
+                   sizeof(NativeDebugAddress) == 2 * sizeof(uint64_t) && offsetof(NativeDebugAddress, offset) == 0 && offsetof(NativeDebugAddress, symbol) == 4 &&
+                   offsetof(NativeDebugAddress, addend) == 8,
+               "the debug join rebases packed offset/identity records");
+
+// Prefix sizes are the only ordered join: reserve the complete destination before changing any maps or copying any
+// partition, then append in source order. The existing extra fields identify every range/location addend to rebase.
+static bool check_debug_values_join(CheckDebugValues* values, CheckDebugValuePart* parts, uint32_t count)
+{
+    uint64_t info = values->info.out.size + 1; // the compilation unit's final zero DIE
+    uint64_t ranges = values->ranges.out.size;
+    uint64_t locations = values->locations.out.size;
+    uint64_t fields = values->fields.out.size;
+    uint64_t addresses = values->addresses.out.size;
+    uint64_t origins = values->origins.out.size;
+    bool valid = check_debug_values_valid(values);
+    for (uint32_t p = 0; valid && p < count; p += 1)
+    {
+        const CheckDebugValues* part = &parts[p].values;
+        valid = parts[p].ready;
+        info += part->info.out.size;
+        ranges += part->ranges.out.size;
+        locations += part->locations.out.size;
+        fields += part->fields.out.size;
+        addresses += part->addresses.out.size;
+        origins += part->origins.out.size;
+        valid = valid && info < BUSTER_DEBUG_DWARF32_LIMIT && ranges < BUSTER_DEBUG_DWARF32_LIMIT && locations < BUSTER_DEBUG_DWARF32_LIMIT;
+    }
+    if (valid)
+    {
+        check_debug_value_room(&values->info, info - values->info.out.size);
+        check_debug_value_room(&values->ranges, ranges - values->ranges.out.size);
+        check_debug_value_room(&values->locations, locations - values->locations.out.size);
+        check_debug_value_room(&values->fields, fields - values->fields.out.size);
+        check_debug_value_room(&values->addresses, addresses - values->addresses.out.size);
+        check_debug_value_room(&values->origins, origins - values->origins.out.size);
+        valid = check_debug_values_valid(values);
+    }
+    for (uint32_t p = 0; valid && p < count; p += 1)
+    {
+        CheckDebugValues* part = &parts[p].values;
+        const uint32_t info_base = (uint32_t)values->info.out.size;
+        const uint32_t range_base = (uint32_t)values->ranges.out.size;
+        const uint32_t location_base = (uint32_t)values->locations.out.size;
+        debug_bytes(&values->info.out, part->info.out.bytes, part->info.out.size);
+        debug_bytes(&values->ranges.out, part->ranges.out.bytes, part->ranges.out.size);
+        debug_bytes(&values->locations.out, part->locations.out.bytes, part->locations.out.size);
+        check_debug_values_part_fields(values, part, info_base, range_base, location_base);
+        check_debug_values_part_addresses(values, part, info_base);
+        check_debug_values_part_origins(values, part, info_base);
+        check_debug_values_part_definitions(parts + p, info_base);
+    }
+    if (valid)
+    {
+        check_debug_values_finish(values);
+    }
+    return valid;
+}
+
+// Contiguous cost-balanced partitions, no more than the granted lanes. The selected program keeps target_clones
+// copies adjacent; never split those copies, because they share token-indexed marks, statement ends and abstract
+// parameter slots. A non-ordered or overlapping body layout uses the serial writer instead of sharing those slots.
+// On any private allocation/write or join-reservation failure, all extra memory is released and the caller's streams
+// are restored to their original empty state before retrying the serial producer. No worker survives the dispatcher.
+static uint32_t check_debug_values_parallel(CheckDebugValues* values, const CheckDebugParallel* parallel)
+{
+    const CheckProgram* program = values->program;
+    const uint32_t bodies = program->body_count;
+    uint32_t groups = 0;
+    uint64_t total = 0;
+    uint32_t previous_end = 0;
+    bool ordered = true;
+    for (uint32_t b = 0; b < bodies; b += 1)
+    {
+        const CheckProgramBody body = program->bodies[b];
+        const uint32_t closing = values->parser->tree.parents[body.opening];
+        const bool first = b == 0 || body.opening != program->bodies[b - 1].opening;
+        ordered = ordered && body.opening <= closing && (b == 0 || !first || body.declaration > previous_end);
+        previous_end = closing;
+        groups += first;
+        const uint64_t cost = check_debug_values_cost(values, b);
+        ordered = ordered && cost <= UINT64_MAX - total;
+        total += cost;
+    }
+    const uint32_t count = parallel->lanes < groups ? parallel->lanes : groups;
+    bool valid = ordered && count > 1;
+    const CheckDebugValues saved = *values;
+    Arena* output = values->info.arena;
+    Arena* scratch = values->fields.arena;
+    const uint64_t output_mark = output->length;
+    const uint64_t scratch_mark = scratch->length;
+    CheckDebugValuePart* parts = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckDebugValuePart, count) : NULL;
+    valid = valid && parts != NULL;
+    uint32_t prepared = 0;
+    uint32_t next = 0;
+    uint32_t groups_left = groups;
+    for (uint32_t p = 0; valid && p < count; p += 1)
+    {
+        const uint32_t first = next;
+        const uint32_t left = count - p;
+        const uint64_t target = total / left + (total % left != 0);
+        uint64_t cost = 0;
+        do
+        {
+            const uint32_t opening = program->bodies[next].opening;
+            do
+            {
+                cost += check_debug_values_cost(values, next++);
+            } while (next < bodies && program->bodies[next].opening == opening);
+            groups_left -= 1;
+        } while (next < bodies && (left == 1 || (cost < target && groups_left > left - 1)));
+        total -= cost;
+        parts[p] = (CheckDebugValuePart){ .first = first, .end = next };
+        valid = check_debug_values_part_prepare(parts + p, values);
+        prepared += 1;
+    }
+    if (valid)
+    {
+        check_debug_values_prefix(values);
+        valid = check_debug_values_valid(values);
+    }
+    if (valid)
+    {
+        CheckDebugWork work = { .count = count, .kind = BUSTER_CHECK_DEBUG_VALUES, .context = parts };
+        check_debug_parallel_run(parallel, &work);
+        valid = check_debug_values_join(values, parts, count);
+    }
+    for (uint32_t p = 0; p < prepared; p += 1)
+    {
+        arena_release(&parts[p].arena);
+    }
+    if (!valid)
+    {
+        arena_pop_to(output, output_mark);
+        arena_pop_to(scratch, scratch_mark);
+        *values = saved;
+        if (values->ends == NULL)
+        {
+            memset(values->ends_ready, 0, (uint64_t)bodies + 1);
+        }
+    }
+    return valid ? count : 0;
 }
 
 // The references to abstract instances written after them (check_debug_value_origin), each given its offset, 8 at a time:
@@ -1643,7 +2022,7 @@ static void check_debug_value_origins(CheckDebugValues* values)
         const uint32_t take = count - at < 8 ? (uint32_t)(count - at) : 8;
         const __mmask8 valid = (__mmask8)_bzhi_u32(0xff, take);
         const __m512i origin = _mm512_maskz_loadu_epi64(valid, origins + at * sizeof(uint64_t));
-        const __m512i place = _mm512_srli_epi64(origin, 1);
+        const __m512i place = _mm512_srli_epi64(origin, 2);
         const __mmask8 function = _mm512_mask_test_epi64_mask(valid, origin, function_bit);
         const __m256i index = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), valid, place, info, 1);
         const __m256i entries = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), valid & ~function, index, values->parameter_dies, 4);
@@ -1652,7 +2031,7 @@ static void check_debug_value_origins(CheckDebugValues* values)
     }
 }
 
-static bool check_debug_values(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Arena* arena, Arena* scratch)
+static bool check_debug_values(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Arena* arena, Arena* scratch, const CheckDebugParallel* parallel)
 {
     const CheckInput* input = program->input;
     const TypeTable* table = program->types;
@@ -1845,7 +2224,11 @@ static bool check_debug_values(CheckDebug* debug, const CheckProgram* program, c
         values.origins = check_debug_value_stream(scratch, CHECK_DEBUG_STREAM_BYTES);
         values.ranges = check_debug_value_stream(scratch, CHECK_DEBUG_STREAM_BYTES);
         values.locations = check_debug_value_stream(scratch, CHECK_DEBUG_STREAM_BYTES);
-        check_debug_values_write(&values);
+        debug->value_parts = parallel != NULL && parallel->lanes > 1 ? check_debug_values_parallel(&values, parallel) : 0;
+        if (debug->value_parts == 0)
+        {
+            check_debug_values_write(&values);
+        }
         check_debug_value_origins(&values);
         const bool failed = values.info.failed || values.ranges.failed || values.locations.failed || values.fields.failed || values.addresses.failed || values.origins.failed;
         valid = !values.ends_failed && !failed && values.info.out.size < BUSTER_DEBUG_DWARF32_LIMIT && values.ranges.out.size < BUSTER_DEBUG_DWARF32_LIMIT &&

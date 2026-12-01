@@ -494,6 +494,8 @@ struct CheckEmitShare
     uint32_t done;
     uint32_t complete;
     struct CheckEmitRun* run;
+    // After code emission the same idle workers can take a unit's independent debug parts (#2540). Null for code.
+    CheckDebugWork* debug;
     const uint32_t* order;
     // The halves of its parts that the epoch's takers run (CheckEmitHalf): both, or with inlining (#1282) the lowering in
     // one epoch and the code in the next.
@@ -3317,7 +3319,12 @@ static void check_program_emit_follow(LaneFlow* flow)
     void* argument = NULL;
     for (uint32_t round = lane_flow_next(flow, &argument); round != 0; round = lane_flow_next(flow, &argument))
     {
-        CheckEmitRun* run = check_deferred_follow(round, argument) ? NULL : argument;
+        const bool debug = round == BUSTER_CHECK_DEBUG_ROUND;
+        if (debug && argument != NULL)
+        {
+            check_debug_work_lane(argument);
+        }
+        CheckEmitRun* run = debug || check_deferred_follow(round, argument) ? NULL : argument;
         if (run != NULL && run->growth != NULL)
         {
             check_program_emit_admitted(run);
@@ -3663,20 +3670,30 @@ static bool check_program_share_take(CheckEmitShare* share, uint64_t* taken)
 // publish complete as soon as this one increments done, letting the owner reuse the run and its arenas.
 static void check_program_share_run(CheckEmitShare* share, uint64_t taken, uint32_t state)
 {
-    CheckEmitRun* run = share->run;
-    CheckEmitLane* lane = run->lane_states + state;
-    CheckEmitPart* part = run->parts + share->order[taken];
-    lane->ready = lane->prepared ? lane->ready : check_program_emit_lane_prepare(run, lane, state);
-    lane->prepared = true;
-    if (lane->ready)
+    uint32_t parts;
+    if (share->debug != NULL)
     {
-        check_program_emit_part(run, lane, part, (CheckEmitHalf)share->half);
+        CheckDebugWork* work = share->debug;
+        parts = work->count;
+        check_debug_work_part(work, (uint32_t)taken);
     }
     else
     {
-        check_program_emit_part_refused(part);
+        CheckEmitRun* run = share->run;
+        CheckEmitLane* lane = run->lane_states + state;
+        CheckEmitPart* part = run->parts + share->order[taken];
+        lane->ready = lane->prepared ? lane->ready : check_program_emit_lane_prepare(run, lane, state);
+        lane->prepared = true;
+        if (lane->ready)
+        {
+            check_program_emit_part(run, lane, part, (CheckEmitHalf)share->half);
+        }
+        else
+        {
+            check_program_emit_part_refused(part);
+        }
+        parts = run->part_count;
     }
-    const uint32_t parts = run->part_count;
     if (__atomic_add_fetch(&share->done, 1, __ATOMIC_ACQ_REL) == parts)
     {
         lane_publish(&share->complete, 2);
@@ -3707,6 +3724,7 @@ static void check_program_emit_shared(CheckEmitRun* run, CheckEmitBoard* board, 
     {
         const uint64_t epoch = (__atomic_load_n(&share->ticket, __ATOMIC_RELAXED) >> 32) + 1;
         share->run = run;
+        share->debug = NULL;
         share->order = run->orders[0];
         share->half = halves[h];
         __atomic_store_n(&share->done, 0, __ATOMIC_RELAXED);
@@ -3761,6 +3779,106 @@ static void check_program_emit_help(CheckEmitBoard* board, uint32_t index)
             lane_sleep(&board->generation, generation);
         }
     }
+}
+
+// Every debug part runs once, on the same workers that emitted the unit's code. A units board already owns its worker
+// budget, so a unit shares with those workers instead of starting a nested team. The share's epoch/complete handoff
+// protects the part storage until all helpers have stopped touching it, just as it protects code emission's arenas.
+static void check_debug_parallel_run(const CheckDebugParallel* parallel, CheckDebugWork* work)
+{
+    CheckProgramLanes* owner = parallel != NULL ? parallel->owner : NULL;
+    uint32_t lanes = parallel != NULL && parallel->lanes > 1 ? parallel->lanes : 1;
+    lanes = lanes < BUSTER_LANE_MAX_COUNT ? lanes : BUSTER_LANE_MAX_COUNT;
+    lanes = work->count < lanes ? work->count : lanes;
+    CheckEmitBoard* board = owner != NULL && owner->board != NULL && owner->board_lane < owner->board->lanes ? owner->board : NULL;
+    if (lanes > 1 && board != NULL)
+    {
+        CheckEmitShare* share = board->shares + owner->board_lane;
+        const uint64_t epoch = (__atomic_load_n(&share->ticket, __ATOMIC_RELAXED) >> 32) + 1;
+        share->run = NULL;
+        share->debug = work;
+        share->order = NULL;
+        __atomic_store_n(&share->done, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&share->complete, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&share->limit, epoch << 32 | work->count, __ATOMIC_RELEASE);
+        __atomic_store_n(&share->ticket, epoch << 32, __ATOMIC_RELEASE);
+        lane_advance(&board->generation);
+        uint64_t taken = 0;
+        while (check_program_share_take(share, &taken))
+        {
+            check_program_share_run(share, taken, 0);
+            if (owner->board_pause_microseconds != 0)
+            {
+                const struct timespec pause = { .tv_sec = 0, .tv_nsec = (long)owner->board_pause_microseconds * 1000 };
+                nanosleep(&pause, NULL);
+            }
+        }
+        lane_wait(&share->complete, 0);
+    }
+    else if (lanes > 1 && owner != NULL && owner->flow != NULL && lane_flow_lanes(owner->flow) > 1)
+    {
+        lane_flow_round_begin(owner->flow, BUSTER_CHECK_DEBUG_ROUND, work, lanes);
+        check_debug_work_lane(work);
+        lane_flow_round_end(owner->flow);
+    }
+    else if (lanes > 1 && (owner == NULL || owner->flow == NULL))
+    {
+        const bool started = lane_run(lanes, check_debug_work_lane, work, owner != NULL ? owner->cpus : NULL);
+        if (!started)
+        {
+            check_debug_work_lane(work);
+        }
+    }
+    else
+    {
+        check_debug_work_lane(work);
+    }
+}
+
+// The driver's debug build selects workers by the emission's existing body-token rule. A single-source flow leases
+// its extra workers through both debug rounds; a unit on the board uses only workers its enclosing units round has
+// already leased. Small inputs and unavailable workers run the original one-lane producer without partition storage.
+static bool check_program_debug_build(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
+                                      Arena* arena, Arena* scratch, CheckProgramLanes* lanes)
+{
+    const uint32_t bodies = program->body_count;
+    uint64_t total = 0;
+    uint64_t largest = 0;
+    for (uint32_t b = 0; lanes != NULL && lanes->lanes > 1 && b < bodies; b += 1)
+    {
+        const uint32_t opening = program->bodies[b].opening;
+        const uint64_t tokens = (uint64_t)parser->tree.parents[opening] - opening + 1;
+        total += tokens;
+        largest = tokens > largest ? tokens : largest;
+    }
+    const uint64_t paid = lanes != NULL && lanes->every_lane ? UINT64_MAX :
+                             1 + (total > 2 * largest ? total - 2 * largest : 0) / BUSTER_CHECK_EMIT_LANE_TOKENS;
+    uint32_t active = lanes != NULL && lanes->lanes > 1 ? lanes->lanes : 1;
+    active = active < BUSTER_LANE_MAX_COUNT ? active : BUSTER_LANE_MAX_COUNT;
+    const uint32_t body_limit = bodies != 0 ? bodies : 1;
+    active = body_limit < active ? body_limit : active;
+    active = paid < active ? (uint32_t)paid : active;
+    CheckEmitBoard* board = lanes != NULL && lanes->board != NULL && lanes->board_lane < lanes->board->lanes ? lanes->board : NULL;
+    if (active > 1 && board != NULL)
+    {
+        const uint32_t taking = __atomic_load_n(&board->taking, __ATOMIC_ACQUIRE);
+        const uint32_t available = taking < board->lanes ? 1 + board->lanes - taking : 1;
+        active = available < active ? available : active;
+    }
+    else if (active > 1 && lanes->flow != NULL)
+    {
+        const uint32_t started = lane_flow_lanes(lanes->flow);
+        active = started < active ? started : active;
+    }
+    WorkerBudgetLease lease = { .control = -1, .reply = -1, .child = -1 };
+    if (active > 1 && board == NULL && lanes->budget != NULL)
+    {
+        active = worker_budget_acquire(lanes->budget, active, &lease);
+    }
+    const CheckDebugParallel parallel = { .owner = lanes, .lanes = active };
+    const bool valid = check_debug_build_parallel(debug, program, rows, parser, pp, arena, scratch, &parallel);
+    const bool returned = worker_budget_release(&lease);
+    return valid && returned;
 }
 
 // The asm templates' names' symbols (CheckProgramAsms.names), into `symbols`, by name: another name's the program's
