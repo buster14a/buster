@@ -66,11 +66,14 @@ that each failed first try pauses and that a successful collection doesn't.
 The production pause is unchanged.
 
 On that machine `bash tests/ci/nightly.sh --all` went from 419 s (nightly 402 s,
-observer 16 s) to 55 s (40 s and 14 s). What remains is real work: the two
-builds and self-tests of `nightly.c` (about 13 s of CPU, partly overlapped), the
-host identity step's cases (12 s: each hashes the runner's real toolchain
-files), the coordinator's 39 calls (13 s) and the observer's 22 calls
-(11 s).
+observer 16 s) to 55 s (40 s and 14 s). On a hosted AMD EPYC 9V45 runner the
+fixtures took 33 s and 10 s, where main's latest 15 runs took 232-382 s and
+12-16 s. What remains is real work: the `-O2` build and its checks (6 s), the
+evidence cases with the first call's build (8 s), the host identity step's runs
+(12 s: each hashes the runner's real toolchain files), the coordinator's 39
+calls (13 s) and the observer's 22 calls (11 s). The measurements and the
+profiling harness are in buster-performance's
+[`docs/measurements/ci-nightly-fixtures-3873-2026-12-01`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-nightly-fixtures-3873-2026-12-01).
 
 ## Download regression
 
