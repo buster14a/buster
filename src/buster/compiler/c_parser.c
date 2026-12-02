@@ -869,6 +869,8 @@ struct ParseDiagnostic
     uint8_t place;
     // An error, or a warning (only errors fail the parse).
     bool error;
+    // The parser synchronized after a whole discarded file-scope item. Later items can be resumed in the same round.
+    bool resume_discarded_item;
     // The opener clang's "to match this '('" note is at, of an expected closer's error (#147), or BUSTER_PARSE_NONE.
     uint32_t note;
     // The token where the parser knew it, where that is after `token` (a counted_by family's second error, at its

@@ -5120,7 +5120,7 @@ static void parse_scalar_token(ParseScalar* parser, uint32_t i)
 // The last token of the top-level declaration an error stopped at `token`: its `;` at file scope, or for an error in a
 // function body the `}` that closes the body, with the brackets the frames hold open counted, and a closer that closes
 // nothing open skipped (or the last token, if the input ends first). `stack` has room for a bracket per token and frame.
-static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uint8_t* stack)
+static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uint8_t* stack, bool* plain_declaration_end)
 {
     uint32_t depth = 0;
     for (uint32_t f = 1; f < parser->frame_count; f += 1)
@@ -5135,6 +5135,7 @@ static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uin
     const bool body = parser->frame_count > 1 && parser->frames[1].role == PARSE_ROLE_OPEN_BODY;
     uint32_t result = parser->count != 0 ? parser->count - 1 : 0;
     bool done = false;
+    bool braced = false;
     for (uint32_t i = token; !done && i < parser->count; i += 1)
     {
         const uint8_t kind = parser->kinds[i];
@@ -5143,6 +5144,7 @@ static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uin
         {
             stack[depth] = kind;
             depth += 1;
+            braced |= kind == PARSE_KIND_L_BRACE;
         }
         else if (parse_kind_is_closer(kind) && depth != 0 && stack[depth - 1] == opener)
         {
@@ -5160,13 +5162,13 @@ static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uin
         }
         result = done ? i : result;
     }
+    *plain_declaration_end = done && !braced && parser->kinds[result] == PARSE_KIND_SEMI;
     return result;
 }
 
 // When a file-scope C23 attribute name is missing, clang's failed first `]` expectation skips through one `]` and
-// leaves the second one for the declaration parser. Report that bracket too, without publishing any of the damaged
-// declaration's tree or bindings. Balanced argument tokens in the skipped list cannot supply its closing bracket.
-static void parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token, uint32_t end)
+// leaves the second one for the declaration parser. Balanced argument tokens in the skipped list cannot supply it.
+static uint32_t parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token, uint32_t end)
 {
     uint32_t depth = 0;
     bool done = false;
@@ -5189,7 +5191,7 @@ static void parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token, uin
             {
                 if (depth == 0 && kind == PARSE_KIND_R_SQUARE && parser->kinds[i + 1] == PARSE_KIND_R_SQUARE)
                 {
-                    parse_scalar_note(parser, i + 1, PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN, BUSTER_PARSE_NONE, true);
+                    return i + 1;
                 }
                 done = true;
             }
@@ -5199,6 +5201,7 @@ static void parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token, uin
             done = depth == 0 && kind == PARSE_KIND_SEMI;
         }
     }
+    return BUSTER_PARSE_NONE;
 }
 
 // Back to file scope, between top-level declarations.
@@ -6016,10 +6019,30 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
         parser->diagnostic_count += 1;
         parser->errors += 1;
     }
-    const uint32_t end = resumed ? stopped - 1 : parse_scalar_skip(parser, stopped, parser->brackets);
+    bool plain_declaration_end = false;
+    const uint32_t end = resumed ? stopped - 1 : parse_scalar_skip(parser, stopped, parser->brackets, &plain_declaration_end);
     if (missing_attribute_name)
     {
-        parse_scalar_attribute_tail(parser, stopped, end);
+        const uint32_t closer = parse_scalar_attribute_tail(parser, stopped, end);
+        if (closer != BUSTER_PARSE_NONE)
+        {
+            const uint32_t next = parser->diagnostic_count;
+            parse_scalar_note(parser, closer, PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN, BUSTER_PARSE_NONE, true);
+            // Clang abandons the declaration at the orphan bracket. With the first name of a leading list rejected,
+            // no attribute or declarator was parsed. A plain semicolon boundary leaves later items independent.
+            const bool discard = rejected_macro_name && plain_declaration_end && at == call->opener + 1 &&
+                                 caller->opener == parser->item_begin && diagnostic_index < next && next < parser->diagnostic_count;
+            if (discard)
+            {
+                ParseDiagnostic* diagnostic = parser->diagnostics + diagnostic_index;
+                diagnostic->resumed = true;
+                diagnostic->resume_delete = true;
+                diagnostic->resume_discarded_item = true;
+                diagnostic->resume_begin = parser->item_begin != 0 ? parser->item_begin : BUSTER_PARSE_NONE;
+                diagnostic->resume_end = end + 1;
+                parser->diagnostics[next].consequent = true;
+            }
+        }
     }
     if (diagnostic_index < parser->diagnostic_count)
     {
