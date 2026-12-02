@@ -7378,8 +7378,8 @@ static uint32_t check_input_mode_width(String8 mode, bool* integer, bool* comple
 // mode of the other kind, or of a base of no integer or floating type, still gives the mode's type, which takes its base's
 // signedness where it is an integer and a base vector's bytes; else (another error, or a complex mode of a vector, clang's
 // second error then) the base, which clang keeps.
-static TypeId check_input_attribute_mode(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, TypeId base,
-                                         TypeId* installed, bool* deferred_warning)
+static TypeId check_input_attribute_mode_with_warning(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, TypeId base,
+                                                      TypeId* installed, bool* deferred_warning, bool publish_warning)
 {
     TypeTable* types = reader->types;
     String8 rest = { 0 };
@@ -7463,12 +7463,17 @@ static TypeId check_input_attribute_mode(CheckInputReader* reader, CheckInputAtt
         {
             *deferred_warning = vector_count != 0;
         }
-        else if (vector_count != 0)
+        else if (publish_warning && vector_count != 0)
         {
             check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_DEPRECATED_ATTRIBUTES, CHECK_WARNING_EVENT_VECTOR_MODE);
         }
         const bool unsupported = result == 0 && width != 0 && mismatch;
+        const uint32_t first_report = reader->output->report_count;
         check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, error, attribute->argument_first - attribute->first);
+        if (error == CHECK_ARGUMENT_MODE_ENUM_VECTOR && first_report < reader->output->report_count)
+        {
+            reader->output->reports[first_report].attribute_argument_range = (CheckInputTokenRange){ attribute->first, attribute->end };
+        }
         // AddModeAttr diagnoses the base, then still asks the target for the mode. An unavailable target type therefore
         // produces a second error at the same attribute, in that order; so does a complex mode of a vector.
         const bool second = unsupported || (complex_vector && mismatch);
@@ -7490,6 +7495,12 @@ static TypeId check_input_attribute_mode(CheckInputReader* reader, CheckInputAtt
         *installed = error == CHECK_ARGUMENT_COUNT ? moded : mismatch && moded != 0 ? moded : base;
     }
     return error == CHECK_ARGUMENT_COUNT ? moded : 0;
+}
+
+static TypeId check_input_attribute_mode(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, TypeId base,
+                                         TypeId* installed, bool* deferred_warning)
+{
+    return check_input_attribute_mode_with_warning(reader, attributes, attribute, base, installed, deferred_warning, true);
 }
 
 // An enum's stand-in for the type a mode's error still installs (#1447, check_input_attribute_mode's `installed`): clang's

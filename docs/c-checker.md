@@ -6861,12 +6861,8 @@ for it. Each error recovers, so the declaration stays valid, with only the
 alignments that stand.
 
 `c_check_type_attribute_recovery_driver_test.c` compares its fixtures as above.
-These differences remain:
-
-- An enum's `XC`, `TC` or `HC` mode leaves it the layout of an enum with no
-  mode.
-- An enum's vector mode after its body gives its deprecation warning twice (on
-  main too).
+An enum's `XC`, `TC` or `HC` mode still leaves it the layout of an enum with no
+mode.
 
 Three of clang's words and places are followed (#1447):
 
