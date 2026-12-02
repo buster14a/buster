@@ -215,3 +215,5 @@ typeof-call-count-recovery-object	typeof-call-count-recovery.c	-	-std=gnu17 -c -
 typeof-call-count-recovery-limit	typeof-call-count-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=2	failed typeof call and independent later call use the original diagnostic order under the error limit
 typeof-call-count-recovery-warning	typeof-call-count-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=0 -fno-caret-diagnostics -DARITY_WARNING_CONTROL	format diagnostics still check an independent operand after a failed typeof
 typeof-typedef-recovery-object	typeof-typedef-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	failed typeof typedefs keep first bindings and independent diagnostics in object mode
+dropped-typedef-use	dropped-typedef-use.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	file-scope users of discarded typedefs keep later diagnostics and type corrections
+dropped-typedef-use-object	dropped-typedef-use.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid stand-ins and valid redeclarations in object mode

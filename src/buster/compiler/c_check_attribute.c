@@ -1380,7 +1380,7 @@ static bool check_input_attribute_misplaced(CheckInputReader* reader, uint32_t t
     return pp == NULL || source >= pp->output.count || pp->output.locations == NULL || pp->output.locations[source] == 0;
 }
 
-static void check_input_type_typo(CheckInputReader* reader, uint32_t token, bool attribute);
+static void check_input_type_typo(CheckInputReader* reader, uint32_t token, bool fixit);
 static uint32_t check_input_attribute_qualified_type(CheckInputReader* reader, uint32_t open, uint32_t end, bool standard);
 
 // An abstract declarator can parenthesize a pointer and its qualifiers without introducing parameters.

@@ -1157,8 +1157,8 @@ struct CheckInput
     // it still never emits (c_checker_driver.c).
     uint32_t recovered_published;
     bool recovered_valid;
-    // At least one file-scope initializer belongs to an array whose bound failed lookup.
-    bool rejected_array_initializer;
+    // At least one file-scope initializer belongs to a declaration whose type failed lookup.
+    bool rejected_type_initializer;
     // Semantic recovery's invalid declarations (#1447, check_input_invalid_declare): clang keeps such a declaration bound
     // and its uses quiet (CHECK_INPUT_INVALID_USE). A byte per token, set at each one's name, NULL in a unit without one; and
     // how many there are. A rejected unit's later readings leave them out (check_driver_rejected_common).
@@ -6488,11 +6488,11 @@ static void check_input_constant_failure_report(CheckInputReader* reader, const 
 // A recovered typeof call keeps its first declarator and any initializer expressions it parsed.
 #define BUSTER_CHECK_SPECIFIER_TYPEOF_CALL 0xffu
 
-static void check_typo_parameter(CheckInputReader* reader, uint32_t token, uint32_t name, bool attribute);
+static void check_typo_parameter(CheckInputReader* reader, uint32_t token, uint32_t name, bool fixit);
 
 // Recover the source spelling of an unknown type name, including a specifier replaced with `int` in check_prefix_make.
-// A suggestion goes to the driver's type reparse, in source order. The original parser or attribute reader reports a miss.
-static void check_input_type_typo(CheckInputReader* reader, uint32_t token, bool attribute)
+// A suggestion goes to the driver's type reparse, in source order. The reader that requested it reports a miss.
+static void check_input_type_typo(CheckInputReader* reader, uint32_t token, bool fixit)
 {
     const PPTokens* output = reader->pp != NULL ? &reader->pp->output : NULL;
     const uint32_t source = parse_source_index(&reader->parser->tokens, token);
@@ -6500,7 +6500,7 @@ static void check_input_type_typo(CheckInputReader* reader, uint32_t token, bool
     const uint32_t name = spelled ? output->values[source] : 0;
     if (spelled && !reader->lane && reader->deferred == NULL && !reader->output->resource)
     {
-        check_typo_parameter(reader, token, name, attribute);
+        check_typo_parameter(reader, token, name, fixit);
     }
 }
 
@@ -7055,24 +7055,12 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
         {
             const uint32_t handle = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, name);
             const TypeId predefined = handle == 0 ? check_input_predefined_type(reader, name) : 0;
-            valid &= predefined != 0 || (handle != 0 && reader->bindings.kind[handle - 1] == C_BINDING_TYPEDEF);
-            if (__builtin_expect(handle == 0 && predefined == 0, 0))
-            {
-                // A typedef name the parser saw declared that its declaration's group dropped (#1447: `typedef int U[-1],
-                // V; V v;`, check_input_declaration): clang's "unknown type name 'V'". (It still stops the reader.)
-                const uint32_t before = reader->output->report_count;
-                check_input_report(reader, i, CHECK_INPUT_TYPE_SPECIFIER_MISSING);
-                if (reader->output->report_count == before + 1 && !reader->output->resource)
-                {
-                    reader->output->reports[before].detail = 3;
-                }
-            }
             if (predefined != 0)
             {
                 base = predefined;
                 reader->declared_types[i] = base;
             }
-            if (handle != 0 && reader->bindings.kind[handle - 1] == C_BINDING_TYPEDEF)
+            else if (handle != 0 && reader->bindings.kind[handle - 1] == C_BINDING_TYPEDEF)
             {
                 const uint32_t declaration = reader->bindings.declaration[handle - 1];
                 base = reader->declared_types[declaration];
@@ -7082,6 +7070,38 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
                 reader->declared_types[i] = base;
                 reader->output->explicit_abis[i] = abi_origin;
             }
+            else if (__builtin_expect(handle == 0, 0))
+            {
+                // The parser still knows the typedef which a failed comma group discarded (#1447). Give the
+                // later file-scope declaration the same invalid stand-in as a failed source type lookup.
+                const bool own = reader->specifier_owner == first && !reader->specifier_free_standing &&
+                                 reader->scope_count == 0 && reader->function_result == 0 && !reader->lane;
+                const uint32_t before = reader->output->report_count;
+                const uint32_t typos = reader->output->parameter_typo_count;
+                if (own)
+                {
+                    check_input_type_typo(reader, i, true);
+                }
+                const uint32_t names_mark = reader->output->recovered_count;
+                const bool corrected = typos < reader->output->parameter_typo_count;
+                if (!corrected)
+                {
+                    check_input_report(reader, i, CHECK_INPUT_TYPE_SPECIFIER_MISSING);
+                    if (reader->output->report_count == before + 1 && !reader->output->resource)
+                    {
+                        reader->output->reports[before].detail = 3;
+                    }
+                }
+                reported = true;
+                if (own && (corrected || check_input_recover_reports(reader, before)))
+                {
+                    base = BUSTER_TYPE_INT;
+                    reader->declared_types[i] = base;
+                    reader->specifier_names = kind;
+                    reader->specifier_names_mark = names_mark;
+                }
+            }
+            valid &= base != 0;
         }
         else
         {
@@ -9112,6 +9132,8 @@ _Static_assert(sizeof(CheckDeclaratorRun) % _Alignof(CheckDeclaratorFrame) == 0 
 // A deduced declaration whose initializer is absent compares its written type before binding invalid.
 #define BUSTER_CHECK_INVALID_AUTO 0x08u
 #define BUSTER_CHECK_INVALID_GNU_AUTO 0x10u
+// A file-scope declaration whose type specifier failed lookup.
+#define BUSTER_CHECK_INVALID_LOOKUP_TYPE 0x20u
 // A written extern controls the wording of a failed deduced redeclaration, even when both declarations have linkage.
 #define BUSTER_CHECK_INVALID_AUTO_EXTERN 0x40u
 
@@ -13737,7 +13759,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
     reader->specifier_free_standing = false;
     reader->specifier_owner = BUSTER_CHECK_NONE;
     // The completed declarator determines how to bind a recovered type specifier.
-    bool specifier_names = reader->specifier_names != 0;
+    const bool unknown_type = reader->specifier_names == PARSE_KIND_IDENTIFIER;
+    bool specifier_names = reader->specifier_names != 0 && !unknown_type;
     const bool typeof_call = reader->specifier_names == BUSTER_CHECK_SPECIFIER_TYPEOF_CALL;
     const bool typeof_names = reader->specifier_names == PARSE_KIND_TYPEOF || typeof_call;
     const uint32_t specifier_names_mark = reader->specifier_names_mark;
@@ -13895,7 +13918,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         bool group_invalid = reader->declarator_group_invalid && (bound_names || !reader->declarator_names);
         const uint8_t delimiter = i < count ? parser->tokens.kinds[i] : PARSE_KIND_END;
         const bool last = delimiter == PARSE_KIND_SEMI;
-        const bool typedef_candidate = __builtin_expect(specifier_names && typeof_names, 0) && is_typedef &&
+        const bool rejected_type = bound_names || unknown_type;
+        invalid |= unknown_type;
+        group_invalid |= unknown_type;
+        const bool typedef_candidate = __builtin_expect(unknown_type || (specifier_names && typeof_names), 0) && is_typedef &&
                                        (typeof_call || (reader->scope_count == 0 && reader->function_result == 0)) &&
                                        type != 0 && name < count && (last || delimiter == PARSE_KIND_COMMA);
         const uint32_t earlier = typedef_candidate ? c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[name]) : 0;
@@ -13972,7 +13998,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         invalid |= function_initialized;
         // Missing types still build the initializer expression in C23, and in a function declaration's illegal
         // initializer in earlier modes. Binding removes only the conversion to the invalid placeholder type.
-        const bool retained_initializer = bound_names || typeof_object || (missing_type && !reader->declarator_invalid &&
+        const bool retained_initializer = rejected_type || typeof_object || (missing_type && !reader->declarator_invalid &&
                                                           (parser->language.standard >= 2023 || function_initialized));
         if (__builtin_expect(function_initialized, 0))
         {
@@ -14017,7 +14043,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         // their names stay undeclared, and the declaration ends at its `;`. A discarded initializer elicits clang's
         // missing-semicolon error. File-scope bound lookup failures can resume after the group's delimiter.
         uint32_t group_tail = i;
-        if (((bound_names && !discarded_array) || typeof_object) && valid && parser->tokens.kinds[i] == PARSE_KIND_EQUAL)
+        if (((rejected_type && !discarded_array) || typeof_object) && valid && parser->tokens.kinds[i] == PARSE_KIND_EQUAL)
         {
             uint32_t right = reader->first_child[i];
             while (right != BUSTER_CHECK_NONE && right < i)
@@ -14039,7 +14065,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 end = close > end && close < count ? close + 1 : end + 1;
             }
             const uint32_t bounds_end = initializer < end ? initializer : end;
-            if ((bound_names || typedef_names || typeof_object) && initializer < end && end < count)
+            if ((rejected_type || typedef_names || typeof_object) && initializer < end && end < count)
             {
                 const uint32_t before = reader->output->report_count;
                 check_input_report(reader, initializer, CHECK_INPUT_INVALID_DECL_GROUP_SEMI);
@@ -14055,7 +14081,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 valid = false;
                 invalid = false;
             }
-            if (bound_names && valid && reader->scope_count == 0 && group_tail < bounds_end &&
+            if (rejected_type && valid && reader->scope_count == 0 && group_tail < bounds_end &&
                 parser->tokens.kinds[group_tail] == PARSE_KIND_COMMA)
             {
                 reader->discarded_bounds_end = bounds_end;
@@ -14481,7 +14507,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 valid = false;
             }
             // AddInitializerToDecl warns at the variable name after the initializer expression has been built.
-            const bool extern_initializer = valid && file && !is_typedef && !function && storage == C_NAME_EXTERN && !private_extern && initialized && !bound_names && !typeof_object;
+            const bool extern_initializer = valid && file && !is_typedef && !function && storage == C_NAME_EXTERN && !private_extern && initialized && !rejected_type && !typeof_object;
             const uint32_t extern_warning = reader->warning_events.count;
             if (extern_initializer)
             {
@@ -14636,9 +14662,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                         const uint8_t retained = is_typedef && (bound_names || typedef_names) ? BUSTER_CHECK_INVALID_LOOKUP_TYPEDEF : 0;
                         const uint8_t omitted = deduced && omitted_initializer ? (c23_auto ? BUSTER_CHECK_INVALID_AUTO : BUSTER_CHECK_INVALID_GNU_AUTO) : 0;
                         const uint8_t external = omitted != 0 && (explicit_extern || private_extern) ? BUSTER_CHECK_INVALID_AUTO_EXTERN : 0;
-                        reader->output->invalid_declarations[name] |= bound | retained | omitted | external;
+                        const uint8_t lookup = unknown_type ? BUSTER_CHECK_INVALID_LOOKUP_TYPE : 0;
+                        reader->output->invalid_declarations[name] |= bound | retained | omitted | external | lookup;
                     }
-                    for (uint32_t r = specifier_names_mark; (typedef_names || typeof_object) && r < recovered_mark; r += 1)
+                    for (uint32_t r = specifier_names_mark; (typedef_names || typeof_object || unknown_type) && r < recovered_mark; r += 1)
                     {
                         reader->output->recovered_reports[r].kept_declaration = name + 1;
                     }
@@ -14664,7 +14691,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 }
                 // A loader_uninitialized variable's declaration defines it, without an initializer (#147).
                 // A global register variable (#1846) defines no object, its initializer ignored as clang's is.
-                const bool defines = ((((initialized && !function && !bound_names) || (function && kind == PARSE_KIND_L_BRACE)) && !gnu_inline_only) ||
+                const bool defines = ((((initialized && !function && !rejected_type) || (function && kind == PARSE_KIND_L_BRACE)) && !gnu_inline_only) ||
                                       (!is_typedef && !function && !file && is_static) || loader != NULL) &&
                                      !global_register;
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_DEFINED, defines);
@@ -14763,7 +14790,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // A static variable's alias or weakref is its definition, not a tentative one: it has no storage of its own.
                 check_input_set_bit(reader->output->declaration_bits, name, BUSTER_CHECK_BITS_TENTATIVE,
                                     !is_typedef && !function && file && storage != C_NAME_EXTERN && !global_register && !initialized && !omitted_initializer &&
-                                    !alias_definition && !bound_names && loader == NULL);
+                                    !alias_definition && !rejected_type && loader == NULL);
                 if (function && kind == PARSE_KIND_L_BRACE)
                 {
                     reader->parameter_vla_begin = vla_begin;
@@ -15929,12 +15956,12 @@ static void check_input_bind(CheckInputReader* reader, uint32_t token, uint32_t 
         const bool missing_type = parser->language.standard >= 2023 && implicit;
         // Unlike pre-C23 implicit int, the missing type invalidates this declaration before redeclaration checks.
         // A name already in this scope keeps its earlier binding; a new name is bound invalid and its uses stay quiet.
-        // A typedef whose type failed lookup also leaves an earlier same-scope binding visible.
+        // A type specifier's failed lookup and a typedef's failed bound also preserve the earlier same-scope binding.
         const uint8_t flags = reader->output->invalid_declarations[token];
-        const bool invalid_typedef = (flags & BUSTER_CHECK_INVALID_LOOKUP_TYPEDEF) != 0;
+        const bool invalid_lookup = (flags & (BUSTER_CHECK_INVALID_LOOKUP_TYPEDEF | BUSTER_CHECK_INVALID_LOOKUP_TYPE)) != 0;
         const bool retained_auto = (flags & (BUSTER_CHECK_INVALID_AUTO | BUSTER_CHECK_INVALID_GNU_AUTO)) != 0 && old != 0 &&
                                    check_input_bind_omitted_auto(reader, token, old, flags);
-        const bool previous = retained_auto || ((missing_type || invalid_typedef) && old != 0 && reader->bindings.depth[old - 1] == depth);
+        const bool previous = retained_auto || ((missing_type || invalid_lookup) && old != 0 && reader->bindings.depth[old - 1] == depth);
         if (!previous && c_bindings_declare(&reader->bindings, C_BINDING_ORDINARY, name, (CBindingKind)reader->declaration_kinds[token], token, point, depth) == 0)
         {
             reader->output->resource = true;
@@ -17018,9 +17045,9 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             // performs no aggregate conversion against that recovery layout. Valid units pay no type walk here.
             const bool invalid_record = reader->output->recovered_count != 0 &&
                                         check_input_invalid_record_type(reader->types, reader->declared_types[declaration]);
-            const bool invalid_bound = reader->output->invalid_declarations != NULL &&
-                                       (reader->output->invalid_declarations[declaration] & BUSTER_CHECK_INVALID_ARRAY_BOUND) != 0;
-            const bool rejected = invalid_record || invalid_bound || (reader->invalid_redefinition_count != 0 && check_input_invalid_redefinition(reader, declaration));
+            const bool invalid_lookup = reader->output->invalid_declarations != NULL &&
+                                        (reader->output->invalid_declarations[declaration] & (BUSTER_CHECK_INVALID_ARRAY_BOUND | BUSTER_CHECK_INVALID_LOOKUP_TYPE)) != 0;
+            const bool rejected = invalid_record || invalid_lookup || (reader->invalid_redefinition_count != 0 && check_input_invalid_redefinition(reader, declaration));
             check_input_initializer_prepare(reader, i, !rejected, rejected_initializer);
             if (rejected)
             {
@@ -17032,7 +17059,7 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                     rejected_initializer.first = i + 1;
                 }
                 rejected_initializer.end = stop > rejected_initializer.end ? stop : rejected_initializer.end;
-                reader->output->rejected_array_initializer |= invalid_bound;
+                reader->output->rejected_type_initializer |= invalid_lookup;
                 check_input_invalid_initializer(reader, declaration, i);
             }
             else

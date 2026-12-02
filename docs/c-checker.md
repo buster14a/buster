@@ -5518,10 +5518,12 @@ parameter's and a K&R definition's are below):
   (not a void variable's, nor one whose only error is its own parameter's),
   clang's parser declares none of the group's later declarators: `int a[-1],
   b;` leaves `b` undeclared, and `typedef int U[-1], V; V v;` is "unknown type
-  name 'V'" (which still stops the reader). The reader skips them to the
-  `;`. A later declarator with an initializer, which is clang's parse error
-  "expected ';' after top level declarator", still stops the reader without
-  it.
+  name 'V'". The reader skips the group's discarded declarators to the `;`.
+  A named file-scope declaration using the discarded typedef tries type typo
+  correction first. Without a correction it keeps an invalid stand-in type,
+  checks initializer operands without converting to that type, and continues
+  into later declarations. A discarded declarator with an initializer
+  can require clang's "expected ';' after top level declarator" diagnostic.
 
 A member's declarator error, and one in a type name (`sizeof(C[4])`, but for
 a negative bound's), still stop the reader (#1893's too), where clang marks the member (and
