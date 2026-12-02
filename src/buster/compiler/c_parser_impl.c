@@ -5527,8 +5527,11 @@ static void parse_scalar_resume_block_item(ParseScalar* parser)
                        parser->roles[at - 1] == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER &&
                        (parser->kinds[at] == PARSE_KIND_R_PAREN || parser->kinds[at] == PARSE_KIND_R_SQUARE || parse_scalar_standard_attribute(parser, at));
     const bool unknown = declarator && (frame->flags & BUSTER_PARSE_FRAME_UNKNOWN_TYPE) != 0;
+    // Before C23, the driver's attributed-call repair classifies the callee and keeps its source metadata.
+    const bool attributed_call = block && parser->language.standard < 2023 && parser->kinds[at + 1] == PARSE_KIND_L_PAREN;
     const bool bound_declarator = block && frame->mode == PARSE_MODE_BLOCK_ATTRIBUTE && parser->error_message == PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN &&
-                                  parser->kinds[at] == PARSE_KIND_IDENTIFIER && parser->meanings[parser->names[at]] != PARSE_MEANING_ORDINARY;
+                                  parser->kinds[at] == PARSE_KIND_IDENTIFIER && !attributed_call &&
+                                  parser->meanings[parser->names[at]] != PARSE_MEANING_ORDINARY;
     const bool attribute_declarator = begin == at && at != 0 && parser->roles[at - 1] == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER &&
                                       (bound_declarator || (declarator && parser->kinds[at - 1] == PARSE_KIND_R_SQUARE));
     const uint32_t prefix = extra || unknown || attribute_declarator ? parse_scalar_leading_list(parser, begin) : begin;
