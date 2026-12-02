@@ -318,7 +318,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   defined twice the same and one undefined and defined again. Two must be
   read at once and leave: one with its body right after its name, and one
   whose name a splice joins to the next line's bytes. A comment over two
-  lines in a macro's line must be read at once.
+  lines in a macro's line must be read at once. Lines with block comments
+  must give clang's result
+  ([why](../tape-path.md#system-headers-define-lines-with-comments-and-defined-again-3743)):
+  used and unused, before the body, two on a line, an empty one, a
+  function-like macro's, a splice after one; and those with a `/*` inside or
+  a byte past ASCII, read at once. So must macros defined again: the header
+  included twice with a macro read between, another body for an unread one,
+  a function-like macro for an object-like one, and one `#undef`'d whose
+  name is then a variable's.
   Four units must leave: a spaced splice, a header's macro defined again
   with another body in the unit's file, one used with an argument too few,
   and an unused one whose `#` stringifies no parameter.
@@ -368,7 +376,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 196 units the path must leave (a syntax error, an
+- **Refusals.** 207 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists

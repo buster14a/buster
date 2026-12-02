@@ -18,6 +18,7 @@
 # first use and the directives' names scanned at once, 168,619,090 (-1.21%). The plans where the engine reads a list
 # and X-macro lists kept from their second use read 168,643,519 (main 962a5c53f read 168,497,965 there, +0.09%).
 # A plan's uses in the text with fewer steps (simple invocations' arguments from masks, plain plans copied in one
-# pass, short copies one store) read 166,439,968 (main dbfdcc07e's 168.64 M there, -1.31%).
+# pass, short copies one store) read 166,439,968 (main dbfdcc07e's 168.64 M there, -1.31%). A system header's lazy
+# #define lines that pass a block comment, and lazy macros defined again there kept lazy, 165,556,276 (-0.53%).
 # #3817 holds step 1's moves to zero or less.
-166439968
+165556276

@@ -1629,10 +1629,11 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
 // are, so each unit here has a system directory with two headers, `lazy.h` (small, read) and `lazy_big.h` (past
 // BUSTER_FRONT_MAPPED_BYTES, mapped). The first program is the one "function-like macros read where they are first
 // used" compiles with its definitions in its own file, which are read at once: the same 176. The second is of
-// object-like ones, and one of them must leave: a body right after its name. One is a line a deferral must not take, a
-// comment over two lines. Then four units the path must leave: a header's macro whose backslash and newline are apart,
-// which a deferral must not take either; one defined again with another body in the unit's file; one used with an
-// argument too few; and an unused one whose # stringifies no parameter (clang's error where it is defined).
+// object-like ones, the third of lines with block comments and the fourth of macros defined again; and one must leave:
+// a body right after an object-like macro's name. One is a line a deferral must not take, a comment over two lines.
+// Then four units the path must leave: a header's macro whose backslash and newline are apart, which a deferral must
+// not take either; one defined again with another body in the unit's file; one used with an argument too few; and an
+// unused one whose # stringifies no parameter (clang's error where it is defined).
 typedef struct TapeTestLazyUnit TapeTestLazyUnit;
 struct TapeTestLazyUnit
 {
@@ -1682,6 +1683,36 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
                       "TWO(ONE, BIG_ONE) + CAT(LATE_, ONE) + CHECK + add(v, ONE) + sub(v, ONE) + ONE + ONE + TEN + SELF_REF;\n}\n",
             .reason = NULL,
             .expected = 199,
+        },
+        {
+            // Lines whose block comments close on them, deferred with the comments passed (#3743: glibc's elf.h and
+            // X11's keysymdef.h end most #defines with one): used and unused, a comment before the body, two of them,
+            // an empty one, a function-like macro's, a splice after one, one in the larger header; and read at once, a
+            // comment that holds a `/*` (clang's -Wcomment) and one with a byte past ASCII. clang 23.1 gives 65351 at
+            // -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
+            .name = "a system header's macros whose lines have block comments",
+            .header = "#define EI_MAG0 0 /* File identification byte 0 index */\n#define XK_BackSpace 0xff08 /* Back space, back char */\n"
+                      "#define BEFORE /* first */ 21\n#define TWO_CMT 3 /* a */ /* b */\n#define EMPTY_CMT 4 /**/\n#define F_CMT(x) ((x) + 1) /* f */\n"
+                      "#define NESTED 5 /* a /* b */\n#define AFTER 6 /* c */ \\\n + 1\n#define NONASCII 9 /* caf\xc3\xa9 */\n#define UNUSED_C 7 /* never used */\n",
+            .big_tail = "#define BIG_CMT 8 /* big */\n",
+            .source = "#include <lazy.h>\n#include <lazy_big.h>\nlong run(long v)\n{\n    return EI_MAG0 + XK_BackSpace + BEFORE + TWO_CMT + EMPTY_CMT + F_CMT(v) + NESTED + AFTER + BIG_CMT + NONASCII;\n}\n",
+            .reason = NULL,
+            .expected = 65351,
+        },
+        {
+            // Macros defined again in a system header (#3743: X11's keysymdef.h has no guard, and the RAD Debugger's
+            // units include it twice): lazy.h included twice, a used macro read between (K2, by the #if, so its second
+            // line is compared and quietly the same), and in lazy_big.h another body for an unread one (K3) and a
+            // function-like macro for an object-like one (K4); then one defined twice is #undef'd, and its name is a
+            // variable's (the name's own kind restored). clang 23.1 gives 65327 at -O0 and at -O2 with -fwrapv, and
+            // under its undefined-behaviour sanitizer.
+            .name = "a system header's macros defined again",
+            .header = "#define K1 0xff08 /* Back space */\n#define K2 5\n#define F2(x) ((x) + 2) /* f */\n#define K3 1 /* first */\n#define K4 7\n",
+            .big_tail = "#define K3 2 /* again, another value */\n#define K4(x) ((x) * 3)\n#define K5 9\n",
+            .source = "#include <lazy.h>\n#if K2 != 5\n#error K2\n#endif\n#include <lazy.h>\n#include <lazy_big.h>\nlong run(long v)\n{\n"
+                      "    long sum = K1 + K2 + F2(v) + K3 + K4(v) + K5;\n#undef K1\n    long K1 = 1;\n    return sum + K1;\n}\n",
+            .reason = NULL,
+            .expected = 65327,
         },
         {
             // A body right after an object-like macro's name: clang's warning (C99 wants white space there), which the
