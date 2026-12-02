@@ -4699,7 +4699,7 @@ static void parse_scalar_token(ParseScalar* parser, uint32_t i)
                     }
                     else if (__builtin_expect((kind == PARSE_KIND_SEMI || kind == PARSE_KIND_COMMA) &&
                                               (frame->flags & BUSTER_PARSE_FRAME_DECLARATION) != 0 &&
-                                              (parse_frame_is_block(frame) || frame->role == PARSE_ROLE_OPEN_FOR), 0))
+                                              (frame->role == PARSE_ROLE_NONE || parse_frame_is_block(frame) || frame->role == PARSE_ROLE_OPEN_FOR), 0))
                     {
                         // The declarator has bound its name. Keep the original delimiter and read the rest of the
                         // declaration and body. One private reparse supplies placeholders for all missing operands.

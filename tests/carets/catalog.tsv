@@ -130,6 +130,9 @@ scratch-pragma-diagnostics	scratch-pragma-diagnostics.c	-	-fsyntax-only	malforme
 scratch-pragma-diagnostics-preprocessed	scratch-pragma-diagnostics.c	-	-E -o /dev/null	pragma operand excerpts under preprocessing alone
 scratch-generated	scratch-generated.c	-	-fsyntax-only	stringification and builtin generated spellings
 fixits-conversions	fixits-conversions.c	-	-fsyntax-only	address and dereference repairs preserve expression grouping
+file-empty-initializer-recovery	file-empty-initializer-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=0	empty file-scope initializers keep bindings, type diagnostics and the following functions
+file-empty-initializer-recovery-object	file-empty-initializer-recovery.c	-	-std=gnu17 -c -o /dev/null -Wall -ferror-limit=0	file-scope initializer recovery preserves complete object-mode diagnostics
+file-empty-initializer-recovery-limit	file-empty-initializer-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=2	file-scope missing expressions and later function errors respect the diagnostic limit
 ranges-const-notes	ranges-const-notes.c	-	-fsyntax-only	const declaration notes and lvalue-cast operands have independent ranges
 fixits-warning-events	fixits-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -Wmissing-variable-declarations	retained logical, absolute-value and linkage suggestions
 ranges-warning-events	ranges-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -Wextra -Wpedantic -Wmissing-variable-declarations	retained warning operand ranges

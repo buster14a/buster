@@ -1411,7 +1411,7 @@ static uint32_t parse_test_check_resumed(const char* directory)
         // An unknown type's first initializer is read, but later declarators stop before theirs (#2640). The
         // diagnostic follows the later name; its recovery drops the whole later list from the first comma.
         { "unknown_type a = \"x\", b = \"y\";\nint z = ;\n",
-          "1:1 unknown type name 'unknown_type'\n1:24 resumed deleting 4 expected ';' after top level declarator\n2:9 expected expression\n" },
+          "1:1 unknown type name 'unknown_type'\n1:24 resumed deleting 4 expected ';' after top level declarator\n2:9 resumed expected expression\n" },
         { "unknown_type a = 1, b, c = 2;\n",
           "1:1 unknown type name 'unknown_type'\n1:25 resumed deleting 6 expected ';' after top level declarator\n" },
         { "unknown_type a, b = 2;\n",
