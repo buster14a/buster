@@ -596,6 +596,7 @@ static ParseDiagnostic check_prefix_original_diagnostic(const ParseDiagnostic* d
     result.resume_call_tail = 0;
     result.resume_operand = false;
     result.resume_colon = false;
+    result.resume_discarded_item = false;
     result.resume_terminate = false;
     return result;
 }
@@ -821,9 +822,9 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                               diagnostic->message == PARSE_MESSAGE_UNKNOWN_TYPE_NAME;
             const bool other = diagnostic->error && !check_prefix_resumes(current, diagnostic, count) && !type;
             limit = other && diagnostic->token < limit ? diagnostic->token : limit;
-            // The original parser abandoned this K&R header. Later diagnostics may have treated its remaining
-            // parameter declarations as file scope, so re-establish the header before considering those repairs.
-            if (!other && diagnostic->error && diagnostic->resume_end != 0 && diagnostic->token < limit)
+            // A tail inside a declaration can change how the parser reads its remaining tokens. A whole discarded
+            // item already synchronized at file scope, so all such items can be removed in the same round.
+            if (!other && diagnostic->error && diagnostic->resume_end != 0 && !diagnostic->resume_discarded_item && diagnostic->token < limit)
             {
                 limit = diagnostic->token + 1;
             }
@@ -864,7 +865,7 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
             // diagnostics already read in that span, such as an unknown parameter type in a later declarator.
             // A call keeps that prefix, including an attributed call's lists; its next parse republishes those
             // diagnostics, without duplicates.
-            const bool preserve = taken && diagnostic->resume_begin != 0 && !diagnostic->resume_call;
+            const bool preserve = taken && diagnostic->resume_begin != 0 && !diagnostic->resume_call && !diagnostic->resume_discarded_item;
             preserve_begin = preserve ? begin : preserve_begin;
             preserve_end = preserve ? diagnostic->token : preserve_end;
         }
