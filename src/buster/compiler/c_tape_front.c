@@ -5451,6 +5451,21 @@ static FrontDirective front_directive_name(const uint8_t* at, const uint8_t** af
     return directive;
 }
 
+// After a #define's line, the next line's own `#define`, at its first byte and followed by a space or a tab: true with
+// the cursor past `define`, where front_directive_name leaves it, or false with the cursor unchanged (the next line is
+// anything else, or starts with white space, or the file ends): the segment's loop looks at it then. The cursor is at
+// the line's newline (a line read lazily) or past it. (A file's text is padded past its end, so its 8 bytes can be
+// read.)
+static inline __attribute__((always_inline)) bool front_define_next(FrontCursor* cursor)
+{
+    const uint8_t* const q = cursor->cur + (*cursor->cur == '\n' ? 1u : 0u);
+    uint64_t word = 0;
+    memcpy(&word, q, sizeof(word));
+    const bool next = q < cursor->end && q[-1] == '\n' && (word == UINT64_C(0x20656e6966656423) || word == UINT64_C(0x09656e6966656423));
+    cursor->cur = next ? q + 7u : cursor->cur;
+    return next;
+}
+
 // The rest of a directive's line, which must hold no token (a comment may be there).
 static bool front_line_empty(TapeFront* F, FrontCursor* cursor)
 {
@@ -6484,16 +6499,25 @@ static void front_directive(TapeFront* F, bool inside)
         }
         case FRONT_DIRECTIVE_DEFINE:
         {
-            if (inside)
+            // A run of #define lines, each next one found here (front_define_next) rather than by the segment's loop,
+            // the directive's name and its dispatch between every two: a system header's thousands of constants, of
+            // which those three were a quarter of each line's instructions (#3743). (The guard's state needs nothing
+            // past the run's first: it left it open or none.)
+            bool next = true;
+            while (next)
             {
-                front_bail(F, "a #define between a macro's arguments");
-            }
-            else if (front_define_lazy(F, cursor))
-            {
-            }
-            else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
-            {
-                front_define(F);
+                if (inside)
+                {
+                    front_bail(F, "a #define between a macro's arguments");
+                }
+                else if (front_define_lazy(F, cursor))
+                {
+                }
+                else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
+                {
+                    front_define(F);
+                }
+                next = !F->bailed && front_define_next(cursor);
             }
             break;
         }
@@ -8002,16 +8026,11 @@ static inline __attribute__((always_inline)) bool front_plan_use_plain(TapeFront
     const uint8_t* const plan_kinds = F->cache_kinds + first;
     const uint32_t* const plan_data = F->cache_data + first;
     const __m512i marker = _mm512_set1_epi8((char)TAPE_FRONT_PARAMETER);
-    // The room the expansion takes: at most the plan's tokens and, for each marker, the `span` of all the arguments
-    // together; counted exactly only where that doesn't fit, which is what the tape grows by. (The cache's arrays have
-    // a vector's room past what they hold.)
-    uint64_t markers = 0;
-#pragma clang loop unroll(disable)
-    for (uint32_t b = 0; b < length; b += 64)
-    {
-        markers += (uint64_t)_mm_popcnt_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(plan_kinds + b), marker) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u));
-    }
-    const uint64_t room = length + markers * span;
+    // The room the expansion takes: at most the `span` of all the arguments together for each of the plan's tokens (a
+    // marker's argument, and one token for any other); counted exactly only where that doesn't fit, which is what the
+    // tape grows by. (A count of the markers at every use was 0.6% of raddbg_main.c's cycles, #3743. The cache's arrays
+    // have a vector's room past what they hold.)
+    const uint64_t room = (uint64_t)length * ((uint64_t)span + 1u);
     bool done = room < (UINT32_C(1) << 28) && (uint64_t)*count + room <= F->tape->capacity;
     if (!done)
     {

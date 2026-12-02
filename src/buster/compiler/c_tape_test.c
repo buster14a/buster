@@ -1629,11 +1629,12 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
 // are, so each unit here has a system directory with two headers, `lazy.h` (small, read) and `lazy_big.h` (past
 // BUSTER_FRONT_MAPPED_BYTES, mapped). The first program is the one "function-like macros read where they are first
 // used" compiles with its definitions in its own file, which are read at once: the same 176. The second is of
-// object-like ones, the third of lines with block comments and the fourth of macros defined again; and one must leave:
-// a body right after an object-like macro's name. One is a line a deferral must not take, a comment over two lines.
-// Then four units the path must leave: a header's macro whose backslash and newline are apart, which a deferral must
-// not take either; one defined again with another body in the unit's file; one used with an argument too few; and an
-// unused one whose # stringifies no parameter (clang's error where it is defined).
+// object-like ones, the third of lines with block comments, the fourth of macros defined again and the fifth of a run
+// of #define lines in every form; and two must leave: a body right after an object-like macro's name, and a #defineX in
+// a run. One is a line a deferral must not take, a comment over two lines. Then four units the path must leave: a
+// header's macro whose backslash and newline are apart, which a deferral must not take either; one defined again with
+// another body in the unit's file; one used with an argument too few; and an unused one whose # stringifies no
+// parameter (clang's error where it is defined).
 typedef struct TapeTestLazyUnit TapeTestLazyUnit;
 struct TapeTestLazyUnit
 {
@@ -1713,6 +1714,30 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
                       "    long sum = K1 + K2 + F2(v) + K3 + K4(v) + K5;\n#undef K1\n    long K1 = 1;\n    return sum + K1;\n}\n",
             .reason = NULL,
             .expected = 65327,
+        },
+        {
+            // A run of #define lines (#3743, front_define_next): each next line's `#define` found where it is the line's
+            // first bytes with a space or a tab after it, and every other form left to the segment's loop (white space
+            // before or after the `#`); an #undef and an #ifdef in the run, a line read at once inside it (a string),
+            // a function-like macro, lazy_big.h's last line without its newline, and a run in the unit's own file.
+            // clang 23.1 gives 209 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
+            .name = "a system header's run of #define lines in every form",
+            .header = "#define A1 1\n#define\tA2 2\n  #define A3 3\n# define A4 4\n#define A5 5 /* c */\n#undef A5\n#define A5 50\n#define F1(x) ((x) + A1)\n"
+                      "#ifdef A2\n#define A6 6\n#endif\n#define A7 7\n#define A8 \"eight\"\n#define A9 sizeof(A8)\n",
+            .big_tail = "#define B1 11\n#define B2 12",
+            .source = "#include <lazy.h>\n#include <lazy_big.h>\n#define U1 100\n#define U2 (U1 + 1)\nlong run(long v)\n{\n"
+                      "    return A1 + A2 + A3 + A4 + A5 + F1(v) + A6 + A7 + (long)A9 + B1 + B2 + U2;\n}\n",
+            .reason = NULL,
+            .expected = 209,
+        },
+        {
+            // A line in a run that starts with `#define` and goes on with a letter is no #define (clang: an invalid
+            // directive), which the run mustn't take for one.
+            .name = "a system header's run of #define lines with a #defineX in it",
+            .header = "#define A1 1\n#defineX 2\n#define A2 2\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long v)\n{\n    return v + A1;\n}\n",
+            .reason = "a directive the front doesn't take",
         },
         {
             // A body right after an object-like macro's name: clang's warning (C99 wants white space there), which the

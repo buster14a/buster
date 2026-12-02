@@ -722,8 +722,19 @@ static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents, 
         slot->kind = TAPE_IDENT;
         slot->flags = 0;
         idents->slot_of[id] = at;
-        memcpy(idents->bytes + idents->bytes_used, text, length);
-        idents->bytes[idents->bytes_used + length] = 0;
+        // A name of 63 bytes or fewer, nearly every one, with its terminating zero as one store of 64 bytes (zeros past
+        // it, where the next name goes), where the bytes have that room: a call of memcpy for some 13 bytes cost three
+        // times the copy (#3743, a system header's thousands of new names).
+        uint8_t* const to = idents->bytes + idents->bytes_used;
+        if (length < 64u && (uint64_t)idents->bytes_used + 64u <= idents->bytes_capacity)
+        {
+            _mm512_storeu_si512(to, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
+        }
+        else
+        {
+            memcpy(to, text, length);
+            to[length] = 0;
+        }
         idents->bytes_used += length + 1u;
         if (id >= idents->limit && !tape_idents_grow(idents))
         {
