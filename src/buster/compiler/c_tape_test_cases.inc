@@ -1715,6 +1715,61 @@
           "}\n",
     },
     {
+        // X-macro lists the engine reads (#3743, front_engine_plan and front_plan_use_list): entries of names and
+        // numbers, an argument in parentheses, more than 16 tokens, a variadic X; an argument that is a macro's name
+        // (the engine's); names of 62, 63 and 64 bytes pasted (front_paste_names takes those of 63 or fewer); pastes
+        // that make keywords and pastes of them (`in ## t`); an entry a `)` follows (a list in parentheses, whose X
+        // has tokens after its last parameter, so that a `)` taken into the argument shows); and an X of no
+        // parameters. clang 23.1 gives -167894978 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour
+        // sanitizer.
+        .name = "X-macro lists the engine reads, and names pasted",
+        .argument = 5,
+        .expected = INT64_C(-167894978),
+        .source =
+          "#define ONE 1\n"
+          "#define REGS(X) X(AL, 1, 8) X(CL, 2, 8) X(DL, 3, 8) X(BL, 4, 8) X(AX, 5, 16) X(CX, 6, 16) X(EAX, 7, 32) X(RAX, 8, 64) \\\n"
+          "    X(NEST, (9), 8) X(SUM, 5 + 5, 8) X(BIG, 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, 8) X(MAC, ONE + 11, 8) \\\n"
+          "    X(Nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, 13, 1) X(Nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy, 14, 2) X(Nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz, 15, 4) X(LAST, 16, 128)\n"
+          "enum E\n"
+          "{\n"
+          "#define X(N, C, B) E_##N = C,\n"
+          "    REGS(X)\n"
+          "#undef X\n"
+          "};\n"
+          "static long bits(int r)\n"
+          "{\n"
+          "    switch (r)\n"
+          "    {\n"
+          "#define X(N, C, B) case E_##N: return B;\n"
+          "        REGS(X)\n"
+          "#undef X\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n"
+          "#define CAT(a, b) a##b\n"
+          "#define TYPES(X) X(in, t) X(lo, ng) X(sh, ort) X(ch, ar) X(dou, ble)\n"
+          "#define X(a, b) static CAT(a, b) v_##a##b##_##a = sizeof(CAT(a, b));\n"
+          "TYPES(X)\n"
+          "#undef X\n"
+          "#define VLIST(X) X(1, 2, 3) X(4, 5) X(6) X(7, 8)\n"
+          "#define X(first, ...) + first\n"
+          "static long vsum = 0 VLIST(X);\n"
+          "#undef X\n"
+          "#define PAREN(X) (X(1, 2) + X(3, 4))\n"
+          "#define X(a, b) ((a) - (b) * 10)\n"
+          "static long paren = PAREN(X) + PAREN(X) + PAREN(X);\n"
+          "#undef X\n"
+          "#define ZLIST(X) X() X() X() X()\n"
+          "#define X() + 1\n"
+          "static long zsum = 0 ZLIST(X);\n"
+          "#undef X\n"
+          "long run(long v)\n"
+          "{\n"
+          "    return bits(E_RAX) * 1000 + bits(E_SUM) + bits(E_Nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz) + bits(E_Nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy) + bits(E_Nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) + E_NEST * 100 + E_BIG + E_MAC + E_LAST\n"
+          "           + v_int_in + v_long_lo + v_short_sh + v_char_ch * 7 + v_double_dou * 3 + vsum + zsum * 10000 + paren * 1000000 + v;\n"
+          "}\n",
+    },
+    {
         // A plan's uses in the text, as front_expand_fast takes them (#3743): simple invocations, whole in a block of 64
         // raw kinds with no parenthesis before their `)` (their arguments read from masks), with one marker, two in
         // order and out of order, one used twice, none, and an empty argument; runs, plans' stretches and arguments of

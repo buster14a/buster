@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 112 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 113 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -289,7 +289,12 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   among the rows: an operation, a designator, a negative number, an array
   and a record member with braces and without, a short row, a trailing
   comma, and rows without braces; and a `_Bool` member given 2, which it
-  holds as 1.
+  holds as 1. One is X-macro lists the engine reads
+  ([why](../tape-path.md#an-x-macro-lists-names-pasted-and-its-plans-markers-3743)):
+  entries of names and numbers, an argument in parentheses, more than 16
+  tokens, a variadic X, an argument that is a macro's name, names of 62, 63
+  and 64 bytes pasted, pastes that make keywords, an entry a `)` follows,
+  and an X of no parameters.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
@@ -308,28 +313,38 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   wrongly trusted or never listed changes the count. A directory asked of
   `__has_include` must leave the path.
 - **Lazy macros** (#3743). A system directory with a small header and one
-  the front maps. The program of function-like macros above, its
-  definitions split between them, must give the same result where they are
-  read at first use; one has a line its 64-byte scan must cross on a
-  splice. A program of object-like ones must give clang's result: read in
-  an `#if`'s line, as the empty name a `##` makes, as a plan's arguments and
-  many times in a segment after a first read made them one token; an alias,
-  an empty one, one of its own name, one spliced after its name's space, one
-  defined twice the same and one undefined and defined again. Two must be
-  read at once and leave: one with its body right after its name, and one
-  whose name a splice joins to the next line's bytes. A comment over two
-  lines in a macro's line must be read at once. Lines with block comments
-  must give clang's result
+  the front maps. The program of function-like macros above, its definitions
+  split between them, must give the same result where they are read at first
+  use; one has a line its 64-byte scan must cross on a splice. A program of
+  object-like ones must give clang's result: read in an `#if`'s line, as the
+  empty name a `##` makes, as a plan's arguments and many times in a segment
+  after a first read made them one token; an alias, an empty one, one of its
+  own name, one spliced after its name's space, one defined twice the same
+  and one undefined and defined again. Two must be read at once and leave:
+  one with its body right after its name, and one whose name a splice joins
+  to the next line's bytes. A comment over two lines in a macro's line must
+  be read at once. Lines with block comments must give clang's result
   ([why](../tape-path.md#system-headers-define-lines-with-comments-and-defined-again-3743)):
   used and unused, before the body, two on a line, an empty one, a
   function-like macro's, a splice after one; and those with a `/*` inside or
   a byte past ASCII, read at once. So must macros defined again: the header
   included twice with a macro read between, another body for an unread one,
   a function-like macro for an object-like one, and one `#undef`'d whose
-  name is then a variable's.
-  Four units must leave: a spaced splice, a header's macro defined again
-  with another body in the unit's file, one used with an argument too few,
-  and an unused one whose `#` stringifies no parameter.
+  name is then a variable's. So must a run of `#define` lines in every form
+  ([why](../tape-path.md#a-run-of-define-lines-a-new-names-bytes-a-plans-room-3743)):
+  a tab after `define`, white space before and after the `#`, an `#undef`
+  and an `#ifdef` in the run, a line read at once inside it, a header whose
+  last line has no newline, and a run in the unit's own file; a `#defineX`
+  in a run must leave. Conditions read straight from their lines must give
+  clang's result ([why](../tape-path.md#if-lines-of-simple-terms-3743)):
+  `defined` with and without parentheses, `!` and `!!`, names that are no
+  macro, macros of one integer of each form and lazy ones, each comparison
+  at equality, `INT64_MAX` both ways, `||` and `&&` together, an `#elif`
+  chain, and the lines the full path reads next to them; a condition with an
+  octal number's digit 8 must leave. Four units must leave: a spaced splice,
+  a header's macro defined again with another body in the unit's file, one
+  used with an argument too few, and an unused one whose `#` stringifies no
+  parameter.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is

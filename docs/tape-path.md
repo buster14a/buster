@@ -1003,6 +1003,134 @@ the header included twice) found none of 20,000 units different, each with `-w` 
 none of 6,000. Two faults planted in the redefinition (the name's own kind not restored before the new record, and the
 new line dropped) each fail test-tape.
 
+### A run of `#define` lines, a new name's bytes, a plan's room (#3743)
+
+Single-stepping a system header's lazy `#define` line in gdb counted 464 to 554 instructions, a quarter of them
+between two lines: `front_segment`'s loop and its look for the next directive, `front_directive_name` (a 16-byte scan
+and a perfect hash) and the dispatch, and ten vector constants set up again for each line. Now:
+
+- **A run of `#define` lines.** `front_directive`'s `#define` case takes the next line itself where it starts with
+  `#define` and a space or a tab (`front_define_next`, one 8-byte compare); any other line, white space before or after
+  its `#` among them, is the segment loop's, as before. 328 to 435 instructions a line.
+- **A new name's bytes.** `tape_ident_insert` stores a name of 63 bytes or fewer with its terminating zero as one
+  64-byte store, where it called `memcpy` (2,197 of the first 4,000 calls of `memmove` in `raddbg_server_main.c` were
+  its, 13 bytes on average).
+- **A plain plan's room.** `front_plan_use_plain` bounded the expansion by the plan's tokens and its markers'
+  arguments, counting the markers at every use: 0.6% of `raddbg_main.c`'s cycles, in Zydis's tables. The bound is now
+  the plan's length times the arguments' span plus one; the exact count runs where that doesn't fit, as before.
+
+On the 9700X over eight placements against #3953's tree, every object the same bytes (`lnk.c` prints `__TIME__`: its
+objects are the same where they were compiled in the same second)
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-define-runs-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.89 M | 44.68 M | -0.5% | -0.35% |
+| `raddbg_server_main.c` | 51.04 M | 50.70 M | -0.7% | -0.63% |
+| `radbin_main.c` | 80.75 M | 80.48 M | -0.3% | -0.32% |
+| `lnk.c` | 98.66 M | 98.32 M | -0.3% | -0.32% |
+| `raddbg_main.c` | 295.62 M | 293.94 M | -0.6% | -0.83% |
+| the five | 570.96 M | 568.12 M | -0.50% | |
+| Zydis alone | 82.28 M | 81.66 M | -0.75% | -1.43% |
+| `sqlite3.c` | 67.19 M | 67.02 M | -0.25% | -0.27% |
+
+The five units' time went from 117.55 ms to 117.03 ms.
+
+test-tape's lazy unit "a system header's run of #define lines in every form" (a tab after `define`, white space before
+and after the `#`, an `#undef` and an `#ifdef` in the run, a line read at once inside it, a header whose last line has
+no newline, a run in the unit's own file) runs with clang's result, and "a system header's run of #define lines with a
+#defineX in it" must leave. The lazy lines' fuzzer with those forms and runs in the unit's own file (`lazy_fuzz2.py`)
+found none of 10,000 units different from #3953's compiler, each with `-w` and without. Three faults planted in the new
+code each fail test-tape: any byte taken after `#define` (found by the `#defineX` unit), the cursor left one byte
+early, and a name's last byte dropped from its copy.
+
+### An X-macro list's names pasted, and its plan's markers (#3743)
+
+An X-macro list's entry that the engine reads, `X(AL, 1, rax, 0, 1)` of `CV_Reg_X64_XList`'s 700 (used four times in
+some units; `front_engine_plan` runs 4,855 times in `lnk.c`, 8,264 in `raddbg_main.c`), cost some 1,410 instructions,
+single-stepped in gdb. Now:
+
+- **Two names pasted.** A paste (`E_##NAME`) measured each spelling in the text a byte at a time
+  (`front_spelling_length`), copied both by `memcpy` and tested the result's bytes one at a time before the table
+  found it. A name's spelling is its text in the identifier table (the lexer interns a name's bytes as written, and
+  `front_raw_token` gives a name the lexer replaced by its macro's one token back its own), so `front_paste_names`
+  takes the lengths and bytes there, each name of 63 bytes or fewer one store, and the result is a name for the
+  table to find.
+- **The plan's markers.** `front_plan_use_list` counted the plan's tokens and copied them testing each one's kind; its
+  markers are now found 64 kinds a step, and the tokens between them copied as runs.
+
+An entry now runs some 1,220 instructions. Reading its arguments by masks too, the 16 tokens' kinds by two gathers
+or by three loads and two permutes rather than a token at a time, took it to 1,016 or 1,070 instructions but not to
+fewer cycles: over eight placements the token loop was 0.1-0.5% faster in each unit, and it stays.
+
+On the 9700X over eight placements against the run of `#define` lines above, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-xlists-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.96 M | 44.61 M | -0.8% | -0.57% |
+| `raddbg_server_main.c` | 50.70 M | 50.45 M | -0.5% | -0.52% |
+| `radbin_main.c` | 80.54 M | 80.01 M | -0.7% | -1.37% |
+| `lnk.c` | 98.37 M | 97.89 M | -0.5% | -0.80% |
+| `raddbg_main.c` | 293.98 M | 293.63 M | -0.1% | -0.43% |
+| the five | 568.55 M | 566.59 M | -0.34% | |
+| `sqlite3.c` | 67.56 M | 67.36 M | -0.30% | -0.37% |
+
+The five units' time went from 117.24 ms to 116.87 ms.
+
+test-tape's program "X-macro lists the engine reads, and names pasted" has entries of names and numbers, an argument
+in parentheses, more than 16 tokens, a variadic X, an argument that is a macro's name, names of 62, 63 and 64 bytes
+pasted, pastes that make keywords and pastes of them, an entry a `)` follows (in a list in parentheses, whose X has
+tokens after its last parameter), and an X of no parameters, with clang's result. The X-macro lists' fuzzer of #3950
+(`lists_fuzz.py`, 16,000 units), the invocations' of #3952 (`invoke_fuzz.py`, 4,500) and the lazy lines' above
+(`lazy_fuzz2.py`, 2,000) found none different from the compiler before, each with `-w` and without, over this build
+and the two masked readings. Faults planted in the paste
+(the right name copied at the left's length) and in the copy (a made token dropped) each fail test-tape; so did three
+in the masked readings, and a fourth there (the entry's end taken from the last `)` of the 16 tokens) only once the
+program's X had tokens after its last parameter: before, the `)` taken into the argument stood where the X's own would
+have.
+
+### `#if` lines of simple terms (#3743)
+
+An `#if` or `#elif` line was lexed, its tokens expanded by the engine and evaluated: 1,755 to 2,846 instructions a line,
+single-stepped in gdb in `raddbg_server_main.c`, which reads 1,743 of them. Most of a header's are some terms joined
+by `||` and `&&`, each a name, an integer or `defined NAME`, with `!` before it and a comparison after it
+(`defined(__linux__) || defined(__gnu_linux__)`, `OS_WINDOWS`, `_MSC_VER >= 1920`, `0`): of the 1,485 such lines in
+the files `raddbg_server_main.c` includes, about 60%. `front_condition_simple` reads such a line straight from the
+text:
+
+- a name that is no macro is 0, a macro whose body is one integer is that integer (a lazy one's line is read, as the
+  expansion would read it), and `defined NAME` or `defined (NAME)` is whether NAME is a macro;
+- integers are decimal, hexadecimal or octal with C's suffixes, no more than `INT64_MAX`, so that no conversion changes
+  a comparison of two of them; `!` makes 0 or 1 of its operand, and binds before the comparison;
+- anything else is the full path's, with nothing read: another operator, a parenthesis, a comment, a splice, a
+  keyword (C23's `true` among them), a builtin, a function-like macro, a macro of another body, a number of another
+  form.
+
+The same lines run 282 to 691 instructions. On the 9700X over eight placements against the X-macro list above, every
+object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-conditions-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.87 M | 44.68 M | -0.4% | -0.85% |
+| `raddbg_server_main.c` | 50.81 M | 50.48 M | -0.6% | -0.81% |
+| `radbin_main.c` | 80.02 M | 79.81 M | -0.3% | -0.52% |
+| `lnk.c` | 99.01 M | 98.76 M | -0.3% | -0.53% |
+| `raddbg_main.c` | 294.26 M | 294.00 M | -0.1% | -0.14% |
+| the five | 568.97 M | 567.73 M | -0.22% | |
+| `sqlite3.c` | 67.07 M | 66.32 M | -1.1% | -1.20% |
+
+test-tape's lazy unit "conditions read straight from their lines" has every shape the simple reading takes (`defined`
+with and without parentheses, `!` and `!!`, names that are no macro, macros of one integer of each form and lazy ones,
+each comparison at equality, `INT64_MAX` both ways, `||` and `&&` together, an `#elif` chain) and, next to them, the
+lines the full path reads, with clang's result; "a condition with an octal number's digit 8" must leave. A fuzzer of
+random conditions (`conds_fuzz.py`: those shapes and near misses, other operators, comments, splices, suffixes too
+long or mixed, numbers too big, keywords, builtins, function-like macros, in the unit's file and in a system header)
+found eight units different from the compiler before: `!!x > 1` had made `x` of `!!x`, where `!` makes 0 or 1. Fixed,
+it found none of 20,000. Five faults planted in the reading each fail test-tape: `&&` read as `||`, `!` applied after
+the comparison, a name that is no macro read as 1, a digit past an octal number's taken, and `>=` evaluated as `>`.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
