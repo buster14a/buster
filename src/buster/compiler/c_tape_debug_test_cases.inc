@@ -138,6 +138,24 @@
           "rows of run: 19 20^ 21 22 23 25 26 23 28 29 30\n",
     },
     {
+        .name = "a final void return and its closing brace keep their own lines",
+        .own_lines = true,
+        .expected = 11,
+        .source =
+          "static void done(void)\n"
+          "{\n"
+          "    return;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    done();\n"
+          "    return 11;\n"
+          "}\n",
+        .seen =
+          "rows of done: 2 3^ 4\n"
+          "rows of run: 6 7^ 8 9\n",
+    },
+    {
         .name = "types: typedefs, qualifiers, an enum, bit-fields, an anonymous union, arrays, a function's pointer",
         .own_lines = true,
         .expected = 44,

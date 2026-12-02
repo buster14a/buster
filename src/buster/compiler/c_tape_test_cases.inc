@@ -2665,6 +2665,38 @@
           "}\n",
     },
     {
+        .name = "a final long double return and a conditional return from main",
+        .argument = 5,
+        .expected = INT64_C(77),
+        .source =
+          "static int enabled;\n"
+          "int main(void)\n"
+          "{\n"
+          "    if (enabled)\n"
+          "        return 7;\n"
+          "}\n"
+          "static long double magnitude(long x)\n"
+          "{\n"
+          "    if (x < 0)\n"
+          "    {\n"
+          "        return (long double)-x;\n"
+          "    }\n"
+          "    return (long double)x + 0.5L;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    enabled = 0;\n"
+          "    long result = main();\n"
+          "    enabled = 1;\n"
+          "    result += main();\n"
+          "    for (long i = 0; i < 16; ++i)\n"
+          "    {\n"
+          "        result += (long)magnitude(i - x);\n"
+          "    }\n"
+          "    return result;\n"
+          "}\n",
+    },
+    {
         .name = "long double: arguments on the stack, results on the x87 stack, variable arguments",
         .argument = 5,
         .expected = INT64_C(-506561731942268889),
