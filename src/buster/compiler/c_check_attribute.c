@@ -6935,7 +6935,7 @@ static void check_input_attribute_operand_order(CheckInputReader* reader, uint32
 // A successful no-op leaves cursor unchanged. Failure retains the first exact diagnostic range and never consumes
 // a non-attribute token. The caller can report the specific message alongside its ordinary declaration failure.
 static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes,
-                                             bool type_specifiers, bool read_expressions)
+                                             bool type_specifiers, bool read_expressions, bool declaration_handlers)
 {
     const Parser* parser = reader->parser;
     const uint32_t warning_begin = reader->warning_events.count;
@@ -7158,8 +7158,10 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
                                         parse_source_index(&parser->tokens, i) : BUSTER_PP_NONE;
                 const PPTokens* pp = reader->pp != NULL ? &reader->pp->output : NULL;
                 const bool inserted = pp != NULL && source < pp->count && pp->kinds[source] != C_TOKEN_SEMI;
+                // Only a declaration's consumer can clear a list's pending reports. Other subjects complete at the
+                // group's close, leaving the pending cursor available for subsequent declarations.
                 check_input_attribute_operand_order(reader, gnu_reports, gnu_reports_end, gnu_close,
-                                                    read_expressions && !reader->statement_attributes && !inserted);
+                                                    declaration_handlers && valid && !inserted);
             }
             gnu_later_operands = false;
             gnu_close = 0;
@@ -7181,7 +7183,7 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
 
 static bool check_input_attributes(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes)
 {
-    return check_input_attributes_in_place(reader, cursor, end, attributes, false, false);
+    return check_input_attributes_in_place(reader, cursor, end, attributes, false, false, false);
 }
 
 // A mode's name without a keyword's underscores, and the count of its vector prefix (V, a power of two that fits in 64 bits,
