@@ -1245,6 +1245,11 @@ static inline bool fast_cc_literal_plain(const FastCCState* cc, uint32_t literal
     return ((cc->pp->lit_coded[literal >> 6] >> (literal & 63u)) & 1u) == 0;
 }
 
+static inline bool fast_cc_unevaluated_literal(const FastCCState* cc, uint32_t literal)
+{
+    return fast_cc_literal_plain(cc, literal) && (cc->pp->lit_slices[literal].escaped & BUSTER_FLIT_GNU_ESCAPE) == 0;
+}
+
 // Skip or parse __attribute__((...)) sequence
 static __attribute__((noinline)) void fast_cc_parse_attributes_full(FastCCState* cc, FastAttrInfo* attr)
 {
@@ -1392,7 +1397,7 @@ static __attribute__((noinline)) void fast_cc_parse_attributes_full(FastCCState*
                     // pipeline's error or warning (#3595).
                     uint8_t visibility = UINT8_MAX;
                     if (has_args && fast_cc_peek_at(cc, 1u) == FTOK_STR_LIT && fast_cc_peek_at(cc, 2u) == FTOK_RPAREN &&
-                        fast_cc_literal_plain(cc, cc->td[cc->pos + 1u]))
+                        fast_cc_unevaluated_literal(cc, cc->td[cc->pos + 1u]))
                     {
                         const FastLitSlice sl = cc->pp->lit_slices[cc->td[cc->pos + 1u]];
                         const char* vs = cc->pp->lit_bytes + sl.offset;
@@ -1415,7 +1420,7 @@ static __attribute__((noinline)) void fast_cc_parse_attributes_full(FastCCState*
                     // alias("name"), a single literal spelled as its bytes (#3595); the declaration that has it is
                     // fast_cc_compile_unit's to take, and cc->alias_attributes counts it so that no other place can (#3592).
                     bool named = has_args && fast_cc_peek_at(cc, 1u) == FTOK_STR_LIT && fast_cc_peek_at(cc, 2u) == FTOK_RPAREN &&
-                                 fast_cc_literal_plain(cc, cc->td[cc->pos + 1u]);
+                                 fast_cc_unevaluated_literal(cc, cc->td[cc->pos + 1u]);
                     if (named)
                     {
                         // Any bytes: one that names no declared function or object leaves at fast_cc_alias_targets.
@@ -1437,7 +1442,8 @@ static __attribute__((noinline)) void fast_cc_parse_attributes_full(FastCCState*
                     attr->deprecated = 1u;
                     if (has_args)
                     {
-                        if (fast_cc_peek_at(cc, 1u) != FTOK_STR_LIT || fast_cc_peek_at(cc, 2u) != FTOK_RPAREN)
+                        if (fast_cc_peek_at(cc, 1u) != FTOK_STR_LIT || fast_cc_peek_at(cc, 2u) != FTOK_RPAREN ||
+                            !fast_cc_unevaluated_literal(cc, cc->td[cc->pos + 1u]))
                         {
                             fast_cc_bail(cc, "deprecated attribute's argument");
                             break;
@@ -3558,7 +3564,11 @@ static void fast_cc_static_assert(FastCCState* cc)
     {
         cc->pos += 1u;
         ok = fast_cc_peek(cc) == FTOK_STR_LIT;
-        while (ok && fast_cc_peek(cc) == FTOK_STR_LIT) { cc->pos += 1u; }
+        while (ok && fast_cc_peek(cc) == FTOK_STR_LIT)
+        {
+            ok = fast_cc_unevaluated_literal(cc, fast_cc_data(cc));
+            cc->pos += 1u;
+        }
     }
     ok = ok && fast_cc_peek(cc) == FTOK_RPAREN && fast_cc_peek_at(cc, 1u) == FTOK_SEMI;
     if (ok)
