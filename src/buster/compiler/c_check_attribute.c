@@ -357,6 +357,7 @@ struct CheckInputAttribute
     // malloc uses constant_argument and value for its optional deallocator parameter index.
     bool constant_argument;
     uint32_t constants;
+    // assume_aligned uses bit 0 for the handler's maximum-alignment warning.
     uint32_t wide;
     // A counted_by family's top-level `,` (#1842), where clang's parser expects the argument's `)`, or 0: the argument ends
     // there, and the member's check gives the "expected ')'" (check_input_counted_by_member). (In the hole before the
@@ -1078,6 +1079,7 @@ typedef enum CheckAttributeArgumentError
     CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER,
     // A suppress argument tail that leaves a GNU attribute's outer `)` as a declaration's first token (#2332).
     CHECK_ARGUMENT_EXPECTED_DECLARATOR,
+    CHECK_ARGUMENT_ASSUME_ALIGNED_INTEGER,
     CHECK_ARGUMENT_COUNT,
 } CheckAttributeArgumentError;
 
@@ -1230,8 +1232,7 @@ static bool check_input_attribute_constant_error(CheckInputReader* reader, Check
     {
         check_input_attribute_argument_error(reader, attributes, attribute, first, CHECK_ARGUMENT_ALIGNAS_INTEGER_CONSTANT, 0);
     }
-    else if (kind == CHECK_ATTRIBUTE_REGPARM || kind == CHECK_ATTRIBUTE_CONSTRUCTOR || kind == CHECK_ATTRIBUTE_DESTRUCTOR ||
-             (kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED && argument == 0))
+    else if (kind == CHECK_ATTRIBUTE_REGPARM || kind == CHECK_ATTRIBUTE_CONSTRUCTOR || kind == CHECK_ATTRIBUTE_DESTRUCTOR)
     {
         check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, CHECK_ARGUMENT_AN_INTEGER_CONSTANT, 0);
     }
@@ -1241,8 +1242,17 @@ static bool check_input_attribute_constant_error(CheckInputReader* reader, Check
         check_input_attribute_argument_error(reader, attributes, attribute, attribute->first,
                                              attribute->neon != 0 ? CHECK_ARGUMENT_AN_INTEGER_CONSTANT : CHECK_ARGUMENT_EXT_VECTOR_INTEGER, 0);
     }
+    else if (kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED)
+    {
+        check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, CHECK_ARGUMENT_ASSUME_ALIGNED_INTEGER,
+                                             attribute->argument_count == 1 ? 0 : argument + 1);
+        if (reader->output->report_count == before + 1)
+        {
+            reader->output->reports[before].attribute_argument_range = (CheckInputTokenRange){ first, end };
+        }
+    }
     else if (kind == CHECK_ATTRIBUTE_ALLOC_ALIGN || kind == CHECK_ATTRIBUTE_FORMAT_ARG || kind == CHECK_ATTRIBUTE_NONNULL || kind == CHECK_ATTRIBUTE_SENTINEL ||
-             kind == CHECK_ATTRIBUTE_ALLOC_SIZE || kind == CHECK_ATTRIBUTE_FORMAT || kind == CHECK_ATTRIBUTE_FORMAT_MATCHES || kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED)
+             kind == CHECK_ATTRIBUTE_ALLOC_SIZE || kind == CHECK_ATTRIBUTE_FORMAT || kind == CHECK_ATTRIBUTE_FORMAT_MATCHES)
     {
         check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, CHECK_ARGUMENT_PARAMETER_INTEGER, argument + 1);
         const bool format = kind == CHECK_ATTRIBUTE_FORMAT_ARG || kind == CHECK_ATTRIBUTE_FORMAT || kind == CHECK_ATTRIBUTE_FORMAT_MATCHES;
@@ -3047,16 +3057,10 @@ static bool check_input_attribute_argument_value(CheckInputReader* reader, Check
         {
             // nonnull's, alloc_size's and format's parameter indices are any integers here: the function's check refuses one
             // of no parameter with clang's "parameter N is out of bounds" (check_input_attribute_function; format's as
-            // clang's checkUInt32Argument reads a negative int, its 32 bits unsigned). assume_aligned's offset is any
-            // integer, as clang's AddAssumeAlignedAttr keeps it.
+            // clang's checkUInt32Argument reads a negative int, its 32 bits unsigned).
             const bool index_kind = attribute->kind == CHECK_ATTRIBUTE_NONNULL || attribute->kind == CHECK_ATTRIBUTE_ALLOC_SIZE || attribute->kind == CHECK_ATTRIBUTE_FORMAT ||
-                                    attribute->kind == CHECK_ATTRIBUTE_FORMAT_MATCHES ||
-                                    (attribute->kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED && argument == 1);
+                                    attribute->kind == CHECK_ATTRIBUTE_FORMAT_MATCHES;
             valid = index_kind || (value >= 0 && value <= UINT32_MAX);
-            if (valid && attribute->kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED && argument == 0)
-            {
-                valid = value != 0 && ((uint64_t)value & ((uint64_t)value - 1)) == 0;
-            }
             if (valid && attribute->kind == CHECK_ATTRIBUTE_SENTINEL && argument == 1)
             {
                 valid = value <= 1;
@@ -3077,10 +3081,6 @@ static bool check_input_attribute_argument_value(CheckInputReader* reader, Check
             attribute->argument_values[argument] = value;
             attribute->value = argument == 0 ? value : attribute->value;
             attribute->resolved |= argument + 1 == attribute->argument_count || (attribute->kind == CHECK_ATTRIBUTE_FORMAT_MATCHES && argument == 1);
-        }
-        else if (attributes->error == CHECK_ATTRIBUTE_ERROR_NONE && !reader->output->resource && attribute->kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED && argument == 0)
-        {
-            check_input_attribute_alignment_power(reader, attributes, attribute);
         }
         else if (attributes->error == CHECK_ATTRIBUTE_ERROR_NONE && !reader->output->resource && attribute->kind == CHECK_ATTRIBUTE_SENTINEL)
         {
@@ -11696,6 +11696,8 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
         const bool kept = valid && !attribute->ignored && !attribute->subject_ignored && !attribute->keyword;
         const TypeId assumed_function = kept && attribute->kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED && (subjects & BUSTER_CHECK_SUBJECT_FUNCTION) != 0 ?
                                        type_strip_aligned(reader->types, type) : 0;
+        const bool assumed_pointer = assumed_function != 0 &&
+                                     type_kind(reader->types, type_strip_aligned(reader->types, type_return(reader->types, assumed_function))) == BUSTER_TYPE_KIND_POINTER;
         // Layout handlers reject the opposite kind on this declaration, but permit both across redeclarations.
         // Remember each first local attribute once: repeated identical attributes must not rescan the whole prefix.
         const bool microsoft = kept && attribute->kind == CHECK_ATTRIBUTE_MS_STRUCT && attribute->first >= begin;
@@ -11704,6 +11706,22 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
                                    kept ? check_input_attribute_excluding(reader, attributes, i - 1) : UINT32_MAX;
         microsoft_layout = microsoft && microsoft_layout == UINT32_MAX ? i - 1 : microsoft_layout;
         ordinary_layout = ordinary && ordinary_layout == UINT32_MAX ? i - 1 : ordinary_layout;
+        // A valid alignment's limit warning precedes any deferred offset error.
+        if (assumed_pointer && excluding == UINT32_MAX && attribute->count_check == BUSTER_CHECK_COUNT_NONE && (attribute->wide & 1u) != 0)
+        {
+            const CheckWarningEvent event = {
+                .id = CHECK_WARNING_ID_ASSUME_ALIGNED_LIMIT,
+                .kind = CHECK_WARNING_EVENT_ASSUME_ALIGNED_LIMIT,
+                .token = attribute->first,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                .completion = attribute->first,
+                .range_begin = attribute->first,
+                .range_end = attribute->end,
+                .payload.token = BUSTER_CHECK_WARNING_NO_SOURCE,
+            };
+            check_input_warning_event(reader, &event, NULL, 0);
+        }
         if (excluding != UINT32_MAX)
         {
             const uint32_t before = reader->output->report_count;
@@ -11741,8 +11759,7 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
         {
             valid = check_input_attribute_malloc(reader, attributes, attribute, type, begin, name);
         }
-        else if (assumed_function != 0 &&
-                 type_kind(reader->types, type_strip_aligned(reader->types, type_return(reader->types, assumed_function))) != BUSTER_TYPE_KIND_POINTER)
+        else if (assumed_function != 0 && !assumed_pointer)
         {
             // The function subject must be accepted before its result is checked, and the result precedes deferred
             // argument errors. Each declarator sharing a prefix gets its own handler outcome.
