@@ -7694,22 +7694,16 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const CBuiltinLibraryNamed library_named = (report->detail & 0xffu) == CHECK_ARGUMENT_BUILTIN_TYPES ? check_driver_library_named(pp, types, input, scratch) :
                                                                                                                      (CBuiltinLibraryNamed){ 0 };
                             check_driver_attribute_argument(parser, pp, report->attribute, report->detail, report->value, literal, &library_named, text, sizeof(text));
-                            const bool tag_query = report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF &&
-                                                   located + 1 < report->subject && report->subject <= count;
-                            const bool array_bound = (argument_error == CHECK_ARGUMENT_EXPRESSION_ARRAY_NEGATIVE || argument_error == CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER) &&
-                                                     located < report->subject && report->subject <= count;
-                            if (report->message == CHECK_INPUT_CONSTANT_EXPRESSION && argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF &&
-                                report->subject > located && report->subject <= count)
+                            const bool ranged = located < report->subject && report->subject <= count;
+                            const bool query = ranged && argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF;
+                            const bool type_query = query && located + 1 < report->subject &&
+                                                    (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT || parser->tokens.kinds[located] == PARSE_KIND_SIZEOF);
+                            const bool array_bound = ranged &&
+                                (argument_error == CHECK_ARGUMENT_EXPRESSION_ARRAY_NEGATIVE || argument_error == CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER);
+                            if (type_query || (query && report->message == CHECK_INPUT_CONSTANT_EXPRESSION) || array_bound)
                             {
-                                pp_diagnostic_range_tokens(pp, source, parse_source_index(&parser->tokens, report->subject - 1));
-                            }
-                            else if (tag_query)
-                            {
-                                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, located + 1), parse_source_index(&parser->tokens, report->subject - 1));
-                            }
-                            else if (array_bound)
-                            {
-                                pp_diagnostic_range_tokens(pp, source, parse_source_index(&parser->tokens, report->subject - 1));
+                                const uint32_t range = type_query ? parse_source_index(&parser->tokens, located + 1) : source;
+                                pp_diagnostic_range_tokens(pp, range, parse_source_index(&parser->tokens, report->subject - 1));
                             }
                             const bool tag_kind = argument_error == CHECK_ARGUMENT_EXPRESSION_TAG_KIND;
                             if (tag_kind)
@@ -7803,7 +7797,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 // Keep the macro argument note for a query or a bound with a highlighted range.
                                 // The attached declaration and subsequent diagnostics have their own locations.
                                 const bool spans = pp->diagnostic_spans;
-                                pp->diagnostic_spans |= tag_query || array_bound;
+                                pp->diagnostic_spans |= type_query || array_bound;
                                 pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, matched ? 1u : 0u, "%s", text);
                                 pp->diagnostic_spans = spans;
                             }

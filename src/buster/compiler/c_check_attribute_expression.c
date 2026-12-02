@@ -99,12 +99,16 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
         result.token = call_close;
     }
     const uint32_t operand = grouped ? parser->tree.parents[token + 1] : 0;
+    result.spelling = operand > token && operand < count ? operand : 0;
     if (array_operand)
     {
         result.token = token + 1;
-        result.operand_end = operand > token && operand < count ? operand + 1 : token + 2;
+        result.operand_end = result.spelling != 0 ? result.spelling + 1 : token + 2;
     }
-    result.spelling = operand > token && operand < count ? operand : 0;
+    else if (type_operand && result.spelling != 0)
+    {
+        result.operand_end = result.spelling + 1;
+    }
     if ((size && (record || kind == BUSTER_TYPE_KIND_ENUM)) || arithmetic)
     {
         result.note_token = check_constant_failure_tag(reader, arithmetic ? pointee : type);
@@ -179,7 +183,7 @@ static void check_input_constant_failure_report(CheckInputReader* reader, const 
         report->value = mapped.value;
         report->subject = mapped.operand_end;
         report->type_spelling = check_input_typedef_spelling(reader->output, parser, mapped.spelling != 0 ? mapped.spelling : first);
-        if (mapped.operand_end != 0)
+        if (mapped.operand_end != 0 && mapped.token != failure->token)
         {
             uint32_t operand = mapped.token;
             uint32_t end = mapped.operand_end;

@@ -5420,10 +5420,10 @@ take clang's words and places:
   "invalid application of 'sizeof' to an incomplete type 'struct T'" with
   the tag's note ('alignof' for `_Alignof` and `alignof`, '__alignof' for
   GNU's, as clang names the keyword of a type's operand in parentheses,
-  #1447; an expression's, which clang reports at the operand, keeps 'sizeof'
-  at the keyword), a call's "too many arguments" (at the first extra
-  argument) or "too few", with the function's note, and "invalid operands to
-  binary expression". Other failures keep the generic error. A bound's
+  #1447). A type-name query places the error at the keyword and highlights
+  the parenthesized operand using the parser's matching closer. A call's "too many arguments" (at the first extra
+  argument) or "too few" includes the function's note. A binary operand
+  mismatch is "invalid operands to binary expression". Other failures keep the generic error. A bound's
   failure before its first undeclared name is reported with it, in source
   order.
 - **Statement checks in clang's words** (#2406): a `case` or a `default`
