@@ -53,6 +53,9 @@ ranges-vector-logical-no-carets	ranges-vector-logical.c	-	-std=gnu17 -fsyntax-on
 ranges-vector-logical-object	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector logical diagnostics and later errors in object mode
 ranges-vector-logical-valid	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible extended vectors and scalar logical operands
 ranges-literals	ranges-literals.c	-	-fsyntax-only	an escape sequence's characters in a literal
+rejected-array-element-types	rejected-array-element-types.c	-	-std=gnu23 -fsyntax-only	an incompatible element leaves an array incomplete for later queries and redeclarations
+rejected-array-element-types-object	rejected-array-element-types.c	-	-std=gnu17 -c -o /dev/null	incompatible array element ranges and subsequent diagnostics in object mode
+rejected-array-element-types-valid	rejected-array-element-types.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	valid record and scalar arrays keep their deduced extents
 attribute-allocation-result	attribute-allocation-result.c	-	-std=gnu23 -fsyntax-only	alignment contracts highlight their attribute and written function result
 attribute-allocation-result-object	attribute-allocation-result.c	-	-std=gnu17 -c -o /dev/null	alignment diagnostic ranges and macro expansion notes in object mode
 overflowing-escape-ranges	overflowing-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete out-of-range spellings in evaluated and unevaluated strings

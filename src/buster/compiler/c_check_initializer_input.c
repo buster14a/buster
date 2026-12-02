@@ -292,6 +292,7 @@ struct CheckInitDiagnostic
     uint32_t failed_declaration;
     uint32_t token;
     uint32_t completion;
+    uint32_t expression_end;
     uint32_t warning_count;
     uint32_t warning_token;
 };
@@ -1007,6 +1008,7 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
                 result->failed_declaration = first->failed_declaration;
                 result->token = first->token;
                 result->completion = first->completion;
+                result->expression_end = first->expression_end;
             }
             const bool retained = !accepted || check_init_object_retain(&objects, input, stream, parser, types, declaration, &plan, true, output, scratch);
             if (plan.warning_count != 0)
@@ -1030,6 +1032,7 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
                 result->failed_declaration = declaration;
                 result->token = plan.failed_token;
                 result->completion = end;
+                result->expression_end = 0;
             }
             const bool conversion_kept = plan.failed_source != 0 && plan.failed_token < input->token_count && failed_tokens[plan.failed_token] != 0;
             if (valid && !accepted && plan.status != CHECK_INIT_CHECK_FAILED && !conversion_kept)

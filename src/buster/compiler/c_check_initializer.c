@@ -68,6 +68,7 @@ struct CheckInitFailure
     uint32_t failed_declaration;
     uint32_t token;
     uint32_t completion;
+    uint32_t expression_end;
 };
 
 typedef struct CheckInitFailureSink CheckInitFailureSink;
@@ -382,6 +383,7 @@ struct CheckInitWalker
     uint64_t flexible_offset;
     uint64_t flexible_extent;
     bool infer;
+    bool infer_incompatible;
     bool static_storage;
     bool defer_constants;
     bool flexible_storage;
@@ -510,7 +512,8 @@ static bool check_init_recoverable_conversion(const TypeTable* types, const Chec
 
 // A subobject's conversion that failed (#147): CHECK_INIT_INVALID at `token` (or its resource failure), its target `type` and
 // its source `node` kept where it is the first failure and an incompatible conversion, for clang's words of it.
-static void check_init_fail_conversion(CheckInitWalker* walker, CheckDiagnostic diagnostic, uint32_t token, TypeId type, uint32_t node, uint64_t offset)
+static void check_init_fail_conversion(CheckInitWalker* walker, CheckDiagnostic diagnostic, uint32_t token, TypeId type, uint32_t node,
+                                       uint64_t offset, uint32_t expression_end)
 {
     CheckInitFailureSink* failures = walker->failures;
     const bool recover = failures != NULL && walker->result->status == CHECK_INIT_OK && diagnostic == CHECK_DIAG_INCOMPATIBLE;
@@ -525,6 +528,7 @@ static void check_init_fail_conversion(CheckInitWalker* walker, CheckDiagnostic 
             .failed_declaration = failures->declaration,
             .token = token,
             .completion = failures->completion,
+            .expression_end = expression_end,
         };
         if (!walker->recovered)
         {
@@ -2866,6 +2870,54 @@ static TypeId check_init_root_type(CheckInitWalker* walker, uint32_t begin, uint
     return result;
 }
 
+// The exact record kind is enough to rule out conversion to a non-record subobject. Arithmetic and pointer
+// types from the inference walk are only approximations, so leave their conversions to the checked graph.
+static bool check_init_infer_incompatible(CheckInitWalker* walker, uint8_t destination, uint32_t begin, uint32_t end)
+{
+    bool incompatible = false;
+    if (walker->expression_types != NULL && walker->types->tags.count != 0 &&
+        destination != BUSTER_TYPE_KIND_STRUCT && destination != BUSTER_TYPE_KIND_UNION && !type_kind_is_array(destination))
+    {
+        const Parser* parser = walker->parser;
+        const bool single = end == begin + 1;
+        TypeId source = single ? walker->expression_types[begin] : 0;
+        uint32_t root = end - 1;
+        // Most roots are the final token or its parent. The root's role only filters candidates;
+        // check_init_root_type still verifies the expression and follows its type.
+        const uint32_t parent = parser->tree.parents[root];
+        root = begin <= parent && parent < end ? parent : root;
+        const uint32_t outer = parser->tree.parents[root];
+        if (!single && begin <= outer && outer < end)
+        {
+            root = BUSTER_CHECK_NONE;
+            for (uint32_t first = begin; first < end && root == BUSTER_CHECK_NONE;)
+            {
+                const uint32_t width = end - first < 16 ? end - first : 16;
+                const __mmask16 live = (__mmask16)((1u << width) - 1u);
+                const __m512i parents = _mm512_maskz_loadu_epi32(live, parser->tree.parents + first);
+                const __mmask16 outside = _mm512_mask_cmplt_epu32_mask(live, parents, _mm512_set1_epi32((int)begin)) |
+                                           _mm512_mask_cmpge_epu32_mask(live, parents, _mm512_set1_epi32((int)end));
+                root = outside != 0 ? first + (uint32_t)__builtin_ctz((uint32_t)outside) : root;
+                first += width;
+            }
+        }
+        if (!single && root != BUSTER_CHECK_NONE)
+        {
+            const uint8_t role = parser->tree.roles[root];
+            const bool possible = role == PARSE_ROLE_CLOSE_COMPOUND_BODY || role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_CLOSE_GROUP ||
+                                  role == PARSE_ROLE_CLOSE_TERNARY || role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_SUBSCRIPT ||
+                                  role == PARSE_ROLE_MEMBER_OPERATOR || (role == PARSE_ROLE_PREFIX && parser->tokens.kinds[root] == PARSE_KIND_STAR);
+            if (possible)
+            {
+                source = check_init_root_type(walker, begin, end);
+            }
+        }
+        const uint8_t kind = source != 0 ? type_kind(walker->types, type_conversion_operand(walker->types, source)) : BUSTER_TYPE_KIND_NONE;
+        incompatible = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
+    }
+    return incompatible;
+}
+
 static bool check_init_whole(CheckInitWalker* walker, const CheckInitSelection* selected, uint32_t begin, uint32_t end,
                              uint32_t node, const CheckInitString* string)
 {
@@ -2981,7 +3033,7 @@ static void check_init_vector_value(CheckInitWalker* walker, const CheckInitSele
         check_action_scalar(walker->types, &action, &converted);
         if (converted.diagnostic != CHECK_DIAG_NONE)
         {
-            check_init_fail_conversion(walker, converted.diagnostic, token, element, source_node, selected->offset);
+            check_init_fail_conversion(walker, converted.diagnostic, token, element, source_node, selected->offset, 0);
         }
         else if (walker->static_storage && !check_value_evaluated_constant(&converted.value))
         {
@@ -3021,7 +3073,7 @@ static void check_init_vector_value(CheckInitWalker* walker, const CheckInitSele
         check_action_scalar(walker->types, &action, &converted);
         if (converted.diagnostic != CHECK_DIAG_NONE)
         {
-            check_init_fail_conversion(walker, converted.diagnostic, token, destination, node, selected->offset);
+            check_init_fail_conversion(walker, converted.diagnostic, token, destination, node, selected->offset, 0);
         }
         else if (walker->static_storage)
         {
@@ -3256,6 +3308,11 @@ static void check_init_value(CheckInitWalker* walker, const CheckInitSelection* 
     }
     const TypeId type = type_strip_aligned(walker->types, selected->type);
     const uint8_t kind = type_kind(walker->types, type);
+    if (walker->infer && walker->incomplete != 0 && !walker->infer_incompatible && string == NULL &&
+        (end - token > 1 || walker->parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER))
+    {
+        walker->infer_incompatible = check_init_infer_incompatible(walker, kind, token, end);
+    }
     if (!walker->infer && string != 0 && (kind == BUSTER_TYPE_KIND_ARRAY || kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY))
     {
         const TypeId element = type_unqualified(type_strip_aligned(walker->types, type_element(walker->types, type)));
@@ -3406,7 +3463,9 @@ static void check_init_value(CheckInitWalker* walker, const CheckInitSelection* 
             }
             if (converted.diagnostic != CHECK_DIAG_NONE)
             {
-                check_init_fail_conversion(walker, converted.diagnostic, token, destination, node, selected->offset);
+                const uint8_t source_kind = type_kind(walker->types, type_conversion_operand(walker->types, action.operands[0].type));
+                const bool record = source_kind == BUSTER_TYPE_KIND_STRUCT || source_kind == BUSTER_TYPE_KIND_UNION;
+                check_init_fail_conversion(walker, converted.diagnostic, token, destination, node, selected->offset, record ? end : 0);
             }
             else if (walker->static_storage && !walker->defer_constants &&
                      !check_value_static_initializer(&converted.value, selected->width != 0))
@@ -3789,7 +3848,9 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
     {
         check_init_fail(walker, CHECK_INIT_INVALID, end);
     }
-    if (walker->result->status == CHECK_INIT_OK && walker->incomplete != 0)
+    // An incompatible inferred value stays in the initializer for the checked walk's diagnostic. Its list
+    // supplies no extent to the declaration walk or later uses.
+    if (walker->result->status == CHECK_INIT_OK && walker->incomplete != 0 && !walker->infer_incompatible)
     {
         TypeId completed = type_array(walker->types, type_element(walker->types, walker->incomplete), walker->extent);
         if (completed == 0)

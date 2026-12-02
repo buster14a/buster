@@ -7005,6 +7005,9 @@ The later phases are left:
   initializer operand has no binding or possible typo correction. A
   subsequent redeclaration can supply its bound, and an enumerator's
   `sizeof` sees the incomplete type, diagnoses its operand and continues.
+  The same extent walk leaves the array incomplete when a known record value
+  cannot initialize the non-record subobject it selects. The checked walk
+  reports the incompatible conversion with the operand's source range.
   An earlier complete bound, a successfully corrected name or the valid
   final value of a statement expression keeps the completed type. An
   initializer that is no list, which the reader
