@@ -12048,7 +12048,7 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
             // clang goes on with the declaration.
             reader->cpu_dispatch = true;
             reader->output->cpu_dispatch = true;
-            check_input_cpu_dispatch_options(reader, attribute);
+            valid = check_input_cpu_dispatch_options(reader, attribute);
         }
         else if (kind == CHECK_ATTRIBUTE_NO_BUILTIN)
         {

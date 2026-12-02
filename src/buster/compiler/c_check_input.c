@@ -14615,7 +14615,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     const bool main_function = !reader->pp->options.freestanding && intern_length(reader->pp->table, identifier) == 4 &&
                                                memcmp(intern_bytes(reader->pp->table, identifier), "main", 4) == 0;
                     check_input_cpu_dispatch_declaration(reader, attributes, name, type, previous_handle, is_inline, is_static, main_function,
-                                                         kind == PARSE_KIND_L_BRACE ? i : BUSTER_CHECK_NONE);
+                                                         kind == PARSE_KIND_L_BRACE ? i : BUSTER_CHECK_NONE, attribute_completion);
                 }
                 if (reader->target_versions && reader->output->multiversion_report_count == multiversion_reports)
                 {
