@@ -132,6 +132,10 @@ through `testfixture` (below).
   - **Every row (pull requests and main pushes too):** `correctness.tests`
     runs it with `tests/sqlite/testfixture-subset.txt`, the 1,215 scripts
     that took under 100 ms each in Tier 0's full run, about a minute in all.
+    The fixture uses a private directory under `/tmp` because SQLite's
+    `dbstatus.test` checks pager allocation sizes that depend on the absolute
+    database path. Native campaign checkouts include the request digest in
+    their path.
   - **Nightly and dispatched runs:** `hosted-correctness.yml`'s `sqlite-full`
     job runs the whole permutation by a compiler it builds for its own drawn
     AVX-512 runner (`drawn.yml`'s `sqlite-full` row, #2924), beside the native
