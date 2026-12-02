@@ -666,6 +666,26 @@
           "}\n",
     },
     {
+        .name = "reused label names in different function orders",
+        .argument = 5,
+        .expected = 120,
+        .source =
+          "static long first(long x)\n"
+          "{\n"
+          "    goto begin;\n"
+          "end: return x + 7;\n"
+          "begin: x *= 3; goto end;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    static void *const targets[] = { &&end, &&begin };\n"
+          "    x = first(x); goto *targets[1];\n"
+          "extra: return x;\n"
+          "begin: x += 2; goto *targets[0];\n"
+          "end: x *= 5; goto extra;\n"
+          "}\n",
+    },
+    {
         .name = "arrays and pointers",
         .argument = 5,
         .expected = INT64_C(642643),

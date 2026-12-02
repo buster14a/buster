@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 114 small programs, each a `long run(long)`, are compiled by
+- **Programs.** Small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -156,7 +156,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   One is GNU C's labels as values: a static table of labels' addresses and one
   that isn't constant, a forward and a backward label's address in code, and
   computed gotos whose operand is a conditional, a sum, a comma and an
-  assignment (the whole expression after the `*`). One is Lua's headers'
+  assignment (the whole expression after the `*`). A second program reuses
+  label spellings in different orders across functions and jumps through a
+  static address table in the second function. One is Lua's headers'
   ways: a function of `internal` visibility, and `__extension__` after a
   parenthesis and after `sizeof(`, where a type name could start.
   One is inline assembly as musl's headers have it: system calls of no,
