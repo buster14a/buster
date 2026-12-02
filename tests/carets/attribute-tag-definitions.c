@@ -30,3 +30,7 @@ int macro MODE(sizeof(struct Macro { int member; }[2]) + outside_macro);
 _Static_assert(sizeof(struct Macro) == sizeof(int), "tag retained from macro");
 int array MODE(sizeof(struct Array { char member; }[-2]) + outside_array);
 _Static_assert(sizeof(struct Array) == 1, "tag retained after invalid array");
+int q __attribute__((aligned(8), mode(sizeof(struct Q { int member; }) + missing_q)));
+_Static_assert(sizeof(struct Q) == sizeof(int), "definition after a numeric attribute argument");
+[[gnu::aligned(8), gnu::mode(sizeof(struct R { int member; }) + missing_r)]] int r;
+_Static_assert(sizeof(struct R) == sizeof(int), "definition after a C23 numeric attribute argument");
