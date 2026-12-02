@@ -106,6 +106,9 @@ ranges-warning-events	ranges-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -
 attribute-tag-operands	attribute-tag-operands.c	-	-std=gnu23 -fsyntax-only -Wpedantic	attribute operand tag lookup, incomplete query ranges and kind fix-its
 attribute-tag-operands-valid	attribute-tag-operands-valid.c	-	-std=gnu23 -c -o /dev/null	valid named tag queries as allocation attribute indices
 attribute-tag-arrays	attribute-tag-arrays.c	-	-std=gnu23 -fsyntax-only -Wpedantic -ferror-limit=0	array type and bound diagnostics complete before later attribute names
+attribute-tag-definitions	attribute-tag-definitions.c	-	-std=gnu23 -fsyntax-only	inline tag definitions retain layout and scope in declaration attribute operands
+attribute-tag-definitions-object	attribute-tag-definitions.c	-	-std=gnu17 -c -o /dev/null	inline tag and argument diagnostics in object mode
+attribute-tag-definitions-valid	attribute-tag-definitions-valid.c	-	-std=gnu23 -c -o /dev/null	GNU and C23 alignment expressions use their inline record layouts
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
 ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditional, subscript and call operands
 embedded-directive-pedantic	embedded-directives.c	-	-E -o /dev/null -pedantic	active directives in macro arguments under -pedantic

@@ -1462,6 +1462,7 @@ typedef struct CheckAttributeTypeName CheckAttributeTypeName;
 struct CheckAttributeTypeName
 {
     uint32_t tag;
+    uint32_t tag_body;
     bool valid;
     bool pointer;
     bool array;
@@ -1470,16 +1471,31 @@ struct CheckAttributeTypeName
 static CheckAttributeTypeName check_input_attribute_type_shape(CheckInputReader* reader, uint32_t open, uint32_t end);
 
 // An elaborated name can introduce a tag even when its surrounding expression fails. Enter it through the same
-// identity path as a declaration or a constant type name. Type attributes and definitions need the full reader.
-static bool check_input_attribute_tag_operand(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, uint32_t tag,
-                                             uint32_t open, uint32_t end, bool* reported, uint32_t* array_open)
+// identity path as a declaration or a constant type name. Inline definitions have already used the full tag reader;
+// skip their members, whose identifiers and diagnostics belong to that reader.
+static uint32_t check_input_attribute_tag_operand(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, uint32_t tag,
+                                                 uint32_t open, uint32_t end, bool* reported, uint32_t* array_open)
 {
     const Parser* parser = reader->parser;
     const uint8_t* kinds = parser->tokens.kinds;
     const uint32_t close = open < tag ? parser->tree.parents[open] : BUSTER_CHECK_NONE;
     const CheckAttributeTypeName shape = check_input_attribute_type_shape(reader, open, end);
-    bool valid = !reader->statement_attributes && shape.valid && shape.tag == tag;
-    if (valid)
+    const bool valid = !reader->statement_attributes && shape.valid && shape.tag == tag;
+    uint32_t past = BUSTER_CHECK_NONE;
+    if (valid && shape.tag_body != BUSTER_CHECK_NONE)
+    {
+        const uint32_t body_end = parser->tree.parents[shape.tag_body] + 1;
+        const uint32_t read_end = check_input_memo_get(reader, reader->tag_ends, tag);
+        if (read_end >= body_end && read_end <= close)
+        {
+            past = read_end;
+            if (shape.array && open > attribute->argument_first && kinds[open - 1] == PARSE_KIND_SIZEOF)
+            {
+                *array_open = open;
+            }
+        }
+    }
+    else if (valid)
     {
         const uint32_t name = parser->tokens.names[tag + 1];
         const uint32_t binding = c_bindings_lookup(&reader->bindings, C_BINDING_TAG, name);
@@ -1504,8 +1520,8 @@ static bool check_input_attribute_tag_operand(CheckInputReader* reader, CheckInp
             check_input_warning_event(reader, &event, NULL, 0);
         }
         const TypeId type = mismatch ? previous : check_input_tag_reference(reader, tag, kind, binding);
-        valid = type != 0;
-        const bool query = valid && !mismatch && open > attribute->argument_first && kinds[open - 1] == PARSE_KIND_SIZEOF;
+        past = type != 0 ? tag + 2 : BUSTER_CHECK_NONE;
+        const bool query = type != 0 && !mismatch && open > attribute->argument_first && kinds[open - 1] == PARSE_KIND_SIZEOF;
         const bool incomplete = query && !shape.pointer && !shape.array && !type_is_complete(reader->types, type);
         if (query && shape.array)
         {
@@ -1543,7 +1559,7 @@ static bool check_input_attribute_tag_operand(CheckInputReader* reader, CheckInp
             }
         }
     }
-    return valid;
+    return past;
 }
 
 // Report the names that name nothing in an attribute's argument from `first` to `end` that clang's parser reads as an
@@ -1634,8 +1650,9 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
         if (kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM)
         {
             const uint32_t type_open = placed && depth > base ? openings[depth - base - 1] : BUSTER_CHECK_NONE;
-            unsure = !check_input_attribute_tag_operand(reader, attributes, attribute, token, type_open, end, &reported, &array_open);
-            token += !unsure;
+            const uint32_t past = check_input_attribute_tag_operand(reader, attributes, attribute, token, type_open, end, &reported, &array_open);
+            unsure = past == BUSTER_CHECK_NONE;
+            token = unsure ? token : past - 1;
             continue;
         }
         const bool cast = opener != BUSTER_CHECK_NONE && check_input_attribute_type_start(reader, opener + 1) &&
@@ -1823,7 +1840,7 @@ static CheckAttributeTypeName check_input_attribute_type_shape(CheckInputReader*
     const Parser* parser = reader->parser;
     const uint8_t* kinds = parser->tokens.kinds;
     const uint32_t close = open < end ? parser->tree.parents[open] : BUSTER_CHECK_NONE;
-    CheckAttributeTypeName shape = { .tag = BUSTER_CHECK_NONE, .valid = open < end && close < end && close > open + 1 &&
+    CheckAttributeTypeName shape = { .tag = BUSTER_CHECK_NONE, .tag_body = BUSTER_CHECK_NONE, .valid = open < end && close < end && close > open + 1 &&
                                                                         close - open <= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS };
     const uint32_t unknown_type = shape.valid ? check_input_attribute_qualified_type(reader, open, end, true) : BUSTER_CHECK_NONE;
     bool named = false;
@@ -1834,11 +1851,16 @@ static CheckAttributeTypeName check_input_attribute_type_shape(CheckInputReader*
         const bool tag = part == PARSE_KIND_STRUCT || part == PARSE_KIND_ENUM;
         const bool name = part == PARSE_KIND_TYPE || type == unknown_type ||
                           (part == PARSE_KIND_IDENTIFIER && check_input_attribute_type_start(reader, type));
-        if (tag && !named && type + 1 < close && kinds[type + 1] == PARSE_KIND_IDENTIFIER)
+        if (tag && !named)
         {
+            const uint32_t body = type + 1 + (type + 1 < close && kinds[type + 1] == PARSE_KIND_IDENTIFIER);
+            const uint32_t finish = body < close && kinds[body] == PARSE_KIND_L_BRACE ? parser->tree.parents[body] : BUSTER_CHECK_NONE;
+            const bool definition = finish > body && finish < close;
             shape.tag = type;
-            named = true;
-            type += 1;
+            shape.tag_body = definition ? body : BUSTER_CHECK_NONE;
+            shape.valid = definition || body > type + 1;
+            named = shape.valid;
+            type = definition ? finish : body - 1;
         }
         else if (part == PARSE_KIND_L_PAREN && named && !grouped && !shape.array)
         {
@@ -6607,6 +6629,110 @@ static bool check_input_attribute_starts(const Parser* parser, uint32_t token, u
 }
 
 static uint32_t check_input_skip_attributes(const Parser* parser, uint32_t token, uint32_t end);
+
+// Find the next type query after the operand's binding-free prefix. A preceding tag use, array bound or ordinary
+// identifier needs its own semantic read before another definition can change the names it sees.
+static uint32_t check_input_attribute_definition_query(CheckInputReader* reader, uint32_t first, uint32_t end, uint32_t* definition_end)
+{
+    const Parser* parser = reader->parser;
+    const uint8_t* kinds = parser->tokens.kinds;
+    uint32_t tag = BUSTER_CHECK_NONE;
+    bool reading = true;
+    bool operand = true;
+    for (uint32_t token = first; reading && tag == BUSTER_CHECK_NONE && token < end; token += 1)
+    {
+        const uint8_t kind = kinds[token];
+        if (operand && kind == PARSE_KIND_SIZEOF && token + 1 < end && kinds[token + 1] == PARSE_KIND_L_PAREN)
+        {
+            const CheckAttributeTypeName shape = check_input_attribute_type_shape(reader, token + 1, end);
+            const bool definition = shape.tag_body != BUSTER_CHECK_NONE;
+            const uint32_t after = definition ? check_input_memo_get(reader, reader->tag_ends, shape.tag) : 0;
+            const uint32_t close = parser->tree.parents[token + 1];
+            if (shape.valid && definition && after == 0)
+            {
+                tag = shape.tag;
+                *definition_end = close;
+            }
+            reading = shape.valid && !shape.array && (shape.tag == BUSTER_CHECK_NONE || (definition && after > shape.tag_body));
+            operand = false;
+            token = reading ? close : token;
+        }
+        else if (operand)
+        {
+            operand = kind != PARSE_KIND_NUMBER && kind != PARSE_KIND_CHARACTER;
+            reading = !operand || kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_EXTENSION || kind == PARSE_KIND_PLUS ||
+                      kind == PARSE_KIND_MINUS || kind == PARSE_KIND_EXCLAIM || kind == PARSE_KIND_TILDE;
+        }
+        else if (kind != PARSE_KIND_R_PAREN)
+        {
+            operand = true;
+            reading = check_input_binary(kind) != CHECK_OP_COUNT;
+        }
+    }
+    return tag;
+}
+
+static bool check_input_attribute_definition_slot(CheckInputReader* reader, uint32_t item, uint32_t name, bool scoped, bool standard)
+{
+    const String8 scope = scoped ? check_input_attribute_name(reader, reader->parser->tokens.names[item]) : (String8){ 0 };
+    const CheckInputGnuRows* rows = check_input_attribute_gnu_rows(reader, name);
+    const String8 spelling = check_input_attribute_name(reader, name);
+    const bool known = standard ? check_input_attribute_clang_knows(scope, spelling, scoped, true) : rows->known;
+    const CheckInputFactRow* fact = standard ? check_input_fact_row(scope, spelling, scoped, true) : check_input_attribute_gnu_fact(reader, name);
+    const CheckInputArgumentsRow* row = check_input_attribute_gnu_arguments(reader, name);
+    const bool expression = row != NULL && (row->strings & 1u) == 0 && (row->flags & BUSTER_CHECK_ARGUMENTS_TYPE) == 0;
+    const CheckInputAttributeRule* rule = rows->rule != 0 ? check_input_attribute_rules + rows->rule - 1 : NULL;
+    const bool numeric = rule != NULL && (rule->schema == CHECK_ATTRIBUTE_INTEGER || rule->schema == CHECK_ATTRIBUTE_INTEGER_LIST ||
+                                         rule->schema == CHECK_ATTRIBUTE_EXPRESSION_LIST);
+    const bool cleanup = rule != NULL && rule->kind == CHECK_ATTRIBUTE_CLEANUP;
+    return known && (expression || numeric || cleanup) && (fact == NULL || (fact->flags & BUSTER_CHECK_FACT_CUSTOM_PARSING) == 0);
+}
+
+// The declaration and declarator readers hand a bounded operand definition to the ordinary iterative tag reader.
+// A list can skip earlier bare attributes, which introduce no bindings. The expression reader still owns diagnostics.
+static __attribute__((noinline, cold)) uint32_t check_input_attribute_operand_definition(CheckInputReader* reader, uint32_t first, uint32_t end,
+                                                                                        uint32_t* definition_end)
+{
+    const Parser* parser = reader->parser;
+    const uint8_t* kinds = parser->tokens.kinds;
+    const uint32_t* parents = parser->tree.parents;
+    const bool standard = kinds[first] == PARSE_KIND_L_SQUARE;
+    const bool gnu = kinds[first] == PARSE_KIND_ATTRIBUTE;
+    const uint8_t delimiter = standard ? PARSE_KIND_L_SQUARE : PARSE_KIND_L_PAREN;
+    const uint32_t open = standard ? first : first + 1;
+    const uint32_t close = (standard || gnu) && open + 1 < end && kinds[open] == delimiter && kinds[open + 1] == delimiter ? parents[open] : BUSTER_CHECK_NONE;
+    const uint32_t list_end = close < end && close > open + 1 ? parents[open + 1] : BUSTER_CHECK_NONE;
+    const uint32_t place = standard ? check_input_standard_place(parser, first) : BUSTER_CHECK_PLACE_DECLARATION;
+    uint32_t tag = BUSTER_CHECK_NONE;
+    bool bare = !reader->statement_attributes && list_end < close && list_end + 1 == close &&
+                place != BUSTER_CHECK_PLACE_GROUP && place != BUSTER_CHECK_PLACE_QUALIFIERS;
+    for (uint32_t item = open + 2; bare && item < list_end && item - open <= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS;)
+    {
+        const bool scoped = standard && item + 3 < list_end && kinds[item + 1] == PARSE_KIND_COLON && kinds[item + 2] == PARSE_KIND_COLON;
+        const uint32_t name_token = item + 3 * scoped;
+        const uint32_t arguments = name_token + 1;
+        const uint32_t finish = arguments < list_end && kinds[arguments] == PARSE_KIND_L_PAREN ? parents[arguments] : BUSTER_CHECK_NONE;
+        const uint32_t begin = arguments + 1;
+        if (finish < list_end && finish > begin && finish - begin <= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS &&
+            (finish + 1 == list_end || kinds[finish + 1] == PARSE_KIND_COMMA))
+        {
+            // Avoid a type-shape walk or any schema lookups for the usual literal and identifier arguments.
+            if (check_input_scan_equal(kinds, begin, finish, PARSE_KIND_SIZEOF) != 0)
+            {
+                tag = check_input_attribute_definition_query(reader, begin, finish, definition_end);
+                const uint32_t name = parser->tokens.names[name_token];
+                if (tag != BUSTER_CHECK_NONE && (name == 0 || !check_input_attribute_definition_slot(reader, item, name, scoped, standard)))
+                {
+                    tag = BUSTER_CHECK_NONE;
+                }
+            }
+        }
+        const bool comma = kinds[item] == PARSE_KIND_COMMA;
+        bare = comma || (arguments < list_end && kinds[arguments] == PARSE_KIND_COMMA);
+        item = comma ? item + 1 : arguments + 1;
+    }
+    return tag;
+}
 
 // A successful no-op leaves cursor unchanged. Failure retains the first exact diagnostic range and never consumes
 // a non-attribute token. The caller can report the specific message alongside its ordinary declaration failure.

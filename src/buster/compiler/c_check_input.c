@@ -8865,12 +8865,26 @@ static CheckDeclaratorFrame check_input_declarator_frame(TypeId base, uint32_t f
 }
 
 // The first token from `tag`, before `end`, that isn't a specifier's, a qualifier, __extension__ or an attribute list.
-static inline __attribute__((always_inline)) uint32_t check_input_specifiers_skip(const Parser* parser, uint32_t tag, uint32_t end)
+// A list reached before any binding-dependent specifier can define tags before the declaration reads its specifiers.
+static inline __attribute__((always_inline)) uint32_t check_input_specifiers_skip(const Parser* parser, uint32_t tag, uint32_t end, uint32_t* first_attribute)
 {
-    while (tag < end && (parser->tree.roles[tag] == PARSE_ROLE_SPECIFIER || parser->tokens.kinds[tag] == PARSE_KIND_QUALIFIER ||
-           parser->tokens.kinds[tag] == PARSE_KIND_EXTENSION || check_input_attribute_starts(parser, tag, end)))
+    while (tag < end)
     {
-        tag = check_input_attribute_starts(parser, tag, end) ? check_input_skip_attributes(parser, tag, end) : tag + 1;
+        const bool attribute = check_input_attribute_starts(parser, tag, end);
+        if (attribute && first_attribute != NULL && *first_attribute == BUSTER_CHECK_NONE)
+        {
+            *first_attribute = tag;
+        }
+        if (!attribute && parser->tree.roles[tag] != PARSE_ROLE_SPECIFIER && parser->tokens.kinds[tag] != PARSE_KIND_QUALIFIER &&
+            parser->tokens.kinds[tag] != PARSE_KIND_EXTENSION)
+        {
+            break;
+        }
+        if (parser->tokens.kinds[tag] == PARSE_KIND_IDENTIFIER)
+        {
+            first_attribute = NULL;
+        }
+        tag = attribute ? check_input_skip_attributes(parser, tag, end) : tag + 1;
     }
     return tag;
 }
@@ -8892,7 +8906,7 @@ static __attribute__((noinline, cold)) uint32_t check_input_specifier_group(cons
             const uint32_t close = parser->tree.parents[opener + 1];
             *end = close > opener + 1 && close < *end ? close : opener + 2;
             first = opener + 2;
-            tag = check_input_specifiers_skip(parser, first, *end);
+            tag = check_input_specifiers_skip(parser, first, *end, NULL);
         }
     }
     return tag;
@@ -8905,10 +8919,10 @@ static __attribute__((noinline, cold)) uint32_t check_input_specifier_group(cons
 // it: the scan goes on into each group (check_input_specifier_group), where it stops at one's keyword or `(`.
 // Always inlined (#880), as profile-guided builds do; hot callers: check_input_declarator_step and
 // check_input_declaration.
-static inline __attribute__((always_inline)) uint32_t check_input_specifier_definition(const CheckInputReader* reader, uint32_t first, uint32_t end)
+static inline __attribute__((always_inline)) uint32_t check_input_specifier_definition(const CheckInputReader* reader, uint32_t first, uint32_t end, uint32_t* first_attribute)
 {
     const Parser* parser = reader->parser;
-    uint32_t tag = check_input_specifiers_skip(parser, first, end);
+    uint32_t tag = check_input_specifiers_skip(parser, first, end, first_attribute);
     const uint8_t stop = tag < end ? parser->tokens.kinds[tag] : PARSE_KIND_END;
     if (__builtin_expect(stop == PARSE_KIND_ATOMIC || stop == PARSE_KIND_TYPEOF || stop == PARSE_KIND_L_PAREN, 0))
     {
@@ -9963,11 +9977,17 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 // A parameter whose specifiers define a struct, union or enum: the caller reads the definition first, as a
                 // declaration's own is read before its specifiers (check_input_declaration), then the parameter from here.
                 valid &= !function->identifier_list;
-                const uint32_t definition = check_input_specifier_definition(reader, i, close);
-                if (definition != BUSTER_CHECK_NONE)
+                uint32_t first_attribute = BUSTER_CHECK_NONE;
+                const uint32_t definition = check_input_specifier_definition(reader, i, close, &first_attribute);
+                run->definition = first_attribute != BUSTER_CHECK_NONE ? check_input_attribute_operand_definition(reader, first_attribute, close, &run->definition_end) :
+                                  BUSTER_CHECK_NONE;
+                if (run->definition != BUSTER_CHECK_NONE || definition != BUSTER_CHECK_NONE)
                 {
-                    run->definition = definition;
-                    run->definition_end = close;
+                    if (run->definition == BUSTER_CHECK_NONE)
+                    {
+                        run->definition = definition;
+                        run->definition_end = close;
+                    }
                 }
                 else
                 {
@@ -10012,8 +10032,12 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
         {
             // (_Alignas is a declaration's specifier, never a declarator's suffix: after a K&R definition's identifier list
             // it starts the first declaration of its parameters, check_input_kr_declarations, #1447.)
-            valid = check_input_read_attributes(reader, &i, frame->end, &frame->attributes);
-            frame->cursor = i;
+            run->definition = check_input_attribute_operand_definition(reader, i, frame->end, &run->definition_end);
+            if (run->definition == BUSTER_CHECK_NONE)
+            {
+                valid = check_input_read_attributes(reader, &i, frame->end, &frame->attributes);
+                frame->cursor = i;
+            }
         }
         else if (i < frame->end && parser->tokens.kinds[i] == PARSE_KIND_L_SQUARE)
         {
@@ -11809,8 +11833,8 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
             const bool injected = valid && record && parent_record && reader->types->tags.name[tag] == 0 &&
                                   (reader->types->types.flags[type_index(frame->type)] & BUSTER_TYPE_RECORD_INVALID) == 0 &&
                                   parent->member_base == 0 && after <= parent->close &&
-                                  check_input_specifiers_skip(parser, parent->cursor, frame->token + 1) == frame->token;
-            const uint32_t terminator = injected ? check_input_specifiers_skip(parser, after, parent->close) : after;
+                                  check_input_specifiers_skip(parser, parent->cursor, frame->token + 1, NULL) == frame->token;
+            const uint32_t terminator = injected ? check_input_specifiers_skip(parser, after, parent->close, NULL) : after;
             const bool anonymous = injected && (terminator == parent->close || parser->tokens.kinds[terminator] == PARSE_KIND_SEMI);
             anonymous_top = anonymous ? check_input_record_promote_names(reader, frame, members, anonymous_top) :
                             check_input_record_restore_names(reader, members, anonymous_top, frame->anonymous_before);
@@ -11853,10 +11877,15 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
             // A member declaration: a definition in its specifiers, in a frame of its own, then the specifiers, then its
             // declarators one at a time, each a run that stops at each definition in it (a parameter's or an array
             // bound's) for a frame above to read: this frame keeps the run, which goes on when that frame ends.
-            const uint32_t nested = frame->member_base == 0 ? check_input_specifier_definition(reader, i, frame->close) : BUSTER_CHECK_NONE;
-            if (nested != BUSTER_CHECK_NONE)
+            uint32_t first_attribute = BUSTER_CHECK_NONE;
+            const uint32_t nested = frame->member_base == 0 ? check_input_specifier_definition(reader, i, frame->close, &first_attribute) : BUSTER_CHECK_NONE;
+            uint32_t operand_end;
+            const uint32_t operand_tag = first_attribute != BUSTER_CHECK_NONE ? check_input_attribute_operand_definition(reader, first_attribute, frame->close, &operand_end) :
+                                         BUSTER_CHECK_NONE;
+            if (operand_tag != BUSTER_CHECK_NONE || nested != BUSTER_CHECK_NONE)
             {
-                valid = check_input_tag_frame(reader, frames, &depth, capacity, nested, frame->close, anonymous_top);
+                valid = check_input_tag_frame(reader, frames, &depth, capacity, operand_tag != BUSTER_CHECK_NONE ? operand_tag : nested,
+                                             operand_tag != BUSTER_CHECK_NONE ? operand_end : frame->close, anonymous_top);
             }
             else
             {
@@ -12436,7 +12465,7 @@ static bool check_input_kr_declarations(CheckInputReader* reader, uint32_t names
     while (valid && i < body)
     {
         const uint32_t start = i;
-        const uint32_t definition = check_input_specifier_definition(reader, i, body);
+        const uint32_t definition = check_input_specifier_definition(reader, i, body, NULL);
         valid = definition == BUSTER_CHECK_NONE || check_input_tag_definition(reader, definition, body, BUSTER_CHECK_NONE);
         bool is_typedef = false;
         bool is_inline = false;
@@ -13459,8 +13488,20 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
     const CheckInputSpecifierJob* specifier_job = BUSTER_CHECK_RARE(reader, specifier_jobs, first);
     const uint32_t vla_begin = specifier_job != 0 ? specifier_job->vla_begin : reader->output->vla_count;
     const bool resuming_tag = reader->tag_run != NULL && reader->tag_run->owner == first;
-    const uint32_t definition = resuming_tag ? reader->tag_run->token : continuation ? BUSTER_CHECK_NONE : check_input_specifier_definition(reader, first, count);
-    const bool prepared = definition == BUSTER_CHECK_NONE || check_input_tag_definition(reader, definition, count, first);
+    uint32_t first_attribute = BUSTER_CHECK_NONE;
+    const uint32_t definition = resuming_tag ? reader->tag_run->token : continuation ? BUSTER_CHECK_NONE : check_input_specifier_definition(reader, first, count, &first_attribute);
+    bool prepared = true;
+    while (prepared && first_attribute != BUSTER_CHECK_NONE)
+    {
+        uint32_t operand_end;
+        const uint32_t operand_tag = check_input_attribute_operand_definition(reader, first_attribute, count, &operand_end);
+        if (operand_tag == BUSTER_CHECK_NONE)
+        {
+            break;
+        }
+        prepared = check_input_tag_definition(reader, operand_tag, operand_end, BUSTER_CHECK_NONE);
+    }
+    prepared = prepared && (definition == BUSTER_CHECK_NONE || check_input_tag_definition(reader, definition, count, first));
     if (reader->tag_run != NULL && reader->tag_run->owner == first)
     {
         return;
@@ -16565,7 +16606,7 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             {
                 const uint32_t close = i + 1 < parser->tokens.count ? parser->tree.parents[i + 1] : parser->tokens.count;
                 const uint32_t end = close < parser->tokens.count ? check_constant_punctuation(parser, i + 2, close, PARSE_KIND_COMMA) : close;
-                const uint32_t definition = check_input_specifier_definition(reader, i + 2, end);
+                const uint32_t definition = check_input_specifier_definition(reader, i + 2, end, NULL);
                 if (definition != BUSTER_CHECK_NONE)
                 {
                     check_input_tag_definition(reader, definition, end, BUSTER_CHECK_NONE);
@@ -16784,7 +16825,7 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                 uint32_t cursor = next;
                 // A definition among the type name's specifiers, unless a declarator read it already: one in a variable
                 // array's bound, which the walk reaches after the bound's declaration.
-                const uint32_t definition = check_input_specifier_definition(reader, next, close);
+                const uint32_t definition = check_input_specifier_definition(reader, next, close, NULL);
                 if (definition != BUSTER_CHECK_NONE)
                 {
                     check_input_tag_definition(reader, definition, close, BUSTER_CHECK_NONE);
