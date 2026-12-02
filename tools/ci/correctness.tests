@@ -168,8 +168,10 @@ grep -q "^test-sqlite-testfixture: --tape's testfixture: the tape path wrote 1 o
 grep -q "^test-sqlite-testfixture: --tape's testfixture: built, but the tape path left sqlite3.c (FAILED)$" "$directory/left.txt"
 if grep -q "run: ended" "$directory/left.txt"; then exit 1; fi
 tcl=$(bash tools/ci/tcl-config.sh) || exit $?
+# SQLite's dbstatus.test includes the absolute database path in its pager memory totals. Keep its databases under a
+# short, unique directory created by test-sqlite-testfixture, even when the checkout is nested under a campaign ID.
 "$BUSTER_COMPILER" test-sqlite-testfixture --clang clang --tree build/sqlite --tcl "$tcl" --amalgamation "$BUSTER_CORPUS/sqlite/sqlite3.c" \
-    --subset tests/sqlite/testfixture-subset.txt --jobs "${CORES:-4}" --directory build
+    --subset tests/sqlite/testfixture-subset.txt --jobs "${CORES:-4}" --directory /tmp
 == Test the RAD Debugger's programs by the tape path against clang's [4 CPUs]
 # #3880: the RAD Debugger's five Linux unity units (the tree fetch-raddebugger.sh fetches) built by clang -O0 and by the
 # tape path (each by -c --tape with build.sh's options, -g among them, and -w; each object checked to be that path's,
