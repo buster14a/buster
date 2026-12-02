@@ -4867,9 +4867,9 @@ static const char* check_driver_builtin_conversion(const Parser* parser, Preproc
 
 // Clang reports the failed common vector conversion and then rejects the logical operator. Both errors belong to the
 // same action, but the conversion names the types it attempted and the operator names the written operand types.
-static bool check_driver_vector_logical_nonreal(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
-                                               const TypeTable* types, CheckWarningSpelling* spell, const CheckReport* report,
-                                               uint32_t publication, Arena* scratch)
+static bool check_driver_vector_logical_rejection(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
+                                                 const TypeTable* types, CheckWarningSpelling* spell, const CheckReport* report,
+                                                 uint32_t publication, Arena* scratch)
 {
     const CheckGraph* graph = &input->graph;
     const uint32_t node = report->node;
@@ -4887,9 +4887,12 @@ static bool check_driver_vector_logical_nonreal(const Parser* parser, Preprocess
         const TypeId right_type = check_semantic_operand_value_type(types, stream, node, 1, right_written);
         const bool left_vector = check_vector_type(types, left_type);
         const bool right_vector = check_vector_type(types, right_type);
-        const TypeId other = left_vector ? right_type : left_type;
-        if (left_vector != right_vector && other != 0 && !check_vector_real(types, other))
+        if ((left_vector || right_vector) && left_type != 0 && right_type != 0)
         {
+            const TypeId other = left_vector ? right_type : left_type;
+            const bool nonreal = left_vector != right_vector && !check_vector_real(types, other);
+            const bool gnu = check_action_kind(types, left_type) == BUSTER_TYPE_KIND_VECTOR ||
+                             check_action_kind(types, right_type) == BUSTER_TYPE_KIND_VECTOR;
             const uint32_t left_name = check_semantic_operator_spelling(parser, input, stream, types, first);
             const uint32_t right_name = check_semantic_operator_spelling(parser, input, stream, types, second);
             const uint32_t left_spelling = type_qualifiers(left_written) != type_qualifiers(left_type) ?
@@ -4909,9 +4912,23 @@ static bool check_driver_vector_logical_nonreal(const Parser* parser, Preprocess
                 if (operands != NULL && location < parser->tokens.count)
                 {
                     const uint32_t source = parse_source_index(&parser->tokens, location);
-                    pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication,
-                                         "cannot convert between vector and non-scalar values (%.*s and %.*s)",
-                                         (int)left.length, left.pointer, (int)right.length, right.pointer);
+                    if (gnu && !nonreal)
+                    {
+                        // GNU's truncation diagnostic names the operand that would convert before the target vector.
+                        // Its operands are named without source ranges. The rejected operator still underlines both.
+                        const String8 from = left_vector ? right : left;
+                        const String8 to = left_vector ? left : right;
+                        pp_diagnostic_ranges_clear(pp);
+                        pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication,
+                                             "cannot convert between %s type %.*s and vector type %.*s as implicit conversion would cause truncation",
+                                             left_vector && right_vector ? "vector" : "scalar", (int)from.length, from.pointer, (int)to.length, to.pointer);
+                    }
+                    else
+                    {
+                        const char* reason = nonreal ? "cannot convert between vector and non-scalar values" : "cannot convert between vector values of different size";
+                        pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "%s (%.*s and %.*s)", reason,
+                                             (int)left.length, left.pointer, (int)right.length, right.pointer);
+                    }
                     pp_diagnostic_ranges_clear(pp);
                     check_semantic_binary_ranges(parser, pp, graph, spell, node, true, true, scratch);
                     pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "%s", operands);
@@ -8142,7 +8159,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 (int)first.length, first.pointer, vendor ? " " : "", (int)second.length, second.pointer);
                         }
                         else if (phase == 1 &&
-                                 check_driver_vector_logical_nonreal(parser, pp, input, stream, types, &spell, stream->reports + index, publication, scratch))
+                                 check_driver_vector_logical_rejection(parser, pp, input, stream, types, &spell, stream->reports + index, publication, scratch))
                         {
                             // The conversion and the rejected operator have both been published.
                         }
