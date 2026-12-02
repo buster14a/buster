@@ -8,6 +8,7 @@
 # seventh, enums' own types and their warnings, read 163,263,654 (main c2ac22d79 read 163,118,104); its eighth,
 # pointers compared with integers and cast to smaller ones, abs, a statement expression's 0 and a type name's
 # attributes, 163,186,475 (main 18f6be70c read 163,098,586). Step 1's first payback, a statement's end and the
-# conversions' checks behind one test of their types, read 163,238,811 (main 6297a6f08 read 163,370,847).
+# conversions' checks behind one test of their types, read 163,238,811 (main 6297a6f08 read 163,370,847); its second,
+# which runs 0.2% fewer user cycles over four placements, 163,318,680.
 # #3817 holds step 1's moves to zero or less.
-163238811
+163318680

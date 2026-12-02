@@ -3332,7 +3332,7 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
 // *p: the object a pointer value points to. `unary`: the operator `*` itself (not ->, an index or a builtin's), where
 // a null pointer constant's object is clang's -Wnull-dereference, a run-time diagnostic (#3820; wider for a volatile
 // one, and for &*).
-static inline void tape_cc_deref_at(TapeCC* cc, TapeValue* v, bool unary)
+static inline void tape_cc_deref(TapeCC* cc, TapeValue* v, bool unary)
 {
     const uint32_t cls = tape_cc_decay(cc, v);
     if (__builtin_expect(cls != TAPE_CLASS_PTR, 0))
@@ -3388,11 +3388,6 @@ static inline void tape_cc_deref_at(TapeCC* cc, TapeValue* v, bool unary)
     }
 }
 
-static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
-{
-    tape_cc_deref_at(cc, v, false);
-}
-
 // &x: an object's address.
 static void tape_cc_address(TapeCC* cc, TapeValue* v)
 {
@@ -3436,7 +3431,7 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
 {
     if (arrow)
     {
-        tape_cc_deref(cc, v);
+        tape_cc_deref(cc, v, false);
     }
     const uint32_t type = v->type;
     const TapeMemberSlot* const member = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, name) : NULL;
@@ -3497,7 +3492,7 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i)
             if (disp != (int64_t)(int32_t)disp)
             {
                 tape_cc_binary_pointer(cc, TAPE_PLUS, a, i, ca, ci);
-                tape_cc_deref(cc, a);
+                tape_cc_deref(cc, a, false);
             }
             else
             {

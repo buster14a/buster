@@ -1899,7 +1899,7 @@ static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
     }
     else
     {
-        tape_cc_deref(cc, p);
+        tape_cc_deref(cc, p, false);
         tape_cc_ready(cc, p);
         const uint32_t object = tape_cc_class(cc, p->type);
         // (The builtins that come here change the object: a const one is clang's error, #3820.)
@@ -2174,7 +2174,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
                 tape_cc_gp_evict(cc, TAPE_RCX);
                 tape_cc_gp_take(cc, TAPE_RCX);
             }
-            tape_cc_deref(cc, args + 1);
+            tape_cc_deref(cc, args + 1, false);
             tape_cc_ready(cc, args + 1);
             TapeValue* const expected = args + 1;
             TapeValue* const desired = args + 2;
@@ -2293,8 +2293,8 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             }
             else
             {
-                tape_cc_deref(cc, args);
-                tape_cc_deref(cc, args + 1);
+                tape_cc_deref(cc, args, false);
+                tape_cc_deref(cc, args + 1, false);
                 tape_cc_copy_record(cc, args, args + 1, 24);
             }
             break;
@@ -2404,7 +2404,7 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             }
             else
             {
-                tape_cc_deref(cc, args);
+                tape_cc_deref(cc, args, false);
                 const uint32_t cls = tape_cc_class(cc, args->type);
                 if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
                 {
@@ -2813,7 +2813,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         case TAPE_OP_UNARY:
             switch (op.token)
             {
-                case TAPE_STAR: tape_cc_deref_at(cc, cc->vtop, true); break;
+                case TAPE_STAR: tape_cc_deref(cc, cc->vtop, true); break;
                 case TAPE_AMP:
                 {
                     // `&x` is an address clang knows isn't null, but an element's or a weak symbol's (#3820).
