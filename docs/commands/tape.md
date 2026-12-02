@@ -347,7 +347,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `~`, `?:`, an unsigned difference that wraps, comments between and after
   the tokens, a splice, a line ending in a carriage return and `defined` of
   a macro beside parentheses. A condition with an octal number's digit 8
-  and one with a splice inside a name must leave. Four units must leave: a
+  and one with a splice inside a name must leave. Plans whose expansion
+  holds a `#` of a marker, a `__LINE__` and a `__FILE__` must give clang's
+  result ([why](../tape-path.md#plans-whose-expansion-holds-a--a-__line__-or-a-__file__-3743)):
+  glibc's assert's two forms through wrappers, a variadic one, a header's
+  plan used in another file, uses over several lines and a splice before
+  the `)`, escapes and a comment in the argument, macros' names in it,
+  `#line` between uses, and a `__LINE__` pasted. Four units must leave: a
   spaced splice, a header's macro defined again with another body in the
   unit's file, one used with an argument too few, and an unused one whose
   `#` stringifies no parameter.

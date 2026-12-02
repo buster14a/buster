@@ -1,1 +1,1 @@
--2.38 #3743: a run of #define lines taken in one loop, a new name's bytes stored inline, a plain plan's room bounded without counting its markers, two names pasted from the identifier table, a list plan's markers found by masks, and #if lines of simple terms read straight from the text
+-1.19 #3743: plans whose expansion holds a # of a marker, a __LINE__ or a __FILE__ (sqlite3.c's SQLITE_CORRUPT_PAGE and kin, glibc's assert), each use making those tokens
