@@ -5115,12 +5115,8 @@ static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uin
 // declaration's tree or bindings. Balanced argument tokens in the skipped list cannot supply its closing bracket.
 static void parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token, uint32_t end)
 {
-    const bool prefix = parser->frame_count == 3 && parser->frames[1].role == PARSE_ROLE_OPEN_ATTRIBUTE_SPECIFIER &&
-                        (parser->frames[1].continuation == PARSE_MODE_SPECIFIERS || parser->frames[1].continuation == PARSE_MODE_DECLARATOR);
-    const bool missing = prefix && parser->frames[2].role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST &&
-                         parser->frames[2].mode == PARSE_MODE_STANDARD_ATTRIBUTE_NAME && parser->error_message == PARSE_MESSAGE_EXPECTED_R_SQUARE;
     uint32_t depth = 0;
-    bool done = !missing;
+    bool done = false;
     for (uint32_t i = token; !done && i < end && i < parser->count; i += 1)
     {
         const uint8_t kind = parser->kinds[i];
@@ -5838,6 +5834,15 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     parse_scalar_resume_block_item(parser);
     const bool resumed = parser->error_resumed && parser->error_resume_end == 0 && parser->frame_count == 1 &&
                          stopped == parser->error_token && stopped > parser->item_begin;
+    const bool missing_attribute_name = parser->frame_count == 3 && caller->role == PARSE_ROLE_OPEN_ATTRIBUTE_SPECIFIER &&
+                                        (caller->continuation == PARSE_MODE_SPECIFIERS || caller->continuation == PARSE_MODE_DECLARATOR) &&
+                                        call->role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST && call->mode == PARSE_MODE_STANDARD_ATTRIBUTE_NAME &&
+                                        parser->error_message == PARSE_MESSAGE_EXPECTED_R_SQUARE;
+    // Direct __clang__ was normalized before parsing. A macro-made number still in this slot failed the attribute-name read.
+    const bool rejected_macro_name = missing_attribute_name && at < parser->count && parser->kinds[at] == PARSE_KIND_NUMBER &&
+                                     (parser->flags[at] & BUSTER_PP_FROM_MACRO) != 0;
+    const bool gnu_closer = stray_resumed || (call != NULL && call->role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST &&
+                                              parser->error_message == PARSE_MESSAGE_EXPECTED_R_PAREN);
     const uint32_t diagnostic_index = parser->diagnostic_count;
     if (parser->diagnostic_count < parser->diagnostic_capacity)
     {
@@ -5848,8 +5853,7 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .place = parser->error_place,
             .error = true,
             .note = parser->error_note,
-            .fixit_gnu_attribute_closer = call != NULL && call->role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST &&
-                                          parser->error_message == PARSE_MESSAGE_EXPECTED_R_PAREN && parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS,
+            .fixit_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS && (gnu_closer || rejected_macro_name),
             .resumed = parser->error_resumed,
             .resume_delete = parser->error_resume_delete,
             .resume_end = parser->error_resume_end,
@@ -5867,8 +5871,6 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .publication = publication,
             .recovery_expression_begin = expression_begin,
         };
-        parser->diagnostics[parser->diagnostic_count].fixit_gnu_attribute_closer |=
-            stray_resumed && parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS;
         parser->diagnostic_count += 1;
     }
     parser->errors += 1;
@@ -5876,9 +5878,9 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     const ParseDiagnostic stray_diagnostics[3] =
     {
         { .token = parser->error_token, .argument = BUSTER_PARSE_NONE, .message = PARSE_MESSAGE_EXPECTED_R_PAREN, .place = parser->error_place, .error = true,
-          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_gnu_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS },
+          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS },
         { .token = stray_third, .argument = BUSTER_PARSE_NONE, .message = PARSE_MESSAGE_EXPECTED_R_PAREN, .place = BUSTER_PARSE_AFTER_PREVIOUS, .error = true,
-          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_gnu_attribute_closer = true },
+          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_attribute_closer = true },
         { .token = leftover, .argument = extraneous ? leftover : BUSTER_PARSE_NONE, .message = stray_message, .place = stray_place, .error = true,
           .note = BUSTER_PARSE_NONE, .publication = extraneous ? leftover + 1 : 0, .consequent = true },
     };
@@ -5919,7 +5921,10 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
         parser->errors += 1;
     }
     const uint32_t end = resumed ? stopped - 1 : parse_scalar_skip(parser, stopped, parser->brackets);
-    parse_scalar_attribute_tail(parser, stopped, end);
+    if (missing_attribute_name)
+    {
+        parse_scalar_attribute_tail(parser, stopped, end);
+    }
     if (diagnostic_index < parser->diagnostic_count)
     {
         ParseDiagnostic* diagnostic = parser->diagnostics + diagnostic_index;
@@ -13057,11 +13062,11 @@ BUSTER_PARSER_ENTRY void parse_print_diagnostics(const Parser* parser, Preproces
                 .message = opener_kind == PARSE_KIND_L_SQUARE ? "to match this '['" : opener_kind == PARSE_KIND_L_BRACE ? "to match this '{'" : "to match this '('",
             };
             const uint32_t location = parse_diagnostic_location(parser, pp, diagnostic);
-            if (diagnostic->fixit_gnu_attribute_closer)
+            if (diagnostic->fixit_attribute_closer)
             {
                 // Between expansions, the insertion is after the preceding token or invocation. Inside one expansion
                 // the token-based diagnostic above carries the macro notes.
-                pp_diagnostic_fixit_characters(pp, location, 0, ")");
+                pp_diagnostic_fixit_characters(pp, location, 0, diagnostic->message == PARSE_MESSAGE_EXPECTED_R_SQUARE ? "]" : ")");
             }
             // This path publishes a byte location through the lexical entry point. Its token edits still belong to
             // the parser's output, whose history was ensured above; resolve them before that entry keeps only places.

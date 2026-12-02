@@ -74,6 +74,9 @@ fixits-gnu-attribute-list-object	fixits-gnu-attribute-list.c	-	-std=gnu17 -c -o 
 fixits-clang-attribute-macro	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only	editable direct C23 declaration scopes, grouped names, and macro notes
 fixits-clang-attribute-macro-object	fixits-clang-attribute-macro.c	-	-std=gnu23 -c -o /dev/null	C23 declaration scope fix-its and later errors in object mode
 fixits-clang-attribute-macro-no-carets	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics	C23 declaration scope diagnostics without caret rendering
+fixits-rejected-c23-attribute-macro	fixits-rejected-c23-attribute-macro.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	closing bracket insertion for rejected C23 attribute-name macros
+fixits-rejected-c23-attribute-macro-object	fixits-rejected-c23-attribute-macro.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	C23 declaration-list insertions and macro notes in object mode
+fixits-rejected-c23-attribute-macro-no-carets	fixits-rejected-c23-attribute-macro.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics -ferror-limit=0	C23 declaration-list diagnostics without caret rendering
 fixits-initializers	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	initializer suggestions follow type and declaration-visible macros
 fixits-initializers-eager	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized -H	eager history preserves the same initializer macro visibility
 fixits-initializers-header	fixits-initializers-header.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	included macro definitions choose pointer and Boolean initializers
