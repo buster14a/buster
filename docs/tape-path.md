@@ -1003,6 +1003,47 @@ the header included twice) found none of 20,000 units different, each with `-w` 
 none of 6,000. Two faults planted in the redefinition (the name's own kind not restored before the new record, and the
 new line dropped) each fail test-tape.
 
+### A run of `#define` lines, a new name's bytes, a plan's room (#3743)
+
+Single-stepping a system header's lazy `#define` line in gdb counted 464 to 554 instructions, a quarter of them
+between two lines: `front_segment`'s loop and its look for the next directive, `front_directive_name` (a 16-byte scan
+and a perfect hash) and the dispatch, and ten vector constants set up again for each line. Now:
+
+- **A run of `#define` lines.** `front_directive`'s `#define` case takes the next line itself where it starts with
+  `#define` and a space or a tab (`front_define_next`, one 8-byte compare); any other line, white space before or after
+  its `#` among them, is the segment loop's, as before. 328 to 435 instructions a line.
+- **A new name's bytes.** `tape_ident_insert` stores a name of 63 bytes or fewer with its terminating zero as one
+  64-byte store, where it called `memcpy` (2,197 of the first 4,000 calls of `memmove` in `raddbg_server_main.c` were
+  its, 13 bytes on average).
+- **A plain plan's room.** `front_plan_use_plain` bounded the expansion by the plan's tokens and its markers'
+  arguments, counting the markers at every use: 0.6% of `raddbg_main.c`'s cycles, in Zydis's tables. The bound is now
+  the plan's length times the arguments' span plus one; the exact count runs where that doesn't fit, as before.
+
+On the 9700X over eight placements against #3953's tree, every object the same bytes (`lnk.c` prints `__TIME__`: its
+objects are the same where they were compiled in the same second)
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-define-runs-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.89 M | 44.68 M | -0.5% | -0.35% |
+| `raddbg_server_main.c` | 51.04 M | 50.70 M | -0.7% | -0.63% |
+| `radbin_main.c` | 80.75 M | 80.48 M | -0.3% | -0.32% |
+| `lnk.c` | 98.66 M | 98.32 M | -0.3% | -0.32% |
+| `raddbg_main.c` | 295.62 M | 293.94 M | -0.6% | -0.83% |
+| the five | 570.96 M | 568.12 M | -0.50% | |
+| Zydis alone | 82.28 M | 81.66 M | -0.75% | -1.43% |
+| `sqlite3.c` | 67.19 M | 67.02 M | -0.25% | -0.27% |
+
+The five units' time went from 117.55 ms to 117.03 ms.
+
+test-tape's lazy unit "a system header's run of #define lines in every form" (a tab after `define`, white space before
+and after the `#`, an `#undef` and an `#ifdef` in the run, a line read at once inside it, a header whose last line has
+no newline, a run in the unit's own file) runs with clang's result, and "a system header's run of #define lines with a
+#defineX in it" must leave. The lazy lines' fuzzer with those forms and runs in the unit's own file (`lazy_fuzz2.py`)
+found none of 10,000 units different from #3953's compiler, each with `-w` and without. Three faults planted in the new
+code each fail test-tape: any byte taken after `#define` (found by the `#defineX` unit), the cursor left one byte
+early, and a name's last byte dropped from its copy.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

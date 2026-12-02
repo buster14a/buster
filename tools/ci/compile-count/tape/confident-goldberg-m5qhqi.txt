@@ -1,1 +1,1 @@
--0.84 #3743: a system header's lazy #define lines pass a block comment, and a lazy macro defined again there, never read, stays lazy (the new line replaces the old one unread)
+-0.54 #3743: a run of #define lines taken in one loop (front_define_next), a new name's bytes stored inline rather than by memcpy, and a plain plan's room bounded without counting its markers
