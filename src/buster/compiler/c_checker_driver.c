@@ -1313,7 +1313,8 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
     }
     if (report->message == CHECK_INPUT_ADDRESS_SPACE_CONSTANT || report->message == CHECK_INPUT_ADDRESS_SPACE_NEGATIVE ||
         report->message == CHECK_INPUT_ADDRESS_SPACE_TOO_HIGH ||
-        (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail == CHECK_ARGUMENT_ZERO_VECTOR || report->detail == CHECK_ARGUMENT_EXT_VECTOR_INTEGER)))
+        (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
+         (report->detail == CHECK_ARGUMENT_ZERO_VECTOR || report->detail == CHECK_ARGUMENT_EXT_VECTOR_INTEGER || report->detail == CHECK_ARGUMENT_ALIGNMENT_POWER)))
     {
         const CheckInputTokenRange argument = report->attribute_argument_range;
         if (argument.first < argument.end && argument.end <= parser->tokens.count)
