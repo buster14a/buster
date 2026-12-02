@@ -62,6 +62,11 @@ attribute-alignment-operand-object	attribute-alignment-operand.c	-	-std=gnu23 -c
 attribute-alignment-operand-valid	attribute-alignment-operand.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	valid alignment expressions and offsets produce no diagnostics
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found
 ranges-include-angled	ranges-include-angled.c	-	-E -o /dev/null	an angled header name not found, under -E
+unavailable-before-parse-error	unavailable-before-parse-error.c	-	-std=gnu23 -fsyntax-only	an ordinary unavailable use and its declaration note precede a later parser error
+unavailable-before-parse-error-object	unavailable-before-parse-error.c	-	-std=gnu17 -c -o /dev/null	an unavailable use survives a rejected prefix in object mode
+unavailable-before-parse-error-independent	unavailable-before-parse-error.c	-	-std=gnu23 -DINDEPENDENT_ERROR -fsyntax-only	availability and later independent errors in the retained prefix
+unavailable-before-parse-error-context	unavailable-before-parse-error.c	-	-std=gnu23 -DUNAVAILABLE_CONTEXT -fsyntax-only	a caller marked unavailable can use another unavailable declaration
+unavailable-before-parse-error-valid	unavailable-before-parse-error.c	-	-std=gnu23 -DUNAVAILABLE_CONTEXT -DVALID_PARSE -c -o /dev/null	an unavailable caller stays valid in a complete translation unit
 ranges-assignments	ranges-assignments.c	-	-fsyntax-only	the expression assigned to, a register variable's operand, a conversion's source
 ranges-vector-logical-nonreal	ranges-vector-logical-nonreal.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	paired logical vector conversion and operand errors
 ranges-vector-logical-nonreal-no-carets	ranges-vector-logical-nonreal.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	paired logical errors with written and converted operand types
