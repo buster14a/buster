@@ -1327,9 +1327,7 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         "enum { W = 1 };\nint a[3] = { [W ... zzz + yyy] = 1 };\n",
         // A declaration's last declarator whose bound or typeof has undeclared names that no correction takes is invalid,
         // as clang's, and stays bound, its uses quiet (#1447, check_input_declarator_recover_names, the specifiers'
-        // typeof): the unit goes on with its later errors and warnings, at file scope and in a body. A typedef's, a type
-        // name's or a designator's still ends the walk, and so does a declarator before another, whose rest clang's parser
-        // skips (`int a[zzz], b;` declares no b).
+        // typeof): the unit goes on with its later errors and warnings, at file scope and in a body.
         "typeof(zzz) x; int *p = &x; int y(void) { return x.foo + sizeof x; }\n",
         "int a[zzz]; int *p = a; int f(void) { int u; return sizeof a + a[1]; }\n",
         "int f(void) { int v[zzz]; return v[0] + nope; }\n",
@@ -1338,6 +1336,24 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         "typeof(zzz) x; typeof(yyy) w; int f(void) { int unused; return 0; }\n",
         "int a[zzz]; int a[3];\n",
         "static int a[zzz]; int f(void) { return a[0]; }\n",
+        // File-scope bounds that fail lookup keep the declared name and drop only the failed dimension. Typedef uses
+        // see the remaining type. Initializer operands are read without a conversion to the invalid object's type.
+        "typedef long Old[unavailable][2];\nOld retained;\n_Static_assert(sizeof retained == 2 * sizeof(long), \"\");\n"
+        "int later = also_unavailable;\n",
+        "typedef int Old[unavailable];\ntypedef int Old[2];\nOld retained;\n_Static_assert(sizeof retained == sizeof(int), \"\");\n"
+        "int later = also_unavailable;\n",
+        "typedef int Old[2];\ntypedef int Old[unavailable];\nOld retained;\n_Static_assert(sizeof retained == 2 * sizeof(int), \"\");\n"
+        "int later = also_unavailable;\n",
+        "extern int old[unavailable] = { missing_initializer };\nint use(void) { return old[0]; }\nint later = also_unavailable;\n",
+        "int old[unavailable] = { 2 / 0 };\nint later = also_unavailable;\n",
+        "struct Forward;\nstruct Forward old[unavailable];\nint later = also_unavailable;\n",
+        // The rejected array name stays bound, while later names in its comma group are not declared.
+        "int old[unavailable], discarded;\nint use(void) { return old[0] + discarded; }\nint later = also_unavailable;\n",
+        "int old[unavailable] = { 0 }, discarded = 1;\nint use(void) { return old[0] + discarded; }\nint later = also_unavailable;\n",
+        "int good = 5, old[unavailable], discarded;\nint use(void) { return good + old[0] + discarded; }\nint later = also_unavailable;\n",
+        // A well-formed bound still creates the array, converts its initializer and binds the later declarator.
+        "enum { available = 2 };\ntypedef long Old[available][2];\nOld retained;\n_Static_assert(sizeof retained == 4 * sizeof(long), \"\");\n"
+        "int old[available] = { 0 }, kept = 1;\nint use(void) { return old[0] + kept; }\nint later = also_unavailable;\n",
         // A declarator's constant that fails reports clang's error in its words (#1447,
         // check_input_constant_failure_report), as an attribute argument's: a missing member, `->` of no pointer and a
         // member access's base, pointer arithmetic on an incomplete pointee, `sizeof` of an incomplete type, a call's

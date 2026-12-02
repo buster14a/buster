@@ -343,6 +343,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_VLA_EXTERN: result = "variable length array declaration cannot have 'extern' linkage"; break;
         case CHECK_INPUT_VM_EXTERN: result = "variably modified type declaration cannot have 'extern' linkage"; break;
         case CHECK_INPUT_VLA_FIELD: result = "fields must have a constant size: 'variable length array in structure' extension will never be supported"; break;
+        case CHECK_INPUT_INVALID_ARRAY_GROUP_SEMI: result = "expected ';' after top level declarator"; break;
         case CHECK_INPUT_DROPPED_SUPPRESS_DECLARATION: result = "expected identifier or '('"; break;
         default: result = "invalid checker input"; break;
     }
@@ -3320,7 +3321,7 @@ static bool check_driver_parameter_declarator_error(const CheckInputReport* repo
 // parameter's (#1447): a `void` one's, an `int` in its place, an incomplete one's in a definition, and its own declarator's
 // error or its name's redefinition, which leave the function bound and invalid, its body read as clang reads it
 // (check_driver_error_scoped's `declarator`); an array's initializer that is no list or a bound with a recovered call
-// error; and a rejected definition whose body is checked with its own signature and existing lookup rules.
+// or lookup error; and a rejected definition whose body is checked with its own signature and existing lookup rules.
 static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
@@ -7997,6 +7998,24 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             pp_diagnose_placed_sources_phase(pp, PP_SEVERITY_ERROR, pp->output.locations[source], pp_history_at(pp, source), publication,
                                                               PP_DIAGNOSTIC_SEMANTIC, &note, 1, "%s", message);
                         }
+                        else if (kind == CHECK_INPUT_INVALID_ARRAY_GROUP_SEMI && located > 0 && located < count)
+                        {
+                            pp_history_ensure(pp);
+                            const uint32_t previous = parse_source_index(&parser->tokens, located - 1);
+                            const uint32_t context = parse_expansion_context(pp, previous);
+                            if (context != 0 && context == parse_expansion_context(pp, source))
+                            {
+                                pp_diagnostic_fixit_insert(pp, previous, true, ";");
+                                pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "%s", message);
+                            }
+                            else
+                            {
+                                const ParseDiagnostic diagnostic = { .token = located, .place = BUSTER_PARSE_AFTER_PREVIOUS };
+                                const uint32_t location = parse_diagnostic_location(parser, pp, &diagnostic);
+                                pp_diagnostic_fixit_characters(pp, location, 0, ";");
+                                pp_diagnose_placed_notes_phase(pp, PP_SEVERITY_ERROR, location, 0, publication, PP_DIAGNOSTIC_SEMANTIC, NULL, 0, "%s", message);
+                            }
+                        }
                         else if (phase == 2 && extra[index].note != NULL && extra[index].note_token < count)
                         {
                             const PPOutputDiagnosticNote note = { .token = parse_source_index(&parser->tokens, extra[index].note_token), .message = extra[index].note };
@@ -10179,7 +10198,7 @@ static bool check_driver_rejected_recovered(const Parser* parser, const CheckInp
         const bool variable_bound = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_VLA_STATIC;
         const bool listless = input->reports[i].message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;
         // Retain rejected initializers and static VLA bounds for their expression warnings. A listless array or
-        // an array whose bound already recovered its call error stays declared during recovery, including inside a body.
+        // an array whose bound has a retained declaration stays bound during recovery, including inside a body.
         const bool retain_declaration = !bodied || listless || input->reports[i].kept_declaration != 0;
         const bool keeps = at && (corrected || initializer || variable_bound || (retain_declaration && check_driver_report_keeps_valid(parser, input->reports + i)) ||
                                  (implicit && input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_REDECLARATION));
@@ -11121,9 +11140,10 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
     const bool sites_alone = site_count != 0 && site_count == error_count;
     const bool bodyless = body_count == 0 && (nonconstant != NULL || sites_alone);
     const bool whole_declaration_fallback = body_count != 0 || bodyless;
+    const bool array_initializers = body_count == 0 && first_input->rejected_array_initializer;
     const bool bodyless_initializers = body_count == 0 && !bodyless && check_sparse_present(first_input->initializer_begins) &&
                                        check_sparse_next(first_input->initializer_begins, 0, count) < count;
-    uint8_t* mask = ranges != NULL || bodyless || bodyless_initializers ?
+    uint8_t* mask = ranges != NULL || bodyless || bodyless_initializers || array_initializers ?
                     BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1) : NULL;
     uint32_t found = 0;
     bool valid = mask != NULL && error_count != 0 &&
@@ -11443,7 +11463,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             }
         }
         const uint8_t* static_value = ready && edited ? memchr(edits, CHECK_DRIVER_EDIT_STATIC_VALUE, count) : NULL;
-        ready = ready && (body_count != 0 || bodyless || static_value != NULL) && check_lazy_mask_valid(parser, mask);
+        ready = ready && (body_count != 0 || bodyless || array_initializers || static_value != NULL) && check_lazy_mask_valid(parser, mask);
         // The committed edit keeps the declaration and its equal sign. Only the diagnostic graph
         // consumes the replacement initializer.
         while (ready && static_value != NULL)
@@ -11470,7 +11490,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
                               check_driver_rejected_operands(parser, first_input, first_types, owners, edits, error_marks, known, known_count, casts, incomplete, scratch);
         // The extra bodyless reading publishes recovered operands. With no operands it could
         // only rediscover diagnostics already handled by the original reading.
-        ready = ready && (whole_declaration_fallback || operands);
+        ready = ready && (whole_declaration_fallback || operands || array_initializers);
         round = ready && edited ? check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete,
                                                              skipped, owners, false, whole_declaration_fallback ? count : unread_literals,
                                                              scalar,
