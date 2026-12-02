@@ -611,11 +611,23 @@ static void check_vector_conditional(TypeTable* table, const CheckAction* action
     }
     else if (lv || rv)
     {
-        const bool compatible = result->diagnostic == CHECK_DIAG_NONE;
-        common = check_vector_common(table, &left, &right, result);
-        if (common == 0 && compatible && lv != rv && check_vector_real(table, lv ? right.type : left.type))
+        // Clang's scalar-predicate conditional excludes extended Boolean vector arms before trying a common type.
+        // A vector predicate can select Boolean vector arms, subject to its ordinary result-shape rule.
+        const bool boolean = !vc &&
+                             ((lv && check_vector_element(table, left.type) == BUSTER_TYPE_BOOL && check_action_kind(table, left.type) == BUSTER_TYPE_KIND_EXT_VECTOR) ||
+                              (rv && check_vector_element(table, right.type) == BUSTER_TYPE_BOOL && check_action_kind(table, right.type) == BUSTER_TYPE_KIND_EXT_VECTOR));
+        if (boolean)
         {
-            result->diagnostic = CHECK_DIAG_VECTOR_CONDITIONAL_SPLAT;
+            check_action_diagnose(result, CHECK_DIAG_INVALID_BINARY_OPERANDS, 1);
+        }
+        else
+        {
+            const bool compatible = result->diagnostic == CHECK_DIAG_NONE;
+            common = check_vector_common(table, &left, &right, result);
+            if (common == 0 && compatible && lv != rv && check_vector_real(table, lv ? right.type : left.type))
+            {
+                result->diagnostic = CHECK_DIAG_VECTOR_CONDITIONAL_SPLAT;
+            }
         }
     }
     else if (vc && check_vector_real(table, left.type) && check_vector_real(table, right.type))

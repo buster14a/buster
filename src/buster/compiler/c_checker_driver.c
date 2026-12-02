@@ -77,6 +77,7 @@ static const char* check_driver_action_message(CheckDiagnostic diagnostic)
     {
         case CHECK_DIAG_INVALID_TYPE: result = "invalid operand type"; break;
         case CHECK_DIAG_ARITHMETIC_REQUIRED: result = "arithmetic operands required"; break;
+        case CHECK_DIAG_INVALID_BINARY_OPERANDS: result = "invalid operands to binary expression"; break;
         case CHECK_DIAG_INTEGER_REQUIRED: result = "integer operands required"; break;
         case CHECK_DIAG_SCALAR_REQUIRED: result = "scalar operand required"; break;
         case CHECK_DIAG_VECTOR_LOGICAL: result = "logical expression with GNU vector operands is only supported in C++"; break;

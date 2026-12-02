@@ -107,8 +107,35 @@ static void check_semantic_range(const Parser* parser, Preprocessor* pp, uint32_
     }
 }
 
-// A binary operator divides its parsed subtree into two written operands. The span columns are
-// prepared once per diagnostics pass when the tree-only parser did not retain them.
+// The span columns are prepared once per diagnostics pass when the tree-only parser did not retain them.
+static uint32_t check_semantic_subtree_span(const Parser* parser, Preprocessor* pp, CheckWarningSpelling* spell, uint32_t token, Arena* scratch)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint64_t slots = (uint64_t)count + 1;
+    const uint32_t* positions = parser->positions;
+    const uint32_t* sizes = parser->sizes;
+    if (positions == NULL || sizes == NULL)
+    {
+        if (spell->expression_spans == NULL && !pp->diagnostic_collection_failed)
+        {
+            uint32_t* spans = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 2);
+            const uint64_t kept = scratch->length;
+            uint32_t* traversal = spans != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 4) : NULL;
+            if (traversal != NULL)
+            {
+                parse_tree_columns(parser->tree.parents, count, traversal, spans, traversal + slots, traversal + 2 * slots, traversal + 3 * slots, spans + slots);
+                spell->expression_spans = spans;
+            }
+            pp->diagnostic_collection_failed |= traversal == NULL;
+            arena_pop_to(scratch, kept);
+        }
+        positions = spell->expression_spans;
+        sizes = positions != NULL ? positions + slots : NULL;
+    }
+    return sizes != NULL ? sizes[positions[token]] : 0;
+}
+
+// A binary operator divides its parsed subtree into two written operands.
 static void check_semantic_binary_ranges(const Parser* parser, Preprocessor* pp, const CheckGraph* graph, CheckWarningSpelling* spell,
                                          uint32_t node, bool left, bool right, Arena* scratch)
 {
@@ -117,28 +144,7 @@ static void check_semantic_binary_ranges(const Parser* parser, Preprocessor* pp,
     const uint32_t after = graph->source_positions != NULL ? graph->source_positions[node] : BUSTER_CHECK_NONE;
     if (pp->options.carets && token < after && after <= count)
     {
-        const uint64_t slots = (uint64_t)count + 1;
-        const uint32_t* positions = parser->positions;
-        const uint32_t* sizes = parser->sizes;
-        if (left && (positions == NULL || sizes == NULL))
-        {
-            if (spell->expression_spans == NULL && !pp->diagnostic_collection_failed)
-            {
-                uint32_t* spans = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 2);
-                const uint64_t kept = scratch->length;
-                uint32_t* traversal = spans != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 4) : NULL;
-                if (traversal != NULL)
-                {
-                    parse_tree_columns(parser->tree.parents, count, traversal, spans, traversal + slots, traversal + 2 * slots, traversal + 3 * slots, spans + slots);
-                    spell->expression_spans = spans;
-                }
-                pp->diagnostic_collection_failed |= traversal == NULL;
-                arena_pop_to(scratch, kept);
-            }
-            positions = spell->expression_spans;
-            sizes = positions != NULL ? positions + slots : NULL;
-        }
-        const uint32_t span = left && sizes != NULL ? sizes[positions[token]] : 0;
+        const uint32_t span = left ? check_semantic_subtree_span(parser, pp, spell, token, scratch) : 0;
         if (span > after - token && span <= after)
         {
             pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, after - span), parse_source_index(&parser->tokens, token - 1));
@@ -2667,6 +2673,32 @@ static uint32_t check_semantic_conditional_question(const Parser* parser, uint32
            parser->tree.parents[question] == token ? question : token;
 }
 
+// Index the question marks once so that nested true arms do not make invalid conditionals revisit the same tokens.
+static uint32_t check_semantic_conditional_question_indexed(const Parser* parser, Preprocessor* pp, CheckWarningSpelling* spell, uint32_t colon, Arena* scratch)
+{
+    const uint32_t count = parser->tokens.count;
+    if (spell->conditional_questions == NULL && !pp->diagnostic_collection_failed)
+    {
+        uint32_t* questions = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
+        if (questions != NULL)
+        {
+            memset(questions, 0, (size_t)count * sizeof(*questions));
+            for (uint32_t token = 0; token < count; ++token)
+            {
+                const uint32_t parent = parser->tree.parents[token];
+                if (parser->tree.roles[token] == PARSE_ROLE_OPEN_TERNARY && parent < count)
+                {
+                    questions[parent] = token + 1;
+                }
+            }
+            spell->conditional_questions = questions;
+        }
+        pp->diagnostic_collection_failed |= questions == NULL;
+    }
+    const uint32_t found = spell->conditional_questions != NULL && colon < count ? spell->conditional_questions[colon] : 0;
+    return found != 0 ? found - 1 : colon;
+}
+
 // A mismatched vector conditional names the result already selected by the action. A vector synthesized from
 // scalar arms has only its element description. Equal vector arms with different typedefs use their common type.
 static String8 check_semantic_conditional_vector_result(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
@@ -3384,33 +3416,10 @@ static bool check_semantic_cast_nullptr(const TypeTable* types, TypeId target, T
     return (target_kind == BUSTER_TYPE_KIND_NULLPTR && !from_nullptr) || (from_nullptr && !kept);
 }
 
-// The operand of a postfix update consists of the update subtree before its final token. The ordinary driver asks the
-// parser for the tree alone, so build its columns on the first such error and keep only those needed for further ranges.
+// The operand of a postfix update consists of the update subtree before its final token.
 static uint32_t check_semantic_postfix_begin(const Parser* parser, Preprocessor* pp, CheckWarningSpelling* spell, uint32_t token, Arena* scratch)
 {
-    const uint32_t count = parser->tokens.count;
-    const uint64_t slots = (uint64_t)count + 1;
-    const uint32_t* positions = parser->positions;
-    const uint32_t* sizes = parser->sizes;
-    if (positions == NULL || sizes == NULL)
-    {
-        if (spell->expression_spans == NULL && !pp->diagnostic_collection_failed)
-        {
-            uint32_t* spans = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 2);
-            const uint64_t kept = scratch->length;
-            uint32_t* traversal = spans != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 4) : NULL;
-            if (traversal != NULL)
-            {
-                parse_tree_columns(parser->tree.parents, count, traversal, spans, traversal + slots, traversal + 2 * slots, traversal + 3 * slots, spans + slots);
-                spell->expression_spans = spans;
-            }
-            pp->diagnostic_collection_failed |= traversal == NULL;
-            arena_pop_to(scratch, kept);
-        }
-        positions = spell->expression_spans;
-        sizes = positions != NULL ? positions + slots : NULL;
-    }
-    const uint32_t span = sizes != NULL ? sizes[positions[token]] : 0;
+    const uint32_t span = check_semantic_subtree_span(parser, pp, spell, token, scratch);
     return span > 1 && span <= token + 1 ? token + 1 - span : token;
 }
 
@@ -3687,6 +3696,42 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                                            vector ? "floating point type is not allowed" : "arithmetic or pointer type is required") : NULL;
             *location = check_semantic_conditional_question(parser, graph->tokens[node]);
             check_semantic_range(parser, pp, graph->tokens[operand], true);
+        }
+        else if (report->diagnostic == CHECK_DIAG_INVALID_BINARY_OPERANDS && op == CHECK_OP_CONDITIONAL &&
+                 graph->operand1[node] < stream->count && graph->operand2[node] < stream->count)
+        {
+            const uint32_t first = graph->operand1[node];
+            const uint32_t second = graph->operand2[node];
+            const TypeId left_type = check_stream_type(stream, first);
+            const TypeId right_type = check_stream_type(stream, second);
+            const String8 left = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, left_type, first,
+                                                           check_semantic_operator_spelling(parser, input, stream, types, first));
+            const String8 right = check_semantic_repeated_type(left_type, left, right_type,
+                                                              check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, right_type, second,
+                                                                                        check_semantic_operator_spelling(parser, input, stream, types, second)));
+            result = left.length != 0 && right.length != 0 ? check_warning_text(scratch, "invalid operands to binary expression (%.*s and %.*s)",
+                                                                                (int)left.length, left.pointer, (int)right.length, right.pointer) : NULL;
+            const uint32_t colon = graph->tokens[node];
+            const uint32_t question = check_semantic_conditional_question_indexed(parser, pp, spell, colon, scratch);
+            *location = question;
+            const uint32_t after = graph->source_positions != NULL ? graph->source_positions[node] : BUSTER_CHECK_NONE;
+            if (pp->options.carets && question < colon && colon + 1 < after && after <= parser->tokens.count)
+            {
+                if (first == operand)
+                {
+                    // GNU's omitted first value is the conditional subtree before its question mark.
+                    const uint32_t span = check_semantic_subtree_span(parser, pp, spell, colon, scratch);
+                    if (span > after - question && span <= after)
+                    {
+                        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, after - span), parse_source_index(&parser->tokens, question - 1));
+                    }
+                }
+                else if (question + 1 < colon)
+                {
+                    pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, question + 1), parse_source_index(&parser->tokens, colon - 1));
+                }
+                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, colon + 1), parse_source_index(&parser->tokens, after - 1));
+            }
         }
         else if (report->diagnostic == CHECK_DIAG_VECTOR_LOGICAL && operand_type != 0 && graph->operand1[node] < stream->count)
         {

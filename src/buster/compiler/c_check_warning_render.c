@@ -464,6 +464,8 @@ struct CheckWarningSpelling
     bool built;
     // The parser's postorder positions and subtree sizes, retained by a semantic diagnostic that needs them.
     const uint32_t* expression_spans;
+    // The question mark belonging to each colon, indexed once when semantic diagnostics need it.
+    const uint32_t* conditional_questions;
     // The checked stream of the events a pass renders, where its caller gives it, or NULL: an event finds its operands' nodes
     // in it, for the counted_by family sugar of a member they read (#1842's 3c).
     const CheckStream* stream;
