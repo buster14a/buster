@@ -5,6 +5,8 @@ call-children-gnu17	call-children.c	2	6	0	-	-	recovery calls retain valid siblin
 call-children-gnu23	call-children.c	2	6	0	-	-std=gnu23	recovery calls retain valid sibling arguments and discard invalid whole arguments
 discarded-address-comma-gnu17	discarded-address-comma.c	11	13	1	-	-	a failed right address conversion retains its comma left operand diagnostics
 discarded-address-comma-gnu23	discarded-address-comma.c	11	13	1	-	-std=gnu23	a failed right address conversion retains its comma left operand diagnostics
+discarded-compound-nested-gnu17	discarded-compound-nested.c	8	13	0	-	-	retained scopes keep warnings through discarded nested controls and statement expressions
+discarded-compound-nested-gnu23	discarded-compound-nested.c	8	13	0	-	-std=gnu23	retained scopes keep warnings through discarded nested controls and statement expressions
 discarded-compound-warnings-gnu17	discarded-compound-warnings.c	7	12	0	-	-	surviving statements in a rejected enclosing expression keep their warnings
 discarded-compound-warnings-gnu23	discarded-compound-warnings.c	7	12	0	-	-std=gnu23	surviving statements in a rejected enclosing expression keep their warnings
 dropped-controls-gnu17	dropped-controls.c	0	7	0	-	-	dropped conditional and loop bodies discard their statement attributes

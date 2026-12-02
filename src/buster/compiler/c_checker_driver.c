@@ -8197,6 +8197,7 @@ enum
     CHECK_DRIVER_QUERY_OPEN = 4,
     CHECK_DRIVER_QUERY_CLOSE = 8,
     CHECK_DRIVER_COMMA_TAIL = 16,
+    CHECK_DRIVER_REPLAY_NULL = 32,
 };
 
 // A rejected unit's private view (#1447, check_driver_rejected_common): its tokens with what holds an error left out,
@@ -8569,7 +8570,7 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 view->tokens.names[written] = original->tokens.names[token];
                 view->tokens.sources[written] = parse_source_index(&original->tokens, token);
                 view->tokens.flags[written] = original->tokens.flags[token];
-                result->to_original[written] = token;
+                result->to_original[written] = (query & CHECK_DRIVER_REPLAY_NULL) != 0 ? BUSTER_CHECK_NONE : token;
                 written += 1;
                 for (uint32_t b = 0; (query & CHECK_DRIVER_COMMA_TAIL) != 0 && b < BUSTER_ARRAY_LENGTH(comma_tail_kinds); b += 1)
                 {
@@ -9465,6 +9466,7 @@ enum
     CHECK_DRIVER_OPERAND_SCOPE = 16,
     CHECK_DRIVER_OPERAND_ADDRESS_COMMA = 32,
     CHECK_DRIVER_OPERAND_DROPPED = 64,
+    // On a closing group already processed for replay or a terminator reused as a synthetic null statement.
     CHECK_DRIVER_OPERAND_REPLAYED = 128,
 };
 
@@ -9582,10 +9584,29 @@ static uint32_t check_driver_operand_first(const CheckDriverOperandSpans* spans,
     return spans->ends[root] + 1 - spans->sizes[spans->positions[root]];
 }
 
+static uint32_t check_driver_enclosing_statement_expression(const Parser* parser, uint32_t statement)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t block = parser->tree.parents[statement];
+    uint32_t group = BUSTER_CHECK_NONE;
+    for (uint32_t steps = 0; group == BUSTER_CHECK_NONE && block < count && parser->tree.roles[block] != PARSE_ROLE_CLOSE_BODY &&
+         steps < count; steps += 1)
+    {
+        const uint32_t parent = parser->tree.parents[block];
+        if (parser->tree.roles[block] == PARSE_ROLE_CLOSE_BLOCK && parent == block + 1 && parent < count &&
+            parser->tree.roles[parent] == PARSE_ROLE_CLOSE_GROUP)
+        {
+            group = parent;
+        }
+        block = parent;
+    }
+    return group;
+}
+
 // Keep a statement expression whose discarded child lives inside a rejected enclosing statement.
 // The surviving children retain their compound, so their full expressions still complete.
 static bool check_driver_replay_statement_expression(const Parser* parser, const uint8_t* edits, const uint8_t* dropped,
-                                                     uint8_t* marks, uint8_t* casts, uint32_t group)
+                                                     uint8_t* marks, uint8_t* casts, uint8_t* incomplete, uint32_t group)
 {
     const uint32_t block = group - 1;
     const uint32_t first = check_driver_subtree_start(parser, 0, group);
@@ -9593,17 +9614,40 @@ static bool check_driver_replay_statement_expression(const Parser* parser, const
     marks[group] |= CHECK_DRIVER_OPERAND_REPLAYED;
     for (uint32_t token = first + 2; clean && token < block; token += 1)
     {
-        if (parser->tree.parents[token] == block && dropped[token] != 0)
+        if (dropped[token] != 0 && parser->tree.roles[token] != PARSE_ROLE_CLOSE_BLOCK && (marks[token] & CHECK_DRIVER_OPERAND_DROPPED) == 0)
         {
+            const uint32_t parent = parser->tree.parents[token];
             const uint32_t begin = check_driver_subtree_start(parser, first + 2, token);
+            const uint32_t child = token - 1;
+            // A standalone nested statement expression keeps its completed statements too. A null
+            // tail below repairs it for replay without introducing a value in the enclosing statement.
+            const bool nested = child > begin && parser->tree.roles[token] == PARSE_ROLE_TERMINATOR &&
+                                parser->tree.parents[child] == token && parser->tree.roles[child] == PARSE_ROLE_CLOSE_GROUP &&
+                                parser->tree.parents[child - 1] == child && parser->tree.roles[child - 1] == PARSE_ROLE_CLOSE_BLOCK &&
+                                check_driver_subtree_start(parser, begin, child) == begin;
+            if (nested)
+            {
+                continue;
+            }
             uint32_t end = token;
             while (end + 1 < block && check_driver_descends(parser, end + 1, token))
             {
                 end += 1;
             }
-            for (uint32_t at = begin; at <= end; at += 1)
+            // A surviving label or control statement needs a subject. A failed tail also needs a null
+            // statement, so an earlier child's previously discarded value does not become the result.
+            const bool compound = parent < group && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_BLOCK;
+            const bool final = compound && end + 1 == parent && parser->tree.parents[parent] == parent + 1 &&
+                               parser->tree.roles[parent + 1] == PARSE_ROLE_CLOSE_GROUP;
+            const bool null = final || (!compound && parent <= group && dropped[parent] == 0);
+            clean = parent <= group && (!null || parser->tokens.kinds[end] == PARSE_KIND_SEMI);
+            for (uint32_t at = begin; clean && at < end + !null; at += 1)
             {
                 marks[at] |= CHECK_DRIVER_OPERAND_DROPPED;
+            }
+            if (clean && null)
+            {
+                marks[end] |= CHECK_DRIVER_OPERAND_REPLAYED;
             }
             token = end;
         }
@@ -9618,7 +9662,10 @@ static bool check_driver_replay_statement_expression(const Parser* parser, const
     {
         for (uint32_t token = first; token <= group; token += 1)
         {
-            casts[token] |= (marks[token] & CHECK_DRIVER_OPERAND_DROPPED) == 0 ? CHECK_DRIVER_CAST_OPERAND : 0;
+            const bool retained = (marks[token] & CHECK_DRIVER_OPERAND_DROPPED) == 0;
+            const bool null = retained && (marks[token] & CHECK_DRIVER_OPERAND_REPLAYED) != 0 && parser->tokens.kinds[token] == PARSE_KIND_SEMI;
+            casts[token] |= retained ? CHECK_DRIVER_CAST_OPERAND : 0;
+            incomplete[token] |= null ? CHECK_DRIVER_REPLAY_NULL : 0;
         }
         casts[first] |= CHECK_DRIVER_CAST_OPERAND_FIRST;
         casts[group] |= CHECK_DRIVER_CAST_OPERAND_LAST;
@@ -9814,21 +9861,22 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
             const bool expression = brace != BUSTER_CHECK_NONE && brace > 0 && parser->tree.roles[group] == PARSE_ROLE_CLOSE_GROUP &&
                                     parser->tree.roles[brace] == PARSE_ROLE_OPEN_BLOCK &&
                                     parser->tree.roles[brace - 1] == PARSE_ROLE_OPEN_GROUP && parser->tree.parents[brace - 1] == group;
-            const bool candidate = expression && replay == BUSTER_CHECK_NONE && edits[group] != CHECK_DRIVER_EDIT_KEEP;
+            const uint32_t replay_group = replay == BUSTER_CHECK_NONE && valid && parser->tree.roles[node] == PARSE_ROLE_TERMINATOR ?
+                                          check_driver_enclosing_statement_expression(parser, node) : BUSTER_CHECK_NONE;
+            const bool candidate = replay_group < count && edits[replay_group] != CHECK_DRIVER_EDIT_KEEP;
             if (candidate && !classified)
             {
                 classified = true;
                 dropped = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1);
                 dropped = dropped != NULL && check_driver_dropped_statements(parser, input, dropped, scratch) ? dropped : NULL;
             }
-            bool void_value;
-            const bool replays = candidate && dropped != NULL && check_driver_statement_expression_kept(parser, dropped, node, &void_value);
-            replay = replays ? group : replay;
+            const bool replays = candidate && dropped != NULL && dropped[node] != 0;
+            replay = replays ? replay_group : replay;
             const bool value = expression && block == node + 1 && !replays && value_count < CHECK_DRIVER_OPERAND_VALUES;
             climbing = value || replays;
             values[value_count < CHECK_DRIVER_OPERAND_VALUES ? value_count : 0] = node;
             value_count += value;
-            node = climbing ? group : node;
+            node = replays ? replay_group : value ? group : node;
         }
         // Keep a rejected automatic scalar initializer's operands before its replacement value
         // (CHECK_DRIVER_CAST_TAIL). Indexed edits retain the declaration and its `=`.
@@ -9919,7 +9967,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         // in the same statement, or to an earlier declaration selected for the view.
         // Use the reader's binding for a typedef specifier so the view keeps its written type and lexical scope.
         // The left-out error counts in the view's `{` `}` that holds them, so their unused locals stay quiet.
-        if (valid && replay < count && check_driver_replay_statement_expression(parser, edits, dropped, marks, casts, replay))
+        if (valid && replay < count && check_driver_replay_statement_expression(parser, edits, dropped, marks, casts, incomplete, replay))
         {
             casts[low] |= condition ? CHECK_DRIVER_CAST_TAIL : 0;
             kept = true;
