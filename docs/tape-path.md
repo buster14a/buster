@@ -1298,6 +1298,39 @@ signs, digraphs, directives after runs of plain text at every length), found non
 6,000 with the function's first form), nor did #3954's invocations' and X-macro lists' fuzzers (1,200 units). Of eleven
 faults planted in the function, the fuzzers catch nine, and the new test the two digraph faults they miss.
 
+### Numbers converted eight at a time (#3743)
+
+`raddbg_main.c`'s 1,467,827 numbers are 1,355,854 hexadecimal ints of eight digits or fewer, 1,300,700 of them four
+bytes long (`0x0b`: the embedded files). The lexer converted each the same way: the decimal test (front_decimal's
+multiplications), and where it failed a call of `front_lex_number`, which tested for `0x` and called `front_hex_int`:
+some 70 instructions an int. `front_lex_numbers` takes a call's numbers eight at a time: one gather reads each one's
+first eight bytes, and each lane makes its value both ways, a decimal int of eight digits or fewer as `front_decimal`
+does and `0x` with one to six digits (as many as the eight bytes hold) as `front_hex_int` does, each with its own test
+of the lane's bytes. A lane that is neither (a suffix, a floating constant, an octal int, a longer number) is
+`front_lex_number`'s, as before. About 20 instructions a number. A call of the lexer with fewer than eight numbers,
+which a directive's line is, converts them one at a time as before: a group of eight with one number in it waits on
+its gather, and the first form, with no such limit, cost the four smaller units 0.1 to 0.5% (`raddbg_main.c` the same).
+
+On the 9700X over eight placements against #3958's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-numbers-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.59 M | 44.64 M | +0.11% | +0.01% |
+| `raddbg_server_main.c` | 50.62 M | 50.52 M | -0.20% | -0.00% |
+| `radbin_main.c` | 78.96 M | 78.88 M | -0.10% | -0.10% |
+| `lnk.c` | 97.32 M | 97.23 M | -0.09% | -0.07% |
+| `raddbg_main.c` | 285.11 M | 277.36 M | -2.72% | -8.52% |
+| the five | 633.21 M | 624.87 M | -1.32% | |
+| Zydis alone | 76.61 M | 76.24 M | -0.48% | -1.42% |
+| `sqlite3.c` | 66.61 M | 66.62 M | +0.02% | -0.25% |
+
+Two lexer fuzzers comparing each unit with main's build found none of 6,000 units different. Of seven faults planted in
+the conversion, the five that change a value (a letter's nibble one short, an octal int taken as decimal, nine decimal
+digits taken, the nibbles' pairs swapped, a hexadecimal int's last digit left out) each fail the fuzzers at once; taking a
+seventh hexadecimal digit, or leaving a lane to `front_lex_number`, changes nothing (the digit test refuses the
+seventh: the eight bytes hold six).
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
