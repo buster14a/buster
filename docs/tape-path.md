@@ -495,6 +495,12 @@ header was read into the heap, a copy of each byte onto pages the kernel zeroed 
   names whose size (`st_size`) is at most 64 KiB, so that a large one is never read. Everywhere else each question
   goes to the kernel, as it did. A file that appears in a listed directory while the unit compiles is not found
   there.
+- **A known file is found by its path's hash.** Before each directory's open the search asks whether the unit has
+  read the path (`front_info_find`), and it scanned every file read so far, with a `memcmp` where the lengths
+  matched: some 500 questions of up to 440 files in a RAD Debugger unit. The files are now hashed by their paths into
+  a table of their indexes, which doubles at half full (`front_info_hashed`). On the 9700X over eight placements the
+  five units take 0.52% fewer user cycles (`metagen_main.c` 0.66%, `raddbg_server_main.c` 0.92%), `sqlite3.c` the
+  same within 0.1%, every object the same bytes.
 - **`__has_include` reads nothing.** It answers from the open descriptor (a regular file, or the unit leaves as it
   did when a directory's read failed), and an include that follows opens the file again by its path.
 - **A large header is mapped.** A file of 64 KiB or more is mapped (`MAP_PRIVATE | MAP_POPULATE`) at the top of the
@@ -623,7 +629,10 @@ every object the same bytes:
 **Names scanned at once.** A lazy `#define`'s name was scanned a byte at a time by compares, a quarter of
 `front_segment`'s cycles in `metagen_main.c`, and so was a directive's name, each loop ending on a mispredicted
 branch. A `#define`'s name is now found 64 bytes a step (`front_name_end`), and a
-directive's name by one 16-byte compare (a longer run of lowercase letters is no directive's name). `front_macro_add`
+directive's name by one 16-byte compare (a longer run of lowercase letters is no directive's name), and then by a
+perfect hash of its first 8 bytes rather than a length's test and a `memcmp` for each directive in turn: a multiplier
+gives each of the 12 keys a slot of 16 (`front_directive_names`; `include_next` is `include_` and a tail), worth 0.19%
+of the five units and 0.34% of `sqlite3.c` on its own. `front_macro_add`
 is inlined, so that a macro's record is written where it stands rather than copied from the caller's struct: the copy's
 load had 88% of the function's cycles, but the inlining alone is worth only 0.14% of the five units. Against the commit
 before, eight placements, with 1.6% to 4.5% fewer mispredicted branches:
