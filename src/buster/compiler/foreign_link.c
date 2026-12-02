@@ -1176,15 +1176,14 @@ static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign*
 // global and protected, of no size. The input sections of the name, in input order, become one atom of their class (of
 // the shared unit, BUSTER_LINK_UNIT_SHARED, since they come from several inputs), each at its alignment after the one
 // before, with their symbols and fixups moved into it and the old atoms left empty. Only an undefined name with one of
-// the prefixes asks for this, so that a link without one reads no section's name; the names are a few in a program, and
-// are handled one at a time, and the symbols' move is tested 16 at a time against a map of the merged atoms.
+// the prefixes asks for this, so that a link without one reads no section's name; an index maps each spelling to its group, and
+// the symbols' move is tested 16 at a time against a map of the merged atoms.
 
 typedef struct ForeignLinkBound ForeignLinkBound;
 struct ForeignLinkBound
 {
     uint32_t object;
     uint32_t section;
-    uint32_t group;
     uint32_t relocation_section;
     // Its place in its group's merged atom.
     uint64_t base;
@@ -1197,13 +1196,13 @@ struct ForeignLinkBounds
     uint32_t* name_groups;
     uint8_t* stops;
     uint32_t name_count;
-    String8* groups;
+    uint64_t* defined;
+    uint32_t* group_begin;
     AtomId* group_atoms;
     uint64_t* group_sizes;
     uint32_t group_count;
-    // The input sections of the groups' names, in input order.
+    // One contiguous range per group, in input order within each range.
     ForeignLinkBound* sections;
-    uint32_t section_count;
 };
 
 // The suffix of a __start_ or __stop_ name, and whether it is __stop_'s; length 0 for another name.
@@ -1214,11 +1213,10 @@ static String8 foreign_link_bound_suffix(const uint8_t* bytes, uint32_t length, 
 
 // Count undefined candidates 64 resolutions at a time without allocating. Only when candidates exist, gather their
 // groups in canonical input order: those groups later allocate atoms, so hash IDs must not choose their positions.
-static uint32_t foreign_link_bounds_names(const Foreign* foreign, ForeignLinkBounds* plan)
+static uint32_t foreign_link_bound_count(const ForeignNames* names)
 {
-    const ForeignNames* names = &foreign->names;
     uint32_t result = 0;
-    for (uint32_t first = 0; first < names->count; first += 64)
+    for (uint64_t first = 0; first < names->count; first += 64)
     {
         const uint32_t count = names->count - first < 64 ? names->count - first : 64;
         const __mmask64 lanes = _bzhi_u64(~0ull, count);
@@ -1233,7 +1231,12 @@ static uint32_t foreign_link_bounds_names(const Foreign* foreign, ForeignLinkBou
             result += suffix.length != 0 ? 1 : 0;
         }
     }
-    for (uint32_t at = 0; plan->names != 0 && at < names->count; at += 1)
+    return result;
+}
+
+static void foreign_link_bound_names(const ForeignNames* names, ForeignLinkBounds* plan, String8* spellings, const LinkSectionIndex* index)
+{
+    for (uint32_t at = 0; at < names->count; at += 1)
     {
         const uint32_t name = (uint32_t)names->order[at];
         const uint8_t resolution = names->resolution[name];
@@ -1242,27 +1245,25 @@ static uint32_t foreign_link_bounds_names(const Foreign* foreign, ForeignLinkBou
         const String8 suffix = undefined ? foreign_link_bound_suffix(names->bytes[name], names->length[name], &stop) : (String8){ 0 };
         if (suffix.length != 0)
         {
-            uint32_t group = 0;
-            while (group < plan->group_count && !(plan->groups[group].length == suffix.length && memcmp(plan->groups[group].pointer, suffix.pointer, suffix.length) == 0))
+            uint32_t* slot = link_section_slot(index, suffix);
+            if (*slot == 0)
             {
-                group += 1;
+                spellings[plan->group_count] = suffix;
+                plan->group_count += 1;
+                *slot = plan->group_count;
             }
-            plan->groups[group] = suffix;
-            plan->group_count += group == plan->group_count ? 1 : 0;
             plan->names[plan->name_count] = name;
-            plan->name_groups[plan->name_count] = group;
+            plan->name_groups[plan->name_count] = *slot - 1;
             plan->stops[plan->name_count] = stop ? 1 : 0;
             plan->name_count += 1;
         }
     }
-    return result;
 }
 
 // foreign_check_tables validated sh_info and the unique RELA table per target. Index one object's tables by target
 // while recording its bound sections. The section list keeps its input order even if the RELA headers are permuted.
-static bool foreign_link_index_bound_relocations(const ForeignObject* input, ForeignLinkBound* bounds, uint32_t count, Arena* arena)
+static uint32_t* foreign_link_index_bound_relocations(const ForeignObject* input, Arena* arena)
 {
-    const uint64_t saved = arena->length;
     const uint32_t sections = input->elf.section_count;
     const uint32_t relocations = input->relocation_count;
     uint32_t* by_target = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, sections);
@@ -1275,86 +1276,116 @@ static bool foreign_link_index_bound_relocations(const ForeignObject* input, For
             const Elf64_Shdr header = import_section_header(&input->elf, section);
             by_target[header.sh_info] = section;
         }
-        for (uint32_t b = 0; b < count; b += 1)
-        {
-            bounds[b].relocation_section = by_target[bounds[b].section];
-        }
     }
-    arena_pop_to(arena, saved);
-    return by_target != 0;
+    return by_target;
 }
 
 // The plan, from those names and the selected objects' sections in input order.
 static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const uint32_t* order, ForeignLinkBounds* plan, Arena* arena)
 {
     *plan = (ForeignLinkBounds){ 0 };
-    const uint32_t candidates = foreign_link_bounds_names(foreign, plan);
+    const uint32_t candidates = foreign_link_bound_count(&foreign->names);
+    ForeignLinkError result = FOREIGN_LINK_ERROR_NONE;
+    LinkSectionIndex index = { 0 };
     if (candidates != 0)
     {
         plan->names = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, candidates);
         plan->name_groups = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, candidates);
         plan->stops = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, candidates);
-        plan->groups = BUSTER_ARENA_PUSH_ARRAY(arena, String8, candidates);
         plan->group_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, candidates);
         plan->group_sizes = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, candidates);
-        const bool pushed = plan->names != 0 && plan->name_groups != 0 && plan->stops != 0 && plan->groups != 0 && plan->group_atoms != 0 && plan->group_sizes != 0;
-        plan->names = pushed ? plan->names : 0;
-        if (pushed)
+        plan->group_begin = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)candidates + 1);
+        const uint64_t words = ((uint64_t)foreign->names.count + 63) / 64;
+        plan->defined = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words);
+        String8* spellings = BUSTER_ARENA_PUSH_ARRAY(arena, String8, candidates);
+        index = link_section_index(arena, spellings, candidates);
+        if (plan->names == NULL || plan->name_groups == NULL || plan->stops == NULL || plan->group_atoms == NULL || plan->group_sizes == NULL ||
+            plan->group_begin == NULL || plan->defined == NULL || spellings == NULL || index.slots == NULL)
         {
-            foreign_link_bounds_names(foreign, plan);
+            result = FOREIGN_LINK_ERROR_MEMORY;
+        }
+        else
+        {
+            foreign_link_bound_names(&foreign->names, plan, spellings, &index);
+            memset(plan->group_begin, 0, ((uint64_t)plan->group_count + 1) * sizeof(*plan->group_begin));
+            memset(plan->defined, 0, words * sizeof(*plan->defined));
         }
     }
-    ForeignLinkError result = candidates != 0 && plan->names == 0 ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
-    // The groups' sections: counted, then listed, in input order.
     for (uint32_t pass = 0; result == FOREIGN_LINK_ERROR_NONE && plan->group_count != 0 && pass < 2; pass += 1)
     {
-        uint32_t found = 0;
+        uint64_t found = 0;
         for (uint32_t at = 0; result == FOREIGN_LINK_ERROR_NONE && at < foreign->object_count; at += 1)
         {
             const uint32_t id = order[at];
             const ForeignObject* input = &foreign->objects[id];
-            const uint32_t first = found;
+            const uint64_t saved = arena->length;
+            uint32_t* relocations = NULL;
             for (uint32_t section = 1; id != 0 && input->library == 0 && section < input->elf.section_count; section += 1)
             {
                 const Elf64_Shdr header = import_section_header(&input->elf, section);
-                const char* name = header.sh_name < input->elf.section_names.length ? input->elf.section_names.pointer + header.sh_name : "";
-                const uint64_t length = strnlen(name, input->elf.section_names.length - (header.sh_name < input->elf.section_names.length ? header.sh_name : 0));
-                const bool kept = (header.sh_flags & SHF_ALLOC) != 0 && (input->discarded == 0 || input->discarded[section] == 0);
-                uint32_t group = 0;
-                while (kept && group < plan->group_count && !(plan->groups[group].length == length && memcmp(plan->groups[group].pointer, name, length) == 0))
+                String8 name = { 0 };
+                if ((header.sh_flags & SHF_ALLOC) == 0 || (input->discarded != NULL && input->discarded[section] != 0) || !import_section_name(&input->elf, &header, &name))
                 {
-                    group += 1;
+                    continue;
                 }
-                if (kept && group < plan->group_count)
+                const uint32_t slot = *link_section_slot(&index, name);
+                if (slot == 0)
                 {
-                    if (pass == 1)
-                    {
-                        plan->sections[found] = (ForeignLinkBound){ .object = id, .section = section, .group = group };
-                    }
+                    continue;
+                }
+                if (pass == 0)
+                {
                     found += 1;
+                    if (found > UINT32_MAX)
+                    {
+                        result = FOREIGN_LINK_ERROR_CAPACITY;
+                        break;
+                    }
+                    plan->group_begin[slot] += 1;
+                }
+                else
+                {
+                    if (relocations == NULL && input->relocation_count != 0)
+                    {
+                        relocations = foreign_link_index_bound_relocations(input, arena);
+                        if (relocations == NULL)
+                        {
+                            result = FOREIGN_LINK_ERROR_MEMORY;
+                            break;
+                        }
+                    }
+                    // group_atoms holds fill cursors until the merge assigns output atoms.
+                    const uint32_t dest = plan->group_atoms[slot - 1]++;
+                    plan->sections[dest] = (ForeignLinkBound){
+                        .object = id,
+                        .section = section,
+                        .relocation_section = relocations != NULL ? relocations[section] : 0,
+                    };
                 }
             }
-            if (pass == 1 && first != found && input->relocation_count != 0)
-            {
-                const bool indexed = foreign_link_index_bound_relocations(input, plan->sections + first, found - first, arena);
-                result = indexed ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
-            }
+            arena_pop_to(arena, saved);
         }
-        if (pass == 0)
+        if (pass == 0 && result == FOREIGN_LINK_ERROR_NONE)
         {
-            plan->sections = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkBound, (uint64_t)found + 1);
-            result = plan->sections != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+            for (uint32_t g = 0; g < plan->group_count; g += 1)
+            {
+                plan->group_atoms[g] = plan->group_begin[g];
+                plan->group_begin[g + 1] += plan->group_begin[g];
+            }
+            plan->sections = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkBound, found + 1);
+            result = plan->sections != NULL ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
         }
-        plan->section_count = found;
     }
     // A name whose group has no section stays undefined.
     uint32_t kept = 0;
     for (uint32_t n = 0; result == FOREIGN_LINK_ERROR_NONE && n < plan->name_count; n += 1)
     {
-        bool sectioned = false;
-        for (uint32_t b = 0; !sectioned && b < plan->section_count; b += 1)
+        const uint32_t group = plan->name_groups[n];
+        const bool sectioned = plan->group_begin[group] != plan->group_begin[group + 1];
+        if (sectioned)
         {
-            sectioned = plan->sections[b].group == plan->name_groups[n];
+            const uint32_t name = plan->names[n];
+            plan->defined[name / 64] |= UINT64_C(1) << (name % 64);
         }
         plan->names[kept] = plan->names[n];
         plan->name_groups[kept] = plan->name_groups[n];
@@ -1368,12 +1399,7 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
 // Whether foreign name `name` is one the plan defines.
 static bool foreign_link_bounded(const ForeignLinkBounds* plan, uint32_t name)
 {
-    bool result = false;
-    for (uint32_t n = 0; !result && plan != 0 && n < plan->name_count; n += 1)
-    {
-        result = plan->names[n] == name;
-    }
-    return result;
+    return plan != NULL && plan->defined != NULL && (plan->defined[name / 64] & (UINT64_C(1) << (name % 64))) != 0;
 }
 
 // Each group's sections merged into an atom, the symbols moved and the names defined (see the section's comment), before
@@ -1398,9 +1424,9 @@ static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const Fo
         uint8_t alignment = 0;
         uint64_t size = 0;
         bool alike = true;
-        for (uint32_t b = 0; b < plan->section_count; b += 1)
+        for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
         {
-            const AtomId atom = plan->sections[b].group == group ? output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section] : 0;
+            const AtomId atom = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
             if (atom != 0)
             {
                 // Sections of one name but of other flags make one writable section, as GNU ld's and lld's do: read-only,
@@ -1429,9 +1455,9 @@ static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const Fo
         }
         plan->group_atoms[group] = atom;
         plan->group_sizes[group] = size;
-        for (uint32_t b = 0; result.error == FOREIGN_LINK_ERROR_NONE && b < plan->section_count; b += 1)
+        for (uint32_t b = plan->group_begin[group]; result.error == FOREIGN_LINK_ERROR_NONE && b < plan->group_begin[group + 1]; b += 1)
         {
-            const AtomId old = plan->sections[b].group == group ? output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section] : 0;
+            const AtomId old = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
             if (old != 0)
             {
                 merged[old] = atom;
@@ -1488,10 +1514,10 @@ static ImportResult foreign_link_bounds_relocations(ForeignLink* output, const F
     ImportResult result = { 0 };
     for (uint32_t group = 0; result.error == IMPORT_ERROR_NONE && group < plan->group_count; group += 1)
     {
-        for (uint32_t b = 0; result.error == IMPORT_ERROR_NONE && b < plan->section_count; b += 1)
+        for (uint32_t b = plan->group_begin[group]; result.error == IMPORT_ERROR_NONE && b < plan->group_begin[group + 1]; b += 1)
         {
             const ForeignLinkBound* bound = &plan->sections[b];
-            if (bound->group == group && bound->relocation_section != 0)
+            if (bound->relocation_section != 0)
             {
                 const ForeignObject* input = &foreign->objects[bound->object];
                 const Elf64_Shdr header = import_section_header(&input->elf, bound->relocation_section);
