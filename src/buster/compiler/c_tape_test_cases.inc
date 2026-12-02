@@ -1187,6 +1187,62 @@
           "}\n",
     },
     {
+        // (#3743) An object-like macro met only inside other macros' expansions, as INNER is inside OUTER's (an argument
+        // that invokes a macro sends OUTER's uses to the engine): its expansion is kept once the engine is done with a
+        // use, copied at the next, and made again after a name it met is defined, undefined, pushed or popped; USES_A
+        // and USES_B, kept apart, each go out of date with their own names.
+        .name = "macros met inside other macros' expansions, kept and made again",
+        .argument = 1,
+        .expected = INT64_C(87420956),
+        .source =
+          "#define X(a) ((a) * 2)\n"
+          "#define Y 3\n"
+          "#define INNER (X(1) + Y + plain_name)\n"
+          "#define OUTER(v) ((v) + INNER)\n"
+          "#define LIST X(10) + X(20)\n"
+          "#define A 1\n"
+          "#define B 10\n"
+          "#define USES_A (A + 1)\n"
+          "#define USES_B (B + 2)\n"
+          "#define CALL_A(v) ((v) * USES_A)\n"
+          "#define CALL_B(v) ((v) * USES_B)\n"
+          "static long plain_name = 100;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long s = x;\n"
+          "    s = s * 3 + OUTER(X(1));\n"
+          "    s = s * 3 + OUTER(X(2));\n"
+          "    s = s * 3 + OUTER(2);\n"
+          "#undef Y\n"
+          "#define Y 5\n"
+          "    s = s * 3 + OUTER(X(3));\n"
+          "#undef X\n"
+          "#define X(a) ((a) + 1)\n"
+          "    s = s * 3 + OUTER(X(4)) + (LIST);\n"
+          "#define plain_name 7\n"
+          "    s = s * 3 + OUTER(X(5));\n"
+          "#undef plain_name\n"
+          "    s = s * 3 + OUTER(X(6));\n"
+          "#pragma push_macro(\"Y\")\n"
+          "#undef Y\n"
+          "#define Y 11\n"
+          "    s = s * 3 + OUTER(X(7));\n"
+          "#pragma pop_macro(\"Y\")\n"
+          "    s = s * 3 + OUTER(X(8));\n"
+          "    s = s * 3 + CALL_A(X(1));\n"
+          "#undef A\n"
+          "#define A 2\n"
+          "    s = s * 3 + CALL_B(X(1));\n"
+          "#undef A\n"
+          "#define A 3\n"
+          "    s = s * 3 + CALL_B(X(2)) + CALL_A(X(2));\n"
+          "#undef B\n"
+          "#define B 20\n"
+          "    s = s * 3 + CALL_B(X(3)) + CALL_A(X(3));\n"
+          "    return s;\n"
+          "}\n",
+    },
+    {
         .name = "conditional compilation",
         .argument = 1,
         .expected = INT64_C(5238),

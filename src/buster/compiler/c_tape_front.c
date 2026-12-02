@@ -423,6 +423,8 @@ struct TapeFront
     uint32_t cache_count;
     uint32_t cache_capacity;
     uint32_t epoch;            // counts definitions and undefinitions, from 1
+    uint32_t kept_wanted[4];   // object-like macros the engine substituted with no expansion kept this epoch, to keep
+    uint32_t kept_wanted_count;
     uint32_t trial_barrier;    // a trial expansion's barrier: its context's index + 1
     uint64_t trial_met;        // the macros a trial has met
     bool trial;                // an expansion is being tried on its own: a failure is the trial's, not the unit's
@@ -4321,7 +4323,8 @@ static uint32_t front_census[65536];
 // An object-like macro met where the engine's tokens go straight to the tape (no invocation is collecting them): the
 // one token the lexer would have put for it, or the expansion kept for it this epoch when none of the macros that
 // expansion met is being expanded now (such a macro's name would be painted here, and wasn't there). Nothing is
-// made here: a kept expansion comes from a use in the text. True when the macro's tokens are on the tape.
+// made here, where the engine is at work: a kept expansion is the engine's own run above a barrier, made for a use in
+// the text, or for one met here once the text's use is done. True when the macro's tokens are on the tape.
 static bool front_engine_kept(TapeFront* F, uint32_t m)
 {
     const FrontMacro* const macro = F->macros + m;
@@ -4338,7 +4341,23 @@ static bool front_engine_kept(TapeFront* F, uint32_t m)
             done = true;
         }
     }
-    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch == F->epoch && macro->cache_count != UINT32_MAX)
+    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch != F->epoch)
+    {
+        // None kept this epoch: the engine substitutes it now, and its expansion is kept once the engine is done with
+        // the text's use it is part of (front_expand_hit). A macro used only inside other macros, as the RAD
+        // Debugger's rd_regs_lit_init_top is inside rd_cmd (55 uses of rd_regs() each), was substituted every time.
+        bool listed = false;
+        for (uint32_t i = 0; i < F->kept_wanted_count; i += 1)
+        {
+            listed = listed || F->kept_wanted[i] == m;
+        }
+        if (!listed && F->kept_wanted_count < sizeof(F->kept_wanted) / sizeof(F->kept_wanted[0]))
+        {
+            F->kept_wanted[F->kept_wanted_count] = m;
+            F->kept_wanted_count += 1;
+        }
+    }
+    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_count != UINT32_MAX)
     {
         uint64_t active = 0;
         for (uint32_t c = 0; c < F->context_count; c += 1)
@@ -7932,6 +7951,12 @@ static void front_expand_hit(TapeFront* F)
         F->xbuf_count = 0;
         F->obuf_count = 0;
         F->range_count = 0;
+        // The object-like macros the engine met with no expansion kept: kept now, for their next uses this epoch.
+        for (uint32_t i = 0; i < F->kept_wanted_count && !F->bailed; i += 1)
+        {
+            (void)front_macro_isolated(F, F->kept_wanted[i]);
+        }
+        F->kept_wanted_count = 0;
     }
 }
 

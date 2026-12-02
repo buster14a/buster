@@ -727,6 +727,28 @@ test in each block, some 13 instructions a block, and its cycles over the eight 
 (68.50 to 69.73 M after, 67.90 to 68.87 M before). `raddbg_main.c`'s 5 M more are its blocks' tests too, where Zydis's
 11.9 MB has few comments.
 
+### Macros met inside other macros' expansions (#3743)
+
+`raddbg_main.c`'s macro engine substituted 45,940 macros, and 17,416 of them were `rd_regs()`
+(`#define rd_regs() (&rd_state->top_regs->v)`). `rd_regs_lit_init_top`, an object-like macro of the RAD Debugger's
+generated code, holds 55 of them. It is used only inside `rd_cmd`, `rd_push_regs` and `rd_set_autocomp_regs`, whose
+uses go to the engine because their arguments invoke macros. Where the engine's tokens go straight to the tape, it copies
+an object-like macro's kept expansion (`front_engine_kept`), but it made none there: a kept expansion came only from a
+use of the macro in the text (`front_expand_fast`). So each of `rd_cmd`'s uses substituted `rd_regs_lit_init_top` and
+its 55 `rd_regs()` again. Now the engine lists an object-like macro it substituted there with no expansion kept this
+epoch. Once it is done with the text's use (`front_expand_hit`) the expansion is kept, as a use in the text would keep
+it, and the next use copies it. It is made there and not inside the engine because the expansion is the engine's own
+run above a barrier. A small unit makes some 70 such expansions and copies each about twice; `raddbg_main.c` makes 76
+and copies them 1,044 times.
+
+On the 9700X, against the tree before it (#3943's), every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-kept-3743-2026-12-02)):
+`raddbg_main.c` takes 2.4% fewer user cycles over eight placements (331.24 M to 323.16 M, each placement's range below
+the other's) and 2.1% less time, for 43 M fewer instructions (-3.4%); the other units and `sqlite3.c` are the same
+within 0.1%; the five units take 1.3% fewer user cycles. Clearing the names flagged in an epoch when it ends, so that
+a name met only by out-of-date expansions ends no later epoch, was measured with it: it took nothing off and cost the
+small units 0.3% to 0.45%, so it isn't kept.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 108 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 110 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -128,10 +128,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   are clang 23.1's for the same sources at `-O0` and at `-O2` with `-fwrapv`,
   each also run under clang's undefined-behaviour sanitizer when the table was
   made. A new case needs its result from clang the same way. A byte-array case crosses window boundaries,
-  checks signed and unsigned elements and resumes at a designator after two groups of literals. Two of them are
+  checks signed and unsigned elements and resumes at a designator after two groups of literals. Three of them are
   the front's macro plans and kept expansions (nested invocations that paste,
   arguments that are macros, a name defined after an expansion was kept): each
-  check a plan's use makes was taken out in turn, and the program failed.
+  check a plan's use makes was taken out in turn, and the program failed. The
+  third (#3743) has an object-like macro met only inside other macros'
+  expansions, whose expansion is kept once the engine is done with a use, copied
+  at the next and made again after a name it met is defined, undefined, pushed
+  or popped.
   One is 32-bit conditionals whose register keeps an upper half (a second
   arm's narrowed `long` already in the result's register, a negative constant
   first arm), widened by a store, a cast or a compare: each of the join's two
