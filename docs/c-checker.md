@@ -12260,12 +12260,19 @@ arguments against the function. The checker now gives these as clang does.
     anonymous members. Type-query operands and nested enum
     bodies hide the containing record's fields. A struct or union tag rejects
     `mode` before the handler checks whether its argument is an identifier.
+    A bounded declaration attribute can complete an inline tag in a type
+    query. Before completing its body, the declaration reader records earlier
+    ordinary uses from queries of complete types and earlier enumerator
+    operands. The expression reader reuses those bindings, so an inline enum
+    may hide a name for later operands and statements while the earlier query
+    still denotes the original declaration. Prefixes that query an incomplete
+    type or need more expression checking still require an ordered semantic read.
     The reading gives up,
     keeping main's error, at what it doesn't follow, one example each:
     - in a GNU prefix or C23 list, an identifier slot with a trailing operator:
       `mode(y + 1)` (clang's "expected ')'");
-    - an inline tag definition, a brace, `_Generic` or `_Atomic`, as in
-      `mode(sizeof(struct S { int field; } *) + y)`;
+    - an inline tag definition outside the bounded declaration scan, other
+      braces, `_Generic` or `_Atomic`;
     - a call's or a function declarator's parentheses, or nested
       grouping in an abstract declarator;
     - a declarator's name or a label's address: `mode(&&lab + y)`;

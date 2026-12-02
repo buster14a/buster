@@ -1067,6 +1067,7 @@ static void check_deferred_body(CheckDeferred* deferred, CheckDeferredLane* lane
     reader->specifier_query_depth = 0;
     reader->specifier_pending = false;
     reader->tag_run = NULL;
+    reader->ordered_attribute_bindings = NULL;
     reader->function_name_body = BUSTER_CHECK_NONE;
     for (uint32_t i = 0; i < 3; i += 1)
     {

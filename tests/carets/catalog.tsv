@@ -136,6 +136,8 @@ attribute-tag-arrays	attribute-tag-arrays.c	-	-std=gnu23 -fsyntax-only -Wpedanti
 attribute-tag-definitions	attribute-tag-definitions.c	-	-std=gnu23 -fsyntax-only	inline tag definitions retain layout and scope in declaration attribute operands
 attribute-tag-definitions-object	attribute-tag-definitions.c	-	-std=gnu17 -c -o /dev/null	inline tag and argument diagnostics in object mode
 attribute-tag-definitions-valid	attribute-tag-definitions-valid.c	-	-std=gnu23 -c -o /dev/null	GNU and C23 alignment expressions use their inline record layouts
+attribute-tag-ordered-bindings	attribute-tag-ordered-bindings.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	earlier attribute bindings survive later inline enum shadowing and operand errors
+attribute-tag-ordered-bindings-object	attribute-tag-ordered-bindings.c	-	-std=gnu17 -DBUSTER_TEST_VALID_TAG_BINDINGS -c -o /dev/null	ordered attribute lookups keep both computed alignment and later enum visibility
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
 ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditional, subscript and call operands
 increment-operands-gnu17	ranges-increment-operands.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges including macro notes
