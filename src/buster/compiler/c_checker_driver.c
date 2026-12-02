@@ -11591,10 +11591,10 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
     const bool sites_alone = site_count != 0 && site_count == error_count;
     const bool bodyless = body_count == 0 && (nonconstant != NULL || sites_alone);
     const bool whole_declaration_fallback = body_count != 0 || bodyless;
-    const bool array_initializers = body_count == 0 && first_input->rejected_array_initializer;
+    const bool rejected_initializers = body_count == 0 && first_input->rejected_type_initializer;
     const bool bodyless_initializers = body_count == 0 && !bodyless && check_sparse_present(first_input->initializer_begins) &&
                                        check_sparse_next(first_input->initializer_begins, 0, count) < count;
-    uint8_t* mask = ranges != NULL || bodyless || bodyless_initializers || array_initializers ?
+    uint8_t* mask = ranges != NULL || bodyless || bodyless_initializers || rejected_initializers ?
                     BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1) : NULL;
     uint32_t found = 0;
     bool valid = mask != NULL && error_count != 0 &&
@@ -11913,7 +11913,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             }
         }
         const uint8_t* static_value = ready && edited ? memchr(edits, CHECK_DRIVER_EDIT_STATIC_VALUE, count) : NULL;
-        ready = ready && (body_count != 0 || bodyless || array_initializers || static_value != NULL) && check_lazy_mask_valid(parser, mask);
+        ready = ready && (body_count != 0 || bodyless || rejected_initializers || static_value != NULL) && check_lazy_mask_valid(parser, mask);
         // The committed edit keeps the declaration and its equal sign. Only the diagnostic graph
         // consumes the replacement initializer.
         while (ready && static_value != NULL)
@@ -11940,7 +11940,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
                               check_driver_rejected_operands(parser, first_input, first_types, owners, edits, error_marks, known, known_count, casts, incomplete, scratch);
         // The extra bodyless reading publishes recovered operands. With no operands it could
         // only rediscover diagnostics already handled by the original reading.
-        ready = ready && (whole_declaration_fallback || operands || array_initializers);
+        ready = ready && (whole_declaration_fallback || operands || rejected_initializers);
         round = ready && edited ? check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete,
                                                              skipped, owners, false, whole_declaration_fallback ? count : unread_literals,
                                                              scalar,
@@ -15776,7 +15776,7 @@ static bool check_driver_typo_edits(CheckDriverTypoEdits* edits, const Parser* o
         {
             const CheckPrefixEdit edit = { .token = token, .end = 0, .name = name, .kind = kind };
             const uint32_t special = (predefined ? CHECK_TYPO_PREDEFINED : 0u) | (builtin ? CHECK_TYPO_BUILTIN : 0u);
-            added |= check_driver_typo_add(edits, edit, keyword | special | (detail & CHECK_TYPO_ATTRIBUTE_TYPE),
+            added |= check_driver_typo_add(edits, edit, keyword | special | (detail & CHECK_TYPO_TYPE_FIXIT),
                                           keyword != 0 ? BUSTER_CHECK_NONE : type, BUSTER_CHECK_NONE, parameter);
         }
     }
@@ -15826,7 +15826,7 @@ static uint32_t check_driver_typo_errors(const CheckDriverTypoEdits* edits, cons
             const char* other = predefined ? parse_predeclared_typedefs[type] :
                                 noted ? (const char*)intern_bytes(pp->table, original->tokens.names[type]) : check_typo_keywords[keyword - 1];
             const int other_length = noted && !predefined ? (int)intern_length(pp->table, original->tokens.names[type]) : (int)strlen(other);
-            const char* fixit = (detail & CHECK_TYPO_ATTRIBUTE_TYPE) != 0 ? check_warning_text(arena, "%.*s", other_length, other) : NULL;
+            const char* fixit = (detail & CHECK_TYPO_TYPE_FIXIT) != 0 ? check_warning_text(arena, "%.*s", other_length, other) : NULL;
             snprintf(message, 512, "%s '%.*s'; did you mean '%.*s'?", typedef_name || edits->parameters[e] ? "unknown type name" : "use of undeclared identifier",
                      (int)intern_length(pp->table, name), intern_bytes(pp->table, name), other_length, other);
             if (note != NULL)

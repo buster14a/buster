@@ -811,7 +811,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "recovered_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "recovered_published", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "recovered_valid", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "rejected_array_initializer", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "rejected_type_initializer", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "invalid_declarations", CHECK_ATTESTED_FIELD_OWN },
     { "invalid_count", CHECK_ATTESTED_FIELD_OWN },
     { "ambiguous_index", CHECK_ATTESTED_FIELD_OWN },

@@ -722,7 +722,7 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         // A typedef's and a parameter's declarator errors (#1447): a typedef keeps its stand-in type, whose uses are
         // checked; a parameter is an invalid stand-in int, quiet in its body, and makes the function whose own list it is
         // invalid, but not a function pointer. After a declarator whose own type is in error, the group's later
-        // declarators aren't declared, and a typedef name it dropped is "unknown type name", which still stops.
+        // declarators aren't declared. Using a dropped typedef at file scope reports "unknown type name" and recovers.
         "typedef int U[-1];\n"
         "U u1 = \"x\";\n"
         "int w = u1 + (char*)0;\n"
@@ -754,7 +754,7 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         "T t;\n"
         "void h3(void) { int k4[(void*)0 == 0 ? 1.0 : 2]; (void)k4; }\n"
         "int after = undeclared;\n",
-        "typedef int T, U[-1], V;\nV v;\n",
+        "typedef int T, U[-1], V;\nV v;\nint independent = unavailable;\n",
         // Initialized invalid declarations (#1447): an object's initializer is skipped, the object invalid and its uses
         // quiet; a function's is clang's "illegal initializer", after the declarator's own error.
         "int a[-1] = {1, \"x\"};\n"
