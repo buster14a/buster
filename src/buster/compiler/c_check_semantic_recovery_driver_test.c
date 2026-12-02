@@ -1351,6 +1351,10 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         "int old[unavailable], discarded;\nint use(void) { return old[0] + discarded; }\nint later = also_unavailable;\n",
         "int old[unavailable] = { 0 }, discarded = 1;\nint use(void) { return old[0] + discarded; }\nint later = also_unavailable;\n",
         "int good = 5, old[unavailable], discarded;\nint use(void) { return good + old[0] + discarded; }\nint later = also_unavailable;\n",
+        // Later declarators read their bounds and any prototype without building the discarded types or binding names.
+        "int old[unavailable], discarded[-1], unbound[missing_tail][next_missing];\nint later = also_unavailable;\n",
+        "int old[unavailable] = missing_init, quiet[sizeof old], unreached[missing_tail] = ignored;\nint later = also_unavailable;\n",
+        "int old[unavailable], f(int n, int a[n], int b[missing_parameter]);\nint later = also_unavailable;\n",
         // A well-formed bound still creates the array, converts its initializer and binds the later declarator.
         "enum { available = 2 };\ntypedef long Old[available][2];\nOld retained;\n_Static_assert(sizeof retained == 4 * sizeof(long), \"\");\n"
         "int old[available] = { 0 }, kept = 1;\nint use(void) { return old[0] + kept; }\nint later = also_unavailable;\n",

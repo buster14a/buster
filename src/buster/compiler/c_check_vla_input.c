@@ -327,6 +327,7 @@ static bool check_input_vla_remember(CheckInputReader* reader, uint32_t open, ui
 // (check_input_tag_definition, or a tag frame of its own) before it calls this again for the bound, which goes on with
 // the job. Otherwise *definition is BUSTER_CHECK_NONE and *job 0.
 static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint32_t first, uint32_t end, uint32_t name, bool parameter, bool star, bool resumed,
+                                  bool discarded,
                                   CheckConstantInput** job, uint32_t* definition, uint8_t* kind, uint64_t* extent, bool* zero_length,
                                   uint32_t* fold_warning, uint32_t* static_fold)
 {
@@ -341,6 +342,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
     *static_fold = 0;
     *definition = BUSTER_CHECK_NONE;
     bool member = false;
+    const bool discard_type = discarded && !parameter;
     if (valid && first != end && !star)
     {
         const uint32_t reports = reader->output->report_count;
@@ -353,7 +355,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         // Each undeclared name in the bound is clang's error at it, with its typo's correction (#1447, check_constant_name).
         if (*job == 0 && !resumed && check_input_vla_defines(reader, first, end))
         {
-            reader->constant_names = CHECK_CONSTANT_NAMES_REPORT;
+            reader->constant_names = discard_type ? CHECK_CONSTANT_NAMES_RECOVER : CHECK_CONSTANT_NAMES_REPORT;
             *job = check_input_constant_job(reader, first, end);
             reader->constant_names = CHECK_CONSTANT_NAMES_NONE;
             valid = *job != 0;
@@ -381,7 +383,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
             TypeId unused = 0;
             const bool cached = resumed || (reader->bindings.count != 0 && reader->bindings.point[reader->bindings.count - 1] >= first);
             const uint32_t missing = reader->constant_missing;
-            reader->constant_names = resumed ? CHECK_CONSTANT_NAMES_RECOVER : CHECK_CONSTANT_NAMES_REPORT;
+            reader->constant_names = (resumed || discard_type) ? CHECK_CONSTANT_NAMES_RECOVER : CHECK_CONSTANT_NAMES_REPORT;
             valid = check_input_constant_read(reader, first, end, false, cached, false, &value, &unused, &failed, &failure);
             reader->constant_names = CHECK_CONSTANT_NAMES_NONE;
             if (resumed && !reader->output->resource && !valid && failed >= first && failed < end &&
@@ -402,13 +404,14 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         }
         // A job that stopped at a definition has no value yet.
         const bool evaluated = *definition == BUSTER_CHECK_NONE;
-        valid = valid && (!evaluated || walked || check_input_const_rvalue(reader, end, &value));
+        const bool constructing = evaluated && !discard_type;
+        valid = valid && (!constructing || walked || check_input_const_rvalue(reader, end, &value));
         // A bound of another type than an integer's (#2170): clang's error naming it, which drops the declaration.
-        const bool non_integer = valid && evaluated && !walked && value.type != 0 && !check_action_is_integer(reader->types, value.type);
-        valid = valid && (!evaluated || walked || check_action_is_integer(reader->types, value.type));
+        const bool non_integer = valid && constructing && !walked && value.type != 0 && !check_action_is_integer(reader->types, value.type);
+        valid = valid && (!constructing || walked || check_action_is_integer(reader->types, value.type));
         // clang folds a GNU constant in an array bound, but not a saturated floating conversion's value.
         const bool ice = check_input_integer_ice(reader, &value);
-        const bool folded = evaluated && !walked && check_input_integer_constant(reader, &value) &&
+        const bool folded = constructing && !walked && check_input_integer_constant(reader, &value) &&
                             (value.flags & (BUSTER_CHECK_GNU_DIVISION | BUSTER_CHECK_GNU_FLOAT_RANGE)) == 0 &&
                             (ice || check_input_vla_force_constant(reader, open, parameter));
         uint32_t context_token;
@@ -416,7 +419,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
                                       reader->declarator_storage == C_NAME_STATIC &&
                                       check_input_vla_context(reader, open, &context_token) != PARSE_ROLE_CLOSE_STRUCT;
         int64_t number = 0;
-        const bool fixed = valid && evaluated && (folded || (value.flags & BUSTER_CHECK_ICE) != 0);
+        const bool fixed = valid && constructing && (folded || (value.flags & BUSTER_CHECK_ICE) != 0);
         const bool converted = fixed && check_action_i64(reader->types, &value, &number);
         if (fixed && (!static_candidate || (converted && number >= 0)))
         {
@@ -442,7 +445,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
                 *fold_warning = reader->warning_events.count > warnings ? warnings : BUSTER_CHECK_NONE;
             }
         }
-        else if (valid && evaluated)
+        else if (valid && constructing)
         {
             *kind = BUSTER_TYPE_KIND_VARIABLE_ARRAY;
             *extent = (uint64_t)first + 1;
@@ -462,7 +465,8 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         // (#1447): `sizeof(struct Missing) - sizeof(missing)`'s.
         const uint32_t failed_at = failed < parser->tokens.count ? failed : first;
         const bool earlier = reader->output->report_count > reports && failed_at < reader->output->reports[reports].token;
-        if (!valid && !reader->output->resource && (reader->output->report_count == 0 || earlier))
+        if (!valid && !reader->output->resource && (reader->output->report_count == 0 || earlier) &&
+            (!discard_type || failure.diagnostic != CHECK_DIAG_NONE))
         {
             const uint32_t token = failed_at;
             const bool missing = parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && reader->output->declarations[token] == BUSTER_CHECK_NONE;
@@ -484,6 +488,16 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
                 reader->output->reports[0].value = name < parser->tokens.count && parser->tokens.kinds[name] == PARSE_KIND_IDENTIFIER ? name : BUSTER_CHECK_NONE;
             }
         }
+        if (discard_type && evaluated)
+        {
+            // Clang reads the expression but does not check a dimension or complete a discarded array type.
+            if (valid)
+            {
+                check_input_attribute_unused(reader, first, end, true);
+            }
+            check_input_warning_range(reader, first, end, check_constant_unevaluated_warnings(), CHECK_WARNING_INTEGER_OVERFLOW);
+            valid = !reader->output->resource && (reader->output->report_count == reports || check_input_recover_reports(reader, reports));
+        }
     }
     else if (valid && star)
     {
@@ -499,7 +513,8 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         // No member was declared, so this bound has no storage or runtime evaluation.
         *kind = BUSTER_TYPE_KIND_INCOMPLETE_ARRAY;
     }
-    bool unevaluated = member;
+    // A discarded prototype still has its complete parameter types for lookup within the prototype. No bound is used.
+    bool unevaluated = member || discarded;
     if (valid && *kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY && !parameter && !star && reader->function_body == BUSTER_CHECK_NONE && name >= parser->tokens.count)
     {
         uint32_t context_token = BUSTER_CHECK_NONE;

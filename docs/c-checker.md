@@ -6677,8 +6677,12 @@ Left as they were:
   A typedef use sees the remaining type, and an object's initializer operands
   are checked without converting to the invalid type. The parser drops the
   group's subsequent declarators (`int a[zzz], b;` declares no `b`), with a
-  missing-semicolon error at a discarded initializer. It also drops the failed
-  declarator itself when it follows a comma. Diagnostic rereading keeps the
+  missing-semicolon error at a discarded initializer. Array bounds in that
+  tail still resolve names after the previous declarator and its initializer.
+  Prototype parameters retain their local scope, and tag definitions retain
+  their ordinary scope. The reader skips construction of the discarded
+  declaration's type. It also drops the failed declarator itself when it
+  follows a comma. Diagnostic rereading keeps the
   original invalid binding. The last uninitialized object declarator in a block also keeps
   an invalid binding, as does one whose specifiers' `typeof` fails lookup
   with a stand-in `int`. Type names and designators still stop the reader.
