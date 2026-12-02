@@ -325,6 +325,8 @@ struct CheckInputAttribute
     // Ignored by the subject check (check_input_attribute_subjects) of the declarator that read it last: a record that
     // declaration specifiers' attributes share among their declarators is checked again by each.
     bool subject_ignored;
+    // The type builder found a rejected C23 vector mode. Its deprecation warning belongs to the handler.
+    bool mode_warning;
     // A keyword's record (_Alignas, asm, a calling convention, _Noreturn, a nullability), not an attribute list's item.
     bool keyword;
     // A calling convention's wrong count of arguments (BUSTER_CHECK_COUNT_* and its bound), clang's error where the
@@ -3089,10 +3091,10 @@ static bool check_input_attribute_validate(CheckInputReader* reader, CheckInputA
                     // Warnings from forming the argument expression precede the handler's rejection.
                     reader->output->reports[before].completion = attribute->end;
                 }
-                // On a tag send this handler error through its subject check. A struct or union rejects the attribute
-                // before it inspects the identifier argument.
+                // A C23 declaration's type diagnostics precede this handler. A tag can also reject the subject
+                // before inspecting the argument.
                 const bool record = reader->tag_attribute_kind == BUSTER_TYPE_KIND_STRUCT || reader->tag_attribute_kind == BUSTER_TYPE_KIND_UNION;
-                valid = record && check_input_attribute_defer(reader, attributes, attribute, before, saved, saved_first, saved_end);
+                valid = (record || attribute->standard) && check_input_attribute_defer(reader, attributes, attribute, before, saved, saved_first, saved_end);
             }
             else if (!valid && (attribute->kind == CHECK_ATTRIBUTE_FORMAT || attribute->kind == CHECK_ATTRIBUTE_FORMAT_MATCHES))
             {
@@ -6900,7 +6902,7 @@ static uint32_t check_input_mode_width(String8 mode, bool* integer, bool* comple
 // signedness where it is an integer and a base vector's bytes; else (another error, or a complex mode of a vector, clang's
 // second error then) the base, which clang keeps.
 static TypeId check_input_attribute_mode(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, TypeId base,
-                                         TypeId* installed)
+                                         TypeId* installed, bool* deferred_warning)
 {
     TypeTable* types = reader->types;
     String8 rest = { 0 };
@@ -6980,7 +6982,11 @@ static TypeId check_input_attribute_mode(CheckInputReader* reader, CheckInputAtt
     {
         // A vector mode's warning comes first; a declarator's that has its type has it with its subjects
         // (check_input_attribute_subjects), as clang's handler gives it for each.
-        if (vector_count != 0)
+        if (deferred_warning != NULL)
+        {
+            *deferred_warning = vector_count != 0;
+        }
+        else if (vector_count != 0)
         {
             check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_DEPRECATED_ATTRIBUTES, CHECK_WARNING_EVENT_VECTOR_MODE);
         }
@@ -7272,19 +7278,27 @@ static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAtt
             }
             attribute->specifier_ignored = kind != BUSTER_TYPE_KIND_FUNCTION;
         }
-        if (attribute->kind == CHECK_ATTRIBUTE_MODE && type_kind(reader->types, type_strip_aligned(reader->types, result)) == BUSTER_TYPE_KIND_FUNCTION)
+        if (attribute->kind == CHECK_ATTRIBUTE_MODE &&
+            (attribute->deferred != NULL || type_kind(reader->types, type_strip_aligned(reader->types, result)) == BUSTER_TYPE_KIND_FUNCTION))
         {
-            // A function's, which clang's subject check refuses before the mode is read (check_input_attribute_subjects).
+            // A missing identifier or a function's invalid subject is diagnosed by the declaration handler.
         }
         else if (attribute->kind == CHECK_ATTRIBUTE_MODE)
         {
             const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, attribute);
             TypeId installed = 0;
-            const TypeId moded = check_input_attribute_mode(reader, attributes, attribute, result, &installed);
+            const TypeId moded = check_input_attribute_mode(reader, attributes, attribute, result, &installed, attribute->standard ? &attribute->mode_warning : NULL);
             // An error clang gives and goes on from, with the type it installs all the same (#1447). The specifiers' is each
             // declarator's in clang (AddModeAttr runs for each), which the later ones give again (CheckInputAttributeRepeat).
             const uint32_t made_count = reader->output->report_count - recovery.reports;
             CheckInputReport made[2] = { 0 };
+            for (uint32_t r = 0; attribute->standard && r < made_count; r += 1)
+            {
+                // The build needs the mode's type now. The C23 declaration handler's errors still follow its type pass.
+                CheckInputReport* report = reader->output->reports + recovery.reports + r;
+                report->declaration_attribute_argument = true;
+                report->sort = attribute->mode_warning ? attribute->first + 1 : report->sort;
+            }
             for (uint32_t r = 0; deduced && r < made_count && r < 2; r += 1)
             {
                 made[r] = reader->output->reports[recovery.reports + r];
@@ -10680,8 +10694,9 @@ static bool check_input_error_waits_before(const CheckInputReader* reader, uint3
 
 // A declarator's run of its list's repeats (#1447, CheckInputAttributeRepeat), `declarator` its key: the first declarator
 // that takes them has their reports already; each other one gives them again, as clang's handler does for each
-// declarator, completing where the reader's waiting errors of its own list do (before `completion`, the subject checks').
-static void check_input_attribute_repeats(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t declarator, uint32_t completion, bool early)
+// declarator, in the same type or declaration phase as the first.
+static void check_input_attribute_repeats(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t declarator, uint32_t completion, bool early,
+                                          uint64_t suborder_base)
 {
     CheckInput* output = reader->output;
     CheckInputAttributeRepeat* repeats = attributes != NULL ? early ? attributes->count_repeats : attributes->repeats : NULL;
@@ -10694,9 +10709,11 @@ static void check_input_attribute_repeats(CheckInputReader* reader, CheckInputAt
         }
         if (again && output->report_count < output->report_capacity && !output->resource)
         {
-            const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, NULL);
+            CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, NULL);
             output->reports[output->report_count++] = *repeat->report;
-            check_input_attribute_errors_recover(reader, attributes, &recovery, completion > 1 ? completion - 1 : completion);
+            const bool declaration = suborder_base != 0 && repeat->report->declaration_attribute_argument;
+            recovery.suborder_base = declaration ? suborder_base : 0;
+            check_input_attribute_errors_recover(reader, attributes, &recovery, !declaration && completion > 1 ? completion - 1 : completion);
         }
         output->resource |= again && output->report_count >= output->report_capacity;
     }
@@ -10714,6 +10731,9 @@ struct CheckAttributeOrder
     // The declaration's handlers begin after its parser and parameter diagnostics.
     uint32_t warning_begin;
     uint32_t recovered_begin;
+    bool invalid_type;
+    // Definition attributes share the completed declarator with C23 type warnings and mode diagnostics.
+    bool definition_completion;
     bool diagnosed;
 };
 
@@ -10791,7 +10811,7 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
         reader->warning_pending += 1;
     }
     reader->warning_pending = reader->warning_pending < reader->warning_events.count ? reader->warning_pending : BUSTER_CHECK_NONE;
-    check_input_attribute_repeats(reader, attributes, name != BUSTER_CHECK_NONE ? name : completion, completion, false);
+    check_input_attribute_repeats(reader, attributes, name != BUSTER_CHECK_NONE ? name : completion, completion, false, suborder_base);
     CheckInputAttributeRecovery recovery = { 0 };
     // The condition first takes the last attribute's errors past, where it can (#1447): the body leaves an attribute at
     // several `continue`s.
@@ -10807,14 +10827,20 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
             {
                 const uint32_t warned = reader->warning_events.count;
                 check_input_attribute_named_event(reader, &attribute, CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE, CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE);
-                // Clang diagnoses unknown GNU-scoped standard attributes with the completed parameter type, before
-                // handling its declaration attributes. Other unknown spellings follow the declaration list's order.
-                const bool type_warning = unknown->single_warning && (declaration & BUSTER_CHECK_SUBJECT_PARAMETER) != 0;
+                // The completed type diagnoses GNU-scoped standard unknowns once, in its list order. Other unknowns
+                // are declaration handlers and can repeat on each declarator.
+                const bool type_warning = unknown->single_warning;
                 if (ordering != NULL && warned < reader->warning_events.count)
                 {
                     CheckWarningEvent* event = reader->warning_events.events + warned;
-                    event->suborder = (type_warning ? 0 : suborder_base) + (uint64_t)event->completion + 1;
-                    event->completion = completion;
+                    const bool parameter = (declaration & BUSTER_CHECK_SUBJECT_PARAMETER) != 0;
+                    const bool type_boundary = type_warning && !parameter && !ordering->invalid_type;
+                    // A final nested parameter's delimiter can share this boundary. If the declarator was invalid,
+                    // its own diagnostics also precede the warning at the completed declaration.
+                    const uint64_t phase = !type_warning ? suborder_base : type_boundary && ordering->parameter_completion == last ? 2 * suborder_base : 0;
+                    event->suborder = phase + (uint64_t)unknown->first + 1;
+                    event->completion = type_boundary ? last : completion;
+                    ordering->definition_completion |= type_warning;
                 }
                 *unknown->warned_shared = true;
             }
@@ -10822,6 +10848,10 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
             continue;
         }
         CheckInputAttribute* attribute = attributes->records + i++;
+        if (ordering != NULL && attribute->standard && attribute->kind == CHECK_ATTRIBUTE_MODE && (attribute->deferred != NULL || attribute->ignored))
+        {
+            ordering->definition_completion = true;
+        }
         recovery = check_input_attribute_recovery(reader, attributes, attribute);
         recovery.suborder_base = suborder_base;
         if (attribute->kind == CHECK_ATTRIBUTE_CALLING_CONVENTION && attribute->convention_count != BUSTER_CHECK_COUNT_NONE && !attribute->subject_ignored &&
@@ -11090,8 +11120,9 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
         }
         // mode's vector mode, the declarator's warning (#147, check_input_attribute_mode).
         String8 mode_rest = { 0 };
-        if (valid && attribute->kind == CHECK_ATTRIBUTE_MODE && !attribute->ignored && attribute->argument_first < attribute->argument_end &&
-            check_input_mode_vector(reader, attribute, &mode_rest) != 0)
+        if (valid && attribute->kind == CHECK_ATTRIBUTE_MODE &&
+            (attribute->mode_warning || (!attribute->ignored && attribute->argument_first < attribute->argument_end &&
+                                        check_input_mode_vector(reader, attribute, &mode_rest) != 0)))
         {
             check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_DEPRECATED_ATTRIBUTES, CHECK_WARNING_EVENT_VECTOR_MODE);
         }
@@ -11488,6 +11519,17 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
                 reader->output->reports[reports].sort = subject.name + 1;
             }
             valid = false;
+        }
+        if (!valid && completion != 0 && ordering->definition_completion && reader->output->report_count > recovery.reports)
+        {
+            CheckInputReport* report = reader->output->reports + recovery.reports;
+            if (report->sort == 0)
+            {
+                // Alias and weakref errors take their place among the declaration handlers without changing where
+                // the errors are located. A multiversioning error already set its own diagnostic order above.
+                report->completion = completion;
+                report->suborder = BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
+            }
         }
         defining |= aliasing;
         weakref |= kind == CHECK_ATTRIBUTE_WEAKREF;
@@ -12021,7 +12063,7 @@ static bool check_input_attribute_function(CheckInputReader* reader, CheckInputA
     const uint32_t own = reader->output->recovered_count;
     if (shared_counts != NULL && shared_counts->count_repeats != NULL)
     {
-        check_input_attribute_repeats(reader, shared_counts, name, 0, true);
+        check_input_attribute_repeats(reader, shared_counts, name, 0, true, 0);
     }
     const uint64_t suborder_base = completion != 0 ? BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER : 0;
     // Parameter subjects have already been checked. Ordinary declaration subjects are checked after this pass.

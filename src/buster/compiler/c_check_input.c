@@ -6240,7 +6240,7 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
                 {
                     const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, own, (CheckInputAttribute*)mode);
                     TypeId installed = 0;
-                    const TypeId moded = check_input_attribute_mode(reader, own, mode, type, &installed);
+                    const TypeId moded = check_input_attribute_mode(reader, own, mode, type, &installed, NULL);
                     // An error after which clang installs no type, an unknown or unsupported mode's (#1447): the enum goes on
                     // without it, as one with no mode. One that still installs a floating or a complex type gives the enum the
                     // integer of its layout (check_input_mode_enum_integer), a complex one's alignment with it unless an
@@ -13855,6 +13855,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             .prefix_end = common_attributes != NULL && common_attributes->count != 0 ? common_attributes->records[common_attributes->count - 1].end : 0,
             .warning_begin = reader->warning_events.count,
             .recovered_begin = reader->output->recovered_count,
+            .invalid_type = invalid,
         };
         if (common_attributes != NULL && common_attributes->unknown_end != NULL && common_attributes->unknown_end->end > order.prefix_end)
         {

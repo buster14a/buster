@@ -56,6 +56,9 @@ fixits-conditions-no-carets	fixits-conditions.c	-	-fsyntax-only -Wparentheses-eq
 fixits-conditions-carets-again	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -fno-caret-diagnostics -fcaret-diagnostics	reenabling carets restores fix-it lines
 fixits-c23-attribute-operands	fixits-c23-attribute-operands.c	-	-std=gnu23 -fsyntax-only	C23 declaration operand boundaries and attribute-list recovery
 fixits-c23-attribute-operands-object	fixits-c23-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	C23 attribute delimiter locations and expansion notes in object mode
+order-c23-attribute-phases	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only	parser errors and type warnings precede declaration handlers
+order-c23-attribute-phases-object	order-c23-attribute-phases.c	-	-std=gnu17 -c -o /dev/null	C23 attribute warnings and errors in object mode
+order-c23-attribute-phases-promoted	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only -Werror=unknown-attributes	type warning promotion retains diagnostic order
 fixits-typos	fixits-typos.c	-	-fsyntax-only	typo replacements belong to the correct primary or declaration note
 fixits-qualified-attribute-type	fixits-qualified-attribute-type.c	-	-std=gnu23 -fsyntax-only	unknown qualified attribute types preserve the spelling fix, note, and declaration recovery
 fixits-semicolon	fixits-semicolon.c	-	-fsyntax-only	parser insertions and extraneous-token removal

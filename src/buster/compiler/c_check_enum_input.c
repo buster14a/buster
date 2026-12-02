@@ -758,7 +758,7 @@ static bool check_input_enum_complete(CheckInputReader* reader, CheckTagFrame* f
     const CheckInputAttributeRecovery late_recovery = late_mode != NULL ? check_input_attribute_recovery(reader, frame->attributes, (CheckInputAttribute*)late_mode) :
                                                       (CheckInputAttributeRecovery){ 0 };
     TypeId late_installed = 0;
-    const TypeId late_checked = late_mode != NULL ? check_input_attribute_mode(reader, frame->attributes, late_mode, frame->type, &late_installed) : 0;
+    const TypeId late_checked = late_mode != NULL ? check_input_attribute_mode(reader, frame->attributes, late_mode, frame->type, &late_installed, NULL) : 0;
     uint8_t late_alignment = 0;
     const TypeId late_stand_in = late_mode != NULL && late_checked == 0 && late_installed != frame->type ?
                                  check_input_mode_enum_integer(reader->types, late_installed, &late_alignment) : 0;
