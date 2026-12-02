@@ -79,6 +79,7 @@ static const char* check_driver_action_message(CheckDiagnostic diagnostic)
         case CHECK_DIAG_ARITHMETIC_REQUIRED: result = "arithmetic operands required"; break;
         case CHECK_DIAG_INTEGER_REQUIRED: result = "integer operands required"; break;
         case CHECK_DIAG_SCALAR_REQUIRED: result = "scalar operand required"; break;
+        case CHECK_DIAG_VECTOR_LOGICAL: result = "logical expression with GNU vector operands is only supported in C++"; break;
         case CHECK_DIAG_POINTER_REQUIRED: result = "pointer operand required"; break;
         case CHECK_DIAG_LVALUE_REQUIRED: result = "lvalue required"; break;
         case CHECK_DIAG_MODIFIABLE_REQUIRED: result = "modifiable lvalue required"; break;
