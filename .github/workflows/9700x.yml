@@ -530,6 +530,9 @@ jobs:
   benchmark-prepare:
     name: Prepare native campaign on Benchpress (Ryzen 7 9700X)
     needs: [changes, evidence, test, fuzz, prepare-zen5]
+    permissions:
+      contents: read
+      actions: read
     # Both hosted variants must pass before any hardware work. This also covers
     # scheduled/manual runs, whose selector is skipped. The `evidence` job must
     # admit it: a nightly run outside the window or deferred is not admitted,
@@ -753,10 +756,11 @@ jobs:
 
       - name: Download the successfully prepared qualification bundle
         if: inputs.measurement_bundle == 'qualify'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ needs.prepare-zen5.outputs.artifact }}
-          path: ${{ runner.temp }}/zen5-download
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}
+        run: bash tools/ci/zen5-bundle.sh download "$ARTIFACT" "$RUNNER_TEMP/zen5-download"
 
       - name: Verify the bundle before executing any of its programs
         if: inputs.measurement_bundle == 'qualify'

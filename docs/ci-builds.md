@@ -71,7 +71,9 @@ values for both files.
 ### Offline verification and qualification
 
 The consumer receives the successful producer's artifact name and both
-digests through job dependencies. `zen5-bundle.sh install` also checks the
+digests through job dependencies. Benchpress uses bounded parallel GitHub
+artifact ranges and verifies the reassembled ZIP against GitHub's published
+digest before reading its two expected entries. `zen5-bundle.sh install` checks the
 admitted repository/run/producer-attempt/head/base identity. It verifies the
 archive digest, rejects unsafe ustar entries before extraction, and checks
 every file and required resource before an atomic installation. Symlinks,

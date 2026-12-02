@@ -3363,11 +3363,13 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     // Qualification compares the persisted campaign's binaries even when preparation is reused. Its artifacts
     // stay in this job's temporary directory, outside the scratch directory campaign-step gives the command.
     const ChangesSteps preparation_steps = changes_split_steps(prepare);
+    const ChangesStep* download = changes_find_step(&preparation_steps, text_c("Download-the-successfully-prepared-qualification-bundle"));
     const ChangesStep* install = changes_find_step(&preparation_steps, text_c("Verify-the-bundle-before-executing-any-of-its-programs"));
     const ChangesStep* capture = changes_find_step(&preparation_steps, text_c("Capture-hosted-and-host-built-compiler-behavior-under-the-existing-lock"));
     const ChangesStep* upload = changes_find_step(&preparation_steps, text_c("Preserve-complete-or-interrupted-bundle-qualification-evidence"));
     const ChangesStep* cleanup = changes_find_step(&preparation_steps, text_c("Remove-this-job-s-installed-measurement-bundle"));
     const ChangesStep* raddebugger = changes_find_step(&preparation_steps, text_c("Fetch-the-RAD-Debugger-s-sources-at-their-pinned-commit"));
+    const char* download_body = download != NULL ? text_terminated(download->body) : "";
     const char* install_body = install != NULL ? text_terminated(install->body) : "";
     const char* capture_body = capture != NULL ? text_terminated(capture->body) : "";
     const char* upload_body = upload != NULL ? text_terminated(upload->body) : "";
@@ -3375,6 +3377,11 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     const char* raddebugger_body = raddebugger != NULL ? text_terminated(raddebugger->body) : "";
     const char* bundle_report = text_terminated(changes_campaign_job(workflow, "zen5-bundle-report"));
     valid = valid && strstr(preparation, "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n") != NULL;
+    valid = valid && strstr(download_body, "        if: inputs.measurement_bundle == 'qualify'\n        timeout-minutes: 4\n") != NULL;
+    valid = valid && strstr(download_body, "          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}\n") != NULL;
+    valid = valid && strstr(download_body, "        run: bash tools/ci/zen5-bundle.sh download \"$ARTIFACT\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
+    valid = valid && strstr(download_body, "continue-on-error:") == NULL;
+    valid = valid && download != NULL && install != NULL && download < install;
     valid = valid && strstr(install_body, "        run: bash tools/ci/zen5-bundle.sh install \"$RUNNER_TEMP/zen5-download\" \"$DIGEST\" \"$IDENTITY_DIGEST\" \"$RUNNER_TEMP/zen5-installed\"\n") != NULL;
     valid = valid && strstr(install_body, "tools/ci/campaign-step.sh") == NULL;
     valid = valid && strstr(capture_body, "        if: inputs.measurement_bundle == 'qualify'\n") != NULL;
@@ -3472,6 +3479,8 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n", "        run: true\n" },
         { "          RECORD_HARDWARE_PROTOCOL: campaign\n", "          RECORD_HARDWARE_PROTOCOL: single\n" },
         { "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n", "" },
+        { "      - name: Download the successfully prepared qualification bundle\n        if: inputs.measurement_bundle == 'qualify'\n        timeout-minutes: 4\n", "      - name: Download the successfully prepared qualification bundle\n        if: inputs.measurement_bundle == 'qualify'\n" },
+        { "          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}\n", "          ARTIFACT: other-run\n" },
         { "        run: bash tools/ci/zen5-bundle.sh install", "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-bundle.sh install" },
         { "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify'\n", "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify' && steps.campaign_tree.outputs.prepare != 'false'\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-qualify.sh capture", "        shell: bash\n        run: bash tools/ci/zen5-qualify.sh capture" },
