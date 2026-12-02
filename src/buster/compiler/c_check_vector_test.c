@@ -72,7 +72,7 @@ static void check_test_vector_actions(CheckTest* test, TypeTable* table)
         { CHECK_OP_SHIFT_RIGHT, vi, vs, 0, CHECK_DIAG_INCOMPATIBLE },
         { CHECK_OP_SHIFT_LEFT, ei, es, 0, CHECK_DIAG_INCOMPATIBLE },
         { CHECK_OP_SHIFT_LEFT, vf, vi, 0, CHECK_DIAG_INTEGER_REQUIRED },
-        { CHECK_OP_LOGICAL_AND, vi, vi, 0, CHECK_DIAG_SCALAR_REQUIRED },
+        { CHECK_OP_LOGICAL_AND, vi, vi, 0, CHECK_DIAG_VECTOR_LOGICAL },
         { CHECK_OP_LOGICAL_AND, ei, ef, ei, CHECK_DIAG_NONE },
         { CHECK_OP_LOGICAL_OR, ef, ef, ei, CHECK_DIAG_NONE },
         { CHECK_OP_BIT_XOR, eb, eb, eb, CHECK_DIAG_NONE },

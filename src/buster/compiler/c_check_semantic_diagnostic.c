@@ -107,6 +107,49 @@ static void check_semantic_range(const Parser* parser, Preprocessor* pp, uint32_
     }
 }
 
+// A binary operator divides its parsed subtree into two written operands. The span columns are
+// prepared once per diagnostics pass when the tree-only parser did not retain them.
+static void check_semantic_binary_ranges(const Parser* parser, Preprocessor* pp, const CheckGraph* graph, CheckWarningSpelling* spell,
+                                         uint32_t node, bool left, bool right, Arena* scratch)
+{
+    const uint32_t token = graph->tokens[node];
+    const uint32_t count = parser->tokens.count;
+    const uint32_t after = graph->source_positions != NULL ? graph->source_positions[node] : BUSTER_CHECK_NONE;
+    if (pp->options.carets && token < after && after <= count)
+    {
+        const uint64_t slots = (uint64_t)count + 1;
+        const uint32_t* positions = parser->positions;
+        const uint32_t* sizes = parser->sizes;
+        if (left && (positions == NULL || sizes == NULL))
+        {
+            if (spell->expression_spans == NULL && !pp->diagnostic_collection_failed)
+            {
+                uint32_t* spans = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 2);
+                const uint64_t kept = scratch->length;
+                uint32_t* traversal = spans != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 4) : NULL;
+                if (traversal != NULL)
+                {
+                    parse_tree_columns(parser->tree.parents, count, traversal, spans, traversal + slots, traversal + 2 * slots, traversal + 3 * slots, spans + slots);
+                    spell->expression_spans = spans;
+                }
+                pp->diagnostic_collection_failed |= traversal == NULL;
+                arena_pop_to(scratch, kept);
+            }
+            positions = spell->expression_spans;
+            sizes = positions != NULL ? positions + slots : NULL;
+        }
+        const uint32_t span = left && sizes != NULL ? sizes[positions[token]] : 0;
+        if (span > after - token && span <= after)
+        {
+            pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, after - span), parse_source_index(&parser->tokens, token - 1));
+        }
+        if (right && token + 1 < after)
+        {
+            pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, token + 1), parse_source_index(&parser->tokens, after - 1));
+        }
+    }
+}
+
 static const char* check_semantic_text(Preprocessor* pp, const char* text)
 {
     // Do not quietly replace a failed contextual rendering with a successful generic diagnostic.
@@ -2035,7 +2078,8 @@ static String8 check_semantic_repeated_type(TypeId first_type, String8 first, Ty
     {
         for (uint64_t i = 0; i + 6 < second.length; i += 1)
         {
-            if (memcmp(second.pointer + i, " (aka ", 6) == 0)
+            if (memcmp(second.pointer + i, " (aka ", 6) == 0 ||
+                (i + 12 < second.length && memcmp(second.pointer + i, " (vector of ", 12) == 0))
             {
                 second.length = i;
                 break;
@@ -3643,6 +3687,38 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                                            vector ? "floating point type is not allowed" : "arithmetic or pointer type is required") : NULL;
             *location = check_semantic_conditional_question(parser, graph->tokens[node]);
             check_semantic_range(parser, pp, graph->tokens[operand], true);
+        }
+        else if (report->diagnostic == CHECK_DIAG_VECTOR_LOGICAL && operand_type != 0 && graph->operand1[node] < stream->count)
+        {
+            const uint32_t second = graph->operand1[node];
+            const TypeId second_type = check_stream_type(stream, second);
+            const bool left_vector = check_vector_type(types, operand_type);
+            const bool right_vector = check_vector_type(types, second_type);
+            const TypeId left_type = left_vector && !right_vector ? operand_value_type : operand_type;
+            const TypeId right_type = right_vector && !left_vector ? check_semantic_operand_value_type(types, stream, node, 1, second_type) : second_type;
+            const uint32_t left_spelling = check_semantic_operator_spelling(parser, input, stream, types, operand);
+            const uint32_t right_spelling = check_semantic_operator_spelling(parser, input, stream, types, second);
+            const String8 left = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, left_type, operand,
+                                                           left_type != operand_type ? check_semantic_vector_value_spelling(parser, input, left_type, left_spelling) : left_spelling);
+            const String8 right = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, right_type, second,
+                                                            right_type != second_type ? check_semantic_vector_value_spelling(parser, input, right_type, right_spelling) : right_spelling);
+            if (left.length != 0 && right.length != 0)
+            {
+                if (left_vector && right_vector)
+                {
+                    const String8 repeated = check_semantic_repeated_type(left_type, left, right_type, right);
+                    result = check_warning_text(scratch, "logical expression with vector types %.*s and %.*s is only supported in C++",
+                                                (int)left.length, left.pointer, (int)repeated.length, repeated.pointer);
+                }
+                else
+                {
+                    const String8 vector = left_vector ? left : right;
+                    const String8 scalar = left_vector ? right : left;
+                    result = check_warning_text(scratch, "logical expression with vector type %.*s and non-vector type %.*s is only supported in C++",
+                                                (int)vector.length, vector.pointer, (int)scalar.length, scalar.pointer);
+                }
+                check_semantic_binary_ranges(parser, pp, graph, spell, node, left_vector, right_vector, scratch);
+            }
         }
         else if (report->diagnostic == CHECK_DIAG_INCOMPATIBLE && op == CHECK_OP_CONDITIONAL &&
                  graph->operand1[node] < stream->count && graph->operand2[node] < stream->count)

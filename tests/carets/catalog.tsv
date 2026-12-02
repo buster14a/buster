@@ -48,6 +48,10 @@ target-abi	target-abi.c	-	-c -o /dev/null	AVX vectors' ABI warnings
 ranges-names	ranges-names.c	-	-fsyntax-only	a name that names nothing, directly and through macros' bodies and arguments
 ranges-expressions	ranges-expressions.c	-	-fsyntax-only	operands, counts and divisors, with parentheses, through a macro and over lines
 ranges-expressions-lines	ranges-expressions.c	-	-fsyntax-only -fcaret-diagnostics-max-lines=2	a range's lines cut to the line limit
+ranges-vector-logical	ranges-vector-logical.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	GNU vector logical-operator operand types, ranges and macro notes
+ranges-vector-logical-no-carets	ranges-vector-logical.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector logical diagnostics with carets disabled
+ranges-vector-logical-object	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector logical diagnostics and later errors in object mode
+ranges-vector-logical-valid	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible extended vectors and scalar logical operands
 ranges-literals	ranges-literals.c	-	-fsyntax-only	an escape sequence's characters in a literal
 attribute-allocation-result	attribute-allocation-result.c	-	-std=gnu23 -fsyntax-only	alignment contracts highlight their attribute and written function result
 attribute-allocation-result-object	attribute-allocation-result.c	-	-std=gnu17 -c -o /dev/null	alignment diagnostic ranges and macro expansion notes in object mode
