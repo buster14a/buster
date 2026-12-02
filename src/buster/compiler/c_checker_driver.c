@@ -1045,6 +1045,7 @@ struct CheckDriverDiagnostic
     // Initializer conversions and excess warnings share the list's completion; source order interleaves them.
     uint64_t suborder;
     const char* fixit;
+    CheckInputTokenRange initializer_operand;
 };
 
 // A conversion clang warns of with an error by default and makes (#1969, check_driver_report_default_error), whose source a
@@ -6495,6 +6496,14 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         else if (nonconstant_initializer)
                         {
                             check_semantic_range(parser, pp, located, false);
+                        }
+                        else if (phase == 2)
+                        {
+                            const CheckInputTokenRange operand = extra[index].initializer_operand;
+                            if (operand.first < operand.end && operand.end <= count)
+                            {
+                                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, operand.first), parse_source_index(&parser->tokens, operand.end - 1));
+                            }
                         }
                         if (kind == CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT && (input->reports[index].detail & 0xffu) >= BUSTER_CHECK_COUNT_FORBIDDEN &&
                             input->reports[index].attribute < count)
@@ -16475,6 +16484,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                                 .failed_declaration = earlier.failed_declaration,
                                 .token = earlier.token,
                                 .completion = earlier.completion,
+                                .expression_end = earlier.expression_end,
                             };
                             const bool given = other != NULL ? !repeated :
                                                (diagnosed && earlier.status != CHECK_INIT_OK) || earlier.status == CHECK_INIT_RESOURCE ||
@@ -16552,6 +16562,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                                     .repeated = after_counted,
                                     .default_source = default_error ? failure.failed_source : 0,
                                     .default_target = default_error ? failure.failed_type : 0,
+                                    .initializer_operand = { failure.token, conversion != NULL ? failure.expression_end : 0 },
                                     // (A designator that names no member too, which the walk recovers from among the conversions, #1842.)
                                     .suborder = (failure.failed_source != 0 || failure.status == CHECK_INIT_MEMBER) && failure.token < tokens ?
                                                     (uint64_t)parse_source_index(&checking->tokens, failure.token) + 1u : 0,
