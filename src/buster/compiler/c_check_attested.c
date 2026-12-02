@@ -925,8 +925,35 @@ struct CheckAttestedListing
     bool any_definition;
 };
 
-// Token `t`, of role `role` and parts `action` (BUSTER_ATTESTED_ACT_*), into the lists, and the declaration it ends where
-// it is a root (`root`). Both paths call it for every token with a part or a root (check_attested_list_tokens).
+// Name `t` into the current declaration's lists, with its class and any tag completion.
+static inline __attribute__((always_inline)) void check_attested_list_identifier(CheckAttestedListing* listing, uint32_t t, uint8_t role)
+{
+    const uint32_t depth = listing->depth;
+    uint8_t* const stack_flags = listing->stack_flags;
+    uint8_t* const stack_bases = listing->stack_bases;
+    const uint8_t level_flags = stack_flags[depth];
+    const uint32_t name = listing->names[t];
+    const uint32_t id = name < BUSTER_ATTESTED_MAX_IDS ? name : 0;
+    const bool tag = role == PARSE_ROLE_TAG || role == PARSE_ROLE_LEAF_RIGHT;
+    const uint8_t operand = check_attested_level_class(stack_bases[depth], level_flags);
+    const uint8_t name_class = tag ? BUSTER_ATTESTED_DECLARES | BUSTER_ATTESTED_LOOKS_UP | BUSTER_ATTESTED_TAG :
+                               role == PARSE_ROLE_SPECIFIER ? BUSTER_ATTESTED_LOOKS_UP :
+                               role == PARSE_ROLE_MEMBER ? 0 : operand;
+    // A tag's completion: its name before an enum's fixed type (`enum E : int`, complete with or without a body),
+    // or before its body, which comes at this level after its attributes (the opening finds the name here).
+    const bool fixed = tag && t + 1 < listing->count && listing->kinds[t + 1] == PARSE_KIND_COLON;
+    const bool fixed_closes = fixed && !listing->function_seen && listing->stack_roles[depth] != PARSE_ROLE_OPEN_STRUCT;
+    const uint8_t completes = (fixed ? BUSTER_ATTESTED_COMPLETES : 0) | (fixed_closes ? BUSTER_ATTESTED_CLOSES : 0);
+    stack_flags[depth] = level_flags & ~BUSTER_ATTESTED_LEVEL_ENUMERATOR;
+    listing->stack_tags[depth] = tag && !fixed ? listing->names_count : BUSTER_ATTESTED_NONE;
+    listing->name_entries[listing->names_count] = (id * 2 + (tag ? 1u : 0u)) | (uint32_t)(name_class | completes) << BUSTER_ATTESTED_CLASS_SHIFT;
+    listing->names_count += 1;
+    listing->declared_keys[listing->declared_count] = id * 2 + (tag ? 1u : 0u);
+    listing->declared_count += (name_class & BUSTER_ATTESTED_DECLARES) != 0 ? 1u : 0u;
+    listing->declaration_flags |= fixed ? BUSTER_ATTESTED_COMPLETION : 0;
+}
+
+// Apply the token's actions and finish its declaration when it is a root.
 static inline __attribute__((always_inline)) void check_attested_list_token(CheckAttestedListing* listing, uint32_t t, uint8_t role, uint8_t action, bool root)
 {
     uint8_t* const stack_flags = listing->stack_flags;
@@ -937,24 +964,7 @@ static inline __attribute__((always_inline)) void check_attested_list_token(Chec
         const uint8_t level_flags = stack_flags[depth];
         if ((action & BUSTER_ATTESTED_ACT_IDENTIFIER) != 0)
         {
-            const uint32_t id = listing->names[t] < BUSTER_ATTESTED_MAX_IDS ? listing->names[t] : 0;
-            const bool tag = role == PARSE_ROLE_TAG || role == PARSE_ROLE_LEAF_RIGHT;
-            const uint8_t operand = check_attested_level_class(stack_bases[depth], level_flags);
-            const uint8_t name_class = tag ? BUSTER_ATTESTED_DECLARES | BUSTER_ATTESTED_LOOKS_UP | BUSTER_ATTESTED_TAG :
-                                       role == PARSE_ROLE_SPECIFIER ? BUSTER_ATTESTED_LOOKS_UP :
-                                       role == PARSE_ROLE_MEMBER ? 0 : operand;
-            // A tag's completion: its name before an enum's fixed type (`enum E : int`, complete with or without a body),
-            // or before its body, which comes at this level after its attributes (the opening finds the name here).
-            const bool fixed = tag && t + 1 < listing->count && listing->kinds[t + 1] == PARSE_KIND_COLON;
-            const bool fixed_closes = fixed && !listing->function_seen && listing->stack_roles[depth] != PARSE_ROLE_OPEN_STRUCT;
-            const uint8_t completes = (fixed ? BUSTER_ATTESTED_COMPLETES : 0) | (fixed_closes ? BUSTER_ATTESTED_CLOSES : 0);
-            stack_flags[depth] = level_flags & ~BUSTER_ATTESTED_LEVEL_ENUMERATOR;
-            listing->stack_tags[depth] = tag && !fixed ? listing->names_count : BUSTER_ATTESTED_NONE;
-            listing->name_entries[listing->names_count] = (id * 2 + (tag ? 1u : 0u)) | (uint32_t)(name_class | completes) << BUSTER_ATTESTED_CLASS_SHIFT;
-            listing->names_count += 1;
-            listing->declared_keys[listing->declared_count] = id * 2 + (tag ? 1u : 0u);
-            listing->declared_count += (name_class & BUSTER_ATTESTED_DECLARES) != 0 ? 1u : 0u;
-            listing->declaration_flags |= fixed ? BUSTER_ATTESTED_COMPLETION : 0;
+            check_attested_list_identifier(listing, t, role);
         }
         else if ((action & BUSTER_ATTESTED_ACT_STRING) != 0 && listing->symbol_groups != 0)
         {
@@ -1157,6 +1167,7 @@ static void check_attested_list_tokens(CheckAttestedListing* listing, const Chec
     const __m512i role_low = _mm512_loadu_si512(census->role_actions);
     const __m512i role_high = _mm512_loadu_si512(census->role_actions + 64);
     const __m512i none = _mm512_set1_epi32(-1);
+    const __m512i observable = _mm512_set1_epi8(BUSTER_ATTESTED_ACT_IDENTIFIER | BUSTER_ATTESTED_ACT_STRING | BUSTER_ATTESTED_ACT_ASM | BUSTER_ATTESTED_ACT_OPEN);
     uint8_t actions[64];
     uint32_t u = t;
     while (u < end)
@@ -1165,20 +1176,34 @@ static void check_attested_list_tokens(CheckAttestedListing* listing, const Chec
         const __m512i kind = _mm512_maskz_loadu_epi8(lanes, kinds + u);
         const __m512i role = _mm512_maskz_loadu_epi8(lanes, roles + u);
         const __m512i action = _mm512_or_si512(_mm512_permutex2var_epi8(kind_low, kind, kind_high), _mm512_permutex2var_epi8(role_low, role, role_high));
-        _mm512_storeu_si512(actions, action);
         uint64_t roots = 0;
         for (uint32_t g = 0; g < 4; g += 1)
         {
             const __mmask16 group = (__mmask16)(lanes >> (16 * g));
             roots |= (uint64_t)_mm512_mask_cmpeq_epi32_mask(group, _mm512_maskz_loadu_epi32(group, parents + u + 16 * g), none) << (16 * g);
         }
+        // A root resets the stack. Its comma, semicolon, expression and close actions only change that discarded state.
+        const uint64_t keep = _mm512_test_epi8_mask(action, observable) | ~roots;
+        _mm512_storeu_si512(actions, _mm512_maskz_mov_epi8(keep, action));
         uint64_t steps = (_mm512_test_epi8_mask(action, action) | roots) & lanes;
+        // A comma resets the current level. In consecutive comma steps, only the first can change it. Other steps,
+        // including roots and identifiers, break the run even when separated from the commas by inert tokens.
+        const uint64_t commas = _mm512_cmpeq_epi8_mask(action, _mm512_set1_epi8(BUSTER_ATTESTED_ACT_COMMA)) & ~roots;
+        const uint64_t packed_commas = _pext_u64(commas, steps);
+        steps &= ~_pdep_u64(packed_commas & (packed_commas << 1), steps);
         uint32_t next = end - u < 64 ? end : u + 64;
         while (steps != 0)
         {
             const uint32_t k = (uint32_t)_tzcnt_u64(steps);
-            check_attested_list_token(listing, u + k, roles[u + k], actions[k], (roots >> k & 1) != 0);
+            const bool root = (roots >> k & 1) != 0;
+            const uint8_t parts = actions[k];
             steps &= steps - 1;
+            if (parts == BUSTER_ATTESTED_ACT_IDENTIFIER && !root)
+            {
+                check_attested_list_identifier(listing, u + k, roles[u + k]);
+                continue;
+            }
+            check_attested_list_token(listing, u + k, roles[u + k], parts, root);
             if (listing->body_end != BUSTER_ATTESTED_NONE)
             {
                 check_attested_list_body(listing, u + k + 1, listing->body_end);
