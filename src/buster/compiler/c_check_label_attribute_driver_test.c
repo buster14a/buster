@@ -427,6 +427,13 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "int f3(int x) { if (({ absent; })) return 1; return x; }\nint f4(int x) { return g(({ gone; })); }\n"
           "int f5(int x) { int *p = ({ x++; lost; }); return x; }\nint f6(int x) { int *p = ({ none; x; }); return x; }\n"
           "int f7(int x) { return ({ x++; l: away; }); }\nint f8(int x) { return ({ first; second; }); }\n" },
+        // Null statements after a dropped one are kept, so it makes the expression invalid; after a kept statement (a block,
+        // a label's), the expression is void.
+        { "statement expressions' trailing null statements",
+          "int f1(int x) { return ({ undeclared; ; }); }\nint f2(int x) { return ({ x++; missing; ; ; }); }\n"
+          "int f3(int x) { return ({ absent; {} ; }); }\nint f4(int x) { return ({ x++; l: gone; ; }); }\n"
+          "int f5(int x) { return ({ none; {} }); }\nint f6(int x) { return ({ x++; { hidden; } ; }); }\n"
+          "int f7(int x) { return ({ lost; ; }) + 1; }\nint f8(int x) { return ({ ; away; }); }\n" },
         // clang processes a label's attributes, and checks its redefinition, once it has read the label's statement (#1844):
         // their errors follow the statement's, an inner label's first.
         { "label errors after their statements",
