@@ -10129,9 +10129,11 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 }
                 bound += 1;
             }
-            valid &= (qualifiers == 0 && !minimum) || (frame->parameter_context && frame->first == BUSTER_CHECK_NONE);
+            // Placement of array qualifiers and [*] is checked when the outer type is built.
+            const bool discard_type = run->discarded && !frame->parameter_context;
+            valid &= discard_type || (qualifiers == 0 && !minimum) || (frame->parameter_context && frame->first == BUSTER_CHECK_NONE);
             const bool star = bound + 1 == close && parser->tokens.kinds[bound] == PARSE_KIND_STAR;
-            valid &= !star || (frame->parameter_context && !minimum);
+            valid &= !star || discard_type || (frame->parameter_context && !minimum);
             valid &= !minimum || bound < close;
             CheckDeclaratorPart part =
             {

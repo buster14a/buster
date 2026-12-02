@@ -6,6 +6,7 @@ _Static_assert(sizeof second == sizeof first * sizeof(int), "");
 #define UNDECLARED missing_macro
 int first[missing_first], negative[-1], fractional[1.5], (*array[UNDECLARED])[missing_outer];
 int later = missing_later;
+int qualified[missing_qualified], constant[const missing_constant][missing_inner], minimum[static missing_minimum], star[*][missing_star];
 
 int initialized[missing_bound] = initial, extent[sizeof initialized], skipped[missing_skipped] = not_read;
 int after = missing_after;

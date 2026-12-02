@@ -499,7 +499,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
             valid = !reader->output->resource && (reader->output->report_count == reports || check_input_recover_reports(reader, reports));
         }
     }
-    else if (valid && star)
+    else if (valid && star && !discard_type)
     {
         valid = parameter;
         *kind = BUSTER_TYPE_KIND_VARIABLE_ARRAY;
