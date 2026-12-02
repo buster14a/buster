@@ -25,3 +25,5 @@ expression-branch-gnu17	expression-branch.c	0	1	0	-	-	expression-branch
 expression-branch-c23	expression-branch.c	0	1	0	c23	-	expression-branch
 expression-assignment-gnu17	expression-assignment.c	0	1	0	-	-	expression-assignment
 expression-assignment-c23	expression-assignment.c	0	1	0	c23	-	expression-assignment
+expression-initializer-gnu17	expression-initializer.c	0	1	0	-	-	expression-initializer
+expression-initializer-c23	expression-initializer.c	0	1	0	c23	-	expression-initializer

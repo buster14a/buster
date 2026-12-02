@@ -4575,7 +4575,7 @@ static bool check_input_fallthrough_expression_exit(CheckInputReader* reader, ui
     const bool logical = role == PARSE_ROLE_LOGICAL_AND || role == PARSE_ROLE_LOGICAL_OR;
     const bool binary = (role >= PARSE_ROLE_MULTIPLICATIVE && role <= PARSE_ROLE_ASSIGN) ||
                         role == PARSE_ROLE_COMMA || role == PARSE_ROLE_SEPARATOR;
-    if (binary || role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_SUBSCRIPT)
+    if (binary || role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_INITIALIZER)
     {
         const bool reversed = role == PARSE_ROLE_ASSIGN && kind == PARSE_KIND_EQUAL;
         const uint32_t left = reader->first_child[parent];
@@ -4584,7 +4584,7 @@ static bool check_input_fallthrough_expression_exit(CheckInputReader* reader, ui
         {
             const bool before = reversed ? sibling > child : sibling < child;
             const uint8_t sibling_role = parser->tree.roles[sibling];
-            const bool opener = sibling_role == PARSE_ROLE_OPEN_CALL || sibling_role == PARSE_ROLE_OPEN_SUBSCRIPT;
+            const bool opener = sibling_role == PARSE_ROLE_OPEN_CALL || sibling_role == PARSE_ROLE_OPEN_SUBSCRIPT || sibling_role == PARSE_ROLE_OPEN_INITIALIZER;
             live = !before || opener || check_input_fallthrough_prior_operand(reader, sibling);
         }
         if (live && logical && child > parent && left < parent)
