@@ -3263,12 +3263,6 @@ static void tape_cc_switch_end(TapeCC* cc, TapeControl* control)
     const int32_t slot = (int32_t)(control->c & 0xffffffu) * -1;
     const bool wide = (control->c >> 24) != 0;
     const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
-    control->break_list = tape_cc_jump(cc, control->break_list);
-    tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
-#if BUSTER_TAPE_DWARF
-    // The dispatch is the switch's own line's code, though it is made after the body.
-    tape_dwarf_row(cc, control->place);
-#endif
     int64_t low = INT64_MAX;
     int64_t high = INT64_MIN;
     for (uint32_t i = 0; i < count; i += 1)
@@ -3276,8 +3270,18 @@ static void tape_cc_switch_end(TapeCC* cc, TapeControl* control)
         low = cases[i].value < low ? cases[i].value : low;
         high = cases[i].value > high ? cases[i].value : high;
     }
-    tape_x_rb(cc, 0x8b | w, TAPE_RAX, TAPE_RBP, slot);
     const uint64_t range = count != 0 ? (uint64_t)high - (uint64_t)low : 0;
+    if (__builtin_expect(control->enumerated != 0, 0) && !cc->request->quiet)
+    {
+        tape_cc_switch_enum_check(cc, control, low, range);
+    }
+    control->break_list = tape_cc_jump(cc, control->break_list);
+    tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
+#if BUSTER_TAPE_DWARF
+    // The dispatch is the switch's own line's code, though it is made after the body.
+    tape_dwarf_row(cc, control->place);
+#endif
+    tape_x_rb(cc, 0x8b | w, TAPE_RAX, TAPE_RBP, slot);
     if (count >= 5u && range < (uint64_t)count * 4u + 8u)
     {
         // rax - low, bounded by the range; then the table of offsets from itself.
@@ -3550,10 +3554,6 @@ static void tape_cc_statement_end(TapeCC* cc)
                 // Past a switch: reached where it was, unless it has a default, its body's end isn't reached and no
                 // break leaves it (#3820).
                 const uint32_t closed = (uint32_t)(control->top != 0 && cc->unreachable != 0 && control->break_list == 0);
-                if (__builtin_expect(control->enumerated != 0, 0) && !cc->request->quiet)
-                {
-                    tape_cc_switch_enum_check(cc, control);
-                }
                 tape_cc_switch_end(cc, control);
                 cc->locals = (int32_t)control->locals_mark;
                 cc->unreachable = (control->flags & BUSTER_TAPE_REACH_ENTRY) | closed;
