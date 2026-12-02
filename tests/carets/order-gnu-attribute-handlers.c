@@ -20,6 +20,9 @@ int function(void) ATTRIBUTES(mistyped, mode(-1));
 int operand_first ATTRIBUTES(mistyped, mode(-1), mode(sizeof missing_operand));
 int adjacent_lists ATTRIBUTES(mistyped, mode(-1)) ATTRIBUTES(mode(sizeof another_missing));
 int type_handler_after ATTRIBUTES(mode(-1), mode(BOGUS));
+int mode_before_definition ATTRIBUTES(mode(1)) ATTRIBUTES(alias("x"));
+int definition_before_mode ATTRIBUTES(alias("x"), mode(1));
+int type_handler_before_definition ATTRIBUTES(mode(BOGUS), alias("x"));
 
 void inferred(void)
 {
@@ -28,6 +31,8 @@ void inferred(void)
 
 int missing_semicolon ATTRIBUTES(mistyped, mode(-1))
 int following;
+int definition_before_semicolon ATTRIBUTES(mistyped, mode(-1), alias("x"))
+int following_definition;
 #endif
 
 int retained ATTRIBUTES(mode(QI), aligned(8));

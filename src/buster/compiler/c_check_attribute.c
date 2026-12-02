@@ -11381,7 +11381,8 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
             continue;
         }
         CheckInputAttribute* attribute = attributes->records + i++;
-        if (ordering != NULL && attribute->standard && attribute->kind == CHECK_ATTRIBUTE_MODE && (attribute->deferred != NULL || attribute->ignored))
+        if (ordering != NULL && attribute->kind == CHECK_ATTRIBUTE_MODE && (attribute->standard || attribute->declaration_mode) &&
+            (attribute->deferred != NULL || attribute->ignored))
         {
             ordering->definition_completion = true;
         }
@@ -12072,7 +12073,7 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
             {
                 // Alias and weakref errors take their place among the declaration handlers without changing where
                 // the errors are located. A multiversioning error already set its own diagnostic order above.
-                report->completion = completion;
+                report->completion = completion - check_input_attribute_inserted_terminator(reader, completion);
                 report->suborder = BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
             }
         }
