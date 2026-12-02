@@ -32,7 +32,8 @@ static bool check_warning_option(uint32_t id, String8 option)
     const CheckWarningDescription* description = id < BUSTER_ARRAY_LENGTH(check_warning_descriptions) ? check_warning_descriptions + id : NULL;
     bool matches = description != NULL && (check_diagnostic_option(option, description->option) || check_diagnostic_option(option, description->parent));
     matches |= check_diagnostic_option(option, "-Weverything");
-    if (id == CHECK_WARNING_ID_GNU_CONSTANT || id == CHECK_WARNING_ID_GNU_UNION_CAST || id == CHECK_WARNING_ID_ZERO_LENGTH_ARRAY)
+    if (id == CHECK_WARNING_ID_GNU_CONSTANT || id == CHECK_WARNING_ID_GNU_UNION_CAST || id == CHECK_WARNING_ID_ZERO_LENGTH_ARRAY ||
+        id == CHECK_WARNING_ID_C23_ATTRIBUTES)
     {
         matches |= check_diagnostic_option(option, "-Wpedantic");
     }

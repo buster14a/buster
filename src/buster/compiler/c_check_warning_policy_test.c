@@ -45,6 +45,13 @@ static void check_test_warning_policy(CheckTest* test)
         { CHECK_WARNING_ID_PLAIN_COMPLEX, "-pedantic-errors", NULL, CHECK_WARNING_ERROR },
         { CHECK_WARNING_ID_ORDERED_POINTER_INTEGER, "-Wno-pointer-integer-compare", NULL, CHECK_WARNING_WARNING },
         { CHECK_WARNING_ID_C23_PARAMETER, "-Wno-c2x-extensions", NULL, CHECK_WARNING_IGNORE },
+        { CHECK_WARNING_ID_C23_PARAMETER, "-Werror=pedantic", NULL, CHECK_WARNING_WARNING },
+        { CHECK_WARNING_ID_C23_ATTRIBUTES, "-Wpedantic", NULL, CHECK_WARNING_WARNING },
+        { CHECK_WARNING_ID_C23_ATTRIBUTES, "-Werror=pedantic", NULL, CHECK_WARNING_ERROR },
+        { CHECK_WARNING_ID_C23_ATTRIBUTES, "-Wpedantic", "-Wno-c23-extensions", CHECK_WARNING_IGNORE },
+        { CHECK_WARNING_ID_C23_ATTRIBUTES, "-Wno-c23-extensions", "-Wpedantic", CHECK_WARNING_WARNING },
+        { CHECK_WARNING_ID_C23_ATTRIBUTES, "-Wc2x-extensions", "-Wno-pedantic", CHECK_WARNING_IGNORE },
+        { CHECK_WARNING_ID_C23_ATTRIBUTES, "-Wno-pedantic", "-Wc2x-extensions", CHECK_WARNING_WARNING },
         { CHECK_WARNING_ID_NON_LITERAL_NULL, "-Wno-conversion", NULL, CHECK_WARNING_IGNORE },
         { CHECK_WARNING_ID_INITIALIZER_OVERRIDES, "-Wno-override-init", NULL, CHECK_WARNING_IGNORE },
         { CHECK_WARNING_ID_INITIALIZER_OVERRIDES, "-Wno-extra", NULL, CHECK_WARNING_IGNORE },
@@ -73,7 +80,8 @@ static void check_test_warning_policy(CheckTest* test)
             .semantic_warning_options = arguments,
             .semantic_warning_option_count = cases[i].second != NULL ? 2 : 1,
         };
-        const CheckWarningCommandLine actual = check_warning_command_line(&options, cases[i].id, false, false);
+        const bool default_ignored = cases[i].id == CHECK_WARNING_ID_C23_ATTRIBUTES;
+        const CheckWarningCommandLine actual = check_warning_command_line(&options, cases[i].id, default_ignored, false);
         check_test_expect(test, actual.severity == cases[i].expected, "sparse warning options follow independently observed Clang group and global policy");
     }
     const PPOptions empty = { 0 };
