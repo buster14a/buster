@@ -489,6 +489,18 @@ each removed where it is made:
   certificate takes a copy as its arrival at the block
   (`tier1_cert_emitted_walk`), and the emitter counts them
   (`Tier1EmitResult.dispatch_copies`, which `test-tier1-pipeline` checks).
+- **Dispatch entry placement** (#3909). For a function with a single loop
+  dispatch of at least 32 successors, the C emitter uses the sized span from
+  the instruction after the preceding direct unconditional jump through the
+  indirect jump. It tries the four 16-byte entry phases in a 64-byte line.
+  When a phase fits and satisfies the function's alignment, the text atom
+  starts at a 64-byte boundary and carries up to 48 bytes of padding before
+  the function symbol. The atom-relative references and labels include
+  that prefix. The code certificate checks the instruction records.
+  Source and frame rows use function-relative offsets. `-S` emits the
+  atom alignment and prefix.
+  Functions with entry sleds or embedded assembly use ordinary placement.
+  [Ryzen 9700X measurements for #3909](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-dispatch-alignment-3909-2026-12-02).
 
 `tests/driver/tier1_patterns.c` is the end-to-end regression, run by
 `tools/ci/correctness.tests` as the truth one is. It compiles each pattern's

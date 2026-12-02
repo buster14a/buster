@@ -104,6 +104,8 @@ struct EmittedCode
     uint32_t* branches;
     uint32_t* targets;
     uint32_t branch_count;
+    // Record past a single wide Tier 1 dispatch in a loop, or zero.
+    uint32_t dispatch_after;
     LinkReference* references;
     uint32_t reference_count;
     // Its literals (EmittedLiteral, #2744): vector or x87 constants named by the references.

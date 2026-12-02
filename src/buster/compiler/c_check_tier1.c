@@ -1445,6 +1445,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             .branches = branches,
             .targets = targets,
             .branch_count = selected->branch_count,
+            .dispatch_after = emitted.dispatch_after != UINT32_MAX && emitted.asm_range_count == 0 ? emitted.dispatch_after : 0,
             .references = references,
             .reference_count = emitted.reference_count,
             .literals = literals,
