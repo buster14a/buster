@@ -2719,6 +2719,24 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             ok = ok && passed;
         }
     }
+    // A line comment the general loop opens (a block comment before it in its block is the general loop's) and the
+    // runs of plain blocks go on with, from the block after (#3743): its rest, letters, must be no name. After 0 to 69
+    // bytes of indentation, so that the comment crosses a block's end at every place; a function after it.
+    for (uint32_t k = 0; k < 70u && started && ok; k += 1)
+    {
+        static const char letters[] = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        char text[512];
+        const int length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; /* a */ // %s\n    y += 1;\n    return y;\n}\n%s", (int)k, "", letters, padding);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, text, (uint64_t)length) ? tape_test_objects(&paths, "a line comment the plain blocks go on with", &size) : NULL;
+        const bool passed = object != NULL && tape_test_call(object, size, "a line comment the plain blocks go on with", 5, 6);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: a line comment the general loop opens, after %u bytes of indentation, a run of plain blocks going on with it: the path failed\n", k);
+        }
+        free(object);
+        ok = ok && passed;
+    }
     // Digraphs, which the lexer's runs of plain blocks find as front_digraph does (#3743): each of `<:`, `:>`, `<%`,
     // `%>` and `%:` after 0 to 69 bytes of indentation, so that it falls at every place of a block of 64 bytes and
     // across a block's end, is refused; a ':' and a '%' that start none (`?:`, a remainder, a '<' before a space) at
