@@ -3303,9 +3303,10 @@ static uint32_t front_macro_use(TapeFront* F, uint32_t id)
 // nothing in it can be what the front or clang says something of: a name of ASCII letters, digits and underscores, a
 // `(` right after it, parameters that are distinct such names (no `...`), and a body of such names, numbers, white
 // space, spliced lines' ends and the punctuators `()[]{},;+-*<>=!&|^~.:?`. No `#` (a # or ## to check), no `%` (`%:`
-// is one), no `/` (a comment), no quote, no other backslash, no byte past ASCII, no `$`, no `__VA_`, and a newline at
-// its end. And the name must be no macro yet (a redefinition is compared now) and not `defined`. A number that the
-// front doesn't take leaves the unit where the macro is used, and not at all if it isn't: clang says nothing of an
+// is one), no `/` but a block comment's that closes on the line (front_lazy_line_end), no quote, no other backslash, no
+// byte past ASCII, no `$`, no `__VA_`, and a newline at its end. And the name must be no macro yet (a redefinition is
+// compared now) or a lazy one not read yet (whose line the new one replaces unread), and not `defined`. A number that
+// the front doesn't take leaves the unit where the macro is used, and not at all if it isn't: clang says nothing of an
 // unused body's numbers either.
 // The bytes a lazy macro's line may have (front_define_lazy): ASCII letters, digits and underscores, a space or a
 // tab, and the punctuators `()[]{},;+-*<>=!&|^~.:?`. A backslash and a newline are looked at apart.
@@ -3498,7 +3499,16 @@ static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
     q = line_end;
     const TapeSlot* const slot = ok ? tape_intern_slot(&F->tape->idents, name, name_length) : NULL;
     const uint32_t id = slot != NULL ? slot->id : 0;
-    ok = id != 0 && id != F->id_defined && front_macro_of(F, id) == 0;
+    // A name that is a lazy macro already, never read, is defined again: clang compares no definitions in a system
+    // header (the new one stands, quietly), so the new line replaces the old one unread, as lazily (#3743: X11's
+    // keysymdef.h, which has no guard, defines its 2,000 keys again where the RAD Debugger's units include it twice,
+    // and each read the line it replaced to compare it).
+    const uint32_t existing = id != 0 ? front_macro_of(F, id) : 0;
+    ok = id != 0 && id != F->id_defined && (existing == 0 || (F->macros[existing].flags & BUSTER_FRONT_MACRO_LAZY) != 0);
+    if (ok && existing != 0)
+    {
+        front_undefine(F, id);
+    }
     if (ok)
     {
         const FrontMacro macro = { .body = (uint32_t)(cursor->cur - F->text), .parameters = F->files[F->file_depth - 1u].info, .flags = (uint8_t)((function ? BUSTER_FRONT_MACRO_FUNCTION : 0u) | BUSTER_FRONT_MACRO_LAZY) };
