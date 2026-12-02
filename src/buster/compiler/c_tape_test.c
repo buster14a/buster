@@ -2140,6 +2140,90 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
             .reason = "a line splice inside a token",
         },
         {
+            // Plans whose expansion holds a # of a marker, a __LINE__ and a __FILE__, each made at the use (#3743:
+            // glibc's assert, which Zydis's ZYAN_ASSERT wraps): its GNU and ISO forms through wrappers, a variadic one,
+            // a __LINE__ alone; the system header's made where lazy_big.h uses it (its own #line) and used again in the
+            // unit's file; uses over several lines (the line is the `)`'s) and a splice before the `)`; a string and a
+            // character with escapes and a comment in the argument; an argument with a macro's name and one with a
+            // lazy macro the lexer made its one token, which the engine expands (what # spells is their expansion);
+            // #line between uses; a __LINE__ pasted through a second macro and a # of more than a marker, which no
+            // plan takes. clang 23.1 gives 742523013 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour
+            // sanitizer.
+            .name = "plans whose expansion holds a # of a marker, a __LINE__ and a __FILE__",
+            .header = "#define SYS_ONE 1\n"
+                      "#define SYS_ASSERT(e) ((e) ? (void) 0 : note (#e, __FILE__, __LINE__))\n",
+            .big_tail = "#line 1 \"lazy_big.h\"\n"
+                        "static void big_check(long x)\n"
+                        "{\n"
+                        "    SYS_ASSERT(x > 7);\n"
+                        "    SYS_ASSERT(x ==\n"
+                        "               3);\n"
+                        "}\n",
+            .source = "#line 1 \"unit.c\"\n"
+                      "static unsigned long acc;\n"
+                      "static long hits;\n"
+                      "static void note(const char* e, const char* f, unsigned l)\n"
+                      "{\n"
+                      "    for (const char* p = e; *p != 0; p++)\n"
+                      "    {\n"
+                      "        acc = acc * 31u + (unsigned char)*p;\n"
+                      "    }\n"
+                      "    for (const char* p = f; *p != 0; p++)\n"
+                      "    {\n"
+                      "        acc = acc * 37u + (unsigned char)*p;\n"
+                      "    }\n"
+                      "    acc = acc * 41u + l;\n"
+                      "    hits += 1;\n"
+                      "}\n"
+                      "#define MY_ASSERT(expr) ((void) sizeof ((expr) ? 1 : 0), __extension__ ({ if (expr) ; else note (#expr, __FILE__, __LINE__); }))\n"
+                      "#define ISO_ASSERT(expr) ((expr) ? (void) (0) : note (#expr, __FILE__, __LINE__))\n"
+                      "#define ZA(c) MY_ASSERT(c)\n"
+                      "#define ZI(c) ISO_ASSERT(c)\n"
+                      "#define AV(...) ((__VA_ARGS__) ? (void) 0 : note (#__VA_ARGS__, __FILE__, __LINE__))\n"
+                      "#define HERE(x) note (\"\", __FILE__, __LINE__ + (x))\n"
+                      "#define CAT(a, b) a ## b\n"
+                      "#define XCAT(a, b) CAT(a, b)\n"
+                      "#define PL(c) note (#c, \"\", (unsigned) XCAT(0x, __LINE__))\n"
+                      "#define ONE 1\n"
+                      "#include <lazy.h>\n"
+                      "#include <lazy_big.h>\n"
+                      "#if SYS_ONE\n"
+                      "#define SEEN 1\n"
+                      "#endif\n"
+                      "long run(long x)\n"
+                      "{\n"
+                      "    SYS_ASSERT(x < 0);\n"
+                      "    ZA(x > 100);\n"
+                      "    ZA( x   ==\n"
+                      "        7 );\n"
+                      "    ZA(\"a \\\"quoted\\\" \\\\ string\"[0] == 'b');\n"
+                      "    ZA('\\'' == x);\n"
+                      "    ZA(x /* a comment */ + 1 == 0);\n"
+                      "    ZA(x == ONE);\n"
+                      "    ZA(x == SYS_ONE);\n"
+                      "    ZA(x \\\n"
+                      "       > 1000);\n"
+                      "    ZA(x > 1001 \\\n"
+                      "      );\n"
+                      "    ZI(x < 0);\n"
+                      "    ZI(x == 6 ||\n"
+                      "       x == 7\n"
+                      "      );\n"
+                      "    AV((void) 0, x + 1 == 0);\n"
+                      "    HERE(2);\n"
+                      "    PL(x < 0);\n"
+                      "    big_check(x);\n"
+                      "#line 500 \"other.c\"\n"
+                      "    ZA(x < -1);\n"
+                      "    ZI(x < -2);\n"
+                      "#undef ZA\n"
+                      "#define ZA(c) ISO_ASSERT(c && 1)\n"
+                      "    ZA(x < 3);\n"
+                      "    return (long) (acc % 1000000007u) + hits + SEEN;\n"
+                      "}\n",
+            .expected = 742523013,
+        },
+        {
             // A line in a run that starts with `#define` and goes on with a letter is no #define (clang: an invalid
             // directive), which the run mustn't take for one.
             .name = "a system header's run of #define lines with a #defineX in it",

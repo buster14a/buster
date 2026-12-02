@@ -176,7 +176,8 @@ struct __attribute__((packed, aligned(4))) FrontTok
 _Static_assert(sizeof(FrontTok) == 12, "a token is 12 bytes");
 
 // A token a ## will make at each use of a plan (front_macro_planned): its two operands, each a token, a parameter's
-// marker (TAPE_FRONT_PARAMETER) or an earlier one of these (TAPE_FRONT_DYNAMIC).
+// marker (TAPE_FRONT_PARAMETER) or an earlier one of these (TAPE_FRONT_DYNAMIC). Or a token each use makes of no
+// paste: a # of a marker, a __LINE__ or a __FILE__ of the plan's expansion.
 typedef struct FrontDynamic FrontDynamic;
 struct FrontDynamic
 {
@@ -189,6 +190,9 @@ struct FrontDynamic
 #define BUSTER_FRONT_DYNAMICS 16u          // a plan's pasted tokens
 #define BUSTER_FRONT_DYNAMIC_OPERAND 1u    // a later ## takes it for an operand
 #define BUSTER_FRONT_DYNAMIC_STRING 2u     // a # of `left`, one parameter's marker: its argument spelled (no `right`)
+#define BUSTER_FRONT_DYNAMIC_LINE 4u       // __LINE__: the line of the use's `)` (no operands)
+#define BUSTER_FRONT_DYNAMIC_FILE 8u       // __FILE__: the file the use is read in (no operands)
+#define BUSTER_FRONT_DYNAMIC_MADE (BUSTER_FRONT_DYNAMIC_STRING | BUSTER_FRONT_DYNAMIC_LINE | BUSTER_FRONT_DYNAMIC_FILE)
 #define BUSTER_FRONT_DYNAMIC_WORDS 6u      // a FrontDynamic in the cache arrays: each operand's (kind, data) and (0, spell); (flags, active's low half) and (0, its high half)
 
 #define BUSTER_FRONT_TOK_SPACE 1u     // white space before it
@@ -445,7 +449,6 @@ struct TapeFront
     bool pragma_operator;      // the pragma being taken is a _Pragma's
     bool planning;             // the trial is of an invocation whose arguments are its parameters' markers
     bool plan_nested;          // and it read an invocation's arguments
-    bool plan_strings;         // and a # of a marker is a string each use makes (where the engine reads a list)
     uint32_t substituting;     // the macro whose body front_substitute read last
     uint32_t dynamic_count;    // the tokens the trial's ## operators will make at each use
     FrontDynamic dynamics[BUSTER_FRONT_DYNAMICS];
@@ -3856,9 +3859,10 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
 // token is a macro's name, that macro's kept expansion stands only if it met none of them.
 static bool front_paste_later(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
 {
-    // (A string a # makes at each use is no operand a plan takes: the use would paste its spelling.)
-    const bool strings = (left->kind == TAPE_FRONT_DYNAMIC && (F->dynamics[left->data].flags & BUSTER_FRONT_DYNAMIC_STRING) != 0) ||
-                         (right->kind == TAPE_FRONT_DYNAMIC && (F->dynamics[right->data].flags & BUSTER_FRONT_DYNAMIC_STRING) != 0);
+    // (A string a # makes at each use, or a __LINE__ or __FILE__, is no operand a plan takes: the use would paste its
+    // spelling.)
+    const bool strings = (left->kind == TAPE_FRONT_DYNAMIC && (F->dynamics[left->data].flags & BUSTER_FRONT_DYNAMIC_MADE) != 0) ||
+                         (right->kind == TAPE_FRONT_DYNAMIC && (F->dynamics[right->data].flags & BUSTER_FRONT_DYNAMIC_MADE) != 0);
     const bool ok = F->dynamic_count < BUSTER_FRONT_DYNAMICS && !strings;
     if (ok)
     {
@@ -3884,15 +3888,16 @@ static bool front_paste_later(TapeFront* F, const FrontTok* left, const FrontTok
     }
     else
     {
-        front_bail(F, strings ? "a ## of a # in a plan's trial" : "a plan with more pasted tokens than it has room for");
+        front_bail(F, strings ? "a ## of a token each use makes in a plan's trial" : "a plan with more pasted tokens than it has room for");
     }
     return ok;
 }
 
 // A # of one parameter's marker, for a plan's trial: the string is made at each use from that argument's tokens,
 // as front_stringify makes it from the argument's (a use's arguments hold no macro's name, so what the engine
-// spells there is that argument as written, however many expansions it passed through). Here it is one more
-// marker, as a ## with a marker for an operand is. Any other # stops the trial.
+// spells there is that argument as written, however many expansions it passed through: front_plan_use and
+// front_plan_use_list check). Here it is one more marker, as a ## with a marker for an operand is. Any other # stops
+// the trial.
 static void front_stringify_later(TapeFront* F, uint32_t start, uint32_t count, uint8_t flags, FrontTok* tok)
 {
     if (count == 1 && F->xbuf[start].kind == TAPE_FRONT_PARAMETER && F->dynamic_count < BUSTER_FRONT_DYNAMICS)
@@ -4063,19 +4068,65 @@ static const char* front_presumed_name(const TapeFront* F, const FrontFile* file
     return name;
 }
 
+// __FILE__'s token where the file being read is, or __FILE_NAME__'s (`name_only`: its name past the last '/').
+static void front_file_token(TapeFront* F, bool name_only, uint8_t flags, FrontTok* tok)
+{
+    uint32_t length = 0;
+    const char* path = front_presumed_name(F, F->files + (F->file_depth - 1u), &length);
+    if (name_only)
+    {
+        for (uint32_t i = length; i > 0; i -= 1)
+        {
+            if (path[i - 1u] == '/')
+            {
+                path += i;
+                length -= i;
+                i = 1;
+            }
+        }
+    }
+    front_string_token(F, (const uint8_t*)path, length, flags, tok);
+}
+
+// A __LINE__ or __FILE__ of a macro's body, for a plan's trial: its token is made at each use (front_plan_use), as a
+// # of a marker's is. Here it is one more marker.
+static void front_builtin_later(TapeFront* F, uint32_t flag, uint8_t flags, FrontTok* tok)
+{
+    if (F->dynamic_count < BUSTER_FRONT_DYNAMICS)
+    {
+        F->dynamics[F->dynamic_count] = (FrontDynamic){ .left = { 0 }, .right = { 0 }, .active = 0, .flags = flag };
+        *tok = (FrontTok){ .data = F->dynamic_count, .spell = 0, .kind = TAPE_FRONT_DYNAMIC, .flags = flags };
+        F->dynamic_count += 1;
+    }
+    else
+    {
+        front_bail(F, "a plan with more made tokens than it has room for");
+    }
+}
+
 // An object-like builtin's token.
 static void front_builtin_object(TapeFront* F, const FrontMacro* macro, const FrontTok* name)
 {
     FrontTok tok = { 0 };
     const uint8_t flags = (uint8_t)(name->flags & BUSTER_FRONT_TOK_SPACE);
-    // A builtin's value is its use's: no expansion with one is shared, and a trial stops at it.
-    const uint32_t builtin = F->trial ? FRONT_BUILTIN_UNSUPPORTED : macro->body;
+    // A builtin's value is its use's: no expansion with one is shared, and a trial stops at it. A plan's trial takes a
+    // __LINE__ or __FILE__ of a macro's body for a marker whose token each use makes: glibc's assert has both, and
+    // Zydis's ZYAN_ASSERT, assert's, was the engine's at every one of its 475 uses in the RAD Debugger (#3743).
+    const bool later = F->planning && (name->flags & BUSTER_FRONT_TOK_SOURCE) == 0 && (macro->body == FRONT_BUILTIN_LINE || macro->body == FRONT_BUILTIN_FILE);
+    const uint32_t builtin = F->trial && !later ? FRONT_BUILTIN_UNSUPPORTED : macro->body;
     switch (builtin)
     {
         case FRONT_BUILTIN_LINE:
         {
-            // Written in the text being read: its own line. From a macro's body: the line its expansion ends on.
-            front_int_token(F, front_line_of(F, (name->flags & BUSTER_FRONT_TOK_SOURCE) != 0 ? name->spell : F->current_end), flags, &tok);
+            if (later)
+            {
+                front_builtin_later(F, BUSTER_FRONT_DYNAMIC_LINE, flags, &tok);
+            }
+            else
+            {
+                // Written in the text being read: its own line. From a macro's body: the line its expansion ends on.
+                front_int_token(F, front_line_of(F, (name->flags & BUSTER_FRONT_TOK_SOURCE) != 0 ? name->spell : F->current_end), flags, &tok);
+            }
             break;
         }
         case FRONT_BUILTIN_COUNTER:
@@ -4097,21 +4148,14 @@ static void front_builtin_object(TapeFront* F, const FrontMacro* macro, const Fr
         case FRONT_BUILTIN_FILE:
         case FRONT_BUILTIN_FILE_NAME:
         {
-            uint32_t length = 0;
-            const char* path = front_presumed_name(F, F->files + (F->file_depth - 1u), &length);
-            if (macro->body == FRONT_BUILTIN_FILE_NAME)
+            if (later)
             {
-                for (uint32_t i = length; i > 0; i -= 1)
-                {
-                    if (path[i - 1u] == '/')
-                    {
-                        path += i;
-                        length -= i;
-                        i = 1;
-                    }
-                }
+                front_builtin_later(F, BUSTER_FRONT_DYNAMIC_FILE, flags, &tok);
             }
-            front_string_token(F, (const uint8_t*)path, length, flags, &tok);
+            else
+            {
+                front_file_token(F, macro->body == FRONT_BUILTIN_FILE_NAME, flags, &tok);
+            }
             break;
         }
         case FRONT_BUILTIN_BASE_FILE:
@@ -4299,15 +4343,11 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                 {
                     const uint32_t* const range = F->ranges + frame->ranges + F->body_data[body + k] * 2u;
                     single = (FrontTok){ 0 };
-                    if (F->planning && F->plan_strings)
+                    if (F->planning)
                     {
-                        // What # gives is its argument's spelling, which a marker doesn't have: where the engine reads a
-                        // list, a marker alone is a string each use makes; anything else stops the plan.
+                        // What # gives is its argument's spelling, which a marker doesn't have: a marker alone is a
+                        // string each use makes; anything else stops the plan.
                         front_stringify_later(F, range[0], range[1] == BUSTER_FRONT_RANGE_ABSENT ? 0 : range[1], flags, &single);
-                    }
-                    else if (F->planning)
-                    {
-                        front_bail(F, "a # in a plan's trial");
                     }
                     else
                     {
@@ -8508,6 +8548,34 @@ static inline __attribute__((always_inline)) bool front_plan_use_plain(TapeFront
 #define BUSTER_FRONT_MADE_TOKEN 1u
 #define BUSTER_FRONT_MADE_MACRO 2u      // a name that is an object-like macro: its kept expansion (data: the macro)
 
+// Whether raw tokens start .. end are as the text spells them: none is a name the lexer's lookup made its macro's one
+// token (front_raw_token gives the name back, as the engine's lists have it).
+static bool front_raw_as_written(TapeFront* F, uint32_t start, uint32_t end)
+{
+    bool written = true;
+    for (uint32_t t = start; written && t < end; t += 1)
+    {
+        FrontTok tok;
+        front_raw_token(F, t, &tok);
+        written = tok.kind == F->raw.kinds[t] && tok.data == F->raw.data[t];
+    }
+    return written;
+}
+
+// A # of raw tokens start .. end, spelled as front_stringify spells an argument's tokens: they are put in xbuf past
+// its count first (nothing of the engine's is there while a plan is used from the text).
+static void front_stringify_raw(TapeFront* F, uint32_t start, uint32_t end, FrontTok* tok)
+{
+    if (front_xbuf_reserve(F, end - start))
+    {
+        for (uint32_t t = start; t < end; t += 1)
+        {
+            front_raw_token(F, t, F->xbuf + F->xbuf_count + (t - start));
+        }
+        front_stringify(F, F->xbuf_count, end - start, 0, tok);
+    }
+}
+
 // A plan's use: the invocation's expansion written to the tape from the plan and the arguments (raw tokens
 // starts[i] .. ends[i]; fronts[i] has bit 7 when one of them is of the front's own kinds), the invocation consumed
 // to its parenthesis at `close`. False, with nothing consumed, where the arguments are not what the plan's markers
@@ -8519,6 +8587,9 @@ static inline __attribute__((always_inline)) bool front_plan_use_plain(TapeFront
 // - a token a ## makes that is a macro's name must not be another ##'s operand (which would take its expansion's
 //   token), and its macro must be an object-like one with a kept expansion that stands where the ## is. (The macros
 //   being expanded there are function-like, the plan's own and those its body invokes: the name is never painted.)
+// - an argument a # spells must be as written (front_raw_as_written), with no macro's name.
+// A __LINE__ of the plan's expansion is the line of the invocation's `)`, and its __FILE__ the file being read, as the
+// engine has them; those tokens and the #'s strings are made only once nothing else can refuse the use.
 static bool front_plan_use(TapeFront* F, uint32_t m, const uint32_t* starts, const uint32_t* ends, const uint8_t* fronts, uint32_t close)
 {
     const uint32_t parameters = F->macros[m].parameter_count;
@@ -8533,9 +8604,14 @@ static bool front_plan_use(TapeFront* F, uint32_t m, const uint32_t* starts, con
     bool ok = true;
     for (uint32_t d = 0; ok && d < dynamics; d += 1)
     {
-        // A string a # makes at each use is the engine's here: a lexer's lookup may have put a macro's one token for
-        // its name among the text's tokens (front_engine_plan makes them where the engine reads a list).
-        ok = (F->cache_kinds[plan + 1u + d * BUSTER_FRONT_DYNAMIC_WORDS + 4u] & BUSTER_FRONT_DYNAMIC_STRING) == 0;
+        // A string a # makes at each use spells its argument as written: one that holds no macro's name, nor a name the
+        // lexer's lookup made its macro's one token (the engine expands both first, and would spell what they give).
+        const uint32_t record = plan + 1u + d * BUSTER_FRONT_DYNAMIC_WORDS;
+        if ((F->cache_kinds[record + 4u] & BUSTER_FRONT_DYNAMIC_STRING) != 0)
+        {
+            const uint32_t parameter = F->cache_data[record];
+            ok = (fronts[parameter] & 0x80u) == 0 && front_raw_as_written(F, starts[parameter], ends[parameter]);
+        }
     }
     for (uint32_t i = 0; ok && i < parameters; i += 1)
     {
@@ -8561,46 +8637,55 @@ static bool front_plan_use(TapeFront* F, uint32_t m, const uint32_t* starts, con
         for (uint32_t d = 0; ok && d < dynamics; d += 1)
         {
             const uint32_t record = plan + 1u + d * BUSTER_FRONT_DYNAMIC_WORDS;
-            FrontTok operands[2];
-            bool present[2];
-            for (uint32_t side = 0; side < 2u; side += 1)
+            if ((F->cache_kinds[record + 4u] & BUSTER_FRONT_DYNAMIC_MADE) != 0)
             {
-                const uint8_t kind = F->cache_kinds[record + side * 2u];
-                const uint32_t data = F->cache_data[record + side * 2u];
-                operands[side] = (FrontTok){ .data = data, .spell = F->cache_data[record + side * 2u + 1u], .kind = kind, .flags = 0 };
-                present[side] = true;
-                if (kind == TAPE_FRONT_PARAMETER)
+                // A token of no paste (a #'s string, a __LINE__'s or __FILE__'s), which no paste takes: one, made below
+                // once nothing can refuse the use.
+                made_state[d] = BUSTER_FRONT_MADE_TOKEN;
+            }
+            else
+            {
+                FrontTok operands[2];
+                bool present[2];
+                for (uint32_t side = 0; side < 2u; side += 1)
                 {
-                    const uint32_t length = ends[data] - starts[data];
-                    present[side] = length == 1;
-                    ok = ok && length <= 1;
-                    if (ok && length == 1)
+                    const uint8_t kind = F->cache_kinds[record + side * 2u];
+                    const uint32_t data = F->cache_data[record + side * 2u];
+                    operands[side] = (FrontTok){ .data = data, .spell = F->cache_data[record + side * 2u + 1u], .kind = kind, .flags = 0 };
+                    present[side] = true;
+                    if (kind == TAPE_FRONT_PARAMETER)
                     {
-                        front_raw_token(F, starts[data], &operands[side]);
-                        ok = ((plain >> data) & 1u) == 0 || !front_kind_is_name(operands[side].kind) || front_macro_of(F, operands[side].data) == 0;
+                        const uint32_t length = ends[data] - starts[data];
+                        present[side] = length == 1;
+                        ok = ok && length <= 1;
+                        if (ok && length == 1)
+                        {
+                            front_raw_token(F, starts[data], &operands[side]);
+                            ok = ((plain >> data) & 1u) == 0 || !front_kind_is_name(operands[side].kind) || front_macro_of(F, operands[side].data) == 0;
+                        }
+                    }
+                    else if (kind == TAPE_FRONT_DYNAMIC)
+                    {
+                        present[side] = made_state[data] != BUSTER_FRONT_MADE_NOTHING;
+                        operands[side] = made[data];
                     }
                 }
-                else if (kind == TAPE_FRONT_DYNAMIC)
+                made_state[d] = present[0] || present[1] ? BUSTER_FRONT_MADE_TOKEN : BUSTER_FRONT_MADE_NOTHING;
+                made[d] = operands[present[0] ? 0 : 1];
+                if (ok && present[0] && present[1])
                 {
-                    present[side] = made_state[data] != BUSTER_FRONT_MADE_NOTHING;
-                    operands[side] = made[data];
+                    ok = front_paste(F, &operands[0], &operands[1], &made[d]);
                 }
-            }
-            made_state[d] = present[0] || present[1] ? BUSTER_FRONT_MADE_TOKEN : BUSTER_FRONT_MADE_NOTHING;
-            made[d] = operands[present[0] ? 0 : 1];
-            if (ok && present[0] && present[1])
-            {
-                ok = front_paste(F, &operands[0], &operands[1], &made[d]);
-            }
-            if (ok && made_state[d] == BUSTER_FRONT_MADE_TOKEN && front_kind_is_name(made[d].kind))
-            {
-                // Read again, the token is a name: a macro's is expanded there.
-                const uint32_t named = front_macro_of(F, made[d].data);
-                if (named != 0)
+                if (ok && made_state[d] == BUSTER_FRONT_MADE_TOKEN && front_kind_is_name(made[d].kind))
                 {
-                    ok = (F->cache_kinds[record + 4u] & BUSTER_FRONT_DYNAMIC_OPERAND) == 0;
-                    made_state[d] = BUSTER_FRONT_MADE_MACRO;
-                    made[d].data = named;
+                    // Read again, the token is a name: a macro's is expanded there.
+                    const uint32_t named = front_macro_of(F, made[d].data);
+                    if (named != 0)
+                    {
+                        ok = (F->cache_kinds[record + 4u] & BUSTER_FRONT_DYNAMIC_OPERAND) == 0;
+                        made_state[d] = BUSTER_FRONT_MADE_MACRO;
+                        made[d].data = named;
+                    }
                 }
             }
         }
@@ -8642,7 +8727,29 @@ static bool front_plan_use(TapeFront* F, uint32_t m, const uint32_t* starts, con
             tokens += 1;
         }
     }
-    const bool done = ok && tokens < (UINT32_C(1) << 28) && front_tape_reserve(F, (uint32_t)tokens);
+    bool done = ok && tokens < (UINT32_C(1) << 28) && front_tape_reserve(F, (uint32_t)tokens);
+    // The tokens of no paste, in the order the engine makes them, which is the trial's: a #'s string, a __FILE__'s,
+    // a __LINE__'s number, each as the engine makes it. (What fails here leaves the unit, as it would there.)
+    for (uint32_t d = 0; done && d < dynamics; d += 1)
+    {
+        const uint32_t record = plan + 1u + d * BUSTER_FRONT_DYNAMIC_WORDS;
+        const uint8_t made_by = F->cache_kinds[record + 4u];
+        if ((made_by & BUSTER_FRONT_DYNAMIC_STRING) != 0)
+        {
+            const uint32_t parameter = F->cache_data[record];
+            front_stringify_raw(F, starts[parameter], ends[parameter], &made[d]);
+        }
+        else if ((made_by & BUSTER_FRONT_DYNAMIC_LINE) != 0)
+        {
+            // The line of the invocation's `)`, where the engine has its expansion end (front_engine's frame).
+            front_int_token(F, front_line_of(F, front_line_place(F, front_position(&F->raw, &F->record_hint, close))), 0, &made[d]);
+        }
+        else if ((made_by & BUSTER_FRONT_DYNAMIC_FILE) != 0)
+        {
+            front_file_token(F, false, 0, &made[d]);
+        }
+        done = !F->bailed;
+    }
     if (done)
     {
         Tape* const tape = F->tape;
@@ -8749,7 +8856,12 @@ static bool front_plan_use_list(TapeFront* F, uint32_t m, const uint32_t* starts
         for (uint32_t d = 0; ok && d < dynamics; d += 1)
         {
             const uint32_t record = plan + 1u + d * BUSTER_FRONT_DYNAMIC_WORDS;
-            if ((F->cache_kinds[record + 4u] & BUSTER_FRONT_DYNAMIC_STRING) == 0)
+            if ((F->cache_kinds[record + 4u] & (BUSTER_FRONT_DYNAMIC_LINE | BUSTER_FRONT_DYNAMIC_FILE)) != 0)
+            {
+                // A __LINE__ or __FILE__ where the engine reads a list is the engine's.
+                ok = false;
+            }
+            else if ((F->cache_kinds[record + 4u] & BUSTER_FRONT_DYNAMIC_STRING) == 0)
             {
                 FrontTok operands[2];
                 bool present[2];
@@ -8950,9 +9062,7 @@ static bool front_engine_plan(TapeFront* F)
                 if (F->macros[m].cache_count == BUSTER_FRONT_CACHE_SEEN)
                 {
                     front_lists_enable(F, true);
-                    F->plan_strings = true;
                     (void)(kept ? front_macro_isolated(F, m) : front_macro_planned(F, m));
-                    F->plan_strings = false;
                     front_lists_enable(F, false);
                 }
                 if (F->macros[m].cache_count != UINT32_MAX && (F->macros[m].cache_met & front_lists_active(F)) == 0)
