@@ -65,6 +65,11 @@ ranges-vector-logical-nonreal-no-carets	ranges-vector-logical-nonreal.c	-	-std=g
 ranges-vector-logical-nonreal-object	ranges-vector-logical-nonreal.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	paired logical errors followed by later recovery in object mode
 ranges-vector-logical-nonreal-limit	ranges-vector-logical-nonreal.c	-	-std=gnu23 -fsyntax-only -ferror-limit=1	paired logical errors with an error limit inside the pair
 ranges-vector-logical-nonreal-valid	ranges-vector-logical-nonreal.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	ordinary scalar and extended vector logical operands
+ranges-vector-logical-real	ranges-vector-logical-real.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	logical vector size and real splat conversion errors
+ranges-vector-logical-real-no-carets	ranges-vector-logical-real.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	GNU truncation operand order in paired logical errors
+ranges-vector-logical-real-object	ranges-vector-logical-real.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	size and splat errors followed by later recovery in object mode
+ranges-vector-logical-real-limit	ranges-vector-logical-real.c	-	-std=gnu23 -fsyntax-only -ferror-limit=1	size errors with an error limit inside the pair
+ranges-vector-logical-real-valid	ranges-vector-logical-real.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	valid real splats and compatible vector widths
 ranges-vector-conditional	ranges-vector-conditional.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	vector conditions, result shapes and truncating scalar splats
 ranges-vector-conditional-no-carets	ranges-vector-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional types with carets disabled
 ranges-vector-conditional-object	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional diagnostics and later errors in object mode
