@@ -5790,6 +5790,7 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     {
         argued -= 1;
     }
+    bool resume_attribute_operand = false;
     if (argued != NULL && argued->role == PARSE_ROLE_OPEN_CALL && parse_scalar_gnu_attribute_group(parser, argued) &&
         parser->error_message == PARSE_MESSAGE_EXPECTED_EXPRESSION && at > argued->opener && at < parser->count &&
         ((at == argued->opener + 1 && parse_scalar_starts_type(parser, at)) || parse_scalar_counted_attribute(parser, argued) == 0) &&
@@ -5803,6 +5804,7 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             parser->error_resume_delete = true;
             parser->error_resume_begin = argued->opener - 1;
             parser->error_resume_end = end;
+            resume_attribute_operand = end < parser->count && (parser->kinds[end] == PARSE_KIND_COMMA || parser->kinds[end] == PARSE_KIND_R_PAREN);
         }
     }
     // A stray token after a GNU attribute's argument (`aligned(8 8)`, #2914, or `section("a" +)`, #1844), clang's
@@ -5949,6 +5951,7 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .fixit_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS && (gnu_closer || rejected_macro_name),
             .resumed = parser->error_resumed,
             .resume_delete = parser->error_resume_delete,
+            .resume_attribute_operand = resume_attribute_operand,
             .resume_end = parser->error_resume_end,
             .resume_begin = parser->error_resume_begin,
             .resume_at = parser->error_resume_at,

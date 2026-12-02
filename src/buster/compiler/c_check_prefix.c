@@ -588,6 +588,7 @@ static ParseDiagnostic check_prefix_original_diagnostic(const ParseDiagnostic* d
     }
     result.resumed = false;
     result.resume_delete = false;
+    result.resume_attribute_operand = false;
     result.resume_end = 0;
     result.resume_begin = 0;
     result.resume_at = 0;
@@ -961,7 +962,7 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                     written += length;
                     if (diagnostic != 0)
                     {
-                        if (diagnostic->tail && diagnostic->attribute_operand_end != 0)
+                        if ((diagnostic->tail && diagnostic->attribute_operand_end != 0) || diagnostic->resume_attribute_operand)
                         {
                             marked_attribute = diagnostic->resume_end;
                         }

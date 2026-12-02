@@ -7137,10 +7137,13 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
             const uint32_t list_implicit = reader->output->implicit_function_count;
             bool expression_syntax = false;
             bool operand_diagnostic = false;
+            // The parser keeps an erased GNU item's original syntax error and marks the comma or closer it left.
+            bool dropped_operand = gnu_list && (parser->tokens.flags[list_end] & BUSTER_PARSE_DROPPED_ATTRIBUTE) != 0;
             while (valid && i < list_end)
             {
                 if (parser->tokens.kinds[i] == PARSE_KIND_COMMA)
                 {
+                    dropped_operand |= gnu_list && (parser->tokens.flags[i] & BUSTER_PARSE_DROPPED_ATTRIBUTE) != 0;
                     i += 1;
                 }
                 else
@@ -7181,7 +7184,7 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
                     }
                 }
             }
-            const bool operand_reports = expression_syntax || operand_diagnostic || reader->output->implicit_function_count != list_implicit;
+            const bool operand_reports = expression_syntax || operand_diagnostic || dropped_operand || reader->output->implicit_function_count != list_implicit;
             const uint32_t reports_end = reader->output->recovered_count;
             if (operand_reports)
             {

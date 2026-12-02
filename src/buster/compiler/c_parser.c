@@ -350,8 +350,8 @@ static const char* const parse_predeclared_typedefs[] =
 // resume. On a placeholder operand or member name, it tells the checker to cut the invalid expression.
 #define BUSTER_PARSE_RECOVERY_ARGUMENT BUSTER_PARSE_RECOVERED_TYPE
 _Static_assert(BUSTER_PARSE_RECOVERED_TYPE == BUSTER_PP_NAME_LINE, "private parser flag cleared during preprocessing-token conversion");
-// Private recovery views mark a repaired argument ')' when clang dropped the attribute. The retained tokens
-// still produce their own diagnostics. The parser does not need the preprocessor printer's NAME_SPACE/NAME_LINE
+// Private recovery views mark a repaired argument ')' when clang dropped the attribute. An erased GNU argument
+// also marks the kept list delimiter. The parser does not need the preprocessor printer's NAME_SPACE/NAME_LINE
 // flags, so conversion clears those two bits first.
 #define BUSTER_PARSE_DROPPED_ATTRIBUTE 0x20u
 // On a private placeholder operand, its declaration's initializer was absent at the delimiter.
@@ -896,6 +896,8 @@ struct ParseDiagnostic
     bool consequent;
     // A balanced malformed type-name tail is removed without inserting a declaration terminator.
     bool resume_delete;
+    // The deletion removes a GNU attribute's item. Its original operand error precedes the surviving handlers.
+    bool resume_attribute_operand;
     // A rejected call retains its callee, parentheses and arguments before/after the unread one in the diagnostic
     // view. The original parse error stays; the callee is invalid before expression checking.
     bool resume_call;
