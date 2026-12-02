@@ -3,8 +3,8 @@
 //
 // Bounded decoding of the encoder catalogue's 64-bit encodings, including 32-bit addresses. Initialize
 // once before sharing the read-only tables, which main.c's units share and the bake builds into the executable
-// (buster_baked, baked.c); neither initialization nor decoding retains an allocation. Source and output storage must not overlap; no source padding is required.
-// The decoder publishes complete records
+// (buster_baked, baked.c). Neither initialization nor decoding retains an allocation. Source and output storage
+// must not overlap, and the source needs no padding. The decoder publishes complete records
 // before the first error; consumed is that error's byte offset. Unsupported can include valid instructions outside
 // this catalogue. Actual input lengths are retained, including non-shortest displacements and VEX prefixes.
 // AVX-512 classifies 64 source bytes with nibble tables, derives ordinary legacy lengths and constructs up to
