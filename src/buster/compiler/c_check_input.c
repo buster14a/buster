@@ -13534,6 +13534,14 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         reader->specifier_pending = false;
         return;
     }
+    if (free_standing && i < count && parser->tokens.kinds[i] == PARSE_KIND_SEMI &&
+        (parser->tokens.flags[i] & BUSTER_PARSE_DROPPED_DECLARATOR) != 0)
+    {
+        // The recovery kept specifiers and earlier GNU attribute arguments, but clang never finished the declaration.
+        reader->specifier_restrict = BUSTER_CHECK_NONE;
+        check_input_attribute_ignored_lists(reader, first, i, false, 0, i);
+        return;
+    }
     if (!continuation)
     {
         c23_auto = reader->specifier_c23_auto != BUSTER_CHECK_NONE;

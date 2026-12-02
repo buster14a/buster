@@ -490,6 +490,24 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "__attribute__((deprecated, aligned(,8))) int z;\nint h(int) __attribute__((cold((1+)), hot));\n"
           "struct S { int a __attribute__((aligned(1,))); int b; };\n__attribute__((format(printf, 1,))) int pf(const char *, ...);\n"
           "int k(int x) {\n__attribute__((aligned(1+))) int w = x;\nreturn w + z;\n}\nint *p = 1;\n" },
+        // A GNU string argument ends after its adjacent literals. An operator causes the list's closing-delimiter
+        // diagnostics and can also leave the following declarator unread (#1844).
+        { "GNU string arguments followed by stray tokens",
+          "__attribute__((aligned(missing), section(\"a\" +))) int absent;\n"
+          "int kept __attribute__((deprecated(\"a\", \"b\" + 1)));\nint adjacent __attribute__((section(\"a\" \"b\" [0])));\n"
+          "int f(int x) {\n__attribute__((section(\"c\" +))) int local;\n"
+          "if (x) __attribute__((section(\"d\" +))) return x;\nreturn local + absent + kept + adjacent;\n}\nint *p = 1;\n" },
+        { "GNU attribute on an abandoned function definition",
+          "int abandoned(void) __attribute__((section(\"a\" +))) { return 1; }\n"
+          "int *p = 1;\nint f(void) { return abandoned() + missing; }\n" },
+        // Clang parses the attributes before it classifies a bound name as an invalid declarator. The private
+        // view keeps the argument diagnostics, discards the unread statement tail, then checks the next item.
+        { "GNU attribute arguments before rejected block declarators",
+          "int global;\nint declared(int);\nint f(int x) {\n"
+          "__attribute__((nomerge(first), cold)) x = unread;\n"
+          "__attribute__((aligned(second), cold)) x trailing;\n"
+          "__attribute__((aligned(third), noinline(fourth), cold)) global, unread2;\n"
+          "__attribute__((section(not_string), annotate(\"a\", fifth), cold)) declared(unread3);\nreturn later;\n}\n" },
         // An undeclared name in a list's arguments drops its attribute alone: the declaration and the unit go on.
         { "undeclared names in attribute arguments",
           "[[maybe_unused(undeclared)]] int a;\n__attribute__((annotate(\"a\", missing))) int b;\n"

@@ -4441,7 +4441,9 @@ static const CheckInputArgumentsRow* check_input_attribute_gnu_arguments(CheckIn
 // checks: an argument that must be a string literal (CheckInputArgumentsRow.strings), "expected string literal as argument
 // of 'X' attribute", or the escape sequences it refuses in one (check_input_unevaluated_strings), and a name in an argument
 // read as an expression that names nothing, "use of undeclared identifier"
-// (an attribute clang doesn't know takes a lone identifier as its first argument), the first an error at it. Then, with
+// (an attribute clang doesn't know takes a lone identifier as its first argument), the first an error at it. A marked
+// semicolon after GNU block-item attributes replaces a rejected declarator. Read each item's arguments there, even after
+// an earlier item fails. Then, with
 // `warn`, each one's warning: a GNU item's "attribute 'X' is ignored, place it after "struct" to apply attribute to type
 // declaration" (`keyword` the tag's: 0 struct, 1 union, 2 enum), an alignment specifier's "'_Alignas' attribute ignored";
 // at its token, or after the declaration's `;` (`delimiter`, after the storage class's warnings). Whether there was no
@@ -4450,6 +4452,7 @@ static bool check_input_attribute_ignored_lists(CheckInputReader* reader, uint32
 {
     const Parser* parser = reader->parser;
     const uint32_t identifiers = BUSTER_CHECK_ARGUMENTS_VARIADIC_IDENTIFIER | BUSTER_CHECK_ARGUMENTS_STRICT_IDENTIFIER;
+    const bool recover = delimiter < parser->tokens.count && (parser->tokens.flags[delimiter] & BUSTER_PARSE_DROPPED_DECLARATOR) != 0;
     bool valid = true;
     for (uint32_t pass = 0; valid && pass < 2; pass += 1)
     {
@@ -4466,6 +4469,7 @@ static bool check_input_attribute_ignored_lists(CheckInputReader* reader, uint32
             const uint32_t items_end = gnu ? parser->tree.parents[t + 2] : alignas ? t + 1 : end;
             while (valid && k < items_end && k < end)
             {
+                const uint32_t reports = reader->output->report_count;
                 const bool comma = parser->tokens.kinds[k] == PARSE_KIND_COMMA;
                 const uint32_t name = k;
                 const bool argued = !comma && k + 1 < end && parser->tokens.kinds[k + 1] == PARSE_KIND_L_PAREN;
@@ -4572,6 +4576,10 @@ static bool check_input_attribute_ignored_lists(CheckInputReader* reader, uint32
                         .payload = { .name = parser->tokens.names[name], .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = gnu ? keyword : 0 },
                     };
                     check_input_warning_event(reader, &event, NULL, 0);
+                }
+                if (!valid && recover && reader->output->report_count > reports)
+                {
+                    valid = check_input_recover_reports(reader, reports);
                 }
                 k = alignas ? items_end : k;
             }

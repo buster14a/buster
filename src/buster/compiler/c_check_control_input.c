@@ -1313,6 +1313,11 @@ static void check_input_statement_attributes(CheckInputReader* reader, uint32_t 
             reader->ignored[token] = true;
         }
     }
+    else if (body && dropped_declarator && gnu && !spelling.standard)
+    {
+        // The rejected block item's GNU arguments were parsed before the declarator failed. No attribute has a subject.
+        check_input_attribute_ignored_lists(reader, first, after, false, 0, after);
+    }
     else if (body && (empty || keyword || expression))
     {
         const uint32_t statement_reports = reader->output->report_count;

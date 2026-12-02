@@ -922,6 +922,7 @@ struct ParseDiagnostic
     uint32_t resume_end;
     // A later declarator of an unknown type is never declared by clang. Its failed initializer discards the list
     // from its first comma, before the diagnostic's token. Zero keeps the ordinary [token, resume_end) range.
+    // BUSTER_PARSE_NONE starts the deletion at the unit's first token.
     uint32_t resume_begin;
     // A suppress argument's diagnostic can precede the missing delimiter repaired at this token. Zero uses token.
     uint32_t resume_at;
