@@ -1984,6 +1984,24 @@ static inline __attribute__((always_inline)) uint32_t front_places_append(uint32
     return count + n;
 }
 
+// front_places_append's form for a plain block (front_lex_plain): the first 32 places are two stores whatever the count,
+// with no branch, and only a block of more than 32 takes the branch. A block's names come and go with its kind of text
+// (a table of `0x0b,` has 26 places of numbers, a line of code a few): the branch at 16 mispredicted where they change.
+static inline __attribute__((always_inline)) uint32_t front_places_append32(uint32_t* places, uint64_t mask, uint32_t base)
+{
+    const __m512i packed = _mm512_maskz_compress_epi8((__mmask64)mask, _mm512_loadu_si512(front_iota));
+    const __m512i bases = _mm512_set1_epi32((int)base);
+    const uint32_t n = (uint32_t)_mm_popcnt_u64(mask);
+    _mm512_storeu_si512(places, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(packed)), bases));
+    _mm512_storeu_si512(places + 16u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 1)), bases));
+    if (__builtin_expect(n > 32u, 0))
+    {
+        _mm512_storeu_si512(places + 32u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 2)), bases));
+        _mm512_storeu_si512(places + 48u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 3)), bases));
+    }
+    return n;
+}
+
 // The points in a row right before the one at `q`: every three of them from the first are an ellipsis.
 static uint32_t front_dots_before(const FrontCursor* cursor, const uint8_t* q)
 {
@@ -2130,6 +2148,9 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     while (plain && count < budget)
     {
         const uint8_t* const p = text + at;
+        // (The text is read once, a block after another: its lines a kilobyte ahead are fetched now. A block's first
+        // use of its bytes waited on its line: 18% of the function's cycles in raddbg_main.c.)
+        _mm_prefetch((const char*)(p + 1024), _MM_HINT_T0);
         const __m512i v = _mm512_loadu_si512(p);
         const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
         // (An event's code has bit 7, as a byte past ASCII has.)
@@ -2147,8 +2168,8 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
             unsigned long long number_sum = 0;
             const uint64_t number_carry = _addcarry_u64(0, ident_all, number_starts | (number & ident_all), &number_sum);
             const uint64_t number_ends = ((uint64_t)number_sum & ~ident_all) | (number & ~ident_all);
-            const uint32_t names_new = front_places_append(name_out, 0, (word_starts & ~digit) | (word_ends & ~number_ends), at);
-            const uint32_t numbers_new = front_places_append(number_out, 0, number_starts | number_ends, at);
+            const uint32_t names_new = front_places_append32(name_out, (word_starts & ~digit) | (word_ends & ~number_ends), at);
+            const uint32_t numbers_new = front_places_append32(number_out, number_starts | number_ends, at);
             // The punctuators: a byte's code is its kind alone; the tables give its kind with '=' after it and doubled.
             const uint64_t punct_all = ~(ident_all | _mm512_testn_epi8_mask(code, code));
             const __m512i v1 = _mm512_loadu_si512(p + 1);
