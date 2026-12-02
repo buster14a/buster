@@ -5480,8 +5480,9 @@ static bool front_condition_name(TapeFront* F, const uint8_t* q, const uint8_t**
 // in headers: `defined(__linux__) || defined(__gnu_linux__)`, `OS_WINDOWS`, `_MSC_VER >= 1920`, `0`), each a name, an
 // integer or `defined NAME` (or `defined (NAME)`), with `!` before it and a comparison with another after it. Its line
 // was lexed, its tokens expanded by the engine and evaluated, some 2,000 instructions a line (#3743: 1,743 lines in
-// raddbg_server_main.c). True with `*value` and the cursor at the line's newline; false with nothing read, for any
-// other line (an operator more, a comment, a splice, a name the engine must expand).
+// raddbg_server_main.c). Its white space is C's (a carriage return among it: the RAD Debugger's files end their lines
+// with one). True with `*value` and the cursor at the line's newline; false with nothing read, for any other line (an
+// operator more, a comment, a splice, a name the engine must expand).
 static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* value)
 {
     const uint8_t* q = cursor->cur;
@@ -5491,7 +5492,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
     bool more = true;
     while (ok && more)
     {
-        while (*q == ' ' || *q == '\t')
+        while (front_is_blank(*q))
         {
             q += 1;
         }
@@ -5500,7 +5501,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
         {
             nots += 1;
             q += 1;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
@@ -5511,13 +5512,13 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
         if (defined)
         {
             q += 7;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
             const bool parenthesized = *q == '(';
             q += parenthesized ? 1u : 0u;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
@@ -5527,7 +5528,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
             ok = slot != NULL;
             term = ok && front_macro_of(F, slot->id) != 0 ? 1 : 0;
             q = after;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
@@ -5549,7 +5550,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
         }
         // `!` makes 0 or 1 of its operand: `!!31` is 1, not 31.
         term = nots == 0 ? term : (nots & 1u) != 0 ? term == 0 : term != 0;
-        while (ok && (*q == ' ' || *q == '\t'))
+        while (ok && front_is_blank(*q))
         {
             q += 1;
         }
@@ -5559,7 +5560,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
         if (compare != 0)
         {
             q += compare <= 4u ? 2u : 1u;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
@@ -5578,7 +5579,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
                 ok = false;
             }
             term = compare == 1u ? term == right : compare == 2u ? term != right : compare == 3u ? term <= right : compare == 4u ? term >= right : compare == 5u ? term < right : term > right;
-            while (ok && (*q == ' ' || *q == '\t'))
+            while (ok && front_is_blank(*q))
             {
                 q += 1;
             }
@@ -5608,12 +5609,167 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
     return ok;
 }
 
+#define BUSTER_FRONT_CONDITION_TOKENS 64u
+
+// A name in a condition's line made a token straight from its text (front_condition_tokens), as the full path's expansion gives
+// it to front_evaluate: `defined`'s operand as itself (`raw`), a macro of one number as that number (a lazy one's line
+// read, as the expansion would read it), any other name as itself, which front_evaluate makes 0 (C23's true 1). False
+// where the engine must expand it: a builtin, a function-like macro, a macro of another body.
+static bool front_condition_token(TapeFront* F, const uint8_t* q, const uint8_t* after, bool raw, FrontTok* tok)
+{
+    const TapeSlot* const slot = tape_intern_slot(&F->tape->idents, q, (uint32_t)(after - q));
+    bool ok = slot != NULL;
+    const uint32_t id = ok ? slot->id : 0;
+    const uint8_t kind = ok ? slot->kind : 0;
+    const uint32_t m = ok ? front_macro_of(F, id) : 0;
+    *tok = (FrontTok){ .data = id, .spell = (uint32_t)(q - F->text), .kind = m != 0 ? F->macros[m].saved_kind : kind, .flags = 0 };
+    if (ok && m != 0 && !raw)
+    {
+        (void)front_macro_use(F, id);
+        const FrontMacro* const macro = F->macros + m;
+        ok = !F->bailed && (macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN | BUSTER_FRONT_MACRO_LAZY)) == 0 && macro->body_count == 1 &&
+             (F->body_kinds[macro->body] == TAPE_INT || F->body_kinds[macro->body] == TAPE_NUMBER);
+        tok->kind = ok ? F->body_kinds[macro->body] : tok->kind;
+        tok->data = ok ? F->body_data[macro->body] : tok->data;
+    }
+    return ok;
+}
+
+// The kind of the punctuator at `q` in a condition's line, and its length, where it is one front_evaluate takes and no
+// longer punctuator starts there (`<<=`, `&=`, `->`, a digraph): 0 otherwise.
+static uint32_t front_condition_punctuator(const uint8_t* q, uint32_t* length)
+{
+    const uint8_t a = q[0];
+    const uint8_t b = q[1];
+    const uint8_t c = q[2];
+    uint32_t kind = 0;
+    uint32_t size = 1;
+    switch (a)
+    {
+        case '(': kind = TAPE_LPAREN; break;
+        case ')': kind = TAPE_RPAREN; break;
+        case '~': kind = TAPE_TILDE; break;
+        case '?': kind = TAPE_QUESTION; break;
+        case ':': kind = b == ':' || b == '>' ? 0u : TAPE_COLON; break;
+        case '!': kind = b == '=' ? TAPE_NE : TAPE_BANG; size = b == '=' ? 2u : 1u; break;
+        case '=': kind = b == '=' ? TAPE_EQ : 0u; size = 2; break;
+        case '<': kind = b == '<' ? (c == '=' ? 0u : TAPE_SHL) : b == '=' ? TAPE_LE : b == ':' || b == '%' ? 0u : TAPE_LT; size = b == '<' || b == '=' ? 2u : 1u; break;
+        case '>': kind = b == '>' ? (c == '=' ? 0u : TAPE_SHR) : b == '=' ? TAPE_GE : TAPE_GT; size = b == '>' || b == '=' ? 2u : 1u; break;
+        case '&': kind = b == '&' ? TAPE_AMPAMP : b == '=' ? 0u : TAPE_AMP; size = b == '&' ? 2u : 1u; break;
+        case '|': kind = b == '|' ? TAPE_PIPEPIPE : b == '=' ? 0u : TAPE_PIPE; size = b == '|' ? 2u : 1u; break;
+        case '^': kind = b == '=' ? 0u : TAPE_CARET; break;
+        case '+': kind = b == '+' || b == '=' ? 0u : TAPE_PLUS; break;
+        case '-': kind = b == '-' || b == '=' || b == '>' ? 0u : TAPE_MINUS; break;
+        case '*': kind = b == '=' ? 0u : TAPE_STAR; break;
+        case '/': kind = b == '=' || b == '*' || b == '/' ? 0u : TAPE_SLASH; break;
+        case '%': kind = b == '=' || b == '>' || b == ':' ? 0u : TAPE_PERCENT; break;
+        default: break;
+    }
+    *length = size;
+    return kind;
+}
+
+// #if's and #elif's condition where front_condition_simple doesn't read it: its tokens made straight from its text as the
+// full path's expansion would give them, and evaluated by front_evaluate, which bails as the full path would (the full
+// path lexed the line, expanded its tokens by the engine and evaluated them). Its tokens are numbers (by the lexer's own
+// front_number), names (front_condition_token), `defined`, and the punctuators front_evaluate takes, parentheses among
+// them (`defined(__cplusplus) && (__cplusplus >= 201103L)`), with C's white space, comments and splices between them.
+// True when the line was read (`*value` its value, the cursor at its newline); false with nothing read where the full
+// path must read it: a name the engine must expand, a literal or punctuator front_evaluate doesn't take, a number the
+// front doesn't take, a splice beside a token, more than BUSTER_FRONT_CONDITION_TOKENS tokens. Twice the simple
+// reading's instructions on its lines, half the full path's on the rest.
+static bool front_condition_tokens(TapeFront* F, FrontCursor* cursor, bool* value)
+{
+    FrontTok toks[BUSTER_FRONT_CONDITION_TOKENS];
+    uint32_t count = 0;
+    const uint8_t* q = cursor->cur;
+    bool ok = true;
+    bool reading = true;
+    bool raw = false;      // the next name is `defined`'s operand
+    while (ok && reading)
+    {
+        const uint32_t c = *q;
+        if (front_is_blank((uint8_t)c))
+        {
+            q += 1;
+        }
+        else if (c == '\\')
+        {
+            // A splice, white space where neither side is a token's byte (one inside a token is no line the front takes).
+            ok = q[1] == '\n' && (front_is_blank(q[-1]) || front_is_blank(q[2]) || q[2] == '\n');
+            q += 2;
+        }
+        else if (c == '/' && q[1] == '*')
+        {
+            const uint8_t* close = q + 2;
+            while (!(close[0] == '*' && close[1] == '/') && close[0] != 0)
+            {
+                close += 1;
+            }
+            ok = close[0] != 0;
+            q = close + 2;
+        }
+        else if (c == '/' && q[1] == '/')
+        {
+            while (*q != '\n' && *q != 0 && *q != '\\')
+            {
+                q += 1;
+            }
+            ok = *q == '\n';
+        }
+        else if (c == '\n')
+        {
+            reading = false;
+        }
+        else if (count >= BUSTER_FRONT_CONDITION_TOKENS)
+        {
+            ok = false;
+        }
+        else if ((uint32_t)((c | 0x20u) - 'a') < 26u || c == '_')
+        {
+            const uint8_t* const after = front_name_end(q);
+            ok = front_condition_token(F, q, after, raw, toks + count);
+            raw = ok && toks[count].data == F->id_defined && front_kind_is_name(toks[count].kind);
+            count += 1;
+            q = after;
+        }
+        else if (c - (uint32_t)'0' < 10u || (c == '.' && q[1] - (uint32_t)'0' < 10u))
+        {
+            uint8_t kind = 0;
+            uint32_t data = 0;
+            const uint8_t* const after = front_number(F, q, &kind, &data);
+            ok = after != NULL && kind != TAPE_FRONT_UNTAKEN;
+            toks[count] = (FrontTok){ .data = data, .spell = (uint32_t)(q - F->text), .kind = kind, .flags = 0 };
+            count += 1;
+            q = ok ? after : q;
+        }
+        else
+        {
+            // (`defined`'s operand may stand in parentheses.)
+            uint32_t length = 0;
+            const uint32_t punctuator = front_condition_punctuator(q, &length);
+            ok = punctuator != 0;
+            toks[count] = (FrontTok){ .data = 0, .spell = (uint32_t)(q - F->text), .kind = (uint8_t)punctuator, .flags = 0 };
+            count += 1;
+            raw = raw && punctuator == TAPE_LPAREN;
+            q += length;
+        }
+    }
+    ok = ok && !F->bailed;
+    if (ok)
+    {
+        cursor->cur = q;
+        (void)front_evaluate(F, toks, count, value);
+    }
+    return ok;
+}
+
 // #if's and #elif's condition, from the cursor (after the directive's name) to the line's end.
 static bool front_condition(TapeFront* F, FrontCursor* cursor, uint32_t directive_text)
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_CONDITION);
     bool value = false;
-    if (front_condition_simple(F, cursor, &value) || F->bailed)
+    if (front_condition_simple(F, cursor, &value) || F->bailed || front_condition_tokens(F, cursor, &value) || F->bailed)
     {
     }
     else if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
