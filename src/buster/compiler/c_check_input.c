@@ -744,6 +744,14 @@ struct CheckInputTokenRange
     uint32_t end;
 };
 
+typedef struct CheckInputResultSpelling CheckInputResultSpelling;
+struct CheckInputResultSpelling
+{
+    uint32_t declaration;
+    uint32_t specifier_end;
+    CheckInputTokenRange range;
+};
+
 typedef struct CheckInputReport CheckInputReport;
 struct CheckInputReport
 {
@@ -2408,6 +2416,9 @@ struct CheckInputReader
     // While deferred constant contexts run on lanes, only disjoint token bytes may be written.
     bool parallel_warning_ranges;
     CheckInputMemo declaration_specifiers;
+    // Long specifier prefixes with comma continuations, one active declaration per lexical depth.
+    CheckInputResultSpelling* declaration_result_spellings;
+    uint32_t declaration_result_capacity;
     TypeId* declaration_deduced;
     // The declarator whose deduction a group's declaration_deduced is (#1844), for clang's "deduced as" error of a later
     // one that differs, and BUSTER_CHECK_NONE once that error is given: clang compares no further declarator of the group.
@@ -9737,7 +9748,8 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         {
             place += 1;
         }
-        valid &= check_input_attribute_function(reader, attributes, adjusted, place, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, after, BUSTER_CHECK_NONE, NULL);
+        valid &= check_input_attribute_function(reader, attributes, adjusted, place, (CheckInputTokenRange){ .first = BUSTER_CHECK_NONE },
+                                                BUSTER_CHECK_NONE, after, BUSTER_CHECK_NONE, NULL);
         attribute_diagnostic |= recovered < reader->output->recovered_count || warnings < reader->warning_events.count;
     }
     if (named)
@@ -13618,6 +13630,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         reader->specifier_pending = false;
         return;
     }
+    const uint32_t specifier_end = i;
     if (free_standing && i < count && parser->tokens.kinds[i] == PARSE_KIND_SEMI &&
         (parser->tokens.flags[i] & BUSTER_PARSE_DROPPED_DECLARATOR) != 0)
     {
@@ -14014,9 +14027,12 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         if (valid && attributes != 0)
         {
             const uint32_t format_parameters = is_typedef || identifier_list ? BUSTER_CHECK_NONE : function_list;
-            const uint32_t result_declaration = is_typedef ? BUSTER_CHECK_NONE : function_list != BUSTER_CHECK_NONE ? declaration_group : name;
+            const CheckInputTokenRange result_specifiers = {
+                .first = is_typedef ? BUSTER_CHECK_NONE : function_list != BUSTER_CHECK_NONE ? declaration_group : name,
+                .end = continuation ? BUSTER_CHECK_NONE : specifier_end,
+            };
             CheckInputAttributes* shared_counts = parser->tokens.kinds[first] == PARSE_KIND_COMMA ? common_attributes : NULL;
-            valid = check_input_attribute_function(reader, attributes, type, name, result_declaration, first, attribute_completion, format_parameters, shared_counts);
+            valid = check_input_attribute_function(reader, attributes, type, name, result_specifiers, first, attribute_completion, format_parameters, shared_counts);
             valid &= (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0 ||
                      (!is_typedef && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION);
             // _Alignas's errors, each declarator's (#1447): a typedef's or a register variable's place, else its values'; a
@@ -14729,6 +14745,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     reader->ignored[i] = true;
                     check_input_memo_set(reader, reader->declaration_bases, i, base);
                     check_input_memo_set(reader, reader->declaration_specifiers, i, declaration_group);
+                    if (__builtin_expect(!continuation && !is_typedef && specifier_end - declaration_group > BUSTER_CHECK_SHORT_RESULT_PREFIX, 0))
+                    {
+                        check_input_remember_result_specifiers(reader, declaration_group, specifier_end);
+                    }
                     check_input_visit(reader, i, BUSTER_CHECK_RESOLVE_DECLARATION);
                     // Written only where they change, as most declarations have no storage class, flags, calling
                     // convention or attributes: their columns, zero where nothing is written, then take no pages (#572).

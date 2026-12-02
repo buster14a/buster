@@ -12346,12 +12346,12 @@ static CheckInputTokenRange* check_input_format_parameter_ranges(CheckInputReade
     return ranges;
 }
 
+// This window includes every specifier of a short comma group, even if an earlier declarator in the group is long.
+enum { BUSTER_CHECK_SHORT_RESULT_PREFIX = 96 };
+
 // The written result type of a function whose alignment attribute requires a pointer result.
-static CheckInputTokenRange check_input_attribute_result_range(const Parser* parser, uint32_t declaration, uint32_t name)
+static CheckInputTokenRange check_input_attribute_result_range(const Parser* parser, uint32_t declaration, uint32_t limit)
 {
-    // Scan only the specifier prefix, even when a declaration shares it across many declarators.
-    enum { SPELLING_TOKENS = 96 };
-    const uint32_t limit = declaration < name && name - declaration > SPELLING_TOKENS ? declaration + SPELLING_TOKENS : name;
     uint32_t first = check_input_function_result_start(parser, declaration, limit);
     uint32_t end = first < limit ? first + 1 : 0;
     if (end != 0)
@@ -12363,8 +12363,8 @@ static CheckInputTokenRange check_input_attribute_result_range(const Parser* par
         if (atomic || (kind == PARSE_KIND_TYPEOF && spelling != C_NAME_BITINT && spelling != C_NAME_EXTINT))
         {
             const uint32_t open = atomic ? first - 1 : first + 1;
-            const uint32_t close = open < name ? parser->tree.parents[open] : name;
-            end = close > open && close < name ? close + 1 : end;
+            const uint32_t close = open < limit ? parser->tree.parents[open] : limit;
+            end = close > open && close < limit ? close + 1 : end;
         }
         else if (kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM)
         {
@@ -12406,15 +12406,74 @@ static CheckInputTokenRange check_input_attribute_result_range(const Parser* par
     return (CheckInputTokenRange){ end != 0 ? first : 0, end };
 }
 
+// Retain the parsed boundary of a long prefix whose comma continuations share it. A nested initializer's declarations
+// use their own lexical depth. The spelling itself is read only when one of the continuations emits the warning.
+static void check_input_remember_result_specifiers(CheckInputReader* reader, uint32_t declaration, uint32_t end)
+{
+    const uint32_t depth = reader->scope_count;
+    if (depth >= reader->declaration_result_capacity)
+    {
+        const uint32_t old = reader->declaration_result_capacity;
+        const uint32_t required = depth + 1;
+        const uint32_t capacity = required < 4 ? 4 : required <= UINT32_MAX / 2 ? required * 2 : required;
+        CheckInputResultSpelling* grown = BUSTER_ARENA_PUSH_ARRAY(reader->arena, CheckInputResultSpelling, capacity);
+        if (grown != NULL)
+        {
+            if (old != 0)
+            {
+                memcpy(grown, reader->declaration_result_spellings, (size_t)old * sizeof(*grown));
+            }
+            memset(grown + old, 0, (size_t)(capacity - old) * sizeof(*grown));
+            reader->declaration_result_spellings = grown;
+            reader->declaration_result_capacity = capacity;
+        }
+        reader->output->resource |= grown == NULL;
+    }
+    if (depth < reader->declaration_result_capacity)
+    {
+        reader->declaration_result_spellings[depth] = (CheckInputResultSpelling){
+            .declaration = declaration + 1,
+            .specifier_end = end,
+            .range = { .first = BUSTER_CHECK_NONE },
+        };
+    }
+}
+
+static CheckInputTokenRange check_input_result_spelling(CheckInputReader* reader, CheckInputTokenRange specifiers, uint32_t name)
+{
+    CheckInputTokenRange result = { 0 };
+    if (specifiers.first < name)
+    {
+        const bool continuation = specifiers.end == BUSTER_CHECK_NONE;
+        CheckInputResultSpelling* saved = continuation && reader->scope_count < reader->declaration_result_capacity ?
+                                         reader->declaration_result_spellings + reader->scope_count : NULL;
+        if (saved != NULL && saved->declaration == specifiers.first + 1)
+        {
+            if (saved->range.first == BUSTER_CHECK_NONE)
+            {
+                saved->range = check_input_attribute_result_range(reader->parser, specifiers.first, saved->specifier_end);
+            }
+            result = saved->range;
+        }
+        else
+        {
+            const uint32_t end = !continuation ? specifiers.end : name - specifiers.first > BUSTER_CHECK_SHORT_RESULT_PREFIX ?
+                                 specifiers.first + BUSTER_CHECK_SHORT_RESULT_PREFIX : name;
+            result = check_input_attribute_result_range(reader->parser, specifiers.first, end);
+        }
+    }
+    return result;
+}
+
 // Run after a full declarator is available, including a function-pointer typedef. Prefix attributes cannot perform
 // these checks before the function's parameters have been read. Warnings with no C semantic effect are retained as
 // ignored metadata; malformed parameter indices/types are errors. Per-argument values must already be evaluated.
-// For a non-typedef declaration, `declaration` starts the shared specifiers when its function type is written, or is
-// `name` when it is inherited. `lists` starts the declarator, or BUSTER_CHECK_NONE for a parameter. Parameter handlers
+// `result_specifiers` bounds the written result prefix of a non-typedef function declaration. Its end is deferred to the
+// saved group spelling for a comma continuation. `lists` starts the declarator, or BUSTER_CHECK_NONE for a parameter. Parameter handlers
 // share their subject checks' completion; their enclosing declaration's handlers complete later. Only a function
 // declaration supplies the written `format_parameters`.
 static bool check_input_attribute_function(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, uint32_t name,
-                                           uint32_t declaration, uint32_t lists, uint32_t completion, uint32_t format_parameters, CheckInputAttributes* shared_counts)
+                                           CheckInputTokenRange result_specifiers, uint32_t lists, uint32_t completion, uint32_t format_parameters, CheckInputAttributes* shared_counts)
 {
     bool valid = type != 0 && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE;
     TypeId function = valid ? type_strip_aligned(reader->types, type) : 0;
@@ -12515,12 +12574,11 @@ static bool check_input_attribute_function(CheckInputReader* reader, CheckInputA
             check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES,
                                               attribute->kind == CHECK_ATTRIBUTE_ALLOC_SIZE ? CHECK_WARNING_EVENT_RETURN_POINTERS : CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES);
             if (attribute->kind != CHECK_ATTRIBUTE_ALLOC_SIZE && warned < reader->warning_events.count &&
-                (!assumed || (function == direct && declaration != BUSTER_CHECK_NONE)))
+                (!assumed || (function == direct && result_specifiers.first != BUSTER_CHECK_NONE)))
             {
                 if (result_range.first == BUSTER_CHECK_NONE)
                 {
-                    result_range = function == direct ?
-                                   check_input_attribute_result_range(reader->parser, declaration, name) : (CheckInputTokenRange){ 0 };
+                    result_range = function == direct ? check_input_result_spelling(reader, result_specifiers, name) : (CheckInputTokenRange){ 0 };
                 }
                 CheckWarningEvent* event = reader->warning_events.events + warned;
                 event->range_begin = result_range.first;
