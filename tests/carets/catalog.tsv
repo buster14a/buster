@@ -76,6 +76,9 @@ fixits-c23-attribute-operands-object	fixits-c23-attribute-operands.c	-	-std=gnu1
 order-c23-attribute-phases	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only	parser errors and type warnings precede declaration handlers
 order-c23-attribute-phases-object	order-c23-attribute-phases.c	-	-std=gnu17 -c -o /dev/null	C23 attribute warnings and errors in object mode
 order-c23-attribute-phases-promoted	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only -Werror=unknown-attributes	type warning promotion retains diagnostic order
+pedantic-c23-attributes	pedantic-c23-attributes.c	-	-std=gnu17 -fsyntax-only -Wpedantic	pedantic attribute extensions and pragma overrides before C23
+pedantic-c23-attributes-promoted	pedantic-c23-attributes.c	-	-std=gnu17 -c -o /dev/null -Werror=pedantic	pedantic promotion leaves other C23 extension warnings alone
+pedantic-c23-attributes-standard	pedantic-c23-attributes.c	-	-std=gnu23 -c -o /dev/null -Werror=pedantic	standard attributes and unnamed parameters in C23
 fixits-typos	fixits-typos.c	-	-fsyntax-only	typo replacements belong to the correct primary or declaration note
 fixits-qualified-attribute-type	fixits-qualified-attribute-type.c	-	-std=gnu23 -fsyntax-only	unknown qualified attribute types preserve the spelling fix, note, and declaration recovery
 order-mixed-attribute-operands	order-mixed-attribute-operands.c	-	-std=gnu23 -fsyntax-only	operand lookup and spelling fixes precede attribute handlers
