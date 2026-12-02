@@ -2280,12 +2280,15 @@ static bool tier1_cert_emitted_walk(Tier1CertEmittedBuild* build, uint32_t b, ui
         }
         else if (valid && !arrived && kind == TIER1_ORIGIN_CONTROL)
         {
-            const uint16_t form = emitted->code.records[pc].form;
+            const X86Instruction record = emitted->code.records[pc];
+            const uint16_t form = record.form;
             const uint32_t branch = build->branch_of[pc];
             const bool jump = form == X86_FORM_JMP_REL8 || form == X86_FORM_JMP_REL32;
             const bool conditional = condition != X86_FORM_NONE && (form == condition || form == inverse);
             const bool branches = jump || (form == condition && outcome) || (form == inverse && !outcome);
-            valid = branch != UINT32_MAX && (jump || (conditional && flags));
+            const bool padding = b == 0 && condition == X86_FORM_NONE && branch == UINT32_MAX &&
+                                 tier1_cert_emitted_exactly(record, (X86Instruction){ .form = X86_FORM_NOP });
+            valid = padding || (branch != UINT32_MAX && (jump || (conditional && flags)));
             pc = valid ? (branches ? emitted->code.targets[branch] : pc + 1) : pc;
         }
         else if (valid && !arrived)

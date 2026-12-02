@@ -2229,6 +2229,30 @@ static Tier1EmitError tier1_emit_cfg_jump(Tier1EmitBuffer* buffer, uint16_t form
     return room ? TIER1_EMIT_OK : TIER1_EMIT_MEMORY;
 }
 
+// Zen 5 dispatches this entry's five saves, stack adjustment, register copy and jump with fewer ALU-token
+// stalls when three separate one-byte NOPs precede the jump (#3907). Apply it just to that machine shape.
+static Tier1EmitError tier1_emit_cfg_entry_jump_padding(const Tier1EmitResult* emitted, Tier1EmitBuffer* buffer)
+{
+    const uint32_t pushes = 5;
+    const uint32_t prologue = pushes + 1;
+    Tier1EmitError error = TIER1_EMIT_OK;
+    if (emitted->body_record == prologue && buffer->count == prologue + 1 &&
+        !emitted->frame.frame_pointer && (uint32_t)__builtin_popcount(emitted->frame.saved_registers) == pushes &&
+        buffer->records[pushes].form == X86_FORM_SUB_RM64_IMM8)
+    {
+        const X86Instruction copy = buffer->records[prologue];
+        if (copy.form == X86_FORM_MOV_R64_RM64 && copy.mode == BUSTER_X86_REGISTER_DIRECT && copy.reg < 16 &&
+            ((emitted->frame.saved_registers >> copy.reg) & 1u) != 0)
+        {
+            for (uint32_t nop = 0; error == TIER1_EMIT_OK && nop < 3; nop += 1)
+            {
+                error = tier1_emit_append(buffer, (X86Instruction){ .form = X86_FORM_NOP }) ? TIER1_EMIT_OK : TIER1_EMIT_MEMORY;
+            }
+        }
+    }
+    return error;
+}
+
 // Each jump to a block whose first record is an indirect jump of a register takes a copy of that jump instead (#2554):
 // GNU C's computed goto reaches its labels through the one dispatch block (docs/ir.md's "Labels and br_indirect"), so
 // each jump there ran a jump and the indirect jump, and the branch predictor saw one indirect jump for every site, where
@@ -5161,7 +5185,11 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
                     }
                     if (error == TIER1_EMIT_OK && s != b + 1)
                     {
-                        error = tier1_emit_cfg_jump(&buffer, X86_FORM_JMP_REL8, s, pending_branches, pending_goals, &pending, emitted);
+                        if (b == 0 && op == IR_BR)
+                        {
+                            error = tier1_emit_cfg_entry_jump_padding(emitted, &buffer);
+                        }
+                        error = error == TIER1_EMIT_OK ? tier1_emit_cfg_jump(&buffer, X86_FORM_JMP_REL8, s, pending_branches, pending_goals, &pending, emitted) : error;
                     }
                 }
                 else
