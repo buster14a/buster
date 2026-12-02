@@ -13,6 +13,7 @@
 # table's growth by blocks and its slots fetched eight names ahead read 171,113,140 (main 08215d023 read 163,235,943):
 # +7.0 M from the prefetch (each name's hash made apart from its lookup), +1.9 M from the mask's test in each block,
 # for 0.7% fewer user cycles over eight placements (2.0% fewer on the RAD Debugger's five units); merged with step 1's
-# second payback, 171,205,841 (main d23342429 read 163,328,605).
+# second payback, 171,205,841 (main d23342429 read 163,328,605). #3743's kept expansions for macros met inside other
+# macros' expansions and a plan's plain uses read 170,687,908 (-0.30%).
 # #3817 holds step 1's moves to zero or less.
-171205841
+170687908
