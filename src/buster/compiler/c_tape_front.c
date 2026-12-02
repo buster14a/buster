@@ -5480,8 +5480,9 @@ static bool front_condition_name(TapeFront* F, const uint8_t* q, const uint8_t**
 // in headers: `defined(__linux__) || defined(__gnu_linux__)`, `OS_WINDOWS`, `_MSC_VER >= 1920`, `0`), each a name, an
 // integer or `defined NAME` (or `defined (NAME)`), with `!` before it and a comparison with another after it. Its line
 // was lexed, its tokens expanded by the engine and evaluated, some 2,000 instructions a line (#3743: 1,743 lines in
-// raddbg_server_main.c). True with `*value` and the cursor at the line's newline; false with nothing read, for any
-// other line (an operator more, a comment, a splice, a name the engine must expand).
+// raddbg_server_main.c). Its white space is C's (a carriage return among it: the RAD Debugger's files end their lines
+// with one). True with `*value` and the cursor at the line's newline; false with nothing read, for any other line (an
+// operator more, a comment, a splice, a name the engine must expand).
 static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* value)
 {
     const uint8_t* q = cursor->cur;
@@ -5491,7 +5492,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
     bool more = true;
     while (ok && more)
     {
-        while (*q == ' ' || *q == '\t')
+        while (front_is_blank(*q))
         {
             q += 1;
         }
@@ -5500,7 +5501,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
         {
             nots += 1;
             q += 1;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
@@ -5511,13 +5512,13 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
         if (defined)
         {
             q += 7;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
             const bool parenthesized = *q == '(';
             q += parenthesized ? 1u : 0u;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
@@ -5527,7 +5528,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
             ok = slot != NULL;
             term = ok && front_macro_of(F, slot->id) != 0 ? 1 : 0;
             q = after;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
@@ -5549,7 +5550,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
         }
         // `!` makes 0 or 1 of its operand: `!!31` is 1, not 31.
         term = nots == 0 ? term : (nots & 1u) != 0 ? term == 0 : term != 0;
-        while (ok && (*q == ' ' || *q == '\t'))
+        while (ok && front_is_blank(*q))
         {
             q += 1;
         }
@@ -5559,7 +5560,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
         if (compare != 0)
         {
             q += compare <= 4u ? 2u : 1u;
-            while (*q == ' ' || *q == '\t')
+            while (front_is_blank(*q))
             {
                 q += 1;
             }
@@ -5578,7 +5579,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
                 ok = false;
             }
             term = compare == 1u ? term == right : compare == 2u ? term != right : compare == 3u ? term <= right : compare == 4u ? term >= right : compare == 5u ? term < right : term > right;
-            while (ok && (*q == ' ' || *q == '\t'))
+            while (ok && front_is_blank(*q))
             {
                 q += 1;
             }
