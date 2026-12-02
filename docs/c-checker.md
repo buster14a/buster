@@ -12419,9 +12419,9 @@ arguments against the function. The checker now gives these as clang does.
   visibility clang doesn't know, at the string; a format kind it doesn't
   know, at the attribute: its ignored `gcc_diag` kinds are silent), "'X'
   attribute only applies to return values that are pointers" (alloc_size and malloc)
-  and "... pointers or references" (alloc_align, and assume_aligned's before
-  its arguments' errors, with ranges for the attribute and a written function
-  result. A long specifier prefix uses its parsed boundary, and comma
+  and "... pointers or references" (alloc_align, and assume_aligned's after
+  checking the function subject and before its arguments' errors, with ranges
+  for the attribute and a written function result. A long specifier prefix uses its parsed boundary, and comma
   declarators share its result spelling), "'visibility' attribute
   ignored" on a typedef, target's strings clang's `checkTargetAttr` doesn't
   take ("unsupported 'F' in the 'target' attribute string; 'target'
