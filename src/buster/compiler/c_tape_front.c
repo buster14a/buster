@@ -397,6 +397,7 @@ struct TapeFront
     FrontSink paste;
     uint32_t* name_places;     // a lexer call's names: each one's start and end in the text, a pair
     uint32_t* number_places;   // and its numbers'
+    uint32_t* name_hashes;     // the names' hashes, in the same order (front_lex_core)
     uint32_t* word_tokens;     // the tokens of the names, in order,
     uint32_t* number_tokens;   // and of the numbers
     uint32_t word_capacity;    // the tokens a call may add that the lists have room for
@@ -505,6 +506,9 @@ struct TapeFront
     uint32_t directory_count;
     uint32_t angled_first;
     bool any_once;             // some file has #pragma once: a new file is identified by its device and inode
+    uint32_t* once_infos;      // the files with #pragma once, by their infos' indices
+    uint32_t once_count;
+    uint32_t once_capacity;
 
     FrontConditional conditionals[BUSTER_FRONT_CONDITIONALS];
     uint32_t conditional_count;
@@ -1677,9 +1681,6 @@ static inline bool front_ident_rest_same(const uint8_t* q, uint32_t length, cons
     return length <= BUSTER_FRONT_IDENT_INLINE && _mm512_mask_cmpneq_epi8_mask(rest, _mm512_maskz_loadu_epi8(rest, q + 16), _mm512_maskz_loadu_epi8(rest, slot_text + 16)) == 0;
 }
 
-// How many names before its lookup a name's hash is made and its pair of slots fetched (front_lex_core).
-#define BUSTER_FRONT_NAMES_AHEAD 8u
-
 // The hash of the lexer's `k`th name, as tape_intern_slot makes it.
 static inline uint32_t front_name_hash(const uint8_t* text, const uint32_t* names, uint32_t k)
 {
@@ -2038,8 +2039,9 @@ static bool front_words_reserve(TapeFront* F, uint32_t tokens)
         F->name_places = (uint32_t*)front_heap(F, (capacity * 2u + 128u) * 4u, 64);
         F->number_places = (uint32_t*)front_heap(F, (capacity * 2u + 128u) * 4u, 64);
         F->word_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
+        F->name_hashes = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
         F->number_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
-        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
+        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->name_hashes != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
         F->word_capacity = ok ? (uint32_t)capacity : 0;
     }
     return ok;
@@ -2734,16 +2736,17 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         const TapeSlot* slots = idents->slots;
         const uint8_t* const name_bytes = idents->bytes;
         uint32_t slot_mask = idents->mask;
-        // Each name's hash is made BUSTER_FRONT_NAMES_AHEAD names before its lookup, and its pair of slots fetched
-        // then: a unit of headers has a table past the second-level cache (2 MB and 4 MB in the RAD Debugger's), and a
-        // lookup's line, at a hashed place, waited on the third-level cache (#3743). A hash is kept whole: the table may
-        // grow in the loop, and the lookup masks it with the mask it has then.
-        uint32_t ahead[BUSTER_FRONT_NAMES_AHEAD];
-        const uint32_t primed = name_tokens < BUSTER_FRONT_NAMES_AHEAD ? name_tokens : BUSTER_FRONT_NAMES_AHEAD;
-        for (uint32_t k = 0; k < primed; k += 1)
+        // Every name's hash first, and its pair of slots fetched, for all the call's names (some 800), then the
+        // lookups: a unit of headers has a table past the second-level cache (2 MB and 4 MB in the RAD Debugger's),
+        // and a lookup's line, at a hashed place, waited on the third-level cache or the memory (#3743). A pass of
+        // fetches alone keeps as many of them in flight as the core takes. A hash is kept whole: the table may grow in
+        // the loop, and the lookup masks it with the mask it has then.
+        uint32_t* const hashes = F->name_hashes;
+        for (uint32_t k = 0; k < name_tokens; k += 1)
         {
-            ahead[k] = front_name_hash(text, names, k);
-            _mm_prefetch((const char*)(slots + (ahead[k] & slot_mask & ~1u)), _MM_HINT_T0);
+            const uint32_t hash = front_name_hash(text, names, k);
+            hashes[k] = hash;
+            _mm_prefetch((const char*)(slots + (hash & slot_mask & ~1u)), _MM_HINT_T0);
         }
         for (uint32_t k = 0; k < name_tokens; k += 1)
         {
@@ -2751,13 +2754,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
             const uint32_t index = word_tokens[k];
             const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
-            const uint32_t hash = ahead[k % BUSTER_FRONT_NAMES_AHEAD];
-            if (k + BUSTER_FRONT_NAMES_AHEAD < name_tokens)
-            {
-                const uint32_t later = front_name_hash(text, names, k + BUSTER_FRONT_NAMES_AHEAD);
-                ahead[k % BUSTER_FRONT_NAMES_AHEAD] = later;
-                _mm_prefetch((const char*)(slots + (later & slot_mask & ~1u)), _MM_HINT_T0);
-            }
+            const uint32_t hash = hashes[k];
             // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
@@ -7040,6 +7037,11 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     const bool push = strcmp(first, "push_macro") == 0;
     if (strcmp(first, "once") == 0 && n == 1)
     {
+        if (F->infos[file->info].once == 0 && front_reserve(F, &F->once_infos, &F->once_capacity, F->once_count, (uint64_t)F->once_count + 1u, sizeof(uint32_t), 0))
+        {
+            F->once_infos[F->once_count] = file->info;
+            F->once_count += 1;
+        }
         F->infos[file->info].once = 1;
         F->any_once = true;
     }
@@ -8070,10 +8072,13 @@ static bool front_once_seen(TapeFront* F, uint32_t info_index)
                 info->identified = 1;
             }
         }
-        for (uint32_t i = 0; info->identified != 0 && i < F->info_count && !seen; i += 1)
+        // (The files with #pragma once alone: all the unit's files at each #include were a loop of 7% of
+        // front_segment's cycles in raddbg_main.c, #3743.)
+        for (uint32_t j = 0; info->identified != 0 && j < F->once_count && !seen; j += 1)
         {
+            const uint32_t i = F->once_infos[j];
             FrontFileInfo* const other = F->infos + i;
-            if (other->once != 0 && i != info_index)
+            if (i != info_index)
             {
                 if (other->identified == 0)
                 {
