@@ -732,6 +732,8 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
                 // Each declarator's, at the one keyword (CheckInputReport.repeated), after its initializer's diagnostics.
                 reader->output->reports[before].repeated = true;
                 reader->output->reports[before].completion = end;
+                // It can share the keyword with a deduced-type mismatch. Both initializers remain readable.
+                reader->output->reports[before].kept_declaration = declaration + 1;
             }
             check_input_lane_refuse(reader, reader->lane, "a dropped restrict's error recovers in source order");
             const bool recovered = !reader->lane && reader->output->report_count == before + 1 && check_input_recover_reports(reader, before);
@@ -767,6 +769,8 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
                     report->value = (uint64_t)type_unqualified(deduced_base) | (uint64_t)check_input_auto_initializer_spelling(reader, begin, end) << 32;
                     report->subject = first + 1;
                     report->detail = declaration;
+                    // The view rereads the invalid binding and its initializer, whose warnings precede this error.
+                    report->kept_declaration = declaration + 1;
                     // After the declaration's initializers' diagnostics, at its `;`, as clang's FinalizeDeclaratorGroup
                     // gives it once the group is parsed (a later declarator's too, #1844), and after a declarator's
                     // restrict error at the same keyword (CheckInputReport.repeated), as clang gives both.

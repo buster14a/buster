@@ -10039,13 +10039,12 @@ as clang's comparison of its declarators stops there
 completes at the declaration's `;`, in the declaration phase, after every
 declarator's initializer warnings (`PP_DIAGNOSTIC_DECLARATION`). The later
 declarator is invalid, its uses quiet (`check_input_invalid_declare`), and
-the reader goes on past the error. A rejected unit's view leaves out that
-declarator alone, not the declaration its keyword starts
-(`check_driver_deduced_declarator`), so the other declarators' initializers
-give their warnings there too; the mismatched declarator's own initializer's
-are lost in a view (#1844). A nullability specifier on `__auto_type` checks the
-deduced base before the declaration applies its own qualifiers. If that base
-isn't a pointer, the diagnostic names its type and points to the specifier.
+the reader goes on past the error. A rejected unit's view keeps the invalid
+binding and rereads its initializer, so every declarator's initializer warnings
+still precede the mismatch error (#1844). A nullability specifier on
+`__auto_type` checks the deduced base before the declaration applies its own
+qualifiers. If that base isn't a pointer, the diagnostic names its type and
+points to the specifier.
 A qualifier written next to `*` applies to that pointer level. The reader
 recovers the invalid declaration and continues with the next declarator.
 A variably modified deduced
