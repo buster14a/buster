@@ -914,8 +914,8 @@ struct ParseDiagnostic
     bool resume_call_semi;
     // Insert a diagnostic-only missing operand before a delimiter in a retained argument (#3372).
     bool resume_operand;
-    // A GNU attribute parser diagnostic that inserts a closing parenthesis at its location.
-    bool fixit_gnu_attribute_closer;
+    // An attribute parser diagnostic that inserts its expected closer at an editable location.
+    bool fixit_attribute_closer;
     // A K&R parameter declaration's missing semicolon skips its malformed tail through the next semicolon, or up
     // to the mandatory body brace. Its recovery view replaces [token, resume_end) with one semicolon; zero means
     // the ordinary insertion before token. This is diagnostic-only metadata, never acceptance of the input.
