@@ -2165,6 +2165,11 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "int f(const char *, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2)));\n"
           "int f(const char *, ...);\nint main(void) { return f(\"%d\", \"bad\"); }\n", NULL },
         // The type check and each application of a shared alignment precede the ordinary handlers.
+        { "[[gnu::mode(BOGUS), gnu::unknown, gnu::vector_size(3)]] int a;\n"
+          "[[gnu::vector_size(3), gnu::unknown, gnu::mode(BOGUS)]] int b;\n", NULL },
+        // The GNU definition handlers still precede later GNU mode errors in their own lists.
+        { "__attribute__((alias(\"x\"))) int v __attribute__((mode(1)));\n"
+          "void g(void) { __attribute__((weakref(\"x\"))) int y __attribute__((mode(1))); }\n", NULL },
         { "int f(int, ...) __attribute__((format(printf, 1, 2), regparm(9)));\n", NULL },
         { "int f(int, ...) __attribute__((regparm(9), format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
         { "__attribute__((aligned(3))) int f(int, ...), g(int, ...) __attribute__((alloc_size(1)));\n", "-Werror" },
@@ -2237,12 +2242,6 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "int f(int, ...) __attribute__((unknown_attr_xyz, format(printf, 1, 2)));\n", NULL },
         { "int f(int, ...) __attribute__((format(printf, 1, 2), unknown_attr_xyz, format(bar, 1, 2)));\nint datum = missing;\n", NULL },
         { "[[gnu::unknown_attr_xyz]] int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
-        // Type attributes diagnose in list order before the declaration's mode handler.
-        { "[[gnu::mode(BOGUS), gnu::unknown, gnu::vector_size(3)]] int a;\n"
-          "[[gnu::vector_size(3), gnu::unknown, gnu::mode(BOGUS)]] int b;\n", NULL },
-        // The GNU definition handlers still precede later GNU mode errors in their own lists.
-        { "__attribute__((alias(\"x\"))) int v __attribute__((mode(1)));\n"
-          "void g(void) { __attribute__((weakref(\"x\"))) int y __attribute__((mode(1))); }\n", NULL },
         { "int main(void) {\n    int (*f)(int, ...) __attribute__((format(printf, 1, 2), tls_model(\"global-dynamic\"), alloc_size(1)));\n"
           "    return missing;\n}\n", NULL },
         { "int *f(const char *, int, ...) __attribute__((format(printf, 1, 3), alloc_size(2), regparm(2)));\n", NULL },
