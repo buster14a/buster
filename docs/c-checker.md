@@ -5595,6 +5595,10 @@ at their declarator's last token (`CheckInputReader.recovered_pending`): after
 the parser's errors in the declarator, before a missing `;`'s at the next
 token, which is clang's order.
 
+When parser recovery erases a GNU attribute item with an invalid expression,
+it marks the retained comma or list closer. The reader uses that marker to
+place identifier requirements after the retained operand error.
+
 Adjacent GNU attribute lists share one parser boundary. An identifier
 requirement diagnosed while reading a list waits for the whole run's operands,
 then takes its place among the declaration handlers. A missing semicolon
