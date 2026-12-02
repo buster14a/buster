@@ -398,9 +398,11 @@ static uint32_t tape_cc_pointer_to(TapeCC* cc, uint32_t type)
     return result;
 }
 
+// Whether a type is complete: anything by its entry's mark, a pointer always. The mark first, which most types have (a
+// pointer's handle indexes its base type's entry, which is there to read), so that the second test is rare.
 static inline bool tape_cc_type_complete(const TapeCC* cc, uint32_t type)
 {
-    return (type & BUSTER_TAPE_TYPE_DEPTH) != 0 || (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_COMPLETE) != 0;
+    return (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_COMPLETE) != 0 || (type & BUSTER_TAPE_TYPE_DEPTH) != 0;
 }
 
 static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, bool flexible)

@@ -8,10 +8,11 @@
 # seventh, enums' own types and their warnings, read 163,263,654 (main c2ac22d79 read 163,118,104); its eighth,
 # pointers compared with integers and cast to smaller ones, abs, a statement expression's 0 and a type name's
 # attributes, 163,186,475 (main 18f6be70c read 163,098,586). Step 1's first payback, a statement's end and the
-# conversions' checks behind one test of their types, read 163,238,811 (main 6297a6f08 read 163,370,847). #3743's
-# line comments as a mask, the identifier table's growth by blocks and its slots fetched eight names ahead read
-# 171,113,140 (main 08215d023 read 163,235,943): +7.0 M from the prefetch (each name's hash made apart from its
-# lookup), +1.9 M from the mask's test in each block, for 0.7% fewer user cycles over eight placements (2.0% fewer
-# on the RAD Debugger's five units).
+# conversions' checks behind one test of their types, read 163,238,811 (main 6297a6f08 read 163,370,847); its second,
+# which runs 0.2% fewer user cycles over four placements, 163,318,680. #3743's line comments as a mask, the identifier
+# table's growth by blocks and its slots fetched eight names ahead read 171,113,140 (main 08215d023 read 163,235,943):
+# +7.0 M from the prefetch (each name's hash made apart from its lookup), +1.9 M from the mask's test in each block,
+# for 0.7% fewer user cycles over eight placements (2.0% fewer on the RAD Debugger's five units); merged with step 1's
+# second payback, 171,205,841 (main d23342429 read 163,328,605).
 # #3817 holds step 1's moves to zero or less.
-171113140
+171205841

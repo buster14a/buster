@@ -365,10 +365,11 @@ static inline bool tape_cc_bitfield_plain(const TapeCC* cc, const TapeValue* v, 
 static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant)
 {
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
-    const uint32_t from = tape_cc_class(cc, value->type);
-    const uint32_t to = tape_cc_class(cc, type);
     if (BUSTER_TAPE_TYPES_DIFFER(value->type, type))
     {
+        // (The classes only the checks read: a static object's store takes its own below.)
+        const uint32_t from = tape_cc_class(cc, value->type);
+        const uint32_t to = tape_cc_class(cc, type);
         if (BUSTER_TAPE_POINTERS_DIFFER(value->type, type, from))
         {
             tape_cc_qualifier_check(cc, value, type);
@@ -2946,7 +2947,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
             const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
             const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
-            if (__builtin_expect(!initialized, 0) && ((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST || (cls == TAPE_CLASS_ARRAY && tape_cc_const_base(cc, type))))
+            if (__builtin_expect(!initialized, 0) && (((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) | (cls == TAPE_CLASS_ARRAY && tape_cc_const_base(cc, type))))
             {
                 // A const automatic object without an initializer is left uninitialized (-Wdefault-const-init-var-unsafe,
                 // #3820).
@@ -4529,8 +4530,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 break;
         }
         // Only an if, else, loop or switch whose body the statement was closes at its end; a statement inside a block
-        // (most of them) or the function's own leaves its controls as they are (#3820).
-        if (ended && cc->control_count != 0 && cc->controls[cc->control_count - 1u].kind >= TAPE_CONTROL_IF)
+        // (most of them) or the function's own leaves its controls as they are (#3820). A statement that ended is
+        // inside the function, whose control stays until its closing brace (which doesn't end one).
+        if (ended && cc->controls[cc->control_count - 1u].kind >= TAPE_CONTROL_IF)
         {
             tape_cc_statement_end(cc);
         }
