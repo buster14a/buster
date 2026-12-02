@@ -1715,6 +1715,65 @@
           "}\n",
     },
     {
+        // The white space of a macro's expansion, which a # of it spells (through a second macro): a body's tokens
+        // copied as runs (#3743) keep the white space an empty argument before them left, and an argument's first token
+        // the white space its parameter had in the body; around ## operands, empty arguments at either end and in the
+        // middle. clang 23.1 gives 779035812 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
+        .name = "the white space of expansions a # spells",
+        .argument = 5,
+        .expected = INT64_C(779035812),
+        .source =
+          "#define STR(x) #x\n"
+          "#define XSTR(x) STR(x)\n"
+          "#define F2(a, b) [a b]\n"
+          "#define F3(a, b, c) <a b c>\n"
+          "#define G(a) (a)x y\n"
+          "#define H(a, b) a##b c d\n"
+          "#define K(a, b) a b##c d\n"
+          "#define SP(a) { a }\n"
+          "#define NSP(a) {a}\n"
+          "#define TAIL(a, b) a+b\n"
+          "#define E\n"
+          "static const char* const strings[] = {\n"
+          "    XSTR(F2(1, )),\n"
+          "    XSTR(F2(, 2)),\n"
+          "    XSTR(F2(,)),\n"
+          "    XSTR(F3(1, , 3)),\n"
+          "    XSTR(F3( , , )),\n"
+          "    XSTR(F3(1,2,3)),\n"
+          "    XSTR(G()),\n"
+          "    XSTR(G( )),\n"
+          "    XSTR(G(1)),\n"
+          "    XSTR(SP(x)),\n"
+          "    XSTR(NSP(x)),\n"
+          "    XSTR(SP( x )),\n"
+          "    XSTR(NSP(  x  )),\n"
+          "    XSTR(H(p, q)),\n"
+          "    XSTR(H(, q)),\n"
+          "    XSTR(H(p, )),\n"
+          "    XSTR(K(p, q)),\n"
+          "    XSTR(K(, )),\n"
+          "    XSTR(F2(E, E)),\n"
+          "    XSTR(F2(E 1, 2 E)),\n"
+          "    XSTR(TAIL(1, )),\n"
+          "    XSTR(TAIL(, 2)),\n"
+          "    XSTR(TAIL( 1 , 2 )),\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long h = (unsigned long)x;\n"
+          "    for (unsigned i = 0; i < sizeof(strings) / sizeof(strings[0]); i += 1)\n"
+          "    {\n"
+          "        for (const char* p = strings[i]; *p != 0; p += 1)\n"
+          "        {\n"
+          "            h = h * 131u + (unsigned char)*p;\n"
+          "        }\n"
+          "        h = h * 7u + i;\n"
+          "    }\n"
+          "    return (long)(h % 1000000007u);\n"
+          "}\n",
+    },
+    {
         // X-macro lists the engine reads (#3743, front_engine_plan and front_plan_use_list): entries of names and
         // numbers, an argument in parentheses, more than 16 tokens, a variadic X; an argument that is a macro's name
         // (the engine's); names of 62, 63 and 64 bytes pasted (front_paste_names takes those of 63 or fewer); pastes

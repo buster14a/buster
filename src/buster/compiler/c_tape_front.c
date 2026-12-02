@@ -4324,6 +4324,31 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                 pastes += left_empty ? 0u : 1u;
                 left_empty = false;
             }
+            else if (kind < TAPE_FRONT_FIRST && pastes == 0 && !(k != 0 && F->body_kinds[body + k - 1u] == TAPE_FRONT_PASTE))
+            {
+                // A run of the body's tokens that are no parameter, no # and no ##'s right operand, copied as they are,
+                // the first with the white space an empty argument before it left: most of a function-like macro's
+                // body, whose tokens each went the general way below, a reservation and its tests each (#3743). (A
+                // ##'s left operand is copied so there too: the ## takes it from the end of what was made.)
+                uint32_t end = k + 1u;
+                while (end < count && F->body_kinds[body + end] < TAPE_FRONT_FIRST)
+                {
+                    end += 1;
+                }
+                ok = !F->bailed && front_xbuf_reserve(F, end - k);
+                if (ok)
+                {
+                    FrontTok* const out = F->xbuf + F->xbuf_count;
+                    for (uint32_t r = k; r < end; r += 1)
+                    {
+                        out[r - k] = (FrontTok){ .data = F->body_data[body + r], .spell = F->body_spell[body + r], .kind = F->body_kinds[body + r], .flags = F->body_flags[body + r] };
+                    }
+                    out[0].flags = (uint8_t)(out[0].flags | (carry_space ? BUSTER_FRONT_TOK_SPACE : 0u));
+                    carry_space = false;
+                    F->xbuf_count += end - k;
+                    k = end - 1u;
+                }
+            }
             else
             {
                 // The item: its tokens' place and count. A ## operand is the argument as read, any other as expanded.
@@ -4418,21 +4443,19 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                         pastes = 0;
                     }
                 }
-                for (uint32_t t = from; ok && t < item_count; t += 1)
+                if (ok && from < item_count)
                 {
-                    FrontTok tok = items[t];
-                    if (t == 0 && kind == TAPE_FRONT_PARAMETER)
+                    // The item's tokens in one copy; then its first one's white space.
+                    FrontTok* const out = F->xbuf + F->xbuf_count;
+                    memmove(out, items + from, (size_t)(item_count - from) * sizeof(FrontTok));
+                    if (from == 0 && kind == TAPE_FRONT_PARAMETER)
                     {
                         // An argument's first token has the white space its parameter had in the body.
-                        tok.flags = (uint8_t)((tok.flags & ~BUSTER_FRONT_TOK_SPACE) | (flags & BUSTER_FRONT_TOK_SPACE));
+                        out[0].flags = (uint8_t)((out[0].flags & ~BUSTER_FRONT_TOK_SPACE) | (flags & BUSTER_FRONT_TOK_SPACE));
                     }
-                    if (carry_space)
-                    {
-                        tok.flags |= BUSTER_FRONT_TOK_SPACE;
-                        carry_space = false;
-                    }
-                    F->xbuf[F->xbuf_count] = tok;
-                    F->xbuf_count += 1;
+                    out[0].flags = (uint8_t)(out[0].flags | (carry_space ? BUSTER_FRONT_TOK_SPACE : 0u));
+                    carry_space = false;
+                    F->xbuf_count += item_count - from;
                 }
             }
         }
