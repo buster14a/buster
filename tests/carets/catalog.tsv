@@ -64,6 +64,10 @@ ranges-vector-conditional	ranges-vector-conditional.c	-	-std=gnu23 -fsyntax-only
 ranges-vector-conditional-no-carets	ranges-vector-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional types with carets disabled
 ranges-vector-conditional-object	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional diagnostics and later errors in object mode
 ranges-vector-conditional-valid	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible mask, vector and scalar conditions
+ranges-boolean-conditional	ranges-boolean-conditional.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	Boolean vector arms with scalar predicates, both written operand ranges
+ranges-boolean-conditional-no-carets	ranges-boolean-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	Boolean vector conditional operand types without source excerpts
+ranges-boolean-conditional-object	ranges-boolean-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	Boolean vector conditional diagnostics and later errors in object mode
+ranges-boolean-conditional-valid	ranges-boolean-conditional.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	Boolean vector predicates and scalar predicates with integer vector arms
 ranges-members	ranges-members.c	-	-fsyntax-only	an unknown attribute's name with its scope, a member access's base and name
 ranges-members-c23	ranges-members.c	-	-fsyntax-only -std=gnu23	the same in C23, whose '::' is one token
 # Fix-it insertions, replacements and removals, including independent hints on attached notes.
