@@ -10,8 +10,8 @@
 # stale cost makes a shard longer, never a test go missing.
 # `derived` is a share of the cost of a heading the inventory split into several (`costs split`, #2658), its weight's,
 # until a collect over logs that have the new heading measures it.
-# `first-shard` is how much longer shard 1's job ran than the others' besides their commands, the medians' difference
-# with each job scaled as its samples are: the steps the row runs once, which the deal adds to shard 1's schedule.
+# `first-shard` is shard 1's extra time outside the suite, the medians' difference scaled like the commands'
+# times. For drawn jobs the interval starts once the product is ready and ends at successful suite evidence.
 # `peak` is a command's largest peak memory over its samples, in MiB, and `runner-memory` the smallest memory of the
 # hosted runners whose logs said (#2031): the runner and the deal hold the commands running at once to 90% of it.
 #: row native thread O3

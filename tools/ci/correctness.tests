@@ -39,9 +39,9 @@ fi
 "$BUSTER_COMPILER" test-foreign --cross-check
 == Check the no-recursion rule on the call graph [8 CPUs]
 # Captures the translation units' LLVM IR in the build's tree (its call-graph-ir target) and fails on any cycle not in
-# the allowlist; the check runs BUSTER_COMPILER.
+# the allowlist; use the runner's full CPU grant for the captures. The check runs BUSTER_COMPILER.
 "$BUSTER_COMPILER" test-call-graph
-./build.sh check-call-graph --config Release
+./build.sh check-call-graph --config Release --jobs "$BUSTER_PARALLEL_CPUS"
 == Test the calling convention [8 CPUs]
 # --cross-check also links random signatures between our side, encoded and written as objects, and C that
 # clang and GCC compile, at 16-, 32- and 64-byte vectors, and checks every argument, result and va_arg both

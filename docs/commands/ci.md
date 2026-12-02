@@ -704,10 +704,13 @@ has the logs and the plans. The run order and the 29 November collect are in
   costs the row's median per CPU times its CPUs (`#: unmeasured`).
 - **Shard 1's once-only steps.** `#: first-shard SECONDS` is how much longer a
   row's shard 1 runs than its other shards besides their commands: the median
-  of shard 1's jobs' time outside the test step, less the others' median, each
-  scaled to the slowest CPU as samples are. Only jobs whose commands all passed
-  count (a failure skips the later steps), and not the vector row's draws, which
-  also wait for their collector; without both kinds of job the line is left out.
+  of shard 1's time outside the test step, less the others' median, each scaled
+  to the slowest CPU as samples are. For drawn jobs the interval starts at the
+  vector-kernel check, after the compiler is built or installed, and ends at
+  the successful suite record, after the once-only steps. This excludes the
+  collector and the product build or wait. Older undrawn jobs use their whole
+  job's duration. Only jobs whose commands all passed or skipped count, and
+  the line requires a sample from shard 1 and from another shard.
 - **Peak memory (#2031).** `#: peak MIB TITLE` is a command's largest peak
   memory over the row's samples, failed ones included (a command that ran out of
   memory peaked where it failed), from the runner's `, N MiB peak`. `#:
