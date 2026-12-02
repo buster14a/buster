@@ -9050,6 +9050,9 @@ _Static_assert(sizeof(CheckDeclaratorRun) % _Alignof(CheckDeclaratorFrame) == 0 
 #define BUSTER_CHECK_INVALID_ARRAY_BOUND 0x02u
 // A typedef with a usable stand-in type keeps the first binding in its scope.
 #define BUSTER_CHECK_INVALID_LOOKUP_TYPEDEF 0x04u
+// A deduced declaration whose initializer is absent compares its written type before binding invalid.
+#define BUSTER_CHECK_INVALID_AUTO 0x08u
+#define BUSTER_CHECK_INVALID_GNU_AUTO 0x10u
 
 // A declarator error of a recovering run's own frame (#1447, CheckDeclaratorRun.recover), its one report from `before`:
 // clang marks the declaration invalid and keeps it bound, its uses quiet (check_input_invalid_declare). The report moves to
@@ -13814,6 +13817,17 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             type = check_input_type_result(reader, type_aligned(reader->types, type, attributes->alignment_log2 - 1));
         }
         valid &= type != 0 && name != BUSTER_CHECK_NONE && i < count;
+        const bool omitted_initializer = __builtin_expect(valid && i + 2 < count &&
+                                         (parser->tokens.flags[i + 1] & BUSTER_PARSE_OMITTED_INITIALIZER) != 0, 0) &&
+                                         parser->tokens.kinds[i] == PARSE_KIND_EQUAL && check_input_missing_operand(parser, i + 1);
+        if (omitted_initializer)
+        {
+            // The reparse's operand keeps the declaration grammar intact. Its value never participates in
+            // deduction, initializer conversion or the graph. Bind the declaration at its original delimiter.
+            reader->ignored[i] = true;
+            reader->ignored[i + 1] = true;
+            i += 2;
+        }
         const bool missing_type = parser->recovered_types != NULL && parser->recovered_types[declaration_group] == PARSE_RECOVERED_TYPE_IMPLICIT_INT;
         // An initialized invalid object (#1447): clang checks its initializer no further (but for its undeclared names, which
         // its parser reports), so the reader skips it to the declarator's end, the object invalid. A function's, which is
@@ -13919,7 +13933,13 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             memset(reader->ignored + name, 1, group_end - name);
             break;
         }
-        if (valid && auto_specifiers && check_input_auto_type(reader->types, base))
+        const bool deduced = valid && auto_specifiers && check_input_auto_type(reader->types, base);
+        if (deduced && omitted_initializer)
+        {
+            // Keep the written placeholder through the redeclaration checks. Subsequent uses of a new name are quiet.
+            invalid = true;
+        }
+        else if (deduced)
         {
             if (atomic_restrict)
             {
@@ -14051,7 +14071,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 check_input_report(reader, token, CHECK_INPUT_CONSTEXPR_CONTEXT);
                 valid = false;
             }
-            else if (!check_input_has_initializer(parser, i))
+            else if (!omitted_initializer && !check_input_has_initializer(parser, i))
             {
                 check_input_report_subject(reader, name, CHECK_INPUT_CONSTEXPR_INITIALIZER, name);
                 valid = false;
@@ -14184,7 +14204,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             }
             // A const object without an initializer (#2168): clang's -Wdefault-const-init warnings; a file scope's, a tentative
             // definition, at the unit's end (check_input_tentative_arrays).
-            if (__builtin_expect(valid && !file && !is_typedef && !function && storage != C_NAME_EXTERN && !initialized && !invalid, 1) &&
+            if (__builtin_expect(valid && !file && !is_typedef && !function && storage != C_NAME_EXTERN && !initialized && !omitted_initializer && !invalid, 1) &&
                 __builtin_expect((type_qualifiers(type) & BUSTER_TYPE_CONST) != 0 || type_kind(reader->types, type_strip_aligned(reader->types, type)) == BUSTER_TYPE_KIND_STRUCT, 0))
             {
                 check_input_default_const(reader, name, type, !is_static, false);
@@ -14193,7 +14213,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             // with an initializer: clang reports that one's incomplete type at its name, wherever it is.
             const bool complete_object = is_typedef || function || bound_names || ((file || storage == C_NAME_EXTERN) && !initialized) ||
                                          type_is_complete(reader->types, type) ||
-                                         (initialized && type_kind(reader->types, type) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY);
+                                         ((initialized || omitted_initializer) && type_kind(reader->types, type) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY);
             bool completed = complete_object;
             if (valid && !complete_object)
             {
@@ -14201,6 +14221,11 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // With the tag's forward declaration's note (#1447), as clang gives it.
                 const uint32_t before = reader->output->report_count;
                 check_input_incomplete_variable(reader, name, type);
+                if (omitted_initializer && reader->output->report_count == before + 1)
+                {
+                    // Clang finishes completeness checking after reporting the syntax error at the delimiter.
+                    reader->output->reports[before].sort = i + 1;
+                }
                 completed = check_input_variable_recover(reader, before, initialized);
                 invalid |= completed;
                 type = completed ? BUSTER_TYPE_INT : type;
@@ -14465,7 +14490,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     {
                         const uint8_t bound = bound_names ? BUSTER_CHECK_INVALID_ARRAY_BOUND : 0;
                         const uint8_t retained = is_typedef && (bound_names || typedef_names) ? BUSTER_CHECK_INVALID_LOOKUP_TYPEDEF : 0;
-                        reader->output->invalid_declarations[name] |= bound | retained;
+                        const uint8_t omitted = deduced && omitted_initializer ? (c23_auto ? BUSTER_CHECK_INVALID_AUTO : BUSTER_CHECK_INVALID_GNU_AUTO) : 0;
+                        reader->output->invalid_declarations[name] |= bound | retained | omitted;
                     }
                     for (uint32_t r = specifier_names_mark; typedef_names && r < recovered_mark; r += 1)
                     {
@@ -15641,6 +15667,56 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
     }
 }
 
+// A deduced local is compared before the parser reads its initializer. A conflict leaves the same-scope binding in
+// place. A GNU placeholder compatible with a linked object also keeps the binding of that typed object.
+static bool check_input_bind_omitted_auto(CheckInputReader* reader, uint32_t token, uint32_t old, bool gnu)
+{
+    const uint32_t visible = reader->bindings.declaration[old - 1];
+    const bool same_scope = reader->bindings.depth[old - 1] == reader->scope_count;
+    const bool external = check_input_linkage(reader->declaration_bits, token) != 0;
+    const bool linked = external && check_input_linkage(reader->declaration_bits, visible) != 0;
+    const bool object = reader->declaration_kinds[token] == C_BINDING_OBJECT && reader->declaration_kinds[visible] == C_BINDING_OBJECT;
+    bool keep_previous = false;
+    if (same_scope || (linked && object))
+    {
+        const TypeId type = reader->declared_types[token];
+        const TypeId prior = reader->declared_types[visible];
+        const bool invalid_previous = reader->output->invalid_declarations[visible] != 0;
+        const bool differs = object && !invalid_previous && (gnu ? check_input_auto_type_refused(reader->types, type, prior) : type != prior);
+        if (!object || !linked || differs)
+        {
+            const uint32_t before = reader->output->report_count;
+            if (differs)
+            {
+                const uint32_t name = reader->parser->tokens.names[token];
+                const uint32_t latest = linked ? reader->linked_declarations[name] : 0;
+                const uint32_t previous = latest != 0 ? latest - 1 : visible;
+                check_input_report_subject(reader, token, CHECK_INPUT_REDECLARATION, previous);
+                if (reader->output->report_count == before + 1)
+                {
+                    CheckInputReport* report = reader->output->reports + before;
+                    report->detail = gnu ? (external ? CHECK_REDECLARATION_AUTO_TYPE_EXTERN : CHECK_REDECLARATION_AUTO_TYPE) :
+                                           (external ? CHECK_REDECLARATION_C23_AUTO_EXTERN : CHECK_REDECLARATION_C23_AUTO);
+                    const bool definition = check_input_linkage(reader->declaration_bits, previous) == 0 ||
+                                            check_input_bit(reader->declaration_bits, previous, BUSTER_CHECK_BITS_DEFINED) ||
+                                            check_input_bit(reader->declaration_bits, previous, BUSTER_CHECK_BITS_TENTATIVE);
+                    report->note_token = previous;
+                    report->note_kind = definition ? CHECK_INPUT_NOTE_PREVIOUS_DEFINITION : CHECK_INPUT_NOTE_PREVIOUS_DECLARATION;
+                    report->type = type;
+                    report->value = reader->declared_types[previous];
+                }
+            }
+            else
+            {
+                check_input_redeclaration_report(reader, token, visible, TYPE_ANSWER_YES, linked, false, true, CHECK_INPUT_REDECLARATION);
+            }
+            (void)(reader->output->report_count == before + 1 && check_input_recover_reports(reader, before));
+        }
+        keep_previous = same_scope || (gnu && linked && !differs && !invalid_previous);
+    }
+    return keep_previous;
+}
+
 // A declaration's binding at its point (check_input_bind_checked). An invalid declaration (#1447,
 // check_input_invalid_declare) is bound as it is, with no checks and no linkage, as clang's invalid declaration is
 // pushed on its scope; after a visible invalid one, a function's declaration is invalid too, its uses as quiet, and an
@@ -15699,8 +15775,11 @@ static void check_input_bind(CheckInputReader* reader, uint32_t token, uint32_t 
         // Unlike pre-C23 implicit int, the missing type invalidates this declaration before redeclaration checks.
         // A name already in this scope keeps its earlier binding; a new name is bound invalid and its uses stay quiet.
         // A typedef whose type failed lookup also leaves an earlier same-scope binding visible.
-        const bool invalid_typedef = (reader->output->invalid_declarations[token] & BUSTER_CHECK_INVALID_LOOKUP_TYPEDEF) != 0;
-        const bool previous = (missing_type || invalid_typedef) && old != 0 && reader->bindings.depth[old - 1] == depth;
+        const uint8_t flags = reader->output->invalid_declarations[token];
+        const bool invalid_typedef = (flags & BUSTER_CHECK_INVALID_LOOKUP_TYPEDEF) != 0;
+        const bool retained_auto = (flags & (BUSTER_CHECK_INVALID_AUTO | BUSTER_CHECK_INVALID_GNU_AUTO)) != 0 && old != 0 &&
+                                   check_input_bind_omitted_auto(reader, token, old, (flags & BUSTER_CHECK_INVALID_GNU_AUTO) != 0);
+        const bool previous = retained_auto || ((missing_type || invalid_typedef) && old != 0 && reader->bindings.depth[old - 1] == depth);
         if (!previous && c_bindings_declare(&reader->bindings, C_BINDING_ORDINARY, name, (CBindingKind)reader->declaration_kinds[token], token, point, depth) == 0)
         {
             reader->output->resource = true;

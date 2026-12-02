@@ -104,6 +104,9 @@ fixits-rejected-c23-attribute-macro-no-carets	fixits-rejected-c23-attribute-macr
 fixits-initializers	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	initializer suggestions follow type and declaration-visible macros
 fixits-initializers-eager	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized -H	eager history preserves the same initializer macro visibility
 fixits-initializers-header	fixits-initializers-header.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	included macro definitions choose pointer and Boolean initializers
+empty-initializer-recovery	empty-initializer-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=0	empty block initializers preserve bindings, scoped warnings, and later diagnostics
+empty-initializer-recovery-object	empty-initializer-recovery.c	-	-std=gnu17 -c -o /dev/null -Wall -ferror-limit=0	empty block initializer recovery and diagnostic order in object mode
+empty-initializer-recovery-limit	empty-initializer-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=2	empty initializer errors count toward the diagnostic limit
 fixits-initializers-prelude	fixits-initializers-prelude.c	-	-std=gnu17 -fsyntax-only -Wuninitialized -DNULL=0 -Dfalse=0	prelude macro state and push-pop restoration survive deferred replay
 fixits-ignored	fixits-ignored.c	-	-fsyntax-only	ignored warnings do not attach their hints to later diagnostics
 fixits-includes	fixits-includes.c	-	-fsyntax-only -I .	header corrections retain editable delimiters and caller arguments

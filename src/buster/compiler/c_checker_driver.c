@@ -3804,15 +3804,37 @@ static bool check_driver_conversion_site(const Parser* parser, const CheckStream
     return valid;
 }
 
+// The private parse's numeric scaffolds mark initializer errors that count in their declaration's scope.
+// Select their flag pairs in groups, including in later diagnostic-only views.
+static void check_driver_omitted_initializer_errors(const Parser* parser, uint32_t* errors)
+{
+    const uint32_t count = parser->tokens.count;
+    const __m512i marker = _mm512_set1_epi8(BUSTER_PARSE_OMITTED_INITIALIZER | BUSTER_PARSE_RECOVERY_ARGUMENT);
+    for (uint32_t first = 0; first < count; first += 64)
+    {
+        const uint32_t remaining = count - first;
+        const uint64_t lanes = remaining >= 64 ? UINT64_MAX : (UINT64_C(1) << remaining) - 1;
+        const __m512i flags = _mm512_maskz_loadu_epi8(lanes, parser->tokens.flags + first);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(lanes, parser->tokens.kinds + first);
+        uint64_t selected = _mm512_cmpeq_epi8_mask(_mm512_and_si512(flags, marker), marker) &
+                            _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_NUMBER));
+        for (; selected != 0; selected &= selected - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
+            errors[token + 1] += 1;
+        }
+    }
+}
+
 // The prefix count of the unit's errors' tokens (check_driver_rejected_warnings): its reader's reports, its graph's and the
 // driver's own, but a recovered report outside every body (check_driver_error_scoped), and a warning that defaults to an
 // error: the reader's missing return value (-Wreturn-mismatch), the graph's (check_driver_report_default_error) and an
 // initializer's conversion's (CheckDriverDiagnostic.default_error), which clang's scopes don't count (#1969). NULL without any, or without room.
 static uint32_t* check_driver_error_counts(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
-                                           const CheckDriverDiagnostic* extra, uint32_t extra_count, Arena* scratch)
+                                           const CheckDriverDiagnostic* extra, uint32_t extra_count, bool omitted_initializers, Arena* scratch)
 {
     const uint32_t count = parser->tokens.count;
-    const bool any = input->report_count != 0 || stream->report_count != 0 || extra_count != 0;
+    const bool any = input->report_count != 0 || stream->report_count != 0 || extra_count != 0 || omitted_initializers;
     uint32_t* errors = any ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 2) : NULL;
     if (errors != NULL)
     {
@@ -3834,6 +3856,10 @@ static uint32_t* check_driver_error_counts(const Parser* parser, const CheckInpu
         for (uint32_t i = 0; i < extra_count; i += 1)
         {
             errors[(extra[i].token < count ? extra[i].token : count) + 1] += extra[i].default_source != 0 ? 0u : 1u;
+        }
+        if (omitted_initializers)
+        {
+            check_driver_omitted_initializer_errors(parser, errors);
         }
         for (uint32_t t = 1; t < count + 2; t += 1)
         {
@@ -11206,6 +11232,10 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
                 error_counts[report->token + 1] += error_counts[report->token + 1] == 0;
             }
         }
+        if (parse_error != UINT64_MAX)
+        {
+            check_driver_omitted_initializer_errors(parser, error_counts);
+        }
         for (uint32_t t = 1; t < view_count + 2; t += 1)
         {
             error_counts[t] += error_counts[t - 1];
@@ -16932,11 +16962,18 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     // must not create a fallthrough warning, and complete bodies before that error still warn.
                     const uint64_t parse_error = parse_failed ? check_driver_first_error(parser, pp) : UINT64_MAX;
                     const bool located = input.report_count != 0 || reported->report_count != 0 || additional_count != 0;
-                    const uint32_t* error_counts = located ? check_driver_error_counts(checking, &input, reported, &types, additional, additional_count, scratch) : NULL;
+                    bool omitted_initializers = false;
+                    for (uint32_t d = 0; recovered != parser && !omitted_initializers && d < resumed.diagnostic_count; d += 1)
+                    {
+                        omitted_initializers = resumed.diagnostics[d].omitted_initializer;
+                    }
+                    const bool count_errors = located || omitted_initializers;
+                    const uint32_t* error_counts = count_errors ? check_driver_error_counts(checking, &input, reported, &types, additional, additional_count,
+                                                                                          omitted_initializers, scratch) : NULL;
                     CheckWarningEvents input_warnings;
                     // The unit-end warnings publish after every other diagnostic (check_driver_unit_end_split).
                     CheckWarningEvents unit_end_warnings[2] = { 0 };
-                    const bool unit_end_ready = (!located || error_counts != NULL) &&
+                    const bool unit_end_ready = (!count_errors || error_counts != NULL) &&
                         check_driver_rejected_warnings(checking, &input.warning_events, unit_errors, error_counts, scratch, &input_warnings) &&
                         check_driver_unit_end_split(checking, pp, &input_warnings, output_arena, &input_warnings, unit_end_warnings);
                     if (!unit_end_ready ||

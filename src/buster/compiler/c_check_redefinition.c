@@ -30,6 +30,8 @@ typedef enum CheckRedeclarationKind
     // "redefinition", or with extern "redeclaration", "with a different type".
     CHECK_REDECLARATION_AUTO_TYPE,
     CHECK_REDECLARATION_AUTO_TYPE_EXTERN,
+    CHECK_REDECLARATION_C23_AUTO,
+    CHECK_REDECLARATION_C23_AUTO_EXTERN,
     // A block's object whose earlier declaration in it has no linkage and itself extern, or the other way around (#2441):
     // clang's MergeVarDecl, "extern declaration of 'x' follows non-extern declaration" and its reverse.
     CHECK_REDECLARATION_EXTERN,
