@@ -74,6 +74,10 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // (fast_cc_expr_compile) without the log may compile its expression once more with it (fast_cc_sequenced_lazy,
     // fast_cc_sequenced_again, fast_cc_expr_logged), and the body with the log never compiles again: two levels.
     { .functions = BUSTER_S8_INIT("fast_cc_expr_compile fast_cc_expr_logged fast_cc_sequenced_again fast_cc_sequenced_lazy") },
+    // The tape front's engine making a plan where it reads a list (c_tape_front.c, #3743): the engine at no trial may
+    // make a macro's plan or kept expansion for an invocation in its top list (front_engine_fast, front_engine_plan),
+    // a trial whose own engine takes no such step (front_engine_fast's caller tests for a trial): two levels.
+    { .functions = BUSTER_S8_INIT("front_engine front_engine_fast front_engine_plan front_macro_isolated front_macro_planned") },
 };
 
 typedef struct CallGraphInput CallGraphInput;

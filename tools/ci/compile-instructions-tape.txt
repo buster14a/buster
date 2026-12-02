@@ -15,6 +15,7 @@
 # for 0.7% fewer user cycles over eight placements (2.0% fewer on the RAD Debugger's five units); merged with step 1's
 # second payback, 171,205,841 (main d23342429 read 163,328,605). #3743's kept expansions for macros met inside other
 # macros' expansions and a plan's plain uses read 170,687,908 (-0.30%); system headers' object-like macros read at
-# first use and the directives' names scanned at once, 168,619,090 (-1.21%).
+# first use and the directives' names scanned at once, 168,619,090 (-1.21%). The plans where the engine reads a list
+# and X-macro lists kept from their second use read 168,643,519 (main 962a5c53f read 168,497,965 there, +0.09%).
 # #3817 holds step 1's moves to zero or less.
-168619090
+168643519

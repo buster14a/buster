@@ -1618,6 +1618,103 @@
           "}\n",
     },
     {
+        // (#3743) Invocations the engine reads whole inside X-macro lists, written from their macros' plans: pastes into
+        // an enum and a switch; # through two levels (XSTR, STR), of an argument with odd spacing, of a string, of an
+        // empty one; a paste that makes a macro's name (pre_e1), and an argument that is one (ONE), each the engine's;
+        // variable arguments unused, and read by an invocation (no plan); X naming its own list, REGS(ZERO), painted
+        // inside it and expanded where X is used outside it; a body that uses no parameter (its kept expansion); and an
+        // object-like list of 63 tokens used twice in an epoch, expanded by the engine and then kept. clang 23.1 gives
+        // 34427081183999 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
+        .name = "X-macro lists the engine reads with plans",
+        .argument = 3,
+        .expected = INT64_C(34427081183999),
+        .source =
+          "static long REGS(long z) { return z + 1000; }\n"
+          "static long ZERO = 5;\n"
+          "static long OLIST = 3;\n"
+          "static long pre_ax = 1, pre_bx = 2, pre_cx = 3, pre_dx = 5;\n"
+          "#define STR(x) #x\n"
+          "#define XSTR(x) STR(x)\n"
+          "#define CAT(a, b) a ## b\n"
+          "#define FIRST(a, ...) a\n"
+          "#define ONE 1\n"
+          "#define pre_e1 101\n"
+          "#define ZERO(n, c, s) + 0\n"
+          "#define REGS(X) \\\n"
+          "  X(ax, 1, 2) \\\n"
+          "  X(bx, 2, 4) \\\n"
+          "  X(cx, 3, 8) \\\n"
+          "  X(e1, 4, 1) \\\n"
+          "  X(dx, 5, 2)\n"
+          "#define ODD(X) \\\n"
+          "  X(  a   +  b , 6, 1) \\\n"
+          "  X(\"q\\\"x\", 7, 1) \\\n"
+          "  X(, 8, 1) \\\n"
+          "  X(ONE, 9, 1) \\\n"
+          "  X(z, 10, 1)\n"
+          "#define RESTS(X) \\\n"
+          "  X(ax, 11, 1, 2, 3) \\\n"
+          "  X(bx, 12) \\\n"
+          "  X(cx, 13, 4) \\\n"
+          "  X(dx, 14, 5, 6)\n"
+          "#define OLIST X(ax, 1, 2) X(bx, 2, 4) X(cx, 3, 8) X(e1, 4, 1) X(dx, 5, 2) X(ax, 6, 1) X(bx, 7, 1)\n"
+          "#define X(n, c, s) case (c): return (long)sizeof(XSTR(n)) * 100 + STR(n)[0] + s;\n"
+          "static long reg_info(long v)\n"
+          "{\n"
+          "    switch (v)\n"
+          "    {\n"
+          "        REGS(X)\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n"
+          "#undef X\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = x;\n"
+          "#define X(n, c, s) R_ ## n = (c),\n"
+          "    enum { REGS(X) R_count };\n"
+          "#undef X\n"
+          "    r = r * 7 + R_ax + R_bx * 2 + R_e1 * 3 + R_count;\n"
+          "    r = r * 1000 + reg_info(1) + reg_info(4) * 2 + reg_info(x % 6);\n"
+          "#define X(n, c, s) \"<\" #n \">\",\n"
+          "    static const char* const odd[] = { ODD(X) 0 };\n"
+          "#undef X\n"
+          "    for (int i = 0; odd[i] != 0; i += 1)\n"
+          "    {\n"
+          "        long h = 0;\n"
+          "        for (const char* p = odd[i]; *p != 0; p += 1)\n"
+          "        {\n"
+          "            h = h * 31 + *p;\n"
+          "        }\n"
+          "        r = r * 3 + (h & 0xffff);\n"
+          "    }\n"
+          "#define X(n, c, s) + pre_ ## n\n"
+          "    r = r * 5 + (0 REGS(X));\n"
+          "#undef X\n"
+          "#define X(n, c, ...) + (c)\n"
+          "    r = r * 5 + (0 RESTS(X));\n"
+          "#undef X\n"
+          "#define X(n, c, ...) + FIRST(__VA_ARGS__ + 0, 0)\n"
+          "    r = r * 5 + (0 RESTS(X));\n"
+          "#undef X\n"
+          "#define X(n, c, s) + (c) + REGS(ZERO)\n"
+          "    r = r * 5 + (0 REGS(X));\n"
+          "    r = r * 5 + (0 X(zz, 9, 9));\n"
+          "#undef X\n"
+          "#define X(n, c, s) + (c) * OLIST\n"
+          "    r = r * 5 + (0 OLIST);\n"
+          "    r = r * 5 + (0 OLIST);\n"
+          "#undef X\n"
+          "#define X(n, c, s) + 1000\n"
+          "    r = r * 5 + (0 REGS(X));\n"
+          "#undef X\n"
+          "#define X(n, c, s) + (long)sizeof(#n) * c\n"
+          "    r = r * 5 + (0 ODD(X));\n"
+          "#undef X\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
         .name = "a conditional whose second arm wants the first arm's register",
         .argument = 5,
         .expected = INT64_C(711910521),

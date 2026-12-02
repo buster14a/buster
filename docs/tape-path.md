@@ -145,7 +145,8 @@ into its first 16 ([why](#the-identifier-tables-hash-and-growth-3743)).
   declarations does through some fifteen invocations, is one copy with a few names made, not fifteen expansions. A
   use checks that its arguments are what one token would have been (final tokens and object-like macros' names whose
   kept expansions have their parentheses in pairs and their commas inside them; a `##` operand of one token or none)
-  and is the engine's when they are not, so the plan never has to be right about what it cannot see.
+  and is the engine's when they are not, so the plan never has to be right about what it cannot see. The engine
+  takes plans too, for an invocation that lies whole in the list it reads ([below](#x-macro-lists-in-the-engine-3743)).
 - **Files.** The main file is mapped; headers are read, and those of 64 KiB or more mapped (below); a header's guard
   is remembered so that a second `#include` of it opens nothing.
 
@@ -825,6 +826,69 @@ to 321.54 M) for 17 M fewer instructions (-1.4%), and a unit of Zydis alone 1.3%
 units run 1.0% to 1.3% fewer instructions (`sqlite3.c` 0.3%) in the same cycles within 0.1%. In the Zydis unit's
 profile `front_plan_use`'s 7.8% became `front_plan_use_plain`'s 4.7%, but `tape_cc_refill`, where the use's dispatch
 (`front_expand_fast`) is inlined, rose from 4.7% to 6.7%.
+
+### X-macro lists in the engine (#3743)
+
+The RAD Debugger's generated headers are X-macro lists. `codeview.h`'s `CV_Reg_X64_XList(X)` is 701 entries like
+`X(AL, 1, rax, 0, 1)`, used four times by `radbin_main.c`, `lnk.c` and `raddbg_main.c`: an enum
+(`CV_Regx64_##CVN = C,`), two switches that paste, and one that spells each name (`str8_lit(Stringify(_N))`, three
+macros deep). `dwarf.meta.h` and `rdi.h` hold 66 object-like lists (`DW_ExprOp_XList` and its kin), each used once
+between its X's `#define` and `#undef`. A census of the engine's time by the macro each use in the text starts from
+put `CV_Reg_X64_XList`'s four uses at 31% of `radbin_main.c`'s engine and the object-like lists at 21%. Every entry
+took all of the engine's stages: a frame, the parenthesis, the arguments collected a token at a time, the body
+substituted, and the expansion read again (four macros' worth for each entry of the spelling list). Now:
+
+- **Inert runs.** Where no frame collects tokens, no trial or plan is made and no directive's line is read (one test
+  where the engine steps, so that its other steps pay nothing), the top list's tokens that nothing more is done to (no
+  macro's name, none of the front's own kinds) go to the tape together (`front_engine_fast`), where each took
+  `front_next`, the run's tests and `front_emit`. Spent lists are left first, as `front_next` leaves them before the
+  token after them: it read that token for the engine in the same step, so after one entry the engine expanded, every
+  later entry was the engine's too.
+- **Plans where the engine reads a list.** An invocation whose parentheses lie in the list the engine reads, with
+  arguments that hold no macro's name, is written from its macro's plan (`front_engine_plan`,
+  `front_plan_use_list`), as a use in the text is. The plan is made where the engine is, with the lists' macros
+  enabled meanwhile (`front_lists_enable`), so that it is the text's plan; a use is refused where the plan met a macro
+  being expanded there, whose name is painted there. It is made at the macro's second use in an epoch: an invocation
+  used once paid for a trial and the use.
+- **A `#` in a plan.** A `#` of one marker is a string each use makes (`front_stringify_later`), as a `##` with a
+  marker is a token each use makes. A use's arguments hold no macro's name, so what the engine would spell is the
+  argument as written, through however many expansions (`str8_lit(Stringify(_N))` passes three). Only the engine's
+  uses make and take such plans: in the text a lexer's lookup may have put a simple macro's token for its name.
+- **Variable arguments a body doesn't use.** A variadic macro that pastes or reads an invocation has a plan where its
+  body doesn't use `__VA_ARGS__` (`X(_N, _ID, ...)`): the arguments' commas reach nothing.
+- **No plan for a use that refuses it.** A use in the text whose expanded argument holds a function-like macro's name,
+  as `CV_Reg_X64_XList(X)`'s `X`, makes no plan (`front_plan_refuses`): the list's plan, a trial over its 8,400
+  tokens, was made at each use and never taken.
+- **Lists kept from their second use.** An object-like macro whose body invokes a function-like macro is kept at its
+  second use in an epoch, not its first, until one of its kept expansions has been copied at a later use
+  (`front_kept_later`): an object-like list used once was expanded by a trial, whose engine takes neither the inert
+  runs nor the plans, and then copied once. Delaying every object-like macro took the same off the large units and
+  cost `metagen_main.c` and `raddbg_server_main.c` 0.4% each, their system headers' macros expanded by the engine at
+  each first use; delaying only bodies of 32 tokens or more gave back half the gain, `rdi.h`'s lists being short.
+
+On the 9700X, eight placements against main (962a5c53f), every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-engine-3743-2026-12-02)):
+
+| user cycles | main | now | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 48.11 M | 47.85 M | -0.54% | -1.2% |
+| `raddbg_server_main.c` | 54.58 M | 54.35 M | -0.42% | -1.1% |
+| `radbin_main.c` | 89.58 M | 83.78 M | -6.5% | -11.5% |
+| `lnk.c` | 106.96 M | 102.88 M | -3.8% | -7.6% |
+| `raddbg_main.c` | 315.53 M | 307.78 M | -2.5% | -3.6% |
+| the five | 614.77 M | 596.64 M | -2.95% | |
+| `sqlite3.c` | 67.35 M | 67.49 M | +0.2% | +0.09% |
+
+The five units' time went from 126.14 ms to 122.62 ms. The lists kept from their second use are 0.83% of it, in a
+sweep of their own (`radbin_main.c` 2.2%, `raddbg_main.c` 0.9%, `lnk.c` 0.4%; the small units 0.1% slower).
+
+A unit of a 750-entry list used the four ways alone runs 3.01 M user cycles where main ran 5.36 M (14.9 M instructions
+for 27.3 M); its spelling use alone 1.70 M for 3.33 M. The test-tape program "X-macro lists the engine reads with
+plans" has each kind of use and each refusal (an argument that is a macro's name, a paste that makes one, a list that
+names itself, variable arguments read by an invocation), with clang's result. A fuzzer of random X-macro lists against
+main's compiler (`lists_fuzz.py`: 4,000 units, half of them written by the path, each with `-w` and without, none
+different) and the program found each of the 11 faults planted in the new code one at a time, the fuzzer nine and the
+program eight.
 
 ## Debug information (#3743)
 
