@@ -314,7 +314,7 @@ static void check_vector_binary(TypeTable* table, const CheckAction* action, Che
     }
     else if (boolean && !bool_allowed)
     {
-        check_action_diagnose(result, CHECK_DIAG_ARITHMETIC_REQUIRED, 0);
+        check_action_diagnose(result, logical ? CHECK_DIAG_INVALID_BINARY_OPERANDS : CHECK_DIAG_ARITHMETIC_REQUIRED, 0);
     }
     else if (result->diagnostic == CHECK_DIAG_NONE)
     {

@@ -78,6 +78,8 @@ static void check_test_vector_actions(CheckTest* test, TypeTable* table)
         { CHECK_OP_BIT_XOR, eb, eb, eb, CHECK_DIAG_NONE },
         { CHECK_OP_EQUAL, eb, eb, eb, CHECK_DIAG_NONE },
         { CHECK_OP_ADD, eb, eb, 0, CHECK_DIAG_ARITHMETIC_REQUIRED },
+        { CHECK_OP_LOGICAL_AND, eb, eb, 0, CHECK_DIAG_INVALID_BINARY_OPERANDS },
+        { CHECK_OP_LOGICAL_OR, ei, eb, 0, CHECK_DIAG_INVALID_BINARY_OPERANDS },
         { CHECK_OP_ADD, ei, es, 0, CHECK_DIAG_INCOMPATIBLE },
         { CHECK_OP_ADD, e3, vi, 0, CHECK_DIAG_INCOMPATIBLE },
     };
