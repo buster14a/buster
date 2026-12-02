@@ -2880,8 +2880,9 @@ static bool check_constant_bind(CheckConstantInput* input, bool type_name)
         else if (valid && kind == PARSE_KIND_IDENTIFIER && role != PARSE_ROLE_MEMBER && role != PARSE_ROLE_TAG && role != PARSE_ROLE_LEAF_RIGHT &&
                  (!input->syntax[index] || role == PARSE_ROLE_SPECIFIER))
         {
-            const bool scoped = input->scoped_names && reader->declared_types[token] != 0;
-            const uint32_t handle = input->cached || scoped ? 0 : check_input_library_binding(reader, name, token);
+            const uint32_t ordered = check_input_ordered_attribute_binding(reader, token);
+            const bool scoped = ordered != BUSTER_CHECK_NONE || (input->scoped_names && reader->declared_types[token] != 0);
+            const uint32_t handle = ordered != BUSTER_CHECK_NONE ? ordered : input->cached || scoped ? 0 : check_input_library_binding(reader, name, token);
             const uint16_t builtin = !input->syntax[index] ? check_constant_integer_builtin(input, token, handle) : CBUILTIN_NONE;
             const bool invoke = !input->syntax[index] && builtin == CBUILTIN_NONE && check_constant_invoke(input, token, handle);
             const TypeId intrinsic = !input->syntax[index] && builtin == CBUILTIN_NONE && !invoke ? check_constant_intrinsic_type(input, token, handle) : 0;
@@ -5228,7 +5229,7 @@ static bool check_constant_raw_type_start(CheckConstantInput* input, uint32_t to
     if (kind == PARSE_KIND_IDENTIFIER)
     {
         const bool scoped = input->scoped_names && reader->declared_types[token] != 0;
-        const uint32_t handle = input->cached || scoped ? 0 : c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[token]);
+        const uint32_t handle = input->cached || scoped ? 0 : check_input_attribute_binding(reader, token);
         const uint32_t declaration = reader->output->declarations[token];
         type = input->cached || scoped ? declaration < parser->tokens.count && reader->declaration_kinds[declaration] == C_BINDING_TYPEDEF :
                handle != 0 && reader->bindings.kind[handle - 1] == C_BINDING_TYPEDEF;
@@ -5375,8 +5376,9 @@ static bool check_constant_raw_bind(CheckConstantInput* input, bool type_name)
                  (parser->tokens.kinds[token - 1] != PARSE_KIND_STRUCT && parser->tokens.kinds[token - 1] != PARSE_KIND_ENUM)))
         {
             const uint32_t name = parser->tokens.names[token];
-            const bool scoped = input->scoped_names && reader->declared_types[token] != 0;
-            const uint32_t handle = input->cached || scoped ? 0 : check_input_library_binding(reader, name, token);
+            const uint32_t ordered = check_input_ordered_attribute_binding(reader, token);
+            const bool scoped = ordered != BUSTER_CHECK_NONE || (input->scoped_names && reader->declared_types[token] != 0);
+            const uint32_t handle = ordered != BUSTER_CHECK_NONE ? ordered : input->cached || scoped ? 0 : check_input_library_binding(reader, name, token);
             const bool type = handle != 0 && reader->bindings.kind[handle - 1] == C_BINDING_TYPEDEF;
             const uint16_t builtin = !input->syntax[index] ? check_constant_integer_builtin(input, token, handle) : CBUILTIN_NONE;
             const bool invoke = !input->syntax[index] && builtin == CBUILTIN_NONE && check_constant_invoke(input, token, handle);
@@ -5396,7 +5398,7 @@ static bool check_constant_raw_bind(CheckConstantInput* input, bool type_name)
             {
                 check_constant_name(input, token);
             }
-            if (valid && !input->cached && builtin == CBUILTIN_NONE && handle != 0)
+            if (valid && !input->cached && builtin == CBUILTIN_NONE && handle != 0 && ordered == BUSTER_CHECK_NONE)
             {
                 valid = check_constant_bind_ordinary(reader, token, handle);
             }

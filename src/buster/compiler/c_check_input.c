@@ -2167,6 +2167,15 @@ union CheckInputMemo
     const CheckInputMemoBlocks* sparse;
 };
 
+typedef struct CheckAttributeBindings CheckAttributeBindings;
+struct CheckAttributeBindings
+{
+    CheckSparsePool* pool;
+    CheckSparseColumn uses;
+    uint32_t first;
+    uint32_t end;
+};
+
 // clang's limit on a unit's typo corrections (-fspell-checking-limit), c_check_typo.c's.
 #define BUSTER_CHECK_TYPO_LIMIT 50
 
@@ -2189,6 +2198,7 @@ struct CheckInputReader
     CheckWarningSet literal_warnings;
     CheckWarningSet source_warning_keys;
     CheckWarningSet variable_sized_records;
+    CheckAttributeBindings* ordered_attribute_bindings;
     // The unions completed so far, the latest first (CheckInputUnionTokens).
     CheckInputUnionTokens* union_tokens;
     // During check_input_deprecated_uses (#147), each token's mark as a marked member's name (CheckInput.marked_members),
@@ -2908,6 +2918,13 @@ static uint32_t check_input_use_point(const CheckInputReader* reader, uint32_t t
 static bool check_input_use_shadowed(const CheckInputReader* reader, uint32_t token, uint32_t handle)
 {
     return handle != 0 && check_input_use_point(reader, token) != token && reader->bindings.declaration[handle - 1] > token;
+}
+
+static inline uint32_t check_input_ordered_attribute_binding(const CheckInputReader* reader, uint32_t token)
+{
+    const CheckAttributeBindings* ordered = reader->ordered_attribute_bindings;
+    return ordered != NULL && token >= ordered->first && token < ordered->end ?
+           check_sparse_get(ordered->uses, token - ordered->first) : BUSTER_CHECK_NONE;
 }
 
 // The bytes of the rare columns' token columns that a bit of CheckInputReader.rare_marks stands for, as a shift: 64, a

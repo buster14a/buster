@@ -1015,6 +1015,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "literal_warnings", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "source_warning_keys", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "variable_sized_records", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "ordered_attribute_bindings", CHECK_ATTESTED_FIELD_NAME },
     { "union_tokens", CHECK_ATTESTED_FIELD_TYPES },
     { "member_marks", CHECK_ATTESTED_FIELD_OWN },
     { "evaluated_members", CHECK_ATTESTED_FIELD_CONSEQUENCE },
