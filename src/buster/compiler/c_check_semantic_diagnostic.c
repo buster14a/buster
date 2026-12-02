@@ -2407,9 +2407,9 @@ static TypeId check_semantic_operand_value_type(const TypeTable* types, const Ch
     return converted != 0 ? converted : check_semantic_value_type(types, type, true);
 }
 
-// A vector converted to its value has lost top-level qualifiers. Retain the first
+// An operand converted to its value has lost top-level qualifiers. Retain the first
 // typedef in its spelling chain that does not reintroduce them.
-static uint32_t check_semantic_vector_value_spelling(const Parser* parser, const CheckInput* input, TypeId type, uint32_t spelling)
+static uint32_t check_semantic_unqualified_typedef_spelling(const Parser* parser, const CheckInput* input, TypeId type, uint32_t spelling)
 {
     uint32_t written = 0;
     uint32_t name = check_input_sugar_declaration(input, parser, spelling, &written);
@@ -2691,8 +2691,8 @@ static String8 check_semantic_conditional_vector_result(const Parser* parser, Pr
     {
         const uint32_t left_spelling = check_semantic_operator_spelling(parser, input, stream, types, first);
         const uint32_t right_spelling = check_semantic_operator_spelling(parser, input, stream, types, second);
-        const uint32_t left_name = left != original_left ? check_semantic_vector_value_spelling(parser, input, left, left_spelling) : left_spelling;
-        const uint32_t right_name = right != original_right ? check_semantic_vector_value_spelling(parser, input, right, right_spelling) : right_spelling;
+        const uint32_t left_name = left != original_left ? check_semantic_unqualified_typedef_spelling(parser, input, left, left_spelling) : left_spelling;
+        const uint32_t right_name = right != original_right ? check_semantic_unqualified_typedef_spelling(parser, input, right, right_spelling) : right_spelling;
         uint32_t written = 0;
         const uint32_t left_declaration = check_input_sugar_declaration(input, parser, left_name, &written);
         const uint32_t right_declaration = check_input_sugar_declaration(input, parser, right_name, &written);
@@ -3665,7 +3665,7 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
         {
             const TypeId vector_result = stream->diagnostic_operands[node];
             const uint32_t written = check_semantic_operator_spelling(parser, input, stream, types, operand);
-            const uint32_t spelling = operand_value_type != operand_type ? check_semantic_vector_value_spelling(parser, input, operand_value_type, written) : written;
+            const uint32_t spelling = operand_value_type != operand_type ? check_semantic_unqualified_typedef_spelling(parser, input, operand_value_type, written) : written;
             const String8 condition = check_driver_warning_type(parser, pp, input, types, spell, scratch, operand_value_type, spelling);
             const String8 vector = check_semantic_conditional_vector_result(parser, pp, input, stream, types, spell, scratch, node, vector_result);
             const char* mismatch = check_vector_count(types, operand_value_type) != check_vector_count(types, vector_result) ?
@@ -3680,7 +3680,7 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                                 !check_action_is_integer(types, check_vector_element(types, operand_value_type));
             const uint32_t written = check_semantic_operator_spelling(parser, input, stream, types, operand);
             const uint32_t spelling = vector && operand_value_type != operand_type ?
-                                      check_semantic_vector_value_spelling(parser, input, operand_value_type, written) : written;
+                                      check_semantic_unqualified_typedef_spelling(parser, input, operand_value_type, written) : written;
             const String8 type = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, operand_value_type, operand,
                                                            spelling);
             result = type.length != 0 ? check_warning_text(scratch, "used type %.*s where %s", (int)type.length, type.pointer,
@@ -3699,9 +3699,9 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
             const uint32_t left_spelling = check_semantic_operator_spelling(parser, input, stream, types, operand);
             const uint32_t right_spelling = check_semantic_operator_spelling(parser, input, stream, types, second);
             const String8 left = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, left_type, operand,
-                                                           left_type != operand_type ? check_semantic_vector_value_spelling(parser, input, left_type, left_spelling) : left_spelling);
+                                                           left_type != operand_type ? check_semantic_unqualified_typedef_spelling(parser, input, left_type, left_spelling) : left_spelling);
             const String8 right = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, right_type, second,
-                                                            right_type != second_type ? check_semantic_vector_value_spelling(parser, input, right_type, right_spelling) : right_spelling);
+                                                            right_type != second_type ? check_semantic_unqualified_typedef_spelling(parser, input, right_type, right_spelling) : right_spelling);
             if (left.length != 0 && right.length != 0)
             {
                 if (left_vector && right_vector)
@@ -3725,13 +3725,27 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
         {
             const uint32_t first = graph->operand1[node];
             const uint32_t second = graph->operand2[node];
-            const String8 left = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch,
-                                                           check_semantic_operand_value_type(types, stream, node, 1, check_stream_type(stream, first)), first,
-                                                           check_semantic_operator_spelling(parser, input, stream, types, first));
-            const String8 right = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch,
-                                                            check_semantic_operand_value_type(types, stream, node, 2, check_stream_type(stream, second)), second,
-                                                            check_semantic_operator_spelling(parser, input, stream, types, second));
-            result = left.length != 0 && right.length != 0 ? check_warning_text(scratch, "incompatible operand types (%.*s and %.*s)",
+            const TypeId left_written = check_stream_type(stream, first);
+            const TypeId right_written = check_stream_type(stream, second);
+            const TypeId left_type = check_semantic_operand_value_type(types, stream, node, 1, left_written);
+            const TypeId right_type = check_semantic_operand_value_type(types, stream, node, 2, right_written);
+            const bool left_vector = check_vector_type(types, left_type);
+            const bool right_vector = check_vector_type(types, right_type);
+            const TypeId vector = left_vector ? left_type : right_type;
+            // A vector common-type check can splat only real values. Clang's non-real operand diagnostic uses the
+            // converted branch types, except that the scalar condition's Boolean-vector rejection takes precedence.
+            const bool nonreal = left_vector != right_vector && !check_vector_real(types, left_vector ? right_type : left_type) &&
+                                 (check_vector_element(types, vector) != BUSTER_TYPE_BOOL || check_vector_type(types, operand_value_type));
+            const uint32_t first_written = check_semantic_operator_spelling(parser, input, stream, types, first);
+            const uint32_t second_written = check_semantic_operator_spelling(parser, input, stream, types, second);
+            const uint32_t left_spelling = nonreal && type_qualifiers(left_written) != type_qualifiers(left_type) ?
+                                           check_semantic_unqualified_typedef_spelling(parser, input, left_type, first_written) : first_written;
+            const uint32_t right_spelling = nonreal && type_qualifiers(right_written) != type_qualifiers(right_type) ?
+                                            check_semantic_unqualified_typedef_spelling(parser, input, right_type, second_written) : second_written;
+            const String8 left = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, left_type, first, left_spelling);
+            const String8 right = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, right_type, second, right_spelling);
+            const char* reason = nonreal ? "cannot convert between vector and non-scalar values" : "incompatible operand types";
+            result = left.length != 0 && right.length != 0 ? check_warning_text(scratch, "%s (%.*s and %.*s)", reason,
                                                                                (int)left.length, left.pointer, (int)right.length, right.pointer) : NULL;
             *location = check_semantic_conditional_question(parser, graph->tokens[node]);
             check_semantic_range(parser, pp, graph->tokens[first], true);
