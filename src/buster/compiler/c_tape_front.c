@@ -3320,9 +3320,45 @@ static const uint8_t front_lazy_bytes[128] __attribute__((aligned(64))) = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0,
 };
 
+// Where a block comment that opens at `at` (its `/*`) ends, the byte past its `*/`, where it closes before its line's
+// newline and holds only printable ASCII bytes and tabs, and no `/*` (clang says something of that, -Wcomment): NULL
+// otherwise. 64 bytes a step (a text's padding is zeros, which end it).
+static const uint8_t* front_lazy_comment_end(const uint8_t* at)
+{
+    const uint8_t* q = at + 2;
+    const uint8_t* result = NULL;
+    bool scanning = true;
+    while (scanning)
+    {
+        const __m512i v0 = _mm512_loadu_si512(q);
+        const __m512i v1 = _mm512_loadu_si512(q + 1);
+        const uint64_t star0 = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('*'));
+        const uint64_t slash0 = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('/'));
+        const uint64_t star1 = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('*'));
+        const uint64_t slash1 = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('/'));
+        const uint64_t printable = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v0, _mm512_set1_epi8(0x20)), _mm512_set1_epi8(0x5f)) | _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('\t'));
+        const uint64_t closes = star0 & slash1;
+        const uint64_t stops = closes | (slash0 & star1) | ~printable;
+        if (stops == 0)
+        {
+            q += 64;
+        }
+        else
+        {
+            const uint32_t at_stop = (uint32_t)_tzcnt_u64(stops);
+            result = ((closes >> at_stop) & 1u) != 0 ? q + at_stop + 2u : NULL;
+            scanning = false;
+        }
+    }
+    return result;
+}
+
 // Where a lazy macro's line ends, from `p`: its first newline that no backslash splices. NULL where a byte before it
 // is none of front_lazy_bytes, a backslash isn't a newline's, or `__VA_` is: 64 bytes a step. (A text's padding is
-// zeros, which end the scan; the loads past a block read into it.)
+// zeros, which end the scan; the loads past a block read into it.) A block comment that closes on the line is passed
+// (front_lazy_comment_end), and the scan goes on after it: a system header's constants have one after their value
+// (glibc's elf.h, 3,102 #defines, and X11's keysymdef.h, 2,105: `#define XK_BackSpace 0xff08 /* Back space */`), and
+// each was read where it stood (#3743).
 static const uint8_t* front_lazy_line_end(const uint8_t* p)
 {
     const __m512i table_low = _mm512_load_si512(front_lazy_bytes);
@@ -3347,9 +3383,16 @@ static const uint8_t* front_lazy_line_end(const uint8_t* p)
         const uint64_t ends = newline & ~((splices << 1) | spliced);
         const uint64_t bad = (~allowed & ~newline & ~backslash) | (backslash & ~before_newline) | va;
         const uint64_t first = _blsmsk_u64(ends);
-        if ((bad & first & ~ends) != 0)
+        const uint64_t stop = bad & first & ~ends;
+        if (stop != 0)
         {
-            scanning = false;
+            // The first byte the line can't have, but a comment's `/*`: the scan goes on past the comment, whose `*/`
+            // no splice stands before.
+            const uint8_t* const at = p + _tzcnt_u64(stop);
+            const uint8_t* const after = at[0] == '/' && at[1] == '*' ? front_lazy_comment_end(at) : NULL;
+            scanning = after != NULL;
+            p = after;
+            spliced = 0;
         }
         else if (ends != 0)
         {

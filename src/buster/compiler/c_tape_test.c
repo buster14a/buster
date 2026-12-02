@@ -1684,6 +1684,21 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
             .expected = 199,
         },
         {
+            // Lines whose block comments close on them, deferred with the comments passed (#3743: glibc's elf.h and
+            // X11's keysymdef.h end most #defines with one): used and unused, a comment before the body, two of them,
+            // an empty one, a function-like macro's, a splice after one, one in the larger header; and read at once, a
+            // comment that holds a `/*` (clang's -Wcomment) and one with a byte past ASCII. clang 23.1 gives 65351 at
+            // -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
+            .name = "a system header's macros whose lines have block comments",
+            .header = "#define EI_MAG0 0 /* File identification byte 0 index */\n#define XK_BackSpace 0xff08 /* Back space, back char */\n"
+                      "#define BEFORE /* first */ 21\n#define TWO_CMT 3 /* a */ /* b */\n#define EMPTY_CMT 4 /**/\n#define F_CMT(x) ((x) + 1) /* f */\n"
+                      "#define NESTED 5 /* a /* b */\n#define AFTER 6 /* c */ \\\n + 1\n#define NONASCII 9 /* caf\xc3\xa9 */\n#define UNUSED_C 7 /* never used */\n",
+            .big_tail = "#define BIG_CMT 8 /* big */\n",
+            .source = "#include <lazy.h>\n#include <lazy_big.h>\nlong run(long v)\n{\n    return EI_MAG0 + XK_BackSpace + BEFORE + TWO_CMT + EMPTY_CMT + F_CMT(v) + NESTED + AFTER + BIG_CMT + NONASCII;\n}\n",
+            .reason = NULL,
+            .expected = 65351,
+        },
+        {
             // A body right after an object-like macro's name: clang's warning (C99 wants white space there), which the
             // line's read at once says, unused as it is.
             .name = "a system header's object-like macro with its body right after its name",
