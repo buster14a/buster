@@ -2621,11 +2621,15 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     // block of 64 bytes, then one of 37 bytes from each of 64 places; what a comment's bytes may hold keeps the way of
     // the events: a splice carries it on to the next line, a `/*` in it opens nothing, a `*/` in it closes nothing, a
     // carriage return ends no line, the text's end ends it; a backslash with a space before its newline is clang's
-    // splice, which the path leaves. In a directive's line too.
-    for (uint32_t step = 0; step < 140u + 64u && started && ok; step += 1)
+    // splice, which the path leaves. In a directive's line too. The comments of 0 to 69 bytes and the 64 places once
+    // more have a function after them, so that the text's end, an event, is in no block of theirs: their blocks are
+    // the runs of plain blocks' (front_lex_plain), the others the general loop's.
+    static const char padding[] = "long pad(long y)\n{\n    return y * 3 + y * 5 + y * 7 + y * 11 + y * 13 + y * 17 + y * 19 + y * 23 + y * 29 + y * 31;\n}\n";
+    for (uint32_t step = 0; step < 140u + 128u && started && ok; step += 1)
     {
         const uint32_t k = step < 140u ? step : 37u;
-        const int indent = step < 140u ? 0 : (int)(step - 140u);
+        const int indent = step < 140u ? 0 : (int)((step - 140u) % 64u);
+        const char* const after = step < 70u || step >= 140u + 64u ? padding : "";
         // (A Doxygen command, quotes, a `#`, a slash, bytes past ASCII: none of them is an event inside a comment.)
         static const char pad_bytes[] = "\\brief a 'quoted\" #x @`$ x/y \xc3\xa9 ";
         static const struct
@@ -2674,12 +2678,12 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             const char* reason = NULL;
             if (s < shape_count)
             {
-                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; %s%s%s\n%s    return y;\n}\n", indent, "", shapes[s].opening, pad, shapes[s].closing, shapes[s].after);
+                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; %s%s%s\n%s    return y;\n}\n%s", indent, "", shapes[s].opening, pad, shapes[s].closing, shapes[s].after, after);
                 expected = 5 + shapes[s].added;
             }
             else if (s < shape_count + directive_count)
             {
-                length = snprintf(text, sizeof(text), "%*s#define ADD 1 //%s%s\n%slong run(long x)\n{\n    return x + ADD;\n}\n", indent, "", pad, directives[s - shape_count].closing, directives[s - shape_count].after);
+                length = snprintf(text, sizeof(text), "%*s#define ADD 1 //%s%s\n%slong run(long x)\n{\n    return x + ADD;\n}\n%s", indent, "", pad, directives[s - shape_count].closing, directives[s - shape_count].after, after);
             }
             else if (s == shape_count + directive_count)
             {
@@ -2688,7 +2692,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             }
             else
             {
-                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; //%s \\ \n    y += 1;\n    return y;\n}\n", indent, "", pad);
+                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; //%s \\ \n    y += 1;\n    return y;\n}\n%s", indent, "", pad, after);
                 reason = "a backslash and its newline apart";
             }
             const char* bail = NULL;
@@ -2709,18 +2713,35 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             const bool passed = reason != NULL ? status == 1 && bail != NULL && strcmp(bail, reason) == 0 : object != NULL && tape_test_call(object, size, "a line comment", 5, expected);
             if (!passed)
             {
-                fprintf(stderr, "test-tape: a line comment of %u bytes %d into its line, its shape %u: the path answered %d (%s)\n", k, indent, s, status, bail != NULL ? bail : "no reason");
+                fprintf(stderr, "test-tape: a line comment of %u bytes %d into its line, its shape %u%s: the path answered %d (%s)\n", k, indent, s, after[0] != 0 ? ", a function after it" : "", status, bail != NULL ? bail : "no reason");
             }
             free(object);
             ok = ok && passed;
         }
+    }
+    // A line comment the general loop opens (a block comment before it in its block is the general loop's) and the
+    // runs of plain blocks go on with, from the block after (#3743): its rest, letters, must be no name. After 0 to 69
+    // bytes of indentation, so that the comment crosses a block's end at every place; a function after it.
+    for (uint32_t k = 0; k < 70u && started && ok; k += 1)
+    {
+        static const char letters[] = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        char text[512];
+        const int length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; /* a */ // %s\n    y += 1;\n    return y;\n}\n%s", (int)k, "", letters, padding);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, text, (uint64_t)length) ? tape_test_objects(&paths, "a line comment the plain blocks go on with", &size) : NULL;
+        const bool passed = object != NULL && tape_test_call(object, size, "a line comment the plain blocks go on with", 5, 6);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: a line comment the general loop opens, after %u bytes of indentation, a run of plain blocks going on with it: the path failed\n", k);
+        }
+        free(object);
+        ok = ok && passed;
     }
     // Digraphs, which the lexer's runs of plain blocks find as front_digraph does (#3743): each of `<:`, `:>`, `<%`,
     // `%>` and `%:` after 0 to 69 bytes of indentation, so that it falls at every place of a block of 64 bytes and
     // across a block's end, is refused; a ':' and a '%' that start none (`?:`, a remainder, a '<' before a space) at
     // the same places are compiled. A function follows, so that the text's end, an event, is in no block of theirs:
     // the general way would find the digraph there.
-    static const char padding[] = "long pad(long y)\n{\n    return y * 3 + y * 5 + y * 7 + y * 11 + y * 13 + y * 17 + y * 19 + y * 23 + y * 29 + y * 31;\n}\n";
     for (uint32_t k = 0; k < 70u && started && ok; k += 1)
     {
         static const char* const digraphs[] = { "<:", ":>", "<%", "%>", "%:" };

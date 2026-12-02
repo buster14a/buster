@@ -1,1 +1,1 @@
-+0.41 #3743: runs of plain blocks lexed in a function of their own (+1.34, counted blocks more), numbers converted eight at a time (-0.92, fewer), the plain loop's places in two stores (-0.01)
++0.89 #3743: runs of plain blocks lexed in a function of their own (+1.34, counted blocks more), numbers converted eight at a time (-0.92, fewer), the plain loop's places in two stores (-0.01), line comments in the plain loop (+0.48, its blocks counted more)

@@ -372,16 +372,22 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   place in a block of the check's 64 bytes) and as the text's last bytes; a
   `??` that starts none, and every such unit where they are not replaced, is
   compiled. The check with pairs across a block's end missed fails it.
-- **Line comments.** The lexer's blocks take a line comment as a mask
-  (#3743); a comment of 0 to 139 bytes, starting at its line's byte
-  `k * 7 % 64`, so that its start and end fall at every place in a block, in
-  each shape the mask must leave to the events: a splice (a backslash before
-  the newline, or before a carriage return and the newline) carries it on to
-  the next line, a `/*` in it opens nothing (`//*` too), a `*/` in it closes
-  nothing, a carriage return before its newline; in `#define`'s line, plain,
-  spliced and with a `/*`; as the text's last bytes with no newline. `run`
-  must give what clang gives, and a backslash with a space before its
-  newline must leave the unit (`a backslash and its newline apart`).
+- **Line comments.** The lexer's blocks take a line comment as a mask (#3743);
+  comments of 0 to 139 bytes from one place in their line, then one of 37
+  bytes from each of 64 places, so that a comment's start and end fall at
+  every place in a block, in each shape the mask must leave to the events: a
+  splice (a backslash before the newline, or before a carriage return and the
+  newline) carries it on to the next line, a `/*` in it opens nothing (`//*`
+  too), a `*/` in it closes nothing, a carriage return before its newline; in
+  `#define`'s line, plain, spliced and with a `/*`; as the text's last bytes
+  with no newline. `run` must give what clang gives, and a backslash with a
+  space before its newline must leave the unit
+  (`a backslash and its newline apart`). The comments of 0 to 69 bytes and the
+  64 starting places run again with a function after them, so that the text's
+  end, an event, is in no block of theirs and the runs of plain blocks
+  (`front_lex_plain`) take them; and a comment the general loop opens (a block
+  comment before it) runs on into a run of plain blocks, after 0 to 69 bytes
+  of indentation, where its rest, letters, must be no name.
 - **Digraphs.** The lexer's runs of plain blocks (#3743) test for them as
   `front_digraph` does: each of `<:`, `:>`, `<%`, `%>` and `%:` after 0 to
   69 bytes of indentation, every place in a block of 64 bytes and across its

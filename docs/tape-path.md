@@ -1357,6 +1357,44 @@ On the 9700X over eight placements against #3958's tree, every object the same b
 
 (the last column is its own sweep against the same tree.) The instructions are 0.2 to 0.6% more.
 
+### Line comments in runs of plain blocks (#3743)
+
+After the fetch's round the general block loop was 18 to 35% of `front_lex_text`'s samples (35% in `metagen_main.c`),
+and most of its blocks in the RAD Debugger's own code held a `//` or started inside one: its code has a comment line
+every few lines (`//-` notes, `////` rules). `front_lex_plain` now takes those blocks too. It masks a block's line
+comments as the general loop does (from each line's first `//` to its newline, and from the block's start where one is
+open) and takes their bytes out of the words, the punctuators and the events; a comment open at a block's end goes to
+the next, and the call takes and gives back the general loop's. A `/*`, a `*/` outside the comments, a splice (a
+backslash with only white space before its newline, or one the block's end may hide) and the text's end, whose zeros a
+comment would hide, stay the general loop's. The general loop calls it for a block with no event before its first `/`,
+and not for one with a `/*`: a call that returns at once costs some 250 instructions, and before that test `sqlite3.c`'s
+10,500 comment openings cost it 1.3%. In `metagen_main.c` the runs now take 81% of the blocks (47% before), 20,140 of
+them with a comment; in `raddbg_main.c` 91% (83%).
+
+On the 9700X over eight placements, ten rounds each, against #3958's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-comments-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 43.47 M | 42.81 M | -1.52% | -1.86% |
+| `raddbg_server_main.c` | 49.33 M | 48.66 M | -1.36% | -1.77% |
+| `radbin_main.c` | 77.55 M | 76.71 M | -1.08% | -1.38% |
+| `lnk.c` | 95.10 M | 94.19 M | -0.96% | -1.25% |
+| `raddbg_main.c` | 265.79 M | 265.26 M | -0.20% | -0.26% |
+| the five | 604.03 M | 601.09 M | -0.49% | |
+| Zydis alone | 72.80 M | 73.46 M | +0.91% | +0.38% |
+| `sqlite3.c` | 66.46 M | 66.33 M | -0.20% | +0.25% |
+
+Zydis's tables, 182,145 plain blocks with no comment, pay some 7 instructions a block for the comments' masks. Two
+forms that spared them measured worse on the five: a comment's bytes given zero codes, so that the masks after them
+needed nothing (-0.22% against #3958's tree: the codes then waited on the comment's mask), and the comment-free blocks
+in the old loop with the commented ones in a second function (-0.37%, `sqlite3.c` +0.51%; Zydis still +0.40%, with
+fewer instructions than before, so part of its cost is not the loop's). test-tape's line comments now run a second
+time with a function after them, so that their blocks are the runs' and not the text end's, and a line comment that
+the general loop opens is carried into a run; a fuzzer of line comments (their events, splices, CR LF, comments at the
+text's end, `//` after any token, division in every spacing) found none of 6,000 units different from #3958's build
+(nor of 18,000 with the other forms), nor did the lexer's two fuzzers of 3,000.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
