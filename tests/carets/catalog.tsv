@@ -214,4 +214,9 @@ typeof-call-count-recovery	typeof-call-count-recovery.c	-	-std=gnu23 -fsyntax-on
 typeof-call-count-recovery-object	typeof-call-count-recovery.c	-	-std=gnu17 -c -o /dev/null -Wall -ferror-limit=0	failed typeof calls retain their diagnosed declarations and prevent object emission
 typeof-call-count-recovery-limit	typeof-call-count-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=2	failed typeof call and independent later call use the original diagnostic order under the error limit
 typeof-call-count-recovery-warning	typeof-call-count-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=0 -fno-caret-diagnostics -DARITY_WARNING_CONTROL	format diagnostics still check an independent operand after a failed typeof
+vla-bound-format	vla-bound-format.c	-	-std=gnu23 -fsyntax-only -Wall -fno-caret-diagnostics	format checking respects variable-length array bounds and nested sizeof contexts
+vla-bound-format-object	vla-bound-format.c	-	-std=gnu17 -c -o /dev/null -Wall -Werror=format -fno-caret-diagnostics	format warning promotion in array subscripts and separate evaluation contexts
+vla-bound-format-quiet	vla-bound-format.c	-	-std=gnu23 -c -o /dev/null -Wall -Werror -DQUIET	direct format calls in variable-length array bounds remain quiet
+vla-bound-format-policies	vla-bound-format.c	-	-std=gnu23 -fsyntax-only -Wformat=2 -DQUIET -DBOUND_POLICIES	bound format arguments retain nonliteral and security warning policy with ranges
+vla-bound-format-recovered	vla-bound-format.c	-	-std=gnu23 -fsyntax-only -Wall -DQUIET -DREJECTED	a recovered variable array bound keeps the later independent lookup errors
 typeof-typedef-recovery-object	typeof-typedef-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	failed typeof typedefs keep first bindings and independent diagnostics in object mode
