@@ -765,6 +765,8 @@ struct CheckInputReport
         uint64_t value;
         // The expression highlighted by a format attribute argument diagnostic.
         CheckInputTokenRange format_argument_range;
+        // The bounded integer operand of a type attribute in a declaration-attribute expression.
+        CheckInputTokenRange attribute_argument_range;
     };
     // The type a message names (CHECK_INPUT_VECTOR_ELEMENT's), and its typedef specifier's declaration
     // (check_input_typedef_spelling), or 0.

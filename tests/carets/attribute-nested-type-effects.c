@@ -1,0 +1,25 @@
+extern int value;
+enum Bounds { TooHigh = 9000000, One = 1 };
+typedef int Integer;
+
+[[gnu::mode((int [[clang::address_space(-1)]])value)]] int negative_cast;
+[[gnu::mode(sizeof(int [[clang::address_space(-1)]]) + missing_after_query)]] int negative_query;
+[[gnu::mode((int [[clang::address_space(-1)]])missing_before_cast + missing_after_cast)]] int unresolved_cast;
+[[gnu::mode(sizeof(Integer [[clang::address_space(TooHigh)]]) + missing_high)]] int too_high;
+[[gnu::mode(sizeof(int [[clang::address_space(value)]]))]] int variable_space;
+[[gnu::mode(sizeof(int [[clang::address_space(missing_space)]]))]] int undeclared_argument;
+[[gnu::mode((int [[clang::address_space(missing_cast_space)]])missing_operand)]] int two_unresolved;
+[[gnu::mode(sizeof(int [[clang::address_space(Integer)]]))]] int typedef_argument;
+[[gnu::mode(sizeof(int [[clang::address_space(One)]]) + missing_after_valid)]] int valid_space;
+[[gnu::mode(sizeof(int [[clang::address_space(2 * One - 3)]]))]] int constant_expression;
+[[gnu::mode(sizeof(int [[clang::address_space(1)]] [[clang::address_space(1)]]))]] int identical;
+[[gnu::mode(sizeof(int [[clang::address_space(1)]] [[clang::address_space(2)]]))]] int conflicting;
+[[gnu::mode(sizeof(int [[gnu::unknown_type_attribute, clang::address_space(-1)]]))]] int warning_before_error;
+[[gnu::mode(sizeof(int [[clang::address_space(-1), gnu::unknown_type_attribute]]))]] int error_before_warning;
+[[gnu::mode(sizeof(float [[clang::ext_vector_type(0)]]))]] int vector_zero;
+[[gnu::mode(sizeof(float [[clang::ext_vector_type(-1)]]))]] int vector_negative;
+[[gnu::mode(sizeof(float [[clang::ext_vector_type(value)]]))]] int vector_nonconstant;
+[[gnu::mode(sizeof(int [[clang::ext_vector_type(4)]]) + missing_vector)]] int valid_vector;
+[[gnu::mode(sizeof(int [[gnu::vector_size(0)]]))]] int vector_ignored;
+int gnu_outer __attribute__((mode((int [[clang::address_space(-1)]])value)));
+int later = undeclared_after_declarations;

@@ -5709,6 +5709,116 @@ static bool check_constant_input_initialize(CheckConstantInput* input, CheckInpu
     return valid;
 }
 
+// The operand reader proves the enclosing type and locates its first attribute list. Only the specifier prefix
+// is needed to form the base that each of those lists will qualify.
+static TypeId check_input_constant_attribute_base(CheckInputReader* reader, uint32_t first, uint32_t end)
+{
+    const uint64_t mark = reader->scratch->length;
+    const uint8_t names = reader->constant_names;
+    CheckConstantFailure* const failure = reader->constant_failure;
+    const uint8_t abi = reader->constant_abi_origin;
+    const CheckNoderefType* const noderef = reader->constant_noderef;
+    const Parser* parser = reader->parser;
+    CheckConstantInput input;
+    reader->constant_failure = NULL;
+    bool valid = check_constant_input_initialize(&input, reader, first, end, false, NULL);
+    input.raw = true;
+    for (uint32_t token = first; valid && token < end; token += 1)
+    {
+        const uint8_t kind = parser->tokens.kinds[token];
+        if (kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM)
+        {
+            const uint32_t past = check_input_memo_get(reader, reader->tag_ends, token);
+            valid = past > token && past <= end;
+            token = valid ? past - 1 : token;
+        }
+        else if (kind == PARSE_KIND_IDENTIFIER)
+        {
+            const uint32_t handle = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[token]);
+            valid = handle != 0 && reader->bindings.kind[handle - 1] == C_BINDING_TYPEDEF &&
+                    check_constant_bind_ordinary(reader, token, handle);
+        }
+    }
+    const TypeId result = valid ? check_constant_type(&input, first, end) : 0;
+    reader->constant_names = names;
+    reader->constant_failure = failure;
+    reader->constant_abi_origin = abi;
+    reader->constant_noderef = noderef;
+    arena_pop_to(reader->scratch, mark);
+    return result;
+}
+
+// Evaluate the already parsed leaf attribute without re-entering the attribute reader. An invalid effect leaves
+// the previous type available to the following attributes and to the enclosing expression.
+static TypeId check_input_constant_attribute_type(CheckInputReader* reader, CheckInputAttribute* attribute, TypeId type, uint32_t completion)
+{
+    const uint64_t mark = reader->scratch->length;
+    const uint8_t names = reader->constant_names;
+    CheckConstantFailure* const failure = reader->constant_failure;
+    const uint8_t abi = reader->constant_abi_origin;
+    const CheckNoderefType* const noderef = reader->constant_noderef;
+    const uint32_t first = attribute->argument_first;
+    const uint32_t end = attribute->argument_end;
+    const Parser* parser = reader->parser;
+    CheckConstantAttributes job = { .parsed = { .records = attribute, .count = 1, .capacity = 1 } };
+    const uint32_t before = reader->output->report_count;
+    const uint32_t warnings = reader->warning_events.count;
+    bool valid = true;
+    if (attribute->schema == CHECK_ATTRIBUTE_INTEGER)
+    {
+        CheckConstantInput input;
+        reader->constant_failure = NULL;
+        valid = check_constant_input_initialize(&input, reader, first, end, false, NULL);
+        input.raw = true;
+        for (uint32_t token = first; valid && token < end; token += 1)
+        {
+            if (parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER)
+            {
+                const uint32_t handle = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[token]);
+                valid = handle != 0 ? reader->bindings.kind[handle - 1] != C_BINDING_TYPEDEF && check_constant_bind_ordinary(reader, token, handle) :
+                        reader->declared_types[token] != 0;
+            }
+        }
+        valid = valid && check_constant_attribute_evaluate(&input, &job);
+    }
+    TypeId result = 0;
+    if (valid && attribute->ignored)
+    {
+        check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_ATTRIBUTE_IGNORED);
+    }
+    else if (valid)
+    {
+        result = check_input_attribute_type(reader, &job.parsed, type, false, false, false);
+    }
+    for (uint32_t index = before; index < reader->output->report_count; index += 1)
+    {
+        CheckInputReport* report = reader->output->reports + index;
+        const CheckInputMessage message = report->message;
+        report->completion = completion;
+        report->suborder = (uint64_t)attribute->first + 1;
+        if (message == CHECK_INPUT_ADDRESS_SPACE_CONSTANT || message == CHECK_INPUT_ADDRESS_SPACE_NEGATIVE ||
+            message == CHECK_INPUT_ADDRESS_SPACE_TOO_HIGH ||
+            (message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail == CHECK_ARGUMENT_ZERO_VECTOR || report->detail == CHECK_ARGUMENT_EXT_VECTOR_INTEGER)))
+        {
+            report->attribute_argument_range = (CheckInputTokenRange){ first, end };
+        }
+    }
+    for (uint32_t index = warnings; index < reader->warning_events.count; index += 1)
+    {
+        CheckWarningEvent* event = reader->warning_events.events + index;
+        event->completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN;
+        event->completion = completion;
+        event->suborder = (uint64_t)attribute->first + 1;
+    }
+    (void)check_input_recover_reports(reader, before);
+    reader->constant_names = names;
+    reader->constant_failure = failure;
+    reader->constant_abi_origin = abi;
+    reader->constant_noderef = noderef;
+    arena_pop_to(reader->scratch, mark);
+    return result != 0 ? result : type;
+}
+
 // The attribute reader has bounded this named type and finished lookup in its flat array bound expressions.
 // The ordinary constant expression and type reducers can read that proof without entering attribute or tag binding.
 static bool check_input_constant_tag_array_operand(CheckInputReader* reader, const CheckInputAttribute* attribute, uint32_t open, uint32_t close)

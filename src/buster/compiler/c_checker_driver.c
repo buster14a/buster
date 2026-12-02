@@ -448,6 +448,7 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
             snprintf(text, capacity, "'type_tag_for_datatype' attribute requires the initializer to be an integer constant expression");
             break;
         case CHECK_ARGUMENT_ZERO_VECTOR: snprintf(text, capacity, "zero vector size"); break;
+        case CHECK_ARGUMENT_NEGATIVE_VECTOR: snprintf(text, capacity, "vector must have non-negative size"); break;
         case CHECK_ARGUMENT_REGPARM_RANGE: snprintf(text, capacity, "'regparm' parameter must be between 0 and 6 inclusive"); break;
         case CHECK_ARGUMENT_OUT_OF_BOUNDS: snprintf(text, capacity, "'%s' attribute parameter %u is out of bounds", parsed, number); break;
         case CHECK_ARGUMENT_SENTINEL_NEGATIVE: snprintf(text, capacity, "'sentinel' parameter 1 less than zero"); break;
@@ -572,6 +573,9 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
         case CHECK_ARGUMENT_VEC_TYPE_HINT: snprintf(text, capacity, "a non-vector or non-vectorizable scalar type is an invalid argument to attribute '%s'", parsed); break;
         case CHECK_ARGUMENT_INCOMPLETE_TYPE: snprintf(text, capacity, "incomplete type %.*s where a complete type is required", (int)literal.length, literal.pointer); break;
         case CHECK_ARGUMENT_EXPECTED_EXPRESSION: snprintf(text, capacity, "expected expression"); break;
+        case CHECK_ARGUMENT_TYPE_NAME_EXPRESSION:
+            snprintf(text, capacity, "unexpected type name '%.*s': expected expression", (int)argument.length, argument.pointer);
+            break;
         case CHECK_ARGUMENT_EXPRESSION_MEMBER_BASE:
             snprintf(text, capacity, "member reference base type %.*s is not a structure or union", (int)literal.length, literal.pointer);
             break;
@@ -1299,6 +1303,16 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
     if (report->message == CHECK_INPUT_UNDECLARED || report->message == CHECK_INPUT_UNDECLARED_CORRECTED)
     {
         pp_diagnostic_range_tokens(pp, source, source);
+    }
+    if (report->message == CHECK_INPUT_ADDRESS_SPACE_CONSTANT || report->message == CHECK_INPUT_ADDRESS_SPACE_NEGATIVE ||
+        report->message == CHECK_INPUT_ADDRESS_SPACE_TOO_HIGH ||
+        (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail == CHECK_ARGUMENT_ZERO_VECTOR || report->detail == CHECK_ARGUMENT_EXT_VECTOR_INTEGER)))
+    {
+        const CheckInputTokenRange argument = report->attribute_argument_range;
+        if (argument.first < argument.end && argument.end <= parser->tokens.count)
+        {
+            pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, argument.first), parse_source_index(&parser->tokens, argument.end - 1));
+        }
     }
     if (report->format_ranges)
     {

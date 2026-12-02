@@ -75,6 +75,8 @@ fixits-pcs-identifier-object	fixits-pcs-identifier.c	-	-std=gnu17 -c -o /dev/nul
 fixits-macros	fixits-macros.c	-	-fsyntax-only	caller spellings and complete macro boundaries are editable
 fixits-gnu-attribute-list	fixits-gnu-attribute-list.c	-	-std=gnu23 -fsyntax-only	GNU attribute list closers preserve insertions and macro notes
 fixits-gnu-attribute-list-object	fixits-gnu-attribute-list.c	-	-std=gnu17 -c -o /dev/null	GNU attribute list recovery also diagnoses later declarations in object mode
+attribute-nested-type-effects	attribute-nested-type-effects.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	known nested type effects finish after their casts and type queries
+attribute-nested-type-effects-valid	attribute-nested-type-effects-valid.c	-	-std=gnu23 -c -o /dev/null	valid nested address spaces and vector widths preserve declaration types
 fixits-clang-attribute-macro	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only	editable direct C23 declaration scopes, grouped names, and macro notes
 fixits-clang-attribute-macro-object	fixits-clang-attribute-macro.c	-	-std=gnu23 -c -o /dev/null	C23 declaration scope fix-its and later errors in object mode
 fixits-clang-attribute-macro-no-carets	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics	C23 declaration scope diagnostics without caret rendering
