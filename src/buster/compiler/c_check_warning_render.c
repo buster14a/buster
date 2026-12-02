@@ -32,6 +32,10 @@ static void check_warning_event_ranges(const Parser* parser, Preprocessor* pp, c
     {
         pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, event->range_begin), parse_source_index(&parser->tokens, event->range_end - 1));
     }
+    if (event->kind == CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES && event->token < event->payload.token && event->payload.token <= count)
+    {
+        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, event->token), parse_source_index(&parser->tokens, event->payload.token - 1));
+    }
     if (event->kind == CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES && event->payload.token < count)
     {
         const uint32_t or_source = parse_source_index(&parser->tokens, event->payload.token);

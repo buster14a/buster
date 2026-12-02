@@ -12377,7 +12377,8 @@ arguments against the function. The checker now gives these as clang does.
   know, at the attribute: its ignored `gcc_diag` kinds are silent), "'X'
   attribute only applies to return values that are pointers" (alloc_size and malloc)
   and "... pointers or references" (alloc_align, and assume_aligned's before
-  its arguments' errors), "'visibility' attribute
+  its arguments' errors, with ranges for the attribute and a written function
+  result), "'visibility' attribute
   ignored" on a typedef, target's strings clang's `checkTargetAttr` doesn't
   take ("unsupported 'F' in the 'target' attribute string; 'target'
   attribute ignored", its unknown CPU and tune CPU, a duplicate `arch=` or
