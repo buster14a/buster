@@ -1494,8 +1494,10 @@ static void check_driver_escape(const Parser* parser, Preprocessor* pp, const Ch
             break;
         case CHECK_ESCAPE_DIAGNOSTIC_HEX_RANGE:
         case CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE:
+            pp_diagnostic_range_offsets(pp, source, offset, diagnostic->length);
             pp_diagnose_output_offset_at(pp, PP_SEVERITY_ERROR, source, offset, publication, "%s escape sequence out of range",
                                          diagnostic->kind == CHECK_ESCAPE_DIAGNOSTIC_HEX_RANGE ? "hex" : "octal");
+            pp_diagnostic_ranges_clear(pp);
             break;
         case CHECK_ESCAPE_DIAGNOSTIC_EMPTY:
             pp_diagnose_output_offset_at(pp, PP_SEVERITY_ERROR, source, offset, publication, "delimited escape sequence cannot be empty");
