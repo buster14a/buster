@@ -687,6 +687,44 @@ replay_result()
         jq -e --slurpfile replay "$work/replayed-values.json" '. == $replay[0]' "$work/claimed-values.json" > /dev/null || return 1
     done < <(jq -r '.metrics[] | select(.status == "complete") | .group' "$record")
 }
+# Read only bounded, explicitly named regular evidence members. The capture
+# manifest and reader verify their content identities before reporting.
+replay_program_quality()
+{
+    local request=$1 destination=$2 member relative size total=0 count=0 controller
+    controller=$(kv "$request" controller)
+    unzip -Z1 "$work/result.zip" > "$destination.entries" || return 1
+    while IFS= read -r member; do
+        case "$member" in program-quality/*/) continue ;; program-quality/*) ;; *) continue ;; esac
+        relative=${member#program-quality/}
+        [[ "$relative" =~ ^[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+){0,2}$ && "/$relative/" != */../* && "/$relative/" != */./* ]] || return 1
+        [ ! -e "$destination/input/$relative" ] || return 1
+        count=$((count + 1))
+        [ "$count" -le 400 ] || return 1
+        mkdir -p "$destination/input/$(dirname "$relative")" || return 1
+        unzip -p "$work/result.zip" "$member" | head -c 8388609 > "$destination/input/$relative" || return 1
+        size=$(stat -c %s "$destination/input/$relative") || return 1
+        total=$((total + size))
+        [ "$size" -le 8388608 ] && [ "$total" -le 67108864 ] || return 1
+    done < "$destination.entries"
+    mkdir -p "$destination/controller" || return 1
+    git -C "$root" archive "$controller" tools/ci/program-quality.sh tools/performance \
+        src/buster/compiler/profile_order.h docs/performance/buster-manifest-v1.schema.json |
+        tar -x -C "$destination/controller" || return 1
+    local status=0
+    PROGRAM_QUALITY_INPUT="$destination/input" PROGRAM_QUALITY_BASE="$(kv "$request" base)" \
+        GITHUB_SHA="$(kv "$request" head)" PROGRAM_QUALITY_REQUESTED=true PROGRAM_QUALITY_ADMITTED=true \
+        PROGRAM_QUALITY_PROFILE=targeted RUNNER_TEMP="$destination" GITHUB_STEP_SUMMARY= \
+        bash "$destination/controller/tools/ci/program-quality.sh" report || status=$?
+    [ "$status" -le 1 ] || return 1
+    jq -er '
+        select(.portfolio == "generated-programs-v1" and .profile == "targeted" and .expected_cases == 5 and
+            (.completed_cases | type == "number" and . >= 0 and . <= 5 and floor == .) and
+            (.verdict == "pass" or .verdict == "regression" or .verdict == "inconclusive" or .verdict == "invalid_incomplete" or .verdict == "not_measured")) |
+        "Generated-program portfolio `generated-programs-v1` (targeted): **\(.verdict)**, \(.completed_cases)/5 cases complete."
+    ' "$destination/program-quality-verdict.json"
+}
+
 report()
 {
     [ "$#" -eq 2 ] || fail 'report requires worker run and attempt'
@@ -729,7 +767,11 @@ report()
     api "repos/$repository/actions/runs/$run/artifacts?per_page=100" > "$work/artifacts.json"
     jq -e '.total_count <= 100' "$work/artifacts.json" > /dev/null || fail 'incomplete result artifact listing'
     : > "$work/rows.md"
-    local group name id metric expected actual
+    local group name id metric expected actual quality_block= quality_summary=
+    if [ -f "$work/plan/program-quality-block.txt" ]; then
+        quality_block=$(cat "$work/plan/program-quality-block.txt")
+        quality_summary='Generated-program portfolio `generated-programs-v1` (targeted): **invalid_incomplete**, 0/5 cases verified.'
+    fi
     while IFS= read -r group; do
         [[ "$group" =~ ^[a-z0-9_-]{1,64}$ ]] || fail 'invalid planned group'
         name="bench-result-$(kv "$request" key)-$group-$attempt"
@@ -760,6 +802,12 @@ report()
             printf '| %s | invalid | — | — | — | Declared coverage mismatch |\n' "$group" >> "$work/rows.md"
             invalid=$((invalid + 1))
             continue
+        fi
+        if [ "$group" = "$quality_block" ]; then
+            local verified_quality
+            if verified_quality=$(replay_program_quality "$request" "$work/program-quality"); then
+                quality_summary=$verified_quality
+            fi
         fi
         if [ "$(jq -r '.status' "$record")" = complete ]; then
             complete=$((complete + 1))
@@ -804,6 +852,7 @@ report()
         printf '| Benchmark / group | Base ms | PR ms | Signed delta | Samples | Variability / coverage |\n'
         printf '| --- | ---: | ---: | ---: | ---: | --- |\n'
         cat "$work/rows.md"
+        if [ -n "$quality_summary" ]; then printf '\n%s\n' "$quality_summary"; fi
         printf '\nRanges are observed minima/maxima, not confidence intervals. Repeated process samples share one build layout. Startup, internal validation/repetitions, and external reference tools are included. Kernel-level numeric output is retained in the raw logs.\n\n'
         printf '[Run and raw evidence artifacts](https://github.com/%s/actions/runs/%s) · [Request](https://github.com/%s/actions/runs/%s). Artifacts retain 90 days; preserve long-lived measurements in buster-performance.\n' "$repository" "$run" "$repository" "$dispatcher"
         footer "$request"

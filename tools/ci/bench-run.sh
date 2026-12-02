@@ -132,6 +132,7 @@ if [ "$inside" = false ]; then
 fi
 
 work=${BENCH_WORK:?}
+program_quality_started=$SECONDS
 [[ "$work" == "${RUNNER_TEMP:-/tmp}/bench-request."* && -x "$work/bench-run" && -d "$work/plan" ]]
 tool="$work/bench-run"
 export BENCH_PLAN_DIR="$work/plan"
@@ -275,6 +276,18 @@ while IFS= read -r group; do
     mv "$output/metrics.tmp" "$output/metrics.json"
     if [ "$status" -ne 0 ]; then exit "$status"; fi
 done < "$output/groups.txt"
+
+if [ -f "$BENCH_PLAN_DIR/program-quality-block.txt" ] && [ "$(cat "$BENCH_PLAN_DIR/program-quality-block.txt")" = "$block" ]; then
+    # The complete comparison retains its existing 18-minute supervisor. Use
+    # only the remaining budget after legacy measurements and before cleanup.
+    remaining=$(( (1080 - (SECONDS - program_quality_started) - 45) * 1000 ))
+    if [ "$remaining" -lt 0 ]; then remaining=0; fi
+    PROGRAM_QUALITY_BASE="$base" GITHUB_SHA="$head" PROGRAM_QUALITY_HEAD_ROOT="$work/head" \
+        PROGRAM_QUALITY_HOST="$(hash < "$output/host.txt")" PROGRAM_QUALITY_REMAINING_MS="$remaining" \
+        PROGRAM_QUALITY_OUTPUT="$output/program-quality" PROGRAM_QUALITY_PROFILE=targeted \
+        "$work/bench-run-observe" "$output/program-quality-strays.txt" -- bash "$control/tools/ci/program-quality.sh" capture \
+        > "$output/program-quality.log" 2>&1 || true
+fi
 
 if [ "$checker" = true ]; then
     export BUSTER_PAIRED_CONTROL_ROOT="$control" BUSTER_PAIRED_HEAD_ROOT="$work/head" BUSTER_PAIRED_COLLECTOR="$base_binary" BUSTER_PAIRED_COLLECTOR_REVISION="$base"

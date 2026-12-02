@@ -77,3 +77,4 @@ vectors	420	c074	Time vector code by both tiers and the base's Tier 1, with the 
 helpers	360	c075	Time the direct forms against their helpers by both tiers
 backend	300	c076	Benchmark the verified Tier 1 optimization passes
 backend	300	c077	Hold sqlite3.c's compile to its instructions' baseline
+programs	360	c078	Capture the generated-program quality portfolio

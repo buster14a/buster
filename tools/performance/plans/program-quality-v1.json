@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "portfolio": "generated-programs-v1",
+  "warmups": 1,
+  "copies": 1,
+  "sessions": 1,
+  "runtime_budget_ppm": 10000,
+  "text_budget_ppm": 10000,
+  "helper_call_budget": 0,
+  "cases": [
+    {"id": "scalar", "layouts": ["forward", "reverse", "middle", "middle-reverse"], "excluded_text_objects": ["driver.o", "padding.o"]},
+    {"id": "vector", "layouts": ["forward", "reverse", "middle", "middle-reverse"], "excluded_text_objects": ["driver.o", "padding.o"]},
+    {"id": "branches", "layouts": ["forward", "reverse", "middle", "middle-reverse"], "excluded_text_objects": ["driver.o", "padding.o"]},
+    {"id": "calls", "layouts": ["forward", "reverse", "middle", "middle-reverse"], "excluded_text_objects": ["driver.o", "padding.o"]},
+    {"id": "helpers", "layouts": ["forward", "reverse", "middle", "middle-reverse"], "excluded_text_objects": ["driver.o", "padding.o"]},
+    {"id": "lua", "layouts": ["forward", "reverse", "middle", "middle-reverse"], "excluded_text_objects": ["padding.o"]},
+    {"id": "sqlite", "layouts": ["fixed"], "excluded_text_objects": ["driver.o"]}
+  ],
+  "profiles": {
+    "targeted": {"cases": ["scalar", "vector", "branches", "calls", "helpers"], "rounds": 3, "budget_ms": 120000},
+    "nightly": {"cases": ["scalar", "vector", "branches", "calls", "helpers", "lua", "sqlite"], "rounds": 5, "budget_ms": 600000}
+  }
+}

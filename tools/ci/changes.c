@@ -1388,6 +1388,18 @@ static ChangesResult changes_decide(const ChangesInput* input)
         {
             result.modules[i] = changes_files_match("src/buster/compiler/", changes_modules[i].sources, "\\.c", &measured);
         }
+        // The generated-program portfolio's capture glue owns its exact external
+        // harness pin. Changing that pin or its frozen plan selects the affected
+        // native qualification, as changing the existing measurement steps does.
+        const bool program_quality = list_contains(files, text_c("tools/ci/program-quality.sh")) ||
+                                     list_contains(files, text_c("tools/performance/programs.c")) ||
+                                     list_contains(files, text_c("tools/performance/plans/program-quality-v1.json"));
+        if (program_quality)
+        {
+            changes_set_gate(&result, text_c("tier1_programs"));
+            changes_set_gate(&result, text_c("helpers"));
+            result.fixed[CHANGES_PERFORMANCE] = true;
+        }
         // The steps of the workflow that the merge changes or adds, and the commands they run. A changed step gated on
         // an output runs, so that its own pull request runs what it changed.
         ChangesSteps base = changes_split_steps(input->base_workflow);
@@ -1916,6 +1928,24 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "the helpers' measurement: its harness",
         .files = "src/buster/compiler/helpers_measure.c",
         .outputs_true = "code helpers",
+    },
+    {
+        .name = "the generated-program capture owns its exact harness pin",
+        .files = "tools/ci/program-quality.sh",
+        .outputs_true = "code performance tier1_programs helpers",
+        .outputs_false = "checker",
+    },
+    {
+        .name = "the generated-program sampling plan selects its qualification",
+        .files = "tools/performance/plans/program-quality-v1.json",
+        .outputs_true = "code performance tier1_programs helpers",
+        .outputs_false = "checker",
+    },
+    {
+        .name = "the generated-program reader selects its qualification",
+        .files = "tools/performance/programs.c",
+        .outputs_true = "code performance tier1_programs helpers",
+        .outputs_false = "checker",
     },
     {
         .name = "the asm statements' plans alone run the helpers' measurement",
@@ -3356,7 +3386,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(execution, "              bash tools/ci/campaign.sh finish \"$BUSTER_CAMPAIGN_BLOCK\" \"$BUSTER_CAMPAIGN_OUTCOMES\"\n") != NULL;
     valid = valid && strstr(execution, "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n") != NULL;
     valid = valid && strstr(coverage, "    runs-on: ubuntu-26.04\n") != NULL;
-    valid = valid && strstr(coverage, "    needs: [evidence, benchmark-prepare, benchmark-blocks]\n") != NULL;
+    valid = valid && strstr(coverage, "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n") != NULL;
     valid = valid && strstr(coverage, "          pattern: campaign-*\n") != NULL;
     valid = valid && strstr(coverage, "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n") != NULL;
     valid = valid && strstr(text_terminated(workflow), "          RECORD_HARDWARE_PROTOCOL: campaign\n") != NULL;
@@ -3441,7 +3471,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 77 && assigned == cases && groups.count == 10;
+    valid = valid && cases == 78 && assigned == cases && groups.count == 10;
     return valid;
 }
 
@@ -3467,7 +3497,7 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: |\n          # Pin to one permitted CPU", "        shell: bash\n        run: |\n          # Pin to one permitted CPU" },
         { "        id: campaign_finish\n        if: always()\n", "        id: campaign_finish\n        if: success()\n" },
         { "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n", "          if true; then\n" },
-        { "    needs: [evidence, benchmark-prepare, benchmark-blocks]\n", "    needs: [evidence, benchmark-prepare]\n" },
+        { "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n", "    needs: [changes, evidence, benchmark-prepare]\n" },
         { "          pattern: campaign-*\n", "          pattern: campaign-*-${{ github.run_attempt }}\n" },
         { "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n", "        run: true\n" },
         { "          RECORD_HARDWARE_PROTOCOL: campaign\n", "          RECORD_HARDWARE_PROTOCOL: single\n" },

@@ -1051,7 +1051,7 @@ repository's retired `docs/measurements` path.
 ## Requested and nightly paired checker reports
 
 Native campaigns now use the [bounded, resumable block protocol](../ci-campaigns.md)
-(#2036). Its guide documents the `campaign` C command, fixed 77-case inventory,
+(#2036). Its guide documents the `campaign` C command, fixed case inventory,
 immutable preparation, budgets, cancellation, artifacts and offline replay.
 The hardware preparation runs native correctness once; separate measurement
 jobs release the existing runner-hook lock between complete blocks. The
@@ -1110,3 +1110,23 @@ their content identities. Target baking is deferred to a qualified CPU and
 reported separately. Cross-host equivalence and actual lock savings remain a
 reviewed rollout gate. See [the complete bundle contract](../ci-builds.md#immutable-hosted-zen-5-bundles-2035)
 for the artifact layout, verification, capabilities and qualification fixtures.
+## Generated-program quality portfolio (#2039)
+
+An admitted nightly snapshot or explicit full comparison with a pinned base
+requests the seven-case nightly profile. Selected backlog comparisons and
+`/bench compare` requests that include `tier1_programs` or `helpers` request
+the five-case targeted profile. Program-only comparisons can prepare a base
+compiler independently of the checker placements. The existing Lua, SQLite,
+vector-row and helper measurements remain in their current groups.
+
+The native producer seals validated output, retained objects, linked binaries,
+link orders and measurements. The hosted reader verifies the exact request and
+reports compiler latency, generated-program runtime, code size and code quality
+separately. A skipped or exhausted capture and unsupported or incompatible
+cases stay visible in the selected profile's denominator. The report gives the
+number of independent relative layouts for each result.
+
+Native CI uses up to 120 seconds of remaining capture time within the existing
+nightly block or request limit. That figure is a ceiling. Completion time and
+coverage are measured in each attempt. See the [portfolio guide](../performance/program-quality.md)
+for workloads, artifacts and the forced atomic-access helper control.

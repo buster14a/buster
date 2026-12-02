@@ -347,6 +347,7 @@ jobs:
           bash tests/ci/rerun.sh
           bash tests/ci/feedback.sh
           bash tests/ci/compare-sqlite-objects.sh
+          bash tests/ci/program-quality.sh
           bash tests/ci/compile-count.sh
           # The hosted inputs' acquisition and installation failure fixtures, which prepare-hosted-tools runs before the
           # rows on other events (#2658).
@@ -566,6 +567,7 @@ jobs:
       BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}
       BUSTER_HOST_ARCH: znver5
       PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PROGRAM_QUALITY_BASE: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
       # Nothing here reads the executable's debug information (docs/commands/build.md); the inventory's own build.sh
       # calls share the build's tree.
       BUSTER_DEBUG_INFO: '0'
@@ -784,9 +786,9 @@ jobs:
         # The required PR-base compiler and checker placements are prepared here too (#1662). One physical-core
         # budget covers both revisions and the oracle; every process finishes before measurements. See docs/ci-builds.md.
         env:
-          AB_BASE_SHA: ${{ env.PAIRED_BASE || github.event.pull_request.base.sha }}
+          AB_BASE_SHA: ${{ env.PAIRED_BASE || env.PROGRAM_QUALITY_BASE || github.event.pull_request.base.sha }}
           AB_CHECKER: ${{ env.PAIRED_BASE != '' || (github.event_name == 'pull_request' && needs.changes.outputs.checker != 'false') }}
-          AB_TIER1: ${{ github.event_name == 'pull_request' && needs.changes.outputs.tier1_programs != 'false' }}
+          AB_TIER1: ${{ env.PROGRAM_QUALITY_BASE != '' || (github.event_name == 'pull_request' && needs.changes.outputs.tier1_programs != 'false') }}
         shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/build-benchmarks.sh
 
@@ -914,6 +916,8 @@ jobs:
       BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}
       PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
       MEASURE: ${{ needs.changes.outputs.measure || 'all' }}
+      PROGRAM_QUALITY_BASE: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PROGRAM_QUALITY_PROFILE: ${{ (inputs.purpose == 'snapshot' || inputs.purpose == 'full') && 'nightly' || 'targeted' }}
     steps:
       - name: Verify benchmark host
         # The operating system, the architecture and the CPU model, and nothing more: in the 9700X job the window's
@@ -2436,6 +2440,16 @@ jobs:
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler measure-tier1-programs --check-code-size --runs 11 "${compiles[@]}" --clang clang --tcc "$tcc" --sqlite "$sqlite" --speedtest "$inputs" --lua "$inputs/lua-5.4.8/src" --scripts "$scripts" --directory /tmp
 
+      - name: Capture the generated-program quality portfolio
+        id: c078
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'programs' && (env.PROGRAM_QUALITY_BASE != '') }}
+        timeout-minutes: 3
+        env:
+          BUSTER_CAMPAIGN_CASE: c078
+          PROGRAM_QUALITY_HOST: ${{ steps.host.outputs.host }}
+        shell: bash tools/ci/campaign-step.sh {0}
+        run: bash tools/ci/program-quality.sh capture
+
       - name: Time vector code by both tiers and the base's Tier 1, with the moves around Tier 1's machine rows
         id: c074
         # #1283: test-checker-driver's machine rows' unit, a lexer's byte scan and the compiler's own lexer (on
@@ -2559,7 +2573,7 @@ jobs:
     # This hosted aggregate preserves the coverage interface. It never acquires the machine;
     # only a verified exact set of complete block receipts can make it succeed.
     name: Native tests and benchmarks on Benchpress (Ryzen 7 9700X)
-    needs: [evidence, benchmark-prepare, benchmark-blocks]
+    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]
     if: ${{ always() && needs.evidence.outputs.hardware == 'admit' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -2572,6 +2586,8 @@ jobs:
       BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
       BUSTER_CAMPAIGN_PREPARE_RESULT: ${{ needs.benchmark-prepare.result }}
       BUSTER_CAMPAIGN_BLOCKS_RESULT: ${{ needs.benchmark-blocks.result }}
+      PROGRAM_QUALITY_BASE: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PROGRAM_QUALITY_PROFILE: ${{ (inputs.purpose == 'snapshot' || inputs.purpose == 'full') && 'nightly' || 'targeted' }}
     steps:
       - name: Check out the campaign verifier
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -2589,6 +2605,23 @@ jobs:
       - name: Verify complete campaign coverage on the hosted runner
         id: campaign_collect
         run: bash tools/ci/campaign.sh collect "$RUNNER_TEMP/campaign-evidence"
+
+      - name: Report generated-program quality coverage
+        if: ${{ always() && env.PROGRAM_QUALITY_BASE != '' }}
+        env:
+          PROGRAM_QUALITY_REQUESTED: 'true'
+          PROGRAM_QUALITY_ADMITTED: 'true'
+          PROGRAM_QUALITY_INPUT: ${{ steps.campaign_collect.outputs.program_quality }}
+        run: bash tools/ci/program-quality.sh report
+        continue-on-error: true
+
+      - name: Retain the generated-program quality verdict
+        if: ${{ always() && env.PROGRAM_QUALITY_BASE != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: program-quality-verdict-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/program-quality-verdict.json
+          if-no-files-found: warn
 
       - name: Retain the campaign coverage and overhead report
         if: always()

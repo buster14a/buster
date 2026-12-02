@@ -30,6 +30,13 @@ grep -F 'Hold-sqlite3-c-s-compile-to-its-instructions-baseline' "$work/full/plan
 for script in "$work/full/"*.sh; do bash -n "$script"; done
 ! grep -R -F '${{' "$work/full" > /dev/null
 ! grep -R -F /var/lib/buster-9700x/corpora "$work/full" > /dev/null
+test ! -e "$work/full/program-quality-block.txt"
+printf 'measure=,\nchecker=false\ntier1_programs=true\nhelpers=true\n' > "$work/program-selection"
+"$work/bench-run" plan --mode compare --selection "$work/program-selection" --workflow "$root/.github/workflows/9700x.yml" \
+    --directory "$work/program" > /dev/null
+quality_block=$(cat "$work/program/program-quality-block.txt")
+grep -Fx "$quality_block"$'\ttier1_programs' "$work/program/blocks.tsv" > /dev/null
+! grep -R -F 'program-quality.sh capture' "$work/program" > /dev/null
 before=$(sha256sum "$work/full/plan.tsv")
 if "$work/bench-run" plan --mode full --selection "$work/selection" --workflow "$root/.github/workflows/9700x.yml" \
     --directory "$work/full" > /dev/null 2>&1; then echo 'overwrote a prepared plan' >&2; exit 1; fi

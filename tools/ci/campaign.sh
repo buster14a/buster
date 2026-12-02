@@ -177,10 +177,10 @@ prepare-tree)
     recipe=$(git ls-tree -rz HEAD -- tools/ci tools/performance .github/workflows/9700x.yml | hash)
     config=$(bash tools/ci/build-benchmarks.sh config-id "$source")
     jq -S -n --arg request "$key" --arg source "$source" --arg base "${PAIRED_BASE:-}" \
-        --arg purpose "${BUSTER_CAMPAIGN_PURPOSE:-full}" --arg snapshot "${BUSTER_CAMPAIGN_SNAPSHOT:-}" \
+        --arg program_base "${PROGRAM_QUALITY_BASE:-}" --arg purpose "${BUSTER_CAMPAIGN_PURPOSE:-full}" --arg snapshot "${BUSTER_CAMPAIGN_SNAPSHOT:-}" \
         --arg measure "${MEASURE:-all}" --arg recipe "$recipe" --arg config "$config" \
         --argjson selector "$selector" --arg native_mode "$native_mode" --arg cycle "$cycle" \
-        '{version:1,request:$request,source:$source,base:$base,purpose:$purpose,snapshot:$snapshot,
+        '{version:1,request:$request,source:$source,base:$base,program_base:$program_base,purpose:$purpose,snapshot:$snapshot,
           measure:$measure,recipe:$recipe,config:$config,selector:$selector,native_mode:$native_mode,cycle:$cycle,
           host_arch:"znver5",debug_info:"0"}' > "$directory/specification.tmp"
     publish "$directory/specification.tmp" "$directory/specification.json"
@@ -438,6 +438,19 @@ collect)
         "$report/paired" report "$controller/tools/performance/plans/checker-sqlite.json" \
             "$job_temp/paired-checker/manifest.bmf.json" > "$report/paired.json"
         output paired true
+    fi
+    if [ -n "${PROGRAM_QUALITY_BASE:-}" ] &&
+        attempt=$(jq -er '.blocks[] | select(.id=="programs" and .status=="complete") | .attempt' "$report/report.json") &&
+        [[ "$attempt" =~ ^[0-9]+-[0-9]+$ ]] &&
+        artifact=$(latest_artifact "$evidence" campaign-block-programs-); then
+        raw="$artifact/raw/$attempt/program-quality"
+        log="$report/state/blocks/programs/attempts/$attempt/c078.log"
+        if [ -f "$raw/capture/manifest.bmf.json" ] && [ -f "$log" ] && [ "$(grep -c '^BUSTER_PROGRAM_QUALITY_RESOURCE ' "$log")" -eq 1 ]; then
+            read -r tag manifest_digest < <(grep '^BUSTER_PROGRAM_QUALITY_RESOURCE ' "$log")
+            if [ "$(hash < "$raw/capture/manifest.bmf.json")" = "$manifest_digest" ]; then
+                output program_quality "$raw"
+            fi
+        fi
     fi
     test "$complete" = true
     ;;

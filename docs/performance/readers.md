@@ -149,6 +149,13 @@ integration identities, applies the family correction across sentinels, retains
 all fixed trial slots and costs, and reports false-alert/detection uncertainty.
 It enables no check and establishes no native acceptance. See the
 [integration-canary decision and input contract](integration-canary.md).
+The same build also provides `programs report`, which applies this runtime
+reader to the [generated-program portfolio](program-quality.md). Its additional
+checks bind each executable to its independent semantic oracle, retained
+objects and verified relative layouts. Compile latency, deterministic generated
+code size, helper calls and diagnostic frame/spill counts stay separate from
+runtime uncertainty; incomplete or incompatible coverage cannot qualify a
+portfolio. `build/performance/programs --self-test` exercises that contract.
 
 ```sh
 build/performance/paired --self-test
