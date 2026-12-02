@@ -1301,10 +1301,6 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
     {
         pp_diagnostic_range_tokens(pp, source, source);
     }
-    if (report->message == CHECK_INPUT_RECOVERED_SUBSCRIPT && report->token + 1 < report->detail && report->detail < parser->tokens.count)
-    {
-        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, report->token + 1), parse_source_index(&parser->tokens, report->detail - 1));
-    }
     if (report->format_ranges)
     {
         const CheckInputTokenRange parameter = report->format_parameter_range;
@@ -1323,6 +1319,10 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
                 pp_diagnostic_fixit_tokens(pp, first, last, check_warning_text(scratch, "%u", report->format_index_fixit - 1));
             }
         }
+    }
+    if (report->message == CHECK_INPUT_RECOVERED_SUBSCRIPT && report->token + 1 < report->detail && report->detail < parser->tokens.count)
+    {
+        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, report->token + 1), parse_source_index(&parser->tokens, report->detail - 1));
     }
 }
 
