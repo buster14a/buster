@@ -327,6 +327,7 @@ cp "$scratch/ordinary/verification.tsv" "$scratch/bundle.verification.tsv"
 cp "$scratch/ordinary/producer-records/"* "$scratch/bundle/records/"
 cat > "$scratch/bundle/head/build/compiler" <<'COMPILER'
 #!/usr/bin/env bash
+test "${BUSTER_EXIT_HELPER:-}" = 0 || exit 99
 trap '' TERM INT HUP
 printf '%s\n' "$$" > "$BUSTER_FIXTURE_PID"
 bash -c 'trap "" TERM INT HUP; printf "%s\n" "$$" > "$BUSTER_FIXTURE_CHILD_PID"; exec sleep 45' &
@@ -335,7 +336,7 @@ COMPILER
 chmod +x "$scratch/bundle/head/build/compiler"
 : > "$scratch/github-output"
 PATH="$scratch/bin:$PATH" RUNNER_TEMP="$scratch/runner" BUSTER_COMPILER=unused BUSTER_BENCHMARK_BUILDS=unused \
-    BUSTER_FIXTURE_CC="$real_cc" BUSTER_FIXTURE_PID="$scratch/target.pid" BUSTER_FIXTURE_CHILD_PID="$scratch/descendant.pid" \
+    BUSTER_EXIT_HELPER=1 BUSTER_FIXTURE_CC="$real_cc" BUSTER_FIXTURE_PID="$scratch/target.pid" BUSTER_FIXTURE_CHILD_PID="$scratch/descendant.pid" \
     BUSTER_FIXTURE_BUDGET="$scratch/budget-fixture.c" GITHUB_OUTPUT="$scratch/github-output" \
     bash "$script" capture "$scratch/bundle" "$scratch/cancelled" > "$scratch/cancelled.log" 2>&1 &
 child=$!

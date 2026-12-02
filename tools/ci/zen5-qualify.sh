@@ -260,6 +260,9 @@ supervise()
     set -m
     "$work/build-budget" single bash -c '
         prefix=$1; seconds=$2; shift 2
+        # A compiler can leave its address-space teardown to an exit helper.
+        # Keep teardown in the process for this supervised behavioral capture.
+        export BUSTER_EXIT_HELPER=0
         exec timeout --kill-after=5s "${seconds}s" "$@" > "$prefix.stdout" 2> "$prefix.stderr"
     ' bash "$prefix" "$seconds" "$@" > "$prefix.supervisor.log" 2>&1 &
     child=$!
