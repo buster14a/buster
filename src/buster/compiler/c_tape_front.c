@@ -2750,8 +2750,10 @@ static bool front_body_reserve(TapeFront* F, uint32_t extra)
     return ok;
 }
 
-// A macro's record for `id`, defined: the slot says what the lexer emits for the name from now on.
-static uint32_t front_macro_add(TapeFront* F, uint32_t id, const FrontMacro* macro)
+// A macro's record for `id`, defined: the slot says what the lexer emits for the name from now on. Inlined, so that the
+// record is written where it stands: copied from the caller's struct, its 32-byte loads waited on the struct's own
+// narrower stores (88% of the function's cycles in a unit of system headers, #3743).
+static inline __attribute__((always_inline)) uint32_t front_macro_add(TapeFront* F, uint32_t id, const FrontMacro* macro)
 {
     uint32_t index = 0;
     const uint32_t ids = F->tape->idents.count + 1u;
@@ -3348,6 +3350,23 @@ static const uint8_t* front_lazy_line_end(const uint8_t* p)
     return result;
 }
 
+// Where the name at `q` ends: its first byte that is no ASCII letter, digit or underscore, 64 bytes a step (a text's
+// padding ends it).
+static const uint8_t* front_name_end(const uint8_t* q)
+{
+    bool scanning = true;
+    while (scanning)
+    {
+        const __m512i v = _mm512_loadu_si512(q);
+        const __mmask64 letter = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(26));
+        const __mmask64 digit = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
+        const uint64_t stops = ~(uint64_t)(letter | digit | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_')));
+        scanning = stops == 0;
+        q += scanning ? 64u : (uint32_t)_tzcnt_u64(stops);
+    }
+    return q;
+}
+
 static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
 {
     // Only a system header's: there most macros are never used, while a user's file uses most of its own, and each of
@@ -3363,10 +3382,7 @@ static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
     }
     const uint8_t* const name = q;
     ok = ok && ((uint8_t)((*q | 0x20u) - 'a') < 26u || *q == '_');
-    while (ok && ((uint8_t)((*q | 0x20u) - 'a') < 26u || *q == '_' || front_is_digit(*q)))
-    {
-        q += 1;
-    }
+    q = ok ? front_name_end(q) : q;
     const uint32_t name_length = (uint32_t)(q - name);
     const bool function = *q == '(';
     ok = ok && (function || *q == ' ' || *q == '\t' || *q == '\n');
@@ -5175,11 +5191,12 @@ static FrontDirective front_directive_name(const uint8_t* at, const uint8_t** af
         q += 1;
     }
     const uint8_t* const word = q;
-    while ((*q >= 'a' && *q <= 'z') || *q == '_')
-    {
-        q += 1;
-    }
-    const uint32_t length = (uint32_t)(q - word);
+    // The name's lowercase letters and underscores, 16 bytes at once (a longer run is no directive's name, and a text's
+    // padding is past its end).
+    const __m128i v = _mm_loadu_si128((const __m128i*)word);
+    const uint32_t named = (uint32_t)(_mm_cmplt_epu8_mask(_mm_sub_epi8(v, _mm_set1_epi8('a')), _mm_set1_epi8(26)) | _mm_cmpeq_epi8_mask(v, _mm_set1_epi8('_')));
+    const uint32_t length = (uint32_t)_tzcnt_u32(~named);
+    q = word + length;
     FrontDirective directive = FRONT_DIRECTIVE_OTHER;
     // A name is the whole word: `#ifdefx` is no directive the front knows.
     const bool whole = !((*q >= 'A' && *q <= 'Z') || front_is_digit(*q) || *q == '$');

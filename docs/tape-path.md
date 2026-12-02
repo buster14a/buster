@@ -620,6 +620,24 @@ every object the same bytes:
 | the five | 629.31 M | 624.17 M | -0.8% |
 | `sqlite3.c` | 68.86 M | 68.42 M | -0.6% |
 
+**Names scanned at once.** A lazy `#define`'s name was scanned a byte at a time by compares, a quarter of
+`front_segment`'s cycles in `metagen_main.c`, and so was a directive's name, each loop ending on a mispredicted
+branch. A `#define`'s name is now found 64 bytes a step (`front_name_end`), and a
+directive's name by one 16-byte compare (a longer run of lowercase letters is no directive's name). `front_macro_add`
+is inlined, so that a macro's record is written where it stands rather than copied from the caller's struct: the copy's
+load had 88% of the function's cycles, but the inlining alone is worth only 0.14% of the five units. Against the commit
+before, eight placements, with 1.6% to 4.5% fewer mispredicted branches:
+
+| user cycles | before | after | |
+| --- | ---: | ---: | ---: |
+| `metagen_main.c` | 49.12 M | 48.42 M | -1.4% |
+| `raddbg_server_main.c` | 56.22 M | 55.08 M | -2.0% |
+| `radbin_main.c` | 91.02 M | 90.25 M | -0.8% |
+| `lnk.c` | 108.64 M | 107.86 M | -0.7% |
+| `raddbg_main.c` | 318.50 M | 316.53 M | -0.6% |
+| the five | 623.50 M | 618.14 M | -0.9% |
+| `sqlite3.c` | 68.08 M | 67.83 M | -0.4% |
+
 The record is [tape-rad-directives-3743-2026-12-02](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-directives-3743-2026-12-02).
 
 ### The identifier table's hash and growth (#3743)
