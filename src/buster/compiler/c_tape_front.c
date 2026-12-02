@@ -468,6 +468,8 @@ struct TapeFront
     FrontFileInfo* infos;
     uint32_t info_count;
     uint32_t info_capacity;
+    uint32_t* info_paths;       // the infos' indexes plus one by their paths' hashes (0: none), probed in turn
+    uint32_t info_path_capacity; // a power of two, at least twice info_count
     uint8_t* names;            // paths and include names
     uint32_t names_used;
     uint32_t names_capacity;
@@ -6374,17 +6376,76 @@ static uint32_t front_name_add(TapeFront* F, const uint8_t* bytes, uint32_t leng
     return offset;
 }
 
+static uint32_t front_path_hash(const uint8_t* path, uint32_t length)
+{
+    uint64_t hash = _mm_crc32_u64(0x9e3779b9u, length);
+    uint32_t i = 0;
+    for (; i + 8u <= length; i += 8)
+    {
+        uint64_t word;
+        memcpy(&word, path + i, 8);
+        hash = _mm_crc32_u64(hash, word);
+    }
+    for (; i < length; i += 1)
+    {
+        hash = _mm_crc32_u8((uint32_t)hash, path[i]);
+    }
+    return (uint32_t)hash;
+}
+
+// The info of a path the unit has read, by its hash: an include's search asks before each directory's open, and a
+// scan of every info, a memcmp where the lengths matched, was a percent of a unit of system headers (#3743).
 static uint32_t front_info_find(const TapeFront* F, const uint8_t* path, uint32_t length)
 {
     uint32_t found = UINT32_MAX;
-    for (uint32_t i = 0; i < F->info_count && found == UINT32_MAX; i += 1)
+    const uint32_t mask = F->info_path_capacity - 1u;
+    uint32_t at = front_path_hash(path, length) & mask;
+    while (found == UINT32_MAX && F->info_paths[at] != 0)
     {
+        const uint32_t i = F->info_paths[at] - 1u;
         if (F->infos[i].path_length == length && memcmp(F->names + F->infos[i].path, path, length) == 0)
         {
             found = i;
         }
+        at = (at + 1u) & mask;
     }
     return found;
+}
+
+// An info's path into the table (front_info_find), which doubles first where it would be more than half full.
+static bool front_info_hashed(TapeFront* F, uint32_t index)
+{
+    bool ok = true;
+    if ((F->info_count + 1u) * 2u > F->info_path_capacity)
+    {
+        const uint32_t capacity = F->info_path_capacity * 2u;
+        uint32_t* const grown = (uint32_t*)front_heap(F, (uint64_t)capacity * 4u, 64);
+        ok = grown != NULL;
+        for (uint32_t i = 0; ok && i < index; i += 1)
+        {
+            uint32_t at = front_path_hash(F->names + F->infos[i].path, F->infos[i].path_length) & (capacity - 1u);
+            while (grown[at] != 0)
+            {
+                at = (at + 1u) & (capacity - 1u);
+            }
+            grown[at] = i + 1u;
+        }
+        if (ok)
+        {
+            F->info_paths = grown;
+            F->info_path_capacity = capacity;
+        }
+    }
+    if (ok)
+    {
+        uint32_t at = front_path_hash(F->names + F->infos[index].path, F->infos[index].path_length) & (F->info_path_capacity - 1u);
+        while (F->info_paths[at] != 0)
+        {
+            at = (at + 1u) & (F->info_path_capacity - 1u);
+        }
+        F->info_paths[at] = index + 1u;
+    }
+    return ok;
 }
 
 static uint32_t front_info_add(TapeFront* F, const uint8_t* path, uint32_t length, uint32_t directory, uint32_t name_offset, bool system)
@@ -6401,6 +6462,7 @@ static uint32_t front_info_add(TapeFront* F, const uint8_t* path, uint32_t lengt
         F->infos[index].directory = directory;
         F->infos[index].name_offset = name_offset;
         F->infos[index].system = system ? 1 : 0;
+        (void)front_info_hashed(F, index); // (a heap that is spent has said so)
     }
     return index;
 }
@@ -8305,10 +8367,12 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
         F->segment_target = BUSTER_FRONT_SEGMENT_TOKENS;
         F->include_capacity = 512;
         F->includes = (FrontIncludeEntry*)front_heap(F, (uint64_t)F->include_capacity * sizeof(FrontIncludeEntry), 64);
+        F->info_path_capacity = 1024;
+        F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
         F->names_used = 1;
         // The tables' first sizes, by the main file's: a unit of sqlite3.c's size fills them once, without a move.
         const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
-        ok = F->includes != NULL && front_sink_init(F, &F->raw, BUSTER_FRONT_SEGMENT_TOKENS * 2u, true) && front_sink_init(F, &F->line, 1024, false) && front_sink_init(F, &F->paste, 64, false) &&
+        ok = F->includes != NULL && F->info_paths != NULL && front_sink_init(F, &F->raw, BUSTER_FRONT_SEGMENT_TOKENS * 2u, true) && front_sink_init(F, &F->line, 1024, false) && front_sink_init(F, &F->paste, 64, false) &&
              front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 4u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
              front_reserve(F, &F->macros, &F->macro_capacity, 0, scale + 512u, sizeof(FrontMacro), 0) && front_body_reserve(F, scale * 8u + 4096u) &&
              front_reserve(F, &F->macro_of, &F->macro_of_capacity, 0, slots, 4, 0) && front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, 4096, sizeof(FrontTok), 0) &&
