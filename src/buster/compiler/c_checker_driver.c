@@ -5350,6 +5350,36 @@ static const char* check_driver_overload_unresolved(const Parser* parser, const 
     return result;
 }
 
+// Clang highlights the written callee and, when there are too many arguments, the whole excess argument suffix.
+static void check_driver_call_count_ranges(const Parser* parser, Preprocessor* pp, CheckWarningSpelling* spell, uint32_t open, uint32_t at, Arena* scratch)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint32_t close = open < count ? parser->tree.parents[open] : BUSTER_CHECK_NONE;
+    if (pp->options.carets && open < close && close < count &&
+        (parser->tree.roles[open] == PARSE_ROLE_OPEN_CALL || parser->tree.roles[open] == PARSE_ROLE_OPEN_FUNCTION))
+    {
+        const uint32_t span = check_semantic_subtree_span(parser, pp, spell, close, scratch);
+        if (span <= close + 1 && span > close - open + 1)
+        {
+            pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, close + 1 - span), parse_source_index(&parser->tokens, open - 1));
+        }
+        if (open < at && at < close)
+        {
+            pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, at), parse_source_index(&parser->tokens, close - 1));
+        }
+    }
+}
+
+static PPDiagnosticRange check_driver_call_count_note(const Parser* parser, uint32_t declaration, uint32_t expected)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint32_t open = declaration < count ? declaration + 1 : count;
+    const uint32_t close = open < count && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN ? parser->tree.parents[open] : count;
+    const bool range = expected != 0 && open + 1 < close && close < count && parser->tokens.kinds[close] == PARSE_KIND_R_PAREN;
+    return range ? (PPDiagnosticRange){ .begin = parse_source_index(&parser->tokens, open + 1),
+                                        .end = parse_source_index(&parser->tokens, close - 1), .pending = PP_RANGE_TOKENS } : (PPDiagnosticRange){ 0 };
+}
+
 // A call's wrong argument count as clang words it (#1860, #1921, Sema::ConvertArgumentsForCall): "too few/too many arguments
 // to function call, expected [at least|at most] N, have M". An ordinary call's count is its callee's type's, with clang's
 // "'h' declared here" note at its declaration where the callee is a function's name (through parentheses and `&`), and
@@ -5357,7 +5387,8 @@ static const char* check_driver_overload_unresolved(const Parser* parser, const 
 // carried in the diagnostic's operand (check_action_diagnose_count), "too many" at its first extra argument, as an
 // ordinary call's (check_graph_report). NULL for any other report, which keeps the generic message.
 static const char* check_driver_call_count(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
-                                           const CheckReport* report, uint32_t* located, uint32_t* note_token, const char** note, Arena* scratch)
+                                           CheckWarningSpelling* spell, const CheckReport* report, uint32_t* located, uint32_t* note_token, const char** note,
+                                           PPDiagnosticRange* note_range, Arena* scratch)
 {
     const CheckGraph* graph = stream->graph;
     const uint32_t node = report->node;
@@ -5414,6 +5445,20 @@ static const char* check_driver_call_count(const Parser* parser, Preprocessor* p
             const String8 function_name = check_semantic_name(parser, pp, name);
             *note_token = declaration;
             *note = check_warning_text(scratch, "'%.*s' declared here", (int)function_name.length, function_name.pointer);
+            *note_range = check_driver_call_count_note(parser, declaration, expected);
+        }
+        if (result != NULL && pp->options.carets && callee < stream->count && graph->source_positions != NULL)
+        {
+            const uint32_t close = graph->tokens[node];
+            uint32_t open = graph->source_positions[callee];
+            while (open < close && close < parser->tokens.count && parser->tree.roles[open] == PARSE_ROLE_CLOSE_GROUP)
+            {
+                open += 1;
+            }
+            if (open < close && close < parser->tokens.count && parser->tree.parents[open] == close)
+            {
+                check_driver_call_count_ranges(parser, pp, spell, open, at, scratch);
+            }
         }
     }
     else if (applies && op != CHECK_OP_BUILTIN_X86 && (operand & 0x80u) != 0)
@@ -6425,6 +6470,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                     // A failed assignment conversion's clang words, with an argument's parameter note (#147).
                     uint32_t conversion_note_token = BUSTER_CHECK_NONE;
                     const char* conversion_note = NULL;
+                    PPDiagnosticRange call_note_range = { 0 };
                     // A call's failed argument's (#2481): clang converts a call's arguments in order, once they are all
                     // built, each one's warnings and errors alike, so its error is published with the call's conversion
                     // warnings, at the call's token (check_driver_pointer_arguments), in its argument's place among them.
@@ -6455,8 +6501,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                     const uint32_t argument_first = x86_message != NULL && (conversion_argument < stream->count || builtin_converted) ? x86_location : BUSTER_CHECK_NONE;
                     if (x86_message == NULL && phase == 1)
                     {
-                        x86_message = check_driver_call_count(parser, pp, input, stream, types, stream->reports + index, &x86_location, &conversion_note_token,
-                                                              &conversion_note, scratch);
+                        x86_message = check_driver_call_count(parser, pp, input, stream, types, &spell, stream->reports + index, &x86_location, &conversion_note_token,
+                                                              &conversion_note, &call_note_range, scratch);
                     }
                     if (x86_message == NULL && phase == 1)
                     {
@@ -7632,6 +7678,12 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // its note at the arguments' `(`.
                             char text[768];
                             const CheckInputReport* report = input->reports + index;
+                            const uint32_t argument_error = report->detail & 0xffu;
+                            const bool call_count = report->message == CHECK_INPUT_CONSTANT_EXPRESSION && argument_error == CHECK_ARGUMENT_EXPRESSION_CALL_COUNT;
+                            if (call_count && report->subject != 0)
+                            {
+                                check_driver_call_count_ranges(parser, pp, &spell, report->subject - 1, located, scratch);
+                            }
                             // (The type an underaligned _Alignas names, as clang prints it: check_driver_warning_type.)
                             const bool typed = ((report->detail & 0xffu) == CHECK_ARGUMENT_ALIGNAS_UNDERALIGNED || (report->detail & 0xffu) == CHECK_ARGUMENT_PRECISE_LIFETIME ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_NOT_BOOL || (report->detail & 0xffu) == CHECK_ARGUMENT_INCOMPLETE_TYPE ||
@@ -7652,7 +7704,6 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const bool spelled = typed && check_driver_spelling_ready(parser, pp, input, types, &spell, scratch);
                             const uint64_t type_mark = scratch->length;
                             // (lifetime_capture_by's argument as written: its token's spelling.)
-                            const uint32_t argument_error = report->detail & 0xffu;
                             const bool captured = (argument_error == CHECK_ARGUMENT_CAPTURE_UNKNOWN || argument_error == CHECK_ARGUMENT_ATOMIC_OPTION ||
                                                    argument_error == CHECK_ARGUMENT_CALLBACK_UNKNOWN ||
                                                    (argument_error == CHECK_ARGUMENT_MALLOC_DEALLOCATOR && (report->detail >> 8) != 0) ||
@@ -7737,8 +7788,11 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const bool matched = (report->note_kind == CHECK_INPUT_NOTE_MATCH_PAREN || report->note_kind == CHECK_INPUT_NOTE_PREVIOUS_ATTRIBUTE ||
                                                   report->note_kind == CHECK_INPUT_NOTE_CONFLICTING_ATTRIBUTE || forward || function || constant || tag_kind) &&
                                                  report->note_token < count;
+                            const PPDiagnosticRange parameters = call_count && function ? check_driver_call_count_note(parser, report->note_token, report->detail >> 8) : (PPDiagnosticRange){ 0 };
                             const PPOutputDiagnosticNote note = {
                                 .token = matched ? parse_source_index(&parser->tokens, report->note_token) : 0,
+                                .ranges = { parameters },
+                                .range_count = parameters.pending == PP_RANGE_TOKENS ? 1 : 0,
                                 .message = forward || function ? declared : tag_kind ? "previous use is here" :
                                            report->note_kind == CHECK_INPUT_NOTE_PREVIOUS_ATTRIBUTE ? "previous attribute is here" :
                                            report->note_kind == CHECK_INPUT_NOTE_CONFLICTING_ATTRIBUTE ? "conflicting attribute is here" :
@@ -8028,7 +8082,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         {
                             const CheckInputSymbolPragma* clone = check_input_symbol_first_use(input->symbol_pragmas, conversion_note_token);
                             const uint32_t source = clone != NULL ? clone->source + 3 : parse_source_index(&parser->tokens, conversion_note_token);
-                            const PPOutputDiagnosticNote note = { .token = source, .message = conversion_note };
+                            const PPOutputDiagnosticNote note = { .token = source, .message = conversion_note, .ranges = { call_note_range },
+                                                                  .range_count = call_note_range.pending == PP_RANGE_TOKENS ? 1 : 0 };
                             pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, parse_source_index(&parser->tokens, x86_location), publication, &note, 1, "%s", x86_message);
                             check_driver_absolute_pointer(parser, pp, input, stream, types, &spell, stream->reports + index, publication, scratch);
                         }

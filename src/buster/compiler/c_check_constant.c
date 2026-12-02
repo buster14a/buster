@@ -3771,6 +3771,7 @@ static void check_constant_action(CheckConstantInput* input, const CheckAction* 
     {
         TypeId type = action->type != 0 ? action->type : action->operands[0].type;
         uint32_t expected = 0;
+        uint32_t call_open = 0;
         bool variadic = false;
         if (action->op == CHECK_OP_CALL && type != 0)
         {
@@ -3781,6 +3782,32 @@ static void check_constant_action(CheckConstantInput* input, const CheckAction* 
                 type_parameters(reader->types, type, &expected);
                 variadic = (reader->types->types.flags[type_index(type)] & BUSTER_TYPE_FLAG_VARIADIC) != 0;
             }
+            const Parser* parser = reader->parser;
+            const uint32_t count = parser->tokens.count;
+            const uint32_t call = action->node;
+            if (checked->diagnostic == CHECK_DIAG_ARGUMENT_COUNT && call < count && callee < call &&
+                (parser->tree.roles[call] == PARSE_ROLE_CLOSE_CALL || parser->tree.roles[call] == PARSE_ROLE_CLOSE_FUNCTION))
+            {
+                uint32_t open = reader->ends[callee] + 1;
+                while (open < call && parser->tree.roles[open] == PARSE_ROLE_CLOSE_GROUP)
+                {
+                    open += 1;
+                }
+                if (open < call && parser->tree.parents[open] == call && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN)
+                {
+                    call_open = open + 1;
+                    uint32_t first = check_input_first_token(reader, callee);
+                    while (first < open && parser->tokens.kinds[first] == PARSE_KIND_L_PAREN &&
+                           parser->tree.parents[first] < open && parser->tree.roles[first] == PARSE_ROLE_OPEN_GROUP)
+                    {
+                        first += 1;
+                    }
+                    if (first < open && parser->tokens.kinds[first] == PARSE_KIND_IDENTIFIER)
+                    {
+                        callee = first;
+                    }
+                }
+            }
         }
         *input->diagnosed = (CheckConstantFailure)
         {
@@ -3790,6 +3817,7 @@ static void check_constant_action(CheckConstantInput* input, const CheckAction* 
             .second_type = action->operands[1].type,
             .token = action->node,
             .callee = callee,
+            .call_open = call_open,
             .name = action->member,
             .expected = expected,
             .actual = action->argument_count,

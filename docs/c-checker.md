@@ -7023,19 +7023,20 @@ The later phases are left:
   (`check_driver_rejected_trusted`, #2120): the statement that holds it (its
   nearest terminator, condition or `for` header) is kept whole, with no cast
   of the view's and no known error, names no declaration the view changed,
-  and the view leaves out no tag's definition or label. So a body's errors
-  after a declaration constant's (`typeof(k()) u;`, whose uses the view
-  leaves out with it) are given, round after round, while a statement
-  expression whose last statement the view leaves out, its value void, gives
-  no error of the view's. Another error of such a reading isn't taken (its
+  and the view leaves out no tag's definition or label. A statement expression
+  whose last statement the view leaves out has a void value in that view.
+  The view's own error for the changed value stays quiet. Another error of such a reading isn't taken (its
   body is left out whole instead), so a body with two walk-ending errors
   (`struct T1 t; struct U1 v;`) loses the second, and its warnings with it.
   An array bound with a diagnosed argument-count error recovers during its
   declaration's original read. In `struct S { int m; } s[sizeof(k())];`,
   the reader keeps `struct S` complete and `s` bound but invalid, then reads
-  the rest of the declaration group and the translation unit. A later error
-  in a statement the view edits (`int v = u + h(1, 2);`), or after a tag
-  definition or label that the view still leaves out, is lost.
+  the rest of the declaration group and the translation unit. A variable whose
+  `typeof` operand has a call with the wrong argument count is bound invalid
+  during the original read as well. In `typeof(k()) u; int v = u + h(1, 2);`,
+  the graph still checks the independent call to `h`. A later error in a
+  statement the view must still edit, or after a tag definition or label it
+  leaves out, can be lost.
 
 #### A designator that names no member (#1842)
 
