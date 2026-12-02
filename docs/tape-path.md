@@ -585,6 +585,61 @@ called `memchr` for each byte: the five units 1.4% faster in time but `sqlite3.c
 instructions), since a user's file uses most of its macros and each was then scanned and read. Only a system header's
 are deferred now, and the line is scanned as the lexer scans, 64 bytes a step (`front_lazy_line_end`).
 
+### Object-like macros read where they are used (#3743)
+
+The system headers a RAD Debugger unit includes hold 6,000 to 20,000 object-like `#define` lines (glext.h's 5,110
+constants, elf.h's, keysymdef.h's, glibc's feature macros), and a unit uses few of those it reads. In a system header an object-like `#define` is now
+recorded as a function-like one is (`front_define_lazy`): its name, then a space, a tab or its newline, then a line of
+the same bytes. A body right after the name is clang's to warn of, and a splice there joins the next line's bytes to
+the name: those lines are read at once. The read (`front_macro_read`) fills the record where the macro is first wanted
+and makes the macro simple where its body is one token, as its `#define` would have.
+
+The first form made the units slower (the five +1.1% user cycles, `sqlite3.c` +3.0%, some 10 M instructions more
+each): uses that a plan or a kept expansion had taken went to the engine, which doubled `metagen_main.c`'s
+substitutions (5,993 to 11,639). Two causes, both fixed:
+
+- **Names lexed before the first read.** The lexer writes a lazy macro's name as a macro's (`TAPE_FRONT_MACRO`), where
+  a simple macro's would have been its one token. math.h's `_Mdouble_`, defined anew for each precision, is in every
+  `__MATHCALL_VEC`'s arguments. The read now rewrites the raw tokens the lexer wrote since the `#define`
+  (`front_raw_simplified`): a `#define` runs once the raw tokens before it are resolved. The resolution copies such a
+  token with its run, though it stays in the list of hits.
+- **A kept expansion's check.** `front_kept_stands` took a lazy macro for one that stands nowhere. glibc's empty
+  `__DECL_SIMD_cos` and its kin are each met first as the name a `##` of `__MATHCALL_VEC`'s plan makes, so all of
+  `metagen_main.c`'s 320 uses went to the engine. The check now reads a lazy object-like macro first.
+
+`metagen_main.c`'s engine now substitutes 6,088 macros. On the 9700X over eight placements, against #3945's tree,
+every object the same bytes:
+
+| user cycles | before | after | |
+| --- | ---: | ---: | ---: |
+| `metagen_main.c` | 49.89 M | 49.13 M | -1.5% |
+| `raddbg_server_main.c` | 57.18 M | 56.15 M | -1.8% |
+| `radbin_main.c` | 91.68 M | 91.00 M | -0.7% |
+| `lnk.c` | 109.13 M | 108.55 M | -0.5% |
+| `raddbg_main.c` | 321.42 M | 319.34 M | -0.6% |
+| the five | 629.31 M | 624.17 M | -0.8% |
+| `sqlite3.c` | 68.86 M | 68.42 M | -0.6% |
+
+**Names scanned at once.** A lazy `#define`'s name was scanned a byte at a time by compares, a quarter of
+`front_segment`'s cycles in `metagen_main.c`, and so was a directive's name, each loop ending on a mispredicted
+branch. A `#define`'s name is now found 64 bytes a step (`front_name_end`), and a
+directive's name by one 16-byte compare (a longer run of lowercase letters is no directive's name). `front_macro_add`
+is inlined, so that a macro's record is written where it stands rather than copied from the caller's struct: the copy's
+load had 88% of the function's cycles, but the inlining alone is worth only 0.14% of the five units. Against the commit
+before, eight placements, with 1.6% to 4.5% fewer mispredicted branches:
+
+| user cycles | before | after | |
+| --- | ---: | ---: | ---: |
+| `metagen_main.c` | 49.12 M | 48.42 M | -1.4% |
+| `raddbg_server_main.c` | 56.22 M | 55.08 M | -2.0% |
+| `radbin_main.c` | 91.02 M | 90.25 M | -0.8% |
+| `lnk.c` | 108.64 M | 107.86 M | -0.7% |
+| `raddbg_main.c` | 318.50 M | 316.53 M | -0.6% |
+| the five | 623.50 M | 618.14 M | -0.9% |
+| `sqlite3.c` | 68.08 M | 67.83 M | -0.4% |
+
+The record is [tape-rad-directives-3743-2026-12-02](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-directives-3743-2026-12-02).
+
 ### The identifier table's hash and growth (#3743)
 
 **Names that share their first 16 bytes.** The hash was of a name's first 16 bytes and its length. Zydis, which

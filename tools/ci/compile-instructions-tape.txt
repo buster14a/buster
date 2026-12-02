@@ -14,6 +14,7 @@
 # +7.0 M from the prefetch (each name's hash made apart from its lookup), +1.9 M from the mask's test in each block,
 # for 0.7% fewer user cycles over eight placements (2.0% fewer on the RAD Debugger's five units); merged with step 1's
 # second payback, 171,205,841 (main d23342429 read 163,328,605). #3743's kept expansions for macros met inside other
-# macros' expansions and a plan's plain uses read 170,687,908 (-0.30%).
+# macros' expansions and a plan's plain uses read 170,687,908 (-0.30%); system headers' object-like macros read at
+# first use and the directives' names scanned at once, 168,619,090 (-1.21%).
 # #3817 holds step 1's moves to zero or less.
-170687908
+168619090
