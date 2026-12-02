@@ -1913,9 +1913,10 @@ static bool costs_collect_rows(const CostsList* list, const CostsLog* logs, cons
         if (valid && row_logs != 0)
         {
             CostsTable table = { .marked = true, .row = row, .jobs = jobs, .samples_min = UINT32_MAX, .runner_memory = runner_memory };
-            table.milliseconds = costs_allocate(list->count + 1, sizeof(uint64_t));
-            table.kinds = costs_allocate(list->count + 1, sizeof(CostsKind));
-            table.peaks = costs_allocate(list->count + 1, sizeof(uint64_t));
+            const size_t entries = (size_t)list->count + 1;
+            table.milliseconds = costs_allocate(entries, sizeof(uint64_t));
+            table.kinds = costs_allocate(entries, sizeof(CostsKind));
+            table.peaks = costs_allocate(entries, sizeof(uint64_t));
             memcpy(table.peaks, peaks, list->count * sizeof(uint64_t));
             for (uint32_t i = 0; i < list->count; i += 1)
             {
