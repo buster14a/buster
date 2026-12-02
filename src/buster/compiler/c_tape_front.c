@@ -5184,6 +5184,35 @@ typedef enum FrontDirective
     FRONT_DIRECTIVE_OTHER      // one the front leaves the unit for when it is in a group that is read
 } FrontDirective;
 
+// A directive's name by its first 8 bytes, zero past the name, (key * BUSTER_FRONT_DIRECTIVE_HASH) >> 60: the
+// multiplier gives each of the 12 keys a slot of its own (`include_next` is `include_` and a tail of `next`). A name
+// that is no directive's meets another's slot or an empty one, whose key or length differs.
+#define BUSTER_FRONT_DIRECTIVE_HASH UINT64_C(0x43d87a9738b079e1)
+typedef struct FrontDirectiveName FrontDirectiveName;
+struct FrontDirectiveName
+{
+    uint64_t key;
+    uint32_t tail;      // bytes 8 to 11 of a name of 12
+    uint8_t length;
+    uint8_t directive;
+};
+#define BUSTER_FRONT_DIRECTIVE_KEY(a, b, c, d, e, f, g, h) \
+    ((uint64_t)(a) | (uint64_t)(b) << 8 | (uint64_t)(c) << 16 | (uint64_t)(d) << 24 | (uint64_t)(e) << 32 | (uint64_t)(f) << 40 | (uint64_t)(g) << 48 | (uint64_t)(h) << 56)
+static const FrontDirectiveName front_directive_names[16] = {
+    [1] = { BUSTER_FRONT_DIRECTIVE_KEY('i', 'f', 0, 0, 0, 0, 0, 0), 0, 2, FRONT_DIRECTIVE_IF },
+    [3] = { BUSTER_FRONT_DIRECTIVE_KEY('i', 'f', 'd', 'e', 'f', 0, 0, 0), 0, 5, FRONT_DIRECTIVE_IFDEF },
+    [8] = { BUSTER_FRONT_DIRECTIVE_KEY('i', 'f', 'n', 'd', 'e', 'f', 0, 0), 0, 6, FRONT_DIRECTIVE_IFNDEF },
+    [10] = { BUSTER_FRONT_DIRECTIVE_KEY('e', 'l', 'i', 'f', 0, 0, 0, 0), 0, 4, FRONT_DIRECTIVE_ELIF },
+    [13] = { BUSTER_FRONT_DIRECTIVE_KEY('e', 'l', 's', 'e', 0, 0, 0, 0), 0, 4, FRONT_DIRECTIVE_ELSE },
+    [4] = { BUSTER_FRONT_DIRECTIVE_KEY('e', 'n', 'd', 'i', 'f', 0, 0, 0), 0, 5, FRONT_DIRECTIVE_ENDIF },
+    [12] = { BUSTER_FRONT_DIRECTIVE_KEY('d', 'e', 'f', 'i', 'n', 'e', 0, 0), 0, 6, FRONT_DIRECTIVE_DEFINE },
+    [2] = { BUSTER_FRONT_DIRECTIVE_KEY('u', 'n', 'd', 'e', 'f', 0, 0, 0), 0, 5, FRONT_DIRECTIVE_UNDEF },
+    [15] = { BUSTER_FRONT_DIRECTIVE_KEY('i', 'n', 'c', 'l', 'u', 'd', 'e', 0), 0, 7, FRONT_DIRECTIVE_INCLUDE },
+    [7] = { BUSTER_FRONT_DIRECTIVE_KEY('i', 'n', 'c', 'l', 'u', 'd', 'e', '_'), (uint32_t)'n' | (uint32_t)'e' << 8 | (uint32_t)'x' << 16 | (uint32_t)'t' << 24, 12, FRONT_DIRECTIVE_INCLUDE_NEXT },
+    [6] = { BUSTER_FRONT_DIRECTIVE_KEY('p', 'r', 'a', 'g', 'm', 'a', 0, 0), 0, 6, FRONT_DIRECTIVE_PRAGMA },
+    [11] = { BUSTER_FRONT_DIRECTIVE_KEY('l', 'i', 'n', 'e', 0, 0, 0, 0), 0, 4, FRONT_DIRECTIVE_LINE },
+};
+
 // The directive whose `#` is at `at`: its name's kind, and the first byte after the name.
 static FrontDirective front_directive_name(const uint8_t* at, const uint8_t** after)
 {
@@ -5199,6 +5228,12 @@ static FrontDirective front_directive_name(const uint8_t* at, const uint8_t** af
     const uint32_t named = (uint32_t)(_mm_cmplt_epu8_mask(_mm_sub_epi8(v, _mm_set1_epi8('a')), _mm_set1_epi8(26)) | _mm_cmpeq_epi8_mask(v, _mm_set1_epi8('_')));
     const uint32_t length = (uint32_t)_tzcnt_u32(~named);
     q = word + length;
+    // Its first 8 bytes, those past the name zero, by a perfect hash (front_directive_names); and the 4 after them for
+    // a name of 12.
+    const uint64_t first = (uint64_t)_mm_cvtsi128_si64(v);
+    const uint64_t key = length >= 8u ? first : first & ((UINT64_C(1) << (length * 8u)) - 1u);
+    const FrontDirectiveName* const entry = front_directive_names + ((key * BUSTER_FRONT_DIRECTIVE_HASH) >> 60);
+    const bool known = entry->key == key && entry->length == length && (length <= 8u || (uint32_t)_mm_extract_epi32(v, 2) == entry->tail);
     FrontDirective directive = FRONT_DIRECTIVE_OTHER;
     // A name is the whole word: `#ifdefx` is no directive the front knows.
     const bool whole = !((*q >= 'A' && *q <= 'Z') || front_is_digit(*q) || *q == '$');
@@ -5206,22 +5241,10 @@ static FrontDirective front_directive_name(const uint8_t* at, const uint8_t** af
     {
         directive = *q == '\n' || *q == 0 ? FRONT_DIRECTIVE_NULL : FRONT_DIRECTIVE_OTHER;
     }
-    else if (!whole)
+    else if (whole && known)
     {
-        directive = FRONT_DIRECTIVE_OTHER;
+        directive = (FrontDirective)entry->directive;
     }
-    else if (length == 2 && memcmp(word, "if", 2) == 0) { directive = FRONT_DIRECTIVE_IF; }
-    else if (length == 5 && memcmp(word, "ifdef", 5) == 0) { directive = FRONT_DIRECTIVE_IFDEF; }
-    else if (length == 6 && memcmp(word, "ifndef", 6) == 0) { directive = FRONT_DIRECTIVE_IFNDEF; }
-    else if (length == 4 && memcmp(word, "elif", 4) == 0) { directive = FRONT_DIRECTIVE_ELIF; }
-    else if (length == 4 && memcmp(word, "else", 4) == 0) { directive = FRONT_DIRECTIVE_ELSE; }
-    else if (length == 5 && memcmp(word, "endif", 5) == 0) { directive = FRONT_DIRECTIVE_ENDIF; }
-    else if (length == 6 && memcmp(word, "define", 6) == 0) { directive = FRONT_DIRECTIVE_DEFINE; }
-    else if (length == 5 && memcmp(word, "undef", 5) == 0) { directive = FRONT_DIRECTIVE_UNDEF; }
-    else if (length == 7 && memcmp(word, "include", 7) == 0) { directive = FRONT_DIRECTIVE_INCLUDE; }
-    else if (length == 12 && memcmp(word, "include_next", 12) == 0) { directive = FRONT_DIRECTIVE_INCLUDE_NEXT; }
-    else if (length == 6 && memcmp(word, "pragma", 6) == 0) { directive = FRONT_DIRECTIVE_PRAGMA; }
-    else if (length == 4 && memcmp(word, "line", 4) == 0) { directive = FRONT_DIRECTIVE_LINE; }
     *after = q;
     return directive;
 }

@@ -629,7 +629,10 @@ every object the same bytes:
 **Names scanned at once.** A lazy `#define`'s name was scanned a byte at a time by compares, a quarter of
 `front_segment`'s cycles in `metagen_main.c`, and so was a directive's name, each loop ending on a mispredicted
 branch. A `#define`'s name is now found 64 bytes a step (`front_name_end`), and a
-directive's name by one 16-byte compare (a longer run of lowercase letters is no directive's name). `front_macro_add`
+directive's name by one 16-byte compare (a longer run of lowercase letters is no directive's name), and then by a
+perfect hash of its first 8 bytes rather than a length's test and a `memcmp` for each directive in turn: a multiplier
+gives each of the 12 keys a slot of 16 (`front_directive_names`; `include_next` is `include_` and a tail), worth 0.19%
+of the five units and 0.34% of `sqlite3.c` on its own. `front_macro_add`
 is inlined, so that a macro's record is written where it stands rather than copied from the caller's struct: the copy's
 load had 88% of the function's cycles, but the inlining alone is worth only 0.14% of the five units. Against the commit
 before, eight placements, with 1.6% to 4.5% fewer mispredicted branches:
