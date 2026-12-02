@@ -597,18 +597,59 @@ static void check_input_statement_defer(CheckInputReader* reader, const CheckInp
     }
 }
 
-// Whether the statement at `statement` evaluates a call or is or holds an asm statement (check_input_statement_call), its
-// selections' selected arms' alone once they are read (`selected`).
-static bool check_input_statement_calls(CheckInputReader* reader, uint32_t statement, bool selected)
+// For call-sensitive statement attributes, retain the openings that survived parsing and binding. A later typed
+// operand failure can still remove a call. Allocate the bitmap only in a unit with such an attribute and a call.
+static void check_input_statement_call_mark(CheckInputReader* reader, uint32_t call)
+{
+    uint64_t* marks = reader->output->statement_calls;
+    if (marks == NULL && !reader->output->resource)
+    {
+        const uint64_t words = ((uint64_t)reader->parser->tokens.count + 63) / 64;
+        marks = BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint64_t, words);
+        reader->output->resource |= marks == NULL;
+        if (marks != NULL)
+        {
+            memset(marks, 0, words * sizeof(*marks));
+            reader->output->statement_calls = marks;
+        }
+    }
+    if (marks != NULL)
+    {
+        marks[call >> 6] |= UINT64_C(1) << (call & 63);
+    }
+}
+
+// Keep a suppressed no-call candidate when there are calls. The typed-graph diagnostic pass can publish it if
+// all of those calls become recovery expressions. `call` is the first call, or the statement's end for none.
+static void check_input_statement_no_calls(CheckInputReader* reader, const CheckInputAttribute* attribute, uint32_t statement,
+                                           uint32_t call, uint32_t end)
+{
+    const uint32_t warnings = reader->warning_events.count;
+    check_input_attribute_named_event_at(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_NO_CALLS, statement,
+                                         call < end ? call : BUSTER_CHECK_WARNING_NO_SOURCE);
+    if (call < end && warnings < reader->warning_events.count)
+    {
+        reader->warning_events.events[warnings].flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
+    }
+}
+
+// Scan the statement's calls and asm statements (check_input_statement_call), its selections' selected arms alone.
+static void check_input_statement_calls(CheckInputReader* reader, const CheckInputAttribute* attribute, uint32_t statement)
 {
     const uint64_t mark = reader->scratch->length;
     const uint32_t end = check_input_loop_statement_end(reader, statement);
-    const bool selects = selected && check_input_statement_selects(reader, statement, end);
+    const bool selects = check_input_statement_selects(reader, statement, end);
     const uint8_t* unselected = selects ? check_input_statement_unselected(reader, statement, end) : NULL;
-    // Without the marks (a resource failure), as if it had one: no warning.
-    const bool result = (selects && unselected == NULL) || check_input_statement_call(reader, statement, end, unselected, statement) < end;
+    if (!selects || unselected != NULL)
+    {
+        const uint32_t first = check_input_statement_call(reader, statement, end, unselected, statement);
+        for (uint32_t call = first; call < end; call = check_input_statement_call(reader, call + 1, end, unselected, statement))
+        {
+            check_input_statement_call_mark(reader, call);
+        }
+        check_input_statement_no_calls(reader, attribute, statement, first, end);
+    }
     arena_pop_to(reader->scratch, mark);
-    return result;
 }
 
 // Whether a statement's noinline or always_inline is clang's statement attribute (#147, isStmtNoInline and
@@ -659,14 +700,14 @@ static void check_input_statement_inline_calls(CheckInputReader* reader, const C
     const CheckInputAttributeKind other = noinline ? CHECK_ATTRIBUTE_ALWAYS_INLINE : CHECK_ATTRIBUTE_NOINLINE;
     const bool scanned = !selects || unselected != NULL;
     uint32_t call = scanned ? check_input_statement_call(reader, statement, end, unselected, statement) : end;
-    if (scanned && call == end)
+    if (scanned)
     {
-        check_input_attribute_named_event_at(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_NO_CALLS, statement,
-                                             BUSTER_CHECK_WARNING_NO_SOURCE);
+        check_input_statement_no_calls(reader, attribute, statement, call, end);
     }
     const uint32_t scope_name = attribute->standard && attribute->first != attribute->name_token ? parser->tokens.names[attribute->first] : 0;
     for (; call < end; call = check_input_statement_call(reader, call + 1, end, unselected, statement))
     {
+        check_input_statement_call_mark(reader, call);
         // The function the callee's name finds where the statement is: its binding as it is read, or, once the selections
         // are read, the declaration the bindings resolved its use to.
         const uint32_t callee = parser->tree.roles[call] == PARSE_ROLE_OPEN_CALL ? check_input_callee_name(reader, statement, call) : BUSTER_CHECK_NONE;
@@ -686,7 +727,7 @@ static void check_input_statement_inline_calls(CheckInputReader* reader, const C
                 .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                 .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
                 .completion = statement,
-                .payload = { .name = attribute->name, .token = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .payload = { .name = attribute->name, .token = call,
                              .data = scope_name | (attribute->standard ? BUSTER_CHECK_WARNING_STANDARD_ATTRIBUTE : 0) },
             };
             const CheckWarningNote note =
@@ -711,12 +752,11 @@ static void check_input_statement_deferred(CheckInputReader* reader)
     {
         const CheckInputDeferredStatement* item = reader->deferred_statements + i;
         const uint32_t warnings = reader->warning_events.count;
-        if (item->check == CHECK_INPUT_DEFERRED_NOMERGE && !check_input_statement_calls(reader, item->statement, true))
+        if (item->check == CHECK_INPUT_DEFERRED_NOMERGE)
         {
-            check_input_attribute_named_event_at(reader, &item->attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_NO_CALLS, item->statement,
-                                                 BUSTER_CHECK_WARNING_NO_SOURCE);
+            check_input_statement_calls(reader, &item->attribute, item->statement);
         }
-        else if (item->check != CHECK_INPUT_DEFERRED_NOMERGE)
+        else
         {
             check_input_statement_inline_calls(reader, &item->attribute, item->statement, item->check == CHECK_INPUT_DEFERRED_NOINLINE, true);
         }
@@ -1144,7 +1184,13 @@ static void check_input_statement_dropped(CheckInputReader* reader)
     CheckInput* input = reader->output;
     const uint32_t count = reader->parser->tokens.count;
     const bool rejected = input->report_count != 0 || input->recovered_count != 0;
-    bool candidates = rejected && reader->deferred_statement_count != 0;
+    bool subscripts = false;
+    for (uint32_t r = 0; !subscripts && r < input->report_count; r += 1)
+    {
+        subscripts = input->reports[r].message == CHECK_INPUT_UNDECLARED && input->reports[r].pragma == 0;
+    }
+    subscripts = subscripts && memchr(reader->parser->tree.roles, PARSE_ROLE_CLOSE_SUBSCRIPT, count) != NULL;
+    bool candidates = rejected && (reader->deferred_statement_count != 0 || subscripts);
     for (uint32_t r = 0; rejected && !candidates && r < input->recovered_count; r += 1)
     {
         candidates |= input->recovered_reports[r].statement != 0;
@@ -1195,12 +1241,14 @@ static void check_input_statement_dropped(CheckInputReader* reader)
             }
             input->statement_void_casts = casts;
         }
-        uint8_t* calls = failed && reader->deferred_statement_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint8_t, count) : NULL;
-        const bool call_room = !failed || reader->deferred_statement_count == 0 || calls != NULL;
+        const bool call_marks = failed && (reader->deferred_statement_count != 0 || subscripts);
+        Arena* call_arena = reader->deferred_statement_count != 0 ? reader->arena : reader->scratch;
+        uint8_t* calls = call_marks ? BUSTER_ARENA_PUSH_ARRAY(call_arena, uint8_t, count) : NULL;
+        const bool call_room = !call_marks || calls != NULL;
         const bool classified = failed && (!builtin || casts != NULL) && call_room &&
-                                check_input_statement_recovery(reader->parser, failures, dropped, calls, reader->scratch);
+                                check_input_statement_recovery(reader->parser, failures, dropped, calls, subscripts ? reader : NULL, reader->scratch);
         input->resource |= failed && !classified;
-        reader->statement_ignored_calls = classified ? calls : NULL;
+        reader->statement_ignored_calls = classified && reader->deferred_statement_count != 0 ? calls : NULL;
         uint32_t kept = 0;
         uint32_t pending = reader->recovered_pending;
         for (uint32_t r = 0; r < input->recovered_count; r += 1)
@@ -3436,6 +3484,29 @@ static bool check_input_fallthrough_read(CheckInputReader* reader, uint32_t firs
     }
     arena_pop_to(reader->scratch, mark);
     return valid;
+}
+
+// A failed call with a surviving callee is a dependent RecoveryExpr. The index is still checked when that
+// expression is the base as written. Type only the independent index, because ordinary missing-name cuts keep
+// the whole subscript out of the expression graph.
+static bool check_input_recovery_subscript(CheckInputReader* reader, uint32_t open, uint32_t close)
+{
+    CheckValue index = { 0 };
+    const bool typed = reader->pp != NULL && check_input_fallthrough_read(reader, open + 1, close, &index, NULL, NULL) &&
+                       check_input_const_rvalue(reader, close, &index);
+    const bool failed = typed && !check_action_is_integer(reader->types, index.type);
+    if (failed)
+    {
+        const uint32_t first = reader->output->report_count;
+        check_input_report(reader, open, CHECK_INPUT_RECOVERED_SUBSCRIPT);
+        if (first < reader->output->report_count)
+        {
+            reader->output->reports[first].detail = close;
+            reader->output->reports[first].completion = close + 1;
+            check_input_recover_reports(reader, first);
+        }
+    }
+    return failed;
 }
 
 // Leaf `node` of a callee expression, which the cached evaluator types whole (check_input_fallthrough_types), as its own

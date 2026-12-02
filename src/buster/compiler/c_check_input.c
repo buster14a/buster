@@ -397,6 +397,9 @@ typedef enum CheckInputMessage
     // are (CHECK_INPUT_UNDECLARED's completion, check_input_diagnostic_recover). The driver publishes nothing for it and
     // counts it as no error of its scope (check_driver_error_counts).
     CHECK_INPUT_INVALID_USE,
+    // A subscript whose base survived as a dependent recovery expression (#1844). The bracket is its location,
+    // `detail` its closing token, and the original argument failure still cuts the enclosing typed expression.
+    CHECK_INPUT_RECOVERED_SUBSCRIPT,
     // A use of a name that two C23 definitions of an enum both declare (#1447, check_tag_enum_ambiguous): clang's
     // "reference to 'X' is ambiguous" at it, its notes "candidate found by name lookup is 'X'" at the second definition's
     // enumerator (`note_token`) and the earlier's (`attribute`). Its enclosing expressions' diagnostics are left out as an
@@ -1065,6 +1068,8 @@ struct CheckInput
     // Resolved void cast closers, one bit per parser token. Retained only for rejected units with bare builtins and
     // statement attributes: binding recovery may remove those casts before their types reach the graph (#1844).
     const uint64_t* statement_void_casts;
+    // The evaluated calls of statements with call-sensitive attributes, one bit per opening token (#1844).
+    uint64_t* statement_calls;
     CheckEnvironment environment;
     CheckInputDiagnosticPragmas* diagnostic_pragmas;
     CheckInputNonnullPragmas* nonnull_pragmas;
@@ -20411,7 +20416,8 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                 check_input_invalid_calls(&reader);
             }
             // With the missing names known, the attributes' errors of the statements clang's parser drops for them (#1844).
-            if ((input->recovered_count != 0 || reader.warning_events.count != 0 || reader.deferred_statement_count != 0) && !input->resource)
+            if ((input->report_count != 0 || input->recovered_count != 0 || reader.warning_events.count != 0 || reader.deferred_statement_count != 0) &&
+                !input->resource)
             {
                 check_input_statement_dropped(&reader);
             }

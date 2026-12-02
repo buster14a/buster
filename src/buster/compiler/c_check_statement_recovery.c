@@ -7,14 +7,21 @@
 // cannot. Cast and subscript type failures belong on their closing expression nodes; operators whose type errors
 // retain a recovery expression must not be marked as parser failures. The reduction adds bit 3, an operator clang 23's
 // ParseRHSOfBinaryExpression kept as a RecoveryExpr of its left operand because its right operand failed, and bit 4, an
-// operator whose first leaf (the cast expression the parser read first) failed.
+// operator whose first leaf (the cast expression the parser read first) failed. Bit 5 marks a call the type
+// checker itself rebuilt as a recovery expression.
 //
 // This is an iterative reduction of the parser tree, paid only by rejected units with statement diagnostics. It
 // models statement survival, not control-flow reachability: both if branches count even for a constant condition.
 
-static bool check_input_statement_recovery(const Parser* parser, const uint8_t* failures, uint8_t* dropped, uint8_t* calls, Arena* scratch)
+enum { CHECK_STATEMENT_CALL_IGNORED = 1u, CHECK_STATEMENT_CALL_RECOVERED = 2u, CHECK_STATEMENT_CALL_ARGUMENT = 4u,
+       CHECK_STATEMENT_DEPENDENT = 8u };
+enum { CHECK_STATEMENT_CALL_ERROR = 32u };
+
+static bool check_input_recovery_subscript(CheckInputReader* reader, uint32_t open, uint32_t close);
+
+static bool check_input_statement_recovery(const Parser* parser, const uint8_t* failures, uint8_t* dropped, uint8_t* calls,
+                                           CheckInputReader* subscript_reader, Arena* scratch)
 {
-    enum { CALL_IGNORED = 1u, CALL_RECOVERED = 2u, CALL_ARGUMENT = 4u };
     enum { STATE_FAILED = 1u, STATE_RECOVERED = 8u, STATE_LEADING = 16u };
     const uint32_t count = parser->tokens.count;
     const uint64_t slots = (uint64_t)count + 1;
@@ -49,6 +56,7 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
             const uint8_t kind = parser->tokens.kinds[token];
             uint8_t before = 0;
             uint8_t after = 0;
+            bool dependent = false;
             uint32_t last = BUSTER_PARSE_NONE;
             uint32_t usable = 0;
             bool declaration = false;
@@ -56,6 +64,7 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
             {
                 before |= child < token ? state[child] : 0;
                 after |= child > token ? state[child] : 0;
+                dependent |= subscript_reader != NULL && (calls[child] & CHECK_STATEMENT_DEPENDENT) != 0;
                 const uint8_t child_role = parser->tree.roles[child];
                 declaration |= child_role == PARSE_ROLE_SPECIFIER;
                 if (child_role != PARSE_ROLE_OPEN_BLOCK && child_role != PARSE_ROLE_OPEN_BODY)
@@ -73,7 +82,9 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
             const uint8_t kept = (failures[token] & 3u) | ((before | after) & (void_chain ? 7u : 3u));
             uint8_t result = kept | (((before | after) & STATE_RECOVERED) != 0 ? STATE_FAILED : 0u);
             bool statement = false;
-            if ((role >= PARSE_ROLE_MULTIPLICATIVE && role <= PARSE_ROLE_ASSIGN) || role == PARSE_ROLE_COMMA || role == PARSE_ROLE_CLOSE_TERNARY)
+            const bool comma = role == PARSE_ROLE_COMMA ||
+                               (subscript_reader != NULL && role == PARSE_ROLE_SEPARATOR && subscript_reader->expression_commas[token]);
+            if ((role >= PARSE_ROLE_MULTIPLICATIVE && role <= PARSE_ROLE_ASSIGN) || comma || role == PARSE_ROLE_CLOSE_TERNARY)
             {
                 // clang's ParseRHSOfBinaryExpression keeps an operator whose right operand failed as a RecoveryExpr of
                 // its left operand, which fails in turn as a left operand; a right operand whose own operators failed
@@ -104,8 +115,13 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
                 if (calls != NULL && !failed && right_failed && right < count)
                 {
                     // The RecoveryExpr leaves its right operand out, with its calls.
-                    calls[right] |= CALL_IGNORED;
+                    calls[right] |= CHECK_STATEMENT_CALL_IGNORED;
                 }
+                dependent = comma && right < count && subscript_reader != NULL ?
+                            (calls[right] & CHECK_STATEMENT_DEPENDENT) != 0 : dependent;
+                // Comparisons and binary logical operators already have an integer result even on this operand.
+                dependent &= role != PARSE_ROLE_RELATIONAL && role != PARSE_ROLE_EQUALITY &&
+                             role != PARSE_ROLE_LOGICAL_AND && role != PARSE_ROLE_LOGICAL_OR;
             }
             else if (role == PARSE_ROLE_CLOSE_CALL)
             {
@@ -129,12 +145,13 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
                         if (child > open)
                         {
                             arguments |= state[child];
-                            calls[child] |= CALL_ARGUMENT;
+                            calls[child] |= CHECK_STATEMENT_CALL_ARGUMENT;
                         }
                     }
                     // A parsed callee with failed arguments retains a RecoveryExpr. Its usable arguments remain
                     // children, so their calls still count; an enclosing call can consume that recovery expression.
-                    calls[token] |= arguments != 0 ? CALL_RECOVERED : 0;
+                    calls[token] |= arguments != 0 || (failures[token] & CHECK_STATEMENT_CALL_ERROR) != 0 ? CHECK_STATEMENT_CALL_RECOVERED : 0;
+                    dependent |= arguments != 0;
                 }
                 result = (uint8_t)(((failures[token] | callee) & 1u) != 0);
             }
@@ -143,15 +160,33 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
                 // Ordinary unary and member operations recover their own type errors, but not a failed operand.
                 // __extension__ leaves its operand unchanged; sizeof's operand checks do not have that recovery.
                 result = kind == PARSE_KIND_EXTENSION ? result : kind == PARSE_KIND_SIZEOF ? (uint8_t)(result != 0) : (uint8_t)((result & 1u) != 0);
+                dependent &= kind != PARSE_KIND_SIZEOF;
             }
             else if (role == PARSE_ROLE_CLOSE_CAST)
             {
                 const bool accepts_builtin = (failures[token] & 4u) != 0 && (result & 1u) == 0;
                 result = accepts_builtin ? (uint8_t)(result != 0 ? 4u : 0u) : (uint8_t)(result != 0);
+                dependent = dependent && !check_action_is_integer(subscript_reader->types, subscript_reader->query_types[token]);
             }
             else if (role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_SIZEOF || role == PARSE_ROLE_CLOSE_KEYWORD)
             {
                 result = (uint8_t)(result != 0);
+                dependent &= role != PARSE_ROLE_CLOSE_SIZEOF;
+                if (subscript_reader != NULL && role == PARSE_ROLE_CLOSE_SUBSCRIPT && dependent && result == 0)
+                {
+                    uint32_t open = BUSTER_PARSE_NONE;
+                    bool base_dependent = false;
+                    bool index_dependent = false;
+                    for (uint32_t child = children[token]; child < count; child = siblings[child])
+                    {
+                        const bool argument = (calls[child] & CHECK_STATEMENT_DEPENDENT) != 0;
+                        base_dependent |= argument && child < open;
+                        index_dependent |= argument && child > open;
+                        open = parser->tree.roles[child] == PARSE_ROLE_OPEN_SUBSCRIPT ? child : open;
+                    }
+                    result = (uint8_t)(base_dependent && !index_dependent && open < token &&
+                                       check_input_recovery_subscript(subscript_reader, open, token));
+                }
             }
             else if (role == PARSE_ROLE_RETURN && kind == PARSE_KIND_RETURN)
             {
@@ -233,7 +268,11 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
             dropped[token] = statement ? (uint8_t)(result != 0) : 0;
             if (calls != NULL && statement && result != 0)
             {
-                calls[token] |= CALL_IGNORED;
+                calls[token] |= CHECK_STATEMENT_CALL_IGNORED;
+            }
+            if (subscript_reader != NULL && dependent && result == 0 && !statement)
+            {
+                calls[token] |= CHECK_STATEMENT_DEPENDENT;
             }
         }
         // Flatten argument separators without treating their valid siblings as failed. Only a parser-invalid whole
@@ -242,15 +281,15 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
         for (uint32_t position = calls != NULL ? count : 0; position-- > 0;)
         {
             const uint32_t token = postorder[position];
-            const bool argument = (calls[token] & CALL_ARGUMENT) != 0;
+            const bool argument = (calls[token] & CHECK_STATEMENT_CALL_ARGUMENT) != 0;
             const bool separator = parser->tree.roles[token] == PARSE_ROLE_SEPARATOR;
-            calls[token] |= argument && !separator && (state[token] & (STATE_FAILED | STATE_RECOVERED)) != 0 ? CALL_IGNORED : 0;
-            const uint8_t inherit = (calls[token] & CALL_IGNORED) | (argument && separator ? CALL_ARGUMENT : 0);
+            calls[token] |= argument && !separator && (state[token] & (STATE_FAILED | STATE_RECOVERED)) != 0 ? CHECK_STATEMENT_CALL_IGNORED : 0;
+            const uint8_t inherit = (calls[token] & CHECK_STATEMENT_CALL_IGNORED) | (argument && separator ? CHECK_STATEMENT_CALL_ARGUMENT : 0);
             for (uint32_t child = children[token]; inherit != 0 && child < count; child = siblings[child])
             {
                 calls[child] |= inherit;
             }
-            calls[token] &= CALL_IGNORED | CALL_RECOVERED;
+            calls[token] &= CHECK_STATEMENT_CALL_IGNORED | CHECK_STATEMENT_CALL_RECOVERED;
         }
     }
     arena_pop_to(scratch, mark);
@@ -259,5 +298,5 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
 
 static bool check_input_statement_discarded(const Parser* parser, const uint8_t* failures, uint8_t* dropped, Arena* scratch)
 {
-    return check_input_statement_recovery(parser, failures, dropped, NULL, scratch);
+    return check_input_statement_recovery(parser, failures, dropped, NULL, NULL, scratch);
 }

@@ -3281,6 +3281,8 @@ static void check_action_call(TypeTable* table, const CheckAction* action, Check
             CheckActionResult converted = { 0 };
             if (!type_is_valid(table, action->arguments[i].type))
             {
+                // A failed argument is absent from clang's recovered call; the ordinary call warnings did not run.
+                result->warnings &= ~CHECK_WARNING_KR_CALLS;
                 check_action_diagnose(result, CHECK_DIAG_INVALID_TYPE, i + 1);
                 action->argument_conversions[i] = (CheckConversion){ 0 };
             }

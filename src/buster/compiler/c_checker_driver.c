@@ -141,6 +141,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_THREAD_NON_GLOBAL: result = "'_Thread_local' variables must have global storage"; break;
         case CHECK_INPUT_TYPE_SPECIFIER_MISSING: result = "type name requires a specifier or qualifier"; break;
         case CHECK_INPUT_INVALID_USE: result = "use of an invalid declaration"; break;
+        case CHECK_INPUT_RECOVERED_SUBSCRIPT: result = "array subscript is not an integer"; break;
         // (Unreached: every such report has its attribute token, and the attribute-argument branch prints it in clang's
         // words, check_input_constant_failure_report.)
         case CHECK_INPUT_CONSTANT_EXPRESSION: result = "invalid constant expression"; break;
@@ -1299,6 +1300,10 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
     if (report->message == CHECK_INPUT_UNDECLARED || report->message == CHECK_INPUT_UNDECLARED_CORRECTED)
     {
         pp_diagnostic_range_tokens(pp, source, source);
+    }
+    if (report->message == CHECK_INPUT_RECOVERED_SUBSCRIPT && report->token + 1 < report->detail && report->detail < parser->tokens.count)
+    {
+        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, report->token + 1), parse_source_index(&parser->tokens, report->detail - 1));
     }
     if (report->format_ranges)
     {
@@ -5513,6 +5518,43 @@ static uint32_t check_driver_weak_alias_candidates(const Parser* parser, const C
     return listed_count;
 }
 
+static bool check_driver_statement_pending_calls(const CheckWarningEvent* event)
+{
+    return event->kind == CHECK_WARNING_EVENT_NO_CALLS && event->payload.token != BUSTER_CHECK_WARNING_NO_SOURCE;
+}
+
+static bool check_driver_statement_call_recovered(const Parser* parser, const uint8_t* calls, uint32_t open)
+{
+    const uint32_t parent = parser->tree.parents[open];
+    return calls[open] != 0 || (parser->tree.roles[open] == PARSE_ROLE_OPEN_CALL && parent < parser->tokens.count && calls[parent] != 0);
+}
+
+static uint32_t check_driver_statement_warning_flags(const CheckWarningEvent* event, const Parser* parser, const uint8_t* dropped,
+                                                     const uint8_t* calls, const uint32_t* next_call)
+{
+    uint32_t flags = event->flags;
+    const uint32_t count = parser->tokens.count;
+    if ((flags & BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE) != 0 && event->detail != 0 && event->detail <= count)
+    {
+        const uint32_t call = event->payload.token;
+        if (dropped[event->detail - 1] != 0)
+        {
+            flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
+        }
+        else if (next_call != NULL && check_driver_statement_pending_calls(event) && next_call[event->token] >= event->completion)
+        {
+            flags &= ~BUSTER_CHECK_WARNING_SUPPRESSED;
+        }
+        else if (calls != NULL && call < count && (event->kind == CHECK_WARNING_EVENT_PRECEDENCE_ALWAYS_INLINE ||
+                 event->kind == CHECK_WARNING_EVENT_PRECEDENCE_FLATTEN || event->kind == CHECK_WARNING_EVENT_PRECEDENCE_NOINLINE) &&
+                 check_driver_statement_call_recovered(parser, calls, call))
+        {
+            flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
+        }
+    }
+    return flags;
+}
+
 // Parser-invalid operands and non-recovering typed casts/subscripts, sizeof's and alignof's of an incomplete type, and
 // unmatched generic selections can discard an attributed statement. Its subject
 // is already recorded by the reader, independently of the diagnostic location and publication boundary. This pass
@@ -5534,7 +5576,10 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
     const uint64_t mark = scratch->length;
     uint8_t* failures = candidates ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
     uint8_t* dropped = candidates ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
-    bool valid = !candidates || (failures != NULL && dropped != NULL);
+    const bool typed_calls = candidates && stream->report_count != 0 && input->statement_calls != NULL;
+    uint8_t* calls = typed_calls ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
+    uint32_t* next_call = typed_calls ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
+    bool valid = !candidates || (failures != NULL && dropped != NULL && (!typed_calls || (calls != NULL && next_call != NULL)));
     if (valid && candidates)
     {
         memset(failures, 0, count);
@@ -5552,6 +5597,11 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
                                         report->message == CHECK_INPUT_BUILTIN_NOT_CALLED ? 2u : 0u;
                 failures[report->token] |= failure;
                 failed |= failure != 0;
+            }
+            if (report->message == CHECK_INPUT_RECOVERED_SUBSCRIPT && report->detail < count)
+            {
+                failures[report->detail] |= 1u;
+                failed = true;
             }
             // A generic selection no association matches, at its control's first token: the selection, its `)`, fails.
             uint32_t selection = report->message == CHECK_INPUT_GENERIC_NO_MATCH ? report->token : count;
@@ -5572,16 +5622,29 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
             const uint32_t node = report->node;
             const uint32_t token = node < graph->count ? graph->tokens[node] : count;
             // (sizeof's and alignof's of an incomplete type too, which Sema returns as an ExprError, #1844.)
-            const bool incomplete = (graph->ops[node] == CHECK_OP_SIZEOF || graph->ops[node] == CHECK_OP_ALIGNOF) && report->diagnostic == CHECK_DIAG_INCOMPLETE;
+            const bool incomplete = token < count && (graph->ops[node] == CHECK_OP_SIZEOF || graph->ops[node] == CHECK_OP_ALIGNOF) &&
+                                    report->diagnostic == CHECK_DIAG_INCOMPLETE;
             if (token < count && (graph->ops[node] == CHECK_OP_CAST || graph->ops[node] == CHECK_OP_SUBSCRIPT || incomplete))
             {
                 failures[token] |= 1u;
                 failed = true;
             }
+            if (typed_calls && token < count && graph->ops[node] == CHECK_OP_CALL && report->message == CHECK_MESSAGE_ACTION)
+            {
+                failures[token] |= CHECK_STATEMENT_CALL_ERROR;
+                failed = true;
+            }
         }
-        valid = !failed || check_input_statement_discarded(parser, failures, dropped, scratch);
+        valid = !failed || check_input_statement_recovery(parser, failures, dropped, calls, NULL, scratch);
+        uint32_t next = count;
+        for (uint32_t token = valid && failed && typed_calls ? count : 0; token-- > 0;)
+        {
+            const bool marked = (input->statement_calls[token >> 6] >> (token & 63) & 1u) != 0;
+            next = marked && !check_driver_statement_call_recovered(parser, calls, token) ? token : next;
+            next_call[token] = next;
+        }
         uint32_t report_drops = 0;
-        uint32_t warning_drops = 0;
+        uint32_t warning_changes = 0;
         for (uint32_t r = 0; valid && failed && r < input->report_count; r += 1)
         {
             const uint32_t subject = input->reports[r].statement;
@@ -5590,12 +5653,11 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
         for (uint32_t w = 0; valid && failed && w < input->warning_events.count; w += 1)
         {
             const CheckWarningEvent* event = input->warning_events.events + w;
-            warning_drops += (event->flags & (BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE | BUSTER_CHECK_WARNING_SUPPRESSED)) ==
-                             BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE && event->detail != 0 && event->detail <= count && dropped[event->detail - 1] != 0;
+            warning_changes += event->flags != check_driver_statement_warning_flags(event, parser, dropped, calls, next_call);
         }
         CheckInputReport* reports = report_drops != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, CheckInputReport, input->report_count) : NULL;
-        CheckWarningEvent* events = warning_drops != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, CheckWarningEvent, input->warning_events.count) : NULL;
-        valid = valid && (report_drops == 0 || reports != NULL) && (warning_drops == 0 || events != NULL);
+        CheckWarningEvent* events = warning_changes != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, CheckWarningEvent, input->warning_events.count) : NULL;
+        valid = valid && (report_drops == 0 || reports != NULL) && (warning_changes == 0 || events != NULL);
         uint32_t kept = 0;
         for (uint32_t r = 0; valid && reports != NULL && r < input->report_count; r += 1)
         {
@@ -5614,9 +5676,10 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
         {
             events[w] = input->warning_events.events[w];
             CheckWarningEvent* event = events + w;
-            if ((event->flags & BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE) != 0 && event->detail != 0 && event->detail <= count && dropped[event->detail - 1] != 0)
+            event->flags = check_driver_statement_warning_flags(event, parser, dropped, calls, next_call);
+            if (check_driver_statement_pending_calls(event) && (event->flags & BUSTER_CHECK_WARNING_SUPPRESSED) == 0)
             {
-                event->flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
+                event->payload.token = BUSTER_CHECK_WARNING_NO_SOURCE;
             }
         }
         if (valid && events != NULL)
@@ -8992,6 +9055,10 @@ static bool check_driver_dropped_statements(const Parser* parser, const CheckInp
             {
                 failures[report->token] |= report->message == CHECK_INPUT_UNDECLARED ? 1u : report->message == CHECK_INPUT_BUILTIN_NOT_CALLED ? 2u : 0u;
             }
+            if (report->message == CHECK_INPUT_RECOVERED_SUBSCRIPT && report->detail < count)
+            {
+                failures[report->detail] |= 1u;
+            }
         }
         result = check_input_statement_discarded(parser, failures, dropped, scratch);
     }
@@ -10643,7 +10710,8 @@ static bool check_driver_statement_event_known(const Parser* unit, const CheckWa
     for (uint32_t i = 0; root < count && !known && i < first->count; i += 1)
     {
         const CheckWarningEvent* event = first->events + i;
-        known = (event->flags & BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE) != 0 && event->kind == kind && event->detail != 0 && event->detail <= count &&
+        known = !check_driver_statement_pending_calls(event) && (event->flags & BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE) != 0 && event->kind == kind &&
+                event->detail != 0 && event->detail <= count &&
                 check_driver_statement_root(unit, event->detail - 1) == root;
     }
     return known;
@@ -11055,7 +11123,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
         for (uint32_t i = 0; i < known_count; i += 1)
         {
             const CheckWarningEvent* event = i < first->count ? first->events + i : first_graph->events + (i - first->count);
-            known[i] = (uint64_t)event->token << 32 | event->kind;
+            known[i] = check_driver_statement_pending_calls(event) ? UINT64_MAX : (uint64_t)event->token << 32 | event->kind;
         }
         sorted = c_bindings_sort(known, sorting, known_count, UINT32_MAX);
     }

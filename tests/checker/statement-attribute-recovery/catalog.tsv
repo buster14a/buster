@@ -27,6 +27,8 @@ surviving-calls-gnu17	surviving-calls.c	6	9	0	-	-	known callees retain recovered
 surviving-calls-gnu23	surviving-calls.c	6	9	0	-	-std=gnu23	known callees retain recovered arguments and statement attribute diagnostics
 typo-recovery-gnu17	typo-recovery.c	2	4	3	-	-	corrected names retain source notes and following statement attributes
 typo-recovery-gnu23	typo-recovery.c	2	4	3	-	-std=gnu23	corrected names retain source notes and following statement attributes
+typed-call-recovery-gnu17	typed-call-recovery.c	5	13	1	-	-	typed call recovery controls attribute diagnostics and checks an independent subscript index
+typed-call-recovery-gnu23	typed-call-recovery.c	5	13	1	-	-std=gnu23	typed call recovery controls attribute diagnostics and checks an independent subscript index
 valid-controls-gnu17	valid-controls.c	0	0	0	-	-	valid nomerge call statements retain clean diagnostics and object output
 valid-controls-gnu23	valid-controls.c	0	0	0	-	-std=gnu23	valid nomerge call statements retain clean diagnostics and object output
 warning-order-gnu17	warning-order.c	16	8	1	-	-	sibling attributes follow surviving subjects in source handler order

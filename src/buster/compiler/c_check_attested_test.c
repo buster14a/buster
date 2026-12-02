@@ -763,6 +763,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "discard_roots", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "statement_heads", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "statement_void_casts", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "statement_calls", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "environment", CHECK_ATTESTED_FIELD_NAME },
     { "diagnostic_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "nonnull_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
