@@ -15396,6 +15396,8 @@ static uint32_t check_driver_typo_errors(const CheckDriverTypoEdits* edits, cons
 // before check_program gives its pages back (#628): about 64 MB of sqlite3.c's 716,157 tokens. The discard after the
 // reader keeps that many past the scratch's length, which they then find resident rather than fault in again, cleared.
 #define BUSTER_CHECK_DRIVER_SCRATCH_REUSE 96
+// The backend reuses this much scratch for selection, lowering and emission on large units (#3880).
+#define BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP (UINT64_C(64) << 20)
 
 // Gives the kernel back the scratch's pages past `kept` bytes from its start (arena_discard_past, #628): those of a pass
 // whose pushes are over, which the passes after it, pushing fewer, would otherwise hold through the compile's peak. A
@@ -16828,6 +16830,12 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     if (result == 0 && (emit_object || link) && kept == NULL && !prefix_only && !dump_static && !parse_failed && !repairing)
                     {
                         pp_release_output(pp, command->poison_arenas);
+                        // The program walk has popped its token columns. When its reuse allowance was at least
+                        // twice the backend's, release the tail before emission starts allocating per function.
+                        if (!windowed && reuse >= 2 * BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP)
+                        {
+                            check_driver_discard_scratch(scratch, lanes, scratch->length + BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP);
+                        }
                     }
                     // -c's object, or a kept link (one of several units that link), are written alike: the unit's code and
                     // data.

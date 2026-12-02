@@ -297,11 +297,14 @@ static bool check_tier1_debug_value_regions(CheckTier1DebugValues* proof, const 
         // order as its original region index. The cursor needs only that local. Adjacent regions of the same
         // local have one shared boundary, and it queues the local once.
         const uint32_t local = proof->local_index[region.local];
-        if (k == 0 || debug->regions[k - 1].local != region.local || debug->regions[k - 1].end != region.begin)
+        if (local != BUSTER_IR_NONE)
         {
-            events[proof->region_event_count++] = (uint64_t)region.begin << 32 | local;
+            if (k == 0 || debug->regions[k - 1].local != region.local || debug->regions[k - 1].end != region.begin)
+            {
+                events[proof->region_event_count++] = (uint64_t)region.begin << 32 | local;
+            }
+            events[proof->region_event_count++] = (uint64_t)region.end << 32 | local;
         }
-        events[proof->region_event_count++] = (uint64_t)region.end << 32 | local;
     }
     if (valid && regions != 0)
     {

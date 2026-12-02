@@ -1435,8 +1435,10 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             counts->schedule_moved = scheduled.moved;
         }
         CheckTier1Debug debug = { 0 };
+        const CheckDebugBinding* source_bindings = sources && lane->lowered != NULL && lane->lowered->debug_bindings != NULL ?
+                                                   lane->lowered->debug_bindings[lane->emitting_body] : NULL;
         const bool debug_ready = !sources || !published || !scheduled.ready || !scheduled.verified ||
-                                 check_tier1_debug(function, ir, &emitted, record_order, epilogue, output, scratch, &debug);
+                                 check_tier1_debug(function, ir, &emitted, record_order, epilogue, source_bindings, output, scratch, &debug);
         *code = (EmittedCode){
             .records = records,
             .count = selected->count,
