@@ -1044,6 +1044,52 @@ found none of 10,000 units different from #3953's compiler, each with `-w` and w
 code each fail test-tape: any byte taken after `#define` (found by the `#defineX` unit), the cursor left one byte
 early, and a name's last byte dropped from its copy.
 
+### An X-macro list's names pasted, and its plan's markers (#3743)
+
+An X-macro list's entry that the engine reads, `X(AL, 1, rax, 0, 1)` of `CV_Reg_X64_XList`'s 700 (used four times in
+some units; `front_engine_plan` runs 4,855 times in `lnk.c`, 8,264 in `raddbg_main.c`), cost some 1,410 instructions,
+single-stepped in gdb. Now:
+
+- **Two names pasted.** A paste (`E_##NAME`) measured each spelling in the text a byte at a time
+  (`front_spelling_length`), copied both by `memcpy` and tested the result's bytes one at a time before the table
+  found it. A name's spelling is its text in the identifier table (the lexer interns a name's bytes as written, and
+  `front_raw_token` gives a name the lexer replaced by its macro's one token back its own), so `front_paste_names`
+  takes the lengths and bytes there, each name of 63 bytes or fewer one store, and the result is a name for the
+  table to find.
+- **The plan's markers.** `front_plan_use_list` counted the plan's tokens and copied them testing each one's kind; its
+  markers are now found 64 kinds a step, and the tokens between them copied as runs.
+
+An entry now runs some 1,220 instructions. Reading its arguments by masks too, the 16 tokens' kinds by two gathers
+or by three loads and two permutes rather than a token at a time, took it to 1,016 or 1,070 instructions but not to
+fewer cycles: over eight placements the token loop was 0.1-0.5% faster in each unit, and it stays.
+
+On the 9700X over eight placements against the run of `#define` lines above, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-xlists-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.96 M | 44.61 M | -0.8% | -0.57% |
+| `raddbg_server_main.c` | 50.70 M | 50.45 M | -0.5% | -0.52% |
+| `radbin_main.c` | 80.54 M | 80.01 M | -0.7% | -1.37% |
+| `lnk.c` | 98.37 M | 97.89 M | -0.5% | -0.80% |
+| `raddbg_main.c` | 293.98 M | 293.63 M | -0.1% | -0.43% |
+| the five | 568.55 M | 566.59 M | -0.34% | |
+| `sqlite3.c` | 67.56 M | 67.36 M | -0.30% | -0.37% |
+
+The five units' time went from 117.24 ms to 116.87 ms.
+
+test-tape's program "X-macro lists the engine reads, and names pasted" has entries of names and numbers, an argument
+in parentheses, more than 16 tokens, a variadic X, an argument that is a macro's name, names of 62, 63 and 64 bytes
+pasted, pastes that make keywords and pastes of them, an entry a `)` follows (in a list in parentheses, whose X has
+tokens after its last parameter), and an X of no parameters, with clang's result. The X-macro lists' fuzzer of #3950
+(`lists_fuzz.py`, 16,000 units), the invocations' of #3952 (`invoke_fuzz.py`, 4,500) and the lazy lines' above
+(`lazy_fuzz2.py`, 2,000) found none different from the compiler before, each with `-w` and without, over this build
+and the two masked readings. Faults planted in the paste
+(the right name copied at the left's length) and in the copy (a made token dropped) each fail test-tape; so did three
+in the masked readings, and a fourth there (the entry's end taken from the last `)` of the 16 tokens) only once the
+program's X had tokens after its last parameter: before, the `)` taken into the argument stood where the X's own would
+have.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
