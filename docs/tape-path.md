@@ -1174,6 +1174,53 @@ planted in the tokens' reading each fail test-tape: `defined`'s operand expanded
 white space, a comment ended at its first `*`, and `%` read as `/`; a fifth, `<<=` read as `<<`, changes nothing,
 since what follows makes no line front_evaluate takes either way.
 
+### Plans whose expansion holds a `#`, a `__LINE__` or a `__FILE__` (#3743)
+
+A plan's trial stopped at any builtin, since a builtin's value is its use's, and took a `#` of a marker only where the
+engine reads a list: in the text a lexer's lookup may have made a name its macro's one token, whose spelling is the
+name's. So every use of glibc's `assert` (its GNU C form has `#expr`, `__FILE__` and `__LINE__`) was the engine's, and
+so was every use of a macro around it: the 475 of Zydis's `ZYAN_ASSERT` in `raddbg_main.c` and in Zydis alone, and
+`sqlite3.c`'s `SQLITE_CORRUPT_PAGE`, `SQLITE_CORRUPT_PGNO` and `unixLogError` (their `__LINE__`). Now:
+
+- a plan's trial takes a `__LINE__` or `__FILE__` of a macro's body for a marker whose token each use makes, as a `#`
+  of a marker's is (`front_builtin_later`): the line of the invocation's `)`, where the engine has the expansion end,
+  and the file being read;
+- every plan takes a `#` of a marker. Where a plan is used in the text (`front_plan_use`), its argument must hold no
+  macro's name and be as written (`front_raw_as_written`: `front_raw_token` gives a name back where the lexer made it
+  its macro's one token, and the engine would expand such a name first and spell what it gives);
+- those tokens are made once nothing else can refuse the use, in the order the engine makes them, which is the trial's;
+- a `##` of such a token stops the trial, and a list's use (`front_plan_use_list`) leaves a `__LINE__` or `__FILE__` to
+  the engine.
+
+`ZYAN_ASSERT`'s uses in the engine fell from 495 to 82 in `raddbg_main.c` and to 65 in Zydis alone (the engine's
+census); the rest have a macro's name in their argument. An object-like macro's (`ZYAN_UNREACHABLE`, `sqlite3.c`'s
+`SQLITE_NOMEM_BKPT` and kin) stay the engine's: a kept expansion is copied as it is. On the 9700X over eight placements
+against #3955's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-asserts-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.32 M | 44.38 M | +0.14% | -0.05% |
+| `raddbg_server_main.c` | 50.16 M | 50.19 M | +0.06% | -0.07% |
+| `radbin_main.c` | 79.65 M | 79.51 M | -0.18% | -0.12% |
+| `lnk.c` | 97.62 M | 97.40 M | -0.23% | -0.15% |
+| `raddbg_main.c` | 292.55 M | 292.05 M | -0.17% | -0.28% |
+| the five | 564.30 M | 563.53 M | -0.14% | |
+| Zydis alone | 81.43 M | 80.89 M | -0.67% | -0.52% |
+| `sqlite3.c` | 66.83 M | 66.66 M | -0.26% | -0.78% |
+
+test-tape's lazy unit "plans whose expansion holds a # of a marker, a __LINE__ and a __FILE__" has glibc's two forms
+through wrappers, a variadic one and a `__LINE__` alone; a system header's made where `lazy_big.h` uses it (under its
+own `#line`) and used again in the unit's file; uses over several lines and a splice before the `)`; a string and a
+character with escapes and a comment in the argument; an argument with a macro's name and one with a lazy macro the
+lexer made its one token; `#line` between uses; a `__LINE__` pasted through a second macro and a `#` of more than a
+marker, which no plan takes; with clang's result. A fuzzer of such macros and uses (`asrt_fuzz.py`) found none of 5,000
+units different from the compiler before, each with `-w` and without, nor did #3954's X-macro lists' (3,000) and
+invocations' (2,000). Four faults planted in the uses each fail test-tape: the line taken where the engine was last, an
+argument spelled as written with a name the lexer made its macro's one token, `__FILE__` the main file's, and the
+argument's last token left out of its string. A fifth, a `##` of a `__LINE__` let into the trial, passes: at the use
+the paste comes before the line's token is made, fails, and leaves the use to the engine.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
