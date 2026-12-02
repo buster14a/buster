@@ -719,7 +719,7 @@ static CheckTier1DebugOrigin check_tier1_debug_origin(const IrDebugInfo* debug, 
 }
 
 static bool check_tier1_debug(const Tier0Function* function, const IrFunction* ir, const Tier1EmitResult* emitted, const uint32_t* record_order, uint32_t epilogue,
-                             Arena* output, Arena* scratch, CheckTier1Debug* result)
+                             const CheckDebugBinding* source_bindings, Arena* output, Arena* scratch, CheckTier1Debug* result)
 {
     const uint64_t output_mark = output->length;
     const uint64_t scratch_mark = scratch->length;
@@ -859,10 +859,19 @@ static bool check_tier1_debug(const Tier0Function* function, const IrFunction* i
     }
     CheckTier1DebugSpan* object_clips = NULL;
     valid = valid && (!framed || check_tier1_debug_object_clips(function, ir, emitted, record_order, uses, local_slots, homes, scratch, &object_clips));
+    // A temporary sharing a frame slot can end a named object's lifetime. Keep it in the proof above,
+    // then exclude its slot before counting or materializing an object range for every safe span (#3880).
+    for (uint32_t local = 0; valid && source_bindings != NULL && local < locals; local += 1)
+    {
+        if (source_bindings[local].token == BUSTER_CHECK_NONE)
+        {
+            local_slots[local] = BUSTER_IR_NONE;
+        }
+    }
     CheckTier1DebugParameters parameters = { 0 };
     CheckTier1DebugConstants constants = { 0 };
     CheckTier1DebugValues values = { 0 };
-    valid = valid && (!bindings || check_tier1_debug_values(function, ir, emitted, record_order, instances, raw, scratch, &values));
+    valid = valid && (!bindings || check_tier1_debug_values(function, ir, emitted, record_order, instances, raw, source_bindings, scratch, &values));
     valid = valid && (bindings || check_tier1_debug_parameters(function, debug, emitted, record_order, scratch, &parameters));
     valid = valid && (bindings || check_tier1_debug_constants(debug, scratch, &constants));
     const uint64_t parameter_ranges = valid && !bindings ? check_tier1_debug_parameter_ranges(&parameters, NULL) : 0;

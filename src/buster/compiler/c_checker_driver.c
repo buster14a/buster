@@ -9026,24 +9026,41 @@ static bool check_driver_statement_expression_kept(const Parser* parser, const u
         last = parser->tree.parents[last];
     }
     const uint32_t open = member ? check_driver_subtree_start(parser, 0, block) : count;
-    bool result = false;
-    if (member && last == root)
+    // Its last statement that isn't a null statement: clang keeps the null statements after a dropped one, which make the
+    // expression invalid (`({ undeclared; ; })`), while they are its value's statement after a kept one (`({ x; ; })` is
+    // void).
+    uint32_t valued = last;
+    bool trailing = false;
+    for (uint32_t steps = 0; member && valued > open + 1 && valued < count && parser->tokens.kinds[valued] == PARSE_KIND_SEMI &&
+         check_driver_subtree_start(parser, 0, valued) == valued && steps < count; steps += 1)
     {
-        result = labelled || !check_driver_statement_expression_kept_before(parser, dropped, block, open, root);
+        uint32_t previous = valued - 1;
+        for (uint32_t climbs = 0; previous > open && previous < count && parser->tree.parents[previous] != block && climbs < count; climbs += 1)
+        {
+            previous = parser->tree.parents[previous];
+        }
+        const bool found = previous > open && previous < valued && parser->tree.parents[previous] == block;
+        trailing |= found;
+        valued = found ? previous : count;
+    }
+    valued = valued < count ? valued : last;
+    bool result = false;
+    if (member && valued == root)
+    {
+        result = labelled || (!trailing && !check_driver_statement_expression_kept_before(parser, dropped, block, open, root));
         *void_value = result;
     }
-    else if (member && last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR && dropped[last] == 0)
-    {
-        const uint32_t first = check_driver_subtree_start(parser, 0, last);
-        const uint8_t kind = parser->tokens.kinds[first];
-        result = first < last && (kind == PARSE_KIND_NUMBER || kind == PARSE_KIND_STRING || kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_STAR ||
-                                  (kind == PARSE_KIND_IDENTIFIER && !check_input_declaration_after(parser, first)));
-    }
-    else if (member && last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR && dropped[last] != 0)
+    else if (member && valued < count && parser->tree.roles[valued] == PARSE_ROLE_TERMINATOR && dropped[valued] != 0)
     {
         // A last statement clang drops too, which leaves the expression void (`({ undeclared; missing; })`) where no
-        // statement before it is kept, as above.
-        result = !check_driver_statement_expression_kept_before(parser, dropped, block, open, last);
+        // statement is kept, before it or after it, as above.
+        result = !trailing && !check_driver_statement_expression_kept_before(parser, dropped, block, open, valued);
+    }
+    else if (member && valued < count)
+    {
+        // A kept last statement, whose value the expression's is, or void where it isn't an expression statement's or null
+        // statements follow it (`({ undeclared; x; ; })`, `({ undeclared; {} })`), as the view reads it.
+        result = true;
     }
     return result;
 }
@@ -15396,6 +15413,8 @@ static uint32_t check_driver_typo_errors(const CheckDriverTypoEdits* edits, cons
 // before check_program gives its pages back (#628): about 64 MB of sqlite3.c's 716,157 tokens. The discard after the
 // reader keeps that many past the scratch's length, which they then find resident rather than fault in again, cleared.
 #define BUSTER_CHECK_DRIVER_SCRATCH_REUSE 96
+// The backend reuses this much scratch for selection, lowering and emission on large units (#3880).
+#define BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP (UINT64_C(64) << 20)
 
 // Gives the kernel back the scratch's pages past `kept` bytes from its start (arena_discard_past, #628): those of a pass
 // whose pushes are over, which the passes after it, pushing fewer, would otherwise hold through the compile's peak. A
@@ -16828,6 +16847,12 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     if (result == 0 && (emit_object || link) && kept == NULL && !prefix_only && !dump_static && !parse_failed && !repairing)
                     {
                         pp_release_output(pp, command->poison_arenas);
+                        // The program walk has popped its token columns. When its reuse allowance was at least
+                        // twice the backend's, release the tail before emission starts allocating per function.
+                        if (!windowed && reuse >= 2 * BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP)
+                        {
+                            check_driver_discard_scratch(scratch, lanes, scratch->length + BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP);
+                        }
                     }
                     // -c's object, or a kept link (one of several units that link), are written alike: the unit's code and
                     // data.

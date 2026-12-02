@@ -317,13 +317,19 @@ static void check_debug_tier1_values_objects(CheckDebugTestTally* tally)
         Arena scratch = { .base = scratch_storage, .length = 64, .capacity = failure == 2 ? 64 : sizeof(scratch_storage) };
         CheckTier1Debug result = { .source_count = 55, .local_range_count = 66 };
         block_records[1] = failure == 3 ? 9 : 8;
-        const bool success = check_tier1_debug(&function, &ir, &emitted, NULL, 7, &output, &scratch, &result);
+        const bool success = check_tier1_debug(&function, &ir, &emitted, NULL, 7, NULL, &output, &scratch, &result);
         bool valid = scratch.length == 64 && success == (failure == 0);
         if (success)
         {
             valid = valid && output.length > 64 && result.source_count != 0 && result.local_range_count == 1;
             valid = valid && result.local_ranges[0].local == 0 && result.local_ranges[0].begin == 3 && result.local_ranges[0].end == 6 &&
                     result.local_ranges[0].home.displacement == -16;
+            // With room only for source rows, this frame temporary must take no range storage.
+            const CheckDebugBinding temporary = { .token = BUSTER_CHECK_NONE };
+            output.capacity = output.length - sizeof(*result.local_ranges);
+            output.length = 64;
+            valid = valid && check_tier1_debug(&function, &ir, &emitted, NULL, 7, &temporary, &output, &scratch, &result) &&
+                    result.source_count != 0 && result.local_ranges == NULL && result.local_range_count == 0 && scratch.length == 64;
         }
         else
         {
