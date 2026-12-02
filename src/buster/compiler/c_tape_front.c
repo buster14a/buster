@@ -1858,6 +1858,79 @@ static __attribute__((noinline)) uint8_t front_lex_number(TapeFront* F, const ui
     return kind;
 }
 
+// The numbers a call of the lexer made, eight at a time: one gather reads each one's first eight bytes, and its value is
+// made in its lane, as front_decimal makes a decimal int's (eight digits or fewer, no leading zero) and front_hex_int
+// a hexadecimal one's (0x or 0X and one to six digits: its eight bytes hold them). Any other number (a suffix, a
+// floating constant, an octal int, a longer one) is front_lex_number's, as before. raddbg_main.c's embedded files are
+// 1.3 M ints like 0x0b, and each was some 70 instructions: the decimal test, then a call (#3743).
+static __attribute__((noinline)) void front_lex_numbers(TapeFront* F, uint8_t* kinds, uint32_t* data, uint32_t number_tokens)
+{
+    const uint8_t* const text = F->text;
+    const uint32_t* const numbers = F->number_places;
+    const uint32_t* const tokens = F->number_tokens;
+    // Each byte's place in its lane, and the shuffle that puts a lane's low byte in each of its bytes.
+    const __m512i byte_places = _mm512_set1_epi64(0x0706050403020100);
+    const __m512i low_bytes = _mm512_set_epi64(0x0808080808080808, 0, 0x0808080808080808, 0, 0x0808080808080808, 0, 0x0808080808080808, 0);
+    for (uint32_t k = 0; k < number_tokens && !F->bailed; k += 8u)
+    {
+        const uint32_t n = number_tokens - k < 8u ? number_tokens - k : 8u;
+        const __mmask8 lanes = (__mmask8)_bzhi_u32(0xffu, n);
+        // (A place pair is a start and an end: one qword a number.)
+        const __m512i places = _mm512_maskz_loadu_epi64(lanes, numbers + 2u * k);
+        const __m512i starts = _mm512_and_si512(places, _mm512_set1_epi64(0xffffffff));
+        const __m512i lengths = _mm512_sub_epi64(_mm512_srli_epi64(places, 32), starts);
+        const __m512i words = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), lanes, starts, (const void*)text, 1);
+        const __m512i length_bytes = _mm512_shuffle_epi8(lengths, low_bytes);
+        // A decimal int: its bytes all digits, at most eight of them, the first no 0 unless it is the only one.
+        const __mmask64 inside = _mm512_cmplt_epu8_mask(byte_places, length_bytes);
+        const __m512i digits = _mm512_sub_epi8(words, _mm512_set1_epi8('0'));
+        const __mmask64 decimal_bytes = _mm512_cmplt_epu8_mask(digits, _mm512_set1_epi8(10));
+        const __mmask8 all_decimal = _mm512_testn_epi64_mask(_mm512_movm_epi8(inside & ~decimal_bytes), _mm512_movm_epi8(inside & ~decimal_bytes));
+        const __mmask8 short_enough = _mm512_cmple_epu64_mask(lengths, _mm512_set1_epi64(8));
+        const __mmask8 leading_zero = _mm512_cmpeq_epi64_mask(_mm512_and_si512(words, _mm512_set1_epi64(0xff)), _mm512_set1_epi64('0')) & _mm512_cmpneq_epi64_mask(lengths, _mm512_set1_epi64(1));
+        const __mmask8 decimal = lanes & short_enough & all_decimal & (__mmask8)~leading_zero;
+        // Its value: the digits at the lane's top, then front_decimal's multiplications.
+        __m512i value = _mm512_sllv_epi64(_mm512_maskz_mov_epi8(inside, digits), _mm512_slli_epi64(_mm512_sub_epi64(_mm512_set1_epi64(8), lengths), 3));
+        value = _mm512_srli_epi64(_mm512_mullo_epi64(value, _mm512_set1_epi64(2561)), 8);
+        value = _mm512_srli_epi64(_mm512_mullo_epi64(_mm512_and_si512(value, _mm512_set1_epi64(0x00ff00ff00ff00ff)), _mm512_set1_epi64(6553601)), 16);
+        value = _mm512_srli_epi64(_mm512_mullo_epi64(_mm512_and_si512(value, _mm512_set1_epi64(0x0000ffff0000ffff)), _mm512_set1_epi64(42949672960001)), 32);
+        // A hexadecimal int: 0x or 0X, then one to six digits.
+        const __m512i tail = _mm512_srli_epi64(words, 16);
+        const __m512i tail_digits = _mm512_sub_epi8(tail, _mm512_set1_epi8('0'));
+        const __m512i tail_letters = _mm512_sub_epi8(_mm512_or_si512(tail, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a'));
+        const __mmask64 letters = _mm512_cmplt_epu8_mask(tail_letters, _mm512_set1_epi8(6));
+        const __mmask64 hexadecimal_bytes = letters | _mm512_cmplt_epu8_mask(tail_digits, _mm512_set1_epi8(10));
+        const __mmask64 hex_inside = _mm512_cmplt_epu8_mask(byte_places, _mm512_sub_epi8(length_bytes, _mm512_set1_epi8(2)));
+        const __mmask8 all_hexadecimal = _mm512_testn_epi64_mask(_mm512_movm_epi8(hex_inside & ~hexadecimal_bytes), _mm512_movm_epi8(hex_inside & ~hexadecimal_bytes));
+        const __mmask8 prefixed = _mm512_cmpeq_epi64_mask(_mm512_and_si512(words, _mm512_set1_epi64(0xdfff)), _mm512_set1_epi64(0x5830));
+        const __mmask8 hex_length = _mm512_cmple_epu64_mask(_mm512_sub_epi64(lengths, _mm512_set1_epi64(3)), _mm512_set1_epi64(5));
+        const __mmask8 hexadecimal = lanes & prefixed & hex_length & all_hexadecimal;
+        // Its value: the nibbles at the lane's top, two to a byte, two bytes to a word, two words to the int.
+        __m512i hex = _mm512_mask_add_epi8(tail_digits, letters, tail_letters, _mm512_set1_epi8(10));
+        hex = _mm512_sllv_epi64(_mm512_maskz_mov_epi8(hex_inside, hex), _mm512_slli_epi64(_mm512_sub_epi64(_mm512_set1_epi64(10), lengths), 3));
+        hex = _mm512_maddubs_epi16(hex, _mm512_set1_epi16(0x0110));
+        hex = _mm512_madd_epi16(hex, _mm512_set1_epi32(0x00010100));
+        hex = _mm512_add_epi64(_mm512_slli_epi64(_mm512_and_si512(hex, _mm512_set1_epi64(0xffffffff)), 16), _mm512_srli_epi64(hex, 32));
+        const __mmask8 taken = decimal | hexadecimal;
+        uint32_t values[8];
+        _mm256_storeu_si256((__m256i*)values, _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(hexadecimal, value, hex)));
+        for (uint32_t j = 0; j < n; j += 1)
+        {
+            const uint32_t index = tokens[k + j];
+            if (((taken >> j) & 1u) != 0)
+            {
+                kinds[index] = TAPE_INT;
+                data[index] = values[j];
+            }
+            else if (!F->bailed)
+            {
+                const uint32_t place = numbers[2u * (k + j)];
+                kinds[index] = front_lex_number(F, text + place, numbers[2u * (k + j) + 1u] - place, data + index);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The block lexer. It takes the text 64 bytes at a time, each block where the last one ended, so one block's
 // classification doesn't wait for another's. One table lookup classifies a block's bytes. Block comments are a mask:
@@ -2684,23 +2757,31 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     {
         front_bail(F, "the lexer's numbers don't pair up");
     }
-    for (uint32_t k = 0; k < number_tokens && !F->bailed; k += 1)
+    if (number_tokens >= 8u)
     {
-        const uint8_t* const q = text + numbers[k * 2u];
-        const uint32_t length = numbers[k * 2u + 1u] - numbers[k * 2u];
-        const uint32_t index = number_word_tokens[k];
-        uint64_t word;
-        memcpy(&word, q, 8);
-        uint32_t value = 0;
-        const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u);
-        if (__builtin_expect(plain, 1))
+        front_lex_numbers(F, kinds, data, number_tokens);
+    }
+    else
+    {
+        // (A few numbers, as a directive's line has, one at a time: a group of eight with one in it waits on its gather.)
+        for (uint32_t k = 0; k < number_tokens && !F->bailed; k += 1)
         {
-            kinds[index] = TAPE_INT;
-            data[index] = value;
-        }
-        else
-        {
-            kinds[index] = front_lex_number(F, q, length, data + index);
+            const uint8_t* const q = text + numbers[k * 2u];
+            const uint32_t length = numbers[k * 2u + 1u] - numbers[k * 2u];
+            const uint32_t index = number_word_tokens[k];
+            uint64_t word;
+            memcpy(&word, q, 8);
+            uint32_t value = 0;
+            const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u);
+            if (__builtin_expect(plain, 1))
+            {
+                kinds[index] = TAPE_INT;
+                data[index] = value;
+            }
+            else
+            {
+                kinds[index] = front_lex_number(F, q, length, data + index);
+            }
         }
     }
     // The tokens the resolution must look at: the kinds of the front's own.
