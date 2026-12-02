@@ -290,6 +290,8 @@ case "$method $endpoint" in
                 if [[ "$count" -gt 1 ]]; then jq '.head.sha=.base.sha' "$FIXTURES/pr.json"; else cat "$FIXTURES/pr.json"; fi ;;
             changed-base)
                 if [[ "$count" -gt 1 ]]; then jq '.base.sha=.head.sha' "$FIXTURES/pr.json"; else cat "$FIXTURES/pr.json"; fi ;;
+            queued-head) jq '.head.sha=.base.sha' "$FIXTURES/pr.json" ;;
+            queued-base) jq '.base.sha=.head.sha' "$FIXTURES/pr.json" ;;
             admit-changed-head) jq '.head.sha=.base.sha' "$FIXTURES/pr.json" ;;
             admit-changed-base) jq '.base.sha=.head.sha' "$FIXTURES/pr.json" ;;
             *) cat "$FIXTURES/pr.json" ;;
@@ -311,6 +313,7 @@ case "$method $endpoint" in
         case "$CASE" in
             no-review) printf '[]\n' ;;
             stale-review) jq --arg base "$BASE" '.[0].commit_id=$base' "$FIXTURES/reviews.json" ;;
+            queued-head) jq --arg base "$BASE" '. += [.[0] | .id=2 | .user.id=4 | .user.login="another" | .commit_id=$base]' "$FIXTURES/reviews.json" ;;
             author-approval) jq '.[0].user={id:2,login:"author",type:"User"}' "$FIXTURES/reviews.json" ;;
             attestation) jq '.[0].state="COMMENTED" | .[0].user={id:2,login:"author",type:"User"} | .[0].body=("Reviewed for shared runner: "+.[0].commit_id)' "$FIXTURES/reviews.json" ;;
             weak-attestation) jq '.[0].state="COMMENTED" | .[0].body=("Reviewed for shared runner: "+.[0].commit_id+"\n")' "$FIXTURES/reviews.json" ;;
@@ -382,6 +385,19 @@ esac
 SH
 chmod +x "$work/bin/gh"
 
+probe="$work/probe"
+mkdir "$probe"
+cp "$fixtures/comment.json" "$probe/comment.json"
+CASE=complete FIXTURES="$fixtures" STATE="$probe" HEAD="$head" BASE="$base" CREATED="$created" \
+    BENCH_GH="$work/bin/gh" BENCH_TOOL="$work/bench" BENCH_NOW="$now" \
+    GITHUB_REPOSITORY=buster14a/buster GITHUB_EVENT_NAME=issue_comment GITHUB_EVENT_PATH="$fixtures/event.json" \
+    GITHUB_SHA="$controller" GITHUB_RUN_ATTEMPT=1 GITHUB_OUTPUT="$probe/outputs" \
+    bash "$control/tools/ci/bench-request.sh" probe "$probe/out" > "$probe/log" 2>&1 || { cat "$probe/log" >&2; fail 'probe failed'; }
+has "$probe/outputs" 'eligible=true' 'reviewed PR was not eligible in the probe'
+probe_pin=$(sed -n 's/^revision_pin=//p' "$probe/outputs")
+[[ "$probe_pin" =~ ^"$now":[0-9a-f]{64}$ ]] || fail 'probe did not pin the observed revision and time'
+checked
+
 request_case()
 {
     local name=$1 accepted=$2 expected=${3:-0} body=${4:-/bench lexer} comment_id=${5:-101} status=0
@@ -394,7 +410,7 @@ request_case()
     jq '.comment + {issue_url:"https://api.github.com/repos/buster14a/buster/issues/42"}' "$state/event.json" > "$state/comment.json"
     cp "$fixtures/comments.json" "$state/comments.json"
     CASE="$name" FIXTURES="$fixtures" STATE="$state" HEAD="$head" BASE="$base" CREATED="$created" \
-        BENCH_GH="$work/bin/gh" BENCH_TOOL="$work/bench" BENCH_NOW="$now" BENCH_REMOTE="$control" \
+        BENCH_GH="$work/bin/gh" BENCH_TOOL="$work/bench" BENCH_NOW="$((now + 5))" BENCH_REMOTE="$control" BENCH_PROBE_PIN="$probe_pin" \
         GITHUB_REPOSITORY=buster14a/buster GITHUB_EVENT_NAME=issue_comment GITHUB_EVENT_PATH="$state/event.json" \
         GITHUB_SHA="$controller" GITHUB_RUN_ID=700 GITHUB_RUN_ATTEMPT=1 GITHUB_OUTPUT="$state/outputs" \
         GITHUB_STEP_SUMMARY="$state/summary" bash "$control/tools/ci/bench-request.sh" request "$state/out" > "$state/log" 2>&1 || status=$?
@@ -403,6 +419,7 @@ request_case()
     if [[ "$accepted" == true ]]; then
         has "$state/outputs" 'accepted=true' "$name: approved request not admitted"
         [[ -s "$state/out/request/request.tsv" && -s "$state/out/request/origin.tsv" && -s "$state/receipt.json" ]] || fail "$name: missing immutable request/receipt"
+        has "$state/out/request/origin.tsv" $'resolved_at\t'"$now" "$name: request lost the probe time"
         checked
     else
         if grep -Fx 'accepted=true' "$state/outputs" > /dev/null || [[ -d "$state/out/request" ]]; then fail "$name: denied request was published"; fi
@@ -419,6 +436,11 @@ for name in unauthorized fork closed draft retarget no-review stale-review autho
     checked
 done
 for name in edited other-pr changed-comment changed-head changed-base api-failure; do request_case "$name" false 1; done
+for name in queued-head queued-base; do
+    request_case "$name" false
+    jq -e '.body | contains("became stale before admission")' "$state/written.json" > /dev/null || fail "$name: changed pin had no stale explanation"
+    checked
+done
 request_case typo false 0 '/bench lexre'
 [[ -s "$state/written.json" ]] || fail 'an unknown selector had no helpful reply'
 checked
@@ -685,6 +707,8 @@ workflow_policy()
     if grep -E ':[[:space:]]*write([[:space:]]|$)|secrets\.|persist-credentials: true' <<< "$native" > /dev/null; then return 1; fi
     [[ "$probe" != *'concurrency:'* ]] || return 1
     [[ "$request" == *'needs: probe'* && "$request" == *'if: needs.probe.outputs.eligible == '\''true'\'''* ]] || return 1
+    [[ "$probe" == *'revision_pin: ${{ steps.probe.outputs.revision_pin }}'* ]] || return 1
+    [[ "$request" == *'BENCH_PROBE_PIN: ${{ needs.probe.outputs.revision_pin }}'* ]] || return 1
     [[ "$request" == *'buster-fast-9700x-admission-pr-'* ]] || return 1
     [[ "$report" == *'runs-on: ubuntu-26.04'* && "$report" != *'self-hosted'* ]] || return 1
     triggers=$(awk '/^on:$/ {copy=1; next} copy && /^[^[:space:]#]/ {exit} copy {print}' "$directory/bench-run.yml")
@@ -713,6 +737,7 @@ workflow_mutant bypass-claim bench-run.yml "s/if: needs.claim.outputs.admitted =
 workflow_mutant candidate-control bench-run.yml '/^  native:/,$s/needs.resolve.outputs.controller/github.event.pull_request.head.sha/'
 workflow_mutant automatic-hardware bench-run.yml '/^on:$/a\  pull_request: {}'
 workflow_mutant bypass-probe bench-request.yml "s/if: needs.probe.outputs.eligible == 'true'/if: true/"
+workflow_mutant no-probe-pin bench-request.yml '/BENCH_PROBE_PIN:/d'
 workflow_mutant untrusted-pending-slot bench-request.yml '/^  probe:$/a\    concurrency: unsafe-pr-slot'
 workflow_mutant hardware-reporter bench-report.yml 's/runs-on: ubuntu-26.04/runs-on: self-hosted/'
 

@@ -24,6 +24,7 @@ jobs:
       pull-requests: write
     outputs:
       eligible: ${{ steps.probe.outputs.eligible }}
+      revision_pin: ${{ steps.probe.outputs.revision_pin }}
     steps:
       - name: Check out the trusted command probe
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -59,6 +60,7 @@ jobs:
         id: request
         env:
           GH_TOKEN: ${{ github.token }}
+          BENCH_PROBE_PIN: ${{ needs.probe.outputs.revision_pin }}
         run: bash tools/ci/bench-request.sh request "$RUNNER_TEMP/bench-request"
       - name: Retain the immutable request data
         if: steps.request.outputs.accepted == 'true'

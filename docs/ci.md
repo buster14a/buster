@@ -1983,13 +1983,13 @@ covers the native workflow, CI helpers, performance readers/plans and the
 pins in the workflow; the corpus keeps its existing content checks.
 
 GitHub's `issue_comment` payload does not contain a historical PR head. The
-controller therefore explicitly records the time it resolves the live PR; it
-does not claim to reconstruct the head at the comment's creation time. The
-required review predates the comment and names the resolved head. Subsequent
-pushes or retargeting never substitute another revision. A stale request stops
-before another block, and historical observations retain their original SHA
-identities. The measured candidate is the **PR head**, not a prospective merge
-with a different base or queue candidate.
+hosted probe records when it first reads the live PR revisions. The required
+review predates the comment and names that head. If either revision or the
+target branch changes while the request waits for its admission slot, the
+request is stale and needs a fresh comment. The worker checks the same pins
+before each block, and historical observations retain their original SHAs.
+The measured candidate is the **PR head**, distinct from a prospective merge
+or queue candidate.
 
 One fresh command authorizes one worker attempt. Re-running an Actions run or
 editing an old command does not create authorization. Identical pending/active
