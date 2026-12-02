@@ -5595,6 +5595,11 @@ at their declarator's last token (`CheckInputReader.recovered_pending`): after
 the parser's errors in the declarator, before a missing `;`'s at the next
 token, which is clang's order.
 
+Adjacent GNU attribute lists share one parser boundary. An identifier
+requirement diagnosed while reading a list waits for the whole run's operands,
+then takes its place among the declaration handlers. A missing semicolon
+after the run still follows those diagnostics.
+
 clang runs a declaration's handlers in the list's order, so a handler's
 warning in `check_input_attribute_function` after such a waiting error of an
 earlier attribute of the same declarator waits with it
