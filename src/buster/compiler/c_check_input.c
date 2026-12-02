@@ -6651,7 +6651,7 @@ static TypeId check_input_named_specifiers(CheckInputReader* reader, uint32_t* c
 }
 
 static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor, uint32_t end, bool* is_typedef, uint32_t* storage_class, bool* is_inline,
-                                    bool parameter)
+                                    bool parameter, bool defer_prefix_modes)
 {
     reader->specifier_placeholder = 0;
     if (reader->plain_declarations)
@@ -7275,8 +7275,8 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
         // attributes meet its bare placeholder, as clang's specifiers' type attributes meet the undeduced type (#1844:
         // a vector's and a mode's errors, check_input_attribute_auto_type); one that leaves it so is int's below.
         const bool placeholder = auto_type != BUSTER_CHECK_NONE && base == BUSTER_TYPE_INT;
-        base = check_input_attribute_type(reader, attributes, placeholder ? BUSTER_CHECK_AUTO_TYPE : base, false, true,
-                                          auto_type != BUSTER_CHECK_NONE || inferred_auto);
+        base = check_input_attribute_type_in_context(reader, attributes, placeholder ? BUSTER_CHECK_AUTO_TYPE : base, false, true,
+                                                     auto_type != BUSTER_CHECK_NONE || inferred_auto, defer_prefix_modes);
         base = placeholder && base == BUSTER_CHECK_AUTO_TYPE ? BUSTER_TYPE_INT : base;
         // C23 attributes belong to the specifier type, not an enclosing declarator's function.
         // The ordering pass emits their ignored-type warnings after the parameter list.
@@ -9066,6 +9066,8 @@ struct CheckDeclaratorRun
     // A complete run whose declared name's own function declarator has a K&R identifier list.
     bool identifier_list;
     bool valid;
+    bool complete_prefix_modes;
+    bool typedef_declaration;
     // Whether the run may recover its own declarator's type errors (#1447, CheckInputReader.declarator_recover), and
     // whether it did: its type then has a stand-in where clang's has its error, and its declaration is invalid.
     bool recover;
@@ -10104,7 +10106,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                     bool is_inline;
                     uint32_t storage;
                     const uint32_t start = i;
-                    const TypeId parameter = check_input_specifiers(reader, &i, close, &is_typedef, &storage, &is_inline, true);
+                    const TypeId parameter = check_input_specifiers(reader, &i, close, &is_typedef, &storage, &is_inline, true, false);
                     const uint8_t parameter_placeholder = reader->specifier_placeholder;
                     valid = parameter != 0 && !is_typedef && !is_inline;
                     if (valid && storage != 0 && storage != C_NAME_REGISTER)
@@ -10698,6 +10700,10 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 if (noderef_pending)
                 {
                     check_input_noderef_placement(reader, check_input_noderef_declaration_first(reader->parser, frame->start), i);
+                }
+                if (type != 0 && !frame->parameter && run->complete_prefix_modes && run->common_attributes != NULL && run->common_attributes->prefix_modes)
+                {
+                    type = check_input_attribute_prefix_modes(reader, run->common_attributes, type, run->typedef_declaration, i);
                 }
                 if (type != 0 && frame->attributes != 0)
                 {
@@ -12015,7 +12021,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                     bool is_inline;
                     uint32_t storage;
                     frame->member_begin = i;
-                    const TypeId base = check_input_specifiers(reader, &i, frame->close, &is_typedef, &storage, &is_inline, false);
+                    const TypeId base = check_input_specifiers(reader, &i, frame->close, &is_typedef, &storage, &is_inline, false, false);
                     valid = base != 0 && !is_typedef && !is_inline && storage == 0 && !reader->specifier_thread_local;
                     frame->member_base = valid ? base : 0;
                     frame->member_placeholder = reader->specifier_placeholder;
@@ -12449,7 +12455,8 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
 // Reads the declarator from `cursor`, before `end`, for a declaration or a type name, and the definitions in it
 // (check_input_declarator_begin), each before the declarator goes on past it: the declarator's type, or 0 when it or a
 // definition in it fails, with check_input_declarator_end's results.
-static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint32_t* cursor, uint32_t end, uint32_t* name, uint32_t* names)
+static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint32_t* cursor, uint32_t end, uint32_t* name, uint32_t* names,
+                                   bool complete_prefix_modes, bool is_typedef)
 {
     // Only the run its caller asked for recovers: not one a bound's or a parameter's type name starts within it.
     const bool recover = reader->declarator_recover;
@@ -12500,6 +12507,8 @@ static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint
     {
         run->recover = recover;
         run->file_declaration = recover && reader->function_result == 0;
+        run->complete_prefix_modes = complete_prefix_modes;
+        run->typedef_declaration = is_typedef;
         check_input_declarator_step(reader, run);
         while (run->valid && run->definition != BUSTER_CHECK_NONE)
         {
@@ -12642,7 +12651,7 @@ static bool check_input_kr_declarations(CheckInputReader* reader, uint32_t names
         uint32_t storage = 0;
         reader->specifier_owner = BUSTER_CHECK_NONE;
         reader->specifier_pending = false;
-        const TypeId base = valid ? check_input_specifiers(reader, &i, body, &is_typedef, &storage, &is_inline, false) : 0;
+        const TypeId base = valid ? check_input_specifiers(reader, &i, body, &is_typedef, &storage, &is_inline, false, false) : 0;
         const uint8_t base_placeholder = base != 0 ? reader->specifier_placeholder : 0;
         CheckInputAttributes* common = reader->specifier_attributes;
         const CheckNoderefType* base_noderef = reader->specifier_noderef;
@@ -12671,7 +12680,7 @@ static bool check_input_kr_declarations(CheckInputReader* reader, uint32_t names
             // parameter's are.
             reader->declarator_recover = true;
             reader->declarator_placeholder = base_placeholder;
-            const TypeId type = check_input_declarator(reader, base, &i, body, &name, &parameters);
+            const TypeId type = check_input_declarator(reader, base, &i, body, &name, &parameters, false, false);
             const bool kr_invalid = reader->declarator_invalid;
             reader->kr_declarator = false;
             CheckInputAttributes* attributes = check_input_merge_attributes(reader, common, reader->declarator_attributes);
@@ -13685,7 +13694,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
     const bool free_standing = !continuation && check_input_free_standing(parser, first, count);
     reader->specifier_free_standing = free_standing;
     reader->specifier_names = 0;
-    const TypeId base = !prepared ? 0 : continuation ? check_input_memo_get(reader, reader->declaration_bases, first) : check_input_specifiers(reader, &i, count, &is_typedef, &storage, &is_inline, false);
+    const TypeId base = !prepared ? 0 : continuation ? check_input_memo_get(reader, reader->declaration_bases, first) :
+                        check_input_specifiers(reader, &i, count, &is_typedef, &storage, &is_inline, false, true);
     // Whether `base` is the specifiers' __auto_type or C23 auto placeholder (#1844), as against a real type that is one of
     // its markers too (check_input_auto_type): a typedef's or a typeof's `restrict int`, the type of
     // `__auto_type restrict c = 1;`. A later declarator has it from its comma's flags.
@@ -13855,7 +13865,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         reader->declarator_placeholder = placeholder_kind;
         reader->declarator_swift_deferrable = true;
         uint32_t group_end = BUSTER_CHECK_NONE;
-        TypeId type = check_input_declarator(reader, base, &i, count, &name, &parameters);
+        TypeId type = check_input_declarator(reader, base, &i, count, &name, &parameters, true, is_typedef);
         const uint32_t parameter_attribute_completion = type != 0 ? reader->declarator_parameter_attribute_completion : 0;
         // Type construction precedes declaration handlers, which all publish at the completed declarator.
         const uint32_t attribute_completion = i;
@@ -17160,7 +17170,7 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                 bool is_inline;
                 uint32_t storage;
                 const uint32_t reports = reader->output->report_count;
-                TypeId type = check_input_specifiers(reader, &cursor, close, &is_typedef, &storage, &is_inline, false);
+                TypeId type = check_input_specifiers(reader, &cursor, close, &is_typedef, &storage, &is_inline, false, false);
                 CheckInputAttributes* specifier_attributes = reader->specifier_attributes;
                 uint32_t name;
                 uint32_t parameters;
@@ -17168,7 +17178,7 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                 // check_input_attribute_type_warnings).
                 reader->declarator_common = specifier_attributes;
                 reader->declarator_placeholder = reader->specifier_placeholder;
-                type = check_input_declarator(reader, type, &cursor, close, &name, &parameters);
+                type = check_input_declarator(reader, type, &cursor, close, &name, &parameters, false, false);
                 check_input_noderef_set(reader->output, close, reader->declarator_noderef);
                 // At the type name's `(`, unless its specifiers or its declarator reported at a place of their own, as
                 // clang reports them.

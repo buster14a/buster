@@ -466,6 +466,8 @@ struct CheckInputAttributes
     CheckInputCallingConvention calling_convention;
     bool packed;
     bool has_alignas;
+    // A C23 mode written in a declaration position.
+    bool prefix_modes;
     // A GNU suppress argument tail leaves an outer `)` before the following declaration (#2332), which is dropped.
     bool suppress_tail;
     // A counted_by family attribute among the records (#148), which a member's declaration checks.
@@ -2316,6 +2318,11 @@ static bool check_input_attribute_unknown_append(CheckInputReader* reader, Check
     return valid;
 }
 
+static bool check_input_attribute_prefix_mode(const CheckInputAttribute* attribute)
+{
+    return attribute->kind == CHECK_ATTRIBUTE_MODE && attribute->standard && !attribute->specifier_type;
+}
+
 static bool check_input_attribute_append(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute attribute)
 {
     bool valid = true;
@@ -2342,6 +2349,7 @@ static bool check_input_attribute_append(CheckInputReader* reader, CheckInputAtt
     {
         attributes->records[attributes->count++] = attribute;
         attributes->counted |= attribute.kind == CHECK_ATTRIBUTE_COUNTED_BY;
+        attributes->prefix_modes |= check_input_attribute_prefix_mode(&attribute);
         attributes->results |= attribute.kind == CHECK_ATTRIBUTE_CONST || attribute.kind == CHECK_ATTRIBUTE_PURE || attribute.kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT;
     }
     return valid;
@@ -5499,6 +5507,10 @@ static bool check_input_attribute_recoverable(const CheckInputReport* report)
     return (attribute || vector || counted || operand_name) && report->pragma == 0;
 }
 
+// Declaration handlers follow type diagnostics when both complete at the same token. Each phase retains its own
+// attribute order using the low bits. A containing declarator's type pass can also share its last parameter's boundary.
+#define BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER (UINT64_C(1) << 32)
+
 // Whether the errors an attribute's reading or handler gave since `recovery` moved past (#1447): each is one clang gives and
 // then drops the attribute for (check_input_attribute_recoverable), and they move to the unit's recovered reports
 // (check_input_recover_reports), each kept at its token where another is (CheckInputReport.repeated: each declarator's run of
@@ -7719,8 +7731,8 @@ static bool check_input_attribute_auto_type(CheckInputReader* reader, CheckInput
 // `placeholder`: whether `base` may be an __auto_type or C23 auto placeholder's type, as its caller's specifiers made it.
 // A placeholder's marker is a real type too (`restrict int`, the type of `__auto_type restrict c = 1;`, #1844), which a
 // typedef or typeof names: that one's attributes are a type's.
-static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId base, bool is_typedef, bool deduced,
-                                         bool placeholder)
+static TypeId check_input_attribute_type_in_context(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId base, bool is_typedef, bool deduced,
+                                                    bool placeholder, bool defer_prefix_modes)
 {
     TypeId result = base;
     bool valid = base != 0 && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE &&
@@ -7741,9 +7753,11 @@ static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAtt
             attribute->specifier_ignored = kind != BUSTER_TYPE_KIND_FUNCTION;
         }
         if (attribute->kind == CHECK_ATTRIBUTE_MODE &&
-            (attribute->deferred != NULL || type_kind(reader->types, type_strip_aligned(reader->types, result)) == BUSTER_TYPE_KIND_FUNCTION))
+            (attribute->deferred != NULL || (defer_prefix_modes && check_input_attribute_prefix_mode(attribute)) ||
+             type_kind(reader->types, type_strip_aligned(reader->types, result)) == BUSTER_TYPE_KIND_FUNCTION))
         {
-            // A missing identifier or a function's invalid subject is diagnosed by the declaration handler.
+            // Declaration-prefix modes wait for the complete type. Missing identifiers and function subjects
+            // are diagnosed by the declaration handler.
         }
         else if (attribute->kind == CHECK_ATTRIBUTE_MODE)
         {
@@ -7876,6 +7890,41 @@ static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAtt
         valid = result != 0;
     }
     return valid ? result : 0;
+}
+
+static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId base, bool is_typedef, bool deduced,
+                                         bool placeholder)
+{
+    return check_input_attribute_type_in_context(reader, attributes, base, is_typedef, deduced, placeholder, false);
+}
+
+// Clang's mode handler takes each declaration's completed type. A function's mode is rejected by its
+// subject check, so it leaves the function's return type available for redeclarations and its body.
+static TypeId check_input_attribute_prefix_modes(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, bool is_typedef,
+                                                uint32_t completion)
+{
+    const bool function = type_kind(reader->types, type_strip_aligned(reader->types, type)) == BUSTER_TYPE_KIND_FUNCTION;
+    const uint32_t count = !function || is_typedef ? attributes->count : 0;
+    for (uint32_t i = 0; type != 0 && i < count; i += 1)
+    {
+        CheckInputAttribute* attribute = attributes->records + i;
+        if (check_input_attribute_prefix_mode(attribute) && attribute->deferred == NULL && (!attribute->ignored || attribute->subject_ignored))
+        {
+            CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, NULL);
+            recovery.suborder_base = BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER;
+            TypeId installed = 0;
+            attribute->mode_warning = false;
+            const TypeId moded = check_input_attribute_mode(reader, attributes, attribute, type, &installed, &attribute->mode_warning);
+            for (uint32_t r = recovery.reports; r < reader->output->report_count; r += 1)
+            {
+                CheckInputReport* report = reader->output->reports + r;
+                report->sort = attribute->mode_warning ? attribute->first + 1 : report->sort;
+            }
+            const bool recovered = moded == 0 && installed != 0 && check_input_attribute_errors_recover(reader, attributes, &recovery, completion);
+            type = moded != 0 ? moded : recovered ? installed : 0;
+        }
+    }
+    return type;
 }
 
 static bool check_input_attribute_string_type(TypeTable* types, TypeId type)
@@ -11114,10 +11163,6 @@ static bool check_input_interrupt_handler(CheckInputReader* reader, CheckInputAt
 // check_input_attribute_subjects makes its suborder where it completes them together.
 // No other suborder reaches the band (a _Generic's ordinals stay below 2^31, check_generic_suborder).
 #define BUSTER_CHECK_WARNING_HELD UINT64_C(0x8000000000000000)
-
-// Declaration handlers follow type diagnostics when both complete at the same token. Each phase retains its own
-// attribute order using the low bits. A containing declarator's type pass can also share its last parameter's boundary.
-#define BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER (UINT64_C(1) << 32)
 
 static bool check_input_warning_held(const CheckWarningEvent* event)
 {
