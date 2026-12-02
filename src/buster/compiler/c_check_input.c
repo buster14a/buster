@@ -4269,7 +4269,7 @@ static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolv
                     last = parser->tree.parents[at] == close ? at : last;
                 }
                 uint32_t valued = last;
-                bool trailing = valued < close && check_input_null_statement(parser, limits, valued);
+                bool trailing = statement && valued < close && check_input_null_statement(parser, limits, valued);
                 while (trailing)
                 {
                     uint32_t previous = valued;
@@ -4283,7 +4283,7 @@ static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolv
                     trailing = found && check_input_null_statement(parser, limits, previous);
                 }
                 // (Only an expression statement's: a label, a block or a declaration clang keeps whatever their own.)
-                last = valued < close && check_input_expression_statement(parser, limits, valued) ? valued : last;
+                last = statement && valued < close && check_input_expression_statement(parser, limits, valued) ? valued : last;
                 const uint32_t value = last < close ? limits[last] : count;
                 if (value < close && value > token + 2)
                 {
