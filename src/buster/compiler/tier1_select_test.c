@@ -5334,14 +5334,151 @@ static void tier1_select_test_constant_index(Tier1SelectTest* test, int64_t cons
 // divisions by powers of two as shifts, masks and the signed sequence; and divisions by other constants as
 // multiplications by their reciprocals. The selected plan's emitted code runs natively
 // against the independent interpreter (or, for a branch, the comparison itself).
+// SQLite's ROTL reads an array element twice through independently formed addresses. Compare offsets,
+// access flags and the intervening memory barrier before replacing the second load.
+static void tier1_select_test_rotate_loads(Tier1SelectTest* test, Arena* input, Arena* output, Arena* scratch)
+{
+    for (uint32_t shape = 0; shape < 7; shape += 1)
+    {
+        const IrSizes sizes = { .instruction_count = 12, .block_count = 1, .constant_count = 2, .address_count = 2, .parameter_count = 1 };
+        IrFunction f;
+        const bool created = ir_create(input, &sizes, &f) == IR_OK;
+        tier1_select_test_expect(test, created, "create rotate load fixture");
+        if (created)
+        {
+            f.parameter_types[0] = IR_PTR;
+            f.result_type = IR_I32;
+            f.block_offsets[1] = 12;
+            f.constants[0].low = 7;
+            f.constants[1].low = 25;
+            f.addresses[0].scale = f.addresses[1].scale = 1;
+            f.addresses[0].offset = 4;
+            f.addresses[1].offset = shape == 1 ? 8 : 4;
+            tier1_select_test_node(&f, 0, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            tier1_select_test_node(&f, 1, IR_CONST, IR_I32, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            tier1_select_test_node(&f, 2, IR_CONST, IR_I32, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            tier1_select_test_node(&f, 3, IR_ADDRESS, IR_PTR, 0, BUSTER_IR_NONE, 0);
+            tier1_select_test_node(&f, 4, IR_LOAD, IR_I32, 3, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            tier1_select_test_node(&f, 5, IR_SHL, IR_I32, 4, 1, BUSTER_IR_NONE);
+            if (shape == 3)
+            {
+                tier1_select_test_node(&f, 6, IR_FENCE, IR_VOID, BUSTER_IR_FENCE_SEQ_CST, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            }
+            else if (shape == 4)
+            {
+                tier1_select_test_node(&f, 6, IR_STORE, IR_VOID, 3, 1, BUSTER_IR_NONE);
+            }
+            else
+            {
+                tier1_select_test_node(&f, 6, IR_COPY, IR_I32, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            }
+            tier1_select_test_node(&f, 7, IR_ADDRESS, IR_PTR, 0, BUSTER_IR_NONE, 1);
+            tier1_select_test_node(&f, 8, IR_LOAD, IR_I32, 7, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            tier1_select_test_node(&f, 9, IR_LSHR, IR_I32, 8, 2, BUSTER_IR_NONE);
+            tier1_select_test_node(&f, 10, IR_OR, IR_I32, 9, 5, BUSTER_IR_NONE);
+            tier1_select_test_node(&f, 11, IR_RET, IR_VOID, 10, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            f.flags[4] = shape == 2 ? BUSTER_IR_VOLATILE : 0;
+            f.flags[8] = shape == 5 ? BUSTER_IR_VOLATILE : shape == 6 ? BUSTER_IR_ATOMIC : 0;
+            f.alignment_log2[8] = 2;
+            Tier1SelectPlan plan;
+            uint32_t failed = 0;
+            const bool planned = tier1_select_plan(&f, 0, output, scratch, &plan, &failed) == TIER1_SELECT_OK;
+            tier1_select_test_expect(test, planned, "rotate load fixture selects");
+            if (planned)
+            {
+                tier1_select_test_expect(test, shape == 0 ? plan.patterns[10].operation == X86_OPERATION_ROL && plan.patterns[10].values[0] == 4 && plan.covered[8] :
+                                                            plan.patterns[10].operation == X86_OPERATION_OR && !plan.covered[8],
+                                         "only identical ordinary loads with no intervening barrier fold");
+            }
+        }
+        arena_pop_to(output, 0);
+        arena_pop_to(input, 0);
+    }
+}
+
+// Check both orders, all nonzero counts, and near matches where folding would change a live value.
+static void tier1_select_test_rotates(Tier1SelectTest* test, uint32_t width, Arena* input, Arena* output, Arena* scratch)
+{
+    const uint8_t type = width == 4 ? IR_I32 : IR_I64;
+    const uint32_t bits = width * 8;
+    const uint64_t mask = width == 4 ? UINT32_MAX : UINT64_MAX;
+    uint64_t random = UINT64_C(0xb645bb553ac4298d);
+    for (uint32_t count = 1; count < bits; count += 1)
+    {
+        for (uint32_t shape = 0; shape < 8; shape += 1)
+        {
+            const bool separate = shape == 4;
+            const bool shared = shape == 5;
+            const bool commuted = (shape & 1) != 0;
+            const bool exclusive = (shape & 2) != 0;
+            const uint32_t right_count = shape == 6 ? bits - count - 1 : bits - count;
+            const uint32_t left_count = shape == 7 ? 0 : count;
+            const IrSizes sizes = { .instruction_count = 9, .block_count = 1, .constant_count = 2, .parameter_count = 2 };
+            IrFunction f;
+            const bool created = ir_create(input, &sizes, &f) == IR_OK;
+            tier1_select_test_expect(test, created, "create rotate fixture");
+            if (created)
+            {
+                f.parameter_types[0] = type;
+                f.parameter_types[1] = type;
+                f.result_type = type;
+                f.block_offsets[1] = 9;
+                f.constants[0].low = left_count;
+                f.constants[1].low = right_count;
+                tier1_select_test_node(&f, 0, IR_PARAM, type, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                tier1_select_test_node(&f, 1, IR_PARAM, type, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                tier1_select_test_node(&f, 2, IR_CONST, type, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                tier1_select_test_node(&f, 3, IR_CONST, type, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                tier1_select_test_node(&f, 4, IR_SHL, type, 0, 2, BUSTER_IR_NONE);
+                tier1_select_test_node(&f, 5, IR_LSHR, type, separate ? 1 : 0, 3, BUSTER_IR_NONE);
+                tier1_select_test_node(&f, 6, exclusive ? IR_XOR : IR_OR, type, commuted ? 5 : 4, commuted ? 4 : 5, BUSTER_IR_NONE);
+                tier1_select_test_node(&f, 7, shared ? IR_XOR : IR_COPY, type, 6, shared ? 4 : BUSTER_IR_NONE, BUSTER_IR_NONE);
+                tier1_select_test_node(&f, 8, IR_RET, IR_VOID, 7, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                Tier1SelectPlan plan;
+                uint32_t failed = 0;
+                const bool planned = tier1_select_plan(&f, 0, output, scratch, &plan, &failed) == TIER1_SELECT_OK;
+                tier1_select_test_expect(test, planned, "rotate fixture selects");
+                if (planned)
+                {
+                    const Tier1SelectPattern* root = &plan.patterns[6];
+                    const bool rotates = shape < 4;
+                    const uint8_t operation = count <= bits - count ? X86_OPERATION_ROL : X86_OPERATION_ROR;
+                    tier1_select_test_expect(test, rotates ? root->rule == TIER1_RULE_IMMEDIATE && root->operation == operation &&
+                                                  root->values[0] == 0 && root->immediate == (count <= bits - count ? count : bits - count) &&
+                                                  plan.covered[4] && plan.covered[5] : root->rule == TIER1_RULE_REGISTER,
+                                             "only complementary, single-use shifts of one input select a rotate");
+                    const uint8_t registers[] = { X86_REGISTER_RDI, X86_REGISTER_RSI, X86_REGISTER_R8, X86_REGISTER_R9, X86_REGISTER_R8,
+                                                  X86_REGISTER_R9, X86_REGISTER_RAX, X86_REGISTER_RAX, X86_REGISTER_RAX };
+                    if (tier1_select_test_walk_load(test, &plan, registers, output))
+                    {
+                        for (uint32_t sample = 0; sample < 8; sample += 1)
+                        {
+                            const uint64_t a = (sample == 0 ? 1 : sample == 1 ? UINT64_C(1) << (bits - 1) : tier1_select_test_random(&random)) & mask;
+                            const uint64_t b = tier1_select_test_random(&random) & mask;
+                            const uint64_t left = (a << left_count) & mask;
+                            const uint64_t right = (separate ? b : a) >> right_count;
+                            const uint64_t expected = (exclusive ? left ^ right : left | right) ^ (shared ? left : 0);
+                            tier1_select_test_expect(test, tier1_select_test_call(test, a, b, 0) == expected, "native shift merge matches the two unsigned shifts");
+                        }
+                    }
+                }
+            }
+            arena_pop_to(output, 0);
+            arena_pop_to(input, 0);
+        }
+    }
+}
+
 static void tier1_select_test_walks(Tier1SelectTest* test)
 {
     Arena input = arena_reserve(1u << 20);
     Arena output = arena_reserve(8u << 20);
     Arena scratch = arena_reserve(8u << 20);
     uint64_t random = UINT64_C(0x5b0a1e2d3c4f6071);
+    tier1_select_test_rotate_loads(test, &input, &output, &scratch);
     for (uint32_t width = 4; width <= 8; width += 4)
     {
+        tier1_select_test_rotates(test, width, &input, &output, &scratch);
         for (uint32_t links = 0; links <= 3; links += 1)
         {
             for (uint32_t negations = 0; negations < (1u << links); negations += 1)

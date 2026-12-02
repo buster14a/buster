@@ -43,6 +43,11 @@ patterns are:
   more moves, and #1386's 9700X loops ran as fast. Flags are dead between IR
   nodes. Folded frame operands have their final base and object offset before
   this decision; any other displacement form or an `rsp` base keeps `lea`.
+- A 32-bit or 64-bit OR or XOR of complementary constant left and logical-right
+  shifts becomes one immediate rotate when both shifts have one use in the
+  block. Choose the shorter direction for a count of one. The shifts may read
+  the same SSA value or two ordinary loads of the same address with no memory
+  barrier between them.
 - Explicit `IR_ADDRESS` base + index × scale + signed disp32, loads and stores,
   and folding those addresses into memory operands. Byte/word loads zero-extend
   into registers, while stores write exactly one/two bytes. An address whose
