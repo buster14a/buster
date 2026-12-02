@@ -1715,6 +1715,64 @@
           "}\n",
     },
     {
+        // A plan's uses in the text, as front_expand_fast takes them (#3743): simple invocations, whole in a block of 64
+        // raw kinds with no parenthesis before their `)` (their arguments read from masks), with one marker, two in
+        // order and out of order, one used twice, none, and an empty argument; runs, plans' stretches and arguments of
+        // 15, 16, 17 and more tokens, on both sides of a copy's one store; invocations a parenthesis inside, an argument
+        // that is a macro's name, an argument with an invocation (the engine's), more than 64 tokens and variable
+        // arguments (the general scan). clang 23.1 gives 1267242705745349 at -O0 and at -O2 with -fwrapv, and under
+        // its undefined-behaviour sanitizer.
+        .name = "a plan's uses in the text, simple and not",
+        .argument = 3,
+        .expected = INT64_C(1267242705745349),
+        .source =
+          "#define NM(x) , x\n"
+          "#define NM2(x, y) , x, y\n"
+          "#define ROW(a, b) { a, b }\n"
+          "#define TWO(a, b) ((a) * 3 + (b))\n"
+          "#define SWAP(a, b) ((b) * 5 - (a))\n"
+          "#define TWICE(a) ((a) + (a))\n"
+          "#define SUMS(a, b, c) ((a) + (b) + (c) + (a))\n"
+          "#define LONGP(a, b) ((a) + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 + 13 + 14 + 15 + 16 + 17 + (b) * 2)\n"
+          "#define NONE() 7\n"
+          "#define LOOSE(a) (0 + a + 0)\n"
+          "#define V(a, ...) ((a) + 100)\n"
+          "#define P15(a) ((a) + 1 + 2 + 3 + 4 + 5 + 6 + (a))\n"
+          "#define P16(a) ((a) + 1 + 2 + 3 + 4 + 5 + 6 + -(a))\n"
+          "#define P17(a) ((a) + 1 + 2 + 3 + 4 + 5 + 6 + 7 + (a))\n"
+          "#define ONE 1\n"
+          "#define SQ(x) ((x) * (x))\n"
+          "#define ID(x) x\n"
+          "static long max2(long a, long b) { return a > b ? a : b; }\n"
+          "static const long T[][8] = {\n"
+          "  { 1 NM(2) NM(3) NM(0x4) NM(ONE) NM(SQ(2)) NM2(5, 6) },\n"
+          "  { 9 NM((7)) NM(8 + 1) NM(ID(10)) NM2((11), 12) NM( 13 ) NM(14) },\n"
+          "  ROW(15, 16), ROW((17), ONE), ROW(SQ(3), 18),\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "    for (int i = 0; i < 2; i += 1)\n"
+          "    {\n"
+          "        for (int j = 0; j < 8; j += 1)\n"
+          "        {\n"
+          "            s = s * 3 + T[i][j];\n"
+          "        }\n"
+          "    }\n"
+          "    s += T[2][0] + T[2][1] * 7 + T[3][0] * 11 + T[3][1] * 13 + T[4][0] * 17 + T[4][1];\n"
+          "    s = s * 7 + TWO(x, 1) + TWO(max2(x, 2), (3)) + SWAP(x, 9) + SWAP(1, x) + TWICE(x + 1) + TWICE((x));\n"
+          "    s = s * 7 + SUMS(1, 2, 3) + SUMS(x, x + 1, x + 2);\n"
+          "    s = s * 7 + LONGP(x, 3) + LONGP(1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, x);\n"
+          "    s = s * 7 + NONE() + LOOSE() + LOOSE(x) + LOOSE(+ 4);\n"
+          "    s = s * 7 + TWO(1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, 2) + SWAP(1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, ID(x));\n"
+          "    s = s * 7 + V(x) + V(x, 1) + V(2, x, x + 1, ONE);\n"
+          "    s = s * 7 + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 + 13 + 14 + 15 + 16 + 17 + 18 + 19 + 20 + TWO(x, x);\n"
+          "    s = s * 7 + P15(x) + P16(x) + P17(x) + TWICE(1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) + TWICE(1 + 1 + 1 + 1 + 1 + 1 + 1 + -1) + TWICE(1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + x);\n"
+          "    s = s * 7 + TWO(x, 1) + 1 + 2 + 3 + 4 + 5 + 6 + 7 + -8 + TWO(x, 2) + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + TWO(x, 3) - 1 - 2 - 3 - 4 - 5 - 6 - 7 + TWO(x, 4);\n"
+          "    return s;\n"
+          "}\n",
+    },
+    {
         .name = "a conditional whose second arm wants the first arm's register",
         .argument = 5,
         .expected = INT64_C(711910521),

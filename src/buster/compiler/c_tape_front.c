@@ -521,7 +521,6 @@ struct TapeFront
     uint32_t time_string;
     uint64_t segments;         // counts for reports
     uint64_t expansions;
-    uint64_t fast_expansions;
     uint32_t pack;             // #pragma pack's alignment (0: none) and its push stack (front_pragma_pack)
     uint32_t pack_depth;
     uint8_t pack_stack[16];
@@ -3527,42 +3526,62 @@ static inline bool front_obuf_reserve(TapeFront* F, uint32_t extra)
     return (uint64_t)F->obuf_count + extra <= F->obuf_capacity || front_reserve(F, &F->obuf, &F->obuf_capacity, F->obuf_count, (uint64_t)F->obuf_count + extra, sizeof(FrontTok), 0);
 }
 
-static inline bool front_tape_reserve(TapeFront* F, uint32_t extra)
+// The tape's arrays grown for `extra` more tokens: their copies, made rarely, apart from the test every write makes
+// (front_tape_reserve, inlined where it's called).
+static __attribute__((noinline, cold)) bool front_tape_grow(TapeFront* F, uint32_t extra)
 {
     Tape* const tape = F->tape;
-    bool ok = (uint64_t)tape->count + extra <= tape->capacity;
-    if (!ok)
-    {
-        uint32_t capacity = tape->capacity;
-        ok = front_reserve(F, &tape->kinds, &capacity, tape->count, (uint64_t)tape->count + extra, 1, BUSTER_FRONT_SLACK);
-        capacity = tape->capacity;
-        ok = ok && front_reserve(F, &tape->data, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
+    uint32_t capacity = tape->capacity;
+    bool ok = front_reserve(F, &tape->kinds, &capacity, tape->count, (uint64_t)tape->count + extra, 1, BUSTER_FRONT_SLACK);
+    capacity = tape->capacity;
+    ok = ok && front_reserve(F, &tape->data, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
 #if BUSTER_TAPE_DWARF
-        capacity = tape->capacity;
-        ok = ok && front_reserve(F, &tape->lines, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
-        capacity = tape->capacity;
-        ok = ok && front_reserve(F, &tape->line_files, &capacity, tape->count, (uint64_t)tape->count + extra, 2, BUSTER_FRONT_SLACK);
+    capacity = tape->capacity;
+    ok = ok && front_reserve(F, &tape->lines, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
+    capacity = tape->capacity;
+    ok = ok && front_reserve(F, &tape->line_files, &capacity, tape->count, (uint64_t)tape->count + extra, 2, BUSTER_FRONT_SLACK);
 #endif
-        if (ok)
-        {
-            tape->capacity = capacity;
-        }
+    if (ok)
+    {
+        tape->capacity = capacity;
     }
     return ok;
 }
 
-// Tokens copied 64 bytes a step, so past their end by less than a step: the tape's arrays, the sinks' and the cache's
-// all have that room after what they hold. (A run between two macros is some 20 tokens: a call of memcpy for each of
-// its two arrays cost more than the copy.)
-static inline void front_tokens_copy(uint8_t* kinds, uint32_t* data, const uint8_t* from_kinds, const uint32_t* from_data, uint32_t count)
+// The tape's room for `extra` more tokens past `count`: tape->count, or front_resolve's copy of it in a register
+// (written through to tape->count, which front_tape_grow reads).
+static inline __attribute__((always_inline)) bool front_tape_room(TapeFront* F, uint32_t count, uint32_t extra)
 {
-    for (uint32_t i = 0; i < count; i += 64)
+    return __builtin_expect((uint64_t)count + extra <= F->tape->capacity, 1) || front_tape_grow(F, extra);
+}
+
+static inline __attribute__((always_inline)) bool front_tape_reserve(TapeFront* F, uint32_t extra)
+{
+    return front_tape_room(F, F->tape->count, extra);
+}
+
+// Tokens copied 64 bytes a step, so past their end by less than a step: the tape's arrays, the sinks' and the cache's
+// all have that room after what they hold, and every copy is to the tape's end. (A run between two macros is some 20
+// tokens: a call of memcpy for each of its two arrays cost more than the copy.) Sixteen tokens or fewer, none
+// included, are one store of each array: a table's arguments and runs (Zydis's `ZYDIS_NOTMIN(x)`, #3743), whose two
+// loops' setup was most of a copy.
+static inline __attribute__((always_inline)) void front_tokens_copy(uint8_t* kinds, uint32_t* data, const uint8_t* from_kinds, const uint32_t* from_data, uint32_t count)
+{
+    if (count <= 16u)
     {
-        _mm512_storeu_si512(kinds + i, _mm512_loadu_si512(from_kinds + i));
+        _mm_storeu_si128((__m128i*)kinds, _mm_loadu_si128((const __m128i*)from_kinds));
+        _mm512_storeu_si512(data, _mm512_loadu_si512(from_data));
     }
-    for (uint32_t i = 0; i < count; i += 16)
+    else
     {
-        _mm512_storeu_si512(data + i, _mm512_loadu_si512(from_data + i));
+        for (uint32_t i = 0; i < count; i += 64)
+        {
+            _mm512_storeu_si512(kinds + i, _mm512_loadu_si512(from_kinds + i));
+        }
+        for (uint32_t i = 0; i < count; i += 16)
+        {
+            _mm512_storeu_si512(data + i, _mm512_loadu_si512(from_data + i));
+        }
     }
 }
 
@@ -7700,50 +7719,56 @@ static void front_trial_end(TapeFront* F, const FrontTrial* saved)
 // The expansion of a macro whose result no use changes (an object-like one, or a function-like one whose body uses
 // no parameter), made once an epoch: the engine runs it above a barrier, as a trial. It has none when the result
 // could depend on where it is used: a function-like macro's name left at its end, a builtin, an error. True when
-// macros[m]'s cache holds it.
-static __attribute__((noinline)) bool front_macro_isolated(TapeFront* F, uint32_t m)
+// macros[m]'s cache holds it. (The test of the epoch is inlined where it's called and the trial isn't: a kept
+// expansion is made once an epoch and copied at its every other use.)
+static __attribute__((noinline)) void front_macro_isolate(TapeFront* F, uint32_t m)
+{
+    FrontTrial saved;
+    const FrontTok name = { .data = F->macros[m].ident, .spell = 0, .kind = F->macros[m].saved_kind, .flags = 0 };
+    F->macros[m].cache_epoch = F->epoch;
+    F->macros[m].cache_count = UINT32_MAX;
+    front_trial_begin(F, &saved);
+    if (front_context_push(F, BUSTER_FRONT_CONTEXT_BARRIER, 0, 0, 0, 0) && front_frame_push(F, 0, NULL, BUSTER_FRONT_FRAME_LINE))
+    {
+        F->trial_barrier = F->context_count;
+        front_substitute(F, m, &name, NULL, saved.current_end);
+        if (!F->bailed)
+        {
+            (void)front_engine(F);
+        }
+        bool ok = !F->bailed;
+        const uint32_t start = ok ? F->frames[saved.frames].out_start : 0;
+        const uint32_t count = ok ? F->obuf_count - start : 0;
+        for (uint32_t i = 0; ok && i < count; i += 1)
+        {
+            ok = F->obuf[start + i].kind < TAPE_FRONT_FIRST;
+        }
+        F->trial = false;
+        if (ok && front_cache_reserve(F, count))
+        {
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                F->cache_kinds[F->cache_count + i] = F->obuf[start + i].kind;
+                F->cache_data[F->cache_count + i] = F->obuf[start + i].data;
+                if (front_kind_is_name(F->obuf[start + i].kind))
+                {
+                    front_slot(F, F->obuf[start + i].data)->flags |= BUSTER_FRONT_SLOT_CACHED;
+                }
+            }
+            F->macros[m].cache_start = F->cache_count;
+            F->macros[m].cache_count = count;
+            F->macros[m].cache_met = F->trial_met;
+            F->cache_count += count;
+        }
+    }
+    front_trial_end(F, &saved);
+}
+
+static inline __attribute__((always_inline)) bool front_macro_isolated(TapeFront* F, uint32_t m)
 {
     if (F->macros[m].cache_epoch != F->epoch || F->macros[m].cache_count == BUSTER_FRONT_CACHE_SEEN)
     {
-        FrontTrial saved;
-        const FrontTok name = { .data = F->macros[m].ident, .spell = 0, .kind = F->macros[m].saved_kind, .flags = 0 };
-        F->macros[m].cache_epoch = F->epoch;
-        F->macros[m].cache_count = UINT32_MAX;
-        front_trial_begin(F, &saved);
-        if (front_context_push(F, BUSTER_FRONT_CONTEXT_BARRIER, 0, 0, 0, 0) && front_frame_push(F, 0, NULL, BUSTER_FRONT_FRAME_LINE))
-        {
-            F->trial_barrier = F->context_count;
-            front_substitute(F, m, &name, NULL, saved.current_end);
-            if (!F->bailed)
-            {
-                (void)front_engine(F);
-            }
-            bool ok = !F->bailed;
-            const uint32_t start = ok ? F->frames[saved.frames].out_start : 0;
-            const uint32_t count = ok ? F->obuf_count - start : 0;
-            for (uint32_t i = 0; ok && i < count; i += 1)
-            {
-                ok = F->obuf[start + i].kind < TAPE_FRONT_FIRST;
-            }
-            F->trial = false;
-            if (ok && front_cache_reserve(F, count))
-            {
-                for (uint32_t i = 0; i < count; i += 1)
-                {
-                    F->cache_kinds[F->cache_count + i] = F->obuf[start + i].kind;
-                    F->cache_data[F->cache_count + i] = F->obuf[start + i].data;
-                    if (front_kind_is_name(F->obuf[start + i].kind))
-                    {
-                        front_slot(F, F->obuf[start + i].data)->flags |= BUSTER_FRONT_SLOT_CACHED;
-                    }
-                }
-                F->macros[m].cache_start = F->cache_count;
-                F->macros[m].cache_count = count;
-                F->macros[m].cache_met = F->trial_met;
-                F->cache_count += count;
-            }
-        }
-        front_trial_end(F, &saved);
+        front_macro_isolate(F, m);
     }
     return F->macros[m].cache_count != UINT32_MAX;
 }
@@ -7769,95 +7794,101 @@ static void front_plan_operand(TapeFront* F, uint32_t at, const FrontTok* tok)
 // one marker, a ## of what a # makes, a function-like macro's name before a marker (whose argument could start with
 // its parenthesis), a builtin, an error; a variadic macro whose body uses its variable arguments and pastes (the
 // comma before `## __VA_ARGS__` goes or stays by the arguments given) or whose expansion reads an invocation (the
-// variable arguments' commas would be that invocation's).
-static __attribute__((noinline)) bool front_macro_planned(TapeFront* F, uint32_t m)
+// variable arguments' commas would be that invocation's). front_macro_planned says whether macros[m]'s cache holds
+// it, its test of the epoch inlined where it's called.
+static __attribute__((noinline)) void front_macro_plan(TapeFront* F, uint32_t m)
+{
+    FrontTrial saved;
+    const uint32_t parameters = F->macros[m].parameter_count;
+    const bool variadic = (F->macros[m].flags & BUSTER_FRONT_MACRO_VARIADIC) != 0;
+    const FrontTok name = { .data = F->macros[m].ident, .spell = 0, .kind = F->macros[m].saved_kind, .flags = 0 };
+    // The variable arguments' marker stands for tokens with commas: where the body uses them, a ## by them (GNU's
+    // comma) and an invocation that reads them depend on how many there are. Where it doesn't, nothing does (the
+    // RAD Debugger's `X(name, regular_name, ...)` and `X(_N, _ID, ...)`, #3743).
+    const bool rest = variadic && (parameters > 32u || ((F->macros[m].used >> (parameters - 1u)) & 1u) != 0);
+    F->macros[m].cache_epoch = F->epoch;
+    F->macros[m].cache_count = UINT32_MAX;
+    front_trial_begin(F, &saved);
+    F->planning = true;
+    F->plan_nested = false;
+    F->dynamic_count = 0;
+    bool ok = parameters <= BUSTER_FRONT_FAST_ARGUMENTS && !(rest && (F->macros[m].flags & BUSTER_FRONT_MACRO_PASTES) != 0);
+    ok = ok && front_context_push(F, BUSTER_FRONT_CONTEXT_BARRIER, 0, 0, 0, 0) && front_frame_push(F, 0, NULL, BUSTER_FRONT_FRAME_LINE);
+    if (ok)
+    {
+        F->trial_barrier = F->context_count;
+        ok = front_xbuf_reserve(F, parameters) && front_reserve(F, &F->ranges, &F->range_capacity, F->range_count, (uint64_t)F->range_count + parameters * 4u + 4u, 4, 0) &&
+             front_frame_push(F, m, &name, BUSTER_FRONT_FRAME_ARGUMENTS);
+    }
+    if (ok)
+    {
+        // The invocation as its arguments' end leaves it: each argument one marker.
+        FrontFrame* const frame = F->frames + (F->frame_count - 1u);
+        frame->count = parameters;
+        frame->end_text = saved.current_end;
+        F->range_count += parameters * 4u + 4u;
+        for (uint32_t i = 0; i < parameters * 4u + 4u; i += 1)
+        {
+            F->ranges[frame->ranges + i] = 0;
+        }
+        for (uint32_t i = 0; i < parameters; i += 1)
+        {
+            F->xbuf[F->xbuf_count] = (FrontTok){ .data = i, .spell = 0, .kind = TAPE_FRONT_PARAMETER, .flags = 0 };
+            F->ranges[frame->ranges + i * 2u] = F->xbuf_count;
+            F->ranges[frame->ranges + i * 2u + 1u] = 1;
+            F->xbuf_count += 1;
+        }
+        (void)front_engine(F);
+        ok = !F->bailed && !(rest && F->plan_nested);
+    }
+    const uint32_t start = ok ? F->frames[saved.frames].out_start : 0;
+    const uint32_t count = ok ? F->obuf_count - start : 0;
+    const uint32_t dynamics = F->dynamic_count;
+    for (uint32_t i = 0; ok && i < count; i += 1)
+    {
+        ok = F->obuf[start + i].kind < TAPE_FRONT_FIRST || front_kind_is_marker(F->obuf[start + i].kind);
+    }
+    F->trial = false;
+    if (ok && front_cache_reserve(F, 1u + dynamics * BUSTER_FRONT_DYNAMIC_WORDS + count))
+    {
+        uint32_t at = F->cache_count;
+        F->cache_kinds[at] = TAPE_FRONT_DYNAMIC;
+        F->cache_data[at] = dynamics;
+        at += 1;
+        for (uint32_t d = 0; d < dynamics; d += 1)
+        {
+            const FrontDynamic* const dynamic = F->dynamics + d;
+            front_plan_operand(F, at, &dynamic->left);
+            front_plan_operand(F, at + 2u, &dynamic->right);
+            F->cache_kinds[at + 4u] = (uint8_t)dynamic->flags;
+            F->cache_data[at + 4u] = (uint32_t)dynamic->active;
+            F->cache_kinds[at + 5u] = 0;
+            F->cache_data[at + 5u] = (uint32_t)(dynamic->active >> 32);
+            at += BUSTER_FRONT_DYNAMIC_WORDS;
+        }
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            F->cache_kinds[at + i] = F->obuf[start + i].kind;
+            F->cache_data[at + i] = F->obuf[start + i].data;
+            if (front_kind_is_name(F->obuf[start + i].kind))
+            {
+                front_slot(F, F->obuf[start + i].data)->flags |= BUSTER_FRONT_SLOT_CACHED;
+            }
+        }
+        F->macros[m].cache_start = F->cache_count;
+        F->macros[m].cache_count = at + count - F->cache_count;
+        F->macros[m].cache_met = F->trial_met;
+        F->cache_count = at + count;
+    }
+    BUSTER_FRONT_COUNT(F->macros[m].cache_count != UINT32_MAX ? 27 : 28, 1);
+    front_trial_end(F, &saved);
+}
+
+static inline __attribute__((always_inline)) bool front_macro_planned(TapeFront* F, uint32_t m)
 {
     if (F->macros[m].cache_epoch != F->epoch || F->macros[m].cache_count == BUSTER_FRONT_CACHE_SEEN)
     {
-        FrontTrial saved;
-        const uint32_t parameters = F->macros[m].parameter_count;
-        const bool variadic = (F->macros[m].flags & BUSTER_FRONT_MACRO_VARIADIC) != 0;
-        const FrontTok name = { .data = F->macros[m].ident, .spell = 0, .kind = F->macros[m].saved_kind, .flags = 0 };
-        // The variable arguments' marker stands for tokens with commas: where the body uses them, a ## by them (GNU's
-        // comma) and an invocation that reads them depend on how many there are. Where it doesn't, nothing does (the
-        // RAD Debugger's `X(name, regular_name, ...)` and `X(_N, _ID, ...)`, #3743).
-        const bool rest = variadic && (parameters > 32u || ((F->macros[m].used >> (parameters - 1u)) & 1u) != 0);
-        F->macros[m].cache_epoch = F->epoch;
-        F->macros[m].cache_count = UINT32_MAX;
-        front_trial_begin(F, &saved);
-        F->planning = true;
-        F->plan_nested = false;
-        F->dynamic_count = 0;
-        bool ok = parameters <= BUSTER_FRONT_FAST_ARGUMENTS && !(rest && (F->macros[m].flags & BUSTER_FRONT_MACRO_PASTES) != 0);
-        ok = ok && front_context_push(F, BUSTER_FRONT_CONTEXT_BARRIER, 0, 0, 0, 0) && front_frame_push(F, 0, NULL, BUSTER_FRONT_FRAME_LINE);
-        if (ok)
-        {
-            F->trial_barrier = F->context_count;
-            ok = front_xbuf_reserve(F, parameters) && front_reserve(F, &F->ranges, &F->range_capacity, F->range_count, (uint64_t)F->range_count + parameters * 4u + 4u, 4, 0) &&
-                 front_frame_push(F, m, &name, BUSTER_FRONT_FRAME_ARGUMENTS);
-        }
-        if (ok)
-        {
-            // The invocation as its arguments' end leaves it: each argument one marker.
-            FrontFrame* const frame = F->frames + (F->frame_count - 1u);
-            frame->count = parameters;
-            frame->end_text = saved.current_end;
-            F->range_count += parameters * 4u + 4u;
-            for (uint32_t i = 0; i < parameters * 4u + 4u; i += 1)
-            {
-                F->ranges[frame->ranges + i] = 0;
-            }
-            for (uint32_t i = 0; i < parameters; i += 1)
-            {
-                F->xbuf[F->xbuf_count] = (FrontTok){ .data = i, .spell = 0, .kind = TAPE_FRONT_PARAMETER, .flags = 0 };
-                F->ranges[frame->ranges + i * 2u] = F->xbuf_count;
-                F->ranges[frame->ranges + i * 2u + 1u] = 1;
-                F->xbuf_count += 1;
-            }
-            (void)front_engine(F);
-            ok = !F->bailed && !(rest && F->plan_nested);
-        }
-        const uint32_t start = ok ? F->frames[saved.frames].out_start : 0;
-        const uint32_t count = ok ? F->obuf_count - start : 0;
-        const uint32_t dynamics = F->dynamic_count;
-        for (uint32_t i = 0; ok && i < count; i += 1)
-        {
-            ok = F->obuf[start + i].kind < TAPE_FRONT_FIRST || front_kind_is_marker(F->obuf[start + i].kind);
-        }
-        F->trial = false;
-        if (ok && front_cache_reserve(F, 1u + dynamics * BUSTER_FRONT_DYNAMIC_WORDS + count))
-        {
-            uint32_t at = F->cache_count;
-            F->cache_kinds[at] = TAPE_FRONT_DYNAMIC;
-            F->cache_data[at] = dynamics;
-            at += 1;
-            for (uint32_t d = 0; d < dynamics; d += 1)
-            {
-                const FrontDynamic* const dynamic = F->dynamics + d;
-                front_plan_operand(F, at, &dynamic->left);
-                front_plan_operand(F, at + 2u, &dynamic->right);
-                F->cache_kinds[at + 4u] = (uint8_t)dynamic->flags;
-                F->cache_data[at + 4u] = (uint32_t)dynamic->active;
-                F->cache_kinds[at + 5u] = 0;
-                F->cache_data[at + 5u] = (uint32_t)(dynamic->active >> 32);
-                at += BUSTER_FRONT_DYNAMIC_WORDS;
-            }
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                F->cache_kinds[at + i] = F->obuf[start + i].kind;
-                F->cache_data[at + i] = F->obuf[start + i].data;
-                if (front_kind_is_name(F->obuf[start + i].kind))
-                {
-                    front_slot(F, F->obuf[start + i].data)->flags |= BUSTER_FRONT_SLOT_CACHED;
-                }
-            }
-            F->macros[m].cache_start = F->cache_count;
-            F->macros[m].cache_count = at + count - F->cache_count;
-            F->macros[m].cache_met = F->trial_met;
-            F->cache_count = at + count;
-        }
-        BUSTER_FRONT_COUNT(F->macros[m].cache_count != UINT32_MAX ? 27 : 28, 1);
-        front_trial_end(F, &saved);
+        front_macro_plan(F, m);
     }
     return F->macros[m].cache_count != UINT32_MAX;
 }
@@ -7894,44 +7925,88 @@ static bool front_kept_stands(TapeFront* F, uint32_t m, uint64_t active)
            (F->macros[m].cache_met & active) == 0 && front_kept_is_whole(F, m);
 }
 
+// An argument's edge (its first token, or its end): starts[p] or ends[p], or, for an invocation whole in a block of 64
+// raw kinds from `base` with no parenthesis inside (front_expand_fast's simple ones), the p-th set bit of a mask over
+// them: each argument's first token (bit 0 and the bit after each comma), or its end (its comma or the `)`). Kept in
+// registers, the masks spare a use the wait on the scan's stores to the arrays and their loads (#3743).
+static inline __attribute__((always_inline)) uint32_t front_argument_edge(const uint32_t* edges, uint64_t mask, uint32_t base, uint32_t p, bool simple)
+{
+    return simple ? base + (uint32_t)_tzcnt_u64(_pdep_u64(UINT64_C(1) << p, mask)) : edges[p];
+}
+
 // A plan's use where nothing can refuse it: the plan makes no token (it has no ## that makes one) and no argument holds
 // a token of the front's own kinds (a macro's name among them), so each argument is its own expansion and is copied
 // where its marker stands. front_plan_use writes the same tokens for such a use; its checks, and its scratch for made
 // tokens zeroed at every use, were most of the cost of Zydis's 146,569 uses of ZYDIS_NOTMIN(x), each `, x` (#3743).
-static bool front_plan_use_plain(TapeFront* F, uint32_t m, const uint32_t* starts, const uint32_t* ends, uint32_t close)
+// The plan's markers are found 64 kinds a step, and the tokens between them are copied as runs: its tokens one at a
+// time, a test of each one's kind and a second pass to count them were a third of what was left. The arguments'
+// edges are front_argument_edge's (`simple` is a constant where this is inlined); the tape's count is front_resolve's
+// in a register (`count`).
+static inline __attribute__((always_inline)) bool front_plan_use_plain(TapeFront* F, uint32_t m, const uint32_t* starts, const uint32_t* ends, uint64_t firsts, uint64_t bounds, uint32_t base, uint32_t span, bool simple, uint32_t* count)
 {
     const uint32_t first = F->macros[m].cache_start + 1u;
-    const uint32_t plan_end = F->macros[m].cache_start + F->macros[m].cache_count;
-    const uint8_t* const plan_kinds = F->cache_kinds;
-    const uint32_t* const plan_data = F->cache_data;
-    uint64_t tokens = 0;
-    for (uint32_t k = first; k < plan_end; k += 1)
+    const uint32_t length = F->macros[m].cache_count - 1u;
+    const uint8_t* const plan_kinds = F->cache_kinds + first;
+    const uint32_t* const plan_data = F->cache_data + first;
+    const __m512i marker = _mm512_set1_epi8((char)TAPE_FRONT_PARAMETER);
+    // The room the expansion takes: at most the plan's tokens and, for each marker, the `span` of all the arguments
+    // together; counted exactly only where that doesn't fit, which is what the tape grows by. (The cache's arrays have
+    // a vector's room past what they hold.)
+    uint64_t markers = 0;
+#pragma clang loop unroll(disable)
+    for (uint32_t b = 0; b < length; b += 64)
     {
-        tokens += plan_kinds[k] == TAPE_FRONT_PARAMETER ? ends[plan_data[k]] - starts[plan_data[k]] : 1u;
+        markers += (uint64_t)_mm_popcnt_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(plan_kinds + b), marker) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u));
     }
-    const bool done = tokens < (UINT32_C(1) << 28) && front_tape_reserve(F, (uint32_t)tokens);
+    const uint64_t room = length + markers * span;
+    bool done = room < (UINT32_C(1) << 28) && (uint64_t)*count + room <= F->tape->capacity;
+    if (!done)
+    {
+        uint64_t tokens = length;
+#pragma clang loop unroll(disable)
+        for (uint32_t b = 0; b < length; b += 64)
+        {
+            uint64_t at = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(plan_kinds + b), marker) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u);
+            while (at != 0)
+            {
+                const uint32_t p = plan_data[b + (uint32_t)_tzcnt_u64(at)];
+                tokens += front_argument_edge(ends, bounds, base, p, simple) - front_argument_edge(starts, firsts, base, p, simple);
+                tokens -= 1u;
+                at &= at - 1u;
+            }
+        }
+        done = tokens < (UINT32_C(1) << 28) && front_tape_room(F, *count, (uint32_t)tokens);
+    }
     if (done)
     {
         Tape* const tape = F->tape;
-        uint32_t out = tape->count;
-        for (uint32_t k = first; k < plan_end; k += 1)
+        uint8_t* const kinds = tape->kinds;
+        uint32_t* const data = tape->data;
+        const uint8_t* const raw_kinds = F->raw.kinds;
+        const uint32_t* const raw_data = F->raw.data;
+        uint32_t out = *count;
+        uint32_t from = 0;
+#pragma clang loop unroll(disable)
+        for (uint32_t b = 0; b < length; b += 64)
         {
-            const uint8_t kind = plan_kinds[k];
-            const uint32_t data = plan_data[k];
-            if (kind == TAPE_FRONT_PARAMETER)
+            uint64_t at = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(plan_kinds + b), marker) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u);
+            while (at != 0)
             {
-                front_tokens_copy(tape->kinds + out, tape->data + out, F->raw.kinds + starts[data], F->raw.data + starts[data], ends[data] - starts[data]);
-                out += ends[data] - starts[data];
-            }
-            else
-            {
-                tape->kinds[out] = kind;
-                tape->data[out] = data;
-                out += 1;
+                const uint32_t k = b + (uint32_t)_tzcnt_u64(at);
+                const uint32_t p = plan_data[k];
+                const uint32_t arg_first = front_argument_edge(starts, firsts, base, p, simple);
+                const uint32_t arg_end = front_argument_edge(ends, bounds, base, p, simple);
+                front_tokens_copy(kinds + out, data + out, plan_kinds + from, plan_data + from, k - from);
+                out += k - from;
+                front_tokens_copy(kinds + out, data + out, raw_kinds + arg_first, raw_data + arg_first, arg_end - arg_first);
+                out += arg_end - arg_first;
+                from = k + 1u;
+                at &= at - 1u;
             }
         }
-        tape->count = out;
-        F->raw_pos = close + 1u;
+        front_tokens_copy(kinds + out, data + out, plan_kinds + from, plan_data + from, length - from);
+        out += length - from;
+        *count = out;
     }
     BUSTER_FRONT_COUNT(done ? 29 : 30, 1);
     return done;
@@ -8420,13 +8495,14 @@ static bool front_plan_refuses(TapeFront* F, uint32_t m, const uint32_t* starts,
     return refuses;
 }
 
-// The macro whose name is raw token F->raw_pos expanded into the tape without the engine, where its expansion is
-// a copy: an object-like macro's kept expansion; a function-like macro's, with its invocation whole in the segment,
-// from its kept expansion (no parameter used) or its plan and arguments that hold no macro's name. False when the
-// engine must (nothing is consumed then).
-static bool front_expand_fast(TapeFront* F)
+// The macro whose name is raw token `at` expanded into the tape without the engine, where its expansion is a copy: an
+// object-like macro's kept expansion; a function-like macro's, with its invocation whole in the segment, from its kept
+// expansion (no parameter used) or its plan and arguments that hold no macro's name. False when the engine must
+// (nothing is consumed then). The tape's count is front_resolve's in a register (`tape_count`), and so is where the
+// resolution goes on (`next`): both are written through to the tape and F->raw_pos, which nothing here reads back but
+// after front_plan_use, which reads and writes them there.
+static inline __attribute__((always_inline)) bool front_expand_fast(TapeFront* F, uint32_t at, uint32_t* tape_count, uint32_t* next)
 {
-    const uint32_t at = F->raw_pos;
     const uint32_t m = F->raw.kinds[at] == TAPE_FRONT_MACRO ? front_macro_use(F, F->raw.data[at]) : 0;
     bool done = false;
     if (m == 0 || (F->macros[m].flags & BUSTER_FRONT_MACRO_BUILTIN) != 0)
@@ -8438,118 +8514,185 @@ static bool front_expand_fast(TapeFront* F)
         // (A first use this epoch of one kept later is the engine's, which marks it seen: its expansion is kept at the
         // next.)
         const bool made = F->macros[m].cache_epoch == F->epoch && F->macros[m].cache_count != BUSTER_FRONT_CACHE_SEEN;
-        if ((F->macros[m].cache_epoch == F->epoch || !front_kept_later(F, m)) && front_macro_isolated(F, m) && front_tape_reserve(F, F->macros[m].cache_count))
+        if ((F->macros[m].cache_epoch == F->epoch || !front_kept_later(F, m)) && front_macro_isolated(F, m) && front_tape_room(F, *tape_count, F->macros[m].cache_count))
         {
             F->macros[m].copied = (uint8_t)(F->macros[m].copied | (made ? 1u : 0u));
             Tape* const tape = F->tape;
-            const uint32_t count = F->macros[m].cache_count;
-            front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->cache_kinds + F->macros[m].cache_start, F->cache_data + F->macros[m].cache_start, count);
-            tape->count += count;
-            F->raw_pos = at + 1u;
+            const uint32_t cached = F->macros[m].cache_count;
+            front_tokens_copy(tape->kinds + *tape_count, tape->data + *tape_count, F->cache_kinds + F->macros[m].cache_start, F->cache_data + F->macros[m].cache_start, cached);
+            *tape_count += cached;
+            *next = at + 1u;
             done = true;
         }
     }
     else if (at + 1u < F->raw.count && F->raw.kinds[at + 1u] != TAPE_LPAREN)
     {
         // A function-like macro's name without its parenthesis: an identifier.
-        if (front_tape_reserve(F, 1))
+        if (front_tape_room(F, *tape_count, 1))
         {
-            F->tape->kinds[F->tape->count] = F->macros[m].saved_kind;
-            F->tape->data[F->tape->count] = F->raw.data[at];
-            F->tape->count += 1;
-            F->raw_pos = at + 1u;
+            F->tape->kinds[*tape_count] = F->macros[m].saved_kind;
+            F->tape->data[*tape_count] = F->raw.data[at];
+            *tape_count += 1;
+            *next = at + 1u;
             done = true;
         }
     }
     else if (at + 1u < F->raw.count)
     {
         // The invocation's extent and its arguments' ranges, from the raw kinds: parentheses and commas there are the
-        // text's own.
+        // text's own. They are found 64 kinds a step by masks. (The raw arrays have BUSTER_FRONT_SLACK tokens of room
+        // past their count: a block's load stays in them.)
         const uint8_t* const kinds = F->raw.kinds;
         const uint32_t count = F->raw.count;
         const uint32_t parameters = F->macros[m].parameter_count;
         const bool variadic = (F->macros[m].flags & BUSTER_FRONT_MACRO_VARIADIC) != 0;
-        uint32_t starts[BUSTER_FRONT_FAST_ARGUMENTS + 1u];
-        uint32_t ends[BUSTER_FRONT_FAST_ARGUMENTS + 1u];
-        uint8_t fronts[BUSTER_FRONT_FAST_ARGUMENTS + 1u];   // an argument has a token of the front's own kinds
-        uint32_t argument = 0;
-        uint32_t depth = 0;
-        uint32_t j = at + 2u;
-        bool closed = false;
-        bool fits = parameters <= BUSTER_FRONT_FAST_ARGUMENTS;
-        starts[0] = j;
-        fronts[0] = 0;
-        while (fits && !closed && j < count)
+        const __m512i lparen = _mm512_set1_epi8((char)TAPE_LPAREN);
+        const __m512i rparen = _mm512_set1_epi8((char)TAPE_RPAREN);
+        const __m512i comma = _mm512_set1_epi8((char)TAPE_COMMA);
+        // A simple invocation, whole in the first block with no parenthesis before its `)`, and arguments that hold
+        // no token of the front's own kinds, as many as the parameters: its arguments' edges are masks over the block
+        // (front_argument_edge), and a plain plan writes it (nearly every use in a table such as Zydis's).
+        const uint32_t base = at + 2u;
+        const uint64_t window = _bzhi_u64(~UINT64_C(0), count - base < 64u ? count - base : 64u);
+        const __m512i head = _mm512_loadu_si512(kinds + base);
+        const uint64_t shut = _blsi_u64(_mm512_cmpeq_epi8_mask(head, rparen) & window);
+        const uint64_t inside = shut - 1u;
+        const uint64_t separators = _mm512_cmpeq_epi8_mask(head, comma) & inside;
+        const uint64_t bounds = separators | shut;
+        const uint32_t given = (uint32_t)_mm_popcnt_u64(bounds);
+        const bool simple = shut != 0 && ((_mm512_cmpeq_epi8_mask(head, lparen) | _mm512_movepi8_mask(head)) & inside) == 0 && !variadic && F->macros[m].used != 0 &&
+                            (given == parameters || (parameters == 0 && shut == 1u));
+        if (simple && front_macro_planned(F, m) && F->cache_data[F->macros[m].cache_start] == 0)
         {
-            const uint8_t kind = kinds[j];
-            if (kind == TAPE_RPAREN && depth == 0)
-            {
-                ends[argument] = j;
-                closed = true;
-            }
-            else if (kind == TAPE_COMMA && depth == 0 && !(variadic && argument + 1u == parameters))
-            {
-                ends[argument] = j;
-                argument += 1;
-                fits = argument < parameters;
-                starts[argument < BUSTER_FRONT_FAST_ARGUMENTS ? argument : 0] = j + 1u;
-                fronts[argument < BUSTER_FRONT_FAST_ARGUMENTS ? argument : 0] = 0;
-                j += 1;
-            }
-            else
-            {
-                depth += kind == TAPE_LPAREN;
-                depth -= kind == TAPE_RPAREN;
-                fronts[argument] |= kind;
-                j += 1;
-            }
+            done = front_plan_use_plain(F, m, NULL, NULL, (separators << 1) | 1u, bounds, base, (uint32_t)_tzcnt_u64(shut), true, tape_count);
+            *next = base + (uint32_t)_tzcnt_u64(shut) + 1u;
         }
-        // The count, as the engine's reading has it.
-        const uint32_t given = argument + 1u;
-        const bool none = closed && given == 1 && ends[0] == starts[0];
-        bool counted = closed && fits && (given == parameters || (parameters == 0 && none) || (variadic && given + 1u == parameters));
-        if (counted && variadic && (given + 1u == parameters || (parameters == 1 && none)))
+        else
         {
-            // The variable arguments left out: an empty range.
-            starts[parameters - 1u] = j;
-            ends[parameters - 1u] = j;
-            fronts[parameters - 1u] = 0;
-        }
-        if (!counted)
-        {
-            // The engine's: it reads on past the segment, or refuses the invocation.
-        }
-        else if (F->macros[m].used == 0)
-        {
-            BUSTER_FRONT_COUNT(25, j - at - 2u);
-            BUSTER_FRONT_COUNT(26, 1);
-            if (front_macro_isolated(F, m) && front_tape_reserve(F, F->macros[m].cache_count))
+            // The general case: the parentheses and the commas visited in order, and the tokens between them given to
+            // their argument a block at a time, its fronts bit set where one is of the front's own kinds (bit 7).
+            uint32_t starts[BUSTER_FRONT_FAST_ARGUMENTS + 1u];
+            uint32_t ends[BUSTER_FRONT_FAST_ARGUMENTS + 1u];
+            uint8_t fronts[BUSTER_FRONT_FAST_ARGUMENTS + 1u];   // an argument has a token of the front's own kinds
+            uint64_t fronted = 0;                               // some argument has
+            uint32_t argument = 0;
+            uint32_t depth = 0;
+            uint32_t j = at + 2u;
+            bool closed = false;
+            bool fits = parameters <= BUSTER_FRONT_FAST_ARGUMENTS;
+            starts[0] = j;
+            fronts[0] = 0;
+            while (fits && !closed && j < count)
             {
-                Tape* const tape = F->tape;
-                const uint32_t cached = F->macros[m].cache_count;
-                front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->cache_kinds + F->macros[m].cache_start, F->cache_data + F->macros[m].cache_start, cached);
-                tape->count += cached;
-                F->raw_pos = j + 1u;
-                done = true;
+                const uint32_t left = count - j < 64u ? count - j : 64u;
+                const uint64_t valid = _bzhi_u64(~UINT64_C(0), left);
+                const __m512i block = _mm512_loadu_si512(kinds + j);
+                const uint64_t opens = _mm512_cmpeq_epi8_mask(block, lparen) & valid;
+                const uint64_t closes = _mm512_cmpeq_epi8_mask(block, rparen) & valid;
+                const uint64_t commas = _mm512_cmpeq_epi8_mask(block, comma) & valid;
+                const uint64_t front = _mm512_movepi8_mask(block) & valid;
+                uint64_t events = opens | closes | commas;
+                uint32_t from = 0;      // the block's first token not given to an argument yet
+                uint32_t onward = left; // where the scan goes on from
+                while (events != 0 && fits && !closed)
+                {
+                    const uint32_t e = (uint32_t)_tzcnt_u64(events);
+                    const uint64_t bit = UINT64_C(1) << e;
+                    events &= events - 1u;
+                    if (front != 0)
+                    {
+                        const uint64_t held = front & _bzhi_u64(~UINT64_C(0), e) & ~_bzhi_u64(~UINT64_C(0), from);
+                        fronts[argument] |= held != 0 ? 0x80u : 0u;
+                        fronted |= held;
+                    }
+                    if ((closes & bit) != 0 && depth == 0)
+                    {
+                        ends[argument] = j + e;
+                        closed = true;
+                        onward = e;
+                    }
+                    else if ((commas & bit) != 0 && depth == 0 && !(variadic && argument + 1u == parameters))
+                    {
+                        ends[argument] = j + e;
+                        argument += 1;
+                        fits = argument < parameters;
+                        starts[argument < BUSTER_FRONT_FAST_ARGUMENTS ? argument : 0] = j + e + 1u;
+                        fronts[argument < BUSTER_FRONT_FAST_ARGUMENTS ? argument : 0] = 0;
+                        onward = e + 1u;
+                    }
+                    else
+                    {
+                        depth += (opens & bit) != 0;
+                        depth -= (closes & bit) != 0;
+                    }
+                    from = e + 1u;
+                }
+                if (fits && !closed)
+                {
+                    // The block's tokens past its last event are the argument's.
+                    const uint64_t held = front & ~_bzhi_u64(~UINT64_C(0), from);
+                    fronts[argument] |= held != 0 ? 0x80u : 0u;
+                    fronted |= held;
+                }
+                j += onward;
             }
-        }
-        else if (front_plan_refuses(F, m, starts, ends, fronts))
-        {
-            // The engine's, with no plan made for a use that can't take it.
-        }
-        else if (front_macro_planned(F, m))
-        {
-            // (A plan that makes tokens has them counted in its first word.)
-            uint8_t any = 0;
-            for (uint32_t i = 0; i < parameters; i += 1)
+            // The count, as the engine's reading has it.
+            const uint32_t given = argument + 1u;
+            const bool none = closed && given == 1 && ends[0] == starts[0];
+            bool counted = closed && fits && (given == parameters || (parameters == 0 && none) || (variadic && given + 1u == parameters));
+            if (counted && variadic && (given + 1u == parameters || (parameters == 1 && none)))
             {
-                any |= fronts[i];
+                // The variable arguments left out: an empty range.
+                starts[parameters - 1u] = j;
+                ends[parameters - 1u] = j;
+                fronts[parameters - 1u] = 0;
             }
-            const bool plain = (any & 0x80u) == 0 && F->cache_data[F->macros[m].cache_start] == 0;
-            done = plain ? front_plan_use_plain(F, m, starts, ends, j) : front_plan_use(F, m, starts, ends, fronts, j);
+            if (!counted)
+            {
+                // The engine's: it reads on past the segment, or refuses the invocation.
+            }
+            else if (F->macros[m].used == 0)
+            {
+                BUSTER_FRONT_COUNT(25, j - at - 2u);
+                BUSTER_FRONT_COUNT(26, 1);
+                if (front_macro_isolated(F, m) && front_tape_room(F, *tape_count, F->macros[m].cache_count))
+                {
+                    Tape* const tape = F->tape;
+                    const uint32_t cached = F->macros[m].cache_count;
+                    front_tokens_copy(tape->kinds + *tape_count, tape->data + *tape_count, F->cache_kinds + F->macros[m].cache_start, F->cache_data + F->macros[m].cache_start, cached);
+                    *tape_count += cached;
+                    *next = j + 1u;
+                    done = true;
+                }
+            }
+            else if (fronted != 0 && front_plan_refuses(F, m, starts, ends, fronts))
+            {
+                // The engine's, with no plan made for a use that can't take it. (Only an argument with a macro's name
+                // can refuse it.)
+            }
+            else if (front_macro_planned(F, m))
+            {
+                // (A plan that makes tokens has them counted in its first word.)
+                const bool plain = fronted == 0 && F->cache_data[F->macros[m].cache_start] == 0;
+                if (plain)
+                {
+                    done = front_plan_use_plain(F, m, starts, ends, 0, 0, 0, j - at - 2u, false, tape_count);
+                    *next = j + 1u;
+                }
+                else
+                {
+                    done = front_plan_use(F, m, starts, ends, fronts, j);
+                    *next = F->raw_pos;
+                    *tape_count = F->tape->count;
+                }
+            }
         }
     }
-    F->fast_expansions += done ? 1u : 0u;
+    if (done)
+    {
+        F->raw_pos = *next;
+        F->tape->count = *tape_count;
+    }
     return done;
 }
 
@@ -8610,36 +8753,54 @@ static void front_resolve(TapeFront* F)
     front_source_fill(F, F->source_last_line);
     front_source_files(F, F->source_last_file);
 #endif
-    while (!F->bailed && F->raw_pos < F->raw.count)
+    // The cursor, the next hit and the tape's count, in registers: each is written through to F->raw_pos, F->raw_hit
+    // and the tape as it changes, for whatever reads them there, and read back only after the engine, which moves
+    // them. (Read from F at every hit, each hit waited on the last one's stores: Zydis's tables, a hit every two or
+    // three tokens, #3743.)
+    Tape* const tape = F->tape;
+    uint32_t pos = 0;
+    uint32_t hit = 0;
+    uint32_t count = tape->count;
+    while (!F->bailed && pos < F->raw.count)
     {
         // (A hit whose token a lazy macro's read made its one token, front_raw_simplified, is copied with its run.)
-        while (F->raw_hit < F->raw.hit_count && (F->raw.hits[F->raw_hit] < F->raw_pos || F->raw.kinds[F->raw.hits[F->raw_hit]] < TAPE_FRONT_FIRST))
+        while (hit < F->raw.hit_count && (F->raw.hits[hit] < pos || F->raw.kinds[F->raw.hits[hit]] < TAPE_FRONT_FIRST))
         {
-            F->raw_hit += 1;
+            hit += 1;
         }
-        const bool hit = F->raw_hit < F->raw.hit_count;
-        const uint32_t next = hit ? F->raw.hits[F->raw_hit] : F->raw.count;
-        const uint32_t run = next - F->raw_pos;
-        if (run != 0 && front_tape_reserve(F, run))
+        const bool found = hit < F->raw.hit_count;
+        const uint32_t next = found ? F->raw.hits[hit] : F->raw.count;
+        const uint32_t run = next - pos;
+        if (run != 0 && front_tape_room(F, count, run))
         {
-            Tape* const tape = F->tape;
-            front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->raw.kinds + F->raw_pos, F->raw.data + F->raw_pos, run);
+            front_tokens_copy(tape->kinds + count, tape->data + count, F->raw.kinds + pos, F->raw.data + pos, run);
 #if BUSTER_TAPE_DWARF
-            front_source_run(F, F->raw_pos, run);
+            front_source_run(F, pos, run);
 #endif
-            tape->count += run;
+            count += run;
+            tape->count = count;
         }
-        F->raw_pos = next;
-        if (hit && !F->bailed)
+        pos = next;
+        F->raw_pos = pos;
+        if (found && !F->bailed)
         {
-            F->raw_hit += 1;
+            hit += 1;
+            F->raw_hit = hit;
 #if BUSTER_TAPE_DWARF
             // Whatever the expansion puts on the tape, however it is made, is where the name it expands was written.
-            const uint32_t hit_line = F->raw_lines[F->raw_pos];
+            const uint32_t hit_line = F->raw_lines[pos];
 #endif
-            if (!front_expand_fast(F))
+            uint32_t after = pos;
+            if (front_expand_fast(F, pos, &count, &after))
+            {
+                pos = after;
+            }
+            else
             {
                 front_expand_hit(F);
+                pos = F->raw_pos;
+                hit = F->raw_hit;
+                count = tape->count;
             }
 #if BUSTER_TAPE_DWARF
             front_source_fill(F, hit_line);
