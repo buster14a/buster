@@ -12363,6 +12363,10 @@ arguments against the function. The checker now gives these as clang does.
     not a string type", format_arg's function's result "function does not
     return string type", and a strftime format's third argument other than 0
     "strftime format attribute requires 3rd parameter to be 0".
+  - A C23 declaration-prefix `mode` takes each completed declarator's type
+    (`check_input_attribute_prefix_modes`). A function reaches the subject
+    error with its declared return type, and the next declarator checks the
+    same attribute against its own type.
   - `mode` is clang's `AddModeAttr` (`check_input_attribute_mode`): the name
     without a keyword's underscores; a vector mode (V, a power of two, a
     mode) with -Wdeprecated-attributes' warning, for each declarator; the
