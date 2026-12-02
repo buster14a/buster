@@ -1732,13 +1732,14 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
         },
         {
             // #if and #elif lines read straight from their text (#3743, front_condition_simple): `defined` with and
-            // without parentheses, `!` once and twice, names that are no macro, macros of one integer (decimal, hex,
-            // octal, suffixed, and lazy ones in the header, one of them a comment's line), comparisons of each kind,
-            // INT64_MAX both ways, || and && together, `!` before a comparison (it negates the left operand) and `!!`
-            // (which makes 0 or 1 of it), each comparison at equality, an #elif chain; and next to them the lines the
-            // full path reads: a macro of parentheses or of several tokens, an alias, a function-like macro's
-            // invocation, a sum, chained comparisons. clang 23.1 gives 4473335568911 at -O0 and at -O2 with -fwrapv,
-            // and under its undefined-behaviour sanitizer.
+            // without parentheses, `!` once and twice, names that are no macro, macros of one number (decimal, hex,
+            // octal, suffixed, and lazy ones in the header, one of them a comment's line), each comparison at
+            // equality, INT64_MAX both ways, || and && together, parentheses, the arithmetic, shift and bitwise
+            // operators, unary - and ~, ?:, an unsigned difference that wraps, a comment between tokens and one after
+            // them, a splice, a line ending in a carriage return, `defined` of a macro beside parentheses (its tokens'
+            // reading, front_condition_tokens), an #elif chain; and next to them the lines the full path reads: a macro
+            // of parentheses or of several tokens, an alias, a function-like macro's invocation. clang 23.1 gives
+            // 74473603987983 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
             .name = "conditions read straight from their lines",
             .header = "#define SYS_ONE 1 /* one */\n"
                       "#define SYS_TWO 2\n"
@@ -2027,6 +2028,77 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
                       "#else\n"
                       "#define C53 0\n"
                       "#endif\n"
+                      "#if (ONE == 1) && (ZERO == 0)\n"
+                      "#define C54 1\n"
+                      "#else\n"
+                      "#define C54 0\n"
+                      "#endif\n"
+                      "#if HEX % 4 == 3\n"
+                      "#define C55 1\n"
+                      "#else\n"
+                      "#define C55 0\n"
+                      "#endif\n"
+                      "#if -1 < 0\n"
+                      "#define C56 1\n"
+                      "#else\n"
+                      "#define C56 0\n"
+                      "#endif\n"
+                      "#if ~0 == -1\n"
+                      "#define C57 1\n"
+                      "#else\n"
+                      "#define C57 0\n"
+                      "#endif\n"
+                      "#if (1 ? 2 : 3) == 2\n"
+                      "#define C58 1\n"
+                      "#else\n"
+                      "#define C58 0\n"
+                      "#endif\n"
+                      "#if ONE << 4 == 16\n"
+                      "#define C59 1\n"
+                      "#else\n"
+                      "#define C59 0\n"
+                      "#endif\n"
+                      "#if BIG / 100 == 1999\n"
+                      "#define C60 1\n"
+                      "#else\n"
+                      "#define C60 0\n"
+                      "#endif\n"
+                      "#if UNS - 8 > 0\n"
+                      "#define C61 1\n"
+                      "#else\n"
+                      "#define C61 0\n"
+                      "#endif\n"
+                      "#if ONE /* one * two */ == 1\n"
+                      "#define C62 1\n"
+                      "#else\n"
+                      "#define C62 0\n"
+                      "#endif\n"
+                      "#if ONE == 1 // trailing\n"
+                      "#define C63 1\n"
+                      "#else\n"
+                      "#define C63 0\n"
+                      "#endif\n"
+                      "#if ONE == \\\n"
+                      " 1\n"
+                      "#define C64 1\n"
+                      "#else\n"
+                      "#define C64 0\n"
+                      "#endif\n"
+                      "#if defined(UNDEF) || (HEX & 1) && (OCT ^ 15) == 0\n"
+                      "#define C65 1\n"
+                      "#else\n"
+                      "#define C65 0\n"
+                      "#endif\n"
+                      "#if defined(ONE) && (HEX & 1)\n"
+                      "#define C66 1\n"
+                      "#else\n"
+                      "#define C66 0\n"
+                      "#endif\n"
+                      "#if defined ONE && (ONE) && defined(SYS_TWO)\n"
+                      "#define C67 1\n"
+                      "#else\n"
+                      "#define C67 0\n"
+                      "#endif\n"
                       "#if ZERO\n"
                       "#define CHAIN 1\n"
                       "#elif UNDEF\n"
@@ -2038,12 +2110,17 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
                       "#else\n"
                       "#define CHAIN 5\n"
                       "#endif\n"
+                      "#if ONE == 1\r\n"
+                      "#define CR 7\n"
+                      "#else\n"
+                      "#define CR 9\n"
+                      "#endif\n"
                       "long run(long v)\n"
                       "{\n"
-                      "    return v + CHAIN * 1000000000000L + (long)C0 * 1 + (long)C1 * 2 + (long)C2 * 4 + (long)C3 * 8 + (long)C4 * 16 + (long)C5 * 32 + (long)C6 * 64 + (long)C7 * 128 + (long)C8 * 256 + (long)C9 * 512 + (long)C10 * 1024 + (long)C11 * 2048 + (long)C12 * 4096 + (long)C13 * 8192 + (long)C14 * 16384 + (long)C15 * 32768 + (long)C16 * 65536 + (long)C17 * 131072 + (long)C18 * 262144 + (long)C19 * 524288 + (long)C20 * 1048576 + (long)C21 * 2097152 + (long)C22 * 4194304 + (long)C23 * 8388608 + (long)C24 * 16777216 + (long)C25 * 33554432 + (long)C26 * 67108864 + (long)C27 * 134217728 + (long)C28 * 268435456 + (long)C29 * 536870912 + (long)C30 * 1073741824 + (long)C31 * 2147483648 + (long)C32 * 4294967296 + (long)C33 * 8589934592 + (long)C34 * 17179869184 + (long)C35 * 34359738368 + (long)C36 * 68719476736 + (long)C37 * 137438953472 + (long)C38 * 274877906944 + (long)C39 * 549755813888 + (long)C40 * 1 + (long)C41 * 2 + (long)C42 * 4 + (long)C43 * 8 + (long)C44 * 16 + (long)C45 * 32 + (long)C46 * 64 + (long)C47 * 128 + (long)C48 * 256 + (long)C49 * 512 + (long)C50 * 1024 + (long)C51 * 2048 + (long)C52 * 4096 + (long)C53 * 8192;\n"
+                      "    return v + CR * 10000000000000L + CHAIN * 1000000000000L + (long)C0 * 1 + (long)C1 * 2 + (long)C2 * 4 + (long)C3 * 8 + (long)C4 * 16 + (long)C5 * 32 + (long)C6 * 64 + (long)C7 * 128 + (long)C8 * 256 + (long)C9 * 512 + (long)C10 * 1024 + (long)C11 * 2048 + (long)C12 * 4096 + (long)C13 * 8192 + (long)C14 * 16384 + (long)C15 * 32768 + (long)C16 * 65536 + (long)C17 * 131072 + (long)C18 * 262144 + (long)C19 * 524288 + (long)C20 * 1048576 + (long)C21 * 2097152 + (long)C22 * 4194304 + (long)C23 * 8388608 + (long)C24 * 16777216 + (long)C25 * 33554432 + (long)C26 * 67108864 + (long)C27 * 134217728 + (long)C28 * 268435456 + (long)C29 * 536870912 + (long)C30 * 1073741824 + (long)C31 * 2147483648 + (long)C32 * 4294967296 + (long)C33 * 8589934592 + (long)C34 * 17179869184 + (long)C35 * 34359738368 + (long)C36 * 68719476736 + (long)C37 * 137438953472 + (long)C38 * 274877906944 + (long)C39 * 549755813888 + (long)C40 * 1 + (long)C41 * 2 + (long)C42 * 4 + (long)C43 * 8 + (long)C44 * 16 + (long)C45 * 32 + (long)C46 * 64 + (long)C47 * 128 + (long)C48 * 256 + (long)C49 * 512 + (long)C50 * 1024 + (long)C51 * 2048 + (long)C52 * 4096 + (long)C53 * 8192 + (long)C54 * 16384 + (long)C55 * 32768 + (long)C56 * 65536 + (long)C57 * 131072 + (long)C58 * 262144 + (long)C59 * 524288 + (long)C60 * 1048576 + (long)C61 * 2097152 + (long)C62 * 4194304 + (long)C63 * 8388608 + (long)C64 * 16777216 + (long)C65 * 33554432 + (long)C66 * 67108864 + (long)C67 * 134217728;\n"
                       "}\n",
             .reason = NULL,
-            .expected = INT64_C(4473335568911),
+            .expected = INT64_C(74473603987983),
         },
         {
             // An integer the simple condition mustn't take: `08` is no octal number (clang's error).
@@ -2052,6 +2129,15 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
             .big_tail = "\n",
             .source = "#include <lazy.h>\n#if 08 == 8\nlong v = 1;\n#endif\nlong run(long v)\n{\n    return v;\n}\n",
             .reason = "a directive's expression the front doesn't take",
+        },
+        {
+            // A splice inside a name in a condition (clang reads `defined X`): no line the front takes, as anywhere
+            // else; the simple reading mustn't take the splice for white space.
+            .name = "a condition with a splice inside a name",
+            .header = "#define X 1\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\n#if defi\\\nned X\nlong v = 1;\n#endif\nlong run(long v)\n{\n    return v;\n}\n",
+            .reason = "a line splice inside a token",
         },
         {
             // A line in a run that starts with `#define` and goes on with a letter is no #define (clang: an invalid
