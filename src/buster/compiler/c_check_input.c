@@ -7242,8 +7242,8 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
         // attributes meet its bare placeholder, as clang's specifiers' type attributes meet the undeduced type (#1844:
         // a vector's and a mode's errors, check_input_attribute_auto_type); one that leaves it so is int's below.
         const bool placeholder = auto_type != BUSTER_CHECK_NONE && base == BUSTER_TYPE_INT;
-        base = check_input_attribute_type(reader, attributes, placeholder ? BUSTER_CHECK_AUTO_TYPE : base, false, true,
-                                          auto_type != BUSTER_CHECK_NONE || inferred_auto, defer_prefix_modes);
+        base = check_input_attribute_type_in_context(reader, attributes, placeholder ? BUSTER_CHECK_AUTO_TYPE : base, false, true,
+                                                     auto_type != BUSTER_CHECK_NONE || inferred_auto, defer_prefix_modes);
         base = placeholder && base == BUSTER_CHECK_AUTO_TYPE ? BUSTER_TYPE_INT : base;
         // C23 attributes belong to the specifier type, not an enclosing declarator's function.
         // The ordering pass emits their ignored-type warnings after the parameter list.
@@ -10651,7 +10651,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 }
                 if (type != 0 && frame->attributes != 0)
                 {
-                    type = check_input_attribute_type(reader, frame->attributes, type, false, false, frame->placeholder != 0, false);
+                    type = check_input_attribute_type(reader, frame->attributes, type, false, false, frame->placeholder != 0);
                 }
                 if (type != 0)
                 {

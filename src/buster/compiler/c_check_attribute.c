@@ -466,7 +466,7 @@ struct CheckInputAttributes
     CheckInputCallingConvention calling_convention;
     bool packed;
     bool has_alignas;
-    // A C23 declaration-prefix mode that the complete declarator may take.
+    // A C23 mode written in a declaration position.
     bool prefix_modes;
     // A GNU suppress argument tail leaves an outer `)` before the following declaration (#2332), which is dropped.
     bool suppress_tail;
@@ -7574,8 +7574,8 @@ static bool check_input_attribute_auto_type(CheckInputReader* reader, CheckInput
 // `placeholder`: whether `base` may be an __auto_type or C23 auto placeholder's type, as its caller's specifiers made it.
 // A placeholder's marker is a real type too (`restrict int`, the type of `__auto_type restrict c = 1;`, #1844), which a
 // typedef or typeof names: that one's attributes are a type's.
-static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId base, bool is_typedef, bool deduced,
-                                         bool placeholder, bool defer_prefix_modes)
+static TypeId check_input_attribute_type_in_context(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId base, bool is_typedef, bool deduced,
+                                                    bool placeholder, bool defer_prefix_modes)
 {
     TypeId result = base;
     bool valid = base != 0 && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE &&
@@ -7599,7 +7599,8 @@ static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAtt
             (attribute->deferred != NULL || (defer_prefix_modes && check_input_attribute_prefix_mode(attribute)) ||
              type_kind(reader->types, type_strip_aligned(reader->types, result)) == BUSTER_TYPE_KIND_FUNCTION))
         {
-            // A missing identifier or a function's invalid subject is diagnosed by the declaration handler.
+            // Declaration-prefix modes wait for the complete type. Missing identifiers and function subjects
+            // are diagnosed by the declaration handler.
         }
         else if (attribute->kind == CHECK_ATTRIBUTE_MODE)
         {
@@ -7732,6 +7733,12 @@ static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAtt
         valid = result != 0;
     }
     return valid ? result : 0;
+}
+
+static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId base, bool is_typedef, bool deduced,
+                                         bool placeholder)
+{
+    return check_input_attribute_type_in_context(reader, attributes, base, is_typedef, deduced, placeholder, false);
 }
 
 // Clang's mode handler takes each declaration's completed type. A function's mode is rejected by its
