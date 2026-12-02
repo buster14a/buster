@@ -3913,7 +3913,7 @@ static inline bool front_kind_is_marker(uint32_t kind)
 }
 
 // Two tokens pasted (##): their spellings side by side, lexed again; it must make one token.
-static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
+static bool front_paste_spellings(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
 {
     const uint32_t left_length = front_spelling_length(F, left->spell);
     const uint32_t right_length = front_spelling_length(F, right->spell);
@@ -3962,6 +3962,51 @@ static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* righ
         }
     }
     return ok;
+}
+
+// Two names pasted, the commonest paste (an X-macro list's `E_##NAME`, #3743): each name's spelling is its text in the
+// identifier table (the lexer interns a name's bytes as written, and leaves where a splice is inside one), so the
+// lengths and the bytes are read there rather than found in the text a byte at a time; and the result, all of it a
+// name's bytes, is a name for the table to find (front_paste_spellings' first way). Each name, of 63 bytes or fewer,
+// is one store of 64 bytes, zeros past it: the scratch has BUSTER_FRONT_TEXT_PAD zero bytes past what it gives, and
+// a spelling ends at the zeros after it.
+static bool front_paste_names(TapeFront* F, const TapeSlot* left_slot, const TapeSlot* right_slot, uint8_t flags, FrontTok* result)
+{
+    const TapeIdents* const idents = &F->tape->idents;
+    const uint32_t left_length = left_slot->length;
+    const uint32_t right_length = right_slot->length;
+    const uint8_t* const left_bytes = idents->bytes + left_slot->text;
+    const uint8_t* const right_bytes = idents->bytes + right_slot->text;
+    uint8_t* const at = front_scratch(F, left_length + right_length);
+    bool ok = at != NULL;
+    if (ok)
+    {
+        _mm512_storeu_si512(at, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), left_length), left_bytes));
+        _mm512_storeu_si512(at + left_length, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), right_length), right_bytes));
+        uint8_t kind = 0;
+        uint32_t data = 0;
+        ok = front_line_word(F, at, left_length + right_length, &kind, &data);
+        if (ok)
+        {
+            *result = (FrontTok){ .data = data, .spell = (uint32_t)(at - F->text), .kind = kind, .flags = flags };
+        }
+        else
+        {
+            front_bail(F, "the identifier table is full");
+        }
+    }
+    return ok;
+}
+
+// Two tokens pasted (##): two names by their table's text (front_paste_names), anything else by its spellings.
+static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
+{
+    const TapeIdents* const idents = &F->tape->idents;
+    const bool names = front_kind_is_name(left->kind) && front_kind_is_name(right->kind) && left->data != 0 && right->data != 0;
+    const TapeSlot* const left_slot = names ? idents->slots + idents->slot_of[left->data] : NULL;
+    const TapeSlot* const right_slot = names ? idents->slots + idents->slot_of[right->data] : NULL;
+    const bool short_names = names && left_slot->length < 64u && right_slot->length < 64u;
+    return short_names ? front_paste_names(F, left_slot, right_slot, (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE), result) : front_paste_spellings(F, left, right, result);
 }
 
 // The line `offset` is on in the file being read (the main file's line 1 is its first).
@@ -8384,44 +8429,68 @@ static bool front_plan_use_list(TapeFront* F, uint32_t m, const uint32_t* starts
             }
         }
     }
-    uint64_t tokens = 0;
-    for (uint32_t k = first; ok && k < plan_end; k += 1)
+    // The plan's markers (an argument's or a made token's) found 64 kinds a step, and the tokens between them copied as
+    // runs: a test of every token's kind, to count and then to copy, was some 190 instructions of an X-macro list's
+    // entry (#3743). The cache's arrays have a vector's room past what they hold.
+    const uint32_t length = plan_end - first;
+    const uint8_t* const plan_kinds = F->cache_kinds + first;
+    const uint32_t* const plan_data = F->cache_data + first;
+    const __m512i parameter = _mm512_set1_epi8((char)TAPE_FRONT_PARAMETER);
+    const __m512i dynamic = _mm512_set1_epi8((char)TAPE_FRONT_DYNAMIC);
+    uint64_t tokens = length;
+#pragma clang loop unroll(disable)
+    for (uint32_t b = 0; ok && b < length; b += 64)
     {
-        const uint8_t kind = F->cache_kinds[k];
-        const uint32_t data = F->cache_data[k];
-        tokens += kind == TAPE_FRONT_PARAMETER ? ends[data] - starts[data] : kind == TAPE_FRONT_DYNAMIC ? made_state[data] : 1u;
+        const __m512i kinds = _mm512_loadu_si512(plan_kinds + b);
+        uint64_t at = (_mm512_cmpeq_epi8_mask(kinds, parameter) | _mm512_cmpeq_epi8_mask(kinds, dynamic)) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u);
+        while (at != 0)
+        {
+            const uint32_t k = b + (uint32_t)_tzcnt_u64(at);
+            const uint32_t data = plan_data[k];
+            tokens += (plan_kinds[k] == TAPE_FRONT_PARAMETER ? ends[data] - starts[data] : made_state[data]) - 1u;
+            at &= at - 1u;
+        }
     }
     const bool done = ok && tokens < (UINT32_C(1) << 28) && front_tape_reserve(F, (uint32_t)tokens);
     if (done)
     {
         Tape* const tape = F->tape;
+        uint8_t* const kinds = tape->kinds;
+        uint32_t* const data = tape->data;
         uint32_t out = tape->count;
-        for (uint32_t k = first; k < plan_end; k += 1)
+        uint32_t from = 0;
+#pragma clang loop unroll(disable)
+        for (uint32_t b = 0; b < length; b += 64)
         {
-            const uint8_t kind = F->cache_kinds[k];
-            const uint32_t data = F->cache_data[k];
-            if (kind == TAPE_FRONT_PARAMETER)
+            const __m512i block = _mm512_loadu_si512(plan_kinds + b);
+            uint64_t at = (_mm512_cmpeq_epi8_mask(block, parameter) | _mm512_cmpeq_epi8_mask(block, dynamic)) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u);
+            while (at != 0)
             {
-                for (uint32_t t = starts[data]; t < ends[data]; t += 1)
+                const uint32_t k = b + (uint32_t)_tzcnt_u64(at);
+                const uint32_t marker = plan_data[k];
+                front_tokens_copy(kinds + out, data + out, plan_kinds + from, plan_data + from, k - from);
+                out += k - from;
+                if (plan_kinds[k] == TAPE_FRONT_PARAMETER)
                 {
-                    tape->kinds[out] = F->xbuf[t].kind;
-                    tape->data[out] = F->xbuf[t].data;
-                    out += 1;
+                    for (uint32_t t = starts[marker]; t < ends[marker]; t += 1)
+                    {
+                        kinds[out] = (uint8_t)F->xbuf[t].kind;
+                        data[out] = (uint32_t)F->xbuf[t].data;
+                        out += 1;
+                    }
                 }
-            }
-            else if (kind == TAPE_FRONT_DYNAMIC)
-            {
-                tape->kinds[out] = (uint8_t)made[data].kind;
-                tape->data[out] = (uint32_t)made[data].data;
-                out += made_state[data];
-            }
-            else
-            {
-                tape->kinds[out] = kind;
-                tape->data[out] = data;
-                out += 1;
+                else
+                {
+                    kinds[out] = (uint8_t)made[marker].kind;
+                    data[out] = (uint32_t)made[marker].data;
+                    out += made_state[marker];
+                }
+                from = k + 1u;
+                at &= at - 1u;
             }
         }
+        front_tokens_copy(kinds + out, data + out, plan_kinds + from, plan_data + from, length - from);
+        out += length - from;
         tape->count = out;
     }
     return done;
