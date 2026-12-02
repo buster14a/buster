@@ -1613,14 +1613,14 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
     return ok;
 }
 
-// Function-like macros a system header defines, read where they are first used (#3743, front_define_lazy): only
-// a system header's are, so each unit here has a system directory with two headers, `lazy.h` (small, read) and
-// `lazy_big.h` (past BUSTER_FRONT_MAPPED_BYTES, mapped). The program is the one "function-like macros read where they
-// are first used" compiles with its definitions in its own file, which are read at once: the same 176. One is a
-// line a deferral must not take, a comment over two lines. Then four units the path must leave: a header's macro
-// whose backslash and newline are apart, which a deferral must not take either; one defined again with another body in
-// the unit's file; one used with an argument too few; and an unused one whose # stringifies no parameter (clang's
-// error where it is defined).
+// Macros a system header defines, read where they are first used (#3743, front_define_lazy): only a system header's
+// are, so each unit here has a system directory with two headers, `lazy.h` (small, read) and `lazy_big.h` (past
+// BUSTER_FRONT_MAPPED_BYTES, mapped). The first program is the one "function-like macros read where they are first
+// used" compiles with its definitions in its own file, which are read at once: the same 176. The second is of
+// object-like ones, and one of them must leave: a body right after its name. One is a line a deferral must not take, a
+// comment over two lines. Then four units the path must leave: a header's macro whose backslash and newline are apart,
+// which a deferral must not take either; one defined again with another body in the unit's file; one used with an
+// argument too few; and an unused one whose # stringifies no parameter (clang's error where it is defined).
 typedef struct TapeTestLazyUnit TapeTestLazyUnit;
 struct TapeTestLazyUnit
 {
@@ -1649,6 +1649,45 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
                       "long run(long v)\n{\n    return TWICE(v) + SPLICED(v, 3) + LATER(1) + SAME(5) + GONE(2) + sub_result(v) + CHECK + DEFINED + ADD(1, 2) + NONE() + APPLY(GONE, 1) + CARRY(0);\n}\n",
             .reason = NULL,
             .expected = 176,
+        },
+        {
+            // Object-like macros read where they are first used: in an #if's line; as the name a ## makes, empty
+            // (glibc's __DECL_SIMD_add); as a plan's arguments, and many times in a segment, after a first read made
+            // them one token; another macro's name (an alias); empty; their own name; spliced after the name's space;
+            // defined twice the same; undefined and defined again; unused with a number the front doesn't take. clang
+            // 23.1 gives 199 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
+            .name = "object-like macros a system header defines, read where they are first used",
+            .header = "#define ONE 1\n#define TEN 10\n#define ALIAS ONE\n#define EMPTY\n#define LIMIT 100\n#define TYPE long\n"
+                      "#define DECL_SIMD_add\n#define DECL_SIMD_sub\n#define SPACED  \\\n    7\n#define REDEF 5\n#define REDEF 5\n"
+                      "#define GONE 3\n#undef GONE\n#define GONE 4\n#define SELF_REF SELF_REF\n#define UNUSED_BAD 1.2.3e\n"
+                      "#define LATE_ONE 13\n",
+            .big_tail = "#define BIG_ONE 11\n#define CAT(a, b) a ## b\n#define ID(x) (x)\n#define TWO(x, y) ((x) + (y))\n"
+                        "#define SIMD(name) CAT(DECL_SIMD_, name)\n",
+            .source = "#include <lazy.h>\n#include <lazy_big.h>\n#if LIMIT > 50\n#define CHECK 1\n#else\n#define CHECK 0\n#endif\n"
+                      "static long SELF_REF = 2;\nSIMD(add) static TYPE add(TYPE a, TYPE b) { return a + b; }\n"
+                      "SIMD(sub) static TYPE sub(TYPE a, TYPE b) { return a - b; }\n"
+                      "long run(long v)\n{\n    return ONE + TEN + ALIAS + (0 EMPTY) + LIMIT + SPACED + REDEF + GONE + BIG_ONE + ID(TEN) + "
+                      "TWO(ONE, BIG_ONE) + CAT(LATE_, ONE) + CHECK + add(v, ONE) + sub(v, ONE) + ONE + ONE + TEN + SELF_REF;\n}\n",
+            .reason = NULL,
+            .expected = 199,
+        },
+        {
+            // A body right after an object-like macro's name: clang's warning (C99 wants white space there), which the
+            // line's read at once says, unused as it is.
+            .name = "a system header's object-like macro with its body right after its name",
+            .header = "#define NOSPACE+3\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long v)\n{\n    return v;\n}\n",
+            .reason = "an object-like macro's name without white space after it",
+        },
+        {
+            // A splice right after an object-like macro's name joins the next line's bytes to it (JOINED4): read at
+            // once, and a splice inside a token is no line the front takes.
+            .name = "a system header's object-like macro whose name a splice joins to the next line",
+            .header = "#define JOINED\\\n4 5\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long v)\n{\n    return v;\n}\n",
+            .reason = "a line splice inside a token",
         },
         {
             // A line no deferral may take, whose logical line goes on past a newline that ends no line: a block comment

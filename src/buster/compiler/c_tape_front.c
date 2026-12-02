@@ -2873,6 +2873,35 @@ static void front_macro_pop(TapeFront* F, uint32_t id)
     }
 }
 
+// A lazy object-like macro its read made simple (front_define_from): the raw tokens the lexer wrote since its #define
+// name it as a macro, and become its one token, as the lexer writes a simple macro's name, so that a plan or a kept
+// expansion takes them as it would have (#3743: math.h's _Mdouble_, defined anew for each precision, sent each
+// __MATHCALL_VEC of its segment to the engine). A #define runs with the raw tokens before it resolved
+// (front_resolve): those after raw_pos are all the lexer's since. Their hits stay listed; the resolution copies a hit
+// that is no longer a macro's name with its run. Sixteen tokens a step.
+static void front_raw_simplified(TapeFront* F, uint32_t id)
+{
+    const TapeSlot* const slot = front_slot(F, id);
+    uint8_t* const kinds = F->raw.kinds;
+    uint32_t* const data = F->raw.data;
+    const uint32_t end = F->raw.count;
+    const __m512i want = _mm512_set1_epi32((int)id);
+    const __m128i macro = _mm_set1_epi8((char)TAPE_FRONT_MACRO);
+    for (uint32_t i = F->raw_pos; i < end; i += 16)
+    {
+        const __mmask16 live = end - i >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << (end - i)) - 1u);
+        const __mmask16 named = _mm512_mask_cmpeq_epi32_mask(live, _mm512_maskz_loadu_epi32(live, data + i), want);
+        uint32_t hits = (uint32_t)(named & _mm_mask_cmpeq_epi8_mask(live, _mm_maskz_loadu_epi8(live, kinds + i), macro));
+        while (hits != 0)
+        {
+            const uint32_t at = i + (uint32_t)_tzcnt_u32(hits);
+            kinds[at] = slot->kind;
+            data[at] = slot->data;
+            hits = _blsr_u32(hits);
+        }
+    }
+}
+
 // #define, from the line's tokens after the directive's name.
 // A name's token as a directive's line has it: the name itself, also where it is a macro's.
 static bool front_line_word(TapeFront* F, const uint8_t* word, uint32_t length, uint8_t* kind, uint32_t* data)
@@ -3147,6 +3176,16 @@ static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, u
             macro->flags = (uint8_t)((macro->flags & BUSTER_FRONT_MACRO_DISABLED) | flags);
             F->parameter_count += parameter_count;
             F->body_count = body + count;
+            // An object-like macro's one token is what the lexer gives for its name from here on, as its #define
+            // would have made it: the body's name is watched from now (a macro defined before is one now too).
+            if (!function)
+            {
+                front_macro_simplify(F, lazy);
+                if ((macro->flags & BUSTER_FRONT_MACRO_SIMPLE) != 0)
+                {
+                    front_raw_simplified(F, macro->ident);
+                }
+            }
         }
     }
     else if (existing != 0)
@@ -3312,8 +3351,10 @@ static const uint8_t* front_lazy_line_end(const uint8_t* p)
 static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
 {
     // Only a system header's: there most macros are never used, while a user's file uses most of its own, and each of
-    // those would be read twice. The name and `(` right after it first, which an object-like macro's line hasn't: its
-    // bytes aren't scanned then.
+    // those would be read twice. The name first, then `(` right after it (a function-like macro) or a space, a tab or
+    // the newline (an object-like one, #3743: glext.h's 5,110 constants, which a unit seldom uses). A body right after
+    // an object-like macro's name is clang's to warn of, and a splice there would join the name to the next line's
+    // bytes: the line is read now then.
     const uint8_t* q = cursor->cur;
     bool ok = F->files[F->file_depth - 1u].system != 0;
     while (ok && (*q == ' ' || *q == '\t'))
@@ -3327,18 +3368,19 @@ static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
         q += 1;
     }
     const uint32_t name_length = (uint32_t)(q - name);
-    ok = ok && *q == '(';
-    q += ok ? 1u : 0u;
+    const bool function = *q == '(';
+    ok = ok && (function || *q == ' ' || *q == '\t' || *q == '\n');
+    q += ok && function ? 1u : 0u;
     // Then the whole line's bytes, to its newline. (A file's text reaches its end only through its padding, whose zeros
     // the scan refuses. No splice can stand between a name and its `(`: the line's bytes have one only before a
     // newline, and the `(` came right after the name.)
     const uint8_t* const line_end = ok ? front_lazy_line_end(cursor->cur) : NULL;
     ok = line_end != NULL && line_end < cursor->end;
-    // Then the parameters: distinct names to `)`.
+    // Then a function-like macro's parameters: distinct names to `)`.
     const uint8_t* parameters[BUSTER_FRONT_PARAMETERS];
     uint32_t lengths[BUSTER_FRONT_PARAMETERS];
     uint32_t count = 0;
-    bool listing = ok;
+    bool listing = ok && function;
     while (listing)
     {
         while (*q == ' ' || *q == '\t' || (*q == '\\' && q[1] == '\n'))
@@ -3385,7 +3427,7 @@ static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
     ok = id != 0 && id != F->id_defined && front_macro_of(F, id) == 0;
     if (ok)
     {
-        const FrontMacro macro = { .body = (uint32_t)(cursor->cur - F->text), .parameters = F->files[F->file_depth - 1u].info, .flags = BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_LAZY };
+        const FrontMacro macro = { .body = (uint32_t)(cursor->cur - F->text), .parameters = F->files[F->file_depth - 1u].info, .flags = (uint8_t)((function ? BUSTER_FRONT_MACRO_FUNCTION : 0u) | BUSTER_FRONT_MACRO_LAZY) };
         const bool aliased = (slot->flags & BUSTER_FRONT_SLOT_ALIASED) != 0;
         ok = front_macro_add(F, id, &macro) != 0;
         if (ok && aliased)
@@ -7602,10 +7644,16 @@ static bool front_kept_is_whole(const TapeFront* F, uint32_t m)
 }
 
 // An object-like macro whose kept expansion can stand where its name was read again, with the macros in `active`
-// being expanded there: it met none of them, and reads as one token would.
+// being expanded there: it met none of them, and reads as one token would. A lazy one's line is read first (#3743:
+// glibc's empty __DECL_SIMD_cos and its kin, each met first as the name a ## of __MATHCALL_VEC's plan makes); where
+// the front can't read it, it stays lazy and stands nowhere.
 static bool front_kept_stands(TapeFront* F, uint32_t m, uint64_t active)
 {
-    return (F->macros[m].flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN | BUSTER_FRONT_MACRO_SIMPLE)) == 0 && front_macro_isolated(F, m) &&
+    if (__builtin_expect((F->macros[m].flags & (BUSTER_FRONT_MACRO_LAZY | BUSTER_FRONT_MACRO_FUNCTION)) == BUSTER_FRONT_MACRO_LAZY, 0))
+    {
+        front_macro_read(F, m);
+    }
+    return (F->macros[m].flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN | BUSTER_FRONT_MACRO_SIMPLE | BUSTER_FRONT_MACRO_LAZY)) == 0 && front_macro_isolated(F, m) &&
            (F->macros[m].cache_met & active) == 0 && front_kept_is_whole(F, m);
 }
 
@@ -8026,7 +8074,8 @@ static void front_resolve(TapeFront* F)
 #endif
     while (!F->bailed && F->raw_pos < F->raw.count)
     {
-        while (F->raw_hit < F->raw.hit_count && F->raw.hits[F->raw_hit] < F->raw_pos)
+        // (A hit whose token a lazy macro's read made its one token, front_raw_simplified, is copied with its run.)
+        while (F->raw_hit < F->raw.hit_count && (F->raw.hits[F->raw_hit] < F->raw_pos || F->raw.kinds[F->raw.hits[F->raw_hit]] < TAPE_FRONT_FIRST))
         {
             F->raw_hit += 1;
         }

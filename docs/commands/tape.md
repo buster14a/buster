@@ -311,7 +311,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   the front maps. The program of function-like macros above, its
   definitions split between them, must give the same result where they are
   read at first use; one has a line its 64-byte scan must cross on a
-  splice. A comment over two lines in a macro's line must be read at once.
+  splice. A program of object-like ones must give clang's result: read in
+  an `#if`'s line, as the empty name a `##` makes, as a plan's arguments and
+  many times in a segment after a first read made them one token; an alias,
+  an empty one, one of its own name, one spliced after its name's space, one
+  defined twice the same and one undefined and defined again. Two must be
+  read at once and leave: one with its body right after its name, and one
+  whose name a splice joins to the next line's bytes. A comment over two
+  lines in a macro's line must be read at once.
   Four units must leave: a spaced splice, a header's macro defined again
   with another body in the unit's file, one used with an argument too few,
   and an unused one whose `#` stringifies no parameter.
