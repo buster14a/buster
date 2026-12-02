@@ -55,6 +55,8 @@ ranges-vector-logical-valid	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null
 ranges-literals	ranges-literals.c	-	-fsyntax-only	an escape sequence's characters in a literal
 attribute-allocation-result	attribute-allocation-result.c	-	-std=gnu23 -fsyntax-only	alignment contracts highlight their attribute and written function result
 attribute-allocation-result-object	attribute-allocation-result.c	-	-std=gnu17 -c -o /dev/null	alignment diagnostic ranges and macro expansion notes in object mode
+attribute-assume-aligned-subject	attribute-assume-aligned-subject.c	-	-std=gnu23 -fsyntax-only	assume_aligned checks the subject before the result and handles both orders of comma declarators
+attribute-assume-aligned-subject-object	attribute-assume-aligned-subject.c	-	-std=gnu17 -c -o /dev/null	assume_aligned subject and result diagnostics through macro expansions in object mode
 unevaluated-escape-ranges	unevaluated-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete numeric escape ranges in unevaluated strings
 unevaluated-escape-ranges-object	unevaluated-escape-ranges.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	unevaluated escape ranges through object emission
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found

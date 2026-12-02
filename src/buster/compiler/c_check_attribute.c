@@ -11042,11 +11042,15 @@ struct CheckAttributeOrder
     // The declaration's handlers begin after its parser and parameter diagnostics.
     uint32_t warning_begin;
     uint32_t recovered_begin;
+    CheckInputTokenRange result_specifiers;
     bool invalid_type;
     // Definition attributes share the completed declarator with C23 type warnings and mode diagnostics.
     bool definition_completion;
     bool diagnosed;
 };
+
+static void check_input_alignment_result_warning(CheckInputReader* reader, const CheckInputAttribute* attribute,
+                                                 CheckInputTokenRange specifiers, uint32_t name, CheckInputTokenRange* range);
 
 static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t declaration, TypeId type,
                                                    uint32_t begin, uint32_t name, CheckAttributeOrder* ordering)
@@ -11060,6 +11064,7 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
     const uint32_t subjects = declaration | ((declaration & pointer_variable) == pointer_variable ? BUSTER_CHECK_SUBJECT_FUNCTION_POINTER_VARIABLE : 0);
     uint32_t microsoft_layout = UINT32_MAX;
     uint32_t ordinary_layout = UINT32_MAX;
+    CheckInputTokenRange result_range = { .first = BUSTER_CHECK_NONE };
     bool valid = true;
     const CheckInputUnknownAttribute* unknown = attributes != NULL ? attributes->unknown_begin : NULL;
     // The waiting recovered errors of this declarator's attributes, which Sema gives where it processes them (#1447,
@@ -11484,6 +11489,8 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
         // After its subject's check, as clang's handleCommonAttributeFeatures has them (#147): an attribute already on the
         // declaration that excludes it (diagMutualExclusion), with the note at that one, then its count of arguments.
         const bool kept = valid && !attribute->ignored && !attribute->subject_ignored && !attribute->keyword;
+        const TypeId assumed_function = kept && attribute->kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED && (subjects & BUSTER_CHECK_SUBJECT_FUNCTION) != 0 ?
+                                       type_strip_aligned(reader->types, type) : 0;
         // Layout handlers reject the opposite kind on this declaration, but permit both across redeclarations.
         // Remember each first local attribute once: repeated identical attributes must not rescan the whole prefix.
         const bool microsoft = kept && attribute->kind == CHECK_ATTRIBUTE_MS_STRUCT && attribute->first >= begin;
@@ -11528,6 +11535,16 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
         else if (kept && attribute->kind == CHECK_ATTRIBUTE_MALLOC)
         {
             valid = check_input_attribute_malloc(reader, attributes, attribute, type, begin, name);
+        }
+        else if (assumed_function != 0 &&
+                 type_kind(reader->types, type_strip_aligned(reader->types, type_return(reader->types, assumed_function))) != BUSTER_TYPE_KIND_POINTER)
+        {
+            // The function subject must be accepted before its result is checked, and the result precedes deferred
+            // argument errors. Each declarator sharing a prefix gets its own handler outcome.
+            const CheckInputTokenRange specifiers = ordering != NULL ? ordering->result_specifiers : (CheckInputTokenRange){ .first = BUSTER_CHECK_NONE };
+            check_input_alignment_result_warning(reader, attribute, specifiers, name, &result_range);
+            attribute->ignored = true;
+            attribute->subject_ignored = true;
         }
         else if (kept && attribute->kind == CHECK_ATTRIBUTE_TARGET_CLONES)
         {
@@ -12465,6 +12482,25 @@ static CheckInputTokenRange check_input_result_spelling(CheckInputReader* reader
     return result;
 }
 
+static void check_input_alignment_result_warning(CheckInputReader* reader, const CheckInputAttribute* attribute,
+                                                 CheckInputTokenRange specifiers, uint32_t name, CheckInputTokenRange* range)
+{
+    const uint32_t warned = reader->warning_events.count;
+    check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES);
+    if (warned < reader->warning_events.count)
+    {
+        if (range->first == BUSTER_CHECK_NONE)
+        {
+            *range = check_input_result_spelling(reader, specifiers, name);
+        }
+        CheckWarningEvent* event = reader->warning_events.events + warned;
+        event->range_begin = range->first;
+        event->range_end = range->end;
+        // This warning's related token is the exclusive end of the attribute's spelling.
+        event->payload.token = attribute->end;
+    }
+}
+
 // Run after a full declarator is available, including a function-pointer typedef. Prefix attributes cannot perform
 // these checks before the function's parameters have been read. Warnings with no C semantic effect are retained as
 // ignored metadata; malformed parameter indices/types are errors. Per-argument values must already be evaluated.
@@ -12565,29 +12601,20 @@ static bool check_input_attribute_function(CheckInputReader* reader, CheckInputA
             check_input_attribute_named_event_at(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_ARGUMENT_UNSUPPORTED, attribute->first,
                                                  attribute->argument_first);
         }
-        // alloc_size's, alloc_align's and assume_aligned's function that returns no pointer: their handlers' warnings, which
-        // ignore them (assume_aligned's before its arguments' errors, check_input_attribute_defer).
-        const bool assumed = attribute->kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED && !attribute->ignored;
-        if ((allocation || assumed) && !pointer_result)
+        // alloc_size and alloc_align accept function-like declarations, including pointers to functions.
+        if (allocation && !pointer_result)
         {
-            const uint32_t warned = reader->warning_events.count;
-            check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES,
-                                              attribute->kind == CHECK_ATTRIBUTE_ALLOC_SIZE ? CHECK_WARNING_EVENT_RETURN_POINTERS : CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES);
-            if (attribute->kind != CHECK_ATTRIBUTE_ALLOC_SIZE && warned < reader->warning_events.count &&
-                (!assumed || (function == direct && result_specifiers.first != BUSTER_CHECK_NONE)))
+            if (attribute->kind == CHECK_ATTRIBUTE_ALLOC_SIZE)
             {
-                if (result_range.first == BUSTER_CHECK_NONE)
-                {
-                    result_range = function == direct ? check_input_result_spelling(reader, result_specifiers, name) : (CheckInputTokenRange){ 0 };
-                }
-                CheckWarningEvent* event = reader->warning_events.events + warned;
-                event->range_begin = result_range.first;
-                event->range_end = result_range.end;
-                // This warning's related token is the exclusive end of the attribute's spelling.
-                event->payload.token = attribute->end;
+                check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_RETURN_POINTERS);
+            }
+            else
+            {
+                const CheckInputTokenRange specifiers = function == direct ? result_specifiers : (CheckInputTokenRange){ .first = BUSTER_CHECK_NONE };
+                check_input_alignment_result_warning(reader, attribute, specifiers, name, &result_range);
             }
         }
-        if (!recognized_format || ((allocation || assumed) && !pointer_result))
+        if (!recognized_format || (allocation && !pointer_result))
         {
             attribute->ignored = true;
         }

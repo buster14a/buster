@@ -14027,12 +14027,12 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         if (valid && attributes != 0)
         {
             const uint32_t format_parameters = is_typedef || identifier_list ? BUSTER_CHECK_NONE : function_list;
-            const CheckInputTokenRange result_specifiers = {
+            order.result_specifiers = (CheckInputTokenRange){
                 .first = is_typedef ? BUSTER_CHECK_NONE : function_list != BUSTER_CHECK_NONE ? declaration_group : name,
                 .end = continuation ? BUSTER_CHECK_NONE : specifier_end,
             };
             CheckInputAttributes* shared_counts = parser->tokens.kinds[first] == PARSE_KIND_COMMA ? common_attributes : NULL;
-            valid = check_input_attribute_function(reader, attributes, type, name, result_specifiers, first, attribute_completion, format_parameters, shared_counts);
+            valid = check_input_attribute_function(reader, attributes, type, name, order.result_specifiers, first, attribute_completion, format_parameters, shared_counts);
             valid &= (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0 ||
                      (!is_typedef && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION);
             // _Alignas's errors, each declarator's (#1447): a typedef's or a register variable's place, else its values'; a
