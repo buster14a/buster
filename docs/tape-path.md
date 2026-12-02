@@ -749,6 +749,19 @@ within 0.1%; the five units take 1.3% fewer user cycles. Clearing the names flag
 a name met only by out-of-date expansions ends no later epoch, was measured with it: it took nothing off and cost the
 small units 0.3% to 0.45%, so it isn't kept.
 
+### A plan's plain uses (#3743)
+
+Zydis's tables hold 146,569 uses of `ZYDIS_NOTMIN(x)` (`#define ZYDIS_NOTMIN(x) , x`), each one a plan's use
+(`front_plan_use`): 3.4% of `raddbg_main.c`'s profile and 7.8% of a unit of Zydis alone. The use's checks are for plans
+that make tokens (a `##`'s) and for arguments that hold tokens of the front's own kinds, and it zeroed its scratch for
+made tokens each time. A use with neither, which all of these are, goes to `front_plan_use_plain` now: the plan's
+tokens counted, the room reserved, and the plan's tokens and the arguments copied, the same tokens as before. On the
+9700X, against the kept expansions' tree, `raddbg_main.c` takes 0.5% fewer user cycles over eight placements (323.04 M
+to 321.54 M) for 17 M fewer instructions (-1.4%), and a unit of Zydis alone 1.3% fewer at one placement. The other
+units run 1.0% to 1.3% fewer instructions (`sqlite3.c` 0.3%) in the same cycles within 0.1%. In the Zydis unit's
+profile `front_plan_use`'s 7.8% became `front_plan_use_plain`'s 4.7%, but `tape_cc_refill`, where the use's dispatch
+(`front_expand_fast`) is inlined, rose from 4.7% to 6.7%.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
