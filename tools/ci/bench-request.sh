@@ -695,7 +695,7 @@ replay_program_quality()
     controller=$(kv "$request" controller)
     unzip -Z1 "$work/result.zip" > "$destination.entries" || return 1
     while IFS= read -r member; do
-        case "$member" in program-quality/*/) continue ;; program-quality/*) ;; *) continue ;; esac
+        case "$member" in program-quality/|program-quality/*/) continue ;; program-quality/*) ;; *) continue ;; esac
         relative=${member#program-quality/}
         [[ "$relative" =~ ^[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+){0,2}$ && "/$relative/" != */../* && "/$relative/" != */./* ]] || return 1
         [ ! -e "$destination/input/$relative" ] || return 1
