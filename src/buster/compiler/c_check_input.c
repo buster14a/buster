@@ -4228,8 +4228,9 @@ static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolv
     for (uint32_t report = 0; recoverable && report < input->report_count; report += 1)
     {
         const CheckInputReport* item = input->reports + report;
+        const bool view_unavailable = item->message == CHECK_INPUT_UNAVAILABLE_USE && (parser->prefix_view || parser->whole_view);
         recoverable = (item->message == CHECK_INPUT_UNDECLARED || item->message == CHECK_INPUT_INVALID_USE || item->message == CHECK_INPUT_AMBIGUOUS ||
-                       item->message == CHECK_INPUT_BUILTIN_NOT_CALLED || item->message == CHECK_INPUT_DIAGNOSE_IF_ERROR) &&
+                       item->message == CHECK_INPUT_BUILTIN_NOT_CALLED || item->message == CHECK_INPUT_DIAGNOSE_IF_ERROR || view_unavailable) &&
                       item->pragma == 0 && item->token < count &&
                       ((parser->tree.roles[item->token] == PARSE_ROLE_OPERAND && parser->tokens.kinds[item->token] == PARSE_KIND_IDENTIFIER) ||
                        (item->message == CHECK_INPUT_INVALID_USE && check_input_missing_operand(parser, item->token)));
@@ -20576,11 +20577,17 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                     check_input_diagnostic_recover(&reader, resolved);
                 }
             }
-            // A view of a rejected unit too (#2202): its uses are the view's, whose warnings publish as its other warnings do;
-            // an unavailable use's error, and a member's use, which the graph reads, a complete unit's alone.
+            // A resolved parse view retains its original ordinary operands and can reject an unavailable one
+            // without truncating the expressions in its later statements.
             if (reader.deprecated_attributes && !input->resource)
             {
-                check_input_deprecated_uses(&reader, complete_translation_unit);
+                const bool view_operands = !complete_translation_unit && resolved && input->report_count == input->diagnostic_report_count;
+                const uint32_t before = input->report_count;
+                check_input_deprecated_uses(&reader, complete_translation_unit, view_operands);
+                if (view_operands && input->report_count > before)
+                {
+                    check_input_diagnostic_recover(&reader, resolved);
+                }
             }
             if (reader.deprecated_attributes && complete_translation_unit && !input->resource)
             {

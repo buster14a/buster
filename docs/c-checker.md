@@ -11077,11 +11077,11 @@ arguments against the function. The checker now gives these as clang does.
   A unit a parse error rejects runs the pass over the view its checking
   reads (a prefix, a repair, a whole resumed parse; #2202), so the uses
   before the error keep their warnings, which publish as the view's other
-  warnings do. An unavailable use's error, and a member's use (which the
-  graph reads), stay a complete unit's (`CheckInputDeprecatedPass.errors`):
-  the view's reports select no error of its own. Differences left: a use
-  after the parse error that the view doesn't hold, and an unavailable use
-  before it, get nothing.
+  warnings do. A resolved view also diagnoses an unavailable ordinary
+  identifier operand it retained and cuts only the expressions that depend
+  on it (`CheckInputDeprecatedPass.operand_errors`). The complete unit also
+  checks unavailable types and member uses. A use outside the retained view
+  remains unreachable.
 - **Deprecated and unavailable members** (`check_input_member_uses`). A
   struct's or union's member that such an attribute marks is recorded when
   its record is completed, by its index in the type table's members
