@@ -403,17 +403,20 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         const uint32_t from = tape_cc_class(cc, value->type);
         const bool constant = value->kind == TAPE_VALUE_IMM && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER);
         const int64_t imm = value->imm;
-        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, before))
+        if (BUSTER_TAPE_TYPES_DIFFER(value->type, place->type))
         {
-            tape_cc_conversion_check(cc, value, place->type, before, BUSTER_TAPE_GATE_EVALUATED);
-        }
-        if (BUSTER_TAPE_POINTERS_DIFFER(value->type, place->type, from))
-        {
-            tape_cc_qualifier_check(cc, value, place->type);
-        }
-        else if (BUSTER_TAPE_ENUMS_DIFFER(value->type, place->type))
-        {
-            tape_cc_enum_conversion(cc, value->type, place->type);
+            if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, before))
+            {
+                tape_cc_conversion_check(cc, value, place->type, before, BUSTER_TAPE_GATE_EVALUATED);
+            }
+            if (BUSTER_TAPE_POINTERS_DIFFER(value->type, place->type, from))
+            {
+                tape_cc_qualifier_check(cc, value, place->type);
+            }
+            else if (BUSTER_TAPE_ENUMS_DIFFER(value->type, place->type))
+            {
+                tape_cc_enum_conversion(cc, value->type, place->type);
+            }
         }
         tape_cc_store_classes(cc, place, value, to, from);
         if (constant)
@@ -1040,17 +1043,20 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             TapeValue* const v = args + i;
             const uint32_t from = tape_cc_decay(cc, v);
             const uint32_t to = i < param_count ? tape_cc_class(cc, params[i]) : tape_class_promote(from);
-            if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+            if (i < param_count && BUSTER_TAPE_TYPES_DIFFER(v->type, params[i]))
             {
-                tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
-            }
-            if (BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from) && i < param_count)
-            {
-                tape_cc_qualifier_check(cc, v, params[i]);
-            }
-            else if (BUSTER_TAPE_ENUMS_DIFFER(v->type, params[i]) && i < param_count)
-            {
-                tape_cc_enum_conversion(cc, v->type, params[i]);
+                if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+                {
+                    tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
+                }
+                if (BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
+                {
+                    tape_cc_qualifier_check(cc, v, params[i]);
+                }
+                else if (BUSTER_TAPE_ENUMS_DIFFER(v->type, params[i]))
+                {
+                    tape_cc_enum_conversion(cc, v->type, params[i]);
+                }
             }
             simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && (to != TAPE_CLASS_BOOL || from == TAPE_CLASS_BOOL) && v->kind != TAPE_VALUE_FLAGS;
             from_classes[i] = (uint8_t)from;
@@ -1163,18 +1169,21 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             to_type = BUSTER_TAPE_T_DOUBLE;
         }
         uint32_t to = tape_cc_class(cc, to_type);
-        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+        if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_TYPES_DIFFER(v->type, params[i]))
         {
-            tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
-        }
-        // (Against the parameter's own type: a transparent union's takes any of its members' types.)
-        if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
-        {
-            tape_cc_qualifier_check(cc, v, params[i]);
-        }
-        else if (i < param_count && BUSTER_TAPE_ENUMS_DIFFER(v->type, params[i]))
-        {
-            tape_cc_enum_conversion(cc, v->type, params[i]);
+            if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+            {
+                tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
+            }
+            // (Against the parameter's own type: a transparent union's takes any of its members' types.)
+            if (BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
+            {
+                tape_cc_qualifier_check(cc, v, params[i]);
+            }
+            else if (BUSTER_TAPE_ENUMS_DIFFER(v->type, params[i]))
+            {
+                tape_cc_enum_conversion(cc, v->type, params[i]);
+            }
         }
         if (v->kind == TAPE_VALUE_FLAGS)
         {
