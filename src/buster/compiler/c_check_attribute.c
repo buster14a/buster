@@ -2890,6 +2890,18 @@ static CheckInputCallingConvention check_input_attribute_call(String8 name)
     return result;
 }
 
+// The caret stays at the attribute; underline only the rejected alignment operand, excluding any offset.
+static void check_input_attribute_alignment_power(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute)
+{
+    const uint32_t before = reader->output->report_count;
+    check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, CHECK_ARGUMENT_ALIGNMENT_POWER, 0);
+    CheckInputTokenRange argument;
+    if (reader->output->report_count > before && check_input_attribute_argument(attribute, 0, &argument.first, &argument.end))
+    {
+        reader->output->reports[before].attribute_argument_range = argument;
+    }
+}
+
 static bool check_input_attribute_value(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t index, int64_t value)
 {
     bool valid = index < attributes->count;
@@ -2965,7 +2977,7 @@ static bool check_input_attribute_value(CheckInputReader* reader, CheckInputAttr
         }
         else if (power)
         {
-            check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, CHECK_ARGUMENT_ALIGNMENT_POWER, 0);
+            check_input_attribute_alignment_power(reader, attributes, attribute);
         }
         else if (kind == CHECK_ATTRIBUTE_ALIGNED || kind == CHECK_ATTRIBUTE_ALIGNAS)
         {
@@ -3054,7 +3066,7 @@ static bool check_input_attribute_argument_value(CheckInputReader* reader, Check
         }
         else if (attributes->error == CHECK_ATTRIBUTE_ERROR_NONE && !reader->output->resource && attribute->kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED && argument == 0)
         {
-            check_input_attribute_argument_error(reader, attributes, attribute, attribute->first, CHECK_ARGUMENT_ALIGNMENT_POWER, 0);
+            check_input_attribute_alignment_power(reader, attributes, attribute);
         }
         else if (attributes->error == CHECK_ATTRIBUTE_ERROR_NONE && !reader->output->resource && attribute->kind == CHECK_ATTRIBUTE_SENTINEL)
         {
