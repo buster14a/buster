@@ -19,8 +19,20 @@ enum { CHECK_STATEMENT_CALL_ERROR = 32u };
 
 static bool check_input_recovery_subscript(CheckInputReader* reader, uint32_t open, uint32_t close);
 
+// A local recovery hides a call. A discarded ancestor outside this attribute's subject does not change the
+// attribute's check, which ran while that statement was parsed, for example inside a discarded statement expression.
+static bool check_input_statement_call_recovered(const Parser* parser, const uint8_t* calls, const uint32_t* ignored_by,
+                                                  uint32_t open, uint32_t first, uint32_t end)
+{
+    const uint32_t owner = ignored_by[open];
+    const uint32_t close = parser->tree.parents[open];
+    return (owner >= first && owner < end) ||
+           (parser->tree.roles[open] == PARSE_ROLE_OPEN_CALL && close >= first && close < end &&
+            (calls[close] & CHECK_STATEMENT_CALL_RECOVERED) != 0);
+}
+
 static bool check_input_statement_recovery(const Parser* parser, const uint8_t* failures, uint8_t* dropped, uint8_t* calls,
-                                           CheckInputReader* subscript_reader, Arena* scratch)
+                                           uint32_t* ignored_by, CheckInputReader* subscript_reader, Arena* scratch)
 {
     enum { STATE_FAILED = 1u, STATE_RECOVERED = 8u, STATE_LEADING = 16u };
     const uint32_t count = parser->tokens.count;
@@ -36,6 +48,10 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
         if (calls != NULL)
         {
             memset(calls, 0, count);
+        }
+        if (ignored_by != NULL)
+        {
+            memset(ignored_by, 0xff, (uint64_t)count * sizeof(*ignored_by));
         }
     }
     if (valid && count != 0)
@@ -116,6 +132,10 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
                 {
                     // The RecoveryExpr leaves its right operand out, with its calls.
                     calls[right] |= CHECK_STATEMENT_CALL_IGNORED;
+                    if (ignored_by != NULL)
+                    {
+                        ignored_by[right] = token;
+                    }
                 }
                 dependent = comma && right < count && subscript_reader != NULL ?
                             (calls[right] & CHECK_STATEMENT_DEPENDENT) != 0 : dependent;
@@ -269,6 +289,10 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
             if (calls != NULL && statement && result != 0)
             {
                 calls[token] |= CHECK_STATEMENT_CALL_IGNORED;
+                if (ignored_by != NULL)
+                {
+                    ignored_by[token] = token;
+                }
             }
             if (subscript_reader != NULL && dependent && result == 0 && !statement)
             {
@@ -283,11 +307,20 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
             const uint32_t token = postorder[position];
             const bool argument = (calls[token] & CHECK_STATEMENT_CALL_ARGUMENT) != 0;
             const bool separator = parser->tree.roles[token] == PARSE_ROLE_SEPARATOR;
-            calls[token] |= argument && !separator && (state[token] & (STATE_FAILED | STATE_RECOVERED)) != 0 ? CHECK_STATEMENT_CALL_IGNORED : 0;
+            const bool failed_argument = argument && !separator && (state[token] & (STATE_FAILED | STATE_RECOVERED)) != 0;
+            calls[token] |= failed_argument ? CHECK_STATEMENT_CALL_IGNORED : 0;
+            if (ignored_by != NULL && failed_argument)
+            {
+                ignored_by[token] = token;
+            }
             const uint8_t inherit = (calls[token] & CHECK_STATEMENT_CALL_IGNORED) | (argument && separator ? CHECK_STATEMENT_CALL_ARGUMENT : 0);
             for (uint32_t child = children[token]; inherit != 0 && child < count; child = siblings[child])
             {
                 calls[child] |= inherit;
+                if (ignored_by != NULL && ignored_by[child] >= count)
+                {
+                    ignored_by[child] = ignored_by[token];
+                }
             }
             calls[token] &= CHECK_STATEMENT_CALL_IGNORED | CHECK_STATEMENT_CALL_RECOVERED;
         }
@@ -298,5 +331,5 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
 
 static bool check_input_statement_discarded(const Parser* parser, const uint8_t* failures, uint8_t* dropped, Arena* scratch)
 {
-    return check_input_statement_recovery(parser, failures, dropped, NULL, NULL, scratch);
+    return check_input_statement_recovery(parser, failures, dropped, NULL, NULL, NULL, scratch);
 }

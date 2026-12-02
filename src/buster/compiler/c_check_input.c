@@ -1058,6 +1058,14 @@ struct CheckInputWindowSummary
 // A program's private reference visibility also records whether the undefined symbol is weak.
 #define BUSTER_CHECK_PRIVATE_REFERENCE_WEAK 0x80u
 
+typedef struct CheckInputStatementCalls CheckInputStatementCalls;
+struct CheckInputStatementCalls
+{
+    uint32_t statement;
+    uint32_t count;
+    const uint32_t* openings;
+};
+
 struct CheckInput
 {
     CheckGraph graph;
@@ -1068,8 +1076,9 @@ struct CheckInput
     // Resolved void cast closers, one bit per parser token. Retained only for rejected units with bare builtins and
     // statement attributes: binding recovery may remove those casts before their types reach the graph (#1844).
     const uint64_t* statement_void_casts;
-    // The evaluated calls of statements with call-sensitive attributes, one bit per opening token (#1844).
-    uint64_t* statement_calls;
+    // The evaluated calls of each statement with call-sensitive attributes, ordered by statement token (#1844).
+    CheckInputStatementCalls* statement_calls;
+    uint32_t statement_call_count;
     CheckEnvironment environment;
     CheckInputDiagnosticPragmas* diagnostic_pragmas;
     CheckInputNonnullPragmas* nonnull_pragmas;
@@ -2277,6 +2286,7 @@ struct CheckInputReader
     // Rejected units alone: recovery calls and discarded argument/statement subtrees, by token. The reader's arena
     // owns this map through the deferred call checks; accepted units leave it null.
     uint8_t* statement_ignored_calls;
+    uint32_t* statement_ignored_by;
     // While an assumption's argument is evaluated (#147, check_input_assume_effects): the arm each selection's evaluation
     // takes, two words (its first token, and the one past its last) per token from selection_arm_base to selection_arm_end
     // (past the last), by the selection's `)`; 0, 0 for none.

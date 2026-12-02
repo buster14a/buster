@@ -5523,14 +5523,30 @@ static bool check_driver_statement_pending_calls(const CheckWarningEvent* event)
     return event->kind == CHECK_WARNING_EVENT_NO_CALLS && event->payload.token != BUSTER_CHECK_WARNING_NO_SOURCE;
 }
 
-static bool check_driver_statement_call_recovered(const Parser* parser, const uint8_t* calls, uint32_t open)
+static bool check_driver_statement_keeps_call(const CheckWarningEvent* event, const Parser* parser, const CheckInput* input,
+                                              const uint8_t* calls, const uint32_t* ignored_by)
 {
-    const uint32_t parent = parser->tree.parents[open];
-    return calls[open] != 0 || (parser->tree.roles[open] == PARSE_ROLE_OPEN_CALL && parent < parser->tokens.count && calls[parent] != 0);
+    uint32_t low = 0;
+    uint32_t high = input->statement_call_count;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2;
+        const bool before = input->statement_calls[middle].statement < event->token;
+        low = before ? middle + 1 : low;
+        high = before ? high : middle;
+    }
+    // Missing evidence never changes a warning's publication. A receipt belongs to this statement only.
+    bool kept = low == input->statement_call_count || input->statement_calls[low].statement != event->token;
+    const CheckInputStatementCalls* subject = kept ? NULL : input->statement_calls + low;
+    for (uint32_t c = 0; !kept && c < subject->count; c += 1)
+    {
+        kept = !check_input_statement_call_recovered(parser, calls, ignored_by, subject->openings[c], event->token, event->completion);
+    }
+    return kept;
 }
 
-static uint32_t check_driver_statement_warning_flags(const CheckWarningEvent* event, const Parser* parser, const uint8_t* dropped,
-                                                     const uint8_t* calls, const uint32_t* next_call)
+static uint32_t check_driver_statement_warning_flags(const CheckWarningEvent* event, const Parser* parser, const CheckInput* input,
+                                                     const uint8_t* dropped, const uint8_t* calls, const uint32_t* ignored_by)
 {
     uint32_t flags = event->flags;
     const uint32_t count = parser->tokens.count;
@@ -5541,13 +5557,14 @@ static uint32_t check_driver_statement_warning_flags(const CheckWarningEvent* ev
         {
             flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
         }
-        else if (next_call != NULL && check_driver_statement_pending_calls(event) && next_call[event->token] >= event->completion)
+        else if (calls != NULL && check_driver_statement_pending_calls(event) &&
+                 !check_driver_statement_keeps_call(event, parser, input, calls, ignored_by))
         {
             flags &= ~BUSTER_CHECK_WARNING_SUPPRESSED;
         }
         else if (calls != NULL && call < count && (event->kind == CHECK_WARNING_EVENT_PRECEDENCE_ALWAYS_INLINE ||
                  event->kind == CHECK_WARNING_EVENT_PRECEDENCE_FLATTEN || event->kind == CHECK_WARNING_EVENT_PRECEDENCE_NOINLINE) &&
-                 check_driver_statement_call_recovered(parser, calls, call))
+                 check_input_statement_call_recovered(parser, calls, ignored_by, call, event->token, event->completion))
         {
             flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
         }
@@ -5576,10 +5593,10 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
     const uint64_t mark = scratch->length;
     uint8_t* failures = candidates ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
     uint8_t* dropped = candidates ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
-    const bool typed_calls = candidates && stream->report_count != 0 && input->statement_calls != NULL;
+    const bool typed_calls = candidates && stream->report_count != 0 && input->statement_call_count != 0;
     uint8_t* calls = typed_calls ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
-    uint32_t* next_call = typed_calls ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
-    bool valid = !candidates || (failures != NULL && dropped != NULL && (!typed_calls || (calls != NULL && next_call != NULL)));
+    uint32_t* ignored_by = typed_calls ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
+    bool valid = !candidates || (failures != NULL && dropped != NULL && (!typed_calls || (calls != NULL && ignored_by != NULL)));
     if (valid && candidates)
     {
         memset(failures, 0, count);
@@ -5635,14 +5652,7 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
                 failed = true;
             }
         }
-        valid = !failed || check_input_statement_recovery(parser, failures, dropped, calls, NULL, scratch);
-        uint32_t next = count;
-        for (uint32_t token = valid && failed && typed_calls ? count : 0; token-- > 0;)
-        {
-            const bool marked = (input->statement_calls[token >> 6] >> (token & 63) & 1u) != 0;
-            next = marked && !check_driver_statement_call_recovered(parser, calls, token) ? token : next;
-            next_call[token] = next;
-        }
+        valid = !failed || check_input_statement_recovery(parser, failures, dropped, calls, ignored_by, NULL, scratch);
         uint32_t report_drops = 0;
         uint32_t warning_changes = 0;
         for (uint32_t r = 0; valid && failed && r < input->report_count; r += 1)
@@ -5653,7 +5663,7 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
         for (uint32_t w = 0; valid && failed && w < input->warning_events.count; w += 1)
         {
             const CheckWarningEvent* event = input->warning_events.events + w;
-            warning_changes += event->flags != check_driver_statement_warning_flags(event, parser, dropped, calls, next_call);
+            warning_changes += event->flags != check_driver_statement_warning_flags(event, parser, input, dropped, calls, ignored_by);
         }
         CheckInputReport* reports = report_drops != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, CheckInputReport, input->report_count) : NULL;
         CheckWarningEvent* events = warning_changes != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, CheckWarningEvent, input->warning_events.count) : NULL;
@@ -5676,7 +5686,7 @@ static bool check_driver_statement_attributes(const Parser* parser, CheckInput* 
         {
             events[w] = input->warning_events.events[w];
             CheckWarningEvent* event = events + w;
-            event->flags = check_driver_statement_warning_flags(event, parser, dropped, calls, next_call);
+            event->flags = check_driver_statement_warning_flags(event, parser, input, dropped, calls, ignored_by);
             if (check_driver_statement_pending_calls(event) && (event->flags & BUSTER_CHECK_WARNING_SUPPRESSED) == 0)
             {
                 event->payload.token = BUSTER_CHECK_WARNING_NO_SOURCE;

@@ -461,6 +461,9 @@ static bool check_input_assume_effects(CheckInputReader* reader, uint32_t first,
     return result;
 }
 
+static bool check_input_statement_call_recovered(const Parser* parser, const uint8_t* calls, const uint32_t* ignored_by,
+                                                  uint32_t open, uint32_t first, uint32_t end);
+
 // A statement's next call from `token` up to its `end` (#147, as clang's CallExprFinder, an EvaluatedExprVisitor, finds
 // them): a call's `(` (not a declarator's parameters') or an asm statement's, outside sizeof's, _Alignof's and typeof's
 // operands, GNU attributes' arguments and the tokens `unselected` marks (if any), a byte per token from `base`, a
@@ -481,11 +484,11 @@ static uint32_t check_input_statement_call(const CheckInputReader* reader, uint3
         const bool implicit = at > 0 && reader->output->function_flags != NULL && (reader->output->function_flags[at - 1] & CHECK_INPUT_FUNCTION_IMPLICIT) != 0;
         const bool declarator = at > 0 && reader->declaration_kinds[at - 1] != 0 && !implicit;
         const bool reached = unselected == NULL || unselected[at - base] == 0;
-        const uint32_t close = parser->tree.parents[at];
-        const bool recovered = reader->statement_ignored_calls != NULL &&
-                               (reader->statement_ignored_calls[at] != 0 || (role == PARSE_ROLE_OPEN_CALL && close < parser->tokens.count &&
-                                                                                          reader->statement_ignored_calls[close] != 0));
-        result = reached && !recovered && ((role == PARSE_ROLE_OPEN_CALL && !declarator) || role == PARSE_ROLE_OPEN_ASM) ? at : end;
+        const bool call = (role == PARSE_ROLE_OPEN_CALL && !declarator) || role == PARSE_ROLE_OPEN_ASM;
+        const bool recovered = call && reader->statement_ignored_calls != NULL &&
+                               check_input_statement_call_recovered(parser, reader->statement_ignored_calls, reader->statement_ignored_by,
+                                                                    at, base, end);
+        result = reached && !recovered && call ? at : end;
         at = reached && skipped && grouped ? parser->tree.parents[at + 1] + 1 : reached && skipped && kind != PARSE_KIND_ATTRIBUTE ? reader->ends[at] + 1 : at + 1;
     }
     return result;
@@ -551,7 +554,7 @@ static void check_input_statement_warnings(CheckInputReader* reader, uint32_t fi
         if (subject < count && check_warning_statement_attribute(event->kind) && (i >= sema || event->kind == CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE))
         {
             event->flags |= BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE;
-            event->flags |= reader->statement_ignored_calls != NULL && reader->statement_ignored_calls[subject] != 0 ? BUSTER_CHECK_WARNING_SUPPRESSED : 0;
+            event->flags |= reader->statement_ignored_by != NULL && reader->statement_ignored_by[subject] == subject ? BUSTER_CHECK_WARNING_SUPPRESSED : 0;
             event->detail = subject + 1;
             event->completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN;
             event->completion = event->completion < end ? end : event->completion;
@@ -597,37 +600,57 @@ static void check_input_statement_defer(CheckInputReader* reader, const CheckInp
     }
 }
 
-// For call-sensitive statement attributes, retain the openings that survived parsing and binding. A later typed
-// operand failure can still remove a call. Allocate the bitmap only in a unit with such an attribute and a call.
-static void check_input_statement_call_mark(CheckInputReader* reader, uint32_t call)
+// A statement's own evaluated call openings. Another attribute on the same statement shares its list. An attribute
+// inside an unselected or unevaluated expression has its own list, which cannot supply calls to the enclosing one.
+static CheckInputStatementCalls check_input_statement_call_openings(CheckInputReader* reader, uint32_t statement,
+                                                                     uint32_t end, const uint8_t* unselected)
 {
-    uint64_t* marks = reader->output->statement_calls;
-    if (marks == NULL && !reader->output->resource)
+    CheckInput* input = reader->output;
+    CheckInputStatementCalls result = { .statement = statement };
+    if (input->statement_call_count != 0 && input->statement_calls[input->statement_call_count - 1].statement == statement)
     {
-        const uint64_t words = ((uint64_t)reader->parser->tokens.count + 63) / 64;
-        marks = BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint64_t, words);
-        reader->output->resource |= marks == NULL;
-        if (marks != NULL)
+        result = input->statement_calls[input->statement_call_count - 1];
+    }
+    else
+    {
+        const uint32_t first = check_input_statement_call(reader, statement, end, unselected, statement);
+        const uint64_t mark = reader->scratch->length;
+        uint32_t* openings = first < end ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint32_t, end - first) : NULL;
+        input->resource |= first < end && openings == NULL;
+        for (uint32_t call = openings != NULL ? first : end; call < end; call = check_input_statement_call(reader, call + 1, end, unselected, statement))
         {
-            memset(marks, 0, words * sizeof(*marks));
-            reader->output->statement_calls = marks;
+            openings[result.count++] = call;
         }
+        if (result.count != 0)
+        {
+            if (input->statement_calls == NULL)
+            {
+                input->statement_calls = BUSTER_ARENA_PUSH_ARRAY(reader->arena, CheckInputStatementCalls, reader->deferred_statement_count);
+            }
+            uint32_t* retained = BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint32_t, result.count);
+            input->resource |= input->statement_calls == NULL || retained == NULL;
+            if (!input->resource)
+            {
+                memcpy(retained, openings, (uint64_t)result.count * sizeof(*retained));
+                result.openings = retained;
+                input->statement_calls[input->statement_call_count++] = result;
+            }
+        }
+        arena_pop_to(reader->scratch, mark);
     }
-    if (marks != NULL)
-    {
-        marks[call >> 6] |= UINT64_C(1) << (call & 63);
-    }
+    return result;
 }
 
 // Keep a suppressed no-call candidate when there are calls. The typed-graph diagnostic pass can publish it if
-// all of those calls become recovery expressions. `call` is the first call, or the statement's end for none.
+// all of those calls become recovery expressions.
 static void check_input_statement_no_calls(CheckInputReader* reader, const CheckInputAttribute* attribute, uint32_t statement,
-                                           uint32_t call, uint32_t end)
+                                           const CheckInputStatementCalls* calls)
 {
     const uint32_t warnings = reader->warning_events.count;
+    const uint32_t call = calls->openings != NULL ? calls->openings[0] : BUSTER_CHECK_WARNING_NO_SOURCE;
     check_input_attribute_named_event_at(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_NO_CALLS, statement,
-                                         call < end ? call : BUSTER_CHECK_WARNING_NO_SOURCE);
-    if (call < end && warnings < reader->warning_events.count)
+                                         call);
+    if (call != BUSTER_CHECK_WARNING_NO_SOURCE && warnings < reader->warning_events.count)
     {
         reader->warning_events.events[warnings].flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
     }
@@ -642,12 +665,11 @@ static void check_input_statement_calls(CheckInputReader* reader, const CheckInp
     const uint8_t* unselected = selects ? check_input_statement_unselected(reader, statement, end) : NULL;
     if (!selects || unselected != NULL)
     {
-        const uint32_t first = check_input_statement_call(reader, statement, end, unselected, statement);
-        for (uint32_t call = first; call < end; call = check_input_statement_call(reader, call + 1, end, unselected, statement))
+        const CheckInputStatementCalls calls = check_input_statement_call_openings(reader, statement, end, unselected);
+        if (!reader->output->resource)
         {
-            check_input_statement_call_mark(reader, call);
+            check_input_statement_no_calls(reader, attribute, statement, &calls);
         }
-        check_input_statement_no_calls(reader, attribute, statement, first, end);
     }
     arena_pop_to(reader->scratch, mark);
 }
@@ -699,15 +721,15 @@ static void check_input_statement_inline_calls(CheckInputReader* reader, const C
     const uint8_t* unselected = selects ? check_input_statement_unselected(reader, statement, end) : NULL;
     const CheckInputAttributeKind other = noinline ? CHECK_ATTRIBUTE_ALWAYS_INLINE : CHECK_ATTRIBUTE_NOINLINE;
     const bool scanned = !selects || unselected != NULL;
-    uint32_t call = scanned ? check_input_statement_call(reader, statement, end, unselected, statement) : end;
-    if (scanned)
+    const CheckInputStatementCalls calls = scanned ? check_input_statement_call_openings(reader, statement, end, unselected) : (CheckInputStatementCalls){ 0 };
+    if (scanned && !reader->output->resource)
     {
-        check_input_statement_no_calls(reader, attribute, statement, call, end);
+        check_input_statement_no_calls(reader, attribute, statement, &calls);
     }
     const uint32_t scope_name = attribute->standard && attribute->first != attribute->name_token ? parser->tokens.names[attribute->first] : 0;
-    for (; call < end; call = check_input_statement_call(reader, call + 1, end, unselected, statement))
+    for (uint32_t at = 0; calls.openings != NULL && at < calls.count; at += 1)
     {
-        check_input_statement_call_mark(reader, call);
+        const uint32_t call = calls.openings[at];
         // The function the callee's name finds where the statement is: its binding as it is read, or, once the selections
         // are read, the declaration the bindings resolved its use to.
         const uint32_t callee = parser->tree.roles[call] == PARSE_ROLE_OPEN_CALL ? check_input_callee_name(reader, statement, call) : BUSTER_CHECK_NONE;
@@ -1242,13 +1264,17 @@ static void check_input_statement_dropped(CheckInputReader* reader)
             input->statement_void_casts = casts;
         }
         const bool call_marks = failed && (reader->deferred_statement_count != 0 || subscripts);
+        const bool scoped_calls = failed && reader->deferred_statement_count != 0;
         Arena* call_arena = reader->deferred_statement_count != 0 ? reader->arena : reader->scratch;
         uint8_t* calls = call_marks ? BUSTER_ARENA_PUSH_ARRAY(call_arena, uint8_t, count) : NULL;
-        const bool call_room = !call_marks || calls != NULL;
+        uint32_t* ignored_by = scoped_calls ? BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint32_t, count) : NULL;
+        const bool call_room = (!call_marks || calls != NULL) && (!scoped_calls || ignored_by != NULL);
         const bool classified = failed && (!builtin || casts != NULL) && call_room &&
-                                check_input_statement_recovery(reader->parser, failures, dropped, calls, subscripts ? reader : NULL, reader->scratch);
+                                check_input_statement_recovery(reader->parser, failures, dropped, calls, ignored_by,
+                                                               subscripts ? reader : NULL, reader->scratch);
         input->resource |= failed && !classified;
-        reader->statement_ignored_calls = classified && reader->deferred_statement_count != 0 ? calls : NULL;
+        reader->statement_ignored_calls = classified && scoped_calls ? calls : NULL;
+        reader->statement_ignored_by = classified ? ignored_by : NULL;
         uint32_t kept = 0;
         uint32_t pending = reader->recovered_pending;
         for (uint32_t r = 0; r < input->recovered_count; r += 1)
