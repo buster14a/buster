@@ -34,6 +34,9 @@ typedef enum CheckRedeclarationKind
     // clang's MergeVarDecl, "extern declaration of 'x' follows non-extern declaration" and its reverse.
     CHECK_REDECLARATION_EXTERN,
     CHECK_REDECLARATION_NON_EXTERN,
+    // A linked declaration's explicit visibility conflicts with the entity's earlier visibility. Its note token is a
+    // preprocessor output token so the earlier spelling can be an attribute or a retained pragma.
+    CHECK_REDECLARATION_VISIBILITY,
 } CheckRedeclarationKind;
 
 // Whether the declaration of `token`, a declarator's name, says extern or __private_extern__: a storage-class specifier

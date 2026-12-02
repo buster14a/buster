@@ -116,8 +116,10 @@ Still unlike clang:
 
 - Code reaches an undefined object hidden only by a visibility attribute through its GOT (`R_X86_64_REX_GOTPCRELX`),
   with or without `-fPIC`, where clang's reaches it directly (`R_X86_64_PC32`).
-- Conflicting visibility attributes on different declarations still have
-  the generic redeclaration diagnostic. Clang points to the attributes.
+
+A conflicting explicit visibility on a linked redeclaration is diagnosed at
+its attribute. The note points to the earlier visibility's written attribute
+or pragma. Compatible explicit redeclarations supply the latest note location.
 
 Units with `__private_extern__` leave the direct path, which doesn't know the
 keyword. The visibility driver fixtures (`c_check_visibility_driver_test.c`,

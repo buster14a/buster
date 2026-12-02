@@ -1208,6 +1208,8 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "member_seen", CHECK_ATTESTED_FIELD_NAME },
     { "linked_declarations", CHECK_ATTESTED_FIELD_NAME },
     { "linked_types", CHECK_ATTESTED_FIELD_NAME },
+    { "visibility_source_pool", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "visibility_sources", CHECK_ATTESTED_FIELD_NAME },
     { "library_declarations", CHECK_ATTESTED_FIELD_NAME },
     { "tag_types", CHECK_ATTESTED_FIELD_NAME },
     { "tag_ends", CHECK_ATTESTED_FIELD_NAME },
