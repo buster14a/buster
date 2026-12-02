@@ -3370,9 +3370,9 @@ static bool check_input_fallthrough_noreturn_name(CheckInputReader* reader, uint
            (cast_type != 0 && check_input_fallthrough_noreturn_object(reader->output, parser, cast_type));
 }
 
-// Whether member access `operator` (its `.` or `->`) names a member that GNU's noreturn marks (CheckInput.noreturn_members,
-// #1844): its base's record, as the cached evaluator types the base (a pointer's pointee for `->`), its member of the
-// name after the operator, found among the marked ones by a binary search (`s.cb()`, `p->cb()`, `(&s)->cb()`).
+// Whether member access `operator` (its `.` or `->`) selects a noreturn function pointer (#1844). The cached evaluator
+// types the base, and the type table supplies the member's type, even for a record completed on a body lane. An earlier
+// source mark in CheckInput.noreturn_members also supplies this property.
 static bool check_input_fallthrough_noreturn_member(CheckInputReader* reader, uint32_t operator)
 {
     const Parser* parser = reader->parser;
@@ -3386,7 +3386,7 @@ static bool check_input_fallthrough_noreturn_member(CheckInputReader* reader, ui
         base = child < operator ? child : base;
     }
     bool noreturn = false;
-    if (input->noreturn_member_count != 0 && base < count && name < count && parser->tree.roles[name] == PARSE_ROLE_MEMBER)
+    if (base < count && name < count && parser->tree.roles[name] == PARSE_ROLE_MEMBER)
     {
         CheckValue value = { 0 };
         const uint32_t first = check_input_first_token(reader, base);
@@ -3402,15 +3402,26 @@ static bool check_input_fallthrough_noreturn_member(CheckInputReader* reader, ui
             uint32_t qualifiers = 0;
             const uint32_t member = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION ?
                                     type_lookup_member(types, record, parser->tokens.names[name], &offset, &qualifiers) : 0;
-            uint32_t low = 0;
-            uint32_t high = input->noreturn_member_count;
-            while (member != 0 && member != BUSTER_TYPE_MEMBER_UNKNOWN && low < high)
+            const bool found = member != 0 && member != BUSTER_TYPE_MEMBER_UNKNOWN;
+            if (found)
             {
-                const uint32_t middle = low + (high - low) / 2;
-                low = input->noreturn_members[middle] < member ? middle + 1 : low;
-                high = input->noreturn_members[middle] < member ? high : middle;
+                // The merged type table retains this property for a record completed on a body lane (#1844).
+                TypeId type = type_strip_aligned(types, types->members.type[member]);
+                while (type_kind_is_array(type_kind(types, type)))
+                {
+                    type = type_strip_aligned(types, type_element(types, type));
+                }
+                noreturn = type_callee_noreturn(types, type);
+                uint32_t low = 0;
+                uint32_t high = input->noreturn_member_count;
+                while (!noreturn && low < high)
+                {
+                    const uint32_t middle = low + (high - low) / 2;
+                    low = input->noreturn_members[middle] < member ? middle + 1 : low;
+                    high = input->noreturn_members[middle] < member ? high : middle;
+                }
+                noreturn = noreturn || (low < input->noreturn_member_count && input->noreturn_members[low] == member);
             }
-            noreturn = member != 0 && member != BUSTER_TYPE_MEMBER_UNKNOWN && low < input->noreturn_member_count && input->noreturn_members[low] == member;
         }
     }
     return noreturn;
@@ -3770,73 +3781,10 @@ static uint32_t check_input_fallthrough_types(CheckInputReader* reader, uint32_t
     return known ? entries : 0;
 }
 
-// What a call does as check_input_fallthrough_noreturn reads it: returns; never returns as a direct call does, by a callee
-// a declaration names noreturn (a function's, an object's, a member's, a cast's type's), alone or as every operand that
-// names a callee of a conditional or a comma (check_input_fallthrough_noreturn_named), or by __builtin_assume of a false
-// condition; never returns by another callee expression whose type the cached evaluator gives as noreturn (#1844); or
-// calls a callee that is the call's own error.
+// What a call does as check_input_fallthrough_noreturn reads it: returns, never returns, or has an invalid callee.
 #define BUSTER_CHECK_CALL_RETURNS 0u
 #define BUSTER_CHECK_CALL_NORETURN 1u
-#define BUSTER_CHECK_CALL_NORETURN_EXPRESSION 2u
-#define BUSTER_CHECK_CALL_ERRONEOUS 3u
-
-// Whether callee expression `root` calls functions a direct call of which never returns, through the operands that
-// name its callees: past parentheses, `__extension__`, `&`, `*` and subscripts (check_input_fallthrough_strip), a
-// conditional's two arms and a comma's right operand, to names, casts and members declared noreturn
-// (check_input_fallthrough_noreturn_name, check_input_fallthrough_noreturn_member): `(0, die)()`, `(c ? die : abort)()`.
-// The arms go on a bounded work list, not a recursion: it is noreturn where every leaf is.
-static bool check_input_fallthrough_noreturn_named(CheckInputReader* reader, uint32_t root)
-{
-    const Parser* parser = reader->parser;
-    const uint32_t count = parser->tokens.count;
-    uint32_t pending[16];
-    uint32_t depth = 0;
-    bool noreturn = root < count;
-    pending[depth++] = root;
-    while (noreturn && depth != 0)
-    {
-        const uint32_t callee = check_input_fallthrough_strip(reader, pending[--depth], true);
-        const uint8_t role = callee < count ? parser->tree.roles[callee] : PARSE_ROLE_NONE;
-        const uint8_t kind = callee < count ? parser->tokens.kinds[callee] : 0;
-        if (kind == PARSE_KIND_IDENTIFIER || role == PARSE_ROLE_CLOSE_CAST)
-        {
-            noreturn = reader->output->declarations[callee] != callee && check_input_fallthrough_noreturn_name(reader, callee);
-        }
-        else if (role == PARSE_ROLE_MEMBER_OPERATOR)
-        {
-            noreturn = check_input_fallthrough_noreturn_member(reader, callee);
-        }
-        else if (role == PARSE_ROLE_CLOSE_TERNARY || check_input_attribute_comma(parser, callee))
-        {
-            // A conditional's arms, the children after its `?` (GNU's `?:` of no middle one isn't followed), or a comma's
-            // right operand.
-            uint32_t question = BUSTER_CHECK_NONE;
-            uint32_t middle = BUSTER_CHECK_NONE;
-            uint32_t last = BUSTER_CHECK_NONE;
-            for (uint32_t child = reader->first_child[callee]; child != BUSTER_CHECK_NONE; child = reader->next_child[child])
-            {
-                question = parser->tree.roles[child] == PARSE_ROLE_OPEN_TERNARY ? child : question;
-                middle = question < count && child > question && child < callee ? child : middle;
-                last = child > callee ? child : last;
-            }
-            const bool ternary = role == PARSE_ROLE_CLOSE_TERNARY;
-            noreturn = last < count && (!ternary || middle < count) && depth + 2 <= BUSTER_ARRAY_LENGTH(pending);
-            if (noreturn)
-            {
-                pending[depth++] = last;
-            }
-            if (noreturn && ternary)
-            {
-                pending[depth++] = middle;
-            }
-        }
-        else
-        {
-            noreturn = false;
-        }
-    }
-    return noreturn;
-}
+#define BUSTER_CHECK_CALL_ERRONEOUS 2u
 
 // Room for what a statement's readings give of its nodes (`nodes`, check_input_fallthrough_leaf), made once, where its
 // first call types its callee, from the scratch arena under what that typing pushes and pops, for the statement's
@@ -3876,9 +3824,7 @@ static void check_input_fallthrough_nodes_ready(CheckInputReader* reader, CheckC
 // `(c ? die : (void *)0)()`, `(c ? 0 : p)()`, `(c ? die : n)()`), GNU's `?:` of no middle operand taking its condition for
 // that arm (`(p ?: 0)()`); a statement expression's is its last expression's (`(c ? ({ die; }) : 0)()`), a call's its
 // result's (`get()()`), a subscript's its pointer's element's, an index written first among them (`0[table]()`,
-// `i[table]()`, `ZERO[table]()`): BUSTER_CHECK_CALL_NORETURN for a named callee, a member or a cast, and for another
-// whose operands that name callees all are noreturn ones (check_input_fallthrough_noreturn_named: `(0, die)()`), as a
-// direct call of them is; BUSTER_CHECK_CALL_NORETURN_EXPRESSION for the others. A callee of no function type
+// `i[table]()`, `ZERO[table]()`): BUSTER_CHECK_CALL_NORETURN for any of these with a noreturn callee. A callee of no function type
 // (`(c ? die : dien)()`, whose arms' types make void *) or one an action refuses is the call's own error, which clang
 // gives before its analysis, which then doesn't run: BUSTER_CHECK_CALL_ERRONEOUS, which its statement takes as not
 // returning, so that it adds no fallthrough error (check_input_fallthrough_stops), but which ends no straight-line code
@@ -3950,6 +3896,36 @@ static bool check_input_fallthrough_selection_names(CheckInputReader* reader, ui
     return names;
 }
 
+// The evaluated arm of a selection, from the reader's existing record or a bounded quiet read of the selection alone.
+static bool check_input_fallthrough_arm(CheckInputReader* reader, uint32_t keyword, uint32_t close, uint32_t* first, uint32_t* end)
+{
+    const uint32_t span = close + 1 - keyword;
+    bool selected = check_input_selected_arm(reader, keyword, close, true, first, end);
+    if (!selected && reader->pp != NULL && span <= BUSTER_CHECK_FALLTHROUGH_SELECTION_TOKENS)
+    {
+        uint32_t* const saved = reader->selection_arms;
+        const uint32_t saved_base = reader->selection_arm_base;
+        const uint32_t saved_end = reader->selection_arm_end;
+        const uint64_t mark = reader->scratch->length;
+        uint32_t* arms = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint32_t, 2 * (uint64_t)span);
+        if (arms != NULL)
+        {
+            memset(arms, 0, 2 * (uint64_t)span * sizeof(uint32_t));
+            reader->selection_arms = arms;
+            reader->selection_arm_base = keyword;
+            reader->selection_arm_end = close + 1;
+            CheckValue value = { 0 };
+            selected = check_input_fallthrough_read(reader, keyword, close + 1, &value, NULL, NULL) &&
+                       check_input_selected_arm(reader, keyword, close, false, first, end);
+        }
+        reader->selection_arms = saved;
+        reader->selection_arm_base = saved_base;
+        reader->selection_arm_end = saved_end;
+        arena_pop_to(reader->scratch, mark);
+    }
+    return selected && *first < *end;
+}
+
 // The callee expression a selection (a _Generic or a __builtin_choose_expr) at its `)`, `callee`, takes, which clang's
 // IgnoreParens sees through to name a direct callee (`_Generic(0, int: quit)()`, `__builtin_choose_expr(1, quit, f)()`):
 // its arm's root, as a reading of the selection by the cached evaluator records it (check_input_fallthrough_read,
@@ -3966,30 +3942,9 @@ static uint32_t check_input_fallthrough_selected(CheckInputReader* reader, uint3
     for (uint32_t steps = 0; selecting && steps < 16; steps += 1)
     {
         const uint32_t keyword = check_input_fallthrough_selection(reader, callee);
-        selecting = keyword < count;
-        const uint32_t span = selecting ? callee + 1 - keyword : 0;
-        uint32_t* const saved = reader->selection_arms;
-        const uint32_t saved_base = reader->selection_arm_base;
-        const uint32_t saved_end = reader->selection_arm_end;
-        const uint64_t mark = reader->scratch->length;
-        uint32_t* arms = selecting ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint32_t, 2 * (uint64_t)span) : NULL;
-        selecting = arms != NULL;
         uint32_t arm_first = 0;
         uint32_t arm_end = 0;
-        if (selecting)
-        {
-            memset(arms, 0, 2 * (uint64_t)span * sizeof(uint32_t));
-            reader->selection_arms = arms;
-            reader->selection_arm_base = keyword;
-            reader->selection_arm_end = callee + 1;
-            CheckValue value = { 0 };
-            selecting = check_input_fallthrough_read(reader, keyword, callee + 1, &value, NULL, NULL) &&
-                        check_input_selected_arm(reader, keyword, callee, false, &arm_first, &arm_end) && arm_first < arm_end;
-        }
-        reader->selection_arms = saved;
-        reader->selection_arm_base = saved_base;
-        reader->selection_arm_end = saved_end;
-        arena_pop_to(reader->scratch, mark);
+        selecting = keyword < count && check_input_fallthrough_arm(reader, keyword, callee, &arm_first, &arm_end);
         const uint32_t root = selecting ? check_input_range_root(reader, arm_first, arm_end) : BUSTER_CHECK_NONE;
         selecting = root < count;
         callee = selecting ? check_input_fallthrough_strip(reader, root, false) : callee;
@@ -4070,18 +4025,15 @@ static uint32_t check_input_fallthrough_noreturn_value(CheckInputReader* reader,
         const TypeId function = pointer != 0 && type_kind(types, pointer) == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, type_element(types, pointer)) : pointer;
         const bool invalid = known && (function == 0 || type_kind(types, function) != BUSTER_TYPE_KIND_FUNCTION);
         const bool noreturn = !invalid && known && type_callee_noreturn(types, value.type);
-        answer = invalid ? BUSTER_CHECK_CALL_ERRONEOUS : !noreturn ? BUSTER_CHECK_CALL_RETURNS :
-                 check_input_fallthrough_noreturn_named(reader, root) ? BUSTER_CHECK_CALL_NORETURN : BUSTER_CHECK_CALL_NORETURN_EXPRESSION;
+        answer = invalid ? BUSTER_CHECK_CALL_ERRONEOUS : noreturn ? BUSTER_CHECK_CALL_NORETURN : BUSTER_CHECK_CALL_RETURNS;
     }
     arena_pop_to(reader->scratch, mark);
     return answer;
 }
 
 // Whether call `close` never returns, as clang's CFG ends its block there (CFGBuilder::VisitCallExpr): its callee's type
-// is noreturn (check_input_fallthrough_noreturn_value: a function declared noreturn, inheriting it through redeclarations,
-// a builtin or library function clang's table marks so, an object, a member or a cast, or a conditional's arms or a
-// comma's right operand that all name one, BUSTER_CHECK_CALL_NORETURN, or another callee expression whose type is, a
-// conditional, a comma, a statement expression, a call's result, BUSTER_CHECK_CALL_NORETURN_EXPRESSION) or it is
+// is noreturn (check_input_fallthrough_noreturn_value): a function declared noreturn, a builtin or library function
+// clang's table marks so, or a callee expression of noreturn type. Another block-ending call is
 // __builtin_assume of a false condition (isBuiltinAssumeFalse, BUSTER_CHECK_CALL_NORETURN); BUSTER_CHECK_CALL_ERRONEOUS
 // where its callee is the call's own error; else BUSTER_CHECK_CALL_RETURNS. Its statement's readings so far are `nodes`.
 static uint32_t check_input_fallthrough_noreturn(CheckInputReader* reader, uint32_t close, CheckConstantNodes* nodes)
@@ -4113,9 +4065,10 @@ static uint32_t check_input_fallthrough_noreturn(CheckInputReader* reader, uint3
 // operators, commas, subscripts, member accesses, another call that isn't a builtin's but expect's (as its callee or an
 // argument), the left operand of && or || and a conditional's condition, an initializer list's elements, and a
 // declaration's specifiers over its initializers and array bounds. sizeof's, typeof's, a statement expression's, another
-// builtin call's (__builtin_choose_expr's arms, __builtin_constant_p's operand) and a function declarator's parameters
-// aren't taken. `__extension__`'s operand is, as clang's CFG has it (`__extension__ die();` ends its block, #1844).
-static bool check_input_fallthrough_evaluated(const CheckInputReader* reader, uint32_t close, uint32_t statement)
+// builtin call's operands and a function declarator's parameters aren't taken. The straight-line scan also passes
+// through the selected arm of a selection and through inner statements and blocks, whose control flow it checks
+// separately. `__extension__`'s operand is taken (`__extension__ die();` ends its block, #1844).
+static bool check_input_fallthrough_evaluated(CheckInputReader* reader, uint32_t close, uint32_t statement, bool straight)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
@@ -4155,13 +4108,23 @@ static bool check_input_fallthrough_evaluated(const CheckInputReader* reader, ui
             evaluated = (builtin == 0 || builtin == CBUILTIN_EXPECT || builtin == CBUILTIN_EXPECT_WITH_PROBABILITY) &&
                         (named >= count || reader->output->declarations[named] != named);
         }
+        else if (straight && role == PARSE_ROLE_CLOSE_KEYWORD)
+        {
+            const uint32_t keyword = check_input_fallthrough_selection(reader, at);
+            uint32_t first = 0;
+            uint32_t end = 0;
+            evaluated = keyword < count && check_input_fallthrough_arm(reader, keyword, at, &first, &end) && first <= close && close < end;
+        }
         else
         {
             evaluated = role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_MULTIPLICATIVE || role == PARSE_ROLE_ADDITIVE ||
                         role == PARSE_ROLE_SHIFT || role == PARSE_ROLE_RELATIONAL || role == PARSE_ROLE_EQUALITY || role == PARSE_ROLE_BITWISE_AND ||
                         role == PARSE_ROLE_BITWISE_XOR || role == PARSE_ROLE_BITWISE_OR || role == PARSE_ROLE_ASSIGN || role == PARSE_ROLE_COMMA ||
                         role == PARSE_ROLE_SEPARATOR || role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_MEMBER_OPERATOR || role == PARSE_ROLE_POSTFIX ||
-                        role == PARSE_ROLE_SPECIFIER || role == PARSE_ROLE_CLOSE_INITIALIZER;
+                        role == PARSE_ROLE_SPECIFIER || role == PARSE_ROLE_CLOSE_INITIALIZER ||
+                        (straight && (role == PARSE_ROLE_TERMINATOR || role == PARSE_ROLE_CLOSE_BLOCK || role == PARSE_ROLE_ASSOCIATION ||
+                                      role == PARSE_ROLE_CLOSE_COMPOUND_BODY ||
+                                      (child > at && (role == PARSE_ROLE_CLOSE_STRUCT || role == PARSE_ROLE_CLOSE_ENUM))));
         }
         child = at;
         at = evaluated ? parser->tree.parents[at] : at;
@@ -4188,7 +4151,7 @@ static bool check_input_fallthrough_stops(CheckInputReader* reader, uint32_t fir
     {
         token -= 1;
         stops = parser->tree.roles[token] == PARSE_ROLE_CLOSE_CALL && check_input_fallthrough_noreturn(reader, token, &nodes) != BUSTER_CHECK_CALL_RETURNS &&
-                check_input_fallthrough_evaluated(reader, token, statement);
+                check_input_fallthrough_evaluated(reader, token, statement, false);
     }
     arena_pop_to(reader->scratch, mark);
     return stops;
@@ -4770,65 +4733,17 @@ static bool check_input_fallthrough_dead(CheckInputReader* reader, uint32_t toke
     return state == 0;
 }
 
-// The expression statement whose whole expression holds call `close` (its terminator), where the nearest statement
-// around the call is one; else BUSTER_CHECK_NONE (a declaration's initializer, a condition, a return's value: the call
-// alone says nothing of its context, `int y = i[t]();`).
-static uint32_t check_input_fallthrough_expression_statement(const CheckInputReader* reader, uint32_t close)
-{
-    const Parser* parser = reader->parser;
-    const uint32_t count = parser->tokens.count;
-    // The nearest statement around the call: an expression statement is a terminator of one child, its expression's root.
-    uint32_t at = close;
-    while (at < count && parser->tree.roles[at] != PARSE_ROLE_TERMINATOR && parser->tree.roles[at] != PARSE_ROLE_CLOSE_BLOCK &&
-           parser->tree.roles[at] != PARSE_ROLE_CLOSE_CONDITION && parser->tree.roles[at] != PARSE_ROLE_CLOSE_FOR)
-    {
-        at = parser->tree.parents[at];
-    }
-    const uint32_t root = at < count && parser->tree.roles[at] == PARSE_ROLE_TERMINATOR ? reader->first_child[at] : BUSTER_CHECK_NONE;
-    const uint8_t role = root < count ? parser->tree.roles[root] : PARSE_ROLE_NONE;
-    const bool expression = root < count && reader->next_child[root] == BUSTER_CHECK_NONE &&
-                            (role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_PREFIX ||
-                             role == PARSE_ROLE_POSTFIX || role == PARSE_ROLE_ASSIGN || role == PARSE_ROLE_COMMA || role == PARSE_ROLE_CLOSE_TERNARY ||
-                             role == PARSE_ROLE_LOGICAL_AND || role == PARSE_ROLE_LOGICAL_OR || role == PARSE_ROLE_MULTIPLICATIVE || role == PARSE_ROLE_ADDITIVE ||
-                             role == PARSE_ROLE_SHIFT || role == PARSE_ROLE_RELATIONAL || role == PARSE_ROLE_EQUALITY || role == PARSE_ROLE_BITWISE_AND ||
-                             role == PARSE_ROLE_BITWISE_XOR || role == PARSE_ROLE_BITWISE_OR || role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_MEMBER_OPERATOR);
-    return expression ? at : BUSTER_CHECK_NONE;
-}
-
-// Whether the checker reads expression statement `statement` (its terminator, check_input_fallthrough_expression_statement)
-// whole and accepts it, as the cached evaluator reads it with a failure record, publishing nothing
-// (check_input_fallthrough_read, #1844). It doesn't for an action's error, a callee's (`f[t]()` of a float `f`), an
-// argument's (`i[t](1)`) or one of a call's void result (`(int)i[t]();`, `*&i[t]();`, `x = i[t]();`), which clang gives
-// before its analysis of the function, which then doesn't run, nor for an expression it can't read.
-static bool check_input_fallthrough_verdict(CheckInputReader* reader, uint32_t statement)
-{
-    const uint32_t count = reader->parser->tokens.count;
-    const uint32_t root = statement < count ? reader->first_child[statement] : BUSTER_CHECK_NONE;
-    const uint32_t first = root < count ? check_input_first_token(reader, root) : statement;
-    CheckConstantFailure failure = { .token = BUSTER_CHECK_NONE, .callee = BUSTER_CHECK_NONE };
-    CheckValue value = { 0 };
-    return reader->pp != NULL && first < statement && check_input_fallthrough_read(reader, first, statement, &value, &failure, NULL);
-}
-
-// Whether statement `item` (its top token) adds no CFG block's end of its own after a fallthrough that can't run, as clang
-// builds the block (#1126's review): no conditional operator, `&&` or `||` (a label's address excepted), no jump, loop,
-// if, switch, label or case label, no other fallthrough (the block's last is the one clang takes) and no call of a
-// function that never returns (check_input_fallthrough_noreturn), anywhere in it; a block or a statement expression of
-// such statements is one. A call that never returns as a direct call does (BUSTER_CHECK_CALL_NORETURN) ends it wherever it
-// is; a call of another callee expression typed noreturn (BUSTER_CHECK_CALL_NORETURN_EXPRESSION, #1844) only in an
-// expression statement the checker reads and accepts whole (check_input_fallthrough_verdict), as clang's analysis doesn't
-// run after an error, such as one of the call's arguments or of a use of its void result; one whose callee is the call's
-// own error (BUSTER_CHECK_CALL_ERRONEOUS) ends nothing. Each expression statement is read once, however many such calls
-// it holds (`answers`, by its terminator's place in the item: 0 not yet read, 1 not accepted, 2 accepted), so that a
-// statement of thousands of them stays linear; its tokens are taken last first, as check_input_fallthrough_stops takes
-// its calls, for the readings of their callees' leaves (`nodes`).
+// Whether statement `item` adds no CFG block's end of its own after a fallthrough that can't run. A jump, switch label,
+// control statement or another fallthrough splits the block, as do an evaluated noreturn call and an expression that
+// branches. This also sees calls in a declaration's initializer and calls whose callee is a GNU statement expression.
+// Calls in unevaluated operands do not split the block. The driver suppresses placement reports in functions already
+// rejected by the reader or type checker (check_driver_fallthrough_analysed, #1844).
 static bool check_input_fallthrough_straight(CheckInputReader* reader, uint32_t item)
 {
     const Parser* parser = reader->parser;
     bool straight = item < parser->tokens.count && (parser->tokens.kinds[item] == PARSE_KIND_SEMI || parser->tree.roles[item] == PARSE_ROLE_CLOSE_BLOCK);
     const uint32_t first = straight ? check_input_fallthrough_first(reader, item) : item;
     const uint64_t mark = reader->scratch->length;
-    uint8_t* answers = NULL;
     CheckConstantNodes nodes = {
         .first = first,
         .end = item + 1,
@@ -4845,27 +4760,7 @@ static bool check_input_fallthrough_straight(CheckInputReader* reader, uint32_t 
                    kind != PARSE_KIND_DO && kind != PARSE_KIND_IF && kind != PARSE_KIND_WHILE && kind != PARSE_KIND_FOR && kind != PARSE_KIND_SWITCH &&
                    role != PARSE_ROLE_LABEL && role != PARSE_ROLE_CLOSE_CASE && (kind != PARSE_KIND_SEMI || check_input_attributes_at(reader->output, at) == 0);
         const uint32_t call = straight && role == PARSE_ROLE_CLOSE_CALL ? check_input_fallthrough_noreturn(reader, at, &nodes) : BUSTER_CHECK_CALL_RETURNS;
-        const uint32_t statement = call == BUSTER_CHECK_CALL_NORETURN_EXPRESSION ? check_input_fallthrough_expression_statement(reader, at) : BUSTER_CHECK_NONE;
-        const bool within = first <= statement && statement <= item;
-        if (within && answers == NULL)
-        {
-            answers = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, (uint64_t)(item - first) + 1);
-            reader->output->resource |= answers == NULL;
-            if (answers != NULL)
-            {
-                memset(answers, 0, (uint64_t)(item - first) + 1);
-            }
-        }
-        uint8_t answer = within && answers != NULL ? answers[statement - first] : 0;
-        if (statement != BUSTER_CHECK_NONE && answer == 0)
-        {
-            answer = check_input_fallthrough_verdict(reader, statement) ? 2 : 1;
-            if (within && answers != NULL)
-            {
-                answers[statement - first] = answer;
-            }
-        }
-        straight = straight && call != BUSTER_CHECK_CALL_NORETURN && answer != 2;
+        straight = straight && !(call == BUSTER_CHECK_CALL_NORETURN && check_input_fallthrough_evaluated(reader, at, item, true));
     }
     arena_pop_to(reader->scratch, mark);
     return straight;

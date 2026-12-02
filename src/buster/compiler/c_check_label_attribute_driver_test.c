@@ -674,7 +674,7 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 15: die(); while (1) { case 16: x++; } __attribute__((fallthrough)); x++;\ncase 17: return 1;\n}\nreturn 0;\n}\n" },
         // A call through a callee expression typed noreturn that the checker refuses, by its callee, its arguments or a use
         // of its void result, is an error, after which clang's analysis doesn't run: it ends no code after a dead
-        // fallthrough, which then adds no error; nor does one in a declaration's initializer (#1844).
+        // fallthrough; the driver's placement diagnostic stays suppressed even with an invalid initializer (#1844).
         { "dead fallthroughs before calls the checker refuses",
           "typedef void (*N)(void) __attribute__((noreturn));\nN ntab[2];\nN *np = ntab;\nN getn(void);\nvoid die(void) __attribute__((noreturn));\n"
           "struct S { int i; };\n"
@@ -695,6 +695,30 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 4: die(); __attribute__((fallthrough)); (void)(c ? die : (void *)0)();\n"
           "case 5: die(); __attribute__((fallthrough)); x++; die(); x++;\n"
           "case 6: die(); __attribute__((fallthrough)); { int y = ((x++, die)(), 1); x += y; }\ncase 7: return 1;\n}\nreturn 0;\n}\n" },
+        { "dead fallthrough before a noreturn function pointer called in an initializer",
+          "typedef void (*Stop)(void) __attribute__((noreturn)); Stop stops[2]; void stop(void) __attribute__((noreturn));\n"
+          "int f(int x, int i) { switch (x) {\ncase 1: stop(); __attribute__((fallthrough));\n"
+          "struct Local { int count; } value = { .count = (i[stops](), 1) }; x += value.count;\n"
+          "case 2: return x; } return 0; }\n" },
+        { "dead fallthrough before a noreturn function pointer from a statement expression",
+          "typedef void (*Stop)(void) __attribute__((noreturn)); Stop finish; void stop(void) __attribute__((noreturn));\n"
+          "int f(int x) { switch (x) {\ncase 1: stop(); __attribute__((fallthrough)); ({ finish; })();\n"
+          "case 2: return x; } return 0; }\n" },
+        { "dead fallthrough before an unevaluated noreturn call",
+          "typedef void (*Stop)(void) __attribute__((noreturn)); Stop stops[2]; void stop(void) __attribute__((noreturn));\n"
+          "int f(int x, int i) { switch (x) {\ncase 1: stop(); __attribute__((fallthrough));\n"
+          "int n = sizeof((stop(), 1)) + sizeof(({ i[stops](); 1; })); x += n;\n"
+          "case 2: return x; } return 0; }\n" },
+        { "dead fallthrough before a noreturn call in a selected arm",
+          "typedef void (*Stop)(void) __attribute__((noreturn)); Stop stops[2]; void stop(void) __attribute__((noreturn));\n"
+          "int f(int x, int i) { switch (x) {\ncase 1: stop(); __attribute__((fallthrough));\n"
+          "int n = _Generic(i, int: __builtin_choose_expr(1, (i[stops](), 1), 2), default: 3); x += n;\n"
+          "case 2: return x; } return 0; }\n" },
+        { "dead fallthrough before a noreturn call in an unselected arm",
+          "void stop(void) __attribute__((noreturn));\n"
+          "int f(int x, int i) { switch (x) {\ncase 1: stop(); __attribute__((fallthrough));\n"
+          "int n = _Generic(i, int: __builtin_choose_expr(1, 2, (stop(), 1)), default: (stop(), 3)); x += n;\n"
+          "case 2: return x; } return 0; }\n" },
         // A callee's type at any depth: chains of conditionals (hundreds of arms), commas, parentheses (two hundred) and
         // dereferences (#1844).
         { "unreachable fallthroughs after calls through deep callee expressions",

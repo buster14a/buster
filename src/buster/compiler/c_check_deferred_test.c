@@ -107,6 +107,12 @@ static const CheckDeferredFixture check_deferred_fixtures[] =
       "int f(int n){typedef struct{u32 w;}W;struct L{u32 u;W w;struct{int q;}in;}l={1,{2},{n}};__builtin_dump_struct(&l,printf);"
       "__builtin_dump_struct(&l.in,printf);return n;}\n"
       "int g(int n){struct{struct{u32 k;}in;}r={{(u32)n}};__builtin_dump_struct(&r.in,printf);return f(n)+1;}\n", true },
+    { "fallthrough-noreturn-members-in-bodies",
+      "typedef void (*Stop)(void) __attribute__((noreturn)); void stop(void) __attribute__((noreturn));\n"
+      "int f(int x) { switch (x) { case 1: { struct Local { Stop cb; } value = {stop}; value.cb();\n"
+      "__attribute__((fallthrough)); x++; } case 2: return x; } return 0; }\n"
+      "int g(int x) { switch (x) { case 1: { union Local { void (*cb)(void) __attribute__((noreturn)); } value = {stop};\n"
+      "(&value)->cb(); __attribute__((fallthrough)); x++; } case 2: return x; } return 0; }\n", true },
     { "kr-promoted-parameters", "int f(a,b) char a; float b; {return a+(int)b;}\nint g(void){return f(258,3.5); }\n", true },
     { "kr-parenthesized-atomic-parameters", "int f(a,b)_Atomic(short) a;_Atomic(float) b;{return a+(int)b;}\n"
       "int g(void){return f(65539,3.5);}\n", true },
