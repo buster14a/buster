@@ -704,13 +704,15 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
     return taken;
 }
 
-// Consume whole groups of 16 int/comma pairs at the start of a static char array. Leave the first unhandled
-// group at its original token so expressions, designators, excess elements and narrowing get their usual checks.
-static __attribute__((noinline)) uint32_t tape_cc_init_bytes(TapeCC* cc, TapeInitTarget* target, uint32_t capacity, uint32_t maximum)
+// Write complete runs of 16 int/comma pairs within one static array row. Leave the first unhandled
+// group at its original token for expressions, narrowing diagnostics, designators and excess entries.
+static __attribute__((noinline)) bool tape_cc_init_integers(TapeCC* cc, TapeInitTarget* target, TapeInitFrame* frame, uint32_t cls, uint64_t offset)
 {
+    const uint32_t capacity = frame->count - frame->index;
+    const uint32_t size = tape_class_sizes[cls];
     const __m256i pairs = _mm256_set1_epi16(TAPE_INT | (TAPE_COMMA << 8));
     const __m512i even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
-    const __m512i limit = _mm512_set1_epi32((int)maximum);
+    const __m512i limit = _mm512_set1_epi32((int)tape_conversion_high[cls]);
     uint32_t count = 0;
     while (capacity - count >= 16u && cc->bail == NULL)
     {
@@ -732,16 +734,35 @@ static __attribute__((noinline)) uint32_t tape_cc_init_bytes(TapeCC* cc, TapeIni
             {
                 break;
             }
-            uint8_t* const bytes = tape_cc_static_bytes(cc, target, count + 16u);
+            uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + 16u * size);
             if (cc->bail == NULL)
             {
-                _mm_storeu_si128((__m128i*)(bytes + count), _mm512_cvtepi32_epi8(values));
+                if (size == 1u)
+                {
+                    _mm_storeu_si128((__m128i*)(bytes + offset), _mm512_cvtepi32_epi8(values));
+                }
+                else if (size == 2u)
+                {
+                    _mm256_storeu_si256((__m256i*)(bytes + offset), _mm512_cvtepi32_epi16(values));
+                }
+                else if (size == 4u)
+                {
+                    _mm512_storeu_si512(bytes + offset, values);
+                }
+                else
+                {
+                    _mm512_storeu_si512(bytes + offset, _mm512_cvtepu32_epi64(_mm512_castsi512_si256(values)));
+                    _mm512_storeu_si512(bytes + offset + 64u, _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(values, 1)));
+                }
+                offset += 16u * size;
                 cc->pos += 32;
                 count += 16;
             }
         }
     }
-    return count;
+    frame->index += count;
+    frame->high = frame->index > frame->high ? frame->index : frame->high;
+    return count != 0 || cc->bail != NULL;
 }
 
 // A static struct's entries from its frame's cursor on, while each is one token before a `,` or the `}`, a number or
@@ -934,13 +955,6 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         else
         {
             (void)tape_cc_static_bytes(cc, target, tape_cc_size(cc, type));
-            if (chars && frames[0].count >= 16u)
-            {
-                const uint32_t element = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
-                const uint32_t maximum = tape_cc_class(cc, element) == TAPE_CLASS_U8 ? UINT8_MAX : INT8_MAX;
-                frames[0].index = tape_cc_init_bytes(cc, target, frames[0].count, maximum);
-                frames[0].high = frames[0].index;
-            }
         }
         while (depth != 0 && cc->bail == NULL)
         {
@@ -1129,6 +1143,11 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         {
                             f->high = f->index;
                         }
+                    }
+                    else if (token == TAPE_INT && target->is_static && f->is_array && f->count - f->index >= 16u &&
+                             sub_class >= TAPE_CLASS_I8 && sub_class <= TAPE_CLASS_U64 && tape_cc_init_integers(cc, target, f, sub_class, sub_offset))
+                    {
+                        // The next token starts the next entry, possibly in the enclosing frame.
                     }
                     else if (target->is_static && tape_class_in(sub_class, BUSTER_TAPE_CLASSES_INTEGER) && (token == TAPE_INT || (token == TAPE_MINUS && tape_cc_peek(cc, 1) == TAPE_INT)) &&
                              (tape_cc_peek(cc, 1u + (token == TAPE_MINUS)) == TAPE_COMMA || tape_cc_peek(cc, 1u + (token == TAPE_MINUS)) == TAPE_RBRACE))

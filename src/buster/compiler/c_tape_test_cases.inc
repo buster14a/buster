@@ -1514,6 +1514,26 @@
           "}\n",
     },
     {
+        .name = "integer array runs across row boundaries, designators and scalar tails",
+        .argument = 0,
+        .expected = INT64_C(77318486653),
+        .source =
+          "#define ROW 0,1,2,3,4,5,6,7,128,255,256,512,1024,4096,16000,32767,\n"
+          "static const unsigned short u[][18] = { { ROW 65535, 7 }, 13, ROW 9 };\n"
+          "static const short s[] = { -3, ROW 1 + 6, [22] = 9 };\n"
+          "static const int i[] = { 2147483647, ROW -2 };\n"
+          "static const unsigned int j[] = { ROW 2147483647 };\n"
+          "static const long l[] = { 2147483647, ROW -3 };\n"
+          "static const unsigned long w[] = { ROW 2147483647 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    for (unsigned k = 0; k < 18; ++k) x += (long)(k + 1) * (u[0][k] + 3 * u[1][k]);\n"
+          "    for (unsigned k = 0; k < 23; ++k) x += (long)(k + 1) * s[k];\n"
+          "    for (unsigned k = 0; k < 17; ++k) x += (long)(k + 1) * (i[k] + (long)j[k] + l[k] + (long)w[k]);\n"
+          "    return x + i[17] + l[17] + (long)sizeof(u);\n"
+          "}\n",
+    },
+    {
         .name = "a kept expansion and a later definition",
         .argument = 3,
         .expected = INT64_C(1007324),
