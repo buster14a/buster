@@ -4697,6 +4697,23 @@ static void parse_scalar_token(ParseScalar* parser, uint32_t i)
                     {
                         parse_scalar_open(parser, i, PARSE_ROLE_OPEN_INITIALIZER, PARSE_MODE_ITEM, PARSE_MODE_OPERATOR, false, &step);
                     }
+                    else if (__builtin_expect((kind == PARSE_KIND_SEMI || kind == PARSE_KIND_COMMA) &&
+                                              (frame->flags & BUSTER_PARSE_FRAME_DECLARATION) != 0 &&
+                                              (parse_frame_is_block(frame) || frame->role == PARSE_ROLE_OPEN_FOR), 0))
+                    {
+                        // The declarator has bound its name. Keep the original delimiter and read the rest of the
+                        // declaration and body. One private reparse supplies placeholders for all missing operands.
+                        const uint32_t diagnostic = parser->diagnostic_count;
+                        parse_scalar_note(parser, i, PARSE_MESSAGE_EXPECTED_EXPRESSION, BUSTER_PARSE_NONE, true);
+                        if (diagnostic < parser->diagnostic_count)
+                        {
+                            parser->diagnostics[diagnostic].resumed = true;
+                            parser->diagnostics[diagnostic].resume_operand = true;
+                            parser->diagnostics[diagnostic].omitted_initializer = true;
+                        }
+                        frame->mode = PARSE_MODE_OPERATOR;
+                        step.again = true;
+                    }
                     else
                     {
                         parse_scalar_begin_expression(frame, false, false, &step);

@@ -1067,6 +1067,7 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                                 if (diagnostic->resume_operand)
                                 {
                                     check_prefix_missing_operand(&view->tokens, written, diagnostic->message == PARSE_MESSAGE_EXPECTED_IDENTIFIER);
+                                    view->tokens.flags[written] |= diagnostic->omitted_initializer ? BUSTER_PARSE_OMITTED_INITIALIZER : 0;
                                 }
                                 next_origin[written] = origin != 0 ? origin[source] : source;
                                 written += 1;

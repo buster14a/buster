@@ -633,20 +633,20 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
     {
         const uint32_t previous = report->subject - 1;
         const uint8_t kind = input->declaration_kinds[token];
-        if (report->detail == CHECK_REDECLARATION_OBJECT_TYPE || report->detail == CHECK_REDECLARATION_OBJECT_TYPE_EXTERN ||
-            report->detail == CHECK_REDECLARATION_AUTO_TYPE || report->detail == CHECK_REDECLARATION_AUTO_TYPE_EXTERN)
+        const bool c23_auto = report->detail == CHECK_REDECLARATION_C23_AUTO || report->detail == CHECK_REDECLARATION_C23_AUTO_EXTERN;
+        const bool placeholder = c23_auto || report->detail == CHECK_REDECLARATION_AUTO_TYPE || report->detail == CHECK_REDECLARATION_AUTO_TYPE_EXTERN;
+        if (placeholder || report->detail == CHECK_REDECLARATION_OBJECT_TYPE || report->detail == CHECK_REDECLARATION_OBJECT_TYPE_EXTERN)
         {
-            const bool placeholder = report->detail == CHECK_REDECLARATION_AUTO_TYPE || report->detail == CHECK_REDECLARATION_AUTO_TYPE_EXTERN;
-            const String8 current = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, token, false, scratch) :
+            const String8 current = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, token, c23_auto, scratch) :
                                                   check_driver_warning_type(parser, pp, input, types, spell, scratch, report->type, report->type_spelling);
             // The prior type is the noted declaration's, spelled as that one spells it (review on #1453).
             const uint32_t noted = report->note_token < count ? report->note_token : previous;
             const uint32_t prior_spelling = noted < count ? check_input_typedef_spelling(input, parser, noted) : 0;
             const String8 prior = check_driver_warning_type(parser, pp, input, types, spell, scratch, (TypeId)report->value, prior_spelling);
+            const bool external = report->detail == CHECK_REDECLARATION_OBJECT_TYPE_EXTERN || report->detail == CHECK_REDECLARATION_AUTO_TYPE_EXTERN ||
+                                  report->detail == CHECK_REDECLARATION_C23_AUTO_EXTERN;
             result = current.length == 0 || prior.length == 0 ? NULL : check_warning_text(scratch,
-                "%s of '%.*s' with a different type: %.*s vs %.*s",
-                report->detail == CHECK_REDECLARATION_OBJECT_TYPE_EXTERN || report->detail == CHECK_REDECLARATION_AUTO_TYPE_EXTERN ? "redeclaration" :
-                                                                                                                                 "redefinition",
+                "%s of '%.*s' with a different type: %.*s vs %.*s", external ? "redeclaration" : "redefinition",
                 (int)name.length, name.pointer,
                 (int)current.length, current.pointer, (int)prior.length, prior.pointer);
         }

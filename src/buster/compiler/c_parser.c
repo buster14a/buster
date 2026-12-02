@@ -354,6 +354,8 @@ _Static_assert(BUSTER_PARSE_RECOVERED_TYPE == BUSTER_PP_NAME_LINE, "private pars
 // still produce their own diagnostics. The parser does not need the preprocessor printer's NAME_SPACE/NAME_LINE
 // flags, so conversion clears those two bits first.
 #define BUSTER_PARSE_DROPPED_ATTRIBUTE 0x20u
+// On a private placeholder operand, its declaration's initializer was absent at the delimiter.
+#define BUSTER_PARSE_OMITTED_INITIALIZER BUSTER_PARSE_DROPPED_ATTRIBUTE
 // On an opening bracket a diagnostic view reads a nameless member's array bound. On a ']' or ';' it
 // retained the preceding member operand up to a malformed tail. The original delimiters keep their sources.
 #define BUSTER_PARSE_MEMBER_RECOVERY BUSTER_PARSE_DROPPED_ATTRIBUTE
@@ -912,8 +914,10 @@ struct ParseDiagnostic
     // A malformed argument stopped at a semicolon before the call's closer. The diagnostic-only view keeps its
     // callee and the other arguments, appends a synthetic ')', and resumes at the original semicolon.
     bool resume_call_semi;
-    // Insert a diagnostic-only missing operand before a delimiter in a retained argument (#3372).
+    // Insert a diagnostic-only missing operand before a delimiter in a retained argument or initializer.
     bool resume_operand;
+    // An empty initializer's error belongs to the enclosing declaration scope in the repaired view.
+    bool omitted_initializer;
     // An attribute parser diagnostic that inserts its expected closer at an editable location.
     bool fixit_attribute_closer;
     // A K&R parameter declaration's missing semicolon skips its malformed tail through the next semicolon, or up
