@@ -1,1 +1,1 @@
-+1.34 #3743: runs of plain blocks lexed in a function of their own (counted blocks more, instructions 1.3% fewer)
++0.42 #3743: runs of plain blocks lexed in a function of their own (+1.34, counted blocks more), numbers converted eight at a time (-0.92, fewer)
