@@ -144,14 +144,20 @@ struct FrontMacro
     uint32_t cache_start;  // in the cache arrays: the macro's expansion, or its body with its macros expanded and its
     uint32_t cache_count;  // parameters left (front_macro_isolated, front_macro_planned); UINT32_MAX: it has none;
                            // BUSTER_FRONT_CACHE_SEEN: used once this epoch, nothing made yet
-    uint16_t parameter_count;
+    uint8_t parameter_count;
+    uint8_t copied;        // an object-like one's kept expansion was copied at a later use (front_kept_later)
     uint8_t flags;         // BUSTER_FRONT_MACRO_*
     uint8_t saved_kind;    // the slot's kind before the definition (TAPE_IDENT or a keyword's)
 };
+_Static_assert(BUSTER_FRONT_PARAMETERS <= 255u, "a macro's parameters are counted in a byte");
 
 // A macro's cache_count once the engine has expanded it this epoch with nothing made: what is kept for it is made at
-// its next use. A function-like macro's plan for its uses inside lists (front_engine_plan), where an invocation used
-// once paid for a trial and the use.
+// its next use. An object-like macro's expansion, where its body invokes a function-like macro and none of its kept
+// expansions has been copied at a later use (front_kept_later): kept at its first use, an X-macro list used once
+// between its X's #define and #undef was expanded twice, the first time by a trial, whose engine takes neither the
+// inert runs nor the plans (the RAD Debugger's 66 object-like lists, DW_ExprOp_XList's 300 entries among them, #3743).
+// A function-like macro's plan for its uses inside lists (front_engine_plan), where an invocation used once paid for
+// a trial and the use.
 #define BUSTER_FRONT_CACHE_SEEN (UINT32_MAX - 1u)
 
 // A token in the expansion's lists. Its spelling is always in the text (the source, or what a paste, a stringification
@@ -3184,7 +3190,7 @@ static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, u
             macro->parameters = F->parameter_count;
             macro->plain = plain;
             macro->used = used;
-            macro->parameter_count = (uint16_t)parameter_count;
+            macro->parameter_count = (uint8_t)parameter_count;
             macro->flags = (uint8_t)((macro->flags & BUSTER_FRONT_MACRO_DISABLED) | flags);
             F->parameter_count += parameter_count;
             F->body_count = body + count;
@@ -3230,7 +3236,7 @@ static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, u
     if (add && front_reserve(F, &F->parameter_ids, &F->parameter_capacity, F->parameter_count, (uint64_t)F->parameter_count + parameter_count, 4, 0))
     {
         memcpy(F->parameter_ids + F->parameter_count, parameter_ids, (uint64_t)parameter_count * 4u);
-        const FrontMacro macro = { .body = body, .body_count = count, .parameters = F->parameter_count, .plain = plain, .used = used, .parameter_count = (uint16_t)parameter_count, .flags = flags };
+        const FrontMacro macro = { .body = body, .body_count = count, .parameters = F->parameter_count, .plain = plain, .used = used, .parameter_count = (uint8_t)parameter_count, .flags = flags };
         F->parameter_count += parameter_count;
         F->body_count = body + count;
         const bool aliased = (front_slot(F, id)->flags & BUSTER_FRONT_SLOT_ALIASED) != 0;
@@ -4414,6 +4420,24 @@ static bool front_frame_push(TapeFront* F, uint32_t m, const FrontTok* name, uin
 static uint32_t front_census[65536];
 #endif
 
+// Whether an object-like macro's first use this epoch is the engine's, with nothing kept yet (BUSTER_FRONT_CACHE_SEEN):
+// its body invokes a function-like macro, an expansion the engine makes from plans where it reads the list, and none of
+// its kept expansions has been copied at a later use. A body that invokes nothing, as glibc's __THROW, and one whose
+// expansion is used again, are kept at once: the engine's first expansion of each, epoch after epoch, cost the small
+// units 0.4%.
+static bool front_kept_later(const TapeFront* F, uint32_t m)
+{
+    const FrontMacro* const macro = F->macros + m;
+    bool invokes = false;
+    for (uint32_t k = 0; macro->copied == 0 && !invokes && k + 1u < macro->body_count; k += 1)
+    {
+        const uint32_t at = macro->body + k;
+        const uint32_t inner = front_kind_is_name(F->body_kinds[at]) && F->body_kinds[at + 1u] == TAPE_LPAREN ? front_macro_of(F, F->body_data[at]) : 0;
+        invokes = inner != 0 && (F->macros[inner].flags & BUSTER_FRONT_MACRO_FUNCTION) != 0;
+    }
+    return invokes;
+}
+
 // An object-like macro met where the engine's tokens go straight to the tape (no invocation is collecting them): the
 // one token the lexer would have put for it, or the expansion kept for it this epoch when none of the macros that
 // expansion met is being expanded now (such a macro's name would be painted here, and wasn't there). Nothing is
@@ -4435,11 +4459,18 @@ static bool front_engine_kept(TapeFront* F, uint32_t m)
             done = true;
         }
     }
-    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch != F->epoch)
+    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch != F->epoch && front_kept_later(F, m))
     {
-        // None kept this epoch: the engine substitutes it now, and its expansion is kept once the engine is done with
-        // the text's use it is part of (front_expand_hit). A macro used only inside other macros, as the RAD
-        // Debugger's rd_regs_lit_init_top is inside rd_cmd (55 uses of rd_regs() each), was substituted every time.
+        // Its first use this epoch, kept later: the engine substitutes it, and keeps nothing yet.
+        F->macros[m].cache_epoch = F->epoch;
+        F->macros[m].cache_count = BUSTER_FRONT_CACHE_SEEN;
+    }
+    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && (macro->cache_epoch != F->epoch || macro->cache_count == BUSTER_FRONT_CACHE_SEEN))
+    {
+        // None kept this epoch, and used before: the engine substitutes it now, and its expansion is kept once the
+        // engine is done with the text's use it is part of (front_expand_hit). A macro used only inside other macros,
+        // as the RAD Debugger's rd_regs_lit_init_top is inside rd_cmd (55 uses of rd_regs() each), was substituted
+        // every time.
         bool listed = false;
         for (uint32_t i = 0; i < F->kept_wanted_count; i += 1)
         {
@@ -4465,6 +4496,7 @@ static bool front_engine_kept(TapeFront* F, uint32_t m)
         {
             front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->cache_kinds + macro->cache_start, F->cache_data + macro->cache_start, macro->cache_count);
             tape->count += macro->cache_count;
+            F->macros[m].copied = 1;
             done = true;
         }
     }
@@ -8403,8 +8435,12 @@ static bool front_expand_fast(TapeFront* F)
     }
     else if ((F->macros[m].flags & BUSTER_FRONT_MACRO_FUNCTION) == 0)
     {
-        if (front_macro_isolated(F, m) && front_tape_reserve(F, F->macros[m].cache_count))
+        // (A first use this epoch of one kept later is the engine's, which marks it seen: its expansion is kept at the
+        // next.)
+        const bool made = F->macros[m].cache_epoch == F->epoch && F->macros[m].cache_count != BUSTER_FRONT_CACHE_SEEN;
+        if ((F->macros[m].cache_epoch == F->epoch || !front_kept_later(F, m)) && front_macro_isolated(F, m) && front_tape_reserve(F, F->macros[m].cache_count))
         {
+            F->macros[m].copied = (uint8_t)(F->macros[m].copied | (made ? 1u : 0u));
             Tape* const tape = F->tape;
             const uint32_t count = F->macros[m].cache_count;
             front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->cache_kinds + F->macros[m].cache_start, F->cache_data + F->macros[m].cache_start, count);
