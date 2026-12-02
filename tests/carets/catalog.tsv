@@ -108,6 +108,10 @@ attribute-tag-operands-valid	attribute-tag-operands-valid.c	-	-std=gnu23 -c -o /
 attribute-tag-arrays	attribute-tag-arrays.c	-	-std=gnu23 -fsyntax-only -Wpedantic -ferror-limit=0	array type and bound diagnostics complete before later attribute names
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
 ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditional, subscript and call operands
+increment-operands-gnu17	ranges-increment-operands.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges including macro notes
+increment-operands-gnu23	ranges-increment-operands.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges under GNU23
+increment-operands-object	ranges-increment-operands.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	invalid increment and decrement operand ranges in object mode
+increment-operands-valid	ranges-increment-operands.c	-	-std=gnu23 -c -o /dev/null -DVALID_UPDATES_ONLY	accepted scalar, pointer and vector-element updates
 embedded-directive-pedantic	embedded-directives.c	-	-E -o /dev/null -pedantic	active directives in macro arguments under -pedantic
 embedded-directive-promoted	embedded-directives.c	-	-E -o /dev/null -Werror=embedded-directive	embedded directives promoted, including pragma push and pop
 embedded-directive-ignored	embedded-directives.c	-	-E -o /dev/null -pedantic -Wno-embedded-directive	suppressed embedded directive diagnostics

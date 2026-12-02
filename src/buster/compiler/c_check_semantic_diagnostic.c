@@ -3286,6 +3286,36 @@ static bool check_semantic_cast_nullptr(const TypeTable* types, TypeId target, T
     return (target_kind == BUSTER_TYPE_KIND_NULLPTR && !from_nullptr) || (from_nullptr && !kept);
 }
 
+// The operand of a postfix update consists of the update subtree before its final token. The ordinary driver asks the
+// parser for the tree alone, so build its columns on the first such error and keep only those needed for further ranges.
+static uint32_t check_semantic_postfix_begin(const Parser* parser, Preprocessor* pp, CheckWarningSpelling* spell, uint32_t token, Arena* scratch)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint64_t slots = (uint64_t)count + 1;
+    const uint32_t* positions = parser->positions;
+    const uint32_t* sizes = parser->sizes;
+    if (positions == NULL || sizes == NULL)
+    {
+        if (spell->expression_spans == NULL && !pp->diagnostic_collection_failed)
+        {
+            uint32_t* spans = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 2);
+            const uint64_t kept = scratch->length;
+            uint32_t* traversal = spans != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots * 4) : NULL;
+            if (traversal != NULL)
+            {
+                parse_tree_columns(parser->tree.parents, count, traversal, spans, traversal + slots, traversal + 2 * slots, traversal + 3 * slots, spans + slots);
+                spell->expression_spans = spans;
+            }
+            pp->diagnostic_collection_failed |= traversal == NULL;
+            arena_pop_to(scratch, kept);
+        }
+        positions = spell->expression_spans;
+        sizes = positions != NULL ? positions + slots : NULL;
+    }
+    const uint32_t span = sizes != NULL ? sizes[positions[token]] : 0;
+    return span > 1 && span <= token + 1 ? token + 1 - span : token;
+}
+
 // A semantic report's clang text and location, with its notes in `note`, an array of BUSTER_CHECK_SEMANTIC_NOTES
 // (check_semantic_note_count counts them): const assignment's are several (#1447).
 
@@ -3673,6 +3703,18 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                                                            check_semantic_operand_spelling(parser, input, stream, types, operand));
             const bool up = op == CHECK_OP_PRE_INCREMENT || op == CHECK_OP_POST_INCREMENT;
             result = type.length != 0 ? check_warning_text(scratch, "cannot %s value of type %.*s", up ? "increment" : "decrement", (int)type.length, type.pointer) : NULL;
+            // The update's parser subtree keeps the operand's parentheses. Its operator is the first or last token.
+            if (result != NULL && pp->options.carets && token < parser->tokens.count && graph->tokens[node] == token && graph->source_positions != NULL)
+            {
+                const bool prefix = op == CHECK_OP_PRE_INCREMENT || op == CHECK_OP_PRE_DECREMENT;
+                const uint32_t end = graph->source_positions[node];
+                const uint32_t first = prefix ? token + 1 : check_semantic_postfix_begin(parser, pp, spell, token, scratch);
+                const uint32_t after = prefix ? end : token;
+                if (first < after && after <= parser->tokens.count)
+                {
+                    pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, first), parse_source_index(&parser->tokens, after - 1));
+                }
+            }
         }
         else if (report->diagnostic == CHECK_DIAG_INCOMPLETE && ((op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_POST_DECREMENT) || op == CHECK_OP_ADD ||
                  op == CHECK_OP_SUBTRACT || op == CHECK_OP_ADD_ASSIGN || op == CHECK_OP_SUBTRACT_ASSIGN || op == CHECK_OP_SUBSCRIPT))
