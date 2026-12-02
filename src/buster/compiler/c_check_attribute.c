@@ -1938,8 +1938,11 @@ static bool check_input_attribute_expression_shape(CheckInputReader* reader, uin
 static bool check_input_attribute_call_open(const Parser* parser, uint32_t token)
 {
     const uint8_t previous = token != 0 ? parser->tokens.kinds[token - 1] : PARSE_KIND_END;
-    return parser->tree.roles[token] == PARSE_ROLE_OPEN_GROUP &&
-           (previous == PARSE_KIND_IDENTIFIER || previous == PARSE_KIND_R_PAREN || previous == PARSE_KIND_R_SQUARE);
+    const uint8_t prior_role = token != 0 ? parser->tree.roles[token - 1] : PARSE_ROLE_NONE;
+    const bool operand = (previous == PARSE_KIND_IDENTIFIER && prior_role == PARSE_ROLE_OPERAND) ||
+                         (previous == PARSE_KIND_R_PAREN && prior_role == PARSE_ROLE_CLOSE_GROUP) ||
+                         (previous == PARSE_KIND_R_SQUARE && prior_role == PARSE_ROLE_CLOSE_ATTRIBUTE_LIST);
+    return parser->tree.roles[token] == PARSE_ROLE_OPEN_GROUP && operand;
 }
 
 static bool check_input_attribute_contains_call(const Parser* parser, uint32_t first, uint32_t end)
