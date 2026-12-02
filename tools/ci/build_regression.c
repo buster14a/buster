@@ -2744,9 +2744,9 @@ static uint32_t occurrences(const char* path, const char* needle)
     return count;
 }
 
-// Edits develop_edited's `index`: `text` appended, or put before its first line when `before`. The first edit saves the
-// file (cp -p, its time with it).
-static void develop_edit(uint32_t index, const char* text, bool before)
+// Replaces `replace` once, or adds `text` at the front or end of the file when `replace` is null. The first
+// edit saves the file and its timestamps.
+static void develop_edit(uint32_t index, const char* text, bool before, const char* replace)
 {
     if (!develop_saved[index])
     {
@@ -2760,16 +2760,25 @@ static void develop_edit(uint32_t index, const char* text, bool before)
     }
     Text source = read_file(develop_edited[index]);
     const size_t length = strlen(text);
-    char* edited_text = malloc(source.length + length + 1);
+    const size_t replaced = replace == NULL ? 0 : strlen(replace);
+    const char* position = before ? source.data : source.data + source.length;
+    if (replace != NULL)
+    {
+        position = strstr(source.data, replace);
+        if (position == NULL || strstr(position + replaced, replace) != NULL)
+        {
+            fail("expected one occurrence of %s in %s", replace, develop_edited[index]);
+        }
+    }
+    char* edited_text = malloc(source.length - replaced + length + 1);
     if (edited_text == 0)
     {
         fail("out of memory editing %s", develop_edited[index]);
     }
-    const char* first = before ? text : source.data;
-    const size_t first_length = before ? length : source.length;
-    memcpy(edited_text, first, first_length);
-    memcpy(edited_text + first_length, before ? source.data : text, before ? source.length : length);
-    edited_text[source.length + length] = 0;
+    const size_t prefix = (size_t)(position - source.data);
+    memcpy(edited_text, source.data, prefix);
+    memcpy(edited_text + prefix, text, length);
+    memcpy(edited_text + prefix + length, position + replaced, source.length - prefix - replaced + 1);
     write_file(develop_edited[index], edited_text, 0644);
     free(edited_text);
     free(source.data);
@@ -2794,10 +2803,13 @@ static void check_develop(void)
         fail("the Develop build changed the Release executable");
     }
     char stamp[PATH_MAX];
-    snprintf(stamp, sizeof(stamp), "%s/Develop/parts/main_unit_checker/split.stamp", tree);
+    const char* pieces_setting = getenv("BUSTER_DEVELOP_SOURCE_PIECES");
+    const bool source_pieces = pieces_setting == NULL || strcmp(pieces_setting, "0") != 0;
+    const char* checker_path = source_pieces ? "source-pieces/main_unit_checker/piece0" : "parts/main_unit_checker";
+    snprintf(stamp, sizeof(stamp), "%s/Develop/%s/split.stamp", tree, checker_path);
     if (access(stamp, F_OK) != 0)
     {
-        fail("Develop compiled main_unit_checker.c whole: its parts need parallel native generation's tools (the configure step names what is missing)");
+        fail("Develop's checker split did not produce %s", stamp);
     }
     char benchmark_log[PATH_MAX];
     snprintf(benchmark_log, sizeof(benchmark_log), "%s/develop-benchmark.log", work);
@@ -2860,26 +2872,33 @@ static void check_develop(void)
                                     "{\n    return \"develop prepended\";\n}\n";
     static const char tested[] = "\n__attribute__((used)) static const char* buster_regression_develop_test(void)\n"
                                  "{\n    return \"develop test\";\n}\n";
-    develop_edit(0, appended, false);
+    develop_edit(0, appended, false, NULL);
     BUILD("--config", "Develop");
-    const uint32_t append_parts = occurrences(build_log, "Optimizing and generating main_unit_checker's part");
-    if (append_parts != 1 || occurrences(build_log, "Optimizing and generating") != 1)
+    const char* const checker_optimization = source_pieces ? "Optimizing main_unit_checker's source piece" : "Optimizing and generating main_unit_checker's part";
+    const uint32_t append_parts = occurrences(build_log, checker_optimization);
+    if (append_parts != 1 || occurrences(build_log, "Optimizing ") != 1)
     {
-        fail("a function appended to c_check_input.c optimized %u of the checker's parts, and %u parts in all, not 1", append_parts,
-             occurrences(build_log, "Optimizing and generating"));
+        fail("a function appended to c_check_input.c optimized %u checker parts, %u in all", append_parts, occurrences(build_log, "Optimizing "));
     }
-    develop_edit(0, prepended, true);
+    develop_edit(0, "develop edited body", false, "develop appended");
     BUILD("--config", "Develop");
-    const uint32_t prepend_parts = occurrences(build_log, "Optimizing and generating main_unit_checker's part");
-    if (prepend_parts == 0 || prepend_parts > 12 || occurrences(build_log, "Optimizing and generating") != prepend_parts)
+    const uint32_t edited_frontends = occurrences(build_log, "Compiling main_unit_checker's Develop source piece");
+    if (source_pieces && (edited_frontends != 1 || occurrences(build_log, "Compiling ") != 1))
     {
-        fail("a function before c_check_input.c's first line optimized %u of the checker's parts, not 1 to 12", prepend_parts);
+        fail("a body edit in c_check_input.c ran %u checker front ends, %u in all", edited_frontends, occurrences(build_log, "Compiling "));
     }
-    develop_edit(1, tested, false);
+    develop_edit(0, prepended, true, NULL);
     BUILD("--config", "Develop");
-    if (occurrences(build_log, "Optimizing and generating") != 1)
+    const uint32_t prepend_parts = occurrences(build_log, checker_optimization);
+    if (prepend_parts == 0 || (!source_pieces && prepend_parts > 12) || occurrences(build_log, "Optimizing ") != prepend_parts)
     {
-        fail("a function appended to c_checker_driver_test.c optimized %u parts, not 1", occurrences(build_log, "Optimizing and generating"));
+        fail("a function before c_check_input.c's first line optimized %u checker parts", prepend_parts);
+    }
+    develop_edit(1, tested, false, NULL);
+    BUILD("--config", "Develop");
+    if (occurrences(build_log, "Optimizing ") != 1)
+    {
+        fail("a function appended to c_checker_driver_test.c optimized %u parts, expected 1", occurrences(build_log, "Optimizing "));
     }
     const char* const header = "src/buster/compiler/host_isa.h";
     const struct stat header_status = status_of(header);
@@ -2888,12 +2907,12 @@ static void check_develop(void)
         fail("can't update host_isa.h's time");
     }
     BUILD("--config", "Develop");
-    // Every unit that reads the header compiles again; the split ones' parts come out the same, so none is optimized
-    // or joined again (the units Develop compiles whole relink the executable).
-    if (occurrences(build_log, "Optimizing and generating") != 0 || occurrences(build_log, "Combining") != 0 ||
-        occurrences(build_log, "Partitioning main_unit_checker's IR before the optimizer") != 1)
+    // The preprocessor sees the new timestamp, but the piece sources and the existing bitcode parts stay current.
+    const uint32_t checker_splits = occurrences(build_log, source_pieces ? "Partitioning main_unit_checker's Develop source piece" :
+        "Partitioning main_unit_checker's IR before the optimizer");
+    if (occurrences(build_log, "Optimizing ") != 0 || occurrences(build_log, "Combining") != 0 || checker_splits != !source_pieces)
     {
-        fail("a header's time alone optimized %u parts or joined a unit's again", occurrences(build_log, "Optimizing and generating"));
+        fail("a header's time alone optimized %u parts or joined a unit again", occurrences(build_log, "Optimizing "));
     }
     char incremental[PATH_MAX];
     snprintf(incremental, sizeof(incremental), "%s/develop-incremental", work);
@@ -2908,7 +2927,7 @@ static void check_develop(void)
     {
         fail("Develop's executable after the edits isn't the one a clean build of the same sources makes");
     }
-    pass("an appended function optimizes its one part (one before the file's first line %u of 48), a header's time none, "
+    pass("an appended function optimizes its one part (one before the file's first line %u), a header's time none, "
          "and the executable after the edits is a clean build's",
          prepend_parts);
 

@@ -79,8 +79,9 @@ doesn't say), since two compiles on one core's threads slow each other down,
 the longest among them: on the 9700X before `main.c`'s homes, its 15 threads
 compiling at once took 40.0 s and 331 s of CPU, and its 8 cores one compile
 each, the longest first, 32.3 s and 233 s; with the homes, 25.3 s and 200 s
-(#270). Under `cores`, that is the grant. A build reports the units it
-compiled, its time and the three longest compiles, from Ninja's log.
+(#270). Under `cores`, that is the grant. From Ninja's log, the build reports
+the number of units and source pieces compiled, the total build time and the
+three longest compiles.
 
 For per-step build timings and verbose Clang traces of units and IR partitions,
 see [measuring build latency](profiling.md#build-latency-and-clang-passes).
@@ -247,6 +248,7 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 | `BUSTER_HOST_ARCH` | `native` | `-march`: `znver5` for benchmark builds; `vector` is the explicit vector target, `-march=x86-64-v4` and host_isa.h's other features (`-maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni`; #2033, the hosted vector row's). Configuring fails for a target `host_isa.h` refuses, one without every AVX-512 feature it names (#2924): `x86-64`, the scalar baseline, is gone |
 | `BUSTER_SYSROOT` | none | An absolute, immutable Linux/x86-64 build root for hosted measurement preparation; pins the target to `x86_64-unknown-linux-gnu` and supplies headers and link inputs to target compiles, configuration probes and links |
 | `BUSTER_GCC_TOOLCHAIN` | the sysroot's `usr` | GCC prefix inside `BUSTER_SYSROOT`, with `lib/gcc`; requires a sysroot and prevents selecting the preparation host's GCC startfiles and libraries |
+| `BUSTER_DEVELOP_SOURCE_PIECES` | `1` | Compile the checker and backend in [separate source pieces](#develop-source-pieces) when Develop uses the parallel codegen tools. `0` restores the whole-unit front ends |
 | `BUSTER_DEBUG_INFO` | `1` | `0` leaves `-g` out of Release, a fifth of its build time; Develop keeps its line tables |
 | `BUSTER_LINKER` | `auto` | `auto` (wild, then mold, then clang's; for a static link lld, then mold, then clang's), `system`, `wild`, `mold`, `lld`, `bfd` or a path; lld links at `-O0` |
 | `BUSTER_BUILD_DEFINES` | none | whitespace-separated arguments every unit's compile adds |
@@ -1028,6 +1030,35 @@ inlines). The other six are layout and noise. Its outputs were the whole
 units' for all 69 commands, and an undone edit rebuilds the clean build's
 executable.
 
+## Develop source pieces
+
+Develop divides `main_unit_checker.c` and `main_unit_backend.c` into eight
+source pieces each (#2627). `tools/codegen/source_pieces.c` assigns function
+bodies to pieces by their definition file. It hashes the file's path relative to
+`src/` using FNV-1a (32-bit) and takes the upper byte modulo eight. To add a
+file, include it in its existing unity unit. The filename chooses its piece
+automatically, and file size and include order leave the assignment stable.
+
+Clang preprocesses the unity input once with its usual macros, include order
+and configuration flags. Every piece sees the same declarations, global
+initializers and inline definitions. Ordinary function bodies go to their
+owning piece. Write functions in the project's usual declarator style with a
+named function and a balanced braced body. Definitions with `inline`,
+`always_inline` or `no_builtin` are shared. File-scope assembly is kept in
+piece zero to preserve the staging of `.text.buster_checker`.
+
+Ninja tracks the preprocessor's include dependencies. When a body edit keeps
+the shared declarations and source lines the same, just its owning piece's
+front end runs. A declaration change, inline body change or change to shared
+source locations can rebuild several pieces. Develop's compile database still
+names the original unity input for these units.
+
+Each piece uses the existing LLVM splitter and optimizer. Shared variables and
+inline functions keep one address across the unit. The joins restore the
+unit's original linkage before the final link. Release, Debug and sanitizer
+builds use whole-unit front ends, including Release with `BUSTER_RELEASE_PARTS=1`.
+Units named by `BUSTER_SELF_BUILT` use the previous stage in Develop.
+
 ## Parallel native generation
 
 A clean build waits for its longest unit: on the 9700X, `main_unit_checker.c`
@@ -1320,10 +1351,11 @@ tree has Release alone.
 Build workflow) builds Develop beside Release, checks that Release's executable
 doesn't change and that switching builds nothing, that a benchmark command names
 Release (a scalar host's executable refuses every benchmark command first, so
-there the stand-in's symbol is checked), that both executables write the same objects at both tiers, that a
-function appended to `c_check_input.c` optimizes one part of the checker's unit
-and one before its first line a few, that a header's time alone optimizes none,
-and that the executable after those edits is a clean build's, byte for byte.
+there the stand-in's symbol is checked), and that both executables write the same
+objects at both tiers. An appended function optimizes one part, a body-only edit
+compiles one source piece, and a timestamp-only header change optimizes none.
+Prepending a function also exercises changes to shared source locations. The
+executable after those edits and a clean build's executable match byte for byte.
 
 ## Self-built units
 
