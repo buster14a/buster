@@ -143,7 +143,7 @@ static uint32_t check_cpu_dispatch_first(const Parser* parser, const CheckInputA
 
 // clang's handleCPUSpecificAttr, after the attribute's subject and count were checked: each CPU a processor's name, and
 // no two of one mangling character. An unknown name is its error at the name, a repeated character its warning at the
-// attribute; either drops the attribute. Whether no error was reported.
+// attribute. Either drops only the attribute. Return whether the declaration can still be checked.
 static bool check_input_cpu_dispatch_options(CheckInputReader* reader, CheckInputAttribute* attribute)
 {
     const Parser* parser = reader->parser;
@@ -164,9 +164,11 @@ static bool check_input_cpu_dispatch_options(CheckInputReader* reader, CheckInpu
                 reader->output->reports[before].attribute = token;
                 reader->output->reports[before].value = attribute->kind == CHECK_ATTRIBUTE_CPU_DISPATCH;
                 reader->output->reports[before].completion = reader->attribute_completion;
+                // A declaration prefix can apply the same spelling to separate functions.
+                reader->output->reports[before].repeated = true;
             }
             attribute->ignored = true;
-            valid = false;
+            valid = check_input_recover_reports(reader, before);
         }
         else
         {
@@ -302,7 +304,7 @@ static uint32_t check_cpu_dispatch_previous(CheckInputReader* reader, uint32_t h
 // invalid (CheckInputReader.cpu_invalid), which the later declarations' rules skip and binding keeps apart, as clang's
 // lookup does; its body is checked all the same.
 static void check_input_cpu_dispatch_declaration(CheckInputReader* reader, const CheckInputAttributes* attributes, uint32_t name, TypeId type, uint32_t handle,
-                                                 bool is_inline, bool is_static, bool main, uint32_t brace)
+                                                 bool is_inline, bool is_static, bool main, uint32_t brace, uint32_t completion)
 {
     const Parser* parser = reader->parser;
     const uint32_t previous = check_cpu_dispatch_visible(reader, handle);
@@ -314,10 +316,12 @@ static void check_input_cpu_dispatch_declaration(CheckInputReader* reader, const
     // A target attribute's multiversioning kind (#839's): target_clones, or any target attribute, which makes a declaration
     // after a version's a version of target's.
     bool target = false;
+    bool dropped_cpu = false;
     for (uint32_t i = 0; kind == CHECK_CPU_DISPATCH_NONE && attributes != NULL && i < attributes->count; i += 1)
     {
         const CheckInputAttribute* attribute = attributes->records + i;
         target |= !attribute->ignored && (attribute->kind == CHECK_ATTRIBUTE_TARGET || attribute->kind == CHECK_ATTRIBUTE_TARGET_CLONES);
+        dropped_cpu |= attribute->ignored && (attribute->kind == CHECK_ATTRIBUTE_CPU_SPECIFIC || attribute->kind == CHECK_ATTRIBUTE_CPU_DISPATCH);
     }
     const bool previous_target = previous_kind == CHECK_CPU_DISPATCH_NONE && check_input_attribute_multiversion_present(previous_attributes);
     const uint32_t reports = reader->output->multiversion_report_count;
@@ -339,6 +343,13 @@ static void check_input_cpu_dispatch_declaration(CheckInputReader* reader, const
     else if (function_previous && previous_kind != CHECK_CPU_DISPATCH_NONE && kind == CHECK_CPU_DISPATCH_NONE && !target)
     {
         check_input_cpu_dispatch_report(reader, name, CHECK_CPU_DISPATCH_REQUIRED, BUSTER_CHECK_NONE, CHECK_INPUT_NOTE_NONE, BUSTER_CHECK_NONE);
+        if (dropped_cpu && reader->output->multiversion_report_count > reports)
+        {
+            // A rejected CPU attribute is diagnosed before checking the resulting redeclaration.
+            CheckInputReport* report = reader->output->multiversion_reports + reports;
+            report->sort = completion;
+            report->completion = completion;
+        }
         valid = false;
     }
     else if (function_previous && ((previous_kind != CHECK_CPU_DISPATCH_NONE && target) || (previous_target && kind != CHECK_CPU_DISPATCH_NONE)))

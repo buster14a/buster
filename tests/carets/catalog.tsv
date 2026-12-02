@@ -90,6 +90,11 @@ ranges-boolean-conditional-object	ranges-boolean-conditional.c	-	-std=gnu23 -c -
 ranges-boolean-conditional-valid	ranges-boolean-conditional.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	Boolean vector predicates and scalar predicates with integer vector arms
 ranges-members	ranges-members.c	-	-fsyntax-only	an unknown attribute's name with its scope, a member access's base and name
 ranges-members-c23	ranges-members.c	-	-fsyntax-only -std=gnu23	the same in C23, whose '::' is one token
+# Named CPU attribute validation and declaration recovery (#1447).
+cpu-invalid-version-recovery	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=0	drop an unknown CPU attribute while retaining its declaration and later diagnostics
+cpu-invalid-version-recovery-object	cpu-invalid-version-recovery.c	-	-std=gnu17 -Wall -c -o /dev/null -ferror-limit=0	unknown CPU diagnostics retain macro notes and reject object emission
+cpu-invalid-version-recovery-limit	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=2	recovered CPU attributes respect the diagnostic limit
+cpu-valid-version-control	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -c -o /dev/null -DVALID_CPU_VERSIONS	a valid version and dispatcher still produce an object
 # Fix-it insertions, replacements and removals, including independent hints on attached notes.
 fixits-conditions	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality	assignment and comparison suggestions with two boundary inserts
 fixits-conditions-quiet	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -w	suppressed warnings leave no hints
