@@ -579,6 +579,7 @@ struct TapeIdents
 };
 
 #define BUSTER_TAPE_IDENT_SLOTS_MAX (UINT32_C(1) << 21)
+#define BUSTER_TAPE_IDENT_GROWN (UINT32_C(1) << 16)
 #define BUSTER_TAPE_IDENT_BYTES_MAX (UINT32_C(1) << 27)
 
 // A name's first 32 bytes, zero past its end (bytes past it aren't read). The first 16 are its key, the slot's.
@@ -645,7 +646,10 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
     const bool ok = old_capacity < BUSTER_TAPE_IDENT_SLOTS_MAX;
     if (ok)
     {
-        const uint32_t capacity = old_capacity * 2u;
+        // A table of fewer than BUSTER_TAPE_IDENT_GROWN slots grows to that many at once: a unit that outgrows its first
+        // table reads headers by the dozen, and the RAD Debugger's units grew three times to 65,536 slots, each growth
+        // inserting every name again (34,401 in all, some 41 cycles each), and cleared each table between (#3743).
+        const uint32_t capacity = old_capacity < BUSTER_TAPE_IDENT_GROWN ? BUSTER_TAPE_IDENT_GROWN : old_capacity * 2u;
         const uint32_t mask = capacity - 1u;
         const TapeSlot* const old_slots = idents->slots;
         TapeSlot* const slots = idents->other;

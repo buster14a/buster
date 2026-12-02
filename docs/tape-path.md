@@ -713,6 +713,19 @@ hash made apart from its lookup with the prefetch's address. A block of sixteen 
 nothing off: the two loops' ends mispredicted, 20 K to 100 K a unit. With the growth by blocks the five take 1.3%
 fewer user cycles.
 
+**The first growth to 65,536 slots.** A table of fewer than 65,536 slots (`BUSTER_TAPE_IDENT_GROWN`) grows to that
+many at once, not to twice its size: a unit that outgrows its first 8,192 slots reads headers by the dozen, and each of
+the RAD Debugger's small units grew three times to 65,536, inserting 34,401 names again and clearing each table's pages
+between. Over eight placements, against #3950's tree, every object the same bytes: `metagen_main.c` 3.4% fewer user
+cycles, `raddbg_server_main.c` 2.8%, `radbin_main.c` 1.8%, `lnk.c` 1.4%, `raddbg_main.c` 0.4% (it grows once more,
+to 131,072), the five 1.2% (599.37 M to 592.05 M) and 1.3% less time; mispredictions fall by 29 K to 31 K a unit.
+`sqlite3.c`, whose main file sizes its first table at 65,536 slots, never grows and is unchanged. A unit of eight glibc
+headers, which grows once, takes 0.09 M more user cycles of 4.6 M and 0.77 M fewer kernel cycles of 3.9 M (91 fewer
+page faults), 7.7% less time. Fetching ahead measured nothing in the same sweeps: the growth's next block hashed and
+its new slots fetched while a block is inserted, with or without the long names' tails, ran the same cycles within
+0.1% (fetching the tails behind a test of each slot's length cost 0.6% in mispredictions), and a lazy `#define`
+fetching the slot of the next line's `#define` name ran 0.6 M more instructions on a small unit for no fewer cycles.
+
 ### Static rows' entries written in runs (#3743)
 
 Zydis, a quarter of `raddbg_main.c`, is mostly tables: rows of a struct of bit-fields, `{ ZYDIS_MNEMONIC_V4FMADDPS
