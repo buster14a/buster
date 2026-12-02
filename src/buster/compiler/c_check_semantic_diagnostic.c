@@ -3737,17 +3737,19 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
             check_semantic_range(parser, pp, graph->tokens[first], true);
             check_semantic_range(parser, pp, graph->tokens[second], true);
         }
-        else if ((report->diagnostic == CHECK_DIAG_ARITHMETIC_REQUIRED || report->diagnostic == CHECK_DIAG_INTEGER_REQUIRED ||
+        else if ((report->diagnostic == CHECK_DIAG_INVALID_BINARY_OPERANDS ||
+                  report->diagnostic == CHECK_DIAG_ARITHMETIC_REQUIRED || report->diagnostic == CHECK_DIAG_INTEGER_REQUIRED ||
                   report->diagnostic == CHECK_DIAG_SCALAR_REQUIRED ||
                   (report->diagnostic == CHECK_DIAG_INCOMPATIBLE && op >= CHECK_OP_LESS && op <= CHECK_OP_NOT_EQUAL)) &&
                  ((op >= CHECK_OP_ADD && op <= CHECK_OP_LOGICAL_OR) ||
                   (op >= CHECK_OP_ADD_ASSIGN && op <= CHECK_OP_BIT_XOR_ASSIGN)) && operand_type != 0 && graph->operand1[node] < stream->count &&
-                 !check_vector_type(types, type_strip_aligned(types, operand_type)) &&
-                 !check_vector_type(types, type_strip_aligned(types, check_stream_type(stream, graph->operand1[node]))))
+                 (report->diagnostic == CHECK_DIAG_INVALID_BINARY_OPERANDS ||
+                  (!check_vector_type(types, type_strip_aligned(types, operand_type)) &&
+                   !check_vector_type(types, type_strip_aligned(types, check_stream_type(stream, graph->operand1[node]))))))
         {
             // clang's err_typecheck_invalid_operands (#1872, Sema::InvalidOperands): both operands' types as written, before
-            // their conversions (an array's, a qualified lvalue's, a typedef's), at the operator, the report's token. A
-            // vector's operands have clang's vector errors.
+            // their conversions (an array's, a qualified lvalue's, a typedef's), at the operator, the report's token.
+            // A rejected Boolean vector logical operand also uses this form, with both written ranges.
             const uint32_t second = graph->operand1[node];
             const String8 left = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, operand_type, operand,
                                                            check_semantic_operator_spelling(parser, input, stream, types, operand));
@@ -3756,8 +3758,15 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                                                                                         second, check_semantic_operator_spelling(parser, input, stream, types, second)));
             result = left.length != 0 && right.length != 0 ? check_warning_text(scratch, "invalid operands to binary expression (%.*s and %.*s)", (int)left.length,
                                                                                 left.pointer, (int)right.length, right.pointer) : NULL;
-            check_semantic_range(parser, pp, graph->tokens[operand], true);
-            check_semantic_range(parser, pp, graph->tokens[second], true);
+            if (report->diagnostic == CHECK_DIAG_INVALID_BINARY_OPERANDS)
+            {
+                check_semantic_binary_ranges(parser, pp, graph, spell, node, true, true, scratch);
+            }
+            else
+            {
+                check_semantic_range(parser, pp, graph->tokens[operand], true);
+                check_semantic_range(parser, pp, graph->tokens[second], true);
+            }
         }
         else if (report->diagnostic == CHECK_DIAG_INCOMPATIBLE && op == CHECK_OP_CAST && operand_type != 0 && token + 1 < parser->tokens.count &&
                  parser->tree.roles[token] == PARSE_ROLE_CLOSE_CAST && node < stream->count && graph->types != NULL &&
