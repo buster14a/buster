@@ -74,5 +74,13 @@ awk -F '\t' 'BEGIN { OFS="\t" } NR > 1 {
     print $1, $2, $3
 }' "$pilot/raw/blocks.tsv" | sort > actual.tsv
 cmp expected.tsv actual.tsv
+awk -F '\t' 'BEGIN { OFS="\t" } NR > 1 {
+    block = $1 FS $2 FS $3
+    output = block FS $6
+    if (length($5) != 64 || $5 ~ /[^0-9a-f]/ || (output in digest && digest[output] != $5)) exit 1
+    digest[output] = $5
+    if ($4 == "reference") print $1, $2, $3
+}' "$pilot/raw/output-checks.tsv" | sort -u > qualified.tsv
+cmp actual.tsv qualified.tsv
 printf 'Compiler portfolio v1: regenerated fixtures and verified %s native pilot blocks at %s\n' \
     "$(wc -l < actual.tsv)" "$pin"

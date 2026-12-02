@@ -1066,6 +1066,10 @@ records each case's cost and identifies the targeted link and cold-runtime
 rows and the instruction and aggregate-memory diagnostics. Its single
 compiler build supplies descriptive results and observed spread.
 
+SQLite debug objects matched the one-core reference within each block.
+The one-core references from different block directories have different
+digests. The archival evidence establishes equivalence within each block.
+
 Use the portfolio guide to run a specific case and CPU set on Benchpress
 through the existing host lock. On changes to the consumer workflow or its
 check, the hosted policy job regenerates the fixtures and verifies the pilot
