@@ -54,6 +54,7 @@ typedef enum CheckInitStatus
     // An atomic object cannot take a braced initializer, including a compound literal's (#2441): at its `{`, with
     // failed_type the atomic type and failed_offset its subobject's bit offset.
     CHECK_INIT_ATOMIC_BRACES,
+    CHECK_INIT_BLOCK_EXTERN,
 } CheckInitStatus;
 
 // Diagnostic-only failures retain source identity and subobject placement after the strict plan is discarded.
@@ -68,6 +69,7 @@ struct CheckInitFailure
     uint32_t failed_declaration;
     uint32_t token;
     uint32_t completion;
+    uint32_t expression_begin;
     uint32_t expression_end;
 };
 

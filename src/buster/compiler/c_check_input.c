@@ -9148,6 +9148,10 @@ _Static_assert(sizeof(CheckDeclaratorRun) % _Alignof(CheckDeclaratorFrame) == 0 
 #define BUSTER_CHECK_INVALID_LOOKUP_TYPE 0x20u
 // A written extern controls the wording of a failed deduced redeclaration, even when both declarations have linkage.
 #define BUSTER_CHECK_INVALID_AUTO_EXTERN 0x40u
+// The bound failed member lookup, but its initializer still has its own source expression.
+#define BUSTER_CHECK_INVALID_MEMBER_INITIALIZER 0x80u
+// A block extern's initializer reports only once the initializer expression is available.
+#define BUSTER_CHECK_INVALID_MEMBER_INITIALIZER_EXTERN (BUSTER_CHECK_INVALID_MEMBER_INITIALIZER | BUSTER_CHECK_INVALID_ARRAY_BOUND)
 
 // A declarator error of a recovering run's own frame (#1447, CheckDeclaratorRun.recover), its one report from `before`:
 // clang marks the declaration invalid and keeps it bound, its uses quiet (check_input_invalid_declare). The report moves to
@@ -9174,9 +9178,8 @@ static bool check_input_declarator_recover_names(CheckInputReader* reader, Check
     const CheckInput* output = reader->output;
     const Parser* parser = reader->parser;
     const uint8_t delimiter = run->stop < parser->tokens.count ? parser->tokens.kinds[run->stop] : PARSE_KIND_END;
-    // An initialized declaration's constant check is separate from its array bound.
     const bool member_recoverable = run->recover_member && !frame->parameter_context && frame->name < parser->tokens.count &&
-                                    (delimiter == PARSE_KIND_SEMI || delimiter == PARSE_KIND_COMMA);
+                                    (delimiter == PARSE_KIND_SEMI || delimiter == PARSE_KIND_COMMA || delimiter == PARSE_KIND_EQUAL);
     bool names = output->report_count > before && !output->resource;
     bool member = false;
     bool undeclared = false;
@@ -13966,6 +13969,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         const bool rejected_type = bound_names || unknown_type;
         invalid |= unknown_type;
         group_invalid |= unknown_type;
+        const bool member_initializer = reader->declarator_bound_member && !group_invalid && !invalid_specifiers &&
+                                        !specifier_names && delimiter == PARSE_KIND_EQUAL;
         const bool typedef_candidate = __builtin_expect(unknown_type || (specifier_names && typeof_names), 0) && is_typedef &&
                                        (typeof_call || (reader->scope_count == 0 && reader->function_result == 0)) &&
                                        type != 0 && name < count && (last || delimiter == PARSE_KIND_COMMA);
@@ -14552,7 +14557,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 valid = false;
             }
             // AddInitializerToDecl warns at the variable name after the initializer expression has been built.
-            const bool extern_initializer = valid && file && !is_typedef && !function && storage == C_NAME_EXTERN && !private_extern && initialized && !rejected_type && !typeof_object;
+            const bool extern_initializer = valid && file && !is_typedef && !function && storage == C_NAME_EXTERN && !private_extern && initialized &&
+                                            !typeof_object && (!rejected_type || member_initializer);
             const uint32_t extern_warning = reader->warning_events.count;
             if (extern_initializer)
             {
@@ -14605,7 +14611,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 }
             }
             const uint32_t block_extern_reports = reader->output->report_count;
-            const bool block_extern_initializer = valid && !file && storage == C_NAME_EXTERN && initialized && !typeof_object;
+            const bool block_extern_initializer = valid && !file && storage == C_NAME_EXTERN && initialized && !typeof_object && !member_initializer;
             if (block_extern_initializer)
             {
                 check_input_report(reader, name, CHECK_INPUT_BLOCK_EXTERN_INITIALIZER);
@@ -14703,7 +14709,9 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     check_input_invalid_declare(reader, name);
                     if (reader->output->invalid_declarations != NULL)
                     {
-                        const uint8_t bound = bound_names ? BUSTER_CHECK_INVALID_ARRAY_BOUND : 0;
+                        const uint8_t bound = !member_initializer ? (bound_names ? BUSTER_CHECK_INVALID_ARRAY_BOUND : 0) :
+                                              !file && storage == C_NAME_EXTERN ? BUSTER_CHECK_INVALID_MEMBER_INITIALIZER_EXTERN :
+                                              BUSTER_CHECK_INVALID_MEMBER_INITIALIZER;
                         const uint8_t retained = is_typedef && (bound_names || typedef_names) ? BUSTER_CHECK_INVALID_LOOKUP_TYPEDEF : 0;
                         const uint8_t omitted = deduced && omitted_initializer ? (c23_auto ? BUSTER_CHECK_INVALID_AUTO : BUSTER_CHECK_INVALID_GNU_AUTO) : 0;
                         const uint8_t external = omitted != 0 && (explicit_extern || private_extern) ? BUSTER_CHECK_INVALID_AUTO_EXTERN : 0;
@@ -17090,8 +17098,10 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             // performs no aggregate conversion against that recovery layout. Valid units pay no type walk here.
             const bool invalid_record = reader->output->recovered_count != 0 &&
                                         check_input_invalid_record_type(reader->types, reader->declared_types[declaration]);
-            const bool invalid_lookup = reader->output->invalid_declarations != NULL &&
-                                        (reader->output->invalid_declarations[declaration] & (BUSTER_CHECK_INVALID_ARRAY_BOUND | BUSTER_CHECK_INVALID_LOOKUP_TYPE)) != 0;
+            const uint8_t invalid = reader->output->invalid_declarations != NULL ? reader->output->invalid_declarations[declaration] : 0;
+            const bool invalid_lookup = (invalid & (BUSTER_CHECK_INVALID_ARRAY_BOUND | BUSTER_CHECK_INVALID_LOOKUP_TYPE |
+                                                    BUSTER_CHECK_INVALID_MEMBER_INITIALIZER)) != 0;
+            const bool member_initializer = (invalid & BUSTER_CHECK_INVALID_MEMBER_INITIALIZER) != 0;
             const bool rejected = invalid_record || invalid_lookup || (reader->invalid_redefinition_count != 0 && check_input_invalid_redefinition(reader, declaration));
             check_input_initializer_prepare(reader, i, !rejected, rejected_initializer);
             if (rejected)
@@ -17105,7 +17115,18 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                 }
                 rejected_initializer.end = stop > rejected_initializer.end ? stop : rejected_initializer.end;
                 reader->output->rejected_type_initializer |= invalid_lookup;
-                check_input_invalid_initializer(reader, declaration, i);
+                if (member_initializer)
+                {
+                    // The checked operands can still fail their own initializer constraints.
+                    reader->initializers[i] = 0;
+                    reader->initializer_declarations[i] = BUSTER_CHECK_NONE;
+                    reader->query_types[i] = 0;
+                    reader->ignored[i] = true;
+                }
+                else
+                {
+                    check_input_invalid_initializer(reader, declaration, i);
+                }
             }
             else
             {
