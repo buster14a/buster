@@ -322,6 +322,16 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   place in a block of the check's 64 bytes) and as the text's last bytes; a
   `??` that starts none, and every such unit where they are not replaced, is
   compiled. The check with pairs across a block's end missed fails it.
+- **Line comments.** The lexer's blocks take a line comment as a mask
+  (#3743); a comment of 0 to 139 bytes, starting at its line's byte
+  `k * 7 % 64`, so that its start and end fall at every place in a block, in
+  each shape the mask must leave to the events: a splice (a backslash before
+  the newline, or before a carriage return and the newline) carries it on to
+  the next line, a `/*` in it opens nothing (`//*` too), a `*/` in it closes
+  nothing, a carriage return before its newline; in `#define`'s line, plain,
+  spliced and with a `/*`; as the text's last bytes with no newline. `run`
+  must give what clang gives, and a backslash with a space before its
+  newline must leave the unit (`a backslash and its newline apart`).
 - **Windows.** Every such object is compiled again with the front's windows at
   {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
   segment) and must be the same bytes: the generator may not depend on where

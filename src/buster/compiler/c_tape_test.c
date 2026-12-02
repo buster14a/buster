@@ -2016,6 +2016,105 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             ok = ok && passed;
         }
     }
+    // Line comments, a mask of the lexer's blocks (#3743): comments of 0 to 139 bytes from one place in their line, so
+    // that a comment's end (and a splice's backslash, and the space before its newline) falls at every place in a
+    // block of 64 bytes, then one of 37 bytes from each of 64 places; what a comment's bytes may hold keeps the way of
+    // the events: a splice carries it on to the next line, a `/*` in it opens nothing, a `*/` in it closes nothing, a
+    // carriage return ends no line, the text's end ends it; a backslash with a space before its newline is clang's
+    // splice, which the path leaves. In a directive's line too.
+    for (uint32_t step = 0; step < 140u + 64u && started && ok; step += 1)
+    {
+        const uint32_t k = step < 140u ? step : 37u;
+        const int indent = step < 140u ? 0 : (int)(step - 140u);
+        // (A Doxygen command, quotes, a `#`, a slash, bytes past ASCII: none of them is an event inside a comment.)
+        static const char pad_bytes[] = "\\brief a 'quoted\" #x @`$ x/y \xc3\xa9 ";
+        static const struct
+        {
+            const char* opening;  // the comment's first bytes, after `long y = x; `
+            const char* closing;  // after the comment's `k` bytes, before its line's newline
+            const char* after;    // the lines after it, before `return y;`
+            int64_t added;        // what run adds to its argument
+        } shapes[] = {
+            { "//", "", "    y += 1;\n", 1 },
+            { "//", " \\", "    y += 1;\n", 0 },
+            { "//", "\\\r", "    y += 1;\n", 0 },
+            { "//", " /* opens nothing", "    y += 1;\n    // nor does */ close\n", 1 },
+            { "//*", "", "    y += 1;\n    // */\n", 1 },
+            { "///", " */ closes nothing", "    y += 1;\n", 1 },
+            { "//", "\r", "    y += 1;\r\n", 1 },
+            { "/* a // in a block comment", " */ y += 1;", "", 1 },
+        };
+        static const struct
+        {
+            const char* closing;  // after the comment's `k` bytes, in `#define ADD 1 //`'s line
+            const char* after;    // the line after it
+        } directives[] = {
+            { "", "" },
+            { " \\", " + 10\n" },
+            { " /* in a directive's comment", "" },
+        };
+        char pad[160];
+        for (uint32_t i = 0; i < k; i += 1)
+        {
+            pad[i] = pad_bytes[i % (sizeof(pad_bytes) - 1u)];
+        }
+        // (Not a backslash last: the shapes say where a splice is.)
+        if (k != 0 && pad[k - 1u] == '\\')
+        {
+            pad[k - 1u] = ' ';
+        }
+        pad[k] = 0;
+        const uint32_t shape_count = (uint32_t)(sizeof(shapes) / sizeof(shapes[0]));
+        const uint32_t directive_count = (uint32_t)(sizeof(directives) / sizeof(directives[0]));
+        for (uint32_t s = 0; s < shape_count + directive_count + 2u && ok; s += 1)
+        {
+            char text[1024];
+            int length = 0;
+            int64_t expected = 6;
+            const char* reason = NULL;
+            if (s < shape_count)
+            {
+                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; %s%s%s\n%s    return y;\n}\n", indent, "", shapes[s].opening, pad, shapes[s].closing, shapes[s].after);
+                expected = 5 + shapes[s].added;
+            }
+            else if (s < shape_count + directive_count)
+            {
+                length = snprintf(text, sizeof(text), "%*s#define ADD 1 //%s%s\n%slong run(long x)\n{\n    return x + ADD;\n}\n", indent, "", pad, directives[s - shape_count].closing, directives[s - shape_count].after);
+            }
+            else if (s == shape_count + directive_count)
+            {
+                // At the text's end, with no newline after it.
+                length = snprintf(text, sizeof(text), "long run(long x)\n{\n    return x + 1;\n}\n%*s//%s", indent, "", pad);
+            }
+            else
+            {
+                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; //%s \\ \n    y += 1;\n    return y;\n}\n", indent, "", pad);
+                reason = "a backslash and its newline apart";
+            }
+            const char* bail = NULL;
+            const bool written = tape_test_write(paths.source, text, (uint64_t)length);
+            int status = -1;
+            uint64_t size = 0;
+            uint8_t* object = NULL;
+            if (written && reason != NULL)
+            {
+                status = tape_test_compile(&paths, 0, 0, &bail);
+            }
+            else if (written)
+            {
+                // (At the windows' sizes too: a call whose budget ends inside a comment settles it first.)
+                object = tape_test_objects(&paths, "a line comment", &size);
+                status = object != NULL ? 0 : 1;
+            }
+            const bool passed = reason != NULL ? status == 1 && bail != NULL && strcmp(bail, reason) == 0 : object != NULL && tape_test_call(object, size, "a line comment", 5, expected);
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: a line comment of %u bytes %d into its line, its shape %u: the path answered %d (%s)\n", k, indent, s, status, bail != NULL ? bail : "no reason");
+            }
+            free(object);
+            ok = ok && passed;
+        }
+    }
     uint32_t generated = 0;
     if (ok)
     {

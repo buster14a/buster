@@ -119,8 +119,9 @@ into its first 16 ([why](#the-identifier-tables-hash-and-growth-3743)).
 
 - **The block lexer.** 64 bytes a step in AVX-512: a byte's class by one `vpermi2b`, then masks for words, numbers,
   punctuators (two- and three-byte operators by shifted compares, their kinds by `vpermb` tables), comments (the
-  opens taken from the closes, one subtraction, where a block's comments open and close in turn) and a line's first
-  token (a carry). The kinds of a block's tokens are one
+  opens taken from the closes, one subtraction, where a block's comments open and close in turn; a line comment from
+  its line's first `//` to its newline, two more, [below](#line-comments-a-mask-3743)) and a line's first token (a
+  carry). The kinds of a block's tokens are one
   `vpcompressb`. What masks cannot say (a literal, a number with a point or an exponent, a line splice, a `#`) is an
   *event*: the block is cut there and scalar code takes the one token. Whole blocks inside a comment cost a compare.
 - **Names** are looked up from the masks' starts and ends against the slot pairs.
@@ -627,6 +628,26 @@ for 19.1 M. `sqlite3.c` runs 0.2 M fewer instructions (-0.12%: its long names' l
 lexer's loop where it lies within them; a form whose fold took two 16-byte loads in place of the extract ran the same
 cycles and 1 M more instructions.
 
+**The growth by blocks.** Each of RAD's small units grows the table three times, moving 34,401 names, and
+`raddbg_main.c` four times, 73,722. A growth took some 45 cycles a moved name (by `rdtsc` around its loop: 1.1 M ticks
+of the three in a small unit, and as much again populating and clearing its pages): a branch on each old slot's id
+mispredicted on a third of the slots, and each insertion waited on its name's hash, whose bytes 16 to 31 are a load
+at the name's text. Now the old table goes 16 slots at a time: their ids by one gather, the hashes of the names among
+them, whose loads wait on nothing before them, then their insertions in the old order, so that the table is the one
+insertions one at a time would make, with the pair's first slot or its second taken without a branch. The units'
+mispredictions fall by 21 K to 42 K and their user cycles by 0.2% to 0.7% over eight placements, the five by 0.3%
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lines-3743-2026-12-01)).
+
+**Names' slots fetched ahead.** In a unit of headers the table is 2 to 4 MB, past the second-level cache, and a
+lookup's pair of slots is at a hashed place: the load of its first slot's length was 7% of the lexer's samples in
+`metagen_main.c`. The lexer's loop over a call's names now makes each name's hash eight names before its lookup and
+fetches its pair then (`_mm_prefetch`); the hash is kept whole and masked at the lookup, since the table may grow in
+the loop. Over eight placements the five units take 1.0% fewer user cycles (each of them 0.8% to 1.3%) and
+`sqlite3.c` 0.9% fewer, for 4.8 M to 33 M more instructions: 7.0 M more of `sqlite3.c`'s 163.4 M (+4.3%), each name's
+hash made apart from its lookup with the prefetch's address. A block of sixteen hashes, then sixteen lookups, took
+nothing off: the two loops' ends mispredicted, 20 K to 100 K a unit. With the growth by blocks the five take 1.3%
+fewer user cycles.
+
 ### Static rows' entries written in runs (#3743)
 
 Zydis, a quarter of `raddbg_main.c`, is mostly tables: rows of a struct of bit-fields, `{ ZYDIS_MNEMONIC_V4FMADDPS
@@ -666,6 +687,45 @@ A unit of Zydis alone takes 85.5 M user cycles for 92.4 M and 401 M instructions
 such rows, and their instructions are the same within 0.05%; `sqlite3.c` runs 0.19 M more (+0.11%): the run is asked
 first of its 2,910 entries in structs, most of them pointers and strings that it leaves. An entry the run writes
 costs some 120 instructions and 20 cycles less than the walk's: the walk's many instructions ran at a high rate.
+
+### Line comments a mask (#3743)
+
+Each of the RAD Debugger's units includes `<immintrin.h>`: 138 of clang's headers, 3.1 MB, of
+which 1.13 MB are comments, most of them Doxygen lines (`/// \brief ...`). The block lexer took a block comment as a
+mask but a line comment as an event: the block was cut at its `//`, a scalar scan found the newline, and the next
+block started there, a block and a scan for each line. A unit of 10,000 such comments in a system header (1.49 MB)
+took 4.87 M user cycles more than an empty one on the 9700X, 3.3 cycles a byte of comment. Now a line comment is a
+mask too. A line's events are its `//`s outside the block comments and its end (its newline, or the text's end); the
+first in each line is found by one subtraction from the lines' starts (`events & ~(events - starts)`), and the
+comments' bytes, from each first `//` to its line's end, by a second (`(ends - firsts) & ~ends`). A comment that
+reaches the block's end is carried into the next block as a `//` at its first byte. Inside a comment a quote, a `#`, a
+byte past ASCII or a backslash is no event. Where a comment's bytes would change what the events do, the `//` is an
+event as before: a `/*` in it (the block comments' mask was made without the line comments, and opens one there), a
+backslash whose next byte other than white space is a newline (a splice carries the comment on; with white space
+between, the path leaves the unit), or one the block's end may hide. A comment carried from the last block is then
+passed by the scalar scan and the block taken again from its newline, as an irregular block comment is; so is a call
+whose budget ends inside one. A `*/` in a line comment is a close outside a comment to the block comments' mask, which
+takes that block the slow way as before. The same unit takes 1.88 M user cycles more than an empty one now, 1.3 cycles
+a byte, and 9.7 M instructions where it took 20.3 M. `test-tape` writes line comments of every length up to 139 bytes
+and from every place in a block, in each of the shapes the mask leaves to the events.
+
+On the 9700X, against `main` before it (6297a6f08), every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lines-3743-2026-12-01)):
+
+| unit | user cycles, eight placements, before | after | | instructions, before | after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 52.13 M | 50.74 M | -2.7% | 149.4 M | 146.2 M |
+| `raddbg_server_main.c` | 59.54 M | 58.20 M | -2.3% | 169.0 M | 165.9 M |
+| `radbin_main.c` | 94.67 M | 93.41 M | -1.3% | 290.3 M | 287.6 M |
+| `lnk.c` | 112.47 M | 111.29 M | -1.0% | 319.2 M | 317.0 M |
+| `raddbg_main.c` | 333.80 M | 332.87 M | -0.3% | 1,225.5 M | 1,230.5 M |
+| the five | 652.61 M | 646.50 M | -0.9% | | |
+| `sqlite3.c` | 68.63 M | 68.98 M | +0.5% | 163.4 M | 165.3 M |
+
+`sqlite3.c` has no line comment outside its block comments and strings: its 1.9 M more instructions are the mask's
+test in each block, some 13 instructions a block, and its cycles over the eight placements are within their spread
+(68.50 to 69.73 M after, 67.90 to 68.87 M before). `raddbg_main.c`'s 5 M more are its blocks' tests too, where Zydis's
+11.9 MB has few comments.
 
 ## Debug information (#3743)
 
