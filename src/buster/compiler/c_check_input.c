@@ -4163,6 +4163,30 @@ static void check_input_rejected_array_types(CheckInputReader* reader, const uin
     }
 }
 
+// Whether the statement whose root is `token` is a null statement: its `;` alone, its subtree's first token (`limits`, as
+// check_input_diagnostic_recover has them before its scan) its own.
+static bool check_input_null_statement(const Parser* parser, const uint32_t* limits, uint32_t token)
+{
+    return parser->tokens.kinds[token] == PARSE_KIND_SEMI && parser->tree.roles[token] == PARSE_ROLE_TERMINATOR && limits[token] == token;
+}
+
+// Whether the statement whose root is `token` is an expression statement, which clang's parser drops where its expression
+// fails: a `;` of an expression, none of its children a declaration's specifier, a return's, a goto's or a tag's
+// (`limits` as above).
+static bool check_input_expression_statement(const Parser* parser, const uint32_t* limits, uint32_t token)
+{
+    bool expression = parser->tokens.kinds[token] == PARSE_KIND_SEMI && parser->tree.roles[token] == PARSE_ROLE_TERMINATOR && limits[token] < token;
+    for (uint32_t at = limits[token]; expression && at < token; at += 1)
+    {
+        const uint8_t role = parser->tree.roles[at];
+        const uint8_t kind = parser->tokens.kinds[at];
+        expression = parser->tree.parents[at] != token || (role != PARSE_ROLE_SPECIFIER && role != PARSE_ROLE_RETURN && kind != PARSE_KIND_GOTO &&
+                                                           kind != PARSE_KIND_STRUCT && kind != PARSE_KIND_ENUM && kind != PARSE_KIND_STATIC_ASSERT &&
+                                                           kind != PARSE_KIND_ATTRIBUTE && kind != PARSE_KIND_L_SQUARE);
+    }
+    return expression;
+}
+
 // Missing ordinary names are found by the binding handoff after the whole ordered declaration walk has completed.
 // That state can check every expression that doesn't contain a missing name without inventing a value for it, as
 // clang's RecoveryExpr does: it suppresses the diagnostics of the operators, calls and statements that contain the name,
@@ -4235,12 +4259,31 @@ static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolv
                 const uint32_t close = parser->tree.parents[token + 1];
                 const bool statement = parser->tree.roles[token] == PARSE_ROLE_OPEN_GROUP && parser->tree.roles[token + 1] == PARSE_ROLE_OPEN_BLOCK &&
                                        close < count && close > token + 1 && parser->tree.roles[close] == PARSE_ROLE_CLOSE_BLOCK;
-                // Its value's statement: the block's last child, the first token from its `}` back whose parent it is.
+                // Its value's statement: the block's last child, the first token from its `}` back whose parent it is,
+                // and before trailing null statements the last one that isn't one (#1844). Those keep no dropped
+                // statement before them, which makes clang's expression invalid, its report its holder's
+                // (`({ undeclared; ; })`), while a kept statement's value is still the null statement's void (`({ x; ; })`).
                 uint32_t last = statement ? close : count;
                 for (uint32_t at = close; statement && last == close && at-- > token + 2;)
                 {
                     last = parser->tree.parents[at] == close ? at : last;
                 }
+                uint32_t valued = last;
+                bool trailing = valued < close && check_input_null_statement(parser, limits, valued);
+                while (trailing)
+                {
+                    uint32_t previous = valued;
+                    for (uint32_t at = valued; previous == valued && at-- > token + 2;)
+                    {
+                        previous = parser->tree.parents[at] == close ? at : previous;
+                    }
+                    const bool found = previous != valued;
+                    // (A block of null statements alone keeps its last.)
+                    valued = found ? previous : last;
+                    trailing = found && check_input_null_statement(parser, limits, previous);
+                }
+                // (Only an expression statement's: a label, a block or a declaration clang keeps whatever their own.)
+                last = check_input_expression_statement(parser, limits, valued) ? valued : last;
                 const uint32_t value = last < close ? limits[last] : count;
                 if (value < close && value > token + 2)
                 {

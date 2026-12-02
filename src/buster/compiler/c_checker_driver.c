@@ -9026,24 +9026,41 @@ static bool check_driver_statement_expression_kept(const Parser* parser, const u
         last = parser->tree.parents[last];
     }
     const uint32_t open = member ? check_driver_subtree_start(parser, 0, block) : count;
-    bool result = false;
-    if (member && last == root)
+    // Its last statement that isn't a null statement: clang keeps the null statements after a dropped one, which make the
+    // expression invalid (`({ undeclared; ; })`), while they are its value's statement after a kept one (`({ x; ; })` is
+    // void).
+    uint32_t valued = last;
+    bool trailing = false;
+    for (uint32_t steps = 0; member && valued > open + 1 && valued < count && parser->tokens.kinds[valued] == PARSE_KIND_SEMI &&
+         check_driver_subtree_start(parser, 0, valued) == valued && steps < count; steps += 1)
     {
-        result = labelled || !check_driver_statement_expression_kept_before(parser, dropped, block, open, root);
+        uint32_t previous = valued - 1;
+        for (uint32_t climbs = 0; previous > open && parser->tree.parents[previous] != block && climbs < count; climbs += 1)
+        {
+            previous = parser->tree.parents[previous];
+        }
+        const bool found = previous > open && previous < valued && parser->tree.parents[previous] == block;
+        trailing |= found;
+        valued = found ? previous : count;
+    }
+    valued = valued < count ? valued : last;
+    bool result = false;
+    if (member && valued == root)
+    {
+        result = labelled || (!trailing && !check_driver_statement_expression_kept_before(parser, dropped, block, open, root));
         *void_value = result;
     }
-    else if (member && last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR && dropped[last] == 0)
-    {
-        const uint32_t first = check_driver_subtree_start(parser, 0, last);
-        const uint8_t kind = parser->tokens.kinds[first];
-        result = first < last && (kind == PARSE_KIND_NUMBER || kind == PARSE_KIND_STRING || kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_STAR ||
-                                  (kind == PARSE_KIND_IDENTIFIER && !check_input_declaration_after(parser, first)));
-    }
-    else if (member && last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR && dropped[last] != 0)
+    else if (member && valued < count && parser->tree.roles[valued] == PARSE_ROLE_TERMINATOR && dropped[valued] != 0)
     {
         // A last statement clang drops too, which leaves the expression void (`({ undeclared; missing; })`) where no
-        // statement before it is kept, as above.
-        result = !check_driver_statement_expression_kept_before(parser, dropped, block, open, last);
+        // statement is kept, before it or after it, as above.
+        result = !trailing && !check_driver_statement_expression_kept_before(parser, dropped, block, open, valued);
+    }
+    else if (member && valued < count)
+    {
+        // A kept last statement, whose value the expression's is, or void where it isn't an expression statement's or null
+        // statements follow it (`({ undeclared; x; ; })`, `({ undeclared; {} })`), as the view reads it.
+        result = true;
     }
     return result;
 }
