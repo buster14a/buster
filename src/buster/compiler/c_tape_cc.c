@@ -32,6 +32,7 @@
 #define BUSTER_TAPE_PARAMS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_UNDO_MAX (UINT32_C(1) << 18)
 #define BUSTER_TAPE_LABELS_MAX (UINT32_C(1) << 14)
+_Static_assert(BUSTER_TAPE_LABELS_MAX - 1u <= UINT16_MAX, "a label index fits in 16 bits");
 #define BUSTER_TAPE_LABEL_REFS_MAX (UINT32_C(1) << 14)
 #define BUSTER_TAPE_CASES_MAX (UINT32_C(1) << 20)
 #define BUSTER_TAPE_REPLAY_MAX (UINT32_C(1) << 20)
@@ -82,7 +83,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->undo_capacity = BUSTER_TAPE_UNDO_MAX;
     cc->controls = (TapeControl*)tape_arena_span(arena, BUSTER_TAPE_CONTROL_STACK * sizeof(TapeControl));
     cc->labels = (TapeLabel*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_LABELS_MAX * sizeof(TapeLabel));
-    cc->label_capacity = BUSTER_TAPE_LABELS_MAX;
+    cc->label_indices = (uint16_t*)tape_arena_span(arena, (uint64_t)cc->ident_capacity * sizeof(uint16_t));
     cc->label_refs = (TapeLabelRef*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_LABEL_REFS_MAX * sizeof(TapeLabelRef));
     cc->label_ref_capacity = BUSTER_TAPE_LABEL_REFS_MAX;
     cc->cases = (TapeCase*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_CASES_MAX * sizeof(TapeCase));
@@ -98,7 +99,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->replay_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
     cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
     bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
-              cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
+              cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_indices != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
               cc->f80_values != NULL;
 #if BUSTER_TAPE_DWARF
     _Static_assert(BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_PARAM_NAMES && BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_DECLARATOR_PARAMS, "a place for each parameter's name");
@@ -3588,29 +3589,26 @@ static TapeControl* tape_cc_control_find(TapeCC* cc, bool loop_only)
 
 static TapeLabel* tape_cc_label(TapeCC* cc, uint32_t ident)
 {
-    TapeLabel* found = NULL;
-    for (uint32_t i = 0; i < cc->label_count && found == NULL; i += 1)
+    // Resetting the count at each function invalidates the old indices: only a live record with the same name is a hit.
+    const uint32_t count = cc->label_count;
+    uint32_t index = cc->label_indices[ident];
+    TapeLabel* const labels = cc->labels;
+    if (index >= count || labels[index].ident != ident)
     {
-        if (cc->labels[i].ident == ident)
-        {
-            found = cc->labels + i;
-        }
-    }
-    if (found == NULL)
-    {
-        if (cc->label_count >= cc->label_capacity)
+        if (count >= BUSTER_TAPE_LABELS_MAX)
         {
             tape_cc_bail(cc, "a function with too many labels for the path");
-            found = cc->labels;
+            index = 0;
         }
         else
         {
-            found = cc->labels + cc->label_count;
-            cc->label_count += 1;
-            *found = (TapeLabel){ .ident = ident };
+            index = count;
+            labels[index] = (TapeLabel){ .ident = ident };
+            cc->label_indices[ident] = (uint16_t)index;
+            cc->label_count = count + 1u;
         }
     }
-    return found;
+    return labels + index;
 }
 
 // return, with its expression if any: the value where the ABI wants it, then the frame's end.

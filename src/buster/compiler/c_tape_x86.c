@@ -588,8 +588,8 @@ struct TapeCC
     uint32_t control_count;
 
     TapeLabel* labels;
+    uint16_t* label_indices;   // identifier -> candidate index in this function's labels
     uint32_t label_count;
-    uint32_t label_capacity;
     TapeLabelRef* label_refs;
     uint32_t label_ref_count;
     uint32_t label_ref_capacity;
