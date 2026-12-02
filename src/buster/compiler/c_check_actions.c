@@ -322,6 +322,9 @@ typedef enum CheckDiagnostic
     // attributed type ...", at the member's expression, or at an assignment to it "cannot assign to 'B::p' ...", worded
     // with its two notes by c_check_semantic_diagnostic.c (check_graph_counted_uses).
     CHECK_DIAG_COUNTED_INCOMPLETE,
+    // The vector result disagrees with the condition's shape. The diagnostic operand carries the result type.
+    CHECK_DIAG_VECTOR_CONDITIONAL_RESULT,
+    CHECK_DIAG_VECTOR_CONDITIONAL_SPLAT,
     CHECK_DIAG_RECOVERED_MEMBER,
 } CheckDiagnostic;
 

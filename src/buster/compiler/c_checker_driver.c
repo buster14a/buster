@@ -83,6 +83,8 @@ static const char* check_driver_action_message(CheckDiagnostic diagnostic)
         case CHECK_DIAG_LVALUE_REQUIRED: result = "lvalue required"; break;
         case CHECK_DIAG_MODIFIABLE_REQUIRED: result = "modifiable lvalue required"; break;
         case CHECK_DIAG_INCOMPATIBLE: result = "incompatible operand or conversion types"; break;
+        case CHECK_DIAG_VECTOR_CONDITIONAL_RESULT: result = "incompatible vector condition and result shapes"; break;
+        case CHECK_DIAG_VECTOR_CONDITIONAL_SPLAT: result = "implicit scalar to vector conversion would cause truncation"; break;
         case CHECK_DIAG_INCOMPLETE: result = "incomplete type is not permitted here"; break;
         case CHECK_DIAG_BIT_FIELD: result = "invalid use of a bit-field"; break;
         case CHECK_DIAG_REGISTER_ADDRESS: result = "address of register variable requested"; break;

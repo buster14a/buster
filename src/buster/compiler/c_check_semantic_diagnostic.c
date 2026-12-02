@@ -2363,6 +2363,24 @@ static TypeId check_semantic_operand_value_type(const TypeTable* types, const Ch
     return converted != 0 ? converted : check_semantic_value_type(types, type, true);
 }
 
+// A vector converted to its value has lost top-level qualifiers. Retain the first
+// typedef in its spelling chain that does not reintroduce them.
+static uint32_t check_semantic_vector_value_spelling(const Parser* parser, const CheckInput* input, TypeId type, uint32_t spelling)
+{
+    uint32_t written = 0;
+    uint32_t name = check_input_sugar_declaration(input, parser, spelling, &written);
+    for (uint32_t step = 0; name != 0 && name < input->token_count && step < 64; step += 1)
+    {
+        const TypeId declared = input->declared_types != NULL ? input->declared_types[name] : 0;
+        if ((type_qualifiers(declared) & ~type_qualifiers(type)) == 0)
+        {
+            break;
+        }
+        name = check_driver_warning_typedef_base(parser, input, name, NULL);
+    }
+    return name;
+}
+
 // clang's note at a called function's parameter (#1447, its "passing argument to parameter 'x' here"), where the callee is a
 // function's name: at the `argument`-th parameter's name in the declaration the name finds, or just past an unnamed one,
 // as clang places an abstract declarator's parameter.
@@ -2603,6 +2621,42 @@ static uint32_t check_semantic_conditional_question(const Parser* parser, uint32
     }
     return question < parser->tokens.count && parser->tree.roles[question] == PARSE_ROLE_OPEN_TERNARY &&
            parser->tree.parents[question] == token ? question : token;
+}
+
+// A mismatched vector conditional names the result already selected by the action. A vector synthesized from
+// scalar arms has only its element description. Equal vector arms with different typedefs use their common type.
+static String8 check_semantic_conditional_vector_result(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
+                                                        const TypeTable* types, CheckWarningSpelling* spell, Arena* scratch, uint32_t node, TypeId result_type)
+{
+    const CheckGraph* graph = &input->graph;
+    const uint32_t first = graph->operand1[node];
+    const uint32_t second = graph->operand2[node];
+    const TypeId original_left = check_stream_type(stream, first);
+    const TypeId original_right = check_stream_type(stream, second);
+    const TypeId left = check_semantic_operand_value_type(types, stream, node, 1, original_left);
+    const TypeId right = check_semantic_operand_value_type(types, stream, node, 2, original_right);
+    String8 result = { 0 };
+    if (!check_vector_type(types, left) && !check_vector_type(types, right))
+    {
+        const String8 element = check_driver_warning_type(parser, pp, input, types, spell, scratch, check_vector_element(types, result_type), 0);
+        const char* text = element.length != 0 ? check_warning_text(scratch, "(vector of %u %.*s values)", check_vector_count(types, result_type),
+                                                                     (int)element.length, element.pointer) : NULL;
+        result = text != NULL ? (String8){ .pointer = (char*)text, .length = strlen(text) } : (String8){ 0 };
+    }
+    else
+    {
+        const uint32_t left_spelling = check_semantic_operator_spelling(parser, input, stream, types, first);
+        const uint32_t right_spelling = check_semantic_operator_spelling(parser, input, stream, types, second);
+        const uint32_t left_name = left != original_left ? check_semantic_vector_value_spelling(parser, input, left, left_spelling) : left_spelling;
+        const uint32_t right_name = right != original_right ? check_semantic_vector_value_spelling(parser, input, right, right_spelling) : right_spelling;
+        uint32_t written = 0;
+        const uint32_t left_declaration = check_input_sugar_declaration(input, parser, left_name, &written);
+        const uint32_t right_declaration = check_input_sugar_declaration(input, parser, right_name, &written);
+        const bool different_aliases = left == right && left_declaration != right_declaration;
+        const uint32_t spelling = different_aliases ? 0 : result_type == left ? left_name : right_name;
+        result = check_driver_warning_type(parser, pp, input, types, spell, scratch, result_type, spelling);
+    }
+    return result;
 }
 
 // Find the first written declaration of this tag identity in the diagnostic pass's shared spelling table.
@@ -3513,11 +3567,50 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
             *location = check_semantic_condition_keyword(parser, graph->tokens[node]);
             check_semantic_range(parser, pp, graph->tokens[operand], true);
         }
+        else if (report->diagnostic == CHECK_DIAG_VECTOR_CONDITIONAL_SPLAT && graph->operand1[node] < stream->count &&
+                 graph->operand2[node] < stream->count)
+        {
+            const uint32_t first = graph->operand1[node];
+            const uint32_t second = graph->operand2[node];
+            const TypeId left_type = check_semantic_operand_value_type(types, stream, node, 1, check_stream_type(stream, first));
+            const TypeId right_type = check_semantic_operand_value_type(types, stream, node, 2, check_stream_type(stream, second));
+            const bool left_vector = check_vector_type(types, left_type);
+            const uint32_t vector_node = left_vector ? first : second;
+            const uint32_t scalar_node = left_vector ? second : first;
+            const String8 vector = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, left_vector ? left_type : right_type,
+                                                             vector_node, check_semantic_operator_spelling(parser, input, stream, types, vector_node));
+            const String8 scalar = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, left_vector ? right_type : left_type,
+                                                             scalar_node, check_semantic_operator_spelling(parser, input, stream, types, scalar_node));
+            result = vector.length != 0 && scalar.length != 0 ?
+                     check_warning_text(scratch, "cannot convert between scalar type %.*s and vector type %.*s as implicit conversion would cause truncation",
+                                        (int)scalar.length, scalar.pointer, (int)vector.length, vector.pointer) : NULL;
+            *location = check_semantic_conditional_question(parser, graph->tokens[node]);
+        }
+        else if (report->diagnostic == CHECK_DIAG_VECTOR_CONDITIONAL_RESULT && operand_type != 0 && node < stream->count &&
+                 graph->operand1[node] < stream->count && graph->operand2[node] < stream->count)
+        {
+            const TypeId vector_result = stream->diagnostic_operands[node];
+            const uint32_t written = check_semantic_operator_spelling(parser, input, stream, types, operand);
+            const uint32_t spelling = operand_value_type != operand_type ? check_semantic_vector_value_spelling(parser, input, operand_value_type, written) : written;
+            const String8 condition = check_driver_warning_type(parser, pp, input, types, spell, scratch, operand_value_type, spelling);
+            const String8 vector = check_semantic_conditional_vector_result(parser, pp, input, stream, types, spell, scratch, node, vector_result);
+            const char* mismatch = check_vector_count(types, operand_value_type) != check_vector_count(types, vector_result) ?
+                                   "do not have the same number of elements" : "do not have elements of the same size";
+            result = condition.length != 0 && vector.length != 0 ? check_warning_text(scratch, "vector condition type %.*s and result type %.*s %s",
+                            (int)condition.length, condition.pointer, (int)vector.length, vector.pointer, mismatch) : NULL;
+            *location = check_semantic_conditional_question(parser, graph->tokens[node]);
+        }
         else if (report->diagnostic == CHECK_DIAG_SCALAR_REQUIRED && op == CHECK_OP_CONDITIONAL && operand_type != 0)
         {
+            const bool vector = check_action_kind(types, operand_value_type) == BUSTER_TYPE_KIND_EXT_VECTOR &&
+                                !check_action_is_integer(types, check_vector_element(types, operand_value_type));
+            const uint32_t written = check_semantic_operator_spelling(parser, input, stream, types, operand);
+            const uint32_t spelling = vector && operand_value_type != operand_type ?
+                                      check_semantic_vector_value_spelling(parser, input, operand_value_type, written) : written;
             const String8 type = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, operand_value_type, operand,
-                                                           check_semantic_operator_spelling(parser, input, stream, types, operand));
-            result = type.length != 0 ? check_warning_text(scratch, "used type %.*s where arithmetic or pointer type is required", (int)type.length, type.pointer) : NULL;
+                                                           spelling);
+            result = type.length != 0 ? check_warning_text(scratch, "used type %.*s where %s", (int)type.length, type.pointer,
+                                           vector ? "floating point type is not allowed" : "arithmetic or pointer type is required") : NULL;
             *location = check_semantic_conditional_question(parser, graph->tokens[node]);
             check_semantic_range(parser, pp, graph->tokens[operand], true);
         }

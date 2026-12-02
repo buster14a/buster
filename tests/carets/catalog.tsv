@@ -47,6 +47,10 @@ unevaluated-escape-ranges-object	unevaluated-escape-ranges.c	-	-std=gnu17 -c -o 
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found
 ranges-include-angled	ranges-include-angled.c	-	-E -o /dev/null	an angled header name not found, under -E
 ranges-assignments	ranges-assignments.c	-	-fsyntax-only	the expression assigned to, a register variable's operand, a conversion's source
+ranges-vector-conditional	ranges-vector-conditional.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	vector conditions, result shapes and truncating scalar splats
+ranges-vector-conditional-no-carets	ranges-vector-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional types with carets disabled
+ranges-vector-conditional-object	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional diagnostics and later errors in object mode
+ranges-vector-conditional-valid	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible mask, vector and scalar conditions
 ranges-members	ranges-members.c	-	-fsyntax-only	an unknown attribute's name with its scope, a member access's base and name
 ranges-members-c23	ranges-members.c	-	-fsyntax-only -std=gnu23	the same in C23, whose '::' is one token
 # Fix-it insertions, replacements and removals, including independent hints on attached notes.
