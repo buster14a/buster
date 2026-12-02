@@ -10,23 +10,17 @@ int accepted(struct Record value)
 }
 #else
 #define MISSING absent
-int first = 1, file_bound[(record).MISSING], discarded[missing_discarded];
+int first = 1, file_bound[(record).MISSING], bare, initialized = 4;
 int file_size = sizeof file_bound;
+int sibling_sizes = sizeof bare + sizeof initialized;
+int member_first[record.absent], missing_second[missing_bound], discarded[missing_discarded];
 int next_declaration = missing_at_file_scope;
-
-int local_typedef(void)
-{
-    typedef int Element[record.absent];
-    Element retained;
-    _Static_assert(sizeof retained == sizeof(int), "");
-    return missing_after_typedef;
-}
 
 int inline_record(void)
 {
     struct Container { struct Record nested; } container;
-    struct Element { int value; } retained[container.nested.absent];
+    struct Element { int value; } retained[container.nested.absent], same_group = {1};
     struct Element later = {0};
-    return retained[0].value + later.value + missing_after_tag;
+    return retained[0].value + same_group.value + later.value + missing_after_tag;
 }
 #endif

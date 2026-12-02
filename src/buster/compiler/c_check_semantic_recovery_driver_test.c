@@ -1366,9 +1366,8 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         // too; and a failure before a bound's undeclared name, both in source order.
         "struct S { int a; } s; int a[s.b];\n",
         "struct S { int a; } s; typedef int A[s.b];\n",
-        "struct S { int a; } s; int first = 1, a[s.b]; int fixed = sizeof a; int later = unavailable;\n",
-        "int f(void) { struct S { int a; } s; typedef int A[s.b]; A a;\n"
-        "_Static_assert(sizeof a == sizeof(int), \"\"); return unavailable; }\n",
+        "struct S { int a; } s; int first = 1, a[s.b], bare, initialized = 4;\n"
+        "int fixed = sizeof a + sizeof bare + sizeof initialized; int later = unavailable;\n",
         "int f(void) { struct S { int a; } s; struct T { int a; } t[s.b];\n"
         "struct T after = {0}; return t[0].a + after.a + unavailable; }\n",
         "int p; int a[p->x];\n",

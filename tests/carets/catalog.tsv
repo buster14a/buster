@@ -116,7 +116,7 @@ fixits-directives-gnu90	fixits-directives.c	-	-std=gnu90 -E -o /dev/null	GNU C90
 fixits-unicode-names	fixits-unicode-names.c	-	-std=gnu23 -E -o /dev/null	named escape corrections own canonical note text and editable argument ranges
 fixits-unicode-offsets	fixits-unicode-offsets.c	-	-std=gnu23 -fsyntax-only	unevaluated strings retain named escape note ranges and repairs
 invalid-member-bound-syntax	invalid-member-bound.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	uninitialized array bounds retain member base ranges and later diagnostics
-invalid-member-bound-object	invalid-member-bound.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	array typedef and inline tag recovery through the object driver
+invalid-member-bound-object	invalid-member-bound.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	array declarations and inline tag recovery through the object driver
 invalid-member-bound-valid	invalid-member-bound.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	known fields still produce the ordinary variable array type
 ranges-extra-warnings	ranges-extra-warnings.c	-	-fsyntax-only	unused operands, array bounds and returned local ranges
 discarded-array-bounds	discarded-array-bounds.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	discarded declarators retain array bound diagnostics in source order

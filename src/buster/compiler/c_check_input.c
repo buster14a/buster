@@ -2093,6 +2093,14 @@ struct CheckInputSpecifierJob
 // At a continuation comma (never a declaration's name), the specifiers' base is their placeholder, not a real type that is
 // one of its markers too (#1844, check_input_declaration).
 #define BUSTER_CHECK_DECLARATION_PLACEHOLDER_GROUP 0x80u
+
+enum
+{
+    CHECK_DECLARATOR_RECOVERY_NONE,
+    CHECK_DECLARATOR_RECOVERY_TYPE,
+    CHECK_DECLARATOR_RECOVERY_OBJECT,
+};
+
 typedef struct CheckConstexprValue CheckConstexprValue;
 struct CheckConstexprValue
 {
@@ -2469,16 +2477,17 @@ struct CheckInputReader
     bool declarator_identifier_list;
     // Whether the next declarator run may recover its type's errors (#1447: a declaration's own declarator,
     // check_input_declaration), and whether the last complete one did, its declaration invalid (check_input_invalid_declare).
-    bool declarator_recover;
+    uint8_t declarator_recover;
     // Whether the next declarator run's base is its specifiers' __auto_type or C23 auto placeholder, as
     // CheckInputReader.specifier_placeholder has it (#1844), as against a real type that is one of its markers too (a
     // typedef's or a typeof's `restrict int`), whose attributes are a type's (CheckDeclaratorFrame.placeholder).
     uint8_t declarator_placeholder;
-    // The last declarator's bound recovered a lookup failure (#1447), including a named record member.
+    // Whether the last declarator's bound recovered undeclared names that no correction took (#1447,
+    // check_input_declarator_recover_names), and which specifier recovered names. Zero means no specifier did.
     bool declarator_names;
-    bool declarator_bound_member;
-    // Which specifier recovered names. Zero means no specifier did.
     uint8_t specifier_names;
+    // Whether the last declarator's recovered lookup failures included a missing record member (#1447).
+    bool declarator_bound_member;
     uint32_t specifier_names_mark;
     bool declarator_invalid;
     // A rejected file-scope group's discarded declarators, ending before their first initializer or the semicolon.
@@ -9035,13 +9044,14 @@ struct CheckDeclaratorRun
     // Whether the run may recover its own declarator's type errors (#1447, CheckInputReader.declarator_recover), and
     // whether it did: its type then has a stand-in where clang's has its error, and its declaration is invalid.
     bool recover;
+    bool recover_member;
     bool invalid;
     // Its own bound had lookup errors and it is an ordinary declaration at file scope, respectively.
     bool bound_names;
     bool bound_member;
     bool file_declaration;
-    // A parameter of the declared function's own list was in error (CheckDeclaratorPart.invalid_parameter), or its own bound
-    // was misplaced or had an invalid call: the declaration is invalid, but its group goes on.
+    // A parameter of the declared function's own list was in error (CheckDeclaratorPart.invalid_parameter), or its own
+    // bound was misplaced or had a rejected call or member access: the declaration is invalid, but its group goes on.
     bool parameter_invalid;
     bool defer_member_bound;
     bool retained_scratch;
@@ -9084,17 +9094,19 @@ static bool check_input_declarator_recover_names(CheckInputReader* reader, Check
     const CheckInput* output = reader->output;
     const Parser* parser = reader->parser;
     const uint8_t delimiter = run->stop < parser->tokens.count ? parser->tokens.kinds[run->stop] : PARSE_KIND_END;
-    // An initialized declaration's constant check is separate. The file-scope reader also handles discarded comma tails.
-    const bool member_recoverable = !frame->parameter_context && frame->name < parser->tokens.count &&
-                                    (delimiter == PARSE_KIND_SEMI || (delimiter == PARSE_KIND_COMMA && run->file_declaration));
+    // An initialized declaration's constant check is separate from its array bound.
+    const bool member_recoverable = run->recover_member && !frame->parameter_context && frame->name < parser->tokens.count &&
+                                    (delimiter == PARSE_KIND_SEMI || delimiter == PARSE_KIND_COMMA);
     bool names = output->report_count > before && !output->resource;
     bool member = false;
+    bool undeclared = false;
     for (uint32_t r = before; names && r < output->report_count; r += 1)
     {
         const CheckInputReport* report = output->reports + r;
         const bool missing_member = member_recoverable && report->message == CHECK_INPUT_CONSTANT_EXPRESSION &&
                                     (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME;
         member |= missing_member;
+        undeclared |= report->message == CHECK_INPUT_UNDECLARED;
         names = report->message == CHECK_INPUT_UNDECLARED || missing_member;
     }
     const bool eligible = names && run->recover && (!frame->parameter_context || run->discarded);
@@ -9116,8 +9128,12 @@ static bool check_input_declarator_recover_names(CheckInputReader* reader, Check
             }
         }
     }
-    run->invalid |= recovered && !frame->parameter_context;
+    // Missing members have a recovery expression. A name the parser could not resolve still discards the rest of
+    // the group, including when it occurs alongside a missing member in the same bound or in another dimension.
+    const bool continue_group = recovered && member && !undeclared;
+    run->invalid |= recovered && !frame->parameter_context && !continue_group;
     run->bound_names |= recovered && !frame->parameter_context;
+    run->parameter_invalid |= continue_group;
     frame->invalid_parameter |= recovered && frame->parameter_context;
     run->bound_member |= recovered && member;
     return recovered;
@@ -12435,9 +12451,10 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
 static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint32_t* cursor, uint32_t end, uint32_t* name, uint32_t* names)
 {
     // Only the run its caller asked for recovers: not one a bound's or a parameter's type name starts within it.
-    const bool recover = reader->declarator_recover;
+    const uint8_t recovery = reader->declarator_recover;
+    const bool recover = recovery != CHECK_DECLARATOR_RECOVERY_NONE;
     const uint8_t placeholder = reader->declarator_placeholder;
-    reader->declarator_recover = false;
+    reader->declarator_recover = CHECK_DECLARATOR_RECOVERY_NONE;
     reader->declarator_placeholder = 0;
     reader->declarator_invalid = false;
     reader->declarator_group_invalid = false;
@@ -12483,6 +12500,7 @@ static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint
     if (run != 0)
     {
         run->recover = recover;
+        run->recover_member = recovery == CHECK_DECLARATOR_RECOVERY_OBJECT;
         run->file_declaration = recover && reader->function_result == 0;
         check_input_declarator_step(reader, run);
         while (run->valid && run->definition != BUSTER_CHECK_NONE)
@@ -12655,7 +12673,7 @@ static bool check_input_kr_declarations(CheckInputReader* reader, uint32_t names
             reader->kr_declarator = true;
             // Its declarator errors recover (#1447), the parameter a stand-in, invalid and quiet in the body, as a prototype
             // parameter's are.
-            reader->declarator_recover = true;
+            reader->declarator_recover = CHECK_DECLARATOR_RECOVERY_TYPE;
             reader->declarator_placeholder = base_placeholder;
             const TypeId type = check_input_declarator(reader, base, &i, body, &name, &parameters);
             const bool kr_invalid = reader->declarator_invalid;
@@ -13836,7 +13854,9 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         // A declaration's own declarator recovers its type's errors (#1447): a typedef's too, but not a K&R definition's or
         // a deduced declaration's, nor in a lane.
         const uint32_t recovered_mark = reader->output->recovered_count;
-        reader->declarator_recover = !c23_auto && !(auto_specifiers && check_input_auto_type(reader->types, base));
+        const bool recover_type = !c23_auto && !(auto_specifiers && check_input_auto_type(reader->types, base));
+        reader->declarator_recover = !recover_type ? CHECK_DECLARATOR_RECOVERY_NONE :
+                                      is_typedef ? CHECK_DECLARATOR_RECOVERY_TYPE : CHECK_DECLARATOR_RECOVERY_OBJECT;
         reader->declarator_placeholder = placeholder_kind;
         reader->declarator_swift_deferrable = true;
         uint32_t group_end = BUSTER_CHECK_NONE;
@@ -13847,7 +13867,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         reader->declarator_swift_deferrable = false;
         bool invalid = reader->declarator_invalid || invalid_specifiers;
         const bool bound_names = reader->declarator_bound_member || (reader->declarator_names && reader->function_result == 0);
-        const bool discarded_array = bound_names && continuation && !reader->declarator_bound_member;
+        const bool discarded_array = bound_names && continuation && (!reader->declarator_bound_member || reader->declarator_group_invalid);
         bool group_invalid = reader->declarator_group_invalid && (bound_names || !reader->declarator_names);
         const uint8_t delimiter = i < count ? parser->tokens.kinds[i] : PARSE_KIND_END;
         const bool last = delimiter == PARSE_KIND_SEMI;
