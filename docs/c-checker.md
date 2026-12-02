@@ -6891,9 +6891,12 @@ The later phases are left:
   and in phase 2.)
 - **Errors no view part leaves out.** A body's error in a part that holds a
   `case` label or a tag's definition whose names are used outside it, or in a
-  typedef's declaration, still leaves its body out, and its warnings with it. A reader's
-  error that ends its walk in a declarator (`int a[s.b];`, still "invalid or
-  unsupported declaration") leaves its declarator out, but the first reading
+  typedef's declaration, can still leave its body out, and its warnings with it.
+  An uninitialized array declarator whose bound names a missing field of a
+  complete record drops the failed dimension and preserves the declaration's
+  binding and any inline tag definition. A typedef keeps the remaining type.
+  The report highlights the member's base using its indexed expression span.
+  A reader's other walk-ending error leaves its declarator out, but the first reading
   never saw the body's later errors, so a second reading that meets one isn't
   valid. The warnings clang gives of what a left-out part builds before its
   error aren't given, but for a folded shift's, which comes at the unit's end,

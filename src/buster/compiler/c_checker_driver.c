@@ -1343,6 +1343,11 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
     {
         pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, report->token + 1), parse_source_index(&parser->tokens, report->detail - 1));
     }
+    if (report->message == CHECK_INPUT_CONSTANT_EXPRESSION && (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME &&
+        report->subject != 0 && report->subject < report->token && report->token < parser->tokens.count)
+    {
+        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, report->subject - 1), parse_source_index(&parser->tokens, report->token - 2));
+    }
 }
 
 // Each failing asm statement's error (check_asms_diagnose_all, #1447) in clang's words, after the unit's `*count`

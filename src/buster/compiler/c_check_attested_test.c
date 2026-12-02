@@ -1183,6 +1183,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "declarator_recover", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_placeholder", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_names", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "declarator_bound_member", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_names", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_names_mark", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_invalid", CHECK_ATTESTED_FIELD_TRANSIENT },
