@@ -1378,6 +1378,35 @@
           "}\n",
     },
     {
+        .name = "signed power-of-two quotients and remainders",
+        .argument = 5,
+        .expected = INT64_C(4982917115239755398),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    const int narrow[] = { -2147483647 - 1, -65, -64, -63, -1, 0, 1, 63, 64, 65, 2147483647 };\n"
+          "    const long wide[] = { -9223372036854775807L - 1L, -4294967297L, -3, 0, 3, 4294967297L, 9223372036854775807L, x };\n"
+          "    unsigned long h = 0;\n"
+          "    for (int i = 0; i < 11; i += 1)\n"
+          "    {\n"
+          "        int v = narrow[i];\n"
+          "        h = h * 33u + (unsigned)(v / 64);\n"
+          "        h = h * 33u + (unsigned)(v % -64);\n"
+          "        h = h * 33u + (unsigned)(v / (-2147483647 - 1));\n"
+          "        h = h * 33u + (unsigned)(v % (-2147483647 - 1));\n"
+          "    }\n"
+          "    for (int i = 0; i < 8; i += 1)\n"
+          "    {\n"
+          "        long v = wide[i];\n"
+          "        h = h * 33u + (unsigned long)(v / -2L);\n"
+          "        h = h * 33u + (unsigned long)(v % 0x100000000L);\n"
+          "        h = h * 33u + (unsigned long)(v / (-9223372036854775807L - 1L));\n"
+          "        h = h * 33u + (unsigned long)(v % (-9223372036854775807L - 1L));\n"
+          "    }\n"
+          "    return (long)(h & 0x7fffffffffffffffUL);\n"
+          "}\n",
+    },
+    {
         .name = "a pointer difference divided under held temporaries",
         .argument = 9,
         .expected = INT64_C(13320959),

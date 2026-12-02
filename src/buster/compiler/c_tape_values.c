@@ -2255,6 +2255,51 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
     }
 }
 
+// For |d| = 2^shift, adding |d|-1 to a negative dividend before the arithmetic shift rounds its quotient
+// toward zero. Clearing the low bits of that biased value gives the multiple to subtract for the remainder.
+static void tape_cc_signed_power_divide(TapeCC* cc, uint32_t reg, uint64_t magnitude, bool negative, bool remainder, bool wide)
+{
+    const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
+    const int32_t shift = __builtin_ctzll(magnitude);
+    const int64_t mask = (int64_t)(magnitude - 1u);
+    if (mask <= INT32_MAX)
+    {
+        tape_x_rb(cc, 0x8d | w, TAPE_R11, reg, (int32_t)mask);
+    }
+    else
+    {
+        tape_x_mov_ri(cc, TAPE_R11, mask, true);
+        tape_x_rr(cc, 0x01 | w, reg, TAPE_R11);
+    }
+    tape_x_rr(cc, 0x85 | w, reg, reg);
+    if (remainder)
+    {
+        tape_x_rr(cc, 0x49 | BUSTER_TAPE_X_0F | w, TAPE_R11, reg); // cmovns: keep the original nonnegative dividend
+        if (mask <= INT32_MAX)
+        {
+            tape_x_alu_ri(cc, TAPE_ALU_AND, TAPE_R11, (int32_t)~mask, wide);
+        }
+        else
+        {
+            tape_x_rr(cc, 0xc1 | w, 5, TAPE_R11);
+            tape_x_imm8(cc, shift);
+            tape_x_rr(cc, 0xc1 | w, 4, TAPE_R11);
+            tape_x_imm8(cc, shift);
+        }
+        tape_x_rr(cc, 0x29 | w, TAPE_R11, reg);
+    }
+    else
+    {
+        tape_x_rr(cc, 0x48 | BUSTER_TAPE_X_0F | w, reg, TAPE_R11); // cmovs: take the biased negative dividend
+        tape_x_rr(cc, 0xc1 | w, 7, reg);
+        tape_x_imm8(cc, shift);
+        if (negative)
+        {
+            tape_x_rr(cc, 0xf7 | w, 3, reg);
+        }
+    }
+}
+
 // Multiplication, division, remainder and the shifts, of integers at class `cls`.
 static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb, uint32_t cls)
 {
@@ -2342,32 +2387,39 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
     }
     else
     {
-        // Division and remainder: the dividend in rax (and rdx), the result in rax or rdx.
         const bool remainder = token == TAPE_PERCENT;
         if (__builtin_expect(b->kind == TAPE_VALUE_IMM && b->imm == 0, 0) && tape_cc_diagnosed(cc))
         {
             // -Wdivision-by-zero's (#3820).
             tape_cc_bail(cc, "a division or a remainder by a constant zero");
         }
-        if (b->kind == TAPE_VALUE_IMM && !is_signed && b->imm > 0 && (b->imm & (b->imm - 1)) == 0)
+        const int64_t divisor = b->kind == TAPE_VALUE_IMM ? tape_imm_normalize(cls, tape_imm_normalize(cb, b->imm)) : 0;
+        const uint64_t magnitude = is_signed && divisor < 0 ? 0u - (uint64_t)divisor : (uint64_t)divisor;
+        // Keep idiv for signed -1: the most negative dividend overflows its quotient.
+        if (magnitude != 0 && (magnitude & (magnitude - 1u)) == 0 && !(is_signed && divisor == -1))
         {
             tape_cc_arith_reg(cc, a, ca, cls);
-            if (remainder)
+            if (is_signed && magnitude > 1u)
             {
-                if (b->imm - 1 == (int64_t)(int32_t)(b->imm - 1))
+                tape_cc_signed_power_divide(cc, a->reg, magnitude, divisor < 0, remainder, wide);
+            }
+            else if (remainder)
+            {
+                const int64_t mask = (int64_t)(magnitude - 1u);
+                if (mask == (int64_t)(int32_t)mask)
                 {
-                    tape_x_alu_ri(cc, TAPE_ALU_AND, a->reg, (int32_t)(b->imm - 1), wide);
+                    tape_x_alu_ri(cc, TAPE_ALU_AND, a->reg, (int32_t)mask, wide);
                 }
                 else
                 {
-                    tape_x_mov_ri(cc, TAPE_R11, b->imm - 1, true);
+                    tape_x_mov_ri(cc, TAPE_R11, mask, true);
                     tape_x_rr(cc, 0x21 | w, TAPE_R11, a->reg);
                 }
             }
-            else if (b->imm != 1)
+            else if (magnitude != 1u)
             {
                 tape_x_rr(cc, 0xc1 | w, 5, a->reg);
-                tape_x_imm8(cc, __builtin_ctzll((uint64_t)b->imm));
+                tape_x_imm8(cc, __builtin_ctzll(magnitude));
             }
         }
         else
