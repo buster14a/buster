@@ -1,1 +1,1 @@
--0.54 #3743: a run of #define lines taken in one loop (front_define_next), a new name's bytes stored inline rather than by memcpy, and a plain plan's room bounded without counting its markers
+-2.38 #3743: a run of #define lines taken in one loop, a new name's bytes stored inline, a plain plan's room bounded without counting its markers, two names pasted from the identifier table, a list plan's markers found by masks, and #if lines of simple terms read straight from the text

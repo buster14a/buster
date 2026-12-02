@@ -1090,6 +1090,47 @@ in the masked readings, and a fourth there (the entry's end taken from the last 
 program's X had tokens after its last parameter: before, the `)` taken into the argument stood where the X's own would
 have.
 
+### `#if` lines of simple terms (#3743)
+
+An `#if` or `#elif` line was lexed, its tokens expanded by the engine and evaluated: 1,755 to 2,846 instructions a line,
+single-stepped in gdb in `raddbg_server_main.c`, which reads 1,743 of them. Most of a header's are some terms joined
+by `||` and `&&`, each a name, an integer or `defined NAME`, with `!` before it and a comparison after it
+(`defined(__linux__) || defined(__gnu_linux__)`, `OS_WINDOWS`, `_MSC_VER >= 1920`, `0`): of the 1,485 such lines in
+the files `raddbg_server_main.c` includes, about 60%. `front_condition_simple` reads such a line straight from the
+text:
+
+- a name that is no macro is 0, a macro whose body is one integer is that integer (a lazy one's line is read, as the
+  expansion would read it), and `defined NAME` or `defined (NAME)` is whether NAME is a macro;
+- integers are decimal, hexadecimal or octal with C's suffixes, no more than `INT64_MAX`, so that no conversion changes
+  a comparison of two of them; `!` makes 0 or 1 of its operand, and binds before the comparison;
+- anything else is the full path's, with nothing read: another operator, a parenthesis, a comment, a splice, a
+  keyword (C23's `true` among them), a builtin, a function-like macro, a macro of another body, a number of another
+  form.
+
+The same lines run 282 to 691 instructions. On the 9700X over eight placements against the X-macro list above, every
+object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-conditions-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.87 M | 44.68 M | -0.4% | -0.85% |
+| `raddbg_server_main.c` | 50.81 M | 50.48 M | -0.6% | -0.81% |
+| `radbin_main.c` | 80.02 M | 79.81 M | -0.3% | -0.52% |
+| `lnk.c` | 99.01 M | 98.76 M | -0.3% | -0.53% |
+| `raddbg_main.c` | 294.26 M | 294.00 M | -0.1% | -0.14% |
+| the five | 568.97 M | 567.73 M | -0.22% | |
+| `sqlite3.c` | 67.07 M | 66.32 M | -1.1% | -1.20% |
+
+test-tape's lazy unit "conditions read straight from their lines" has every shape the simple reading takes (`defined`
+with and without parentheses, `!` and `!!`, names that are no macro, macros of one integer of each form and lazy ones,
+each comparison at equality, `INT64_MAX` both ways, `||` and `&&` together, an `#elif` chain) and, next to them, the
+lines the full path reads, with clang's result; "a condition with an octal number's digit 8" must leave. A fuzzer of
+random conditions (`conds_fuzz.py`: those shapes and near misses, other operators, comments, splices, suffixes too
+long or mixed, numbers too big, keywords, builtins, function-like macros, in the unit's file and in a system header)
+found eight units different from the compiler before: `!!x > 1` had made `x` of `!!x`, where `!` makes 0 or 1. Fixed,
+it found none of 20,000. Five faults planted in the reading each fail test-tape: `&&` read as `||`, `!` applied after
+the comparison, a name that is no macro read as 1, a digit past an octal number's taken, and `>=` evaluated as `>`.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
