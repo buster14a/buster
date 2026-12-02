@@ -2013,6 +2013,28 @@ static bool check_input_attribute_expression_shape(CheckInputReader* reader, uin
     return check_input_attribute_expression_form(reader, first, end, NULL) == BUSTER_CHECK_SHAPE_COMPLETE;
 }
 
+// Balanced C23 attribute tokens give calls the same parentheses roles as groups. Their preceding operand distinguishes
+// these openers from the groups a structured expression parser produces.
+static bool check_input_attribute_call_open(const Parser* parser, uint32_t token)
+{
+    const uint8_t previous = token != 0 ? parser->tokens.kinds[token - 1] : PARSE_KIND_END;
+    const uint8_t prior_role = token != 0 ? parser->tree.roles[token - 1] : PARSE_ROLE_NONE;
+    const bool operand = (previous == PARSE_KIND_IDENTIFIER && prior_role == PARSE_ROLE_OPERAND) ||
+                         (previous == PARSE_KIND_R_PAREN && prior_role == PARSE_ROLE_CLOSE_GROUP) ||
+                         (previous == PARSE_KIND_R_SQUARE && prior_role == PARSE_ROLE_CLOSE_ATTRIBUTE_LIST);
+    return parser->tree.roles[token] == PARSE_ROLE_OPEN_GROUP && operand;
+}
+
+static bool check_input_attribute_contains_call(const Parser* parser, uint32_t first, uint32_t end)
+{
+    bool found = false;
+    for (uint32_t token = first + 1; !found && token < end; token += 1)
+    {
+        found = check_input_attribute_call_open(parser, token);
+    }
+    return found;
+}
+
 static inline __attribute__((always_inline)) bool check_input_spelling(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length);
 
 // A completed integer-literal expression prefix needs no binding or type evaluation before its delimiter. Check this
@@ -4507,7 +4529,9 @@ static const CheckInputArgumentsRow* check_input_attribute_gnu_arguments(CheckIn
 // checks: an argument that must be a string literal (CheckInputArgumentsRow.strings), "expected string literal as argument
 // of 'X' attribute", or the escape sequences it refuses in one (check_input_unevaluated_strings), and a name in an argument
 // read as an expression that names nothing, "use of undeclared identifier"
-// (an attribute clang doesn't know takes a lone identifier as its first argument), the first an error at it. Then, with
+// (an attribute clang doesn't know takes a lone identifier as its first argument), the first an error at it. A marked
+// semicolon after GNU block-item attributes replaces a rejected declarator. Read each item's arguments there, even after
+// an earlier item fails. Then, with
 // `warn`, each one's warning: a GNU item's "attribute 'X' is ignored, place it after "struct" to apply attribute to type
 // declaration" (`keyword` the tag's: 0 struct, 1 union, 2 enum), an alignment specifier's "'_Alignas' attribute ignored";
 // at its token, or after the declaration's `;` (`delimiter`, after the storage class's warnings). Whether there was no
@@ -4516,6 +4540,7 @@ static bool check_input_attribute_ignored_lists(CheckInputReader* reader, uint32
 {
     const Parser* parser = reader->parser;
     const uint32_t identifiers = BUSTER_CHECK_ARGUMENTS_VARIADIC_IDENTIFIER | BUSTER_CHECK_ARGUMENTS_STRICT_IDENTIFIER;
+    const bool recover = delimiter < parser->tokens.count && (parser->tokens.flags[delimiter] & BUSTER_PARSE_DROPPED_DECLARATOR) != 0;
     bool valid = true;
     for (uint32_t pass = 0; valid && pass < 2; pass += 1)
     {
@@ -4532,6 +4557,7 @@ static bool check_input_attribute_ignored_lists(CheckInputReader* reader, uint32
             const uint32_t items_end = gnu ? parser->tree.parents[t + 2] : alignas ? t + 1 : end;
             while (valid && k < items_end && k < end)
             {
+                const uint32_t reports = reader->output->report_count;
                 const bool comma = parser->tokens.kinds[k] == PARSE_KIND_COMMA;
                 const uint32_t name = k;
                 const bool argued = !comma && k + 1 < end && parser->tokens.kinds[k + 1] == PARSE_KIND_L_PAREN;
@@ -4638,6 +4664,10 @@ static bool check_input_attribute_ignored_lists(CheckInputReader* reader, uint32
                         .payload = { .name = parser->tokens.names[name], .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = gnu ? keyword : 0 },
                     };
                     check_input_warning_event(reader, &event, NULL, 0);
+                }
+                if (!valid && recover && reader->output->report_count > reports)
+                {
+                    valid = check_input_recover_reports(reader, reports);
                 }
                 k = alignas ? items_end : k;
             }
@@ -5823,7 +5853,7 @@ static bool check_input_attribute_cast_operand(CheckInputReader* reader, CheckIn
 }
 
 static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t* cursor, uint32_t end, bool standard,
-                                            uint32_t place, bool definition)
+                                            uint32_t place, bool definition, bool read_expressions)
 {
     const Parser* parser = reader->parser;
     uint32_t i = *cursor;
@@ -6090,23 +6120,13 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         probe.schema = rule != 0 ? rule->schema : CHECK_ATTRIBUTE_NO_ARGUMENTS;
         const uint32_t probe_reports = reader->output->report_count;
         uint8_t list_parse = forbids && !empty_list ? check_input_attribute_parsed(reader, attributes, &probe) : BUSTER_CHECK_PARSED_CLEAN;
-        // An undeclared name's error drops it as an attribute's argument's does elsewhere (#1844,
-        // CheckInputReport.attribute_name): its declaration goes on.
-        for (uint32_t r = probe_reports; r < reader->output->report_count; r += 1)
-        {
-            CheckInputReport* report = reader->output->reports + r;
-            const bool undeclared = report->message == CHECK_INPUT_UNDECLARED;
-            report->attribute = undeclared ? attribute.name_token : report->attribute;
-            report->attribute_name |= undeclared;
-        }
-        // The arguments' shapes, where the probe can't tell them (a cast's, a type query's: `(sizeof(int))`, `((int)1)`)
-        // too, their names checked then as the probe checks its own (`(sizeof(undeclared))`). Arguments whose shape this
-        // can't tell either are the existing reader's to parse later, as before (#1844 leaves them its count's error or its
-        // parse's). One that stops where an operand is due, or holds nothing (`(1+)`, `((int))`, `(1,)`), is the parser's
-        // "expected expression" at its end.
+        // Check the shapes of casts and type queries and resolve their names. Read call operands with the expression
+        // evaluator so a call recovered around a failed argument can still reach the parser's list prohibition.
+        // An empty argument or one that stops where an operand is due gets "expected expression" at its end.
         bool shaped = list_parse != BUSTER_CHECK_PARSED_ERROR;
         uint32_t dangling = BUSTER_CHECK_NONE;
         uint32_t unbound = BUSTER_CHECK_NONE;
+        bool call_list = false;
         for (uint32_t argument = attribute.argument_first; forbids && !empty_list && shaped && argument <= attribute.argument_end;)
         {
             uint32_t stop = argument;
@@ -6119,6 +6139,7 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             unbound = form == BUSTER_CHECK_SHAPE_COMPLETE && list_parse != BUSTER_CHECK_PARSED_CLEAN ? check_input_attribute_unbound_name(reader, argument, stop) :
                                                                                                         BUSTER_CHECK_NONE;
             shaped = form == BUSTER_CHECK_SHAPE_COMPLETE && unbound == BUSTER_CHECK_NONE;
+            call_list = read_expressions && form == BUSTER_CHECK_SHAPE_UNKNOWN && check_input_attribute_contains_call(parser, argument, stop);
             // (Past the last argument, unless a comma ends the list.)
             argument = stop < attribute.argument_end ? stop + 1 : attribute.argument_end + 1;
         }
@@ -6129,7 +6150,6 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         }
         else if (unbound != BUSTER_CHECK_NONE)
         {
-            const uint32_t before = reader->output->report_count;
             if (attributes->error == CHECK_ATTRIBUTE_ERROR_NONE)
             {
                 attributes->error = CHECK_ATTRIBUTE_ERROR_ARGUMENTS;
@@ -6137,12 +6157,17 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
                 attributes->error_end = unbound + 1;
             }
             check_input_report(reader, unbound, CHECK_INPUT_UNDECLARED);
-            if (reader->output->report_count > before)
-            {
-                reader->output->reports[before].attribute = attribute.name_token;
-                reader->output->reports[before].attribute_name = true;
-            }
             list_parse = BUSTER_CHECK_PARSED_ERROR;
+        }
+        // Lookup errors belong to the argument. Dropping its attribute lets the declaration continue.
+        for (uint32_t r = probe_reports; r < reader->output->report_count; r += 1)
+        {
+            CheckInputReport* report = reader->output->reports + r;
+            if (report->message == CHECK_INPUT_UNDECLARED)
+            {
+                report->attribute = attribute.name_token;
+                report->attribute_name = true;
+            }
         }
         // A string argument deprecated's or nodiscard's parser refused is a failed parse too (CHECK_ARGUMENT_STRING_LITERAL).
         const bool string_failed = literal != BUSTER_CHECK_NONE && standard && !scoped && !escaped && attribute.argument_first == attribute.name_token + 2 &&
@@ -6170,7 +6195,10 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
                 reader->output->reports[before].attribute = attribute.name_token;
                 // After the arguments' own errors, however their declaration completes them, an "expected expression" at
                 // their `)` among them.
-                reader->output->reports[before].sort = previous != 0 ? attribute.argument_end + 1 : reader->output->reports[before].sort;
+                if (previous != 0)
+                {
+                    reader->output->reports[before].sort = attribute.argument_end + 1;
+                }
             }
             check_input_attribute_drop_previous(attributes, previous != 0 ? previous_first : BUSTER_CHECK_NONE);
         }
@@ -6359,7 +6387,16 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         }
         // The facts of one this checker has no rule for (#147), which decide how clang takes it.
         const CheckInputFactRow* generic_fact = known && rule == 0 ? parsed : NULL;
-        if (valid && (dropped || place == BUSTER_CHECK_PLACE_PROHIBITED))
+        if (valid && call_list)
+        {
+            // Read the balanced call operands after the list scan. A type name in an operand can itself contain an
+            // attribute, so the constant reader must never evaluate expressions while scanning an attribute list.
+            attribute.count_check = BUSTER_CHECK_COUNT_FORBIDDEN;
+            attribute.parse_arguments = true;
+            attribute.parsed_schema = CHECK_ATTRIBUTE_EXPRESSION_LIST;
+            valid = check_input_attribute_append(reader, attributes, attribute);
+        }
+        else if (valid && (dropped || place == BUSTER_CHECK_PLACE_PROHIBITED))
         {
             unknown = true;
         }
@@ -6876,7 +6913,7 @@ static __attribute__((noinline, cold)) uint32_t check_input_attribute_operand_de
 // A successful no-op leaves cursor unchanged. Failure retains the first exact diagnostic range and never consumes
 // a non-attribute token. The caller can report the specific message alongside its ordinary declaration failure.
 static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes,
-                                             bool type_specifiers)
+                                             bool type_specifiers, bool read_expressions)
 {
     const Parser* parser = reader->parser;
     const uint32_t warning_begin = reader->warning_events.count;
@@ -6975,7 +7012,7 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
                     const uint32_t item = i;
                     const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, NULL);
                     const uint32_t moved = reader->output->recovered_count;
-                    valid = check_input_attribute_read_item(reader, attributes, &i, list_end, standard, place, definition);
+                    valid = check_input_attribute_read_item(reader, attributes, &i, list_end, standard, place, definition, read_expressions);
                     if (!valid && check_input_attribute_errors_recover(reader, attributes, &recovery, 0))
                     {
                         // Parser errors keep their place. An early declaration handler's error waits for its declarator.
@@ -7099,7 +7136,7 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
 
 static bool check_input_attributes(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes)
 {
-    return check_input_attributes_in_place(reader, cursor, end, attributes, false);
+    return check_input_attributes_in_place(reader, cursor, end, attributes, false, false);
 }
 
 // A mode's name without a keyword's underscores, and the count of its vector prefix (V, a power of two that fits in 64 bits,

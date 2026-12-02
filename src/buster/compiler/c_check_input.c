@@ -398,6 +398,9 @@ typedef enum CheckInputMessage
     // are (CHECK_INPUT_UNDECLARED's completion, check_input_diagnostic_recover). The driver publishes nothing for it and
     // counts it as no error of its scope (check_driver_error_counts).
     CHECK_INPUT_INVALID_USE,
+    // A subscript whose base survived as a dependent recovery expression (#1844). The bracket is its location,
+    // `detail` its closing token, and the original argument failure still cuts the enclosing typed expression.
+    CHECK_INPUT_RECOVERED_SUBSCRIPT,
     // A use of a name that two C23 definitions of an enum both declare (#1447, check_tag_enum_ambiguous): clang's
     // "reference to 'X' is ambiguous" at it, its notes "candidate found by name lookup is 'X'" at the second definition's
     // enumerator (`note_token`) and the earlier's (`attribute`). Its enclosing expressions' diagnostics are left out as an
@@ -1058,6 +1061,14 @@ struct CheckInputWindowSummary
 // A program's private reference visibility also records whether the undefined symbol is weak.
 #define BUSTER_CHECK_PRIVATE_REFERENCE_WEAK 0x80u
 
+typedef struct CheckInputStatementCalls CheckInputStatementCalls;
+struct CheckInputStatementCalls
+{
+    uint32_t statement;
+    uint32_t count;
+    const uint32_t* openings;
+};
+
 struct CheckInput
 {
     CheckGraph graph;
@@ -1068,6 +1079,9 @@ struct CheckInput
     // Resolved void cast closers, one bit per parser token. Retained only for rejected units with bare builtins and
     // statement attributes: binding recovery may remove those casts before their types reach the graph (#1844).
     const uint64_t* statement_void_casts;
+    // The evaluated calls of each statement with call-sensitive attributes, ordered by statement token (#1844).
+    CheckInputStatementCalls* statement_calls;
+    uint32_t statement_call_count;
     CheckEnvironment environment;
     CheckInputDiagnosticPragmas* diagnostic_pragmas;
     CheckInputNonnullPragmas* nonnull_pragmas;
@@ -2277,6 +2291,7 @@ struct CheckInputReader
     // Rejected units alone: recovery calls and discarded argument/statement subtrees, by token. The reader's arena
     // owns this map through the deferred call checks; accepted units leave it null.
     uint8_t* statement_ignored_calls;
+    uint32_t* statement_ignored_by;
     // While an assumption's argument is evaluated (#147, check_input_assume_effects): the arm each selection's evaluation
     // takes, two words (its first token, and the one past its last) per token from selection_arm_base to selection_arm_end
     // (past the last), by the selection's `)`; 0, 0 for none.
@@ -8282,7 +8297,7 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
         return true;
     }
     CheckInputAttributes parsed = { 0 };
-    bool valid = check_input_attributes(reader, cursor, end, &parsed);
+    bool valid = check_input_attributes_in_place(reader, cursor, end, &parsed, false, true);
     // A rejected mixed prefix's private tree leaves an operand, or a marked semicolon after deleting the failed
     // declarator (#2332). Read its argument expressions, but leave an aligned value's semantic error for a subject
     // that this declaration never gets.
@@ -8295,6 +8310,32 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
     for (uint32_t i = 0; valid && i < parsed.count; i += 1)
     {
         CheckInputAttribute* attribute = &parsed.records[i];
+        if (attribute->count_check == BUSTER_CHECK_COUNT_FORBIDDEN)
+        {
+            const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, &parsed, attribute);
+            check_input_attribute_expressions(reader, &parsed, attribute, NULL);
+            for (uint32_t r = recovery.reports; r < reader->output->report_count; r += 1)
+            {
+                CheckInputReport* report = reader->output->reports + r;
+                if (report->message == CHECK_INPUT_UNDECLARED)
+                {
+                    report->attribute = attribute->name_token;
+                    report->attribute_name = true;
+                }
+            }
+            const uint32_t recovered = reader->output->recovered_count;
+            valid = check_input_attribute_errors_recover(reader, &parsed, &recovery, attribute->argument_end + 1);
+            for (uint32_t r = recovered; r < reader->output->recovered_count; r += 1)
+            {
+                // This was an argument-list parse, with one diagnostic stream per spelling even when the
+                // rejected-unit view reads the declaration again.
+                reader->output->recovered_reports[r].repeated = false;
+            }
+            memmove(parsed.records + i, parsed.records + i + 1, (uint64_t)(parsed.count - i - 1) * sizeof(CheckInputAttribute));
+            parsed.count -= 1;
+            i -= 1;
+            continue;
+        }
         // type_tag_for_datatype's type name, which its parser leaves to the list's reading (#1447, BUSTER_CHECK_TYPE_TAG_PENDING).
         if (attribute->kind == CHECK_ATTRIBUTE_UNKNOWN && !attribute->keyword && ((uint64_t)attribute->value & BUSTER_CHECK_TYPE_TAG_PENDING) != 0 &&
             attribute->argument_type == 0 && check_input_attribute_equal(check_input_attribute_name(reader, attribute->name), "type_tag_for_datatype"))
@@ -13573,6 +13614,14 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
     {
         reader->specifier_jobs[first]->vla_begin = vla_begin;
         reader->specifier_pending = false;
+        return;
+    }
+    if (free_standing && i < count && parser->tokens.kinds[i] == PARSE_KIND_SEMI &&
+        (parser->tokens.flags[i] & BUSTER_PARSE_DROPPED_DECLARATOR) != 0)
+    {
+        // The recovery kept specifiers and earlier GNU attribute arguments, but clang never finished the declaration.
+        reader->specifier_restrict = BUSTER_CHECK_NONE;
+        check_input_attribute_ignored_lists(reader, first, i, false, 0, i);
         return;
     }
     if (!continuation)
@@ -20485,7 +20534,8 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                 check_input_invalid_calls(&reader);
             }
             // With the missing names known, the attributes' errors of the statements clang's parser drops for them (#1844).
-            if ((input->recovered_count != 0 || reader.warning_events.count != 0 || reader.deferred_statement_count != 0) && !input->resource)
+            if ((input->report_count != 0 || input->recovered_count != 0 || reader.warning_events.count != 0 || reader.deferred_statement_count != 0) &&
+                !input->resource)
             {
                 check_input_statement_dropped(&reader);
             }
