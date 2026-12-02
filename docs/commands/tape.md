@@ -340,11 +340,17 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `defined` with and without parentheses, `!` and `!!`, names that are no
   macro, macros of one integer of each form and lazy ones, each comparison
   at equality, `INT64_MAX` both ways, `||` and `&&` together, an `#elif`
-  chain, and the lines the full path reads next to them; a condition with an
-  octal number's digit 8 must leave. Four units must leave: a spaced splice,
-  a header's macro defined again with another body in the unit's file, one
-  used with an argument too few, and an unused one whose `#` stringifies no
-  parameter.
+  chain, and the lines the full path reads next to them; and so must those
+  whose tokens are made from the text
+  ([why](../tape-path.md#if-lines-the-simple-reading-leaves-3743)):
+  parentheses, the arithmetic, shift and bitwise operators, unary `-` and
+  `~`, `?:`, an unsigned difference that wraps, comments between and after
+  the tokens, a splice, a line ending in a carriage return and `defined` of
+  a macro beside parentheses. A condition with an octal number's digit 8
+  and one with a splice inside a name must leave. Four units must leave: a
+  spaced splice, a header's macro defined again with another body in the
+  unit's file, one used with an argument too few, and an unused one whose
+  `#` stringifies no parameter.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is

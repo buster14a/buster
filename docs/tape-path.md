@@ -1131,6 +1131,49 @@ found eight units different from the compiler before: `!!x > 1` had made `x` of 
 it found none of 20,000. Five faults planted in the reading each fail test-tape: `&&` read as `||`, `!` applied after
 the comparison, a name that is no macro read as 1, a digit past an octal number's taken, and `>=` evaluated as `>`.
 
+### `#if` lines the simple reading leaves (#3743)
+
+The simple reading above left 917 to 1,279 conditions a unit to the full path. A census build that printed them showed
+two causes:
+
+- **Carriage returns.** The RAD Debugger's own files end their lines with `\r\n`, and the reading took the `\r` for no
+  white space: every condition in them (`#if COMPILER_MSVC`, `#if OS_WINDOWS`) went the full way. Its blanks are now
+  `front_is_blank`'s, C's. The full path's lines fell to 707-883 a unit.
+- **Parentheses and the other operators.** `defined(__cplusplus) && (__cplusplus >= 201103L)`, lines continued by a
+  splice, a comment after the condition. Such a line's tokens are now made straight from its text as the full path's
+  expansion would give them (`front_condition_tokens`), and handed to `front_evaluate`, which the full path ends with
+  too: a name that is no macro as itself, a macro of one number as that number, `defined`'s operand as itself, numbers by
+  the lexer's own `front_number`, the punctuators `front_evaluate` takes where no longer one starts, and C's white
+  space, comments and splices between them. Anything else is still the full path's: a builtin (`__has_include`), a
+  function-like macro (`__GLIBC_USE (ISOC2X)`, `__GNUC_PREREQ (4, 3)`), a macro of another body. The full path's lines
+  fell to 422-531 a unit.
+
+The tokens' reading takes about twice the simple reading's instructions on the simple reading's lines (592 to 1,470
+for 274 to 687, the four lines single-stepped above), so the simple reading stays first; alone, the tokens' reading
+measured no gain. On the 9700X over eight placements against #3954's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-conditions2-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.94 M | 44.81 M | -0.3% | -0.84% |
+| `raddbg_server_main.c` | 50.99 M | 50.90 M | -0.2% | -0.78% |
+| `radbin_main.c` | 80.07 M | 79.95 M | -0.15% | -0.52% |
+| `lnk.c` | 98.88 M | 98.86 M | -0.02% | -0.47% |
+| `raddbg_main.c` | 294.29 M | 294.07 M | -0.07% | -0.16% |
+| the five | 569.17 M | 568.59 M | -0.10% | |
+| Zydis alone | 81.84 M | 81.61 M | -0.3% | -0.07% |
+| `sqlite3.c` | 65.96 M | 65.97 M | 0.0% | -0.30% |
+
+test-tape's unit "conditions read straight from their lines" adds parentheses, the arithmetic, shift and bitwise
+operators, unary `-` and `~`, `?:`, an unsigned difference that wraps, comments between and after the tokens, a
+splice, a line that ends in a carriage return and `defined` of a macro beside parentheses, with clang's result; "a
+condition with a splice inside a name" must leave. The conditions' fuzzer with those shapes, comments, splices (one
+inside `defined`) and lines that end in a carriage return (`conds_fuzz2.py`) found none of 30,000 units different from
+the compiler before the conditions' readings, each with `-w` and without, and its first form none of 5,000. Four faults
+planted in the tokens' reading each fail test-tape: `defined`'s operand expanded, a splice inside a name taken for
+white space, a comment ended at its first `*`, and `%` read as `/`; a fifth, `<<=` read as `<<`, changes nothing,
+since what follows makes no line front_evaluate takes either way.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
