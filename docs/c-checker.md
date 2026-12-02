@@ -13100,7 +13100,9 @@ which can disable it (`<= 8`, `!= (size_t)-1`).
   record's and a function's are among them. T is the operand's type with its
   qualifiers, an `_Atomic` one's value type, spelled with the typedef its
   object was declared with (`check_semantic_operand_spelling`, through
-  dereferences, subscripts and members).
+  dereferences, subscripts and members). The caret marks the operator and the
+  range covers its operand, including any parentheses around the operand
+  ([#1447](https://github.com/buster14a/buster/issues/1447)).
 - **Binary operators' operands** (#1872). An arithmetic, shift or bitwise
   operator, or its compound assignment, whose operands' types it doesn't take
   is clang's `err_typecheck_invalid_operands`: "invalid operands to binary
