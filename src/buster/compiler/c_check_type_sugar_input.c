@@ -28,11 +28,11 @@
 #define BUSTER_CHECK_SUGAR_PARTS 64
 
 // A convention attribute's sugar, or TYPE_SUGAR_ATTRIBUTE_COUNT for none (no_caller_saved_registers, a declaration
-// attribute of clang's; x86-32's ignored ones).
-static uint32_t check_input_sugar_attribute(CheckInputReader* reader, const CheckInputAttribute* attribute)
+// attribute of clang's; x86-32's ignored ones). A function-type rebuild discards attributes applied before it.
+static uint32_t check_input_sugar_attribute(CheckInputReader* reader, const CheckInputAttribute* attribute, uint32_t rebuilt)
 {
     uint32_t result = TYPE_SUGAR_ATTRIBUTE_COUNT;
-    if (attribute->kind == CHECK_ATTRIBUTE_CALLING_CONVENTION && !attribute->ignored && !attribute->specifier_ignored)
+    if (attribute->kind == CHECK_ATTRIBUTE_CALLING_CONVENTION && !attribute->ignored && !attribute->specifier_ignored && attribute->first >= rebuilt)
     {
         const String8 name = check_input_attribute_name(reader, attribute->name);
         const bool cdecl = name.length == 5 && memcmp(name.pointer, "cdecl", 5) == 0;
@@ -73,16 +73,37 @@ static uint32_t check_input_sugar_list_token(const Parser* parser, const CheckIn
     return result;
 }
 
-// Whether a list writes no_caller_saved_registers, with which clang rebuilds the declaration's function type
-// (adjustFunctionType), which then keeps none of its conventions' AttributedTypes.
-static bool check_input_sugar_rebuilt(const CheckInputAttributes* attributes)
+// The token after no_caller_saved_registers first rebuilds the function type (clang's adjustFunctionType).
+// Repeated attributes already find that bit set. Specifiers' and trailing GNU conventions are applied in source
+// order on the function chunk. BUSTER_CHECK_NONE selects the canonical spelling when a preserve convention
+// doesn't follow the rebuild there, or the declaration uses standard or grouped convention placements.
+static uint32_t check_input_sugar_rebuilt(const CheckInputAttributes* common, const CheckInputAttributes* own, uint32_t name)
 {
-    bool result = false;
-    for (uint32_t a = 0; attributes != NULL && a < attributes->count; a += 1)
+    uint32_t result = 0;
+    uint32_t preserve = 0;
+    bool distributed = true;
+    for (uint32_t pass = 0; pass < 2; pass += 1)
     {
-        result |= attributes->records[a].kind == CHECK_ATTRIBUTE_CALLING_CONVENTION && attributes->records[a].value == CHECK_CALL_NO_CALLER_SAVED;
+        const CheckInputAttributes* list = pass == 0 ? common : own;
+        for (uint32_t a = 0; list != NULL && (pass == 0 || list != common) && a < list->count; a += 1)
+        {
+            const CheckInputAttribute* attribute = list->records + a;
+            if (attribute->kind == CHECK_ATTRIBUTE_CALLING_CONVENTION)
+            {
+                distributed &= !attribute->standard && (pass == 0 || attribute->first > name);
+                if (attribute->value == CHECK_CALL_NO_CALLER_SAVED && (result == 0 || attribute->first < result))
+                {
+                    result = attribute->first + 1;
+                }
+                else if (attribute->value == CHECK_CALL_PRESERVE_MOST || attribute->value == CHECK_CALL_PRESERVE_ALL ||
+                         attribute->value == CHECK_CALL_PRESERVE_NONE)
+                {
+                    preserve = preserve < attribute->first ? attribute->first : preserve;
+                }
+            }
+        }
     }
-    return result;
+    return result != 0 && (!distributed || preserve < result) ? BUSTER_CHECK_NONE : result;
 }
 
 // An ATTRIBUTED node over `inner` (canonical `canonical`, its modified type `modified`), under its list's MACRO.
@@ -189,7 +210,14 @@ static __attribute__((noinline, cold)) uint32_t check_input_declarator_sugar(Che
     uint32_t chain[BUSTER_CHECK_SUGAR_PARTS];
     TypeId levels[BUSTER_CHECK_SUGAR_PARTS];
     uint32_t count = 0;
-    bool valid = !reader->lane && frame->name != BUSTER_CHECK_NONE && type != 0 && !check_input_sugar_rebuilt(common) && !check_input_sugar_rebuilt(own);
+    bool valid = !reader->lane && frame->name != BUSTER_CHECK_NONE && type != 0;
+    const uint32_t rebuilt = valid ? check_input_sugar_rebuilt(common, own, frame->name) : 0;
+    const uint32_t convention = rebuilt != 0 && rebuilt != BUSTER_CHECK_NONE ?
+                               check_input_convention_merge(common != NULL ? common->calling_convention : CHECK_CALL_DEFAULT,
+                                                            own != NULL ? own->calling_convention : CHECK_CALL_DEFAULT) : CHECK_CALL_DEFAULT;
+    const uint32_t call = check_input_convention_base(convention);
+    // Preserve conventions applied after the rebuild keep their own AttributedType prefix.
+    valid &= rebuilt == 0 || call == CHECK_CALL_PRESERVE_MOST || call == CHECK_CALL_PRESERVE_ALL || call == CHECK_CALL_PRESERVE_NONE;
     for (uint32_t p = order; valid && p != BUSTER_CHECK_NONE; p = parts[p].next)
     {
         valid = count < BUSTER_CHECK_SUGAR_PARTS && !parts[p].atomic;
@@ -237,7 +265,7 @@ static __attribute__((noinline, cold)) uint32_t check_input_declarator_sugar(Che
             for (uint32_t a = 0; own != NULL && a < own->count; a += 1)
             {
                 const CheckInputAttribute* attribute = own->records + a;
-                const uint32_t sugar = check_input_sugar_attribute(reader, attribute);
+                const uint32_t sugar = check_input_sugar_attribute(reader, attribute, rebuilt);
                 if (sugar < TYPE_SUGAR_ATTRIBUTE_COUNT && attribute->first < frame->name && check_input_attribute_group_open(parser, attribute->first) == groups[g] &&
                     check_input_sugar_leading(parser, groups[g], attribute->first))
                 {
@@ -254,7 +282,7 @@ static __attribute__((noinline, cold)) uint32_t check_input_declarator_sugar(Che
             for (uint32_t a = 0; own != NULL && a < own->count; a += 1)
             {
                 const CheckInputAttribute* attribute = own->records + a;
-                const uint32_t sugar = check_input_sugar_attribute(reader, attribute);
+                const uint32_t sugar = check_input_sugar_attribute(reader, attribute, rebuilt);
                 bool mine = sugar < TYPE_SUGAR_ATTRIBUTE_COUNT && attribute->first > part->token && attribute->first < frame->name &&
                             check_input_attribute_group_open(parser, attribute->first) == group;
                 for (uint32_t j = 0; mine && j < count; j += 1)
@@ -276,7 +304,7 @@ static __attribute__((noinline, cold)) uint32_t check_input_declarator_sugar(Che
                 for (uint32_t a = 0; list != NULL && (pass == 0 || list != common) && a < list->count; a += 1)
                 {
                     const CheckInputAttribute* attribute = list->records + a;
-                    const uint32_t sugar = check_input_sugar_attribute(reader, attribute);
+                    const uint32_t sugar = check_input_sugar_attribute(reader, attribute, rebuilt);
                     if (sugar < TYPE_SUGAR_ATTRIBUTE_COUNT && (pass == 0 ? !attribute->standard : attribute->first > frame->name))
                     {
                         current = check_input_sugar_attributed(reader, current, sugar, check_input_sugar_list_token(parser, attribute), levels[i], levels[i]);
@@ -294,7 +322,7 @@ static __attribute__((noinline, cold)) uint32_t check_input_declarator_sugar(Che
     for (uint32_t a = 0; valid && count != 0 && common != NULL && a < common->count; a += 1)
     {
         const CheckInputAttribute* attribute = common->records + a;
-        const uint32_t sugar = check_input_sugar_attribute(reader, attribute);
+        const uint32_t sugar = check_input_sugar_attribute(reader, attribute, rebuilt);
         if (sugar < TYPE_SUGAR_ATTRIBUTE_COUNT && attribute->standard)
         {
             current = check_input_sugar_attributed(reader, current, sugar, 0, type, parts[chain[count - 1]].type);

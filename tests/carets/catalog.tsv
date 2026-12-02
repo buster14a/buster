@@ -49,6 +49,9 @@ target-inline	target-inline.c	-	-c -o /dev/null	an always_inline function's targ
 target-flatten	target-flatten.c	-	-c -o /dev/null	a flatten function's callee's target feature
 target-builtin	target-builtin.c	-	-c -o /dev/null	a builtin's target feature
 target-abi	target-abi.c	-	-c -o /dev/null	AVX vectors' ABI warnings
+preserve-convention-spelling	preserve-convention-spelling.c	-	-std=gnu23 -fsyntax-only	later preserve conventions keep their attributed spelling after a register-saving type rebuild
+preserve-convention-spelling-object	preserve-convention-spelling.c	-	-std=gnu17 -c -o /dev/null	complete function pointer conversion diagnostics with register-saving conventions in object mode
+preserve-convention-spelling-valid	preserve-convention-spelling.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	compatible convention and register-saving type aliases keep accepting the same function
 # Highlighted ranges (#2376's second piece): each diagnostic's, through macros (the invocation a range maps to, and in
 # each "expanded from" note the range in the macro's body), over several lines and within the line limit.
 ranges-names	ranges-names.c	-	-fsyntax-only	a name that names nothing, directly and through macros' bodies and arguments
