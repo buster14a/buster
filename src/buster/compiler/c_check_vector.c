@@ -604,7 +604,12 @@ static void check_vector_conditional(TypeTable* table, const CheckAction* action
     }
     else if (lv || rv)
     {
+        const bool compatible = result->diagnostic == CHECK_DIAG_NONE;
         common = check_vector_common(table, &left, &right, result);
+        if (common == 0 && compatible && lv != rv && check_vector_real(table, lv ? right.type : left.type))
+        {
+            result->diagnostic = CHECK_DIAG_VECTOR_CONDITIONAL_SPLAT;
+        }
     }
     else if (vc && check_vector_real(table, left.type) && check_vector_real(table, right.type))
     {
@@ -623,7 +628,7 @@ static void check_vector_conditional(TypeTable* table, const CheckAction* action
         (check_vector_count(table, condition.type) != check_vector_count(table, common) ||
          (check_vector_element(table, condition.type) != BUSTER_TYPE_BOOL && type_size(table, check_vector_element(table, condition.type)) != type_size(table, check_vector_element(table, common)))))
     {
-        check_action_diagnose(result, CHECK_DIAG_INCOMPATIBLE, 0);
+        check_action_diagnose(result, CHECK_DIAG_VECTOR_CONDITIONAL_RESULT, common);
     }
     if (result->diagnostic == CHECK_DIAG_NONE)
     {
