@@ -1255,6 +1255,108 @@ Four faults planted in the copies each fail test-tape: the run's first token wit
 an argument's first token without its parameter's (the new program), a run that starts at a `##`'s right operand (two
 programs leave at a `##` without its operands), and an argument copied a token short.
 
+### Runs of plain blocks (#3743)
+
+After #3957 the lexer (`front_lex_text`) was 26% of `raddbg_main.c`'s user cycles and 20 to 24% of the other units'.
+That unit lexes 30.9 MB of text into 5.4 M tokens; Zydis's amalgamation (11.9 MB) and `raddbg.meta.h`'s embedded files
+(6.3 MB, 1.3 M numbers like `0x0b`) are most of it. The lexer's instructions and its cycles split alike over its parts,
+at 3.6 instructions a cycle: about 45% the block loop's, 37% the names' lookups, 10% the numbers' conversion. The block
+loop took 334 instructions a block of 64 bytes on its common way, 95 of them the stack's: its state for comments and
+events, and the masks it keeps across its event's branch, are more than the registers hold.
+
+`front_lex_plain` takes runs of plain blocks: no comment open where the block starts, no `/` in it, no event, no
+digraph, no number that is more than its word (a point or an exponent's sign after it, a point before it), no pairs
+that overlap. Such a block is words, punctuators and white space, what tables are made of, and the function's loop
+keeps its state in registers: 221 instructions a block, 31 of them the stack's. It is a function of its own for that,
+called where the general loop's next block passes its first test (the cheap one: no event, no `/`), and it stops at
+the first block that isn't plain, which the general loop takes. A block's places and kinds are written as soon as
+their masks are made, and kept only if the block is plain. Its digraph test is `front_digraph`'s in vector form: a
+call in the loop put every vector register on the stack. In `raddbg_main.c` 83% of the blocks are plain, in runs of
+20; in `metagen_main.c` 47%, in runs of 7.5; in `sqlite3.c` 45%, in runs of 4.7, whose calls cost what the runs save.
+
+On the 9700X over eight placements against main 539c558f8, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lexer-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.36 M | 44.10 M | -0.59% | -1.88% |
+| `raddbg_server_main.c` | 50.23 M | 49.85 M | -0.76% | -1.91% |
+| `radbin_main.c` | 78.98 M | 78.50 M | -0.61% | -1.91% |
+| `lnk.c` | 96.66 M | 96.03 M | -0.65% | -2.09% |
+| `raddbg_main.c` | 290.56 M | 283.48 M | -2.44% | -4.27% |
+| the five | 642.10 M | 628.64 M | -2.10% | |
+| Zydis alone | 81.32 M | 76.70 M | -5.68% | -6.16% |
+| `sqlite3.c` | 66.08 M | 66.33 M | +0.38% | -1.32% |
+
+`sqlite3.c`'s rise is inside its placements' spread (65.45-67.28 M before, 65.75-66.87 M after). No tape test had a
+digraph: test-tape now refuses each of the five after 0 to 69 bytes of indentation, every place of a block and across a
+block's end, with a function after it (the text's end is an event, and the general way would find the digraph in its
+block), and compiles a `?:` and remainders at the same places. Two lexer fuzzers comparing each unit's verdict, status,
+output and object with main's build, with `-w` and without (numbers of every shape, names of 1 to 90 bytes, literals,
+both kinds of comments, splices, CR LF, runs of punctuators, member access, bit-fields, `...`, floating constants with
+signs, digraphs, directives after runs of plain text at every length), found none of 3,000 units different (nor of
+6,000 with the function's first form), nor did #3954's invocations' and X-macro lists' fuzzers (1,200 units). Of eleven
+faults planted in the function, the fuzzers catch nine, and the new test the two digraph faults they miss.
+
+### Numbers converted eight at a time (#3743)
+
+`raddbg_main.c`'s 1,467,827 numbers are 1,355,854 hexadecimal ints of eight digits or fewer, 1,300,700 of them four
+bytes long (`0x0b`: the embedded files). The lexer converted each the same way: the decimal test (front_decimal's
+multiplications), and where it failed a call of `front_lex_number`, which tested for `0x` and called `front_hex_int`:
+some 70 instructions an int. `front_lex_numbers` takes a call's numbers eight at a time: one gather reads each one's
+first eight bytes, and each lane makes its value both ways, a decimal int of eight digits or fewer as `front_decimal`
+does and `0x` with one to six digits (as many as the eight bytes hold) as `front_hex_int` does, each with its own test
+of the lane's bytes. A lane that is neither (a suffix, a floating constant, an octal int, a longer number) is
+`front_lex_number`'s, as before. About 20 instructions a number. A call of the lexer with fewer than eight numbers,
+which a directive's line is, converts them one at a time as before: a group of eight with one number in it waits on
+its gather, and the first form, with no such limit, cost the four smaller units 0.1 to 0.5% (`raddbg_main.c` the same).
+
+On the 9700X over eight placements against #3958's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-numbers-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.59 M | 44.64 M | +0.11% | +0.01% |
+| `raddbg_server_main.c` | 50.62 M | 50.52 M | -0.20% | -0.00% |
+| `radbin_main.c` | 78.96 M | 78.88 M | -0.10% | -0.10% |
+| `lnk.c` | 97.32 M | 97.23 M | -0.09% | -0.07% |
+| `raddbg_main.c` | 285.11 M | 277.36 M | -2.72% | -8.52% |
+| the five | 633.21 M | 624.87 M | -1.32% | |
+| Zydis alone | 76.61 M | 76.24 M | -0.48% | -1.42% |
+| `sqlite3.c` | 66.61 M | 66.62 M | +0.02% | -0.25% |
+
+Two lexer fuzzers comparing each unit with main's build found none of 6,000 units different. Of seven faults planted in
+the conversion, the five that change a value (a letter's nibble one short, an octal int taken as decimal, nine decimal
+digits taken, the nibbles' pairs swapped, a hexadecimal int's last digit left out) each fail the fuzzers at once; taking a
+seventh hexadecimal digit, or leaving a lane to `front_lex_number`, changes nothing (the digit test refuses the
+seventh: the eight bytes hold six).
+
+### The text fetched ahead of the plain loop (#3743)
+
+After the numbers' round the lexer was 27% of `raddbg_main.c`'s user cycles, and 18% of `front_lex_plain`'s own were its
+first use of a block's bytes: the text, 30.9 MB in that unit, is read once, a block after another, and lies in the
+third-level cache after its files are read, and the hardware's prefetcher stayed too close to the loop. The loop now
+fetches the line a kilobyte ahead (sixteen lines; a block takes some 60 cycles). The same fetch in the general block
+loop and in the scan of skipped groups measured nothing (+0.12% on the five): those loops are slower than the stream. A
+plain block's places, too, are two stores of 16 whatever their count, with a branch only past 32: the branch at 16
+mispredicted where a table's numbers (26 places a block) and lines of code (a few) alternate.
+
+On the 9700X over eight placements against #3958's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-prefetch-3743-2026-12-02)):
+
+| user cycles | before | after | | the fetch alone |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 43.72 M | 43.26 M | -1.05% | -0.98% |
+| `raddbg_server_main.c` | 49.61 M | 49.20 M | -0.83% | -0.51% |
+| `radbin_main.c` | 78.01 M | 77.40 M | -0.78% | -0.54% |
+| `lnk.c` | 95.73 M | 94.93 M | -0.84% | -0.49% |
+| `raddbg_main.c` | 275.35 M | 266.13 M | -3.35% | -3.10% |
+| the five | 618.38 M | 603.74 M | -2.37% | -2.09% |
+| Zydis alone | 75.96 M | 72.83 M | -4.12% | -3.69% |
+| `sqlite3.c` | 66.88 M | 66.70 M | -0.27% | -0.34% |
+
+(the last column is its own sweep against the same tree.) The instructions are 0.2 to 0.6% more.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

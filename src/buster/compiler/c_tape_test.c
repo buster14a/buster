@@ -2715,6 +2715,40 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             ok = ok && passed;
         }
     }
+    // Digraphs, which the lexer's runs of plain blocks find as front_digraph does (#3743): each of `<:`, `:>`, `<%`,
+    // `%>` and `%:` after 0 to 69 bytes of indentation, so that it falls at every place of a block of 64 bytes and
+    // across a block's end, is refused; a ':' and a '%' that start none (`?:`, a remainder, a '<' before a space) at
+    // the same places are compiled. A function follows, so that the text's end, an event, is in no block of theirs:
+    // the general way would find the digraph there.
+    static const char padding[] = "long pad(long y)\n{\n    return y * 3 + y * 5 + y * 7 + y * 11 + y * 13 + y * 17 + y * 19 + y * 23 + y * 29 + y * 31;\n}\n";
+    for (uint32_t k = 0; k < 70u && started && ok; k += 1)
+    {
+        static const char* const digraphs[] = { "<:", ":>", "<%", "%>", "%:" };
+        for (uint32_t d = 0; d <= sizeof(digraphs) / sizeof(digraphs[0]) && ok; d += 1)
+        {
+            const bool plain = d == sizeof(digraphs) / sizeof(digraphs[0]);
+            char text[512];
+            const int length = plain ? snprintf(text, sizeof(text), "long run(long x)\n{\n%*sreturn x< 9?x%%7:-x %%5 +4;\n}\n%s", (int)k, "", padding)
+                                     : snprintf(text, sizeof(text), "long run(long x)\n{\n%*sreturn x %s 1;\n}\n%s", (int)k, "", digraphs[d], padding);
+            const char* bail = NULL;
+            uint64_t size = 0;
+            uint8_t* object = NULL;
+            int status = -1;
+            if (tape_test_write(paths.source, text, (uint64_t)length))
+            {
+                status = tape_test_compile(&paths, 0, 0, &bail);
+                object = plain && status == 0 ? tape_test_read(paths.object, &size) : NULL;
+            }
+            const bool passed = plain ? object != NULL && tape_test_call(object, size, "a ':' and a '%' that start no digraph", 4, 4) && tape_test_call(object, size, "a ':' and a '%' that start no digraph", 12, 2)
+                                      : status == 1 && bail != NULL && strcmp(bail, "a digraph") == 0;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: %s%s after %u bytes of indentation: the path answered %d (%s)\n", plain ? "no digraph" : "the digraph ", plain ? "" : digraphs[d], k, status, bail != NULL ? bail : "no reason");
+            }
+            free(object);
+            ok = ok && passed;
+        }
+    }
     uint32_t generated = 0;
     if (ok)
     {

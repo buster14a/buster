@@ -22,6 +22,7 @@
 # #define lines that pass a block comment, and lazy macros defined again there kept lazy, 165,556,276 (-0.53%). A run of
 # #define lines in one loop, names pasted from the identifier table and #if lines of simple terms read straight from
 # the text, 162,529,043 (-1.83%). Plans whose expansion holds a # of a marker, a __LINE__ or a __FILE__ (sqlite3.c's
-# SQLITE_CORRUPT_PAGE and kin, glibc's assert), 160,777,635 (-1.08%).
+# SQLITE_CORRUPT_PAGE and kin, glibc's assert), 160,777,635 (-1.08%). Runs of plain blocks lexed in a function of their
+# own, 158,127,280 (main 539c558f8 read 160,238,563 there, -1.32%).
 # #3817 holds step 1's moves to zero or less.
-160777635
+158127280
