@@ -2618,6 +2618,73 @@ static void tier1_cfg_test_loop_rests(Tier1CfgTestTally* tally, Arena* output, A
     arena_pop_to(output, saved);
 }
 
+// #3893: a dispatch loop's handler doesn't merge with its layout predecessor. Block 0 defines x and y and enters the
+// dispatch, block 3, which goes back to handlers 1 and 2 and out to block 4. Handler 1 reads x and y, handler 2 y; both
+// return to the dispatch, and block 4 reads both. Every value live into handler 2 is live out of handler 1, laid out just
+// before it, so that handler 2 would continue handler 1's ranges; the dispatch enters it, so it opens its own instead.
+static void tier1_cfg_test_dispatch_unmerged(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
+{
+    static Tier1CfgTestBuilder builder;
+    memset(&builder, 0, sizeof(builder));
+    builder.block_count = 5;
+    builder.instructions[0] = 2;
+    builder.instructions[1] = 2;
+    builder.instructions[2] = 2;
+    builder.instructions[3] = 1;
+    builder.instructions[4] = 1;
+    builder.registers[BUSTER_TIER1_ALLOCATE_GPR] = 0xf;
+    builder.registers[BUSTER_TIER1_ALLOCATE_VECTOR] = 0xf;
+    builder.registers[BUSTER_TIER1_ALLOCATE_MASK] = 0x1e;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_GPR] = 11;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_VECTOR] = 15;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_MASK] = 0;
+    const uint32_t registers = builder.registers[BUSTER_TIER1_ALLOCATE_GPR];
+    tier1_cfg_test_edge(&builder, 0, 3);
+    tier1_cfg_test_edge(&builder, 1, 3);
+    tier1_cfg_test_edge(&builder, 2, 3);
+    tier1_cfg_test_edge(&builder, 3, 1);
+    tier1_cfg_test_edge(&builder, 3, 2);
+    tier1_cfg_test_edge(&builder, 3, 4);
+    const uint32_t x = tier1_cfg_test_value(&builder, 0, 0, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t y = tier1_cfg_test_value(&builder, 0, 1, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    tier1_cfg_test_definition_use(&builder, x);
+    tier1_cfg_test_definition_use(&builder, y);
+    tier1_cfg_test_use(&builder, x, 1, 0, true);
+    tier1_cfg_test_use(&builder, y, 1, 1, true);
+    tier1_cfg_test_use(&builder, y, 2, 0, true);
+    tier1_cfg_test_use(&builder, x, 4, 0, true);
+    tier1_cfg_test_use(&builder, y, 4, 0, true);
+    const uint64_t saved = output->length;
+    Tier1CfgInput input = { 0 };
+    const bool built = tier1_cfg_test_build(&builder, output, &input);
+    tier1_cfg_test_expect(tally, built, "dispatch-unmerged fixture builds");
+    if (built)
+    {
+        const uint64_t mark = output->length;
+        Tier1CfgAllocation result = { 0 };
+        const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
+        tier1_cfg_test_expect(tally, error == TIER1_CFG_OK, "dispatch-unmerged fixture allocates");
+        if (error == TIER1_CFG_OK)
+        {
+            bool opened = true;
+            for (uint32_t k = 0; k < 2; k += 1)
+            {
+                const uint32_t interval = tier1_cfg_interval_oracle(&result, k == 0 ? x : y, input.block_starts[2]);
+                opened = opened && interval != BUSTER_TIER1_CFG_NONE && result.intervals.starts[interval] == input.block_starts[2];
+            }
+            tier1_cfg_test_expect(tally, opened, "a dispatch loop's handler opens its own ranges rather than continue its layout predecessor's");
+            Tier1CfgCheck check;
+            tier1_cfg_test_expect(tally, tier1_cfg_verify(&input, &result, scratch, &check), "the independent checker accepts the dispatch-unmerged fixture");
+        }
+        arena_pop_to(output, mark);
+    }
+    if (built)
+    {
+        tier1_cfg_test_case(tally, &input, output, scratch, "dispatch unmerged", true, 0, 0, true);
+    }
+    arena_pop_to(output, saved);
+}
+
 static void tier1_cfg_test_phi_storage(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
 {
     const uint32_t widths[] = {
@@ -5494,6 +5561,7 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
             tier1_cfg_test_definition_stores(&tally, &output, &scratch, false);
             tier1_cfg_test_dispatch_rests(&tally, &output, &scratch, true);
             tier1_cfg_test_dispatch_rests(&tally, &output, &scratch, false);
+            tier1_cfg_test_dispatch_unmerged(&tally, &output, &scratch);
             tier1_cfg_test_loop_rests(&tally, &output, &scratch, true);
             tier1_cfg_test_loop_rests(&tally, &output, &scratch, false);
             tier1_cfg_test_definition_body(&tally, &output, &scratch);

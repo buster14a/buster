@@ -470,7 +470,9 @@ block by block from the live-in rows, counted and then filled, so building the
 intervals costs the live pairs rather than values times blocks.
 
 A block continues its layout predecessor's intervals when it has no phis and
-every value live into it is live out of that predecessor. Then every value of
+every value live into it is live out of that predecessor, unless a multiway
+branch laid out after it enters it: a dispatch loop's handler takes the
+dispatch's places, as its siblings do (#3893, below). Then every value of
 its entry state continues, and a fragment transition at its first position runs
 inside the block, on every path into it. Without that rule a phi moved in on an
 edge could take a register that a continuing value gives up at the block's
@@ -3267,16 +3269,41 @@ the same executable (6,655.6 M against 6,649.2 M), and 0.11% more instructions
 and cycles than main's; lvm.c's 0.03% more. A form that walked every interval's
 fragments three times and rebuilt them all on any change cost 0.36%.
 
-The edge moves left in `sqlite3VdbeExec` are mostly handlers that continue
-their layout predecessor's ranges (#3894): one handler moves `db` from r14 to
-r12 and back on each of its 1.03 M runs, and OP_Next's family moves the step
-counter from r13 to r15 and back, 1.0 M.
+The edge moves left were mostly handlers that continued their layout
+predecessor's ranges: one handler moved `db` from r14 to r12 and back on each
+of its 1.03 M runs, and OP_Next's family the step counter from r13 to r15 and
+back, 1.0 M. So a block that a multiway branch laid out after it enters, a
+dispatch loop's handler, no longer continues its layout predecessor's ranges,
+another handler's tail: it takes the dispatch's places, as its siblings do
+(#3824's `unmerge.patch`, left out there for a +0.25% cycles reading over 32
+paddings that four campaigns of #3894 did not repeat: −0.33 to +0.09%). By
+callgrind, main `539c558f` against it ([the record](https://github.com/buster14a/buster-performance/tree/eea0549d51c4a12871627e9662b30da67cdcbaba/docs/measurements/tier1-handler-places-3893-2026-12-02)):
+
+| `sqlite3VdbeExec` | #3824's base | main | handlers unmerged |
+| --- | ---: | ---: | ---: |
+| instructions | | 441.71 M | 430.97 M |
+| its edge moves (e+h+x) | 9.64 M | 11.13 M | 5.16 M |
+| its spills and reloads in blocks (S+L) | 16.98 M | 13.74 M | 13.94 M |
+| its edge stores and reloads (T+t+U+u) | | 37.85 M | 32.80 M |
+
+speedtest1 runs 10.79 M fewer instructions; only `sqlite3VdbeExec` and
+`testset_orm` change, and each stores less (1.28 M and 11 K fewer stores in
+all, though both store more inside blocks). Lua's `luaV_execute` runs 0.39 M
+fewer in `strings.lua`; every output is unchanged. On the 9700X (#3872's
+method, three campaigns of fresh links, 2,880 runs), speedtest1 runs 0.47%
+fewer instructions at every padding and the same cycles: +0.13%, −0.00% and
++0.13% (each interval spanning zero), +0.09% (−0.02 to +0.20) pooled. Its hot
+code overfills the L1 instruction cache (#3894), so the moves it no longer runs
+don't show in its cycles. sqlite3.c's `--tier1` compile runs 0.10% more
+instructions with the rule on than off in one executable; lvm.c's is flat.
 
 **Tests.** `tier1_cfg_test.c`'s loop-rests fixture: a loop's latch evicts a
 value the loop never reads for one its header left in its slot. The two change
 places, so that the loop evicts, reloads and moves nothing; its control, with a
-third register, keeps the first value's register. `test-tier1-cfg-source`
-certifies sqlite3.c's and Lua's allocations with the swap, and its one-call and
+third register, keeps the first value's register. Its dispatch-unmerged
+fixture: a handler every value live into which is live out of its layout
+predecessor, another handler, opens its own ranges. `test-tier1-cfg-source`
+certifies sqlite3.c's and Lua's allocations with both, and its one-call and
 two-call orders agree.
 
 ## Rematerialization
