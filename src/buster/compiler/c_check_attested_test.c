@@ -1187,6 +1187,8 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "specifier_names", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_names_mark", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_invalid", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "discarded_bounds_end", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "discarded_bounds_declaration", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "vla_initializer_dropped", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_group_invalid", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_lifetimebound", CHECK_ATTESTED_FIELD_TRANSIENT },

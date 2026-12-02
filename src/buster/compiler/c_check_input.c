@@ -1688,6 +1688,8 @@ _Static_assert(C_NAME_BUILTIN_COLUMN < C_NAME_IS_NOTHROW_DESTRUCTIBLE && C_NAME_
 // A specifier's type query finishes at the token, or a designator's, a selection's type, a va_arg's or a builtin's type
 // name starts there (specifier_finishes, designator_valid, selection_type_ends, vararg_types, builtin_type_ends).
 #define BUSTER_CHECK_RESOLVE_QUERY 0x20u
+// A rejected file-scope declaration's comma tail still reads its declarator operands in source order.
+#define BUSTER_CHECK_RESOLVE_DISCARDED_BOUNDS 0x40u
 // Designator states 0 and 1 are absent and resolved. These two still need their index expressions checked.
 #define BUSTER_CHECK_DESIGNATOR_PENDING 2u
 #define BUSTER_CHECK_DESIGNATOR_PENDING_REJECTED 3u
@@ -2488,6 +2490,9 @@ struct CheckInputReader
     uint8_t specifier_names;
     uint32_t specifier_names_mark;
     bool declarator_invalid;
+    // A rejected file-scope group's discarded declarators, ending before their first initializer or the semicolon.
+    uint32_t discarded_bounds_end;
+    uint32_t discarded_bounds_declaration;
     // Whether check_input_vla_declaration recovered a block VLA's initializer's error (#1447), whose initializer the
     // declaration then skips.
     bool vla_initializer_dropped;
@@ -9055,6 +9060,7 @@ struct CheckDeclaratorRun
     bool parameter_invalid;
     bool defer_member_bound;
     bool retained_scratch;
+    bool discarded;
 };
 
 // (check_input_declarator_begin's one push: each record after another starts where its alignment lets it.)
@@ -9091,7 +9097,7 @@ static bool check_input_declarator_recover(CheckInputReader* reader, CheckDeclar
 
 // A bound's undeclared names that no correction took (#1447, check_constant_name), its reports from `before`, all of them
 // the names': as check_input_declarator_recover, for each. Whether it did.
-static bool check_input_declarator_recover_names(CheckInputReader* reader, CheckDeclaratorRun* run, const CheckDeclaratorFrame* frame, uint32_t before)
+static bool check_input_declarator_recover_names(CheckInputReader* reader, CheckDeclaratorRun* run, CheckDeclaratorFrame* frame, uint32_t before)
 {
     const CheckInput* output = reader->output;
     bool names = output->report_count > before && !output->resource;
@@ -9099,7 +9105,7 @@ static bool check_input_declarator_recover_names(CheckInputReader* reader, Check
     {
         names = output->reports[r].message == CHECK_INPUT_UNDECLARED;
     }
-    const bool eligible = names && run->recover && !frame->parameter_context;
+    const bool eligible = names && run->recover && (!frame->parameter_context || run->discarded);
     check_input_lane_refuse(reader, eligible && reader->lane, "an invalid declaration's uses are quiet in source order");
     const uint32_t first = output->recovered_count;
     const bool recovered = eligible && !reader->lane && check_input_recover_reports(reader, before);
@@ -9110,8 +9116,9 @@ static bool check_input_declarator_recover_names(CheckInputReader* reader, Check
             output->recovered_reports[r].kept_declaration = frame->name + 1;
         }
     }
-    run->invalid |= recovered;
-    run->bound_names |= recovered;
+    run->invalid |= recovered && !frame->parameter_context;
+    run->bound_names |= recovered && !frame->parameter_context;
+    frame->invalid_parameter |= recovered && frame->parameter_context;
     return recovered;
 }
 
@@ -10142,9 +10149,11 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 }
                 bound += 1;
             }
-            valid &= (qualifiers == 0 && !minimum) || (frame->parameter_context && frame->first == BUSTER_CHECK_NONE);
+            // Placement of array qualifiers and [*] is checked when the outer type is built.
+            const bool discard_type = run->discarded && !frame->parameter_context;
+            valid &= discard_type || (qualifiers == 0 && !minimum) || (frame->parameter_context && frame->first == BUSTER_CHECK_NONE);
             const bool star = bound + 1 == close && parser->tokens.kinds[bound] == PARSE_KIND_STAR;
-            valid &= !star || (frame->parameter_context && !minimum);
+            valid &= !star || discard_type || (frame->parameter_context && !minimum);
             valid &= !minimum || bound < close;
             CheckDeclaratorPart part =
             {
@@ -10170,6 +10179,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 }
                 run->suspended_bound = BUSTER_CHECK_NONE;
                 valid = check_input_vla_bound(reader, i, bound, close, frame->name, frame->parameter_context || reader->kr_declarator, star, resumed,
+                                              run->discarded,
                                               &run->bound, &run->definition,
                                               &part.kind, &part.extent, &part.zero_length, &part.fold_warning, &part.static_fold);
                 // A nameless array declares no field. Finish reading the member after its bound's diagnostics.
@@ -10359,6 +10369,13 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 parent->attributes = check_input_merge_attributes(reader, parent->attributes, frame->attributes);
                 parent->array_qualifiers |= frame->array_qualifiers;
                 parent->star_array |= frame->star_array;
+                depth -= 1;
+            }
+            else if (valid && run->discarded && !frame->parameter_context)
+            {
+                // The expression operands and any prototype were read. The discarded declaration has no type or binding.
+                run->cursor = i;
+                run->name = frame->name;
                 depth -= 1;
             }
             else if (valid)
@@ -12524,6 +12541,52 @@ static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint
     return result;
 }
 
+// Read the discarded declarators at their comma after the preceding declarator and initializer have run. Each uses
+// the ordinary declarator frames for bounds, prototype parameter scope, and tag definitions. Its name never binds.
+static void check_input_discarded_array_bounds(CheckInputReader* reader, uint32_t comma)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t end = reader->discarded_bounds_end;
+    const uint32_t declaration = reader->discarded_bounds_declaration;
+    reader->discarded_bounds_end = 0;
+    reader->discarded_bounds_declaration = 0;
+    CheckInput* output = reader->output;
+    const uint32_t recovered = output->recovered_count;
+    const uint32_t reports = output->report_count;
+    for (uint32_t cursor = comma + 1; cursor < end && output->report_count == reports && !output->resource;)
+    {
+        CheckDeclaratorRun* run = check_input_declarator_begin(reader, BUSTER_TYPE_INT, cursor, end, 0);
+        if (run != NULL)
+        {
+            run->recover = true;
+            run->file_declaration = true;
+            run->discarded = true;
+            check_input_declarator_step(reader, run);
+            while (run->valid && run->definition != BUSTER_CHECK_NONE)
+            {
+                run->valid = check_input_tag_definition(reader, run->definition, run->definition_end, BUSTER_CHECK_NONE);
+                if (run->valid)
+                {
+                    check_input_declarator_step(reader, run);
+                }
+            }
+            const uint32_t stop = run->stop;
+            uint32_t name;
+            uint32_t names;
+            check_input_declarator_end(reader, run, &cursor, &name, &names);
+            cursor = stop < end && parser->tokens.kinds[stop] == PARSE_KIND_COMMA ? stop + 1 : end;
+            if (output->report_count > reports)
+            {
+                check_input_recover_reports(reader, reports);
+            }
+        }
+    }
+    for (uint32_t report = recovered; report < output->recovered_count; report += 1)
+    {
+        output->recovered_reports[report].kept_declaration = declaration;
+    }
+}
+
 // The ABI type of a K&R parameter. Unlike an argument expression's unary conversion, clang's parameter
 // promotion preserves _Atomic: even _Atomic float arrives as float, and an atomic aggregate retains its padding.
 static TypeId check_input_kr_parameter_type(const TypeTable* types, TypeId declared)
@@ -13922,6 +13985,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 const uint32_t close = kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE ? parser->tree.parents[end] : end;
                 end = close > end && close < count ? close + 1 : end + 1;
             }
+            const uint32_t bounds_end = initializer < end ? initializer : end;
             if ((bound_names || typedef_names) && initializer < end && end < count)
             {
                 const uint32_t before = reader->output->report_count;
@@ -13937,6 +14001,13 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 check_input_recover_undo(reader, recovered_mark);
                 valid = false;
                 invalid = false;
+            }
+            if (bound_names && valid && reader->scope_count == 0 && group_tail < bounds_end &&
+                parser->tokens.kinds[group_tail] == PARSE_KIND_COMMA)
+            {
+                reader->discarded_bounds_end = bounds_end;
+                reader->discarded_bounds_declaration = name + 1;
+                check_input_visit(reader, group_tail, BUSTER_CHECK_RESOLVE_DISCARDED_BOUNDS);
             }
             for (uint32_t skipped = group_tail; valid && skipped < end; skipped += 1)
             {
@@ -16848,6 +16919,10 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             {
                 check_input_bind(reader, token, i);
             }
+        }
+        if (BUSTER_CHECK_RESOLVE_RARE(mark, BUSTER_CHECK_RESOLVE_DISCARDED_BOUNDS))
+        {
+            check_input_discarded_array_bounds(reader, i);
         }
         if (BUSTER_CHECK_RESOLVE_RARE(mark, BUSTER_CHECK_RESOLVE_QUERY) && reader->vararg_types[i] != 0)
         {
