@@ -6667,14 +6667,18 @@ Left as they were:
   or width does. In a `typeof` operand, an array's bound, a `_BitInt` width
   or a designator's index, a correction is taken too (`typeof(countr)` has
   counter's type, `int v[countr]` is a VLA), and each name with none is
-  clang's error at it, in the expression's order. A declaration's last
-  declarator whose bound or `typeof` holds such names, uninitialized and not
-  a typedef, is an invalid declaration (below), as clang's, and the reader
-  goes on (`check_input_declarator_recover_names`, and the specifiers'
-  `typeof` with a stand-in `int`). Another still stops the reader there: a
-  typedef's, a type name's, a designator's, an initialized one's, and a
-  declarator before another, whose rest clang's parser skips (`int a[zzz],
-  b;` declares no `b`, whose uses are then clang's undeclared errors). A `_BitInt` whose width had one is no
+  clang's error at it, in the expression's order. A file-scope declarator
+  whose array bound fails lookup drops that dimension. The group's first
+  declarator keeps an invalid binding (`check_input_declarator_recover_names`).
+  A typedef use sees the remaining type, and an object's initializer operands
+  are checked without converting to the invalid type. The parser drops the
+  group's subsequent declarators (`int a[zzz], b;` declares no `b`), with a
+  missing-semicolon error at a discarded initializer. It also drops the failed
+  declarator itself when it follows a comma. Diagnostic rereading keeps the
+  original invalid binding. The last uninitialized object declarator in a block also keeps
+  an invalid binding, as does one whose specifiers' `typeof` fails lookup
+  with a stand-in `int`. Type names and designators still stop the reader.
+  A `_BitInt` whose width had one is no
   type specifier, as clang drops it, and its parser's error follows: a
   declaration's "type specifier missing" (C23's "a type specifier is
   required") at its first declarator's name, a C23 parameter's "unknown type
