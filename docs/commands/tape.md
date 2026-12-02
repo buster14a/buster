@@ -382,6 +382,12 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   spliced and with a `/*`; as the text's last bytes with no newline. `run`
   must give what clang gives, and a backslash with a space before its
   newline must leave the unit (`a backslash and its newline apart`).
+- **Digraphs.** The lexer's runs of plain blocks (#3743) test for them as
+  `front_digraph` does: each of `<:`, `:>`, `<%`, `%>` and `%:` after 0 to
+  69 bytes of indentation, every place in a block of 64 bytes and across its
+  end, with a function after it so that the text's end is in another block,
+  must leave the unit (`a digraph`); a `<` before a space, a `?:` and
+  remainders at the same places must be compiled, with clang's values.
 - **Windows.** Every such object is compiled again with the front's windows at
   {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
   segment) and must be the same bytes: the generator may not depend on where

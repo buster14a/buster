@@ -1255,6 +1255,49 @@ Four faults planted in the copies each fail test-tape: the run's first token wit
 an argument's first token without its parameter's (the new program), a run that starts at a `##`'s right operand (two
 programs leave at a `##` without its operands), and an argument copied a token short.
 
+### Runs of plain blocks (#3743)
+
+After #3957 the lexer (`front_lex_text`) was 26% of `raddbg_main.c`'s user cycles and 20 to 24% of the other units'.
+That unit lexes 30.9 MB of text into 5.4 M tokens; Zydis's amalgamation (11.9 MB) and `raddbg.meta.h`'s embedded files
+(6.3 MB, 1.3 M numbers like `0x0b`) are most of it. The lexer's instructions and its cycles split alike over its parts,
+at 3.6 instructions a cycle: about 45% the block loop's, 37% the names' lookups, 10% the numbers' conversion. The block
+loop took 334 instructions a block of 64 bytes on its common way, 95 of them the stack's: its state for comments and
+events, and the masks it keeps across its event's branch, are more than the registers hold.
+
+`front_lex_plain` takes runs of plain blocks: no comment open where the block starts, no `/` in it, no event, no
+digraph, no number that is more than its word (a point or an exponent's sign after it, a point before it), no pairs
+that overlap. Such a block is words, punctuators and white space, what tables are made of, and the function's loop
+keeps its state in registers: 221 instructions a block, 31 of them the stack's. It is a function of its own for that,
+called where the general loop's next block passes its first test (the cheap one: no event, no `/`), and it stops at
+the first block that isn't plain, which the general loop takes. A block's places and kinds are written as soon as
+their masks are made, and kept only if the block is plain. Its digraph test is `front_digraph`'s in vector form: a
+call in the loop put every vector register on the stack. In `raddbg_main.c` 83% of the blocks are plain, in runs of
+20; in `metagen_main.c` 47%, in runs of 7.5; in `sqlite3.c` 45%, in runs of 4.7, whose calls cost what the runs save.
+
+On the 9700X over eight placements against main 539c558f8, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lexer-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.36 M | 44.10 M | -0.59% | -1.88% |
+| `raddbg_server_main.c` | 50.23 M | 49.85 M | -0.76% | -1.91% |
+| `radbin_main.c` | 78.98 M | 78.50 M | -0.61% | -1.91% |
+| `lnk.c` | 96.66 M | 96.03 M | -0.65% | -2.09% |
+| `raddbg_main.c` | 290.56 M | 283.48 M | -2.44% | -4.27% |
+| the five | 642.10 M | 628.64 M | -2.10% | |
+| Zydis alone | 81.32 M | 76.70 M | -5.68% | -6.16% |
+| `sqlite3.c` | 66.08 M | 66.33 M | +0.38% | -1.32% |
+
+`sqlite3.c`'s rise is inside its placements' spread (65.45-67.28 M before, 65.75-66.87 M after). No tape test had a
+digraph: test-tape now refuses each of the five after 0 to 69 bytes of indentation, every place of a block and across a
+block's end, with a function after it (the text's end is an event, and the general way would find the digraph in its
+block), and compiles a `?:` and remainders at the same places. Two lexer fuzzers comparing each unit's verdict, status,
+output and object with main's build, with `-w` and without (numbers of every shape, names of 1 to 90 bytes, literals,
+both kinds of comments, splices, CR LF, runs of punctuators, member access, bit-fields, `...`, floating constants with
+signs, digraphs, directives after runs of plain text at every length), found none of 3,000 units different (nor of
+6,000 with the function's first form), nor did #3954's invocations' and X-macro lists' fuzzers (1,200 units). Of eleven
+faults planted in the function, the fuzzers catch nine, and the new test the two digraph faults they miss.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

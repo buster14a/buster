@@ -1,1 +1,1 @@
--0.53 #3743: front_substitute copies a body's runs of plain tokens and an item's tokens in one go
++1.34 #3743: runs of plain blocks lexed in a function of their own (counted blocks more, instructions 1.3% fewer)
