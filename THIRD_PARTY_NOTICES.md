@@ -310,6 +310,13 @@ fixture `recovered-operators.c` follow Clang 23.1.4's diagnostics and its
 `-Xclang -ast-dump` output, run externally as the oracle; no Clang source was
 consulted or imported for them.
 
+The final #1844 GNU attribute, rejected-expression and initializer warning,
+and fallthrough recovery changes and their fixtures are original project
+material under the default terms. Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` supplies the external diagnostic
+oracle, including AST dumps for call and statement recovery. No upstream
+implementation, fixture or generated data is imported.
+
 The deep aggregate-call setup, argument bound and extended generated/guarded
 native fixtures in `tier0.c`, `tier0_generate.c`, `tier0_test.c`,
 `tier0_validate_test.c` and `c_check_program_test.c` (#668/#663) are original

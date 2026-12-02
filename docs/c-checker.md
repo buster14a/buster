@@ -10465,10 +10465,10 @@ change, it refused such a declaration by name.
   and takes that statement's new errors where clang reads it on
   (`check_driver_rejected_trusted`'s excused statements: "returning
   'void'", #1844). The first reading's cut steps over the null statements
-  too (`check_input_diagnostic_recover`). The statements of such a void
-  expression lose their unused-value warnings where the statement around it
-  has an error (`({ undeclared; x; ; })`'s `x`), as the view leaves that
-  statement out.
+  too (`check_input_diagnostic_recover`). If the enclosing statement is
+  rejected, the diagnostic view retains the statement expression’s compound
+  so that valid statements within it still produce unused-value warnings.
+  For example, `return ({ undeclared; x; ; });` still warns about `x`.
   Corrected typos retain their statements and source notes. These rules
   apply to known unscoped attributes with arguments too, such as
   `[[deprecated("x")]]`, and to musttail's recovered handler errors.
@@ -10538,7 +10538,10 @@ change, it refused such a declaration by name.
   counting as a call: its valid argument children still count, while an
   argument that could not be parsed disappears as a whole (#1844). The
   shared rejected-unit reduction records these ignored call/argument paths
-  in an optional map; accepted units do not allocate or build it. These
+  in an optional map. Typed argument errors also exclude a recovered call
+  from statement-attribute call detection. If the result of a call with an
+  unresolved argument is subscripted, the index retains its independent
+  type check. Accepted units skip the map. These
   rare statement attributes use the source-order fallback when a deferred
   body lane cannot publish their handler queue.
   MSVC's `forceinline` and `forceinline_calls` are ignored off its ABI with
@@ -10556,8 +10559,8 @@ change, it refused such a declaration by name.
   The call-finder recovery map handles discarded statements and call
   arguments; a failed non-argument operand that discards a call while its
   enclosing statement survives (`x = (work() + missing)`, or a failed
-  condition) can still count that call. Typed call-conversion failures are
-  also outside that map's name/builtin failure inputs. Musttail's
+  condition) can still count that call. A subscript whose base call fails a
+  typed argument conversion can still lose the index’s diagnostic. Musttail's
   subject/count precedence covers parsed arguments; an undeclared name in
   its argument (`musttail(missing)`) still needs the parser's name diagnostic.
 - **Tests.** `test-checker`'s attribute fixtures check the vocabulary's
@@ -12171,16 +12174,21 @@ arguments against the function. The checker now gives these as clang does.
   (`check_input_attribute_expression_form`,
   `check_input_attribute_unbound_name`). An undeclared name in a list's
   arguments, `annotate`'s later ones too, drops its attribute alone, the
-  declaration read on (`CheckInputReport.attribute_name`). A list of a shape
-  the reader can't tell (a call, `(f(1))`, or a conditional without its `:`)
-  keeps the count's error or the later parse's. The GNU spelling's syntax
+  declaration read on (`CheckInputReport.attribute_name`). The checker reads
+  balanced call operands before reporting a forbidden argument list. A call
+  recovered around an invalid argument can produce the argument diagnostic
+  followed by the list diagnostic. Unrecognized syntax such as a conditional
+  without its `:` keeps the count or parse error. The GNU spelling's syntax
   errors are its parser's: an expression argument that stops where an
   operand is due, or holds nothing, through its parentheses too
   (`cold(1+)`, `aligned((1+))`, `cold(1,)`), is "expected expression", and
   clang's parser skips to the attribute's `)` and reads the list on without
   it, as the parser's view does (`parse_scalar_recover`'s deletion of the
-  attribute, as for a first argument that starts with a type). A string
-  argument's (`section("a" +)`) still stops the unit.
+  attribute, as for a first argument that starts with a type). A malformed
+  GNU string argument such as `section("a" +)` reports the missing closers
+  and continues after the rejected declaration. A GNU prefix before a bound
+  block-item name retains earlier argument diagnostics before the parser’s
+  declarator error and resumes at the next item.
   A scoped one's count is Sema's, after its subject: `fallthrough` off a
   statement, a label's and each declarator's, a parameter's too, is "'X'
   attribute cannot be applied to a declaration"
@@ -12866,9 +12874,11 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   of function 'f' because parameter N has pass_object_size attribute", N its
   first such parameter. `check_input_condition_uses` finds the uses once the
   unit's names are bound: the vector path gathers 16 tokens' declarations'
-  marks at a time, the scalar path its twin. (Where the error's expression
-  is a comma's operand, clang still gives the comma's `-Wunused-value`, which
-  the cut checks don't.)
+  marks at a time, the scalar path its twin. A failed implicit function-to-
+  pointer conversion in a comma expression still allows unused-value warnings
+  from the left operand. The diagnostic view preserves comma context for
+  those warnings, while an explicit address with the same error follows its
+  ordinary diagnostic path.
 - **Calls.** After checking, each call whose callee names a function with a
   list (`c_check_condition_graph.c`, in the warning graph's pass over calls)
   binds each argument whose checked value is a constant (an integer, a
