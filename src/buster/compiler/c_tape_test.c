@@ -90,6 +90,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
     {
+        // (#3743: front_expand_fast takes an invocation whole in its first 64 raw kinds from masks, with as many
+        // arguments as parameters; these are the engine's, which refuses them.)
+        .name = "a simple invocation with an argument too few",
+        .source = "#define TWO(a, b) ((a) + (b))\nlong run(long x)\n{\n    return TWO(x);\n}\n",
+        .reason = "a macro's invocation with the wrong number of arguments",
+    },
+    {
+        .name = "a simple invocation with an argument too many",
+        .source = "#define TWO(a, b) ((a) + (b))\nlong run(long x)\n{\n    return TWO(x, 1, 2);\n}\n",
+        .reason = "a macro's invocation with the wrong number of arguments",
+    },
+    {
         .name = "an int constant an unsigned bit-field doesn't hold, a table's entry of one token (-Wbitfield-constant-conversion)",
         .source = "struct S { unsigned a : 3; unsigned b : 5; };\nstatic const struct S s = { 7, 32 };\nlong run(long x)\n{\n    return x + s.a + s.b;\n}\n",
     },

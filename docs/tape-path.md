@@ -903,6 +903,62 @@ main's compiler (`lists_fuzz.py`: 4,000 units, half of them written by the path,
 different) and the program found each of the 11 faults planted in the new code one at a time, the fuzzer nine and the
 program eight.
 
+### A plan's uses in the text, step by step (#3743)
+
+Zydis's amalgamation (`zydis.c`, 11.9 MB) is inside `raddbg_main.c`'s unity build: compiled alone with the RAD
+Debugger's flags it is 84 M of `raddbg_main.c`'s 306 M user cycles, and 36% of its instructions. Its tables hold the
+146,822 uses of `ZYDIS_NOTMIN(x)` that the plain uses above serve, and their dispatch in `tape_cc_refill`
+(`front_resolve` and `front_expand_fast`, inlined) with `front_plan_use_plain` was 15% of the unit. A table of 100,000
+uses of `NM(x)` (`, x`) cost 89 user cycles and 493 instructions a use more than the same table written out, 17 cycles
+of it lexing. Single-stepping one use in gdb counted 306 instructions: most were the setup of short loops (two in each
+of three token copies, a plain plan's two passes over its 64-kind blocks, unrolled four times) and values spilled from
+registers, and the plan's count waited on the arguments' ranges, stored to arrays by the scan and loaded back. Now:
+
+- **Simple invocations from masks.** An invocation whole in its first 64 raw kinds with no `(` before its `)`, as many
+  arguments as parameters, none of them holding a token of the front's own kinds, takes its arguments' edges from two
+  masks over that block (`front_argument_edge`, one `pdep` and `tzcnt` each): nearly every use in a table.
+- **The general scan by masks.** The other invocations' parentheses and commas are found 64 kinds a step and visited
+  in order, and the scan says whether any argument holds a token of the front's own kinds: where none does,
+  `front_plan_refuses` can't refuse and isn't asked.
+- **A plain plan in one pass.** It reserves at most its tokens and, for each marker, the arguments' whole span, and
+  counts exactly only where that doesn't fit (the tape grows by the exact count, as before).
+- **Short copies.** A copy of 16 tokens or fewer, nearly all of a table's, is one store of each array.
+- **Tests inlined, work not.** The epoch tests of kept expansions and plans and the tape's room are inlined where they
+  are asked; the trials and the growth they guard are not.
+- **Registers.** `front_resolve` keeps its cursor, next hit and the tape's count in registers, written through for
+  whatever reads them in F. Alone, against the first four, it took nothing off (the `NM` table's user cycles within
+  0.6%); a counter of the fast expansions that nothing read goes.
+
+The `NM` table now runs 13.50 M user cycles where main ran 14.65 M (70.3 M instructions for 80.5 M).
+
+On the 9700X, eight placements against main (dbfdcc07e), every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-plans-3743-2026-12-02)):
+
+| user cycles | main | now | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 45.98 M | 45.46 M | -1.1% | -1.6% |
+| `raddbg_server_main.c` | 52.54 M | 51.78 M | -1.5% | -1.7% |
+| `radbin_main.c` | 82.44 M | 81.36 M | -1.3% | -1.7% |
+| `lnk.c` | 100.84 M | 99.31 M | -1.5% | -1.9% |
+| `raddbg_main.c` | 304.92 M | 298.66 M | -2.1% | -3.0% |
+| the five | 586.72 M | 576.57 M | -1.73% | |
+| Zydis alone | 86.09 M | 82.36 M | -4.3% | -5.6% |
+| `sqlite3.c` | 68.12 M | 67.56 M | -0.8% | -1.3% |
+
+The five units' time went from 120.47 ms to 118.62 ms.
+
+The test-tape program "a plan's uses in the text, simple and not" takes each way above with clang's result, copies of
+15, 16 and 17 tokens among them, and two refusals have a simple invocation an argument too few and too many. A fuzzer
+of random invocations in the text against main's compiler (`invoke_fuzz.py`: arguments with parentheses, commas inside
+them, macros' names, invocations, nothing, sums that cross a 64-token block; tables past a segment's end; variadic
+macros and wrong counts) found none of 6,000 units different on the final build, and none of 26,000 on the variants
+before it, each with `-w` and without. Ten faults planted one at a time in the new code, each changing what the path
+writes, were each found by the fuzzer and by test-tape: an argument's edge one argument off, the first argument's
+start, a parenthesis or a macro's name let into a simple invocation, the `)` left unread, a wrong count let through
+(found by the refusals), a copy of 17 tokens as one store, a plan's tail left out, the tape's count not read back after
+the engine, and the cursor not written through. An eleventh, the refusal skipped where an argument holds a macro's
+name, changes nothing written: `front_plan_use` refuses such a use itself, and the refusal spares only the plan's trial.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

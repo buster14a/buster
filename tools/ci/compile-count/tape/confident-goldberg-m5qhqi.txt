@@ -1,1 +1,1 @@
--2.79 #3743: system headers' object-like macros read where they are first used (a one-function unit's count halves, its predefined macros among them), and a #define's and a directive's names scanned at once
+-0.99 #3743: a plan's uses in the text with fewer steps (simple invocations' arguments from masks, a plain plan copied in one pass, copies of 16 tokens or fewer as one store, the epoch and room tests inlined)
