@@ -6695,7 +6695,9 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
                 }
             }
             const uint32_t list_reports = reader->output->recovered_count;
+            const uint32_t list_implicit = reader->output->implicit_function_count;
             bool expression_syntax = false;
+            bool operand_diagnostic = false;
             while (valid && i < list_end)
             {
                 if (parser->tokens.kinds[i] == PARSE_KIND_COMMA)
@@ -6726,6 +6728,8 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
                             }
                             const uint32_t diagnostic = report->detail & 0xffu;
                             const uint32_t placement = report->detail >> 8;
+                            operand_diagnostic |= report->attribute_name ||
+                                                  (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && diagnostic == CHECK_ARGUMENT_UNKNOWN_TYPE);
                             expression_syntax |= report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
                                                  (((diagnostic == CHECK_ARGUMENT_EXPECTED_PAREN || diagnostic == CHECK_ARGUMENT_EXPECTED_COMMA) &&
                                                    placement == BUSTER_CHECK_ATTRIBUTE_INSERT_DELIMITER) ||
@@ -6738,9 +6742,10 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
                     }
                 }
             }
-            // The whole list is parsed before the first retained attribute's handler runs. Most handlers are
-            // already delayed. An identifier failure reported while reading the item also waits for the list.
-            for (uint32_t r = list_reports; expression_syntax && r < reader->output->recovered_count; r += 1)
+            // Parsing all operands, including name and implicit library lookup, precedes the retained handlers.
+            // An identifier requirement diagnosed early waits with the other handlers if the list still has such reports.
+            const bool operand_reports = expression_syntax || operand_diagnostic || reader->output->implicit_function_count != list_implicit;
+            for (uint32_t r = list_reports; operand_reports && r < reader->output->recovered_count; r += 1)
             {
                 CheckInputReport* report = reader->output->recovered_reports + r;
                 if (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_IDENTIFIER && report->completion < close)
