@@ -2754,7 +2754,7 @@ static void check_units_test_unstarted(CheckUnitsTestTally* tally, const char* e
 static void check_units_test_corpus(CheckUnitsTestTally* tally, const char* executable, const char* corpus, char* const* options, uint32_t option_count,
                                     const char* directory)
 {
-    // The compiler children run in the output directories, so every source path must start from an absolute DIR.
+    // The compiler children change directory, so every source path must start from an absolute DIR.
     char absolute[PATH_MAX];
     DIR* listing = realpath(corpus, absolute) != NULL ? opendir(absolute) : NULL;
     check_units_test_expect(tally, listing != NULL, "open the corpus", corpus);
@@ -2804,8 +2804,8 @@ static void check_units_test_corpus(CheckUnitsTestTally* tally, const char* exec
     char apart[PATH_MAX];
     snprintf(together, sizeof(together), "%s/corpus_together", directory);
     snprintf(apart, sizeof(apart), "%s/corpus_apart", directory);
-    const bool made = mkdir(together, 0755) == 0 && mkdir(apart, 0755) == 0;
-    check_units_test_expect(tally, made, "make the corpus's directories", directory);
+    const bool made = mkdir(together, 0755) == 0;
+    check_units_test_expect(tally, made, "make the corpus's working directory", directory);
     char errors_path[PATH_MAX];
     snprintf(errors_path, sizeof(errors_path), "%s/corpus_errors.txt", directory);
     // Each file alone: its status and diagnostic groups, through the first fatal file's groups in input order.
@@ -2827,7 +2827,7 @@ static void check_units_test_corpus(CheckUnitsTestTally* tally, const char* exec
         }
         arguments[used++] = files[f];
         arguments[used] = NULL;
-        statuses[f] = check_units_test_run(apart, arguments, "/dev/null", errors_path, false);
+        statuses[f] = check_units_test_run(together, arguments, "/dev/null", errors_path, false);
         any_failed |= statuses[f] != 0;
         compiled += statuses[f] == 0;
         uint64_t length = 0;
@@ -2847,7 +2847,10 @@ static void check_units_test_corpus(CheckUnitsTestTally* tally, const char* exec
     }
     // Matching failures alone do not check object equivalence: a broken setup must never pass the corpus run.
     check_units_test_expect(tally, compiled != 0, "the corpus has a successful standalone compilation", corpus);
-    for (uint32_t poisoned = 0; made && arguments != NULL && statuses != NULL && poisoned < 2; poisoned += 1)
+    // DW_AT_comp_dir records the working directory. Save the standalone outputs and reuse the same path for the batch.
+    const bool saved = made && rename(together, apart) == 0 && mkdir(together, 0755) == 0;
+    check_units_test_expect(tally, saved, "save the standalone outputs and recreate the corpus's working directory", directory);
+    for (uint32_t poisoned = 0; saved && arguments != NULL && statuses != NULL && poisoned < 2; poisoned += 1)
     {
         uint32_t used = 0;
         arguments[used++] = (char*)executable;
@@ -2944,7 +2947,7 @@ static void check_units_test_corpus_harness(CheckUnitsTestTally* tally, const ch
     };
     for (uint32_t c = 0; made && c < BUSTER_ARRAY_LENGTH(paths); c += 1)
     {
-        char* arguments[] = { "env", temporary, (char*)executable, "test-check-units", "--corpus", (char*)paths[c], NULL };
+        char* arguments[] = { "env", temporary, (char*)executable, "test-check-units", "--corpus", (char*)paths[c], "--option", "-g", NULL };
         const int status = check_units_test_run(directory, arguments, output, "/dev/null", false);
         uint64_t length = 0;
         char* text = check_units_test_read(output, &length);
