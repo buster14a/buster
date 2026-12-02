@@ -423,6 +423,8 @@ struct TapeFront
     uint32_t cache_count;
     uint32_t cache_capacity;
     uint32_t epoch;            // counts definitions and undefinitions, from 1
+    uint32_t kept_wanted[4];   // object-like macros the engine substituted with no expansion kept this epoch, to keep
+    uint32_t kept_wanted_count;
     uint32_t trial_barrier;    // a trial expansion's barrier: its context's index + 1
     uint64_t trial_met;        // the macros a trial has met
     bool trial;                // an expansion is being tried on its own: a failure is the trial's, not the unit's
@@ -4321,7 +4323,8 @@ static uint32_t front_census[65536];
 // An object-like macro met where the engine's tokens go straight to the tape (no invocation is collecting them): the
 // one token the lexer would have put for it, or the expansion kept for it this epoch when none of the macros that
 // expansion met is being expanded now (such a macro's name would be painted here, and wasn't there). Nothing is
-// made here: a kept expansion comes from a use in the text. True when the macro's tokens are on the tape.
+// made here, where the engine is at work: a kept expansion is the engine's own run above a barrier, made for a use in
+// the text, or for one met here once the text's use is done. True when the macro's tokens are on the tape.
 static bool front_engine_kept(TapeFront* F, uint32_t m)
 {
     const FrontMacro* const macro = F->macros + m;
@@ -4338,7 +4341,23 @@ static bool front_engine_kept(TapeFront* F, uint32_t m)
             done = true;
         }
     }
-    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch == F->epoch && macro->cache_count != UINT32_MAX)
+    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch != F->epoch)
+    {
+        // None kept this epoch: the engine substitutes it now, and its expansion is kept once the engine is done with
+        // the text's use it is part of (front_expand_hit). A macro used only inside other macros, as the RAD
+        // Debugger's rd_regs_lit_init_top is inside rd_cmd (55 uses of rd_regs() each), was substituted every time.
+        bool listed = false;
+        for (uint32_t i = 0; i < F->kept_wanted_count; i += 1)
+        {
+            listed = listed || F->kept_wanted[i] == m;
+        }
+        if (!listed && F->kept_wanted_count < sizeof(F->kept_wanted) / sizeof(F->kept_wanted[0]))
+        {
+            F->kept_wanted[F->kept_wanted_count] = m;
+            F->kept_wanted_count += 1;
+        }
+    }
+    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_count != UINT32_MAX)
     {
         uint64_t active = 0;
         for (uint32_t c = 0; c < F->context_count; c += 1)
@@ -7590,6 +7609,49 @@ static bool front_kept_stands(TapeFront* F, uint32_t m, uint64_t active)
            (F->macros[m].cache_met & active) == 0 && front_kept_is_whole(F, m);
 }
 
+// A plan's use where nothing can refuse it: the plan makes no token (it has no ## that makes one) and no argument holds
+// a token of the front's own kinds (a macro's name among them), so each argument is its own expansion and is copied
+// where its marker stands. front_plan_use writes the same tokens for such a use; its checks, and its scratch for made
+// tokens zeroed at every use, were most of the cost of Zydis's 146,569 uses of ZYDIS_NOTMIN(x), each `, x` (#3743).
+static bool front_plan_use_plain(TapeFront* F, uint32_t m, const uint32_t* starts, const uint32_t* ends, uint32_t close)
+{
+    const uint32_t first = F->macros[m].cache_start + 1u;
+    const uint32_t plan_end = F->macros[m].cache_start + F->macros[m].cache_count;
+    const uint8_t* const plan_kinds = F->cache_kinds;
+    const uint32_t* const plan_data = F->cache_data;
+    uint64_t tokens = 0;
+    for (uint32_t k = first; k < plan_end; k += 1)
+    {
+        tokens += plan_kinds[k] == TAPE_FRONT_PARAMETER ? ends[plan_data[k]] - starts[plan_data[k]] : 1u;
+    }
+    const bool done = tokens < (UINT32_C(1) << 28) && front_tape_reserve(F, (uint32_t)tokens);
+    if (done)
+    {
+        Tape* const tape = F->tape;
+        uint32_t out = tape->count;
+        for (uint32_t k = first; k < plan_end; k += 1)
+        {
+            const uint8_t kind = plan_kinds[k];
+            const uint32_t data = plan_data[k];
+            if (kind == TAPE_FRONT_PARAMETER)
+            {
+                front_tokens_copy(tape->kinds + out, tape->data + out, F->raw.kinds + starts[data], F->raw.data + starts[data], ends[data] - starts[data]);
+                out += ends[data] - starts[data];
+            }
+            else
+            {
+                tape->kinds[out] = kind;
+                tape->data[out] = data;
+                out += 1;
+            }
+        }
+        tape->count = out;
+        F->raw_pos = close + 1u;
+    }
+    BUSTER_FRONT_COUNT(done ? 29 : 30, 1);
+    return done;
+}
+
 #define BUSTER_FRONT_MADE_NOTHING 0u    // both operands were arguments without tokens
 #define BUSTER_FRONT_MADE_TOKEN 1u
 #define BUSTER_FRONT_MADE_MACRO 2u      // a name that is an object-like macro: its kept expansion (data: the macro)
@@ -7891,7 +7953,14 @@ static bool front_expand_fast(TapeFront* F)
         }
         else if (front_macro_planned(F, m))
         {
-            done = front_plan_use(F, m, starts, ends, fronts, j);
+            // (A plan that makes tokens has them counted in its first word.)
+            uint8_t any = 0;
+            for (uint32_t i = 0; i < parameters; i += 1)
+            {
+                any |= fronts[i];
+            }
+            const bool plain = (any & 0x80u) == 0 && F->cache_data[F->macros[m].cache_start] == 0;
+            done = plain ? front_plan_use_plain(F, m, starts, ends, j) : front_plan_use(F, m, starts, ends, fronts, j);
         }
     }
     F->fast_expansions += done ? 1u : 0u;
@@ -7932,6 +8001,12 @@ static void front_expand_hit(TapeFront* F)
         F->xbuf_count = 0;
         F->obuf_count = 0;
         F->range_count = 0;
+        // The object-like macros the engine met with no expansion kept: kept now, for their next uses this epoch.
+        for (uint32_t i = 0; i < F->kept_wanted_count && !F->bailed; i += 1)
+        {
+            (void)front_macro_isolated(F, F->kept_wanted[i]);
+        }
+        F->kept_wanted_count = 0;
     }
 }
 
