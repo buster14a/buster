@@ -451,7 +451,7 @@ sources/a struct element in nested parentheses@2c5dce91	879302f9a2c2706b
 sources/a struct element in nested parentheses@506bea66	fd6d5379e7772c18
 sources/a struct element in nested parentheses@8c76afda	a92b0e9b3ad7665c
 sources/a struct element in nested parentheses@f21001a3	126b42080e6a74f3
-sources/a struct where an inferred array's member goes refused@d7c256e9	e6398ce1be891174
+sources/a struct where an inferred array's member goes refused@d7c256e9	49b88e4d8b0f150c
 sources/a typedef of an unsigned _BitInt keeps it unsigned@0aa78dff	c468bc56438511b7
 sources/a vector condition's ?: in an inferred array@2ea4bfa7	ea58cd9b94475c35
 sources/a whole aggregate replacement makes an earlier aggregate call dead@84d7de0c	fb5905f4833a38a1
