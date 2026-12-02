@@ -1395,6 +1395,38 @@ the general loop opens is carried into a run; a fuzzer of line comments (their e
 text's end, `//` after any token, division in every spacing) found none of 6,000 units different from #3958's build
 (nor of 18,000 with the other forms), nor did the lexer's two fuzzers of 3,000.
 
+### The files with #pragma once listed, and the names hashed first (#3743)
+
+An `#include`, once some file of the unit has had `#pragma once`, asks whether the file it found is one of them by
+another path: the same device and inode. It looked through all the unit's files for that, at every `#include`, a loop
+of 7% of `front_segment`'s cycles in `raddbg_main.c`; the files with `#pragma once` are now listed (by their infos'
+indices, as the pragma is met), and only they are looked through. test-tape includes a header with `#pragma once` by its
+name and by a symbolic link's, which no test did; a fault that left the list empty fails it (a record defined twice).
+
+The lexer's name lookups made each name's hash eight names before its lookup, in the same loop, and fetched its pair of
+slots then; now a pass of its own makes every hash of the call's names (some 800 a segment) and fetches their pairs, and
+the lookups follow it. The units run 0.9 to 1.4% fewer instructions. Neither fetching earlier in the loop (16 names
+ahead) nor later (4) did better, and the pass gains little more in cycles: the table's lines, at hashed places in 2 to
+4 MB, are what the lookups wait on.
+
+On the 9700X over eight placements, ten rounds each, against #3980's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-once-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 43.38 M | 43.35 M | -0.07% | -1.08% |
+| `raddbg_server_main.c` | 49.54 M | 49.49 M | -0.10% | -1.15% |
+| `radbin_main.c` | 77.24 M | 77.26 M | +0.03% | -1.24% |
+| `lnk.c` | 95.62 M | 95.46 M | -0.17% | -1.40% |
+| `raddbg_main.c` | 266.31 M | 265.42 M | -0.33% | -1.17% |
+| the five | 605.65 M | 604.32 M | -0.22% | |
+| Zydis alone | 73.55 M | 73.34 M | -0.29% | -1.03% |
+| `sqlite3.c` | 66.48 M | 66.46 M | -0.03% | -0.93% |
+
+A third change measured nothing and is not here: a lazy `#define`'s name hashed and its pair fetched before the line's
+scan (the lookup's first load waited on the table, 12% of `front_segment`'s cycles in `metagen_main.c`; the scan is too
+short to hide it).
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

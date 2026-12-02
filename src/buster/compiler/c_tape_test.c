@@ -2719,6 +2719,38 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             ok = ok && passed;
         }
     }
+    // A header with #pragma once included by two names, its own and a symbolic link's: the second is the same file by
+    // its device and inode, among the files with #pragma once (#3743), and is not read again (its struct and function
+    // twice would be the unit's error).
+    if (started && ok)
+    {
+        char header[600];
+        char link[600];
+        const int source_length = (int)strlen(paths.source) - 2;
+        const int header_length = snprintf(header, sizeof(header), "%.*s_once.h", source_length, paths.source);
+        const int link_length = snprintf(link, sizeof(link), "%.*s_link.h", source_length, paths.source);
+        static const char header_text[] = "#pragma once\nstruct once_pair { long a; long b; };\nstatic long once_twice(long x) { return x * 2; }\n";
+        const char* const slash = strrchr(header, '/');
+        const char* const name = slash != NULL ? slash + 1 : header;
+        const char* const link_slash = strrchr(link, '/');
+        const char* const link_name = link_slash != NULL ? link_slash + 1 : link;
+        char text[1600];
+        const int length = snprintf(text, sizeof(text), "#include \"%s\"\n#include \"%s\"\nlong run(long x)\n{\n    struct once_pair p = { x, 1 };\n    return once_twice(p.a) + p.b;\n}\n", name, link_name);
+        (void)unlink(link);
+        bool passed = header_length > 0 && (size_t)header_length < sizeof(header) && link_length > 0 && (size_t)link_length < sizeof(link) && length > 0 && (size_t)length < sizeof(text) &&
+                      tape_test_write(header, header_text, sizeof(header_text) - 1u) && symlink(header, link) == 0 && tape_test_write(paths.source, text, (uint64_t)length);
+        uint64_t size = 0;
+        uint8_t* const object = passed ? tape_test_objects(&paths, "a header with #pragma once by two names", &size) : NULL;
+        passed = object != NULL && tape_test_call(object, size, "a header with #pragma once by two names", 5, 11);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: a header with #pragma once included by its name and a symbolic link's: the path failed\n");
+        }
+        free(object);
+        (void)unlink(link);
+        (void)unlink(header);
+        ok = ok && passed;
+    }
     // A line comment the general loop opens (a block comment before it in its block is the general loop's) and the
     // runs of plain blocks go on with, from the block after (#3743): its rest, letters, must be no name. After 0 to 69
     // bytes of indentation, so that the comment crosses a block's end at every place; a function after it.
