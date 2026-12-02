@@ -431,7 +431,7 @@ static bool check_input_enum_read(CheckInputReader* reader, CheckTagFrame* frame
     const bool resumed = frame->enum_job != 0;
     if (!resumed)
     {
-        valid = valid && check_input_read_attributes(reader, &i, frame->close, &attributes);
+        valid = valid && check_input_read_attributes_for_subject(reader, &i, frame->close, &attributes, false);
         // An enumerator's subject as clang's attributes name it (#147).
         reader->attribute_declaration = name + 1;
         valid = valid && check_input_attribute_subjects(reader, attributes, BUSTER_CHECK_SUBJECT_ENUMERATOR, 0, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);

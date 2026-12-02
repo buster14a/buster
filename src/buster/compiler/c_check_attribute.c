@@ -7008,10 +7008,32 @@ static __attribute__((noinline, cold)) uint32_t check_input_attribute_operand_de
     return tag != BUSTER_CHECK_NONE && check_input_attribute_prefix_publish(reader, &prefix) ? tag : BUSTER_CHECK_NONE;
 }
 
+// Parsing operands, including name and implicit library lookup, precedes the retained handlers. A GNU run can
+// give an identifier requirement before a later list's parser reports. Keep its original order among declaration
+// handlers when the declarator is available, with the list's close as the fallback completion.
+static void check_input_attribute_operand_order(CheckInputReader* reader, uint32_t first, uint32_t end, uint32_t close, bool declaration)
+{
+    for (uint32_t r = first; r < end; r += 1)
+    {
+        CheckInputReport* report = reader->output->recovered_reports + r;
+        if (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_IDENTIFIER)
+        {
+            report->completion = report->completion < close ? close : report->completion;
+            if (declaration)
+            {
+                report->sort = report->token;
+                report->declaration_attribute_argument = true;
+                report->pending = true;
+                reader->recovered_pending = r < reader->recovered_pending ? r : reader->recovered_pending;
+            }
+        }
+    }
+}
+
 // A successful no-op leaves cursor unchanged. Failure retains the first exact diagnostic range and never consumes
 // a non-attribute token. The caller can report the specific message alongside its ordinary declaration failure.
 static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes,
-                                             bool type_specifiers, bool read_expressions)
+                                             bool type_specifiers, bool read_expressions, bool declaration_handlers)
 {
     const Parser* parser = reader->parser;
     const uint32_t warning_begin = reader->warning_events.count;
@@ -7023,6 +7045,10 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
     // the scan, whatever its own kind: a run of n groups is scanned once, not n times (#2995).
     uint32_t chain_next = UINT32_MAX;
     uint32_t chain_after = 0;
+    uint32_t gnu_reports = 0;
+    uint32_t gnu_reports_end = 0;
+    uint32_t gnu_close = 0;
+    bool gnu_later_operands = false;
     while (valid && check_input_attribute_starts(parser, i, end))
     {
         const uint32_t first = i;
@@ -7060,6 +7086,7 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
             valid &= close > open + 1 && close < end && parser->tokens.kinds[open + 1] == (standard ? PARSE_KIND_L_SQUARE : PARSE_KIND_L_PAREN);
             const uint32_t list_end = valid ? parser->tree.parents[open + 1] : end;
             valid &= list_end + 1 == close;
+            const bool gnu_list = valid && !standard;
             const bool suffix = valid && !standard && parser->tree.roles[open] == PARSE_ROLE_OPEN_ATTRIBUTE;
             uint32_t after = first == chain_next ? chain_after : close + 1;
             while (suffix && first != chain_next && after < end && check_input_attribute_starts(parser, after, end))
@@ -7142,16 +7169,18 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
                     }
                 }
             }
-            // Parsing all operands, including name and implicit library lookup, precedes the retained handlers.
-            // An identifier requirement diagnosed early waits with the other handlers if the list still has such reports.
             const bool operand_reports = expression_syntax || operand_diagnostic || reader->output->implicit_function_count != list_implicit;
-            for (uint32_t r = list_reports; operand_reports && r < reader->output->recovered_count; r += 1)
+            const uint32_t reports_end = reader->output->recovered_count;
+            if (operand_reports)
             {
-                CheckInputReport* report = reader->output->recovered_reports + r;
-                if (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_IDENTIFIER && report->completion < close)
-                {
-                    report->completion = close;
-                }
+                check_input_attribute_operand_order(reader, list_reports, reports_end, close, false);
+            }
+            if (gnu_list)
+            {
+                gnu_reports = gnu_close == 0 ? list_reports : gnu_reports;
+                gnu_reports_end = reports_end;
+                gnu_later_operands |= gnu_close != 0 && gnu_reports < list_reports && operand_reports;
+                gnu_close = close;
             }
             i = valid ? close + 1 : i;
         }
@@ -7217,6 +7246,24 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
         {
             check_input_attribute_error(reader, attributes, first, i > first ? i : first + 1, CHECK_ATTRIBUTE_ERROR_SYNTAX);
         }
+        if (!valid || i >= end || parser->tokens.kinds[i] != PARSE_KIND_ATTRIBUTE)
+        {
+            if (gnu_later_operands)
+            {
+                // Resumed parsing supplies a semicolon with the next token's source. The attribute handlers precede
+                // the parser's missing-semicolon diagnostic, which publishes at that source.
+                const uint32_t source = i < parser->tokens.count && !parser->tokens.identity_sources && parser->tokens.kinds[i] == PARSE_KIND_SEMI ?
+                                        parse_source_index(&parser->tokens, i) : BUSTER_PP_NONE;
+                const PPTokens* pp = reader->pp != NULL ? &reader->pp->output : NULL;
+                const bool inserted = pp != NULL && source < pp->count && pp->kinds[source] != C_TOKEN_SEMI;
+                // Only a declaration's consumer can clear a list's pending reports. Other subjects complete at the
+                // group's close, leaving the pending cursor available for subsequent declarations.
+                check_input_attribute_operand_order(reader, gnu_reports, gnu_reports_end, gnu_close,
+                                                    declaration_handlers && valid && !inserted);
+            }
+            gnu_later_operands = false;
+            gnu_close = 0;
+        }
     }
     // Type placement is decided after the standard attributes' arguments have been read. If one drops an
     // attribute, the surviving items' placement warnings follow the parser error, in their own order.
@@ -7234,7 +7281,7 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
 
 static bool check_input_attributes(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes)
 {
-    return check_input_attributes_in_place(reader, cursor, end, attributes, false, false);
+    return check_input_attributes_in_place(reader, cursor, end, attributes, false, false, false);
 }
 
 // A mode's name without a keyword's underscores, and the count of its vector prefix (V, a power of two that fits in 64 bits,

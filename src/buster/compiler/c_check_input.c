@@ -8311,14 +8311,15 @@ static TypeId check_input_attribute_argument_type(CheckInputReader* reader, cons
 #define BUSTER_CHECK_TYPE_TAG_PENDING 0x4u
 static void check_input_type_tag_type(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute* attribute);
 
-static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes** attributes)
+static bool check_input_read_attributes_for_subject(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes** attributes,
+                                                     bool declaration_handlers)
 {
     if (!check_input_attribute_starts(reader->parser, *cursor, end))
     {
         return true;
     }
     CheckInputAttributes parsed = { 0 };
-    bool valid = check_input_attributes_in_place(reader, cursor, end, &parsed, false, true);
+    bool valid = check_input_attributes_in_place(reader, cursor, end, &parsed, false, true, declaration_handlers);
     // A rejected mixed prefix's private tree leaves an operand, or a marked semicolon after deleting the failed
     // declarator (#2332). Read its argument expressions, but leave an aligned value's semantic error for a subject
     // that this declaration never gets.
@@ -8688,6 +8689,12 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
         *attributes = combined;
     }
     return valid;
+}
+
+static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes** attributes)
+{
+    const bool declaration_handlers = !reader->statement_attributes && !reader->control_attributes && reader->tag_attribute_kind == BUSTER_TYPE_KIND_NONE;
+    return check_input_read_attributes_for_subject(reader, cursor, end, attributes, declaration_handlers);
 }
 
 // Always inlined (#880), as profile-guided builds do; hot caller: check_input_declaration.

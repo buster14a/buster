@@ -2143,7 +2143,7 @@ static bool check_constant_attribute_prepare(CheckConstantInput* input, uint32_t
                 .owner = owner,
                 .publish = !input->cached && check_input_attributes_at(reader->output, owner) == 0,
             };
-            valid = check_input_attributes_in_place(reader, cursor, input->end, &job->parsed, type_specifiers, false);
+            valid = check_input_attributes_in_place(reader, cursor, input->end, &job->parsed, type_specifiers, false, false);
         }
         if (valid)
         {
