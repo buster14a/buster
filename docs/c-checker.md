@@ -12174,9 +12174,14 @@ arguments against the function. The checker now gives these as clang does.
   arguments, `annotate`'s later ones too, drops its attribute alone, the
   declaration read on (`CheckInputReport.attribute_name`). A list of a shape
   the reader can't tell (a call, `(f(1))`, or a conditional without its `:`)
-  keeps the count's error or the later parse's, and the GNU spelling's syntax errors
-  stay its parser's, which stop the unit where clang's parser skips to the
-  list's `)` and reads on.
+  keeps the count's error or the later parse's. The GNU spelling's syntax
+  errors are its parser's: an expression argument that stops where an
+  operand is due, or holds nothing, through its parentheses too
+  (`cold(1+)`, `aligned((1+))`, `cold(1,)`), is "expected expression", and
+  clang's parser skips to the attribute's `)` and reads the list on without
+  it, as the parser's view does (`parse_scalar_recover`'s deletion of the
+  attribute, as for a first argument that starts with a type). A string
+  argument's (`section("a" +)`) still stops the unit.
   A scoped one's count is Sema's, after its subject: `fallthrough` off a
   statement, a label's and each declarator's, a parameter's too, is "'X'
   attribute cannot be applied to a declaration"

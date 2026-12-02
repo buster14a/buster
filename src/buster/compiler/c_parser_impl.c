@@ -5726,18 +5726,28 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
                                 caller->statement == PARSE_ITEM_EXPRESSION && (caller->flags & BUSTER_PARSE_FRAME_DECLARATION) == 0;
     const uint32_t at = parser->error_token;
     // A GNU attribute whose first expression starts with a type is dropped as a whole. Keep the
-    // following attributes and declarator, and leave the original error at the rejected argument.
-    if (call != NULL && call->role == PARSE_ROLE_OPEN_CALL && parse_scalar_gnu_attribute_group(parser, call) &&
-        parser->error_message == PARSE_MESSAGE_EXPECTED_EXPRESSION && at == call->opener + 1 && at < parser->count &&
-        parse_scalar_starts_type(parser, at) && !parser->error_resumed)
+    // following attributes and declarator, and leave the original error at the rejected argument. So is one whose
+    // expression argument stops where an operand is due (#1844, `cold(1+)`, `aligned(-)`, `cold(1,)`): clang's
+    // ParseAttributeArgsCommon fails it, and ParseGNUAttributeArgs skips to its `)` and reads the list on. (Not a counted_by
+    // family's group: its own recovery.)
+    // (Its argument's parentheses too: `aligned((1+))`.)
+    const ParseFrame* argued = call;
+    while (argued != NULL && argued > parser->frames && argued->role == PARSE_ROLE_OPEN_GROUP)
+    {
+        argued -= 1;
+    }
+    if (argued != NULL && argued->role == PARSE_ROLE_OPEN_CALL && parse_scalar_gnu_attribute_group(parser, argued) &&
+        parser->error_message == PARSE_MESSAGE_EXPECTED_EXPRESSION && at > argued->opener && at < parser->count &&
+        ((at == argued->opener + 1 && parse_scalar_starts_type(parser, at)) || parse_scalar_counted_attribute(parser, argued) == 0) &&
+        !parser->error_resumed)
     {
         bool balanced = true;
-        const uint32_t end = parse_scalar_attribute_skip_group(parser, call->opener, &balanced, true);
+        const uint32_t end = parse_scalar_attribute_skip_group(parser, argued->opener, &balanced, true);
         if (balanced)
         {
             parser->error_resumed = true;
             parser->error_resume_delete = true;
-            parser->error_resume_begin = call->opener - 1;
+            parser->error_resume_begin = argued->opener - 1;
             parser->error_resume_end = end;
         }
     }

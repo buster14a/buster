@@ -479,6 +479,13 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         // So are a scoped attribute's lists of the wrong count, before any count's error.
         { "scoped attributes' lists that end early",
           "[[gnu::cold(1+)]] int f(void);\n[[gnu::cold(1,)]] int g(void);\nint h(int x) {\n[[clang::nomerge(1+)]] return x;\n}\nint *p = 1;\n" },
+        // A GNU attribute whose expression argument stops where an operand is due, or holds nothing, is the parser's
+        // "expected expression", and clang's parser skips to its `)` and reads the list on without it (#1844).
+        { "GNU lists that end early",
+          "__attribute__((cold(1+))) int f(void);\n__attribute__((aligned(1+), deprecated)) int y;\nint g(void) { return y; }\n"
+          "__attribute__((deprecated, aligned(,8))) int z;\nint h(int) __attribute__((cold((1+)), hot));\n"
+          "struct S { int a __attribute__((aligned(1,))); int b; };\n__attribute__((format(printf, 1,))) int pf(const char *, ...);\n"
+          "int k(int x) {\n__attribute__((aligned(1+))) int w = x;\nreturn w + z;\n}\nint *p = 1;\n" },
         // An undeclared name in a list's arguments drops its attribute alone: the declaration and the unit go on.
         { "undeclared names in attribute arguments",
           "[[maybe_unused(undeclared)]] int a;\n__attribute__((annotate(\"a\", missing))) int b;\n"
