@@ -870,6 +870,7 @@ static const char* check_driver_input_report_message(const CheckInput* input, co
            section != NULL ? section->text.pointer : optimize != NULL ? optimize->text.pointer : fp != NULL ? check_input_fp_error_message(fp->error) :
            layout != NULL ? "this pragma cannot appear in struct declaration" :
            report->message == CHECK_INPUT_INTERRUPT_HANDLER ? check_driver_interrupt_message(report->detail) :
+           report->message == CHECK_INPUT_REDECLARATION && report->detail == CHECK_REDECLARATION_VISIBILITY ? "visibility does not match previous declaration" :
            report->message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY && report->detail == CHECK_INPUT_ARRAY_LIST_WIDE ?
            "array initializer must be an initializer list or wide string literal" :
            report->message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY && report->detail == CHECK_INPUT_ARRAY_LIST_ONLY ?
@@ -7335,6 +7336,12 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                         (int)attribute.length, attribute.pointer);
                                 }
                             }
+                        }
+                        else if (phase == 0 && kind == CHECK_INPUT_REDECLARATION && input->reports[index].detail == CHECK_REDECLARATION_VISIBILITY)
+                        {
+                            const uint32_t prior = input->reports[index].note_token;
+                            const PPOutputDiagnosticNote note = { .token = prior, .message = "previous attribute is here" };
+                            pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, prior < pp->output.count ? 1u : 0u, "%s", message);
                         }
                         else if (phase == 0 && token < count &&
                                  (((kind == CHECK_INPUT_REDECLARATION || kind == CHECK_INPUT_CONFLICTING_TYPES) &&

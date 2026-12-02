@@ -2514,6 +2514,9 @@ struct CheckInputReader
     uint32_t* member_seen;
     uint32_t* linked_declarations;
     TypeId* linked_types;
+    // The source of a linked entity's effective visibility, stored only for entities that have one.
+    CheckSparsePool* visibility_source_pool;
+    CheckSparseColumn visibility_sources;
     // The first lazy file-scope library declaration of each name (token + 1), independent of lexical restores.
     // Lanes share this source-order column read-only; a declaration after the name's source point is not visible.
     uint32_t* library_declarations;

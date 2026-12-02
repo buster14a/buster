@@ -850,6 +850,10 @@ static uint32_t check_diagnostic_custom_attribute_name(const Parser* parser, uin
 static uint32_t check_diagnostic_input_report_source(const CheckInput* input, const Parser* parser, const CheckInputReport* report)
 {
     uint32_t source = check_input_report_source(parser, report);
+    if (report->message == CHECK_INPUT_REDECLARATION && report->detail == CHECK_REDECLARATION_VISIBILITY && report->attribute < parser->tokens.count)
+    {
+        source = parse_source_index(&parser->tokens, report->attribute);
+    }
     const uint32_t custom = report->pragma == 0 && report->token < parser->tokens.count ? check_diagnostic_custom_attribute_name(parser, report->token) : BUSTER_CHECK_NONE;
     source = custom != BUSTER_CHECK_NONE ? parse_source_index(&parser->tokens, custom) : source;
     if (input->naked_diagnostic != NULL && report->pragma == 0 && report->token == input->naked_diagnostic->position)

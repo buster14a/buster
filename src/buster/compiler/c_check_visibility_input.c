@@ -4,6 +4,12 @@
 // declarations sample that immutable history. Pragmas and attributes supply object_visibility. __private_extern__
 // supplies its own declaration and definition state (check_input_visibility_private).
 
+typedef struct CheckInputVisibilityState
+{
+    uint32_t source;
+    uint8_t value;
+} CheckInputVisibilityState;
+
 typedef struct CheckInputVisibilityPragma CheckInputVisibilityPragma;
 struct CheckInputVisibilityPragma
 {
@@ -14,7 +20,7 @@ struct CheckInputVisibilityPragma
     uint32_t source;
     uint32_t diagnostic_source;
     uint32_t diagnostic_location;
-    uint8_t after;
+    CheckInputVisibilityState after;
     uint8_t warning;
     bool push;
     bool pop;
@@ -88,9 +94,9 @@ static bool check_input_visibility_record(const CheckInputReader* reader, uint32
         {
             const uint32_t name = output->values[source + 6];
             record->name = (String8){ .pointer = (char*)intern_bytes(reader->pp->table, name), .length = intern_length(reader->pp->table, name) };
-            record->after = check_input_visibility_name(record->name);
-            record->push = record->after != 0;
-            record->warning = record->after == 0 ? 2 : 0;
+            record->after = (CheckInputVisibilityState){ .source = source + 3, .value = check_input_visibility_name(record->name) };
+            record->push = record->after.value != 0;
+            record->warning = record->after.value == 0 ? 2 : 0;
             record->diagnostic_source = source + 3;
         }
         if (record->message != NULL && record->diagnostic_source >= end)
@@ -195,7 +201,7 @@ static bool check_input_visibility_pragmas(CheckInputReader* reader, uint8_t* ha
     {
         CheckInputVisibilityPragmas* history = BUSTER_ARENA_PUSH_ARRAY(reader->arena, CheckInputVisibilityPragmas, 1);
         CheckInputVisibilityPragma* records = history != NULL ? BUSTER_ARENA_PUSH_ARRAY(reader->arena, CheckInputVisibilityPragma, capacity) : NULL;
-        uint8_t* stack = records != NULL ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, capacity) : NULL;
+        CheckInputVisibilityState* stack = records != NULL ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, CheckInputVisibilityState, capacity) : NULL;
         uint32_t* links = stack != NULL && complete_tree ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint32_t, (uint64_t)reader->parser->tokens.count + 1) : NULL;
         const Parser* parser = reader->parser;
         uint8_t* skipped = stack != NULL && !complete_tree ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, parser->tokens.pragma_count) : NULL;
@@ -239,7 +245,7 @@ static bool check_input_visibility_pragmas(CheckInputReader* reader, uint8_t* ha
             uint32_t cursor = 0;
             uint32_t group = BUSTER_CHECK_NONE;
             uint32_t structs = 0;
-            uint8_t state = 0;
+            CheckInputVisibilityState state = { 0 };
             for (uint32_t p = 0; p < reader->parser->tokens.pragma_count; p += 1)
             {
                 CheckInputVisibilityPragma record;
@@ -363,22 +369,24 @@ static void check_input_visibility_declare(CheckInputReader* reader, uint32_t to
         }
     }
     const bool private_extern = BUSTER_CHECK_RARE(reader, declaration_storage, token) == C_NAME_PRIVATE_EXTERN;
-    const uint8_t pushed = low != 0 ? history->records[low - 1].after : 0;
-    uint8_t visibility = pushed != 0 && !check_input_visibility_definition_emitted(reader, token) ? pushed : 0;
+    const CheckInputVisibilityState pushed = low != 0 ? history->records[low - 1].after : (CheckInputVisibilityState){ 0 };
+    CheckInputVisibilityState current = pushed.value != 0 && !check_input_visibility_definition_emitted(reader, token) ? pushed : (CheckInputVisibilityState){ 0 };
     const CheckInputAttributes* attributes = check_sparse_wide_present(reader->output->attributes) ? check_input_attributes_at(reader->output, token) : NULL;
-    bool explicit_visibility = false;
+    uint32_t written = BUSTER_CHECK_NONE;
     for (uint32_t a = 0; attributes != NULL && a < attributes->count; a += 1)
     {
         const CheckInputAttribute* attribute = attributes->records + a;
         if (attribute->kind == CHECK_ATTRIBUTE_VISIBILITY && !attribute->ignored)
         {
-            visibility = check_input_visibility_name(attribute->text);
-            explicit_visibility = true;
+            current.value = check_input_visibility_name(attribute->text);
+            written = attribute->first;
+            current.source = parse_source_index(&reader->parser->tokens, written);
         }
     }
     const uint32_t object = reader->objects[token];
+    const bool explicit_visibility = written != BUSTER_CHECK_NONE;
     const bool linked = check_input_linkage(reader->declaration_bits, token) == 2 && object != 0 && object <= reader->parser->tokens.count;
-    const bool publish = linked && visibility != 0;
+    const bool publish = linked && current.value != 0;
     // From the unit's first __private_extern__ declaration on, every linked declaration has its say in its entity's
     // __private_extern__ state (check_input_visibility_private), a lane's too (a lane copies the top level's column).
     const bool private_state = linked && (private_extern || reader->output->private_visibility != NULL);
@@ -399,16 +407,34 @@ static void check_input_visibility_declare(CheckInputReader* reader, uint32_t to
                 memset(reader->output->object_visibility, 0, (uint64_t)reader->parser->tokens.count + 1);
             }
         }
+        if (!reader->output->resource && !check_sparse_present(reader->visibility_sources))
+        {
+            reader->output->resource |= !check_sparse_reserve(reader->arena, &reader->visibility_source_pool, &reader->visibility_sources, 1,
+                                                            reader->parser->tokens.count, arena_untouched(reader->arena), false);
+        }
         if (!reader->output->resource)
         {
             const uint8_t previous = reader->output->object_visibility[object];
-            if (explicit_visibility && previous != 0 && previous != visibility)
+            if (explicit_visibility && previous != 0 && previous != current.value)
             {
+                const uint32_t before = reader->output->report_count;
                 check_input_report(reader, token, CHECK_INPUT_REDECLARATION);
+                if (before < reader->output->report_count)
+                {
+                    CheckInputReport* report = reader->output->reports + before;
+                    // Attribute parsing precedes merging the complete declaration, even for a prefix spelling.
+                    report->completion = point;
+                    report->detail = CHECK_REDECLARATION_VISIBILITY;
+                    report->attribute = written;
+                    report->note_token = check_sparse_get(reader->visibility_sources, object);
+                }
             }
-            else if (previous == 0)
+            else if (previous == 0 || explicit_visibility)
             {
-                reader->output->object_visibility[object] = visibility;
+                // A compatible explicit spelling replaces an inherited one. A pragma only supplies visibility
+                // when the declaration has no earlier visibility to inherit.
+                reader->output->object_visibility[object] = current.value;
+                check_sparse_set(reader->visibility_source_pool, reader->visibility_sources, object, current.source);
             }
         }
     }
