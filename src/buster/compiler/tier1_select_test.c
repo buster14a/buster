@@ -16,8 +16,8 @@
 // The digest and count of every plan the fixtures select (tier1_select_test_digest), frozen on a tree where both host
 // paths still agreed on every plan (#2924). A change to any cover shows here; once the change is checked, set them to
 // the values test-tier1-select prints.
-#define BUSTER_TIER1_SELECT_TEST_PLAN_DIGEST UINT64_C(0xc8a46f4581d7ceb2)
-#define BUSTER_TIER1_SELECT_TEST_PLANS UINT64_C(5957)
+#define BUSTER_TIER1_SELECT_TEST_PLAN_DIGEST UINT64_C(0x1a747cdc8a3c7aba)
+#define BUSTER_TIER1_SELECT_TEST_PLANS UINT64_C(6145)
 
 typedef struct Tier1SelectTest Tier1SelectTest;
 struct Tier1SelectTest
@@ -3910,7 +3910,7 @@ static void tier1_select_test_stack_walk(Tier1SelectTest* test, uint32_t shape, 
     arena_pop_to(output, 0);
     arena_pop_to(input, 0);
 }
-static void tier1_select_test_division_walk(Tier1SelectTest* test, uint8_t op, uint32_t width, uint32_t shift, Arena* input, Arena* output, Arena* scratch, uint64_t* random)
+static void tier1_select_test_division_walk(Tier1SelectTest* test, uint8_t op, uint32_t width, uint32_t shift, bool negative, Arena* input, Arena* output, Arena* scratch, uint64_t* random)
 {
     const uint8_t type = width == 4 ? IR_I32 : IR_I64;
     const uint32_t bits = width * 8;
@@ -3919,7 +3919,7 @@ static void tier1_select_test_division_walk(Tier1SelectTest* test, uint8_t op, u
     const bool remainder = op == IR_UREM || op == IR_SREM;
     const bool mask = width == 4 || shift <= 31;
     uint8_t rule = TIER1_RULE_DIVIDE;
-    if (shift == 0)
+    if (shift == 0 && !negative)
     {
         rule = remainder ? TIER1_RULE_IMMEDIATE : TIER1_RULE_COPY;
     }
@@ -3927,7 +3927,7 @@ static void tier1_select_test_division_walk(Tier1SelectTest* test, uint8_t op, u
     {
         rule = TIER1_RULE_IMMEDIATE;
     }
-    else if (is_signed && shift <= bits - 2 && (!remainder || mask))
+    else if (is_signed && shift != 0)
     {
         rule = TIER1_RULE_DIVIDE_POWER;
     }
@@ -3947,7 +3947,8 @@ static void tier1_select_test_division_walk(Tier1SelectTest* test, uint8_t op, u
         function.result_type = type;
         function.parameter_types[0] = type;
         function.block_offsets[1] = 4;
-        function.constants[0].low = UINT64_C(1) << shift;
+        const uint64_t magnitude = UINT64_C(1) << shift;
+        function.constants[0].low = (negative ? 0 - magnitude : magnitude) & bits_mask;
         tier1_select_test_node(&function, 0, IR_PARAM, type, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
         tier1_select_test_node(&function, 1, IR_CONST, type, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
         tier1_select_test_node(&function, 2, op, type, 0, 1, BUSTER_IR_NONE);
@@ -5406,7 +5407,11 @@ static void tier1_select_test_walks(Tier1SelectTest* test)
         {
             for (uint32_t shift = 0; shift < width * 8; shift += 1)
             {
-                tier1_select_test_division_walk(test, divisions[operation], width, shift, &input, &output, &scratch, &random);
+                tier1_select_test_division_walk(test, divisions[operation], width, shift, false, &input, &output, &scratch, &random);
+                if ((divisions[operation] == IR_SDIV || divisions[operation] == IR_SREM) && shift < width * 8 - 1)
+                {
+                    tier1_select_test_division_walk(test, divisions[operation], width, shift, true, &input, &output, &scratch, &random);
+                }
             }
         }
     }
