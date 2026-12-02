@@ -5,7 +5,7 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd -- "$root"
-performance_commit=3a724baabc25196a7bd29c1dfaff70a933a0b9ed
+performance_commit=72f97e966723f5ef22318144344dee9619e603a3
 performance_directory=docs/measurements/generated-programs-2039-2026-12-02
 plan=tools/performance/plans/program-quality-v1.json
 action=${1:-capture}
@@ -45,6 +45,9 @@ case "$action" in
             --recipe "$identity" --host "$identity" --output "$directory/capture" --budget-ms 60000
         timeout --kill-after=5s 30s "${CC:-clang}" -std=c17 -D_GNU_SOURCE -O2 tools/performance/programs.c -lm -o "$directory/reader"
         "$directory/reader" report "$plan" "$directory/capture/manifest.bmf.json" > "$directory/verdict.json" || test -s "$directory/verdict.json"
+        jq '{completed_cases,expected_cases,verdict,degradation_control,
+            helper_case:(.cases[] | select(.id == "helpers") | {status,verdict,reason,recorded_complete_units,independent_units,quality})}' \
+            "$directory/verdict.json"
         jq -e '.qualified == false and .degradation_control == "forced atomic-access helper detected" and
             any(.cases[]; .id == "helpers" and .status == "complete" and .verdict == "regression" and .independent_units == 4)' \
             "$directory/verdict.json" > /dev/null

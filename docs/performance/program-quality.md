@@ -8,7 +8,7 @@ credited for producing a failed, incorrect or unmeasured program.
 The frozen declaration is
 [`program-quality-v1.json`](../../tools/performance/plans/program-quality-v1.json).
 The C producer and its original fixtures live in
-[buster-performance](https://github.com/buster14a/buster-performance/tree/3a724baabc25196a7bd29c1dfaff70a933a0b9ed/docs/measurements/generated-programs-2039-2026-12-02).
+[buster-performance](https://github.com/buster14a/buster-performance/tree/72f97e966723f5ef22318144344dee9619e603a3/docs/measurements/generated-programs-2039-2026-12-02).
 `tools/ci/program-quality.sh` pins that exact revision. The consumer is
 the first-party C tool `tools/performance/programs.c`; its runtime comparisons
 use the existing [paired reader](readers.md#paired-performance-verdicts).

@@ -448,7 +448,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: buster14a/buster-performance
-          ref: 3a724baabc25196a7bd29c1dfaff70a933a0b9ed # Exact #2039 capture and fixtures.
+          ref: 72f97e966723f5ef22318144344dee9619e603a3 # Exact #2039 capture and fixtures.
           path: build/program-quality-evidence
           sparse-checkout: docs/measurements/generated-programs-2039-2026-12-02
           persist-credentials: false
