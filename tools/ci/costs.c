@@ -2615,20 +2615,21 @@ static void costs_test_draw_first(CostsTest* test, const CostsList* list)
         free(texts[i].data);
     }
     const bool parsed = logs[0].error == NULL && logs[1].error == NULL;
-    for (uint32_t measured = 0; measured < 2; measured += 1)
+    const int64_t evidence_times[] = { logs[0].suite_passed, -1, logs[0].product_ready + 1000 };
+    static const char* const descriptions[] = {
+        "draw overhead is measured between product readiness and suite evidence",
+        "a draw without successful evidence still supplies command costs, but no overhead",
+        "a draw with an interval shorter than the suite still supplies command costs, but no overhead",
+    };
+    for (uint32_t sample = 0; sample < sizeof(evidence_times) / sizeof(evidence_times[0]); sample += 1)
     {
         CostsBuffer tables[BUSTER_COSTS_ROWS] = { 0 };
         CostsBuffer report_buffer = { 0 };
+        logs[0].suite_passed = evidence_times[sample];
         const bool collected = parsed && costs_collect_rows(list, logs, names, 2, tables, &report_buffer);
-        if (measured == 0)
-        {
-            costs_expect(test, collected && costs_test_contains(&tables[row], "\n#: first-shard 30.0\n"), "draw overhead is measured between product readiness and suite evidence");
-        }
-        else
-        {
-            costs_expect(test, collected && !costs_test_contains(&tables[row], "\n#: first-shard "), "a draw without successful evidence still supplies command costs, but no overhead");
-        }
-        logs[0].suite_passed = -1;
+        const bool overhead = sample == 0 ? costs_test_contains(&tables[row], "\n#: first-shard 30.0\n")
+                                          : !costs_test_contains(&tables[row], "\n#: first-shard ");
+        costs_expect(test, collected && overhead && costs_test_contains(&tables[row], "\n#: samples 2 2\n"), descriptions[sample]);
         for (uint32_t i = 0; i < BUSTER_COSTS_ROWS; i += 1)
         {
             free(tables[i].data);
