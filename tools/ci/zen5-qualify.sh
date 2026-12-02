@@ -183,12 +183,13 @@ oracle_runtime()
     printf 'format\tbuster-zen5-oracle-runtime-v1\nroot\t%s\nstatus\t0\n' "$directory" > "$work/runtime"
     cmp -s -- "$work/runtime" "$output/oracle-runtime.tsv" || fail 'oracle loader admission failed or is incomplete'
     test -s "$output/oracle-loader.supervisor.log" && test ! -s "$output/oracle-loader.stderr" || fail 'oracle loader emitted diagnostics or lacks supervision'
-    # GNU ld.so --list reports the explicit loader separately from its PT_INTERP name. The virtual vDSO has no
-    # on-disk path; every other resolution must name a flat sealed library or the invoked sealed interpreter.
+    # GNU ld.so --list can print the executable's unnamed map first and the virtual vDSO has no on-disk path.
+    # Every named resolution must name a flat sealed library or the invoked sealed interpreter.
     # Reject unknown output, unresolved dependencies, duplicate names and even a single fallback into host paths.
     awk -v root="$directory" '
         function address(value) { return value ~ /^\(0x[0-9a-f]+\)$/ }
         function library(name) { return name ~ /^[a-zA-Z0-9_.+-]+$/ && name != "." && name != ".." }
+        NR == 1 && $0 ~ /^\t \(0x[0-9a-f]+\)$/ { next }
         NF == 2 && $1 == "linux-vdso.so.1" && address($2) { vdso++; next }
         NF == 2 && $1 == root "/bin/loader" && address($2) { loader++; print $1; next }
         NF == 4 && $2 == "=>" && address($4) {

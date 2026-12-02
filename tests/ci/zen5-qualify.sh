@@ -222,6 +222,11 @@ reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 
 # A sealed loader trace still has to resolve every library inside the sealed runtime, including its interpreter.
 mutate
+sed -i '1s/^/\t (0x00007f2d034a9000)\n/' "$scratch/mutation/oracle-loader.stdout"
+accept "$scratch/mutation" "$(seal "$scratch/mutation")"
+printf '\t (0x00007f2d034a9000)\n' >> "$scratch/mutation/oracle-loader.stdout"
+reject "$scratch/mutation" "$(seal "$scratch/mutation")"
+mutate
 sed -i 's|/fixture/bundle/oracle/lib/libc.so.6|/lib/x86_64-linux-gnu/libc.so.6|' "$scratch/mutation/oracle-loader.stdout"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
