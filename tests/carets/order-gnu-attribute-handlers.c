@@ -38,3 +38,14 @@ int following_definition;
 int retained ATTRIBUTES(mode(QI), aligned(8));
 _Static_assert(sizeof retained == 1, "the valid mode still changes the type");
 _Static_assert(__alignof__(retained) == 8, "the next attribute still applies");
+
+#ifndef VALID_ONLY
+void linkage(void)
+{
+#ifdef REVERSE_WEAK
+    int v ATTRIBUTES(weak) ATTRIBUTES(mode(1));
+#else
+    int v ATTRIBUTES(mode(1)) ATTRIBUTES(weak);
+#endif
+}
+#endif

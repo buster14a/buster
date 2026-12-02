@@ -14739,7 +14739,9 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                             reader->declaration_kinds[previous] == (function ? C_BINDING_FUNCTION : C_BINDING_OBJECT);
                         if (!late)
                         {
+                            const uint32_t reported = reader->output->report_count;
                             check_input_report(reader, attribute->name_token, CHECK_INPUT_WEAK_LINKAGE);
+                            check_input_attribute_handler_order(reader, &order, attribute, reported);
                             valid = false;
                         }
                     }

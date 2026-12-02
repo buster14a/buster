@@ -11898,6 +11898,25 @@ static bool check_input_attribute_after_handlers(CheckInputReader* reader, const
     return check_input_recover_reports(reader, reports);
 }
 
+// Some handlers need a complete definition to check the subject. Their reports take the attribute's position
+// among the other handlers. Clang checks weak linkage after those handlers at the same boundary.
+static void check_input_attribute_handler_order(CheckInputReader* reader, const CheckAttributeOrder* ordering,
+                                                const CheckInputAttribute* attribute, uint32_t report_index)
+{
+    const uint32_t completion = ordering->completion;
+    if (completion != 0 && ordering->definition_completion && report_index < reader->output->report_count)
+    {
+        CheckInputReport* report = reader->output->reports + report_index;
+        if (report->sort == 0)
+        {
+            // Multiversioning checks can set their own order.
+            report->completion = completion - check_input_attribute_inserted_terminator(reader, completion);
+            const uint64_t phase = attribute->kind == CHECK_ATTRIBUTE_WEAK ? 2 : 1;
+            report->suborder = phase * BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
+        }
+    }
+}
+
 // Clang finishes a declaration's common attribute lists before its declarator's lists. A bare weakref in the first
 // phase cannot borrow a target from the second. Its error drops that phase's weakrefs and leaves the declaration and
 // later attributes available. Shared specifiers restore subject-ignored attributes before the next declarator.
@@ -12066,16 +12085,9 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
             }
             valid = false;
         }
-        if (!valid && completion != 0 && ordering->definition_completion && reader->output->report_count > recovery.reports)
+        if (!valid)
         {
-            CheckInputReport* report = reader->output->reports + recovery.reports;
-            if (report->sort == 0)
-            {
-                // Alias and weakref errors take their place among the declaration handlers without changing where
-                // the errors are located. A multiversioning error already set its own diagnostic order above.
-                report->completion = completion - check_input_attribute_inserted_terminator(reader, completion);
-                report->suborder = BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
-            }
+            check_input_attribute_handler_order(reader, ordering, attribute, recovery.reports);
         }
         defining |= aliasing;
         weakref |= kind == CHECK_ATTRIBUTE_WEAKREF;
