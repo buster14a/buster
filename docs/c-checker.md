@@ -6940,9 +6940,9 @@ The later phases are left:
   suppressed. Synthetic wrapper tokens have no diagnostics of their own;
   original tokens keep their source locations and existing macro notes. Query context
   is memoized over the original tree, retaining the existing distinction for
-  evaluated variable-array bounds. Retained variable-array declarations also
-  retain the checker's existing warning behavior: format calls in their bounds
-  can still give a warning Clang suppresses, including in otherwise valid input.
+  evaluated variable-array bounds. A format argument directly in a bound
+  is treated as nonliteral for the warning policy. A nested query has its own
+  evaluation context and can still check a format literal and its arguments.
   A rejected `__builtin_choose_expr` argument
   keeps the completed earlier statements of its failed statement expression,
   in its lexical block, whether that argument is selected or unselected.

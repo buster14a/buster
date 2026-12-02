@@ -838,6 +838,8 @@ typedef enum CheckVoidContext
     // An array declarator's bound (clang's ConstantEvaluated context), where DiagRuntimeBehavior drops the runtime
     // warnings (#1447, check_common_bound).
     CHECK_VOID_CONTEXT_BOUND = 16,
+    // The enclosing declarator chain reaches its declaration specifiers.
+    CHECK_VOID_CONTEXT_DECLARATOR = 32,
 } CheckVoidContext;
 
 // Whether a token of `role` is a declaration's specifiers' (a type name's root, as a declarator's tokens hang from it).
@@ -845,6 +847,14 @@ static bool check_warning_graph_void_specifiers(uint8_t role)
 {
     return role == PARSE_ROLE_SPECIFIER || role == PARSE_ROLE_TAG || role == PARSE_ROLE_CLOSE_SPECIFIER || role == PARSE_ROLE_CLOSE_STRUCT ||
            role == PARSE_ROLE_CLOSE_ENUM || role == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER;
+}
+
+static bool check_warning_graph_void_declarator_link(const Parser* parser, uint8_t role, uint32_t parent, uint32_t child)
+{
+    return role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_QUALIFIER_LEFT || role == PARSE_ROLE_COMMA ||
+           role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_FUNCTION || role == PARSE_ROLE_CLOSE_ATTRIBUTE ||
+           (role == PARSE_ROLE_ASSIGN && parser->tokens.kinds[parent] == PARSE_KIND_EQUAL && child < parent) ||
+           (role == PARSE_ROLE_PREFIX && parser->tokens.kinds[parent] == PARSE_KIND_STAR);
 }
 
 // Whether the `]` at `close` ends an array declarator's bound, in a declaration or a type name, rather than a subscript:
@@ -859,11 +869,7 @@ static bool check_warning_graph_void_declarator(const Parser* parser, uint32_t c
     bool chain = true;
     for (uint32_t steps = 0; chain && up < count && steps < count; steps += 1)
     {
-        const uint8_t role = parser->tree.roles[up];
-        chain = role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_QUALIFIER_LEFT || role == PARSE_ROLE_COMMA ||
-                role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_FUNCTION || role == PARSE_ROLE_CLOSE_ATTRIBUTE ||
-                (role == PARSE_ROLE_ASSIGN && parser->tokens.kinds[up] == PARSE_KIND_EQUAL && child < up) ||
-                (role == PARSE_ROLE_PREFIX && parser->tokens.kinds[up] == PARSE_KIND_STAR);
+        chain = check_warning_graph_void_declarator_link(parser, parser->tree.roles[up], up, child);
         child = up;
         up = chain ? parser->tree.parents[up] : up;
     }
@@ -965,11 +971,14 @@ static uint8_t check_warning_graph_void_step(const CheckInput* input, const Pars
             result = context | CHECK_VOID_CONTEXT_SELECTION;
         }
     }
-    else if (role == PARSE_ROLE_CLOSE_SUBSCRIPT && check_warning_graph_void_declarator(parser, parent))
+    else if (role == PARSE_ROLE_CLOSE_SUBSCRIPT && (context & CHECK_VOID_CONTEXT_DECLARATOR) != 0)
     {
         result = CHECK_VOID_CONTEXT_KNOWN | CHECK_VOID_CONTEXT_BOUND | transformed;
     }
-    return result;
+    // Share the declarator classification across all bounds below this parent.
+    const bool declarator = check_warning_graph_void_specifiers(role) ||
+                            ((context & CHECK_VOID_CONTEXT_DECLARATOR) != 0 && check_warning_graph_void_declarator_link(parser, role, parent, child));
+    return (result & (uint8_t)~CHECK_VOID_CONTEXT_DECLARATOR) | (declarator ? CHECK_VOID_CONTEXT_DECLARATOR : 0);
 }
 
 // `token`'s context (check_warning_graph_void_step's), each token's once: a climb stops at the first token whose
