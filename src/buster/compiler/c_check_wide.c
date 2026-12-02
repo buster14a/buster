@@ -1411,8 +1411,7 @@ static __attribute__((noinline, cold, unused)) const char* check_wide_text(const
 
 // --- The alignment builtins (#1447). ---
 
-// An integer constant's shape as an alignment: negative, zero, its magnitude's significant bits and whether it is a power
-// of 2, for a value of up to 128 bits or a wide one. False when it holds no limbs.
+// A wide constant's shape as an alignment. Inspect the stored limbs at their type's width, including the sign bit.
 static __attribute__((noinline, cold, unused)) bool check_wide_alignment_shape(const TypeTable* table, const CheckValue* value, bool* negative, bool* zero,
                                                                                 uint32_t* bits, bool* power)
 {
@@ -1420,20 +1419,33 @@ static __attribute__((noinline, cold, unused)) bool check_wide_alignment_shape(c
     bool is_signed = false;
     const bool wide = check_wide_type(table, value->type, &width, &is_signed);
     const uint32_t count = check_wide_count(width);
-    uint64_t* limbs = wide && value->constant_kind == CHECK_CONSTANT_INTEGER ? check_wide_allocate(count) : NULL;
-    const bool valid = limbs != NULL && check_wide_operand(table, value, limbs, count);
+    const uint64_t* limbs = wide && value->constant_kind == CHECK_CONSTANT_INTEGER && value->fault == CHECK_FAULT_NONE ?
+                            check_wide_limbs(value, count) : NULL;
+    const bool valid = limbs != NULL;
     if (valid)
     {
-        limbs[count - 1] &= check_wide_top_mask(width);
-        *negative = check_wide_negative(limbs, width, is_signed);
-        *zero = check_wide_is_zero(limbs, count);
-        *bits = check_wide_bits(limbs, count);
-        uint32_t ones = 0;
-        for (uint32_t i = 0; i < count; i += 1)
+        const __m512i zeros = _mm512_setzero_si512();
+        __m512i populations = zeros;
+        const uint64_t top = limbs[count - 1] & check_wide_top_mask(width);
+        uint32_t most_significant = 0;
+        for (uint32_t first = 0; first < count; first += BUSTER_CHECK_WIDE_VECTOR_LIMBS)
         {
-            ones += (uint32_t)__builtin_popcountll(limbs[i]);
+            const uint32_t remaining = count - first;
+            const __mmask8 live = remaining >= BUSTER_CHECK_WIDE_VECTOR_LIMBS ? UINT8_MAX : (1u << remaining) - 1u;
+            __m512i group = _mm512_maskz_loadu_epi64(live, limbs + first);
+            if (remaining <= BUSTER_CHECK_WIDE_VECTOR_LIMBS)
+            {
+                group = _mm512_mask_mov_epi64(group, 1u << (remaining - 1), _mm512_set1_epi64((int64_t)top));
+            }
+            populations = _mm512_add_epi64(populations, _mm512_popcnt_epi64(group));
+            const uint32_t nonzero = _mm512_cmpneq_epi64_mask(group, zeros);
+            most_significant = nonzero != 0 ? first + 32u - (uint32_t)__builtin_clz(nonzero) : most_significant;
         }
-        *power = ones == 1;
+        *negative = check_wide_negative(limbs, width, is_signed);
+        *zero = most_significant == 0;
+        const uint64_t leading = *zero ? 0 : most_significant == count ? top : limbs[most_significant - 1];
+        *bits = *zero ? 0 : most_significant * BUSTER_CHECK_WIDE_LIMB_BITS - (uint32_t)__builtin_clzll(leading);
+        *power = _mm512_reduce_add_epi64(populations) == 1;
     }
     return valid;
 }

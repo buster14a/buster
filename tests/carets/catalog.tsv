@@ -15,6 +15,10 @@ visibility-redeclaration-order	visibility-redeclaration.c	-	-std=gnu23 -fsyntax-
 visibility-redeclaration-valid	visibility-redeclaration.c	-	-std=gnu23 -c -o /dev/null -DCOMPATIBLE_VISIBILITY	compatible visibility spellings preserve accepted linked declarations
 attribute-assume-aligned-subject	attribute-assume-aligned-subject.c	-	-std=gnu23 -fsyntax-only	assume_aligned checks the subject before the result and handles both orders of comma declarators
 attribute-assume-aligned-subject-object	attribute-assume-aligned-subject.c	-	-std=gnu17 -c -o /dev/null	assume_aligned subject and result diagnostics through macro expansions in object mode
+attribute-assume-aligned-width	attribute-assume-aligned-width.c	-	-std=gnu23 -fsyntax-only	assume_aligned checks the full width before its limit warning and offset error
+attribute-assume-aligned-width-promoted	attribute-assume-aligned-width.c	-	-std=gnu17 -c -o /dev/null -Werror=builtin-assume-aligned-alignment	assume_aligned limit warning promotion and macro highlighting in object mode
+attribute-assume-aligned-width-suppressed	attribute-assume-aligned-width.c	-	-std=gnu23 -fsyntax-only -Wno-builtin-assume-aligned-alignment	assume_aligned limit suppression keeps independent operand and subject diagnostics
+attribute-assume-aligned-width-valid	attribute-assume-aligned-width.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	assume_aligned accepts the inclusive limit signed minima and wide constant offsets
 tabs	tabs.c	-	-fsyntax-only	tabs expanded to stops 8 columns apart, counted in bytes since the previous tab
 tabs-preprocessed	tabs.c	-	-E -o /dev/null -fno-diagnostics-show-line-numbers	tabs under -E, without the gutter
 utf8	utf8.c	-	-fsyntax-only	wide and combining characters, and escaped controls, zero-width spaces and malformed bytes

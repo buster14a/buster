@@ -8641,6 +8641,29 @@ static bool check_input_read_attributes_for_subject(CheckInputReader* reader, ui
                 attribute->value = value;
             }
         }
+        else if (!attribute->resolved && attribute->kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED)
+        {
+            for (uint32_t argument = 0; valid && argument < attribute->argument_count && argument < 2; argument += 1)
+            {
+                uint32_t first;
+                uint32_t end;
+                bool power;
+                bool too_large;
+                const bool located = check_input_attribute_argument(attribute, argument, &first, &end);
+                const bool evaluated = located && check_input_assume_aligned_constant(reader, first, end, argument == 0, &power, &too_large);
+                valid = evaluated && power;
+                if (located && !evaluated)
+                {
+                    check_input_attribute_constant_error(reader, &parsed, attribute, argument, first, end);
+                }
+                else if (evaluated && !power)
+                {
+                    check_input_attribute_alignment_power(reader, &parsed, attribute);
+                }
+                attribute->wide |= valid && too_large;
+            }
+            attribute->resolved = valid;
+        }
         else if (!attribute->resolved && (attribute->schema == CHECK_ATTRIBUTE_INTEGER_LIST || attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS))
         {
             const uint32_t integers = attribute->argument_count - (attribute->kind == CHECK_ATTRIBUTE_FORMAT_MATCHES && attribute->argument_count != 0);
