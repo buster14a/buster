@@ -4182,12 +4182,24 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
     ExecutableTestTally tally = {
         .check = "section bounds",
     };
-    ExecutableTestLink test;
-    bool built = executable_test_link_begin(&test, BUSTER_EXECUTABLE_PAGE_BYTES);
-    Link* link = &test.link;
-    const uint8_t object = BUSTER_LINK_SYMBOL_OBJECT;
     // bst_wide and bst_tail have equal lengths and share a home slot in this fixture.
     static const char* const bound_names[] = { "bst_sec", "bst_two", "bst_wide", "bst_one", "bst_tail", "bst_missing" };
+    const uint32_t ordinary = 63;
+    const LinkCapacity capacity = {
+        .names = 16,
+        .atoms = 16,
+        .symbols = ordinary + 2 * BUSTER_ARRAY_LENGTH(bound_names),
+        .fixups = 64,
+    };
+    ExecutableTestLink test;
+    bool built = executable_test_link_begin_with(&test, BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+    Link* link = &test.link;
+    const uint8_t object = BUSTER_LINK_SYMBOL_OBJECT;
+    // The first start/stop pair falls at IDs 64 and 65, with the remaining bounds in the short final block.
+    for (uint32_t i = 0; built && i < ordinary; i += 1)
+    {
+        built = link_add_symbol(link, 0, 0, i, 0, object | BUSTER_LINK_SYMBOL_LOCAL, BUSTER_LINK_SOURCE_ABSOLUTE) != 0;
+    }
     String8 sections[BUSTER_ARRAY_LENGTH(bound_names)] = { 0 };
     SymbolId starts[BUSTER_ARRAY_LENGTH(bound_names)] = { 0 };
     SymbolId stops[BUSTER_ARRAY_LENGTH(bound_names)] = { 0 };
@@ -4206,6 +4218,9 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
         sections[s] = (String8){ .pointer = (char*)bound_names[s], .length = strlen(bound_names[s]) };
         built = built && starts[s] != 0 && (s + 1 == BUSTER_ARRAY_LENGTH(bound_names) || stops[s] != 0);
     }
+    // Either member of a pair can intern its section. Count both so that losing just one boundary lane is visible.
+    executable_test_expect(&tally, built && executable_bound_symbols(link, NULL) == 2 * (BUSTER_ARRAY_LENGTH(bound_names) - 1),
+                           "all linker-defined bounds counted across the block boundary", 0);
     const SymbolId entry = built ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
     built = built && entry != 0;
     const String8 section = sections[0];
