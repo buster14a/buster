@@ -959,6 +959,50 @@ start, a parenthesis or a macro's name let into a simple invocation, the `)` lef
 the engine, and the cursor not written through. An eleventh, the refusal skipped where an argument holds a macro's
 name, changes nothing written: `front_plan_use` refuses such a use itself, and the refusal spares only the plan's trial.
 
+### System headers' `#define` lines with comments, and defined again (#3743)
+
+A system header's `#define` line is recorded unread where it stands and read where the macro is first used (above),
+but the scan refused any `/`, so a line that ends in a comment was read at once: most of glibc's `elf.h`
+(`#define EI_MAG0 0 /* File identification byte 0 index */`), of X11's `keysymdef.h`
+(`#define XK_BackSpace 0xff08 /* Back space, back char */`) and of errno's, signal's and the other headers'
+constants. The scan now passes a block comment that closes on its line (`front_lazy_comment_end`, 64 bytes a step):
+printable ASCII and tabs, and no `/*` inside it, which clang's `-Wcomment` speaks of. A line comment still has its line
+read at once. `metagen_main.c` records 806 more lines unread (7,280), `raddbg_server_main.c` 2,796 more (10,804) and
+`raddbg_main.c` 4,526 more (19,634).
+
+That alone took 0.3% off the five units' user cycles and nothing off `raddbg_main.c`'s: its window manager's header
+includes `<X11/keysym.h>`, which includes `keysymdef.h`, and then `keysymdef.h` itself, which has no guard, and a
+`#define` of a name that is a macro was read at once to be compared with the macro, whose line was read for that. In a
+system header clang compares no definitions (the new one stands, quietly; the path leaves under `-Wsystem-headers`),
+as the front's own redefinition there does, so a `#define` of a lazy macro not read yet now replaces it unread, as
+lazily. A macro read since is compared as before.
+
+On the 9700X over eight placements, against #3952's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lazy-comments-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 45.20 M | 44.94 M | -0.6% | -0.8% |
+| `raddbg_server_main.c` | 51.84 M | 51.05 M | -1.5% | -1.8% |
+| `radbin_main.c` | 81.14 M | 80.76 M | -0.5% | -0.4% |
+| `lnk.c` | 99.27 M | 98.74 M | -0.5% | -0.4% |
+| `raddbg_main.c` | 298.26 M | 296.19 M | -0.7% | -0.9% |
+| the five | 575.71 M | 571.68 M | -0.70% | |
+| `sqlite3.c` | 67.30 M | 66.93 M | -0.55% | -0.5% |
+
+The five units' time went from 118.59 ms to 117.88 ms; Zydis alone, which has few system headers, didn't move.
+
+test-tape's lazy units "a system header's macros whose lines have block comments" (used and unused, before the body, two
+on a line, an empty one, a function-like macro's, a splice after one, and those read at once: a `/*` inside, a byte past
+ASCII) and "a system header's macros defined again" (a header included twice with a macro read between, another body for
+an unread macro, a function-like macro for an object-like one, then one `#undef`'d and its name a variable's) run with
+clang's results. A fuzzer of random system-header `#define` lines against main's compiler before #3952 (dbfdcc07e;
+`lazy_fuzz.py`: comments in every place, unclosed, nested, with a backslash or bytes past ASCII; bodies with divisions,
+strings and splices; macros used, unused, `#undef`'d, used in `#if`, defined again in the header or in the unit's file,
+the header included twice) found none of 20,000 units different, each with `-w` and without; the plan-use fuzzers above
+none of 6,000. Two faults planted in the redefinition (the name's own kind not restored before the new record, and the
+new line dropped) each fail test-tape.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

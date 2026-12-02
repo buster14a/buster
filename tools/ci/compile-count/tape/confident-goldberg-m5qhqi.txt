@@ -1,1 +1,1 @@
--0.99 #3743: a plan's uses in the text with fewer steps (simple invocations' arguments from masks, a plain plan copied in one pass, copies of 16 tokens or fewer as one store, the epoch and room tests inlined)
+-0.84 #3743: a system header's lazy #define lines pass a block comment, and a lazy macro defined again there, never read, stays lazy (the new line replaces the old one unread)
