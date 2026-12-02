@@ -392,7 +392,7 @@ typedef enum CheckEscapeDiagnosticKind
     CHECK_ESCAPE_DIAGNOSTIC_UNKNOWN,
     // "\x used with no following hex digits", after which clang reads on without the unevaluated error.
     CHECK_ESCAPE_DIAGNOSTIC_HEX_DIGITS,
-    // "hex escape sequence out of range" and "octal escape sequence out of range".
+    // "hex escape sequence out of range" and "octal escape sequence out of range", covering the escape's spelling.
     CHECK_ESCAPE_DIAGNOSTIC_HEX_RANGE,
     CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE,
     // A delimited escape's (\x{...}, \o{...}, \u{...} and \N{...}): "delimited escape sequence cannot be empty", "invalid
@@ -527,7 +527,7 @@ static uint32_t check_literal_unevaluated_ucn(const uint8_t* bytes, uint32_t esc
     }
     if (kind != CHECK_ESCAPE_DIAGNOSTIC_NONE)
     {
-        check_literal_escape_append(output, count, kind, escape, 0, character);
+        check_literal_escape_append(output, count, kind, escape, kind == CHECK_ESCAPE_DIAGNOSTIC_HEX_RANGE ? at - escape : 0, character);
     }
     // (An evaluated literal's (#1447): after one of no error of its own, whatever came before, as clang's ProcessUCNEscape.)
     const bool warned = evaluated ? extension && kind == CHECK_ESCAPE_DIAGNOSTIC_NONE : extension && !before;
@@ -608,7 +608,7 @@ static uint32_t check_literal_unevaluated_escape(const uint8_t* bytes, uint32_t 
         if (!valid && !failed && (overflow || value > 0xFFu))
         {
             failed = true;
-            check_literal_escape_append(output, count, CHECK_ESCAPE_DIAGNOSTIC_HEX_RANGE, escape, 0, 0);
+            check_literal_escape_append(output, count, CHECK_ESCAPE_DIAGNOSTIC_HEX_RANGE, escape, at - escape, 0);
         }
     }
     else if (c >= '0' && c <= '7')
@@ -625,7 +625,7 @@ static uint32_t check_literal_unevaluated_escape(const uint8_t* bytes, uint32_t 
         }
         if (value > 0xFFu)
         {
-            check_literal_escape_append(output, count, CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE, escape, 0, 0);
+            check_literal_escape_append(output, count, CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE, escape, at - escape, 0);
         }
     }
     else if (c == 'o' && (at == end || bytes[at] != '{'))
@@ -663,7 +663,7 @@ static uint32_t check_literal_unevaluated_escape(const uint8_t* bytes, uint32_t 
         if (!failed && (overflow || value > 0xFFu))
         {
             failed = true;
-            check_literal_escape_append(output, count, CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE, escape, 0, 0);
+            check_literal_escape_append(output, count, CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE, escape, at - escape, 0);
         }
     }
     else if (!valid && c != 'e' && c != 'E' && c != '(' && c != '{' && c != '[' && c != '%')
@@ -810,7 +810,7 @@ static uint32_t check_literal_evaluated_escape(const uint8_t* bytes, uint32_t es
             else if (!failed && !bad && (overflow || value > maximum))
             {
                 failed = true;
-                check_literal_escape_append(output, count, c == 'x' ? CHECK_ESCAPE_DIAGNOSTIC_HEX_RANGE : CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE, escape, 0, 0);
+                check_literal_escape_append(output, count, c == 'x' ? CHECK_ESCAPE_DIAGNOSTIC_HEX_RANGE : CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE, escape, at - escape, 0);
             }
             failed |= bad;
             if (delimited && pedantic && !failed)
@@ -835,7 +835,7 @@ static uint32_t check_literal_evaluated_escape(const uint8_t* bytes, uint32_t es
         if (value > maximum)
         {
             failed = true;
-            check_literal_escape_append(output, count, CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE, escape, 0, 0);
+            check_literal_escape_append(output, count, CHECK_ESCAPE_DIAGNOSTIC_OCTAL_RANGE, escape, at - escape, 0);
         }
     }
     else if (check_literal_unknown_escape(bytes, escape, end))
