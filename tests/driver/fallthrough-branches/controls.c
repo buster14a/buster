@@ -132,3 +132,26 @@ int expression_stops(int x, int c)
     }
     return 0;
 }
+
+int expression_pruned(int x, int c)
+{
+    switch (x)
+    {
+        case 0:
+            die();
+            switch (c)
+            {
+                case 1:
+                    return 0 && ({ break; 0; });
+                case 2:
+                    return 0 ? ({ break; 0; }) : 0;
+                case 3:
+                    return sizeof(({ break; 0; }));
+            }
+            __attribute__((fallthrough));
+            x++;
+        case 2:
+            return x;
+    }
+    return 0;
+}

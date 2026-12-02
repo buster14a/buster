@@ -19,3 +19,9 @@ deep-gnu17	deep.c	0	1	0	-	-	deep
 deep-c23	deep.c	0	1	0	c23	-	deep
 controls-gnu17	controls.c	0	0	0	-	-	controls
 controls-c23	controls.c	0	0	0	c23	-	controls
+expression-return-gnu17	expression-return.c	0	1	0	-	-	expression-return
+expression-return-c23	expression-return.c	0	1	0	c23	-	expression-return
+expression-branch-gnu17	expression-branch.c	0	1	0	-	-	expression-branch
+expression-branch-c23	expression-branch.c	0	1	0	c23	-	expression-branch
+expression-assignment-gnu17	expression-assignment.c	0	1	0	-	-	expression-assignment
+expression-assignment-c23	expression-assignment.c	0	1	0	c23	-	expression-assignment

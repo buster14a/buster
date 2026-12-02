@@ -4530,7 +4530,88 @@ static uint32_t check_input_fallthrough_broken(const CheckInputReader* reader, u
     return broken;
 }
 
-// A reachable break leaving `item`, a block, label or branch below its owning loop or switch. The target pass marks
+// Test operands that Clang's CFG evaluates before the operand containing the break. A jump, loop or noreturn call
+// in an earlier operand requires a separate continuation proof.
+static bool check_input_fallthrough_prior_operand(CheckInputReader* reader, uint32_t operand)
+{
+    const Parser* parser = reader->parser;
+    const uint64_t mark = reader->scratch->length;
+    const uint32_t first = check_input_fallthrough_first(reader, operand);
+    const uint32_t end = reader->ends[operand] + 1;
+    CheckConstantNodes nodes = { .first = first, .end = end };
+    bool completes = true;
+    for (uint32_t token = end; completes && token > first;)
+    {
+        token -= 1;
+        const uint8_t role = parser->tree.roles[token];
+        const uint8_t kind = parser->tokens.kinds[token];
+        if (role == PARSE_ROLE_CLOSE_CALL)
+        {
+            const uint32_t call = check_input_fallthrough_noreturn(reader, token, &nodes);
+            completes = call == BUSTER_CHECK_CALL_RETURNS || call == BUSTER_CHECK_CALL_ERRONEOUS;
+        }
+        else if (kind == PARSE_KIND_RETURN || kind == PARSE_KIND_BREAK || kind == PARSE_KIND_CONTINUE || kind == PARSE_KIND_GOTO ||
+                 kind == PARSE_KIND_WHILE || kind == PARSE_KIND_DO || kind == PARSE_KIND_FOR)
+        {
+            completes = false;
+        }
+    }
+    arena_pop_to(reader->scratch, mark);
+    return completes;
+}
+
+// A path from a GNU statement expression through its evaluated wrappers. In Clang's CFG, ordinary binary operands,
+// call operands and declarators run left to right. Plain assignments run right to left, unlike compound assignments.
+static bool check_input_fallthrough_expression_exit(CheckInputReader* reader, uint32_t child, uint32_t parent)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    const uint8_t role = parent < count ? parser->tree.roles[parent] : PARSE_ROLE_NONE;
+    const uint8_t kind = parent < count ? parser->tokens.kinds[parent] : 0;
+    bool live = role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_TERMINATOR || role == PARSE_ROLE_SPECIFIER ||
+                role == PARSE_ROLE_POSTFIX || role == PARSE_ROLE_MEMBER_OPERATOR || (role == PARSE_ROLE_CLOSE_CAST && child > parent) ||
+                (role == PARSE_ROLE_RETURN && kind == PARSE_KIND_RETURN) ||
+                (role == PARSE_ROLE_PREFIX && kind != PARSE_KIND_SIZEOF);
+    const bool logical = role == PARSE_ROLE_LOGICAL_AND || role == PARSE_ROLE_LOGICAL_OR;
+    const bool binary = (role >= PARSE_ROLE_MULTIPLICATIVE && role <= PARSE_ROLE_ASSIGN) ||
+                        role == PARSE_ROLE_COMMA || role == PARSE_ROLE_SEPARATOR;
+    if (binary || role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_SUBSCRIPT)
+    {
+        const bool reversed = role == PARSE_ROLE_ASSIGN && kind == PARSE_KIND_EQUAL;
+        const uint32_t left = reader->first_child[parent];
+        live = true;
+        for (uint32_t sibling = left; live && sibling < count; sibling = reader->next_child[sibling])
+        {
+            const bool before = reversed ? sibling > child : sibling < child;
+            const uint8_t sibling_role = parser->tree.roles[sibling];
+            const bool opener = sibling_role == PARSE_ROLE_OPEN_CALL || sibling_role == PARSE_ROLE_OPEN_SUBSCRIPT;
+            live = !before || opener || check_input_fallthrough_prior_operand(reader, sibling);
+        }
+        if (live && logical && child > parent && left < parent)
+        {
+            const uint32_t condition = check_input_fallthrough_branches(reader, check_input_fallthrough_first(reader, left), parent);
+            live = condition != (role == PARSE_ROLE_LOGICAL_AND ? 0u : 1u);
+        }
+    }
+    else if (role == PARSE_ROLE_CLOSE_TERNARY)
+    {
+        const uint32_t condition = reader->first_child[parent];
+        uint32_t question = BUSTER_CHECK_NONE;
+        for (uint32_t sibling = condition; sibling < count && question == BUSTER_CHECK_NONE; sibling = reader->next_child[sibling])
+        {
+            question = parser->tree.roles[sibling] == PARSE_ROLE_OPEN_TERNARY ? sibling : question;
+        }
+        live = child < question;
+        if (condition < question && question < child && check_input_fallthrough_prior_operand(reader, condition))
+        {
+            const uint32_t branch = check_input_fallthrough_branches(reader, check_input_fallthrough_first(reader, condition), question);
+            live = branch != (child < parent ? 0u : 1u);
+        }
+    }
+    return live;
+}
+
+// A reachable break leaving `item` below its owning loop or switch. The target pass marks
 // only those ancestors below that owner, so nested loops' and switches' own breaks add no outward edge here. A break
 // in a pruned branch, or after a statement that never completes in a block on its path, cannot take this edge.
 static uint32_t check_input_fallthrough_branch_exit(CheckInputReader* reader, uint32_t item)
@@ -4575,10 +4656,10 @@ static uint32_t check_input_fallthrough_branch_exit(CheckInputReader* reader, ui
                 }
                 else
                 {
-                    // This edge is proved through statements alone. In particular, a GNU statement expression may
-                    // follow an operand that never returns (`die(), ({ if (x) break; 0; })`); its expression's evaluation
-                    // order is not established by this statement walk.
-                    live = role == PARSE_ROLE_LABEL || role == PARSE_ROLE_CLOSE_CASE || (parent < count && parser->tokens.kinds[parent] == PARSE_KIND_ELSE);
+                    live = role == PARSE_ROLE_LABEL || role == PARSE_ROLE_CLOSE_CASE ||
+                           (keyword < count && parser->tokens.kinds[keyword] == PARSE_KIND_IF && at < parent) ||
+                           (parent < count && parser->tokens.kinds[parent] == PARSE_KIND_ELSE) ||
+                           check_input_fallthrough_expression_exit(reader, at, parent);
                 }
                 at = parent;
             }
