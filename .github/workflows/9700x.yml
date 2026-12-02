@@ -816,8 +816,8 @@ jobs:
 
       - name: Fetch the RAD Debugger's sources at their pinned commit
         if: steps.campaign_tree.outputs.prepare != 'false'
-        # #3880: the tree whose five Linux units test-raddebugger builds by clang and the tape path (the test list), as
-        # SQLite's above, from the mirror in the 9700X's private cache (fetch-raddebugger.sh).
+        # #3880: the correctness inventory builds this tree with clang, both tiers and the tape path. Fetch the pinned
+        # commit from the mirror in the 9700X's private cache (fetch-raddebugger.sh).
         shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/fetch-raddebugger.sh build/raddebugger
 

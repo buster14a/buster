@@ -535,8 +535,8 @@ jobs:
         run: bash tools/ci/fetch-sqlite.sh build/sqlite
 
       - name: Fetch the RAD Debugger's sources at their pinned commit
-        # #3880: the tree whose five Linux units test-raddebugger builds by clang and the tape path (the test list): a
-        # shallow fetch of that one commit, from the run's offline inputs as SQLite's above (fetch-raddebugger.sh).
+        # #3880: the correctness inventory builds this tree with clang, both tiers and the tape path. Fetch its pinned
+        # commit from the run's offline inputs (fetch-raddebugger.sh).
         if: env.BUSTER_SHARD != ''
         run: bash tools/ci/fetch-raddebugger.sh build/raddebugger
 
