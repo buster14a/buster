@@ -1331,6 +1331,32 @@ digits taken, the nibbles' pairs swapped, a hexadecimal int's last digit left ou
 seventh hexadecimal digit, or leaving a lane to `front_lex_number`, changes nothing (the digit test refuses the
 seventh: the eight bytes hold six).
 
+### The text fetched ahead of the plain loop (#3743)
+
+After the numbers' round the lexer was 27% of `raddbg_main.c`'s user cycles, and 18% of `front_lex_plain`'s own were its
+first use of a block's bytes: the text, 30.9 MB in that unit, is read once, a block after another, and lies in the
+third-level cache after its files are read, and the hardware's prefetcher stayed too close to the loop. The loop now
+fetches the line a kilobyte ahead (sixteen lines; a block takes some 60 cycles). The same fetch in the general block
+loop and in the scan of skipped groups measured nothing (+0.12% on the five): those loops are slower than the stream. A
+plain block's places, too, are two stores of 16 whatever their count, with a branch only past 32: the branch at 16
+mispredicted where a table's numbers (26 places a block) and lines of code (a few) alternate.
+
+On the 9700X over eight placements against #3958's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-prefetch-3743-2026-12-02)):
+
+| user cycles | before | after | | the fetch alone |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 43.72 M | 43.26 M | -1.05% | -0.98% |
+| `raddbg_server_main.c` | 49.61 M | 49.20 M | -0.83% | -0.51% |
+| `radbin_main.c` | 78.01 M | 77.40 M | -0.78% | -0.54% |
+| `lnk.c` | 95.73 M | 94.93 M | -0.84% | -0.49% |
+| `raddbg_main.c` | 275.35 M | 266.13 M | -3.35% | -3.10% |
+| the five | 618.38 M | 603.74 M | -2.37% | -2.09% |
+| Zydis alone | 75.96 M | 72.83 M | -4.12% | -3.69% |
+| `sqlite3.c` | 66.88 M | 66.70 M | -0.27% | -0.34% |
+
+(the last column is its own sweep against the same tree.) The instructions are 0.2 to 0.6% more.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
