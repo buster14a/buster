@@ -2143,7 +2143,7 @@ static bool check_constant_attribute_prepare(CheckConstantInput* input, uint32_t
                 .owner = owner,
                 .publish = !input->cached && check_input_attributes_at(reader->output, owner) == 0,
             };
-            valid = check_input_attributes_in_place(reader, cursor, input->end, &job->parsed, type_specifiers);
+            valid = check_input_attributes_in_place(reader, cursor, input->end, &job->parsed, type_specifiers, false);
         }
         if (valid)
         {
@@ -5704,6 +5704,7 @@ static bool check_constant_input_initialize(CheckConstantInput* input, CheckInpu
             const bool variadic = kind == PARSE_KIND_ELLIPSIS && token + 1 < end && reader->parser->tree.roles[token + 1] == PARSE_ROLE_CLOSE_FUNCTION;
             input->raw |= reader->parser->tree.roles[token] == PARSE_ROLE_OPERAND && kind != PARSE_KIND_NUMBER && kind != PARSE_KIND_CHARACTER &&
                          kind != PARSE_KIND_STRING && kind != PARSE_KIND_IDENTIFIER && kind != PARSE_KIND_DEFAULT && !variadic;
+            input->raw |= token > first && kind == PARSE_KIND_L_PAREN && check_input_attribute_call_open(reader->parser, token);
         }
     }
     return valid;

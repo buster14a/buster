@@ -8275,7 +8275,7 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
         return true;
     }
     CheckInputAttributes parsed = { 0 };
-    bool valid = check_input_attributes(reader, cursor, end, &parsed);
+    bool valid = check_input_attributes_in_place(reader, cursor, end, &parsed, false, true);
     // A rejected mixed prefix's private tree leaves an operand, or a marked semicolon after deleting the failed
     // declarator (#2332). Read its argument expressions, but leave an aligned value's semantic error for a subject
     // that this declaration never gets.
@@ -8288,6 +8288,32 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
     for (uint32_t i = 0; valid && i < parsed.count; i += 1)
     {
         CheckInputAttribute* attribute = &parsed.records[i];
+        if (attribute->count_check == BUSTER_CHECK_COUNT_FORBIDDEN)
+        {
+            const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, &parsed, attribute);
+            check_input_attribute_expressions(reader, &parsed, attribute, NULL);
+            for (uint32_t r = recovery.reports; r < reader->output->report_count; r += 1)
+            {
+                CheckInputReport* report = reader->output->reports + r;
+                if (report->message == CHECK_INPUT_UNDECLARED)
+                {
+                    report->attribute = attribute->name_token;
+                    report->attribute_name = true;
+                }
+            }
+            const uint32_t recovered = reader->output->recovered_count;
+            valid = check_input_attribute_errors_recover(reader, &parsed, &recovery, attribute->argument_end + 1);
+            for (uint32_t r = recovered; r < reader->output->recovered_count; r += 1)
+            {
+                // This was an argument-list parse, with one diagnostic stream per spelling even when the
+                // rejected-unit view reads the declaration again.
+                reader->output->recovered_reports[r].repeated = false;
+            }
+            memmove(parsed.records + i, parsed.records + i + 1, (uint64_t)(parsed.count - i - 1) * sizeof(CheckInputAttribute));
+            parsed.count -= 1;
+            i -= 1;
+            continue;
+        }
         // type_tag_for_datatype's type name, which its parser leaves to the list's reading (#1447, BUSTER_CHECK_TYPE_TAG_PENDING).
         if (attribute->kind == CHECK_ATTRIBUTE_UNKNOWN && !attribute->keyword && ((uint64_t)attribute->value & BUSTER_CHECK_TYPE_TAG_PENDING) != 0 &&
             attribute->argument_type == 0 && check_input_attribute_equal(check_input_attribute_name(reader, attribute->name), "type_tag_for_datatype"))

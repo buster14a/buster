@@ -476,6 +476,10 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         { "standard attributes' lists of conditionals",
           "[[maybe_unused(1 ? 2 : 3)]] int a;\n[[maybe_unused(1 ? undeclared : 3)]] int b;\n"
           "[[deprecated, maybe_unused(1 ? 2 : 3 +)]] int c;\nint *p = 1;\n" },
+        { "standard attributes' lists of calls",
+          "int f(int, int), g(void);\n[[maybe_unused(f(1, g()))]] int a;\n[[maybe_unused((f)(1, 2))]] int b;\n"
+          "[[maybe_unused(f(1, absent))]] int c;\n[[maybe_unused(f())]] int d;\n"
+          "[[maybe_unused(f(1, 2+))]] int x;\n[[maybe_unused(f(1,))]] int y;\nint *p = 1;\n" },
         // So are a scoped attribute's lists of the wrong count, before any count's error.
         { "scoped attributes' lists that end early",
           "[[gnu::cold(1+)]] int f(void);\n[[gnu::cold(1,)]] int g(void);\nint h(int x) {\n[[clang::nomerge(1+)]] return x;\n}\nint *p = 1;\n" },

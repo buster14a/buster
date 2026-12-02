@@ -93,6 +93,11 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
     // A member's name follows its operator, where clang reports a missing member and `->` of no pointer.
     const bool named = result.error == CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME || result.error == CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER;
     result.token = named && token + 1 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_IDENTIFIER ? token + 1 : token;
+    const uint32_t call_close = call && token < count && check_input_attribute_call_open(parser, token) ? parser->tree.parents[token] : BUSTER_CHECK_NONE;
+    if (failure->actual < failure->expected && call_close > token && call_close < count)
+    {
+        result.token = call_close;
+    }
     const uint32_t operand = grouped ? parser->tree.parents[token + 1] : 0;
     if (array_operand)
     {
@@ -124,7 +129,7 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
         }
         result.value |= parameter < count && parameter < (UINT32_MAX >> 1) ? (uint64_t)(parameter + 1) << 33 : 0;
         // Too many arguments is clang's error at the first one past the parameters.
-        const uint32_t open = failure->callee + 1;
+        const uint32_t open = call_close < count ? token : failure->callee + 1;
         const bool opened = open < count && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN && parser->tree.parents[open] > open &&
                             parser->tree.parents[open] < count;
         const uint32_t close = opened ? parser->tree.parents[open] : open;
@@ -230,8 +235,17 @@ static bool check_input_attribute_comma(const Parser* parser, uint32_t token)
         at = parser->tree.parents[at];
     }
     const uint32_t parent = parser->tree.parents[at];
-    return parser->tokens.kinds[token] == PARSE_KIND_COMMA &&
-           (parser->tree.roles[token] == PARSE_ROLE_COMMA || (parser->tree.roles[at] == PARSE_ROLE_SEPARATOR && parent != at && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_GROUP));
+    bool group = parser->tree.roles[at] == PARSE_ROLE_SEPARATOR && parent != at && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_GROUP;
+    const uint32_t depth = group ? parser->tree.depths[parent] : 0;
+    for (uint32_t open = token; group && open > 0 && parser->tree.depths[open] > depth;)
+    {
+        open -= 1;
+        if (parser->tree.parents[open] == parent && parser->tree.roles[open] == PARSE_ROLE_OPEN_GROUP)
+        {
+            group = !check_input_attribute_call_open(parser, open);
+        }
+    }
+    return parser->tokens.kinds[token] == PARSE_KIND_COMMA && (parser->tree.roles[token] == PARSE_ROLE_COMMA || group);
 }
 
 // Whether `node` within [first, end) is, through parentheses, the integer literal 0.
@@ -556,14 +570,18 @@ static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInp
         check_input_attribute_argument_error(reader, attributes, attribute, attribute->argument_end, CHECK_ARGUMENT_EXPECTED_EXPRESSION, 0);
         valid = false;
     }
-    if (!valid && call_failure && attribute->count_check != BUSTER_CHECK_COUNT_NONE)
+    const bool forbidden = attribute->count_check == BUSTER_CHECK_COUNT_FORBIDDEN;
+    if ((forbidden && valid) || (!valid && call_failure && attribute->count_check != BUSTER_CHECK_COUNT_NONE))
     {
         const uint32_t before = reader->output->report_count;
-        check_input_report_argument(reader, attribute->first, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, attribute->count_check | attribute->count_bound << 8);
+        const uint32_t at = forbidden ? attribute->name_token + 1 : attribute->first;
+        check_input_report_argument(reader, at, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, attribute->count_check | attribute->count_bound << 8);
         if (reader->output->report_count > before)
         {
-            reader->output->reports[before].sort = attribute->argument_end + 1;
-            reader->output->reports[before].completion = attribute->argument_end + 1;
+            CheckInputReport* report = reader->output->reports + before;
+            report->sort = attribute->argument_end + 1;
+            report->completion = attribute->argument_end + 1;
+            report->attribute = forbidden ? attribute->name_token : report->attribute;
         }
     }
     return valid;
