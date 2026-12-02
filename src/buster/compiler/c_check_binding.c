@@ -753,7 +753,8 @@ static bool check_input_binding_answers(CheckInputReader* reader, const uint32_t
         const bool ambiguous = pair != 0 && token < reader->ambiguous_ends[pair - 1];
         // (Not a version of a function multiversioned by target strings, whose use is its overload set's, #2362: clang's
         // resolution goes on with its other versions.)
-        const bool quiet = invalid && declaration < count && reader->output->invalid_declarations[declaration] != 0 &&
+        const uint8_t invalid_flags = invalid && declaration < count ? reader->output->invalid_declarations[declaration] : 0;
+        const bool quiet = invalid_flags != 0 && (invalid_flags & BUSTER_CHECK_INVALID_LOOKUP_TYPEDEF) == 0 &&
                            !(reader->target_versions && check_target_versions_since(reader, reader->objects[declaration]) != BUSTER_CHECK_NONE);
         if (ambiguous || quiet)
         {

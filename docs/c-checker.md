@@ -5503,8 +5503,10 @@ parameter's and a K&R definition's are below):
 
 - **A typedef's.** Clang marks the typedef invalid but keeps its stand-in
   type, whose uses are checked as any other's: `typedef int U[-1]; U u = "x";`
-  gives "initializing 'U' (aka 'int')". So the typedef isn't marked invalid,
-  only its error recovered.
+  gives "initializing 'U' (aka 'int')". A file-scope typedef whose `typeof`
+  operand fails lookup keeps the type formed from the specifier's stand-in
+  `int`, including qualifiers and derived types. An earlier same-scope binding
+  stays visible, and a later same-scope typedef keeps this first binding.
 - **A parameter's.** Its error recovers in any parameter list, nested ones too
   (`int f(void (*cb)(int n[-1]))`), and the parameter is a stand-in `int`,
   marked invalid, so that its uses in a definition's body are quiet. The
