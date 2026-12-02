@@ -514,6 +514,9 @@ struct CostsLog
     // The log's first and last lines' times, in milliseconds since the epoch; -1 without them.
     int64_t first;
     int64_t last;
+    // The drawn job's timestamps after its product is ready and when it records a successful suite.
+    int64_t product_ready;
+    int64_t suite_passed;
     bool reported;
     bool summarized;
     // The runner's own time for the shard's commands, its summary's `N commands in X s`, in tenths of a second.
@@ -896,7 +899,7 @@ static void costs_log_heading(CostsLog* log, const CostsList* list, CostsSlice h
 // A job's log, its lines each after GitHub's timestamp. `list` may be null (the report's), which reads no samples.
 static CostsLog costs_log_parse(const CostsList* list, CostsText text)
 {
-    CostsLog log = { .first = -1, .last = -1 };
+    CostsLog log = { .first = -1, .last = -1, .product_ready = -1, .suite_passed = -1 };
     const uint32_t commands = list != NULL ? list->count : 0;
     log.samples = costs_allocate(commands + 1, sizeof(CostsSample));
     bool* seen = costs_allocate(commands + 1, sizeof(bool));
@@ -956,6 +959,14 @@ static CostsLog costs_log_parse(const CostsList* list, CostsText text)
         {
             log.error = !log.draw ? "a vector item outside a vector draw" : log.itemized ? "two vector items" : !costs_log_item(&log, costs_after(content, 12)) ? "a vector item that isn't one of its draw's items" : NULL;
             log.itemized = true;
+        }
+        else if (log.draw && !log.reported && skip != 0 && costs_starts(content, "##[group]Run bash tools/ci/vector-kernels.sh "))
+        {
+            log.product_ready = stamp;
+        }
+        else if (log.draw && log.summarized && skip != 0 && costs_equal(content, BUSTER_COSTS_SLICE("suite\tpassed")))
+        {
+            log.suite_passed = stamp;
         }
         else if (costs_starts(content, "parallel: shard "))
         {
@@ -1315,8 +1326,8 @@ static void costs_table_write(const CostsTable* table, const CostsList* list, Co
     }
     if (table->first_given)
     {
-        costs_append(output, "# `first-shard` is how much longer shard 1's job ran than the others' besides their commands, the medians' difference\n");
-        costs_append(output, "# with each job scaled as its samples are: the steps the row runs once, which the deal adds to shard 1's schedule.\n");
+        costs_append(output, "# `first-shard` is shard 1's extra time outside the suite, the medians' difference scaled like the commands'\n");
+        costs_append(output, "# times. For drawn jobs the interval starts once the product is ready and ends at successful suite evidence.\n");
     }
     bool peaked = table->runner_memory != 0;
     for (uint32_t i = 0; !peaked && i < list->count; i += 1)
@@ -1867,15 +1878,17 @@ static bool costs_collect_rows(const CostsList* list, const CostsLog* logs, cons
                 row_logs += 1;
                 revision_count = costs_tally(revisions, revision_count, logs[i].revision, logs[i].first);
                 cpu_count = costs_tally(cpus, cpu_count, logs[i].cpu, 0);
-                // A shard's time besides its commands: its job's (the log's first line to its last) less its step's.
-                // Only a job whose commands all passed ran its later steps; a vector row's draw also waited for its
-                // collector, so draws are left out.
-                bool passed = logs[i].summarized && !logs[i].draw && logs[i].shards > 1 && logs[i].first >= 0 && logs[i].last >= logs[i].first;
+                // Draws measure only from product readiness to successful suite evidence, excluding the collector,
+                // build or product wait. Undrawn jobs still measure their whole job less the suite step.
+                const int64_t start = logs[i].draw ? logs[i].product_ready : logs[i].first;
+                const int64_t end = logs[i].draw ? logs[i].suite_passed : logs[i].last;
+                bool passed = logs[i].summarized && logs[i].shards > 1 && start >= 0 && end >= start;
                 for (uint32_t s = 0; s < logs[i].sample_count; s += 1)
                 {
                     passed = passed && logs[i].samples[s].complete;
                 }
-                const uint64_t job_tenths = passed ? (uint64_t)(logs[i].last - logs[i].first) / 100 : 0;
+                const uint64_t job_tenths = passed ? (uint64_t)(end - start) / 100 : 0;
+                passed = passed && (!logs[i].draw || job_tenths >= logs[i].step_tenths);
                 const uint64_t outside = costs_normalize(&speeds, i, job_tenths > logs[i].step_tenths ? job_tenths - logs[i].step_tenths : 0);
                 if (passed && logs[i].shard == 1)
                 {
@@ -2578,6 +2591,54 @@ static void costs_test_first(CostsTest* test, const CostsList* list)
     }
 }
 
+static void costs_test_draw_first(CostsTest* test, const CostsList* list)
+{
+    static const char cpu[] = "AMD EPYC 9V45 96-Core Processor";
+    static const char first[] = "Tests on Ubuntu 26.04 (vector, none, O3) / Vector draw 1, candidate 1 (Clang 23, none, O3)";
+    static const char other[] = "Tests on Ubuntu 26.04 (vector, none, O3) / Vector draw 1, candidate 2 (Clang 23, none, O3)";
+    static const char report[] = "Alpha [4 CPUs]: passed in 10.0 s, 30.0 s of CPU\n";
+    const uint32_t row = BUSTER_COSTS_VECTOR * BUSTER_COSTS_SANITIZERS;
+    CostsText texts[] = {
+        costs_test_log_ending(first, cpu, BUSTER_COSTS_TEST_SHA_A, "1 of 2, 1 of 5 commands", report, "14", "15:20"),
+        costs_test_log_ending(other, cpu, BUSTER_COSTS_TEST_SHA_A, "2 of 2, 1 of 5 commands", report, "15", "15:50"),
+    };
+    CostsLog logs[2];
+    const char* names[] = { "builder", "waiter" };
+    for (uint32_t i = 0; i < 2; i += 1)
+    {
+        CostsText started = costs_test_replace(&(CostsBuffer){ .data = texts[i].data, .length = texts[i].length }, "Before the report: 9.9 s, 9.9 s of CPU", "Run bash tools/ci/vector-kernels.sh encoder.c draw");
+        CostsText finished = costs_test_replace(&(CostsBuffer){ .data = started.data, .length = started.length }, "Cleaning up orphan processes",
+                                                "suite\tpassed\n2026-11-11T01:18:20.0000000Z Cleaning up orphan processes");
+        logs[i] = costs_log_parse(list, finished);
+        free(finished.data);
+        free(started.data);
+        free(texts[i].data);
+    }
+    const bool parsed = logs[0].error == NULL && logs[1].error == NULL;
+    for (uint32_t measured = 0; measured < 2; measured += 1)
+    {
+        CostsBuffer tables[BUSTER_COSTS_ROWS] = { 0 };
+        CostsBuffer report_buffer = { 0 };
+        const bool collected = parsed && costs_collect_rows(list, logs, names, 2, tables, &report_buffer);
+        if (measured == 0)
+        {
+            costs_expect(test, collected && costs_test_contains(&tables[row], "\n#: first-shard 30.0\n"), "draw overhead is measured between product readiness and suite evidence");
+        }
+        else
+        {
+            costs_expect(test, collected && !costs_test_contains(&tables[row], "\n#: first-shard "), "a draw without successful evidence still supplies command costs, but no overhead");
+        }
+        logs[0].suite_passed = -1;
+        for (uint32_t i = 0; i < BUSTER_COSTS_ROWS; i += 1)
+        {
+            free(tables[i].data);
+        }
+        free(report_buffer.data);
+    }
+    free(logs[0].samples);
+    free(logs[1].samples);
+}
+
 static void costs_test_tables(CostsTest* test, const CostsList* list)
 {
     static const uint32_t forward[] = { 0, 1, 2, 3 };
@@ -3131,6 +3192,7 @@ static int costs_self_test(const char* root)
     costs_test_logs(&test, &list);
     costs_test_tables(&test, &list);
     costs_test_first(&test, &list);
+    costs_test_draw_first(&test, &list);
     costs_test_collect_rejects(&test, &list);
     costs_test_speeds(&test);
     costs_test_plan(&test);
