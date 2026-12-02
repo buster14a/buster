@@ -55,10 +55,10 @@ ranges-vector-logical-valid	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null
 ranges-literals	ranges-literals.c	-	-fsyntax-only	an escape sequence's characters in a literal
 attribute-allocation-result	attribute-allocation-result.c	-	-std=gnu23 -fsyntax-only	alignment contracts highlight their attribute and written function result
 attribute-allocation-result-object	attribute-allocation-result.c	-	-std=gnu17 -c -o /dev/null	alignment diagnostic ranges and macro expansion notes in object mode
-unevaluated-escape-ranges	unevaluated-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete numeric escape ranges in unevaluated strings
-unevaluated-escape-ranges-object	unevaluated-escape-ranges.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	unevaluated escape ranges through object emission
 overflowing-escape-ranges	overflowing-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete out-of-range spellings in evaluated and unevaluated strings
 overflowing-escape-ranges-object	overflowing-escape-ranges.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	out-of-range escape spellings through object emission
+unevaluated-escape-ranges	unevaluated-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete numeric escape ranges in unevaluated strings
+unevaluated-escape-ranges-object	unevaluated-escape-ranges.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	unevaluated escape ranges through object emission
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found
 ranges-include-angled	ranges-include-angled.c	-	-E -o /dev/null	an angled header name not found, under -E
 ranges-assignments	ranges-assignments.c	-	-fsyntax-only	the expression assigned to, a register variable's operand, a conversion's source
