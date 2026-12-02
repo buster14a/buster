@@ -4862,6 +4862,64 @@ static const char* check_driver_builtin_conversion(const Parser* parser, Preproc
     return result;
 }
 
+// Clang reports the failed common vector conversion and then rejects the logical operator. Both errors belong to the
+// same action, but the conversion names the types it attempted and the operator names the written operand types.
+static bool check_driver_vector_logical_nonreal(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
+                                               const TypeTable* types, CheckWarningSpelling* spell, const CheckReport* report,
+                                               uint32_t publication, Arena* scratch)
+{
+    const CheckGraph* graph = &input->graph;
+    const uint32_t node = report->node;
+    bool emitted = false;
+    if (report->message == CHECK_MESSAGE_ACTION &&
+        (report->diagnostic == CHECK_DIAG_INCOMPATIBLE || report->diagnostic == CHECK_DIAG_SCALAR_REQUIRED) &&
+        node < graph->count && (graph->ops[node] == CHECK_OP_LOGICAL_AND || graph->ops[node] == CHECK_OP_LOGICAL_OR) &&
+        graph->operand0[node] < stream->count && graph->operand1[node] < stream->count)
+    {
+        const uint32_t first = graph->operand0[node];
+        const uint32_t second = graph->operand1[node];
+        const TypeId left_written = check_stream_type(stream, first);
+        const TypeId right_written = check_stream_type(stream, second);
+        const TypeId left_type = check_semantic_operand_value_type(types, stream, node, 0, left_written);
+        const TypeId right_type = check_semantic_operand_value_type(types, stream, node, 1, right_written);
+        const bool left_vector = check_vector_type(types, left_type);
+        const bool right_vector = check_vector_type(types, right_type);
+        const TypeId other = left_vector ? right_type : left_type;
+        if (left_vector != right_vector && other != 0 && !check_vector_real(types, other))
+        {
+            const uint32_t left_name = check_semantic_operator_spelling(parser, input, stream, types, first);
+            const uint32_t right_name = check_semantic_operator_spelling(parser, input, stream, types, second);
+            const uint32_t left_spelling = type_qualifiers(left_written) != type_qualifiers(left_type) ?
+                                           check_semantic_unqualified_typedef_spelling(parser, input, left_type, left_name) : left_name;
+            const uint32_t right_spelling = type_qualifiers(right_written) != type_qualifiers(right_type) ?
+                                            check_semantic_unqualified_typedef_spelling(parser, input, right_type, right_name) : right_name;
+            const String8 left = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, left_type, first, left_spelling);
+            const String8 right = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, right_type, second, right_spelling);
+            if (left.length != 0 && right.length != 0)
+            {
+                CheckReport invalid = *report;
+                invalid.diagnostic = CHECK_DIAG_INVALID_BINARY_OPERANDS;
+                uint32_t location = report->token;
+                uint32_t offset = 0;
+                PPOutputDiagnosticNote notes[BUSTER_CHECK_SEMANTIC_NOTES] = { 0 };
+                const char* operands = check_semantic_expression(parser, pp, input, stream, types, &invalid, spell, &location, &offset, notes, scratch);
+                if (operands != NULL && location < parser->tokens.count)
+                {
+                    const uint32_t source = parse_source_index(&parser->tokens, location);
+                    pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication,
+                                         "cannot convert between vector and non-scalar values (%.*s and %.*s)",
+                                         (int)left.length, left.pointer, (int)right.length, right.pointer);
+                    pp_diagnostic_ranges_clear(pp);
+                    check_semantic_binary_ranges(parser, pp, graph, spell, node, true, true, scratch);
+                    pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "%s", operands);
+                    emitted = true;
+                }
+            }
+        }
+    }
+    return emitted;
+}
+
 // -Wabsolute-value's pointer form (#2914, clang's warn_pointer_abs) of a call of an absolute value function of integers
 // (check_warning_absolute_function) whose one argument, a pointer, a function or an array, failed its conversion by
 // -Wint-conversion's default error: clang makes the call and checks it after that error, at the call's first token. The
@@ -8017,6 +8075,11 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, start + 2, publication,
                                 "unsupported semantic '#pragma %.*s%s%.*s' directive",
                                 (int)first.length, first.pointer, vendor ? " " : "", (int)second.length, second.pointer);
+                        }
+                        else if (phase == 1 &&
+                                 check_driver_vector_logical_nonreal(parser, pp, input, stream, types, &spell, stream->reports + index, publication, scratch))
+                        {
+                            // The conversion and the rejected operator have both been published.
                         }
                         else if (x86_message != NULL && x86_location < count && conversion_note != NULL && conversion_note_token < count)
                         {

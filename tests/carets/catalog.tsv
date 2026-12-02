@@ -63,6 +63,11 @@ attribute-alignment-operand-valid	attribute-alignment-operand.c	-	-std=gnu23 -DV
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found
 ranges-include-angled	ranges-include-angled.c	-	-E -o /dev/null	an angled header name not found, under -E
 ranges-assignments	ranges-assignments.c	-	-fsyntax-only	the expression assigned to, a register variable's operand, a conversion's source
+ranges-vector-logical-nonreal	ranges-vector-logical-nonreal.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	paired logical vector conversion and operand errors
+ranges-vector-logical-nonreal-no-carets	ranges-vector-logical-nonreal.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	paired logical errors with written and converted operand types
+ranges-vector-logical-nonreal-object	ranges-vector-logical-nonreal.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	paired logical errors followed by later recovery in object mode
+ranges-vector-logical-nonreal-limit	ranges-vector-logical-nonreal.c	-	-std=gnu23 -fsyntax-only -ferror-limit=1	paired logical errors with an error limit inside the pair
+ranges-vector-logical-nonreal-valid	ranges-vector-logical-nonreal.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	ordinary scalar and extended vector logical operands
 ranges-vector-conditional	ranges-vector-conditional.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	vector conditions, result shapes and truncating scalar splats
 ranges-vector-conditional-no-carets	ranges-vector-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional types with carets disabled
 ranges-vector-conditional-object	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional diagnostics and later errors in object mode
