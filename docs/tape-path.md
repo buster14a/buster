@@ -1221,6 +1221,40 @@ argument spelled as written with a name the lexer made its macro's one token, `_
 argument's last token left out of its string. A fifth, a `##` of a `__LINE__` let into the trial, passes: at the use
 the paste comes before the line's token is made, fails, and leaves the use to the engine.
 
+### A body's tokens copied as runs (#3743)
+
+The engine's substitution of a function-like macro (`front_substitute`) went through the body a token at a time: two
+tests of a `##` beside it, one of its kind, a reservation of the expansion's buffer, and the item's tokens copied one by
+one with a test of each one's white space. gdb counted 82 to 7,981 instructions a call in `raddbg_main.c`, most in long
+bodies of plain tokens. Now a run of tokens that are no parameter, no `#` and no `##`'s right operand is copied in one
+pass with one reservation, the first with the white space an empty argument before it left (a `##`'s left operand is
+copied so in the general way too: the `##` takes it from the end of what was made). An item's tokens (an argument
+expanded or as read, a string, a pasted token) are one copy, then its first token's white space: its parameter's in the
+body, and an empty argument's before it.
+
+On the 9700X over eight placements against #3956's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-substitute-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 44.27 M | 44.02 M | -0.57% | -1.54% |
+| `raddbg_server_main.c` | 50.13 M | 49.84 M | -0.59% | -1.45% |
+| `radbin_main.c` | 79.58 M | 78.70 M | -1.12% | -2.67% |
+| `lnk.c` | 97.44 M | 96.46 M | -1.01% | -2.47% |
+| `raddbg_main.c` | 291.70 M | 289.78 M | -0.66% | -1.30% |
+| the five | 563.12 M | 558.80 M | -0.77% | |
+| Zydis alone | 81.11 M | 80.94 M | -0.22% | -0.26% |
+| `sqlite3.c` | 66.54 M | 66.63 M | +0.13% | -0.34% |
+
+A first form that also left a `##`'s left operand to the general way measured -0.55% on the five. The white space only
+shows where a `#` spells the expansion's tokens through a second macro, which no program did: test-tape's program "the
+white space of expansions a # spells" has empty arguments at either end and in the middle, parameters with and without
+white space around them in the body, and `##` operands, with clang's result. #3954's invocations' and X-macro lists'
+fuzzers and #3956's asserts' found none of 4,750 units different from the compiler before, each with `-w` and without.
+Four faults planted in the copies each fail test-tape: the run's first token without an empty argument's white space and
+an argument's first token without its parameter's (the new program), a run that starts at a `##`'s right operand (two
+programs leave at a `##` without its operands), and an argument copied a token short.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

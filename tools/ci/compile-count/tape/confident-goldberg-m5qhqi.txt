@@ -1,1 +1,1 @@
--1.19 #3743: plans whose expansion holds a # of a marker, a __LINE__ or a __FILE__ (sqlite3.c's SQLITE_CORRUPT_PAGE and kin, glibc's assert), each use making those tokens
+-0.53 #3743: front_substitute copies a body's runs of plain tokens and an item's tokens in one go
