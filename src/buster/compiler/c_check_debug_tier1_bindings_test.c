@@ -22,7 +22,7 @@ static void check_debug_tier1_values_binding_case(CheckDebugTestTally* tally, co
     uint32_t actual[128];
     memset(actual, 0xff, sizeof(actual));
     const uint64_t cells = (uint64_t)function->local_count * emitted->code.count;
-    bool valid = cells <= BUSTER_ARRAY_LENGTH(actual) && check_tier1_debug_values(function, ir, emitted, order, NULL, NULL, &scratch, &proof);
+    bool valid = cells <= BUSTER_ARRAY_LENGTH(actual) && check_tier1_debug_values(function, ir, emitted, order, NULL, NULL, NULL, &scratch, &proof);
     valid = valid && check_tier1_debug_value_ranges(&proof, entries, safe, emitted->body_record, epilogue, &output, &result);
     for (uint32_t k = 0; valid && k < result.local_range_count; k += 1)
     {
@@ -188,7 +188,16 @@ static void check_debug_tier1_values_fresh(CheckDebugTestTally* tally)
     _Alignas(64) uint8_t storage[32768] = { 0 };
     Arena scratch = { .base = storage, .capacity = sizeof(storage) };
     CheckTier1DebugValues proof = { 0 };
-    bool valid = check_tier1_debug_values(&function, &ir, &emitted, NULL, NULL, NULL, &scratch, &proof);
+    const CheckDebugBinding source_bindings[] = {
+        { .token = 0 },
+        { .token = BUSTER_CHECK_NONE },
+        { .token = 2 },
+    };
+    bool valid = check_tier1_debug_values(&function, &ir, &emitted, NULL, NULL, NULL, source_bindings, &scratch, &proof);
+    check_debug_test_expect(tally, valid && proof.local_count == 2 && proof.locals[0] == 0 && proof.locals[1] == 2 &&
+                            proof.region_event_count == 2, "only named scalar locals enter range publication", NULL);
+    scratch.length = 0;
+    valid = check_tier1_debug_values(&function, &ir, &emitted, NULL, NULL, NULL, NULL, &scratch, &proof);
     check_debug_test_expect(tally, valid, "the dynamic backedge trace constructs the real bounded region and machine proof", "fresh phi and repeated definition identities");
     if (valid)
     {

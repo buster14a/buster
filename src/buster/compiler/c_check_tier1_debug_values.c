@@ -394,7 +394,7 @@ static uint32_t check_tier1_debug_form(uint32_t flags)
 }
 
 static bool check_tier1_debug_values(const Tier0Function* function, const IrFunction* ir, const Tier1EmitResult* emitted,
-                                    const uint32_t* record_order, const uint32_t* instances, const uint32_t* origins, Arena* scratch,
+                                    const uint32_t* record_order, const uint32_t* instances, const uint32_t* origins, const CheckDebugBinding* source_bindings, Arena* scratch,
                                     CheckTier1DebugValues* result)
 {
     const IrDebugInfo* debug = ir->debug;
@@ -553,8 +553,11 @@ static bool check_tier1_debug_values(const Tier0Function* function, const IrFunc
         proof.binding_first[local + 1] += proof.binding_first[local];
         proof.region_first[local + 1] += proof.region_first[local];
         next[local] = proof.binding_first[local];
-        if (((form == BUSTER_IR_DEBUG_BIND_ENTRY || flags == BUSTER_IR_DEBUG_BIND_INSTANCE) && proof.binding_first[local] != proof.binding_first[local + 1]) ||
-            (form == BUSTER_IR_DEBUG_BIND_REGIONS && proof.region_first[local] != proof.region_first[local + 1]))
+        // Expanded instances have their own source bindings. The caller's map covers only its own locals.
+        const bool visible = source_bindings == NULL || local >= own || source_bindings[local].token != BUSTER_CHECK_NONE;
+        const bool assigned = (form == BUSTER_IR_DEBUG_BIND_ENTRY || flags == BUSTER_IR_DEBUG_BIND_INSTANCE) && proof.binding_first[local] != proof.binding_first[local + 1];
+        const bool regional = form == BUSTER_IR_DEBUG_BIND_REGIONS && proof.region_first[local] != proof.region_first[local + 1];
+        if (visible && (assigned || regional))
         {
             proof.local_index[local] = proof.local_count;
             proof.locals[proof.local_count++] = local;
