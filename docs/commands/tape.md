@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 113 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 114 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -294,7 +294,11 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   entries of names and numbers, an argument in parentheses, more than 16
   tokens, a variadic X, an argument that is a macro's name, names of 62, 63
   and 64 bytes pasted, pastes that make keywords, an entry a `)` follows,
-  and an X of no parameters.
+  and an X of no parameters. One is the white space of expansions a `#`
+  spells through a second macro
+  ([why](../tape-path.md#a-bodys-tokens-copied-as-runs-3743)): empty
+  arguments at either end and in the middle, parameters with and without
+  white space around them, and `##` operands.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
