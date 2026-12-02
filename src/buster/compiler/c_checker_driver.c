@@ -9035,7 +9035,7 @@ static bool check_driver_statement_expression_kept(const Parser* parser, const u
          check_driver_subtree_start(parser, 0, valued) == valued && steps < count; steps += 1)
     {
         uint32_t previous = valued - 1;
-        for (uint32_t climbs = 0; previous > open && parser->tree.parents[previous] != block && climbs < count; climbs += 1)
+        for (uint32_t climbs = 0; previous > open && previous < count && parser->tree.parents[previous] != block && climbs < count; climbs += 1)
         {
             previous = parser->tree.parents[previous];
         }
