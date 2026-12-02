@@ -1149,6 +1149,8 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "warning_index_ready", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "parallel_warning_ranges", CHECK_ATTESTED_FIELD_AMBIENT },
     { "declaration_specifiers", CHECK_ATTESTED_FIELD_OWN },
+    { "declaration_result_spellings", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "declaration_result_capacity", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declaration_deduced", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_deduced_first", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_bases", CHECK_ATTESTED_FIELD_OWN },

@@ -696,6 +696,9 @@ static bool check_deferred_lane_prepare(CheckDeferred* deferred, CheckDeferredLa
     // The top level's memo of declared builtins' verdicts (CheckInputReader.intrinsic_source) is the top reader's alone:
     // a lane, which no lane's write may reach, keeps none, and its pre-check works each verdict out again.
     reader->intrinsic_source = NULL;
+    // An active declaration group's result spelling stays within its reader and lexical scope.
+    reader->declaration_result_spellings = NULL;
+    reader->declaration_result_capacity = 0;
     // The top level's C23 redefinitions are its own (c_check_tag_compatible.c): a lane keeps its own, in its arena.
     reader->c23_tags = NULL;
     reader->c23_earlier = NULL;
