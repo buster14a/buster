@@ -9660,7 +9660,7 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         {
             place += 1;
         }
-        valid &= check_input_attribute_function(reader, attributes, adjusted, place, BUSTER_CHECK_NONE, after, BUSTER_CHECK_NONE, NULL);
+        valid &= check_input_attribute_function(reader, attributes, adjusted, place, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, after, BUSTER_CHECK_NONE, NULL);
         attribute_diagnostic |= recovered < reader->output->recovered_count || warnings < reader->warning_events.count;
     }
     if (named)
@@ -13863,8 +13863,9 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         if (valid && attributes != 0)
         {
             const uint32_t format_parameters = is_typedef || identifier_list ? BUSTER_CHECK_NONE : function_list;
+            const uint32_t result_declaration = is_typedef ? BUSTER_CHECK_NONE : function_list != BUSTER_CHECK_NONE ? declaration_group : name;
             CheckInputAttributes* shared_counts = parser->tokens.kinds[first] == PARSE_KIND_COMMA ? common_attributes : NULL;
-            valid = check_input_attribute_function(reader, attributes, type, name, first, attribute_completion, format_parameters, shared_counts);
+            valid = check_input_attribute_function(reader, attributes, type, name, result_declaration, first, attribute_completion, format_parameters, shared_counts);
             valid &= (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0 ||
                      (!is_typedef && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION);
             // _Alignas's errors, each declarator's (#1447): a typedef's or a register variable's place, else its values'; a

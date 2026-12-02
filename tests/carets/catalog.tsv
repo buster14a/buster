@@ -42,6 +42,8 @@ ranges-names	ranges-names.c	-	-fsyntax-only	a name that names nothing, directly 
 ranges-expressions	ranges-expressions.c	-	-fsyntax-only	operands, counts and divisors, with parentheses, through a macro and over lines
 ranges-expressions-lines	ranges-expressions.c	-	-fsyntax-only -fcaret-diagnostics-max-lines=2	a range's lines cut to the line limit
 ranges-literals	ranges-literals.c	-	-fsyntax-only	an escape sequence's characters in a literal
+attribute-allocation-result	attribute-allocation-result.c	-	-std=gnu23 -fsyntax-only	alignment contracts highlight their attribute and written function result
+attribute-allocation-result-object	attribute-allocation-result.c	-	-std=gnu17 -c -o /dev/null	alignment diagnostic ranges and macro expansion notes in object mode
 unevaluated-escape-ranges	unevaluated-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete numeric escape ranges in unevaluated strings
 unevaluated-escape-ranges-object	unevaluated-escape-ranges.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	unevaluated escape ranges through object emission
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found

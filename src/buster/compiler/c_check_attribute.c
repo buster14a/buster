@@ -10496,12 +10496,47 @@ static uint32_t check_input_interrupt_kr_parameter(const Parser* parser, uint32_
     return result;
 }
 
-// Where a function declaration's result type begins, as clang's FunctionDecl::getReturnTypeSourceRange has it for
-// interrupt's first error: the first type specifier among its specifiers from `first` (past storage classes, function
-// specifiers, qualifiers, calling conventions and attributes; `_Complex` isn't its type's start, and `_Atomic(T)`'s is T's)
-// when its own parameter list `list` follows its name `name` (past grouping parentheses) with no array or function
-// declarator after it. BUSTER_CHECK_NONE otherwise, where clang's range is empty: a function declared by a typedef's name,
-// or one that returns a pointer to an array or a function, whose result's type is written around the name.
+static bool check_input_result_type_word(const Parser* parser, uint32_t token)
+{
+    const uint32_t word = parser->tokens.names[token];
+    return parser->tokens.kinds[token] == PARSE_KIND_TYPE && word != C_NAME_COMPLEX_C99 && word != C_NAME_GNU_COMPLEX && word != C_NAME_GNU_COMPLEX2;
+}
+
+// The first type specifier after storage classes, qualifiers, conventions, and attributes. An atomic type starts
+// at its value type, and a complex type starts at its scalar type.
+static uint32_t check_input_function_result_start(const Parser* parser, uint32_t first, uint32_t end)
+{
+    uint32_t result = BUSTER_CHECK_NONE;
+    for (uint32_t t = first; result == BUSTER_CHECK_NONE && t < end;)
+    {
+        const uint8_t kind = parser->tokens.kinds[t];
+        const bool opened = t + 1 < end && parser->tokens.kinds[t + 1] == PARSE_KIND_L_PAREN;
+        if ((kind == PARSE_KIND_ATTRIBUTE || kind == PARSE_KIND_ALIGNAS) && opened)
+        {
+            t = parser->tree.parents[t + 1] + 1;
+        }
+        else if (kind == PARSE_KIND_L_SQUARE && t + 1 < end && parser->tokens.kinds[t + 1] == PARSE_KIND_L_SQUARE)
+        {
+            t = parser->tree.parents[t] + 1;
+        }
+        else if (kind == PARSE_KIND_ATOMIC && opened)
+        {
+            t += 2;
+        }
+        else if (check_input_result_type_word(parser, t) || kind == PARSE_KIND_TYPEOF || kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM ||
+                 kind == PARSE_KIND_IDENTIFIER)
+        {
+            result = t;
+        }
+        else
+        {
+            t += 1;
+        }
+    }
+    return result;
+}
+
+// Clang's function result range is empty when its type comes from a typedef or the written result surrounds the name.
 static uint32_t check_input_interrupt_result(const Parser* parser, uint32_t first, uint32_t name, uint32_t list)
 {
     uint32_t after_name = name + 1;
@@ -10516,36 +10551,7 @@ static uint32_t check_input_interrupt_result(const Parser* parser, uint32_t firs
     }
     const uint8_t next = after_list < parser->tokens.count ? parser->tokens.kinds[after_list] : PARSE_KIND_END;
     const bool placed = list < parser->tokens.count && after_name == list && next != PARSE_KIND_L_SQUARE && next != PARSE_KIND_L_PAREN;
-    uint32_t result = BUSTER_CHECK_NONE;
-    for (uint32_t t = first; placed && result == BUSTER_CHECK_NONE && t < name;)
-    {
-        const uint8_t kind = parser->tokens.kinds[t];
-        const uint32_t word = parser->tokens.names[t];
-        const bool complex = word == C_NAME_COMPLEX_C99 || word == C_NAME_GNU_COMPLEX || word == C_NAME_GNU_COMPLEX2;
-        const bool opened = t + 1 < name && parser->tokens.kinds[t + 1] == PARSE_KIND_L_PAREN;
-        if ((kind == PARSE_KIND_ATTRIBUTE || kind == PARSE_KIND_ALIGNAS) && opened)
-        {
-            t = parser->tree.parents[t + 1] + 1;
-        }
-        else if (kind == PARSE_KIND_L_SQUARE && t + 1 < name && parser->tokens.kinds[t + 1] == PARSE_KIND_L_SQUARE)
-        {
-            t = parser->tree.parents[t] + 1;
-        }
-        else if (kind == PARSE_KIND_ATOMIC && opened)
-        {
-            t += 2;
-        }
-        else if ((kind == PARSE_KIND_TYPE && !complex) || kind == PARSE_KIND_TYPEOF || kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM ||
-                 kind == PARSE_KIND_IDENTIFIER)
-        {
-            result = t;
-        }
-        else
-        {
-            t += 1;
-        }
-    }
-    return result;
+    return placed ? check_input_function_result_start(parser, first, name) : BUSTER_CHECK_NONE;
 }
 
 // x86's interrupt on a declaration its subjects take (#147, clang's handleAnyX86InterruptAttr on x86-64): a function's, or a
@@ -11993,17 +11999,79 @@ static CheckInputTokenRange* check_input_format_parameter_ranges(CheckInputReade
     return ranges;
 }
 
+// The written result type of a function whose alignment attribute requires a pointer result.
+static CheckInputTokenRange check_input_attribute_result_range(const Parser* parser, uint32_t declaration, uint32_t name)
+{
+    // Scan only the specifier prefix, even when a declaration shares it across many declarators.
+    enum { SPELLING_TOKENS = 96 };
+    const uint32_t limit = declaration < name && name - declaration > SPELLING_TOKENS ? declaration + SPELLING_TOKENS : name;
+    uint32_t first = check_input_function_result_start(parser, declaration, limit);
+    uint32_t end = first < limit ? first + 1 : 0;
+    if (end != 0)
+    {
+        const uint8_t kind = parser->tokens.kinds[first];
+        const uint32_t spelling = parser->tokens.names[first];
+        const bool atomic = first >= 2 && first - 2 >= declaration && parser->tokens.kinds[first - 1] == PARSE_KIND_L_PAREN &&
+                            parser->tokens.kinds[first - 2] == PARSE_KIND_ATOMIC;
+        if (atomic || (kind == PARSE_KIND_TYPEOF && spelling != C_NAME_BITINT && spelling != C_NAME_EXTINT))
+        {
+            const uint32_t open = atomic ? first - 1 : first + 1;
+            const uint32_t close = open < name ? parser->tree.parents[open] : name;
+            end = close > open && close < name ? close + 1 : end;
+        }
+        else if (kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM)
+        {
+            const uint32_t tag = check_input_skip_attributes(parser, end, limit);
+            end = tag < limit && parser->tokens.kinds[tag] == PARSE_KIND_IDENTIFIER ? tag + 1 : end;
+        }
+        else if (kind == PARSE_KIND_TYPE)
+        {
+            for (uint32_t token = end; token < limit;)
+            {
+                const uint8_t next = parser->tokens.kinds[token];
+                const uint32_t word = parser->tokens.names[token];
+                if (word == C_NAME_BITINT || word == C_NAME_EXTINT)
+                {
+                    first = token;
+                    end = token + 1;
+                    break;
+                }
+                if (check_input_result_type_word(parser, token))
+                {
+                    end = ++token;
+                }
+                else if (check_input_attribute_starts(parser, token, limit))
+                {
+                    const uint32_t after = check_input_skip_attributes(parser, token, limit);
+                    token = after > token ? after : limit;
+                }
+                else if (next == PARSE_KIND_TYPE || next == PARSE_KIND_QUALIFIER || next == PARSE_KIND_STORAGE)
+                {
+                    token += 1;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+    }
+    return (CheckInputTokenRange){ end != 0 ? first : 0, end };
+}
+
 // Run after a full declarator is available, including a function-pointer typedef. Prefix attributes cannot perform
 // these checks before the function's parameters have been read. Warnings with no C semantic effect are retained as
 // ignored metadata; malformed parameter indices/types are errors. Per-argument values must already be evaluated.
-// `lists` is the declarator's first token, or BUSTER_CHECK_NONE for a parameter. Parameter handlers share their subject
-// checks' completion. Their enclosing declaration's handlers complete later, including for a leading attribute list.
-// Only a function declaration supplies `format_parameters`, the opening token of its written prototype.
+// For a non-typedef declaration, `declaration` starts the shared specifiers when its function type is written, or is
+// `name` when it is inherited. `lists` starts the declarator, or BUSTER_CHECK_NONE for a parameter. Parameter handlers
+// share their subject checks' completion; their enclosing declaration's handlers complete later. Only a function
+// declaration supplies the written `format_parameters`.
 static bool check_input_attribute_function(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type, uint32_t name,
-                                           uint32_t lists, uint32_t completion, uint32_t format_parameters, CheckInputAttributes* shared_counts)
+                                           uint32_t declaration, uint32_t lists, uint32_t completion, uint32_t format_parameters, CheckInputAttributes* shared_counts)
 {
     bool valid = type != 0 && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE;
     TypeId function = valid ? type_strip_aligned(reader->types, type) : 0;
+    const TypeId direct = function;
     while (function != 0 && type_kind(reader->types, function) == BUSTER_TYPE_KIND_POINTER)
     {
         function = type_strip_aligned(reader->types, reader->types->types.base[type_index(function)]);
@@ -12016,6 +12084,7 @@ static bool check_input_attribute_function(CheckInputReader* reader, CheckInputA
     const bool prototyped = is_function && (reader->types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
     uint64_t range_mark = 0;
     const CheckInputTokenRange* parameter_ranges = NULL;
+    CheckInputTokenRange result_range = { .first = BUSTER_CHECK_NONE };
     CheckInputAttributeRecovery recovery = { 0 };
     // The handlers' errors from here on (#1447, check_input_error_waits_before).
     const uint32_t own = reader->output->recovered_count;
@@ -12095,8 +12164,23 @@ static bool check_input_attribute_function(CheckInputReader* reader, CheckInputA
         const bool assumed = attribute->kind == CHECK_ATTRIBUTE_ASSUME_ALIGNED && !attribute->ignored;
         if ((allocation || assumed) && !pointer_result)
         {
+            const uint32_t warned = reader->warning_events.count;
             check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES,
                                               attribute->kind == CHECK_ATTRIBUTE_ALLOC_SIZE ? CHECK_WARNING_EVENT_RETURN_POINTERS : CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES);
+            if (attribute->kind != CHECK_ATTRIBUTE_ALLOC_SIZE && warned < reader->warning_events.count &&
+                (!assumed || (function == direct && declaration != BUSTER_CHECK_NONE)))
+            {
+                if (result_range.first == BUSTER_CHECK_NONE)
+                {
+                    result_range = function == direct ?
+                                   check_input_attribute_result_range(reader->parser, declaration, name) : (CheckInputTokenRange){ 0 };
+                }
+                CheckWarningEvent* event = reader->warning_events.events + warned;
+                event->range_begin = result_range.first;
+                event->range_end = result_range.end;
+                // This warning's related token is the exclusive end of the attribute's spelling.
+                event->payload.token = attribute->end;
+            }
         }
         if (!recognized_format || ((allocation || assumed) && !pointer_result))
         {
