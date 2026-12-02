@@ -13,6 +13,8 @@ visibility-redeclaration-pragma	visibility-redeclaration.c	-	-std=gnu23 -fsyntax
 visibility-redeclaration-pragma-macro	visibility-redeclaration.c	-	-std=gnu23 -fsyntax-only -DMACRO_PRAGMA	previous visibility note includes the pragma macro and scratch-space expansion
 visibility-redeclaration-order	visibility-redeclaration.c	-	-std=gnu23 -fsyntax-only -DATTRIBUTE_ORDER	attribute parsing warns before declaration merging diagnoses the visibility conflict
 visibility-redeclaration-valid	visibility-redeclaration.c	-	-std=gnu23 -c -o /dev/null -DCOMPATIBLE_VISIBILITY	compatible visibility spellings preserve accepted linked declarations
+attribute-assume-aligned-subject	attribute-assume-aligned-subject.c	-	-std=gnu23 -fsyntax-only	assume_aligned checks the subject before the result and handles both orders of comma declarators
+attribute-assume-aligned-subject-object	attribute-assume-aligned-subject.c	-	-std=gnu17 -c -o /dev/null	assume_aligned subject and result diagnostics through macro expansions in object mode
 tabs	tabs.c	-	-fsyntax-only	tabs expanded to stops 8 columns apart, counted in bytes since the previous tab
 tabs-preprocessed	tabs.c	-	-E -o /dev/null -fno-diagnostics-show-line-numbers	tabs under -E, without the gutter
 utf8	utf8.c	-	-fsyntax-only	wide and combining characters, and escaped controls, zero-width spaces and malformed bytes
@@ -55,8 +57,6 @@ ranges-vector-logical-valid	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null
 ranges-literals	ranges-literals.c	-	-fsyntax-only	an escape sequence's characters in a literal
 attribute-allocation-result	attribute-allocation-result.c	-	-std=gnu23 -fsyntax-only	alignment contracts highlight their attribute and written function result
 attribute-allocation-result-object	attribute-allocation-result.c	-	-std=gnu17 -c -o /dev/null	alignment diagnostic ranges and macro expansion notes in object mode
-attribute-assume-aligned-subject	attribute-assume-aligned-subject.c	-	-std=gnu23 -fsyntax-only	assume_aligned checks the subject before the result and handles both orders of comma declarators
-attribute-assume-aligned-subject-object	attribute-assume-aligned-subject.c	-	-std=gnu17 -c -o /dev/null	assume_aligned subject and result diagnostics through macro expansions in object mode
 unevaluated-escape-ranges	unevaluated-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete numeric escape ranges in unevaluated strings
 unevaluated-escape-ranges-object	unevaluated-escape-ranges.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	unevaluated escape ranges through object emission
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found
