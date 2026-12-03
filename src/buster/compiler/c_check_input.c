@@ -5831,6 +5831,8 @@ static bool check_input_tag_attributes(CheckInputReader* reader, uint32_t token,
                                        uint32_t after, uint32_t point)
 {
     const Parser* parser = reader->parser;
+    // The private semicolon ends a rejected enum definition; its type still acts as a reference.
+    bare &= (parser->tokens.flags[token] & BUSTER_PARSE_RECOVERED_ENUM_SUFFIX) == 0;
     bool valid = true;
     const uint8_t kind = type_kind(reader->types, type);
     const uint32_t keyword = kind == BUSTER_TYPE_KIND_UNION ? 1u : kind == BUSTER_TYPE_KIND_ENUM ? 2u : 0u;
@@ -5893,8 +5895,10 @@ static bool check_input_tag_attributes(CheckInputReader* reader, uint32_t token,
     {
         if (parser->tokens.kinds[t] == PARSE_KIND_L_SQUARE && check_input_attribute_starts(parser, t, name_end))
         {
+            const uint32_t before = reader->output->report_count;
             check_input_report(reader, t + 2 < name_end && parser->tokens.kinds[t + 2] != PARSE_KIND_R_SQUARE ? t + 2 : t, CHECK_INPUT_ATTRIBUTE_LIST_PLACE);
-            valid = false;
+            valid = (parser->tokens.flags[token] & BUSTER_PARSE_RECOVERED_ENUM_SUFFIX) != 0 && check_input_recover_reports(reader, before);
+            break;
         }
     }
     CheckInputAttributes* own = check_input_attributes_at(reader->output, token);
@@ -6053,6 +6057,68 @@ static bool check_input_tag_publish(CheckInputReader* reader, TypeId type, uint3
     return valid;
 }
 
+// The parser retained a rejected enum definition's suffix as part of its elaborated type. Type attributes and unknown
+// spellings have no handler to diagnose on this rejected declarator. Known declaration attributes still need their
+// type-placement diagnostics before the parser's original error.
+static bool check_input_recovered_enum_suffix(CheckInputReader* reader, uint32_t first, uint32_t end)
+{
+    const Parser* parser = reader->parser;
+    bool valid = true;
+    for (uint32_t list = first; valid && list < end;)
+    {
+        const bool standard = parser->tokens.kinds[list] == PARSE_KIND_L_SQUARE;
+        const uint32_t open = standard ? list : list + 1;
+        const uint32_t close = open < end ? parser->tree.parents[open] : end;
+        if (close <= open + 1 || close >= end)
+        {
+            break;
+        }
+        if (standard && parser->language.standard < 2023)
+        {
+            const CheckWarningEvent extension = {
+                .id = CHECK_WARNING_ID_C23_ATTRIBUTES,
+                .kind = CHECK_WARNING_EVENT_C23_ATTRIBUTES,
+                .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED,
+                .token = open,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                .completion = open + 1,
+                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+            };
+            check_input_warning_once(reader, &extension);
+        }
+        CheckInputAttributes ignored = { 0 };
+        for (uint32_t item = open + 2; valid && standard && item < close - 1;)
+        {
+            if (parser->tokens.kinds[item] == PARSE_KIND_COMMA)
+            {
+                item += 1;
+                continue;
+            }
+            const uint32_t before = reader->output->report_count;
+            const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, &ignored, NULL);
+            const uint32_t next = check_input_attribute_item_end(parser, item, close - 1);
+            const bool read = check_input_attribute_read_item(reader, &ignored, &item, close - 1, true,
+                                                             BUSTER_CHECK_PLACE_REJECTED_TAG_SUFFIX, false, false, false);
+            for (uint32_t r = before; r < reader->output->report_count; r += 1)
+            {
+                CheckInputReport* report = reader->output->reports + r;
+                if (report->message == CHECK_INPUT_ATTRIBUTE_TYPES)
+                {
+                    // Finish the type after its final list's lexical warnings and before the rejected body.
+                    report->completion = end - 1;
+                }
+            }
+            valid = read ? reader->output->report_count == before || check_input_recover_reports(reader, before) :
+                           check_input_attribute_errors_recover(reader, &ignored, &recovery, 0);
+            item = next > item ? next : item;
+        }
+        list = close + 1;
+    }
+    memset(reader->ignored + first, 1, end - first);
+    return valid && !reader->output->resource;
+}
+
 // The attribute's shape reader has proven a plain elaborated tag name. Its reference shares allocation
 // and publication with declarations; there are no attributes, fixed enum bases or definitions to read.
 static TypeId check_input_tag_reference(CheckInputReader* reader, uint32_t token, uint8_t kind, uint32_t binding)
@@ -6108,6 +6174,17 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
         const uint32_t after_name = i;
         i = check_input_skip_attributes(parser, i, end);
         const bool attributed = i != after_name;
+        const bool rejected_suffix = attributed && kind == BUSTER_TYPE_KIND_ENUM && (parser->tokens.flags[token] & BUSTER_PARSE_RECOVERED_ENUM_SUFFIX) != 0;
+        if (rejected_suffix)
+        {
+            // A C23 list before an elaborated name is rejected. GNU attributes there still mark the tag.
+            CheckInputAttributes* attributes = check_input_attributes_at(reader->output, token);
+            for (uint32_t a = 0; attributes != NULL && a < attributes->count; a += 1)
+            {
+                attributes->records[a].ignored |= attributes->records[a].standard;
+            }
+            valid = valid && check_input_recovered_enum_suffix(reader, after_name, i);
+        }
         const uint32_t colon = i;
         i = check_input_enum_base_end(parser, token, colon, end);
         const bool fixed = i != colon;

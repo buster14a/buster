@@ -5620,6 +5620,46 @@ static uint32_t parse_scalar_recovery_delimiter(const ParseScalar* parser, uint3
     return balanced ? end : parser->count;
 }
 
+// A C23 list after an enum's name belongs to an elaborated type. Retain the list for the checker, but resume after the
+// rejected body with none of its enumerators bound. Clang resumes at the next token, with or without a semicolon.
+static bool parse_scalar_resume_enum_suffix(ParseScalar* parser, const ParseFrame* frame)
+{
+    const uint32_t at = parser->error_token;
+    if (!parser->error_resumed && frame != NULL && (frame->role == PARSE_ROLE_NONE || parse_frame_is_block(frame)) &&
+        frame->tag_kind == PARSE_KIND_ENUM && frame->tag_token < at && at < parser->count &&
+        parser->error_message == PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN &&
+        (parser->kinds[at] == PARSE_KIND_L_BRACE || parser->kinds[at] == PARSE_KIND_COLON) &&
+        parser->roles[at - 1] == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER)
+    {
+        const uint32_t first = parse_scalar_leading_list(parser, at);
+        if (first > frame->tag_token && first < at && parser->roles[first - 1] == PARSE_ROLE_TAG)
+        {
+            bool balanced = true;
+            bool standard = false;
+            uint32_t list = first;
+            while (balanced && !standard && list < at)
+            {
+                standard = parse_scalar_standard_attribute(parser, list);
+                balanced = standard || parser->kinds[list] == PARSE_KIND_ATTRIBUTE;
+                list = balanced && !standard ? parse_scalar_attribute_skip_group(parser, list + 1, &balanced, false) : at;
+            }
+            const uint32_t body = standard && balanced && parser->kinds[at] == PARSE_KIND_COLON && parse_scalar_starts_type(parser, at + 1) ?
+                                  parse_scalar_recovery_delimiter(parser, at + 1, PARSE_KIND_L_BRACE) : at;
+            balanced = balanced && standard && body < parser->count && parser->kinds[body] == PARSE_KIND_L_BRACE;
+            const uint32_t end = balanced ? parse_scalar_attribute_skip_group(parser, body, &balanced, false) : 0;
+            if (balanced && end > body)
+            {
+                parser->error_argument = frame->tag_token;
+                parser->error_resumed = true;
+                parser->error_resume_delete = end < parser->count && parser->kinds[end] == PARSE_KIND_SEMI;
+                parser->error_resume_end = end;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // An adjacent statement start or orphan ')' after a complete expression (#1249, #2406). Keep the expression
 // for checking. Clang skips its tail if lookup made its value unusable, and otherwise expects its semicolon.
 static uint32_t parse_scalar_resume_expression_statement(ParseScalar* parser, uint32_t* publication)
@@ -5929,6 +5969,8 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     uint32_t publication = 0;
     const uint32_t member_begin = parse_scalar_resume_member(parser, call, &publication);
     const uint32_t expression_begin = member_begin != 0 ? member_begin : parse_scalar_resume_expression_statement(parser, &publication);
+    const bool enum_suffix = parse_scalar_resume_enum_suffix(parser, call != NULL ? call : parser->frames);
+    const bool file_enum_suffix = enum_suffix && call == NULL;
     parse_scalar_resume_block_item(parser);
     const bool resumed = parser->error_resumed && parser->error_resume_end == 0 && parser->frame_count == 1 &&
                          stopped == parser->error_token && stopped > parser->item_begin;
@@ -5953,6 +5995,7 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .note = parser->error_note,
             .fixit_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS && (gnu_closer || rejected_macro_name),
             .resumed = parser->error_resumed,
+            .resume_discarded_item = file_enum_suffix,
             .resume_delete = parser->error_resume_delete,
             .resume_attribute_operand = resume_attribute_operand,
             .resume_end = parser->error_resume_end,
@@ -6020,7 +6063,8 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
         parser->errors += 1;
     }
     bool plain_declaration_end = false;
-    const uint32_t end = resumed ? stopped - 1 : parse_scalar_skip(parser, stopped, parser->brackets, &plain_declaration_end);
+    const uint32_t end = file_enum_suffix ? parser->error_resume_end - 1 :
+                         resumed ? stopped - 1 : parse_scalar_skip(parser, stopped, parser->brackets, &plain_declaration_end);
     if (missing_attribute_name)
     {
         const uint32_t closer = parse_scalar_attribute_tail(parser, stopped, end);

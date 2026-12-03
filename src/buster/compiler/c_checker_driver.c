@@ -6678,6 +6678,12 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const char* written = (const char*)intern_bytes(pp->table, name);
                             if ((input->reports[index].detail & 0xffu) == BUSTER_CHECK_COUNT_FORBIDDEN)
                             {
+                                const CheckInputTokenRange argument = input->reports[index].attribute_argument_range;
+                                if (argument.first < argument.end && argument.end <= count)
+                                {
+                                    pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, argument.first),
+                                                                   parse_source_index(&parser->tokens, argument.end - 1));
+                                }
                                 pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "attribute '%.*s' cannot have an argument list", length, written);
                             }
                             else

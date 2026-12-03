@@ -927,6 +927,11 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                     memcpy(view->tokens.names + written, current->tokens.names + from, (uint64_t)length * sizeof(uint32_t));
                     parse_copy_sources(view->tokens.sources + written, &current->tokens, from, length);
                     memcpy(view->tokens.flags + written, current->tokens.flags + from, length);
+                    if (diagnostic != NULL && diagnostic->message == PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN && diagnostic->resume_end > at &&
+                        diagnostic->argument >= from && diagnostic->argument < to && current->tokens.kinds[diagnostic->argument] == PARSE_KIND_ENUM)
+                    {
+                        view->tokens.flags[written + diagnostic->argument - from] |= BUSTER_PARSE_RECOVERED_ENUM_SUFFIX;
+                    }
                     if (marked_member >= from && marked_member < to)
                     {
                         view->tokens.flags[written + marked_member - from] |= BUSTER_PARSE_MEMBER_RECOVERY;

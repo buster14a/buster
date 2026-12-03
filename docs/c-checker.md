@@ -12747,10 +12747,13 @@ arguments against the function. The checker now gives these as clang does.
     at the first, recovered, then reads them on as the tag's own, with the
     ones before its name (`CheckMisplacedCXX11Attribute`): their Sema's
     errors, as a bare declaration's, and the layout takes them
-    (`[[gnu::packed]]`, `[[gnu::aligned(16)]]`). An enum's list there, which
-    clang applies to the type with "cannot be applied to types" before the
-    parser's "expected identifier or '('" at its `{`, is still the parser's
-    error alone. As a bare declaration's, its list's report leaves the
+    (`[[gnu::packed]]`, `[[gnu::aligned(16)]]`). In an ordinary file- or
+    block-scope enum declaration, a C23 list there belongs to the elaborated
+    type. The parser retains the list and resumes after the rejected body.
+    The checker gives "cannot be applied to types" for declaration
+    attributes before the parser's "expected identifier or '('" error.
+    The rejected body's names never enter scope. As a bare declaration's,
+    a recovered list's report leaves the
     declaration valid for a rejected unit's readings (#2468).
 - **Tests.** `test-checker` checks the facts table's order and bounds, its
   counts and five rows, and conflicting conventions on a function and on
