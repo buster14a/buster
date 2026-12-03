@@ -461,6 +461,22 @@ typedef struct CheckWarningTagPlace
     bool available;
 } CheckWarningTagPlace;
 
+typedef struct CheckVectorSpelling CheckVectorSpelling;
+struct CheckVectorSpelling
+{
+    const uint32_t* specifiers;
+    const uint32_t* vector_bases;
+    const uint32_t* vector_roots;
+    const uint32_t* unqualified;
+    const uint32_t* jumps;
+    const uint32_t* depths;
+    const uint32_t* cast_specifiers;
+    const uint32_t* member_specifiers;
+    const uint32_t* swizzle_names;
+    uint32_t* expressions;
+    uint32_t read;
+};
+
 typedef struct CheckWarningSpelling CheckWarningSpelling;
 struct CheckWarningSpelling
 {
@@ -483,6 +499,8 @@ struct CheckWarningSpelling
     const uint32_t* expression_spans;
     // The question mark belonging to each colon, indexed once when semantic diagnostics need it.
     const uint32_t* conditional_questions;
+    // Source aliases and checked expression spellings, needed only to diagnose a vector conditional's type.
+    CheckVectorSpelling* vector;
     // The checked stream of the events a pass renders, where its caller gives it, or NULL: an event finds its operands' nodes
     // in it, for the counted_by family sugar of a member they read (#1842's 3c).
     const CheckStream* stream;
@@ -1383,6 +1401,12 @@ static String8 check_driver_warning_type_written(const Parser* parser, Preproces
             uint32_t vector_name = 0;
             uint32_t atomic_name = 0;
             uint32_t chain = alias_type != 0 && spelling != BUSTER_CHECK_NONE && !typeof_spelling ? spelling : 0;
+            if (alias_type != 0 && spell->vector != NULL && spelling < input->token_count &&
+                check_vector_type(types, type_unqualified(type_strip_aligned(types, type))))
+            {
+                vector_name = spell->vector->vector_roots[spelling];
+                chain = vector_name != 0 ? 0 : chain;
+            }
             for (uint32_t steps = 0; chain != 0 && chain < input->token_count && steps < 64; steps += 1)
             {
                 const uint8_t kind = type_kind(types, type_strip_aligned(types, input->declared_types[chain]));
@@ -1461,7 +1485,8 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
                                             CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t spelling,
                                             uint32_t declaration, TypeId declared)
 {
-    return check_driver_warning_type_written(parser, pp, input, types, spell, scratch, type, spelling, BUSTER_CHECK_NONE, declaration, declared, NULL);
+    const uint32_t* typedefs = spell->vector != NULL && check_vector_type(types, type) ? spell->vector->vector_bases : NULL;
+    return check_driver_warning_type_written(parser, pp, input, types, spell, scratch, type, spelling, BUSTER_CHECK_NONE, declaration, declared, typedefs);
 }
 
 static String8 check_driver_warning_type(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
@@ -2249,7 +2274,8 @@ static const char* check_warning_objc_macro(const Parser* parser, Preprocessor* 
 // c_check_semantic_diagnostic.c's: a record's name as clang's -Wodr and incompatible-definition errors spell it.
 static String8 check_semantic_tag_spelling(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch);
 
-static uint32_t check_semantic_operator_spelling(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types, uint32_t node);
+static uint32_t check_semantic_operator_spelling(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
+                                                 const TypeTable* types, CheckWarningSpelling* spell, Arena* scratch, uint32_t node);
 static TypeId check_semantic_value_type(const TypeTable* types, TypeId type, bool value_only);
 
 // -Wcompare-distinct-pointer-types's or -Wpointer-integer-compare's text (`warning`) at a comparison's operator `token`,
@@ -2273,7 +2299,7 @@ static const char* check_driver_comparison_message(const Parser* parser, Preproc
             const uint32_t operand = side == 0 ? graph->operand0[node] : graph->operand1[node];
             const TypeId written = check_stream_type(stream, operand);
             const TypeId converted = check_semantic_value_type(types, written, true);
-            const uint32_t spelling = converted == written ? check_semantic_operator_spelling(parser, input, stream, types, operand) : 0;
+            const uint32_t spelling = converted == written ? check_semantic_operator_spelling(parser, pp, input, stream, types, spell, scratch, operand) : 0;
             sides[side] = check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, converted, operand, spelling);
         }
         result = sides[0].length != 0 && sides[1].length != 0 ?

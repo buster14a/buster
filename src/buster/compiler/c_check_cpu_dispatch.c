@@ -183,6 +183,8 @@ static bool check_input_cpu_dispatch_options(CheckInputReader* reader, CheckInpu
             seen |= bit;
         }
     }
+    // Drop the attribute on this declarator. The next declarator's subject pass rechecks a shared prefix record.
+    attribute->subject_ignored |= attribute->ignored;
     return valid;
 }
 
