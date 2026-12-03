@@ -680,7 +680,92 @@ static void tape_cc_vector_take_xmm0(TapeCC* cc)
     cc->xmm_free &= ~1u;
 }
 
-// __builtin_shufflevector(a, b, indices...): the result's elements copied one by one from either operand.
+// The four 32-bit lanes of a register in immediate order. 0xe4 selects 0,1,2,3.
+static void tape_v_permute_words(TapeCC* cc, uint32_t reg, uint32_t lanes)
+{
+    if (lanes != 0xe4)
+    {
+        tape_v_emit(cc, TAPE_V_OP(1, 1, 0, 0x70), TAPE_V_LEGACY, 16, reg, 0, reg, 0, false, (int32_t)lanes);
+    }
+}
+
+// Any four defined 32-bit lanes take at most two SSE2 shuffles. These move integer and floating-point bits alike.
+static bool tape_cc_shuffle4x32(TapeCC* cc, TapeValue* args, uint32_t type, TapeValue* result)
+{
+    uint32_t positions[2][4]; // each input's selected result positions, in order
+    uint32_t counts[2] = { 0, 0 };
+    uint32_t lane[4];
+    uint32_t sources = 0;
+    uint32_t lanes = 0;
+    bool defined = true;
+    for (uint32_t k = 0; k < 4 && defined; k += 1)
+    {
+        const TapeValue* const index = &args[2 + k];
+        defined = index->kind == TAPE_VALUE_IMM && (uint64_t)index->imm < 8;
+        if (defined)
+        {
+            const uint32_t input = (uint32_t)index->imm >> 2;
+            positions[input][counts[input]++] = k;
+            lane[k] = (uint32_t)index->imm & 3u;
+            sources |= input << k;
+            lanes |= lane[k] << (2u * k);
+        }
+    }
+    if (defined)
+    {
+        const uint32_t first = sources & 1u;
+        const uint32_t second = first ^ 1u;
+        uint32_t reg = tape_v_to_reg(cc, &args[first], 16);
+        if (counts[first] == 4)
+        {
+            tape_cc_release(cc, &args[second]);
+            args[second].kind = TAPE_VALUE_VOID;
+            tape_v_permute_words(cc, reg, lanes);
+        }
+        else
+        {
+            uint32_t other = tape_v_to_reg(cc, &args[second], 16);
+            // UNPCKLPS and UNPCKHPS alternate sources, taking lanes 0,0,1,1 and 2,2,3,3 respectively.
+            if ((sources == 5 || sources == 10) && (lanes == 0x50 || lanes == 0xfa))
+            {
+                tape_v_op(cc, TAPE_V_OP(1, 0, 0, lanes == 0x50 ? 0x14u : 0x15u), 16, reg, other, TAPE_V_NO_IMM);
+            }
+            else if (counts[first] == 2)
+            {
+                // SHUFPS puts the first input's two selections in the low half and the other's in the high half.
+                // When the result interleaves them, PSHUFD puts those four selections back in result order.
+                const uint32_t a = positions[first][0];
+                const uint32_t b = positions[first][1];
+                const uint32_t c = positions[second][0];
+                const uint32_t d = positions[second][1];
+                const uint32_t gather = lane[a] | (lane[b] << 2) | (lane[c] << 4) | (lane[d] << 6);
+                tape_v_op(cc, TAPE_V_OP(1, 0, 0, 0xc6), 16, reg, other, (int32_t)gather);
+                tape_v_permute_words(cc, reg, (1u << (2u * b)) | (2u << (2u * c)) | (3u << (2u * d)));
+            }
+            else
+            {
+                // The lone selection and its neighbor go in slots 0 and 2 of a scratch register. The other output
+                // pair comes straight from the three-selection input, which the first SHUFPS leaves intact.
+                const bool lone_first = counts[first] == 1;
+                const uint32_t lone = positions[lone_first ? first : second][0];
+                const uint32_t scratch = lone_first ? reg : other;
+                const uint32_t common = lone_first ? other : reg;
+                tape_v_op(cc, TAPE_V_OP(1, 0, 0, 0xc6), 16, scratch, common, (int32_t)(lane[lone] | (lane[lone ^ 1u] << 4)));
+                const uint32_t shift = (lone & 2u) * 2u;
+                const uint32_t pair = (lone & 1u) == 0 ? 8u : 2u;
+                const uint32_t combine = (lanes & ~(15u << shift)) | (pair << shift);
+                reg = lone < 2 ? scratch : common;
+                other = lone < 2 ? common : scratch;
+                tape_v_op(cc, TAPE_V_OP(1, 0, 0, 0xc6), 16, reg, other, (int32_t)combine);
+            }
+            cc->xmm_free |= 1u << other;
+        }
+        tape_v_result(cc, result, type, reg, 16);
+    }
+    return defined;
+}
+
+// __builtin_shufflevector(a, b, indices...): a packed shuffle where the selector fits, otherwise individual elements.
 static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t argc)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
@@ -696,6 +781,10 @@ static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t ar
     const uint32_t count = argc - 2u;
     const uint32_t type = tape_cc_vector_type(cc, element >> BUSTER_TAPE_TYPE_SHIFT << BUSTER_TAPE_TYPE_SHIFT, count);
     if (cc->bail != NULL)
+    {
+        return result;
+    }
+    if (bytes == 16 && size == 4 && count == 4 && tape_cc_shuffle4x32(cc, args, type, &result))
     {
         return result;
     }

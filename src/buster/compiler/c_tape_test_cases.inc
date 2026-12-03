@@ -2085,6 +2085,49 @@
           "}\n",
     },
     {
+        .name = "four-word vector shuffles from either operand, interleaves and unselected side effects",
+        .argument = 17,
+        .expected = INT64_C(2138508284),
+        .source =
+          "typedef unsigned Words __attribute__((vector_size(16)));\n"
+          "static inline Words __attribute__((__always_inline__, __nodebug__)) reverse(Words a, Words b)\n"
+          "{\n"
+          "    return __builtin_shufflevector(a, b, 3, 2, 1, 0);\n"
+          "}\n"
+          "static Words seen(Words a, int *calls)\n"
+          "{\n"
+          "    *calls += 1;\n"
+          "    return a;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Words a = { (unsigned)x, 0x80000000u, 0x7f807755u, 13u };\n"
+          "    Words b = { 0xffc02345u, 23u, 0u, 31u };\n"
+          "    int calls = 0;\n"
+          "    Words rows[11];\n"
+          "    rows[0] = reverse(a, b);\n"
+          "    rows[1] = __builtin_shufflevector(seen(a, &calls), b, 4, 5, 6, 7);\n"
+          "    rows[2] = __builtin_shufflevector(a, b, 3, 1, 6, 4);\n"
+          "    rows[3] = __builtin_shufflevector(a, b, 5, 7, 1, 1);\n"
+          "    rows[4] = __builtin_shufflevector(a, b, 0, 4, 1, 5);\n"
+          "    rows[5] = __builtin_shufflevector(a, b, 6, 2, 7, 3);\n"
+          "    rows[6] = __builtin_shufflevector(a, b, 0, 5, 3, 6);\n"
+          "    rows[7] = __builtin_shufflevector(a, b, 5, 5, 4, 7);\n"
+          "    rows[8] = __builtin_shufflevector(a, b, -1, 5, 0, 7);\n"
+          "    rows[9] = __builtin_shufflevector(a, b, 7, 2, 1, 3);\n"
+          "    rows[10] = __builtin_shufflevector(a, b, 4, 3, 7, 5);\n"
+          "    unsigned hash = (unsigned)calls;\n"
+          "    for (int i = 0; i < 11; i++)\n"
+          "    {\n"
+          "        for (int j = i == 8; j < 4; j++)\n"
+          "        {\n"
+          "            hash = hash * 31u + rows[i][j];\n"
+          "        }\n"
+          "    }\n"
+          "    return hash;\n"
+          "}\n",
+    },
+    {
         .name = "compound literals: records, arrays, nested lists, designators, an anonymous record's members",
         .argument = 9,
         .expected = INT64_C(2229),
