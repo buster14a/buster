@@ -983,6 +983,7 @@ static const char* check_driver_initializer_message(CheckInitStatus status)
     {
         case CHECK_INIT_MEMBER: result = "field designator does not refer to any field in the record type"; break;
         case CHECK_INIT_NON_CONSTANT: result = "initializer element is not a compile-time constant"; break;
+        case CHECK_INIT_BLOCK_EXTERN: result = "declaration of block scope identifier with linkage cannot have an initializer"; break;
         case CHECK_INIT_UNSUPPORTED: result = "initializer construct is not supported"; break;
         case CHECK_INIT_RESOURCE: result = "initializer checking capacity exhausted"; break;
         case CHECK_INIT_INVALID:
@@ -6655,16 +6656,16 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 check_semantic_range(parser, pp, located, false);
                             }
                         }
-                        else if (nonconstant_initializer)
-                        {
-                            check_semantic_range(parser, pp, located, false);
-                        }
                         else if (phase == 2)
                         {
                             const CheckInputTokenRange operand = extra[index].initializer_operand;
                             if (operand.first < operand.end && operand.end <= count)
                             {
                                 pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, operand.first), parse_source_index(&parser->tokens, operand.end - 1));
+                            }
+                            else if (nonconstant_initializer)
+                            {
+                                check_semantic_range(parser, pp, located, false);
                             }
                         }
                         if (kind == CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT && (input->reports[index].detail & 0xffu) >= BUSTER_CHECK_COUNT_FORBIDDEN &&
@@ -8288,9 +8289,16 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // The variable's name can be a macro argument; clang points to the argument and notes its
                             // parameter's expansion site for the incompatible atomic-pointee initializer (#1844).
                             const bool arguments = pp->diagnostic_arguments;
+                            const bool spans = pp->diagnostic_spans;
                             pp->diagnostic_arguments |= phase == 0 && input->reports[index].message == CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER;
+                            if (nonconstant_initializer)
+                            {
+                                const CheckInputTokenRange operand = extra[index].initializer_operand;
+                                pp->diagnostic_spans |= operand.first + 1 < operand.end && operand.end <= count;
+                            }
                             pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "%s", message);
                             pp->diagnostic_arguments = arguments;
+                            pp->diagnostic_spans = spans;
                         }
                         pp_diagnostic_suborder(pp, previous, phase == 0 ? input->reports[index].suborder :
                                                              phase == 2 ? (after_extern_initializer && extra[index].suborder == 0 ? 1u : extra[index].suborder) :
@@ -16658,6 +16666,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                                 .failed_declaration = earlier.failed_declaration,
                                 .token = earlier.token,
                                 .completion = earlier.completion,
+                                .expression_begin = earlier.expression_begin,
                                 .expression_end = earlier.expression_end,
                             };
                             const bool given = other != NULL ? !repeated :
@@ -16736,7 +16745,8 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                                     .repeated = after_counted,
                                     .default_source = default_error ? failure.failed_source : 0,
                                     .default_target = default_error ? failure.failed_type : 0,
-                                    .initializer_operand = { failure.token, conversion != NULL ? failure.expression_end : 0 },
+                                    .initializer_operand = { conversion != NULL ? failure.token : failure.expression_begin,
+                                                             conversion != NULL || failure.status == CHECK_INIT_NON_CONSTANT ? failure.expression_end : 0 },
                                     // (A designator that names no member too, which the walk recovers from among the conversions, #1842.)
                                     .suborder = (failure.failed_source != 0 || failure.status == CHECK_INIT_MEMBER) && failure.token < tokens ?
                                                     (uint64_t)parse_source_index(&checking->tokens, failure.token) + 1u : 0,

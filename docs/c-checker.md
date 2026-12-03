@@ -6903,11 +6903,13 @@ The later phases are left:
 - **Errors no view part leaves out.** A body's error in a part that holds a
   `case` label or a tag's definition whose names are used outside it, or in a
   typedef's declaration, can still leave its body out, and its warnings with it.
-  An uninitialized array object's declarator whose bound names a missing field
+  An array object's declarator whose bound names a missing field
   of a complete record keeps its binding, its group's other declarations, and
   any inline tag definition. The failed dimension has an internal stand-in and
-  uses of the invalid object stay quiet. An array typedef's dependent type
-  needs separate recovery.
+  uses of the invalid object stay quiet. An initializer keeps its checked
+  expression, including the static storage and block extern constraints that
+  are independent of conversion to the object. An array typedef's dependent
+  type needs separate recovery.
   The report highlights the member's base using its indexed expression span.
   A reader's other walk-ending error leaves its declarator out, but the first reading
   never saw the body's later errors, so a second reading that meets one isn't
