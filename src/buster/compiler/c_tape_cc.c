@@ -526,14 +526,14 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
     const bool flexible = (array->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
     // The literal's bytes, joined, in the strings' section (a local's are copied from there).
     TapeValue literal;
-    tape_cc_string_operand(cc, &literal);
+    tape_cc_string_operand(cc, &literal, !target->is_static);
     const uint32_t length = cc->types[literal.type >> BUSTER_TAPE_TYPE_SHIFT].count;
     const uint32_t count = flexible ? length : array->count;
     if (length - 1u > count)
     {
         tape_cc_bail(cc, "a string longer than the array it initializes");
     }
-    else
+    else if (cc->bail == NULL)
     {
         const uint32_t copied = length < count ? length : count;
         if (target->is_static)

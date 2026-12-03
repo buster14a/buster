@@ -1004,6 +1004,28 @@
           "}\n",
     },
     {
+        .name = "pooled string operands and separate char arrays",
+        .argument = 31,
+        .expected = INT64_C(582),
+        .source =
+          "#define FIRST \"abcdefghijklmnopqrstuvwxyz012345\" \"\\0left\"\n"
+          "#define OTHER \"abcdefghijklmnopqrstuvwxyz012345\" \"\\0best\"\n"
+          "static const char *const before = FIRST;\n"
+          "static char writable[] = FIRST;\n"
+          "static const char *const other = OTHER;\n"
+          "static const char *const again = \"abcdefghijklmnopqrstuvwxyz012345\\0left\";\n"
+          "static const char *const empty = \"\";\n"
+          "static const char *const tail = &(FIRST)[33];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    char local[] = FIRST;\n"
+          "    local[33] = 'L';\n"
+          "    writable[34] = 'E';\n"
+          "    return before[x] + before[32] + other[33] + again[33] + local[33] + writable[34]\n"
+          "        + tail[2] + empty[0] + (long)sizeof(local) + (long)sizeof(writable);\n"
+          "}\n",
+    },
+    {
         .name = "static locals",
         .argument = 5,
         .expected = INT64_C(209368732),
