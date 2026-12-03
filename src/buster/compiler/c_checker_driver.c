@@ -6811,8 +6811,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const String8 value = report->detail != 0 && kind != CHECK_INPUT_ENABLE_IF_ADDRESS ?
                                                   check_warning_strings_value(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
                             const String8 message = check_warning_message_nuls(value, scratch);
-                            const uint64_t declaration = kind == CHECK_INPUT_DIAGNOSE_IF_ERROR ? (uint64_t)report->subject - 1 : report->value;
-                            const uint32_t named = kind != CHECK_INPUT_ENABLE_IF_CALL && declaration < count ? (uint32_t)declaration : token;
+                            const uint64_t declaration = kind == CHECK_INPUT_ENABLE_IF_ADDRESS ? report->value : (uint64_t)report->subject - 1;
+                            const uint32_t named = declaration < count ? (uint32_t)declaration : token;
                             const uint32_t function = parser->tokens.names[named];
                             const String8 function_name = { .pointer = (char*)intern_bytes(pp->table, function), .length = intern_length(pp->table, function) };
                             char noted[512];

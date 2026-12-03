@@ -202,6 +202,7 @@ struct CheckConstantInput
     const CheckInputAttribute* type_operand;
     bool raw;
     bool cached;
+    bool query_calls;
     // Attribute expressions may refer to a completed declarator's parameters or a record's earlier members. Those
     // references already have declaration/type columns, while new type syntax and builtins still need normal binding.
     bool scoped_names;
@@ -3492,6 +3493,28 @@ static CheckConstantRange check_constant_action_source(const CheckConstantInput*
     return result;
 }
 
+// Apply direct-call conditions where a type query owns the expression. Grouping keeps the declaration lookup
+// at its identifier and the diagnostic at the callee expression's first token.
+static void check_constant_query_call(CheckConstantInput* input, const CheckAction* action, uint32_t callee, const CheckConstantRange* ranges)
+{
+    CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    CheckConstantRange range = check_constant_action_source(input, callee, ranges, 0);
+    const uint32_t location = range.first;
+    while (range.first >= input->first && range.first < range.end && range.end <= input->end && parser->tokens.kinds[range.first] == PARSE_KIND_L_PAREN &&
+           parser->tree.parents[range.first] == range.end - 1)
+    {
+        range.first += 1;
+        range.end -= 1;
+    }
+    if (range.first >= input->first && range.first < input->end && range.end == range.first + 1 &&
+        parser->tokens.kinds[range.first] == PARSE_KIND_IDENTIFIER)
+    {
+        const uint32_t close = parser->tokens.kinds[action->node] == PARSE_KIND_L_PAREN ? parser->tree.parents[action->node] : action->node;
+        check_input_condition_query(reader, action, range.first, location, close);
+    }
+}
+
 // A real/imaginary component remains a designator for address and type queries. Its consuming action may read the
 // whole complex receipt and select the component without changing that stored designator. The parsed reader has
 // the checked base value; raw attribute slices can recover a direct complex object's base from its receipt.
@@ -4530,6 +4553,10 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                 check_constant_warning_operands(input, &action, first, count);
                 check_constant_runtime_query(input, &action);
                 check_constant_action(input, &action, first, NULL, &checked);
+                if (input->query_calls && action.op == CHECK_OP_CALL && checked.diagnostic == CHECK_DIAG_NONE)
+                {
+                    check_constant_query_call(input, &action, first, NULL);
+                }
                 // A mix needs two operands that may be enumerations' or one and a floating one: an integer variable of a
                 // standard type, the usual operand of a function body's operator, is neither (check_constant_enum_mix).
                 const CheckOp op = action.op;
@@ -4817,6 +4844,10 @@ static bool check_constant_raw_reduce(CheckConstantInput* input, CheckConstantOp
                 if (valid)
                 {
                     check_constant_action(input, &action, callee, ranges + *value_count, &checked);
+                    if (input->query_calls && action.op == CHECK_OP_CALL && checked.diagnostic == CHECK_DIAG_NONE)
+                    {
+                        check_constant_query_call(input, &action, callee, ranges + *value_count);
+                    }
                     if (checked.diagnostic == CHECK_DIAG_NONE && action.op == CHECK_OP_ASSIGN && operation.arity == 2)
                     {
                         const CheckConstantRange right = ranges[*value_count + 1];
@@ -6204,6 +6235,7 @@ static bool check_input_constant_read_nodes(CheckInputReader* reader, uint32_t f
     bool valid = check_constant_input_initialize(&input, reader, first, end, cached, failed);
     input.diagnosed = diagnosed != NULL ? diagnosed : input.diagnosed;
     input.scoped_names = scoped_names;
+    input.query_calls = valid && type_name && reader->output->condition_declaration_count != 0;
     bool bound = false;
     if (valid)
     {
