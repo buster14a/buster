@@ -2661,6 +2661,28 @@ static uint32_t fval_addr_to_gp(FastExprCtx* ex, FastVal* v, bool consume)
     return fval_alloc_gp(ex);
 }
 
+// A 128-bit object lives in memory. A frame object already has a base and displacement, including the
+// temporary that holds an integer widened for comparison. Other lvalues supply their computed address.
+static uint32_t fval_wide_base(FastExprCtx* ex, FastVal* v, int32_t* disp)
+{
+    const bool frame = v->kind == FVAL_LOCAL;
+    *disp = frame ? v->off : 0;
+    return frame ? FREG_RBP : fval_addr_to_gp(ex, v, true);
+}
+
+// Set ZF from both halves and release the operand. The flags can feed a branch, !, or a conversion to _Bool.
+static void fval_test_wide(FastExprCtx* ex, FastVal* v)
+{
+    FastObj* const obj = ex->cc->obj;
+    int32_t disp = 0;
+    const uint32_t base = fval_wide_base(ex, v, &disp);
+    const uint32_t word = fval_alloc_gp(ex);
+    fval_flush_flags(ex);
+    x86_load(obj, word, base, disp, 8u, false);
+    x86_alu_memory64(obj, 0x0bu, word, base, disp + 8);
+    ex->gp_used &= (uint16_t)~((1u << word) | (1u << base));
+}
+
 // Load any integer/pointer/bitfield/array/func FastVal into a GP register (sign-extending 32-bit signed values
 // ONLY when needed — actually loads 1/2/4/8B properly and decays arrays/funcs to addresses!).
 // If `consume` is true, releases `*v`'s existing register (reusing it in-place when possible!).
@@ -3053,19 +3075,15 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT void fval_convert_full(FastEx
         }
         if (src_128 && !dst_fp)
         {
-            const uint32_t a = fval_addr_to_gp(ex, v, true);
             if (dst_bool)
             {
-                const uint32_t hi = fval_alloc_gp(ex);
-                x86_load(obj, hi, a, 8, 8u, false);
-                x86_load(obj, a, a, 0, 8u, false);
-                fval_flush_flags(ex);
-                x86_alu_rr(obj, true, 0x09u, a, hi);
-                x86_setcc_zext(obj, FCC_NE, a);
-                ex->gp_used &= (uint16_t)~(1u << hi);
-                *v = (FastVal){ .type = FTYPE_BOOL, .kind = FVAL_REG, .reg = (uint8_t)a };
+                fval_test_wide(ex, v);
+                const uint32_t result = fval_alloc_gp(ex);
+                x86_setcc_zext(obj, FCC_NE, result);
+                *v = (FastVal){ .type = FTYPE_BOOL, .kind = FVAL_REG, .reg = (uint8_t)result };
                 return;
             }
+            const uint32_t a = fval_addr_to_gp(ex, v, true);
             const uint32_t dsz = ftype_size(cc, dst_u);
             const bool dsgn = ftype_is_signed(cc, dst_u);
             x86_load(obj, a, a, 0, dsz, dsgn);
@@ -3999,6 +4017,12 @@ static void fval_branch(FastExprCtx* ex, FastVal* v, bool jump_if_true, uint32_t
         else { float f = 0.0f; uint32_t b = (uint32_t)v->imm; memcpy(&f, &b, 4); d = (double)f; }
         const bool truth = d != 0.0; // NaN != 0.0 is true!
         if (truth == jump_if_true) { x86_jmp_label(obj, target_label); }
+        return;
+    }
+    if (ftype_is_i128(t))
+    {
+        fval_test_wide(ex, v);
+        x86_jcc_label(obj, jump_if_true ? FCC_NE : FCC_E, target_label);
         return;
     }
     if (ftype_is_float(t))
@@ -4942,6 +4966,53 @@ static __attribute__((cold, noinline)) void fast_cc_address_sum(FastVal* v, cons
     }
 }
 
+// Equality needs both XORs. Relational comparisons use the low half's borrow in the high half's subtraction.
+// Reverse > and <= so that none of the four orderings needs the zero flag of a two-word subtraction.
+static __attribute__((noinline)) void fval_compare_wide(FastExprCtx* ex, uint8_t op, FastType type, FastVal* lhs, FastVal* rhs, FastVal* out)
+{
+    const bool equality = op == FTOK_EQ || op == FTOK_NE;
+    const bool left_zero = lhs->kind == FVAL_IMM && lhs->imm == 0;
+    const bool right_zero = rhs->kind == FVAL_IMM && rhs->imm == 0;
+    uint8_t condition = op == FTOK_EQ ? FCC_E : FCC_NE;
+    FastVal* const tested = left_zero ? rhs : lhs;
+    // For an unsigned value, x > 0 and 0 < x are truth tests; x <= 0 and 0 >= x test for zero.
+    const bool unsigned_zero = !ftype_is_signed(ex->cc, type) &&
+        ((right_zero && (op == FTOK_GT || op == FTOK_LE)) || (left_zero && (op == FTOK_LT || op == FTOK_GE)));
+    if ((equality || unsigned_zero) && (left_zero || right_zero) && ftype_is_i128(tested->type) && tested->kind != FVAL_IMM)
+    {
+        condition = op == FTOK_EQ || op == FTOK_LE || op == FTOK_GE ? FCC_E : FCC_NE;
+        fval_test_wide(ex, tested);
+    }
+    else
+    {
+        fval_convert(ex, lhs, type);
+        fval_convert(ex, rhs, type);
+        const bool reverse = op == FTOK_GT || op == FTOK_LE;
+        int32_t left_disp = 0;
+        int32_t right_disp = 0;
+        const uint32_t left = fval_wide_base(ex, reverse ? rhs : lhs, &left_disp);
+        const uint32_t right = fval_wide_base(ex, reverse ? lhs : rhs, &right_disp);
+        const uint32_t low = fval_alloc_gp(ex);
+        const uint32_t high = fval_alloc_gp(ex);
+        FastObj* const obj = ex->cc->obj;
+        x86_load(obj, low, left, left_disp, 8u, false);
+        x86_load(obj, high, left, left_disp + 8, 8u, false);
+        x86_alu_memory64(obj, equality ? 0x33u : 0x3bu, low, right, right_disp);
+        x86_alu_memory64(obj, equality ? 0x33u : 0x1bu, high, right, right_disp + 8);
+        if (equality)
+        {
+            x86_alu_rr(obj, true, 0x09u, low, high);
+        }
+        else
+        {
+            const bool less = op == FTOK_LT || op == FTOK_GT;
+            condition = ftype_is_signed(ex->cc, type) ? (less ? FCC_L : FCC_GE) : (less ? FCC_B : FCC_AE);
+        }
+        ex->gp_used &= (uint16_t)~((1u << low) | (1u << high) | (1u << left) | (1u << right));
+    }
+    *out = (FastVal){ .type = FTYPE_I32, .kind = FVAL_FLAGS, .cc_code = condition };
+}
+
 // #3577: a checked inline body compares two long doubles as two doubles (fast_cc_checked_long_double): the checks are a
 // floating comparison's, and the code is dropped.
 static __attribute__((cold, noinline)) bool fast_cc_checked_long_double_compare(const FastCCState* cc, uint8_t op, FastVal* lhs, FastVal* rhs)
@@ -5198,6 +5269,11 @@ static BUSTER_DIRECT_HOT void fval_emit_binary(FastExprCtx* ex, uint8_t op, Fast
             }
             ex->gp_used &= (uint16_t)~(1u << r2);
             *out = (FastVal){ .type = FTYPE_I32, .kind = FVAL_REG, .reg = (uint8_t)r1 };
+            return;
+        }
+        if (ftype_is_i128(ct))
+        {
+            fval_compare_wide(ex, op, ct, lhs, rhs, out);
             return;
         }
         // Integer / pointer comparison
@@ -6795,6 +6871,28 @@ static __attribute__((cold, noinline)) void fast_cc_noreturn_statement(FastExprC
     }
 }
 
+// SysV classifies __int128 as two INTEGER eightbytes, with 16-byte alignment in memory. Its value already
+// lives in an addressable object, so it uses the same placement and transfer code as a two-eightbyte record.
+static inline const FastComplexType* fast_cc_abi_object(const FastCCState* cc, FastType type)
+{
+    static const FastComplexType wide = {
+        .abi_lo = FABI_INT,
+        .abi_hi = FABI_INT,
+        .size = 16u,
+        .align = 16u,
+    };
+    const FastComplexType* object = NULL;
+    if (ftype_is_record(type))
+    {
+        object = cc->ctypes + (type & BUSTER_FTYPE_CIDX_MASK);
+    }
+    else if (ftype_is_i128(type))
+    {
+        object = &wide;
+    }
+    return object;
+}
+
 static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, FastVal* args, uint32_t argc)
 {
     FastCCState* cc = ex->cc;
@@ -7012,9 +7110,10 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
     // Classify return type: hidden sret pointer in RDI if struct/union > 16B (or FABI_MEM)
     bool has_sret = false;
     int32_t sret_slot = 0;
-    if (ftype_is_record(ret_t))
+    const FastComplexType* const return_abi = fast_cc_abi_object(cc, ret_t);
+    if (return_abi != NULL)
     {
-        const FastComplexType* rct = cc->ctypes + (ret_t & BUSTER_FTYPE_CIDX_MASK);
+        const FastComplexType* const rct = return_abi;
         if (BUSTER_FAST_RECORD_OVERALIGNED(rct)) { fast_cc_bail(cc, "an aligned typedef's record by value"); }
         if (rct->abi_lo == FABI_MEM)
         {
@@ -7041,9 +7140,9 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
     {
         const FastType at = args[i].type;
         locs[i] = (ArgLoc){ 0 };
-        if (ftype_is_record(at))
+        const FastComplexType* const rct = fast_cc_abi_object(cc, at);
+        if (rct != NULL)
         {
-            const FastComplexType* rct = cc->ctypes + (at & BUSTER_FTYPE_CIDX_MASK);
             if (BUSTER_FAST_RECORD_OVERALIGNED(rct)) { fast_cc_bail(cc, "an aligned typedef's record by value"); }
             locs[i].sz = rct->size;
             if (rct->abi_lo != FABI_MEM)
@@ -7064,7 +7163,8 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
                     continue;
                 }
             }
-            locs[i].kind = 4u; // memory struct on stack
+            locs[i].kind = 4u; // memory object on stack
+            if (rct->align == 16u) { stk_cur = (stk_cur + 15) & ~15; }
             locs[i].stk_off = stk_cur;
             stk_cur += (int32_t)((rct->size + 7u) & ~7u);
         }
@@ -7219,16 +7319,16 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
     {
         *callee = (FastVal){ .type = FTYPE_VOID, .kind = FVAL_VOID };
     }
-    else if (ftype_is_record(ret_t))
+    else if (return_abi != NULL)
     {
-        const FastComplexType* rct = cc->ctypes + (ret_t & BUSTER_FTYPE_CIDX_MASK);
+        const FastComplexType* const rct = return_abi;
         if (has_sret)
         {
             *callee = (FastVal){ .type = ret_t, .kind = FVAL_LOCAL, .off = sret_slot };
         }
         else
         {
-            const int32_t rslot = fast_cc_alloc_tmp(cc, rct->size < 16u ? 16u : rct->size, 8u);
+            const int32_t rslot = fast_cc_alloc_tmp(cc, rct->size < 16u ? 16u : rct->size, rct->align < 8u ? 8u : rct->align);
             uint32_t gp_r = 0;
             uint32_t fp_r = 0;
             if (rct->abi_lo == FABI_INT) { x86_store(obj, FREG_RBP, rslot, gp_r == 0 ? FREG_RAX : FREG_RDX, 8u); gp_r += 1u; }
@@ -7426,6 +7526,17 @@ static inline bool fast_expr_is_right_assoc(uint8_t k)
     return k == FTOK_QUESTION || (k >= FTOK_ASSIGN && k <= FTOK_SHR_ASSIGN);
 }
 
+// Load the overflow cursor at the boundary required by a stack-passed object.
+static void fast_cc_va_object_address(FastObj* obj, uint32_t ptr, uint32_t ap, const FastComplexType* type)
+{
+    x86_load(obj, ptr, ap, 8, 8u, false);
+    if (type->align == 16u)
+    {
+        x86_alu_ri(obj, true, 0u, ptr, 15);
+        x86_alu_ri(obj, true, 4u, ptr, -16);
+    }
+}
+
 // Emit SysV AMD64 `__builtin_va_arg(ap, type)` directly!
 static __attribute__((noinline)) void fval_emit_va_arg(FastExprCtx* ex, FastVal* ap_val, FastType arg_t, FastVal* out)
 {
@@ -7474,15 +7585,15 @@ static __attribute__((noinline)) void fval_emit_va_arg(FastExprCtx* ex, FastVal*
         return;
     }
 
-    if (ftype_is_record(arg_t))
+    const FastComplexType* const rct = fast_cc_abi_object(cc, arg_t);
+    if (rct != NULL)
     {
-        const FastComplexType* rct = cc->ctypes + (arg_t & BUSTER_FTYPE_CIDX_MASK);
         if (BUSTER_FAST_RECORD_OVERALIGNED(rct)) { fast_cc_bail(cc, "an aligned typedef's record by value"); }
         const int32_t rslot = fast_cc_alloc_tmp(cc, rct->size < 16u ? 16u : rct->size, rct->align < 8u ? 8u : rct->align);
         if (rct->abi_lo == FABI_MEM)
         {
             // Passed strictly in overflow_arg_area
-            x86_load(obj, ptr, ap, 8, 8u, false);
+            fast_cc_va_object_address(obj, ptr, ap, rct);
             const uint32_t step = (rct->size + 7u) & ~7u;
             x86_lea(obj, ofs, ptr, (int32_t)step);
             x86_store(obj, ap, 8, ofs, 8u);
@@ -7506,7 +7617,7 @@ static __attribute__((noinline)) void fval_emit_va_arg(FastExprCtx* ex, FastVal*
             x86_store(obj, ap, 0, ofs, 4u);
             x86_jmp_label(obj, lbl_done);
             fast_label_bind(obj, lbl_ovf);
-            x86_load(obj, ptr, ap, 8, 8u, false);
+            fast_cc_va_object_address(obj, ptr, ap, rct);
             x86_lea(obj, ofs, ptr, (int32_t)need);
             x86_store(obj, ap, 8, ofs, 8u);
             fast_label_bind(obj, lbl_done);
@@ -7977,6 +8088,12 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
             return;
         }
         const FastType t = ftype_decay(cc, v->type);
+        if (ftype_is_i128(t))
+        {
+            fval_test_wide(ex, v);
+            *v = (FastVal){ .type = FTYPE_I32, .kind = FVAL_FLAGS, .cc_code = FCC_E, .op = FTOK_BANG };
+            return;
+        }
         if (ftype_is_float(t))
         {
             const bool is_f64 = ftype_is_f64(t);
@@ -13001,9 +13118,9 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
         if (pname == 0) { fast_cc_bail(cc, "unnamed parameter in a definition"); break; }
         int32_t slot = 0;
 
-        if (ftype_is_record(pt))
+        const FastComplexType* const rct = fast_cc_abi_object(cc, pt);
+        if (rct != NULL)
         {
-            const FastComplexType* rct = cc->ctypes + (pt & BUSTER_FTYPE_CIDX_MASK);
             if (BUSTER_FAST_RECORD_OVERALIGNED(rct)) { fast_cc_bail(cc, "an aligned typedef's record by value"); }
             bool in_regs = false;
             if (rct->abi_lo != FABI_MEM)
@@ -13022,6 +13139,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
             }
             if (!in_regs)
             {
+                if (rct->align == 16u) { stk_off = (stk_off + 15) & ~15; }
                 slot = stk_off;
                 stk_off += (int32_t)((rct->size + 7u) & ~7u);
             }
@@ -13700,9 +13818,10 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                 if (fval_holds_gp(&rv)) { ex.gp_used |= (uint16_t)(1u << rv.reg); }
                 if (fval_holds_xmm(&rv)) { ex.xmm_used |= (uint8_t)(1u << rv.reg); }
 
-                if (ftype_is_record(ret_t))
+                const FastComplexType* const rct = fast_cc_abi_object(cc, ret_t);
+                if (rct != NULL)
                 {
-                    const FastComplexType* rct = cc->ctypes + (ret_t & BUSTER_FTYPE_CIDX_MASK);
+                    if (ftype_is_i128(ret_t)) { fval_convert(&ex, &rv, ret_t); }
                     const uint32_t src_a = fval_addr_to_gp(&ex, &rv, true);
                     if (rct->abi_lo == FABI_MEM)
                     {
