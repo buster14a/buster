@@ -590,6 +590,9 @@ struct CheckLowerAbi
     uint32_t* placed;
     uint8_t* placed_registers;
     uint32_t placed_count;
+    // Swift asynchronous signatures whose stack pop is derived after their ordinary arguments are placed.
+    uint32_t* asynchronous;
+    uint32_t asynchronous_count;
 };
 
 // A jump table's most entries (check_lower_switch_table). clang -O0 builds one of any size (LLVM's limit is UINT_MAX
@@ -826,6 +829,7 @@ struct CheckLowerWriter
     uint32_t tail;
     bool tails;
     uint16_t context_call_registers;
+    bool asynchronous_calls;
     // __builtin_call_with_static_chain's node while its call lowers (#148): check_lower_call_body passes its chain, the
     // builtin's second argument, as the call's argument 0 in r10 (check_lower_chain_location).
     uint32_t chain;
@@ -1269,9 +1273,9 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // for a definition's type and a call's callee's. intel_ocl_bicc (#1447) is the last three's kind on x86-64 Linux: clang's
 // X86_64ABIInfo classifies its arguments and result as System V's, and LLVM's CC_X86_64_Intel_OCL_BI gives its vectors
 // the registers System V's would (xmm0 to xmm3 first, then what CC_X86_64_C gives); its callee keeps more registers
-// (check_lower_preserve), but with AVX-512 fewer general ones too (check_lower_call_ocl). The synchronous Swift
-// scalar subset uses the ordinary location plan, with context parameters placed independently. Swift aggregates,
-// swifterror and swifttailcc's callee-popped frame still need their own lowering.
+// (check_lower_preserve), but with AVX-512 the caller saves rbp, r12 and r13 (check_lower_call_ocl). The
+// Swift scalar subset uses the ordinary location plan, with context parameters placed independently and asynchronous
+// stack pops derived after assignment. Swift aggregates and swifterror need separate lowering.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
     // (no_caller_saved_registers beside a convention, #1447, is that convention's arguments.)
@@ -1286,7 +1290,9 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
         case TYPE_FUNCTION_ABI_SWIFT:
             result = check_lower_swift_scalar_signature(types, function) ? NULL : "functions of the swiftcall calling convention";
             break;
-        case TYPE_FUNCTION_ABI_SWIFT_ASYNC: result = "functions of the swiftasynccall calling convention"; break;
+        case TYPE_FUNCTION_ABI_SWIFT_ASYNC:
+            result = check_lower_swift_scalar_signature(types, function) ? NULL : "functions of the swiftasynccall calling convention";
+            break;
         case TYPE_FUNCTION_ABI_INTEL_OCL:
             if (type_function_has_parameter_abis(types, function))
             {
@@ -7587,7 +7593,12 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     // its address, and its bytes go where abi_assign puts them), after the callee's calling convention.
     const char* passed = check_lower_convention(types, type);
     const bool contexts = !builtin && type_function_has_parameter_abis(types, type);
-    if (passed == NULL && tail && contexts && check_lower_has_context(types, type, parameters))
+    const bool asynchronous = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && type_function_convention(types, type) == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
+    if (passed == NULL && tail && asynchronous)
+    {
+        passed = "swiftasynccall in a musttail call";
+    }
+    else if (passed == NULL && tail && contexts && check_lower_has_context(types, type, parameters))
     {
         passed = "Swift parameter attributes in a musttail call";
     }
@@ -7678,6 +7689,12 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
         }
         writer->aggregates |= object_result;
         writer->tails |= tail;
+        if (asynchronous)
+        {
+            writer->asynchronous_calls = true;
+            writer->context_call_registers |= BUSTER_TIER0_CONTEXT_REGISTERS;
+            abi->asynchronous[abi->asynchronous_count++] = abi->count;
+        }
         abi->first[abi->count] = abi->argument_count;
         abi->results[abi->count] = result;
         abi->counts[abi->count] = count + chained;
@@ -21504,6 +21521,7 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
     BUSTER_CHECK_LOWER_ABI(named, uint32_t, abi_capacity);
     BUSTER_CHECK_LOWER_ABI(first, uint32_t, abi_capacity);
     BUSTER_CHECK_LOWER_ABI(variadic, uint8_t, abi_capacity);
+    BUSTER_CHECK_LOWER_ABI(asynchronous, uint32_t, abi_capacity);
     BUSTER_CHECK_LOWER_ABI(placed, uint32_t, argument_capacity);
     BUSTER_CHECK_LOWER_ABI(placed_registers, uint8_t, argument_capacity);
 #undef BUSTER_CHECK_LOWER_ABI
@@ -21703,6 +21721,7 @@ static bool check_lower_fit_calls(CheckLowerWriter* writer, uint64_t calls, uint
         BUSTER_CHECK_LOWER_GROW(abi->named, uint32_t);
         BUSTER_CHECK_LOWER_GROW(abi->first, uint32_t);
         BUSTER_CHECK_LOWER_GROW(abi->variadic, uint8_t);
+        BUSTER_CHECK_LOWER_GROW(abi->asynchronous, uint32_t);
         BUSTER_CHECK_LOWER_GROW(writer->call_targets, SymbolId);
         BUSTER_CHECK_LOWER_GROW(writer->call_first, uint32_t);
         BUSTER_CHECK_LOWER_GROW(writer->call_counts, uint32_t);
@@ -21809,6 +21828,12 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
     else
     {
         writer->calls_returns_twice |= writer->twice && (object != 0 ? check_lower_calls_twice(writer, object) : check_lower_indirect_twice(writer, parameter_types, parameters));
+        if ((flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && type_function_convention(types, function) == TYPE_FUNCTION_ABI_SWIFT_ASYNC)
+        {
+            writer->asynchronous_calls = true;
+            writer->context_call_registers |= BUSTER_TIER0_CONTEXT_REGISTERS;
+            abi->asynchronous[abi->asynchronous_count++] = abi->count;
+        }
         const uint32_t call = writer->call_count++;
         writer->call_targets[call] = symbol;
         writer->call_first[call] = writer->argument_count;
@@ -22103,6 +22128,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
     abi->argument_count = 0;
     abi->chains = 0;
     abi->placed_count = 0;
+    abi->asynchronous_count = 0;
     memset(writer->runtime_mask, 0, sizeof(writer->runtime_mask));
     writer->runtime_count = 0;
     part->stage = CHECK_LOWER_STAGE_NONE;
@@ -22169,6 +22195,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->aggregates = false;
         writer->tails = false;
         writer->context_call_registers = 0;
+        writer->asynchronous_calls = false;
         writer->tail = BUSTER_CHECK_NONE;
         writer->chain = BUSTER_CHECK_NONE;
         writer->wrapper_depth = 0;
@@ -22416,6 +22443,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         if (!bare && status->status == CHECK_PROGRAM_OK && type_function_has_parameter_abis(types, type))
         {
             (void)check_lower_place_contexts(abi, types, type, abi->argument_count - declared, declared);
+        }
+        if (!bare && type_function_convention(types, type) == TYPE_FUNCTION_ABI_SWIFT_ASYNC)
+        {
+            abi->asynchronous[abi->asynchronous_count++] = abi->count;
         }
         abi->counts[abi->count] = declared;
         abi->named[abi->count++] = declared;
@@ -22969,6 +23000,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         function->local_count = writer->local_count;
         function->call_count = writer->call_count;
         function->context_call_registers = writer->context_call_registers;
+        function->asynchronous_calls = writer->asynchronous_calls;
         function->argument_count = writer->argument_count;
         // A target with AVX-512F but not AVX512VL (#3880): a function with a vector of 64 bytes and none of 16 or 32, which
         // its rows of AVX-512F's own forms (check_vector_wide_row) make, takes the EVEX transport of such a target, whose
@@ -23049,6 +23081,19 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             .arguments = abi->arguments,
         };
         abi_assign(table, signature, locations, calls);
+        for (uint32_t k = 0; k < abi->asynchronous_count && status->status == CHECK_PROGRAM_OK; k += 1)
+        {
+            AbiCall* call = &calls[abi->asynchronous[k]];
+            const uint64_t slots = abi_swift_callee_pop_slots(call->stack_bytes);
+            if (slots > UINT8_MAX)
+            {
+                check_lower_unsupported(writer, "Swift async signatures with more than 2040 stack bytes");
+            }
+            else
+            {
+                call->result.callee_pop_slots = (uint8_t)slots;
+            }
+        }
         if (abi->chains != 0)
         {
             check_lower_chain_location(abi, locations);

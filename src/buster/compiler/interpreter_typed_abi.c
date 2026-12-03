@@ -8,11 +8,20 @@ static bool interpreter_typed_native(const InterpreterNativeRequest* request, co
     InterpreterNativeRequest native = *request;
     IrPassed places[BUSTER_TIER0_MAX_CALL_ARGUMENTS];
     uint16_t types[BUSTER_TIER0_MAX_CALL_ARGUMENTS];
-    bool records = result_size != 0;
+    const bool contexts = function->context_call_registers != 0;
+    bool records = result_size != 0 || (function->calls != 0 && function->calls[call].result.callee_pop_slots != 0);
     for (uint32_t a = 0; a < request->argument_count; a += 1)
     {
         records |= function->argument_sizes != 0 && function->argument_sizes[first + a] != 0;
-        records |= function->argument_locations != 0 && function->argument_locations[first + a].kind == BUSTER_ABI_LOCATION_IGNORE;
+        if (function->argument_locations != 0)
+        {
+            const AbiLocation location = function->argument_locations[first + a];
+            // Fixed context operands need ABI records even when all other operands are scalars. The native bridge
+            // checks whether it can honor the locations and the stack pop before invoking the foreign function.
+            const uint8_t reg = location.registers[0];
+            const bool fixed = contexts && location.kind == BUSTER_ABI_LOCATION_REGISTERS && (reg == BUSTER_ABI_R13 || reg == BUSTER_ABI_R14);
+            records |= location.kind == BUSTER_ABI_LOCATION_IGNORE || fixed;
+        }
     }
     bool valid = !records || (function->calls != 0 && (request->argument_count == 0 || function->argument_locations != 0));
     if (request->result_type == IR_VOID && function->calls != 0 && function->calls[call].result.kind == BUSTER_ABI_RESULT_REGISTERS &&

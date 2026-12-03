@@ -801,7 +801,7 @@ static bool emitted_jump(uint32_t form)
 static bool emitted_exit(const X86Instruction* record, bool branch)
 {
     const uint32_t form = record->form;
-    return form == X86_FORM_RET || form == X86_FORM_IRETQ || form == X86_FORM_UD2 || form == X86_FORM_INT3 ||
+    return form == X86_FORM_RET || form == X86_FORM_RET_IMM16 || form == X86_FORM_IRETQ || form == X86_FORM_UD2 || form == X86_FORM_INT3 ||
            (!branch && form == (X86_FORM_JMP_REL32 | BUSTER_X86_FORM_FIXUP)) ||
            (form == X86_FORM_JMP_RM64 && emitted_direct(record) && record->rm == X86_REGISTER_R11);
 }

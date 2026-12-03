@@ -542,7 +542,7 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         ok = ok && interpreter_native_type(request->result_type, true);
         // Records place every argument and the result, in an area the bridge aligns to 16 alone; a binding with memory
         // flags takes none, and an aggregate result leaves the call no value of its own.
-        ok = ok && (request->abi == 0 || (request->passed != 0 && request->binding->flags == 0 && request->abi->stack_bytes <= BUSTER_INTERPRETER_NATIVE_STACK_BYTES &&
+        ok = ok && (request->abi == 0 || (request->abi->result.callee_pop_slots == 0 && request->passed != 0 && request->binding->flags == 0 && request->abi->stack_bytes <= BUSTER_INTERPRETER_NATIVE_STACK_BYTES &&
                                           request->abi->stack_alignment_log2 <= BUSTER_ABI_STACK_ALIGNMENT_LOG2 && (request->result_size == 0 || request->result_type == IR_VOID)));
     }
     InterpreterNativeFrame frame = {

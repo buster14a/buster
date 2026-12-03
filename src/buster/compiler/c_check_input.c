@@ -766,7 +766,12 @@ struct CheckInputReport
     // Optional order among a completed declaration's diagnostics, whose locations need not follow that order.
     uint64_t suborder;
     // The declaration a message located elsewhere names, or a redeclaration's prior declaration, plus one; 0 for none.
-    uint32_t subject;
+    union
+    {
+        uint32_t subject;
+        // Exclusive right operand end for a constant-expression binary diagnostic.
+        uint32_t binary_right_end;
+    };
     // The attribute a message names (its name token); a counted argument's syntax error keeps its owner for recovery.
     // Zero or BUSTER_CHECK_NONE when the message has no attribute.
     uint32_t attribute;
@@ -801,6 +806,8 @@ struct CheckInputReport
     union
     {
         uint32_t note_token;
+        // First token of the left operand in a constant-expression binary diagnostic with no note.
+        uint32_t binary_left_first;
         // A format index's replacement value plus one, or zero.
         uint32_t format_index_fixit;
     };
@@ -837,9 +844,13 @@ struct CheckInputReport
     bool keeps_body;
     // The report carries format attribute ranges and an optional replacement index.
     bool format_ranges;
-    // CHECK_INPUT_TAG_INCOMPATIBLE's bit-fields' widths, each plus one (0 for no bit-field), the second definition's in
-    // the high half; else 0.
-    uint32_t bit_widths;
+    union
+    {
+        // CHECK_INPUT_TAG_INCOMPATIBLE's bit-field widths plus one, or 0. The second width is in the high half.
+        uint32_t bit_widths;
+        // First token of the right operand in a constant-expression binary diagnostic.
+        uint32_t binary_right_first;
+    };
     // A recovered declarator that a diagnostic view can read again, its name token plus one, or 0.
     uint32_t kept_declaration;
 };
@@ -2054,6 +2065,11 @@ struct CheckWarningQueries
 };
 struct CheckInputSpecifierJob
 {
+    // The suspended type query around this one, if there is one.
+    CheckInputSpecifierJob* previous;
+    // A rejected compound literal's existing dependent type, used when the query's operand also fails.
+    TypeId rejected_compound;
+    bool rejected_operand;
     uint32_t first;
     uint32_t keyword;
     uint32_t closing;
@@ -2262,7 +2278,7 @@ struct CheckInputReader
     // A free-standing declaration's restrict, reported at its first keyword (#147), or an atomic __auto_type's restrict,
     // reported at each declarator's name (#1844), from the last specifiers, or BUSTER_CHECK_NONE.
     uint32_t specifier_restrict;
-    uint32_t specifier_query_depth;
+    CheckInputSpecifierJob* specifier_query;
     CheckTagRun* tag_run;
     bool specifier_pending;
     // Whether the specifiers check_input_specifiers read last made an __auto_type placeholder's type (1) or C23 auto's (2),
@@ -2605,6 +2621,12 @@ struct CheckInputReader
     // Per tag: whether an enum has a fixed underlying type (C23's `enum E : T`), which completes it at its base, and
     // whether its enumerators were listed yet (BUSTER_CHECK_ENUM_*).
     uint8_t* enum_fixed;
+    // The defining name of a fixed enum can be different from the name that first completed its layout.
+    uint32_t* fixed_enum_definitions;
+    // Last constant size or alignment query of each enum. Queries outside a definition don't set its cached layout.
+    uint32_t* enum_layout_query;
+    // The innermost element of an array participating in one of those queries, memoized by type index.
+    TypeId* enum_layout_elements;
     // Per tag: its latest declaration's name, clang's most recent redeclaration, which an enum's mismatch notes (#1447).
     // Unset where nothing declared it again: a reader trusts it only for a name its tag's first declaration declares.
     uint32_t* tag_declared;
@@ -2847,6 +2869,7 @@ struct CheckConstantFailure
     uint32_t expected;
     uint32_t actual;
     bool variadic;
+    CheckInputTokenRange operands[2];
 };
 
 // The keyword of control statement `node`, the closing parenthesis of its condition (an if's, a while's, a switch's) or
@@ -4704,7 +4727,12 @@ static void check_input_report_typed(CheckInputReader* reader, uint32_t token, C
 
 static void check_input_incomplete_variable(CheckInputReader* reader, uint32_t name, TypeId type)
 {
+    const uint32_t before = reader->output->report_count;
     check_input_report_typed(reader, name, CHECK_INPUT_INCOMPLETE_OBJECT, type, name, 0);
+    if (reader->output->report_count > before && reader->output->reports[before].type_spelling == 0)
+    {
+        reader->output->reports[before].type_spelling = check_input_typeof_spelling(reader->output, reader->parser, name);
+    }
 }
 
 // A variable's incomplete type's error, its one report from `before` (#1447): clang marks the declaration invalid and
@@ -5782,6 +5810,11 @@ static uint32_t check_input_tag_definition_name(const CheckInputReader* reader, 
 {
     const Parser* parser = reader->parser;
     const uint32_t tag = reader->types->types.index[type_index(type)];
+    if (type_kind(reader->types, type) == BUSTER_TYPE_KIND_ENUM && reader->enum_fixed[tag] != BUSTER_CHECK_ENUM_NONE)
+    {
+        const uint32_t definition = reader->fixed_enum_definitions != NULL ? reader->fixed_enum_definitions[tag] : 0;
+        return definition != 0 ? definition - 1 : BUSTER_CHECK_NONE;
+    }
     const uint32_t completion = reader->tag_completions[tag];
     uint32_t result = BUSTER_CHECK_NONE;
     uint32_t i = completion != BUSTER_CHECK_NONE && completion > 0 && completion <= parser->tokens.count ? completion - 1 : 0;
@@ -5948,8 +5981,10 @@ static bool check_input_tag_attributes(CheckInputReader* reader, uint32_t token,
         // (The tag's keyword is its declaration's first token, where some handlers warn.) Its attributes' expressions' names
         // first, which clang's parser looks up (#1447: objc_bridge's second argument).
         valid = check_input_tag_names(reader, own) && check_input_attribute_subjects(reader, own, subjects, 0, token, BUSTER_CHECK_NONE);
-        // Complete before this declaration: a fixed enum's first declaration completes it with its attributes.
-        const bool complete = type_is_complete(reader->types, type) && canonical != declaration;
+        // A fixed enum's layout is complete at its forward declaration. Attributes can still precede its definition.
+        const uint32_t tag = reader->types->types.index[type_index(type)];
+        const bool fixed = kind == BUSTER_TYPE_KIND_ENUM && reader->enum_fixed[tag] != BUSTER_CHECK_ENUM_NONE;
+        const bool complete = (fixed ? reader->enum_fixed[tag] == BUSTER_CHECK_ENUM_LISTED : type_is_complete(reader->types, type)) && canonical != declaration;
         for (uint32_t r = 0; valid && kind == BUSTER_TYPE_KIND_UNION && !complete && r < own->count; r += 1)
         {
             // transparent_union of no definition is ignored with clang's warning, which it gives twice: its handler's,
@@ -6035,20 +6070,22 @@ static const CheckInputAttribute* check_input_enum_mode(const CheckInputAttribut
 
 // On a new fixed enum, mode handlers read the written underlying type before the tag layout is published.
 // Each successful attribute supplies the input type to the next handler, then the body reads the resulting base.
-static bool check_input_fixed_enum_head(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type,
-                                        TypeId* underlying, uint8_t* alignment)
+static bool check_input_fixed_enum_modes(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type,
+                                         TypeId* underlying, uint8_t* alignment, uint32_t after)
 {
     TypeId installed_base = *underlying;
     bool valid = true;
     for (uint32_t i = 0; valid && attributes != NULL && i < attributes->count; i += 1)
     {
         CheckInputAttribute* attribute = attributes->records + i;
-        if (attribute->kind == CHECK_ATTRIBUTE_MODE && !attribute->ignored && !attribute->subject_ignored &&
+        if ((after == BUSTER_CHECK_NONE || attribute->first > after) &&
+            attribute->kind == CHECK_ATTRIBUTE_MODE && !attribute->ignored && !attribute->subject_ignored &&
             attribute->count_check == BUSTER_CHECK_COUNT_NONE && attribute->deferred == NULL)
         {
             const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, attribute);
             TypeId installed = 0;
-            const TypeId moded = check_input_attribute_mode_with_warning(reader, attributes, attribute, type, installed_base, &installed, NULL, true);
+            const TypeId moded = check_input_attribute_mode_with_warning(reader, attributes, attribute, type, installed_base, &installed, NULL,
+                                                                         after == BUSTER_CHECK_NONE);
             valid = check_input_attribute_recover(reader, attributes, &recovery, 0, false, moded != 0);
             if (valid && installed != type && installed != 0)
             {
@@ -6076,6 +6113,14 @@ static TypeId check_input_tag_allocate(CheckInputReader* reader, uint8_t kind, u
         reader->tag_completions[tag] = BUSTER_CHECK_NONE;
         // A deferred body's tag can take an index that an earlier body on its lane had.
         reader->enum_fixed[tag] = BUSTER_CHECK_ENUM_NONE;
+        if (reader->fixed_enum_definitions != NULL)
+        {
+            reader->fixed_enum_definitions[tag] = 0;
+        }
+        if (reader->enum_layout_query != NULL)
+        {
+            reader->enum_layout_query[tag] = 0;
+        }
         reader->tag_declared[tag] = declaration;
         if (reader->transparent_unions != NULL)
         {
@@ -6416,6 +6461,17 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
             if (valid && !dropped && tag != 0 && (body || forward))
             {
                 reader->tag_declared[tag] = declaration;
+                if (state == BUSTER_CHECK_ENUM_FIXED && based)
+                {
+                    CheckInputAttributes* attributes = check_input_attributes_at(reader->output, token);
+                    TypeId base = underlying;
+                    uint8_t alignment = attributes != NULL && attributes->alignment_log2 != 0 ? attributes->alignment_log2 : reader->types->tags.alignment_log2[tag];
+                    valid = check_input_fixed_enum_modes(reader, attributes, type, &base, &alignment, BUSTER_CHECK_NONE);
+                    if (valid && base != underlying)
+                    {
+                        type_enum_remode(reader->types, type, base, alignment, false);
+                    }
+                }
             }
         }
         else if (valid)
@@ -6432,7 +6488,7 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
                     CheckInputAttributes* attributes = check_input_attributes_at(reader->output, token);
                     uint8_t alignment = attributes != NULL ? attributes->alignment_log2 : 0;
                     TypeId base = underlying;
-                    valid = check_input_fixed_enum_head(reader, attributes, type, &base, &alignment) &&
+                    valid = check_input_fixed_enum_modes(reader, attributes, type, &base, &alignment, BUSTER_CHECK_NONE) &&
                             type_enum_complete(reader->types, type, base, alignment);
                     reader->output->resource |= !valid && reader->types->last_error == TYPE_ERROR_FULL;
                     reader->tag_completions[tag] = i;
@@ -7022,7 +7078,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
                 {
                     *job = (CheckInputSpecifierJob)
                     {
-                        .first = first, .keyword = i, .closing = close, .qualifiers = qualifiers,
+                        .previous = reader->specifier_query, .first = first, .keyword = i, .closing = close, .qualifiers = qualifiers,
                         .longs = longs, .shorts = shorts, .signedness = signedness, .storage = storage, .restrict_token = restrict_token,
                         .complex_token = complex_token,
                         .base = base, .attributes = attributes, .abi_origin = abi_origin, .noderef_base = noderef, .integer_seen = integer_seen, .saw = saw,
@@ -7038,7 +7094,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
                     reader->ignored[i] = true;
                     reader->ignored[i + 1] = true;
                     reader->specifier_pending = true;
-                    reader->specifier_query_depth += 1;
+                    reader->specifier_query = job;
                 }
                 return 0;
             }
@@ -12218,12 +12274,29 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                 // An enum with a fixed underlying type was complete at its base already, and stays so from there.
                 const uint32_t tag = reader->types->types.index[type_index(frame->type)];
                 reader->tag_completions[tag] = reader->enum_fixed[tag] == BUSTER_CHECK_ENUM_NONE ? i + 1 : reader->tag_completions[tag];
+                if (kind == BUSTER_TYPE_KIND_ENUM && reader->enum_fixed[tag] == BUSTER_CHECK_ENUM_LISTED)
+                {
+                    if (reader->fixed_enum_definitions == NULL)
+                    {
+                        reader->fixed_enum_definitions = BUSTER_ARENA_PUSH_ARRAY(reader->warning_query_arena, uint32_t, reader->types->tags.capacity);
+                        valid = reader->fixed_enum_definitions != NULL;
+                        if (valid)
+                        {
+                            memset(reader->fixed_enum_definitions, 0, (uint64_t)reader->types->tags.capacity * sizeof(*reader->fixed_enum_definitions));
+                        }
+                        reader->output->resource |= !valid;
+                    }
+                    if (valid)
+                    {
+                        reader->fixed_enum_definitions[tag] = reader->tag_declared[tag] + 1;
+                    }
+                }
                 check_input_transparent_union(reader, frame->type, frame->attributes, after);
                 // A C23 redefinition, compared with the record or the enum it redefines (c_check_tag_compatible.c,
                 // c_check_enum_input.c).
-                valid = reader->c23_count == 0 ||
-                        (kind == BUSTER_TYPE_KIND_ENUM ? check_tag_enum_compatible(reader, frame, members) :
-                                                         check_input_tag_compatible(reader, frame->token, frame->type, frame->attributes));
+                valid = valid && (reader->c23_count == 0 ||
+                                  (kind == BUSTER_TYPE_KIND_ENUM ? check_tag_enum_compatible(reader, frame, members) :
+                                                                   check_input_tag_compatible(reader, frame->token, frame->type, frame->attributes)));
             }
             const CheckTagFrame* parent = depth > 1 ? frame - 1 : NULL;
             const uint8_t parent_kind = parent != NULL ? type_kind(reader->types, parent->type) : BUSTER_TYPE_KIND_NONE;
@@ -12265,6 +12338,20 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
         }
         else if (kind == BUSTER_TYPE_KIND_ENUM)
         {
+            const uint32_t tag = reader->types->types.index[type_index(frame->type)];
+            if (reader->enum_layout_query == NULL && frame->close + 1 < end &&
+                reader->enum_fixed[tag] == BUSTER_CHECK_ENUM_FIXED &&
+                check_input_attribute_starts(parser, frame->close + 1, end))
+            {
+                reader->enum_layout_query = BUSTER_ARENA_PUSH_ARRAY(reader->warning_query_arena, uint32_t, reader->types->tags.capacity);
+                valid = reader->enum_layout_query != NULL;
+                reader->output->resource |= !valid;
+                if (!valid)
+                {
+                    break;
+                }
+                memset(reader->enum_layout_query, 0, (uint64_t)reader->types->tags.capacity * sizeof(*reader->enum_layout_query));
+            }
             uint32_t nested = BUSTER_CHECK_NONE;
             valid = check_input_enum_read(reader, frame, members, &member_count, &nested);
             if (valid && nested != BUSTER_CHECK_NONE)
@@ -12378,7 +12465,9 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                     const bool invalid_declarator = run->invalid || run->parameter_invalid;
                     TypeId type = check_input_declarator_end(reader, run, &i, &name, &parameters);
                     frame->member_run = 0;
-                    failed_token = name != BUSTER_CHECK_NONE ? name : declarator;
+                    const bool rejected_enum = i < frame->close && parser->tokens.kinds[i] == PARSE_KIND_SEMI &&
+                                               (parser->tokens.flags[i] & BUSTER_PARSE_RECOVERED_ENUM_MEMBER) == BUSTER_PARSE_RECOVERED_ENUM_MEMBER;
+                    failed_token = rejected_enum ? frame->member_begin : name != BUSTER_CHECK_NONE ? name : declarator;
                     CheckInputAttributes* attributes = check_input_merge_attributes(reader, common_attributes, reader->declarator_attributes);
                     uint8_t abi_origin = reader->declarator_abi_origin;
                     const CheckNoderefType* noderef = reader->declarator_noderef;
@@ -12393,7 +12482,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                     uint64_t field_bits = 0;
                     bool field_negative = false;
                     bool width_outside = false;
-                    bool widthless = false;
+                    bool widthless = rejected_enum;
                     if (i < frame->close && parser->tokens.kinds[i] == PARSE_KIND_COLON)
                     {
                         const uint32_t colon = i++;
@@ -12647,6 +12736,9 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                         }
                         if (valid)
                         {
+                            // A rejected anonymous enum member still leaves the enclosing record invalid, even
+                            // when it refers to an already complete enum.
+                            member.invalid |= rejected_enum;
                             // A deprecated or unavailable attribute's mark, for its uses (#147, check_input_member_uses).
                             const CheckInputAttribute* mark = name != BUSTER_CHECK_NONE ? check_input_deprecated_record(attributes) : NULL;
                             const bool message = mark != NULL && mark->argument_first < mark->argument_end &&
@@ -16951,7 +17043,7 @@ static inline __attribute__((always_inline)) void check_input_resolve_name(Check
         }
         const CheckTagRun* tag = reader->tag_run;
         const bool member_bound = tag != NULL && i > tag->opening && i < tag->completion;
-        if (intrinsic == CHECK_INPUT_INTRINSIC_NOT_FOUND && __builtin_expect(reader->specifier_query_depth != 0 || i < reader->inference_end || member_bound, 0))
+        if (intrinsic == CHECK_INPUT_INTRINSIC_NOT_FOUND && __builtin_expect(reader->specifier_query != NULL || i < reader->inference_end || member_bound, 0))
         {
             // The suspended type query consumes this expression before the final batch replay. Capture
             // its declaration while the source scope is active; the replay still verifies the same event.
@@ -16962,9 +17054,15 @@ static inline __attribute__((always_inline)) void check_input_resolve_name(Check
                 reader->output->declarations[i] = declaration;
                 reader->declared_types[i] = reader->declared_types[declaration];
             }
-            else if (reader->specifier_query_depth != 0)
+            else if (reader->specifier_query != NULL)
             {
+                CheckInputSpecifierJob* const query = reader->specifier_query;
+                const uint32_t before = reader->output->report_count;
                 check_input_report(reader, i, CHECK_INPUT_UNDECLARED);
+                if (query->rejected_compound != 0 && check_input_recover_reports(reader, before))
+                {
+                    query->rejected_operand = true;
+                }
             }
             else if (role == PARSE_ROLE_OPERAND && i < reader->array_inference_end && i >= reader->array_inference_quiet_end &&
                      !reader->lane && reader->deferred == NULL &&
@@ -17175,14 +17273,27 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             uint32_t failed_token = BUSTER_CHECK_NONE;
             reader->constant_abi_origin = 0;
             reader->constant_noderef = NULL;
-            const bool evaluated = check_input_evaluate_cached_at(reader, job->keyword + 2, job->closing, &value, &failed_token);
+            CheckConstantFailure failure = { .token = BUSTER_CHECK_NONE, .callee = BUSTER_CHECK_NONE };
+            TypeId unused = 0;
+            const bool evaluated = !job->rejected_operand &&
+                                   check_input_constant_read(reader, job->keyword + 2, job->closing, false, true, false,
+                                                             &value, &unused, &failed_token, job->rejected_compound != 0 ? &failure : NULL);
             check_input_warning_suppress(reader, job->keyword + 2, job->closing, check_constant_unevaluated_warnings());
             job->result = evaluated && (value.flags & BUSTER_CHECK_BIT_FIELD) == 0 ? value.type : 0;
             job->result_abi_origin = evaluated ? reader->constant_abi_origin : 0;
             job->noderef_result = evaluated ? reader->constant_noderef : NULL;
-            if (!evaluated && failed_token < parser->tokens.count && !reader->output->resource)
+            if (job->rejected_operand)
             {
-                check_input_report(reader, failed_token, CHECK_INPUT_DECLARATION);
+                job->result = job->rejected_compound;
+            }
+            else if (!evaluated && failed_token < parser->tokens.count && !reader->output->resource)
+            {
+                const uint32_t before = reader->output->report_count;
+                check_input_constant_failure_report(reader, &failure, job->keyword + 2, failed_token);
+                if (failure.diagnostic != CHECK_DIAG_NONE && check_input_recover_reports(reader, before))
+                {
+                    job->result = job->rejected_compound;
+                }
             }
             const uint32_t name = parser->tokens.names[job->keyword];
             if (name == C_NAME_TYPEOF_UNQUAL || name == C_NAME_GNU_TYPEOF_UNQUAL || name == C_NAME_GNU_TYPEOF_UNQUAL2)
@@ -17194,7 +17305,7 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                               check_input_type_result(reader, type_unextend(reader->types, job->result, BUSTER_TYPE_SPACE_MASK | BUSTER_TYPE_GC_MASK)) : job->result;
             }
             job->ready = true;
-            reader->specifier_query_depth -= 1;
+            reader->specifier_query = job->previous;
             if (job->result != 0)
             {
                 check_input_declaration(reader, job->first);
@@ -17514,6 +17625,12 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                     check_input_report(reader, i, CHECK_INPUT_DECLARATION);
                 }
                 reader->query_types[close] = type;
+                if (role == PARSE_ROLE_OPEN_COMPOUND && reader->specifier_query != NULL && type_has_error(reader->types, type))
+                {
+                    // This type query still has the initializer expression, but the rejected type names no object.
+                    reader->declared_types[i] = type;
+                    reader->specifier_query->rejected_compound = type;
+                }
                 if (role == PARSE_ROLE_OPEN_COMPOUND && type != 0 && !type_has_error(reader->types, type))
                 {
                     const uint32_t body = close + 1;

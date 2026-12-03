@@ -302,9 +302,21 @@ struct AbiReturn
     uint8_t flags;
     uint8_t part_bytes;
     uint8_t registers[BUSTER_ABI_RESULT_PARTS];
-    uint8_t padding;
+    union
+    {
+        // The generated ordinary ABI catalogue initializes this byte as padding.
+        uint8_t padding;
+        // Number of 8-byte caller stack slots popped by a Swift asynchronous return.
+        uint8_t callee_pop_slots;
+    };
 };
 _Static_assert(sizeof(AbiReturn) == 8, "a result is 8 bytes");
+
+// Swift asynchronous calls pad the argument area so its size plus the return address is a multiple of 16 bytes.
+static inline __attribute__((unused)) uint64_t abi_swift_callee_pop_slots(uint64_t stack_bytes)
+{
+    return (stack_bytes + BUSTER_ABI_SLOT_BYTES - 1) / BUSTER_ABI_SLOT_BYTES | 1;
+}
 
 // An argument: IGNORE (nothing passed), REGISTERS (registers[0] holds its first part and registers[1] its second, or
 // NONE: eightbytes, or a vector register for a VECTOR, two general ones for a PAIR), STACK (the whole value at
