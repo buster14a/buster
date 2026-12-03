@@ -9963,7 +9963,6 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
     {
         slots *= 2u;
     }
-    ok = ok && tape_idents_init(&tape->idents, arena, slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
     uint8_t* span = ok ? (uint8_t*)tape_arena_span(arena, BUSTER_FRONT_SPAN_BYTES + BUSTER_FRONT_HUGE) : NULL;
     ok = ok && span != NULL;
     TapeFront* F = NULL;
@@ -9996,6 +9995,11 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
     {
         (void)close(main_fd);
     }
+    // The identifier table's first slots are the heap's block after the state, in the huge page the state's first
+    // write took (tape_idents_init).
+    const uint32_t first_capacity = slots < BUSTER_TAPE_IDENT_SLOTS_MAX ? slots : BUSTER_TAPE_IDENT_SLOTS_MAX;
+    TapeSlot* const first_slots = ok ? (TapeSlot*)front_heap(F, (uint64_t)first_capacity * sizeof(TapeSlot), BUSTER_TAPE_PAGE) : NULL;
+    ok = ok && first_slots != NULL && tape_idents_init(&tape->idents, arena, first_capacity, first_slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
     if (ok)
     {
         front_tables(F);
@@ -10007,9 +10011,13 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
         F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
         F->names_used = 1;
         // The tables' first sizes, by the main file's: a unit of sqlite3.c's size fills them once, without a move.
+        // The tape's are two windows' (room for 49,152 tokens): the most it held was 46,958 in raddbg_main.c, 40,203
+        // in Lua's lvm.c and 19,137 in sqlite3.c, and room for four took 240 KB more of the heap's first huge page,
+        // which most of Lua's units filled to within 0.25 MB of its end before the identifier table's first slots
+        // came into it (#3743). A unit that holds more grows the tape (front_tape_grow).
         const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
         ok = F->includes != NULL && F->info_paths != NULL && front_sink_init(F, &F->raw, BUSTER_FRONT_SEGMENT_TOKENS * 2u, true) && front_sink_init(F, &F->line, 1024, false) && front_sink_init(F, &F->paste, 64, false) &&
-             front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 4u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
+             front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 2u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
              front_reserve(F, &F->macros, &F->macro_capacity, 0, scale + 512u, sizeof(FrontMacro), 0) && front_body_reserve(F, scale * 8u + 4096u) &&
              front_reserve(F, &F->macro_of, &F->macro_of_capacity, 0, slots, 4, 0) && front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, 4096, sizeof(FrontTok), 0) &&
              front_reserve(F, &F->obuf, &F->obuf_capacity, 0, 4096, sizeof(FrontTok), 0) && front_reserve(F, &F->contexts, &F->context_capacity, 0, 64, sizeof(FrontContext), 0) &&
