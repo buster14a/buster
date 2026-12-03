@@ -3274,6 +3274,63 @@ static void tape_cc_expression_statement(TapeCC* cc)
     cc->vtop -= 1;
 }
 
+// Adjacent case labels at one address share a destination. A small span of labels is one unsigned range test,
+// or a bounded bit test when the span has holes. RAX remains the switch value for the next group.
+static bool tape_cc_switch_group(TapeCC* cc, const TapeCase* cases, uint32_t count, bool wide)
+{
+    int64_t low = cases[0].value;
+    int64_t high = low;
+    for (uint32_t i = 1; i < count; i += 1)
+    {
+        low = cases[i].value < low ? cases[i].value : low;
+        high = cases[i].value > high ? cases[i].value : high;
+    }
+    const uint64_t span = (uint64_t)high - (uint64_t)low;
+    bool emitted = false;
+    if (span < 64u)
+    {
+        uint64_t mask = 0;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            mask |= UINT64_C(1) << ((uint64_t)cases[i].value - (uint64_t)low);
+        }
+        const bool full = mask == (UINT64_MAX >> (63u - span));
+        if (full || count >= 6u)
+        {
+            const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
+            const uint32_t index = low == 0 ? TAPE_RAX : TAPE_R11;
+            if (low != 0)
+            {
+                const int64_t displacement = (int64_t)(UINT64_C(0) - (uint64_t)low);
+                if (!wide || displacement == (int64_t)(int32_t)displacement)
+                {
+                    tape_x_rb(cc, 0x8d | w, index, TAPE_RAX, (int32_t)displacement);
+                }
+                else
+                {
+                    tape_x_mov_ri(cc, index, displacement, true);
+                    tape_x_rr(cc, 0x01 | w, TAPE_RAX, index);
+                }
+            }
+            tape_x_alu_ri(cc, TAPE_ALU_CMP, index, (int32_t)span, wide);
+            if (full)
+            {
+                tape_cc_jump_back_if(cc, TAPE_CC_BE, cases[0].offset);
+            }
+            else
+            {
+                const uint32_t miss = tape_cc_jump_if(cc, TAPE_CC_A, 0);
+                tape_x_mov_ri(cc, TAPE_RCX, (int64_t)mask, true);
+                tape_x_rr(cc, 0xa3 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, index, TAPE_RCX);
+                tape_cc_jump_back_if(cc, TAPE_CC_B, cases[0].offset);
+                tape_cc_patch_chain(cc, miss, tape_cc_here(cc));
+            }
+            emitted = true;
+        }
+    }
+    return emitted;
+}
+
 // A switch's end: the jump over its dispatch, the dispatch (a table where the cases are dense, compares otherwise).
 static void tape_cc_switch_end(TapeCC* cc, TapeControl* control)
 {
@@ -3380,18 +3437,30 @@ static void tape_cc_switch_end(TapeCC* cc, TapeControl* control)
     }
     else
     {
-        for (uint32_t i = 0; i < count; i += 1)
+        for (uint32_t start = 0; start < count;)
         {
-            if (cases[i].value == (int64_t)(int32_t)cases[i].value)
+            uint32_t end = start + 1u;
+            while (end < count && cases[end].offset == cases[start].offset)
             {
-                tape_x_alu_ri(cc, TAPE_ALU_CMP, TAPE_RAX, (int32_t)cases[i].value, wide);
+                end += 1u;
             }
-            else
+            if (end - start < 3u || !tape_cc_switch_group(cc, cases + start, end - start, wide))
             {
-                tape_x_mov_ri(cc, TAPE_R11, cases[i].value, true);
-                tape_x_rr(cc, 0x39 | w, TAPE_R11, TAPE_RAX);
+                for (uint32_t i = start; i < end; i += 1)
+                {
+                    if (cases[i].value == (int64_t)(int32_t)cases[i].value)
+                    {
+                        tape_x_alu_ri(cc, TAPE_ALU_CMP, TAPE_RAX, (int32_t)cases[i].value, wide);
+                    }
+                    else
+                    {
+                        tape_x_mov_ri(cc, TAPE_R11, cases[i].value, true);
+                        tape_x_rr(cc, 0x39 | w, TAPE_R11, TAPE_RAX);
+                    }
+                    tape_cc_jump_back_if(cc, TAPE_CC_E, cases[i].offset);
+                }
             }
-            tape_cc_jump_back_if(cc, TAPE_CC_E, cases[i].offset);
+            start = end;
         }
         if (control->top != 0)
         {
