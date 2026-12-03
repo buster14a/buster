@@ -6809,7 +6809,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const String8 value = report->detail != 0 && kind != CHECK_INPUT_ENABLE_IF_ADDRESS ?
                                                   check_warning_strings_value(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
                             const String8 message = check_warning_message_nuls(value, scratch);
-                            const uint32_t named = kind != CHECK_INPUT_ENABLE_IF_CALL && report->value < count ? (uint32_t)report->value : token;
+                            const uint64_t declaration = kind == CHECK_INPUT_DIAGNOSE_IF_ERROR ? (uint64_t)report->subject - 1 : report->value;
+                            const uint32_t named = kind != CHECK_INPUT_ENABLE_IF_CALL && declaration < count ? (uint32_t)declaration : token;
                             const uint32_t function = parser->tokens.names[named];
                             const String8 function_name = { .pointer = (char*)intern_bytes(pp->table, function), .length = intern_length(pp->table, function) };
                             char noted[512];
@@ -6823,13 +6824,14 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 snprintf(noted, sizeof(noted), "candidate disabled: %.*s", message.length != 0 ? (int)message.length : 21,
                                          message.length != 0 ? message.pointer : "<no message provided>");
                             }
-                            const PPOutputDiagnosticNote note = {
+                            PPOutputDiagnosticNote note = {
                                 .token = report->note_token < count ? parse_source_index(&parser->tokens, report->note_token) : 0,
                                 .message = noted,
                             };
                             const uint32_t notes = report->note_token < count && kind != CHECK_INPUT_ENABLE_IF_ADDRESS ? 1u : 0u;
                             if (kind == CHECK_INPUT_DIAGNOSE_IF_ERROR)
                             {
+                                check_warning_note_range(parser, report->attribute_argument_range.first, report->attribute_argument_range.end, &note);
                                 pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, notes, "%.*s", (int)message.length, message.pointer);
                             }
                             else if (kind == CHECK_INPUT_ENABLE_IF_CALL)

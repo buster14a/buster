@@ -1096,7 +1096,8 @@ static void check_condition_diagnose(CheckInputReader* reader, const CheckCondit
             reader->output->reports[before].note_token = condition->attribute;
             reader->output->reports[before].note_kind = CHECK_INPUT_NOTE_NONE;
             reader->output->reports[before].detail = condition->message + 1;
-            reader->output->reports[before].value = condition->declaration;
+            reader->output->reports[before].subject = condition->declaration + 1;
+            reader->output->reports[before].attribute_argument_range = (CheckInputTokenRange){ condition->first, condition->end };
         }
     }
     for (uint32_t i = 0; error == BUSTER_CHECK_NONE && i < entry->count; i += 1)
@@ -1120,7 +1121,7 @@ static void check_condition_diagnose(CheckInputReader* reader, const CheckCondit
                 .kind = CHECK_WARNING_NOTE_DIAGNOSE_IF,
                 .token = condition->attribute,
                 .source = BUSTER_CHECK_WARNING_NO_SOURCE,
-                .payload = { .name = parser->tokens.names[condition->declaration], .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+                .payload = { .name = parser->tokens.names[condition->declaration], .token = condition->first, .data = condition->end },
             };
             check_input_warning_event(reader, &event, &note, condition->group == 0 ? 1u : 0u);
         }

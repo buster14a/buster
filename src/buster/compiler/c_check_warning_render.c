@@ -105,13 +105,30 @@ static void check_warning_event_ranges(const Parser* parser, Preprocessor* pp, c
     }
 }
 
+static void check_warning_note_range(const Parser* parser, uint32_t first, uint32_t end, PPOutputDiagnosticNote* output)
+{
+    if (first < end && end <= parser->tokens.count)
+    {
+        output->ranges[0] = (PPDiagnosticRange){
+            .begin = parse_source_index(&parser->tokens, first),
+            .end = parse_source_index(&parser->tokens, end - 1),
+            .pending = PP_RANGE_TOKENS,
+        };
+        output->range_count = 1;
+    }
+}
+
 // Notes own their edits: they must neither inherit the primary's ranges nor give their replacements to a following
 // note. Pending token coordinates let the collector decide whether a macro's complete invocation is editable.
 static void check_warning_note_edits(const Parser* parser, const CheckWarningEvent* event, const CheckWarningNote* note, PPOutputDiagnosticNote* output)
 {
     const uint32_t source = output->token;
     PPDiagnosticFixIt fixit = { .range = { .begin = source, .end = source, .pending = PP_RANGE_TOKENS } };
-    if (note->kind == CHECK_WARNING_NOTE_INLINE_LINKAGE)
+    if (note->kind == CHECK_WARNING_NOTE_DIAGNOSE_IF)
+    {
+        check_warning_note_range(parser, note->payload.token, note->payload.data, output);
+    }
+    else if (note->kind == CHECK_WARNING_NOTE_INLINE_LINKAGE)
     {
         fixit.range.pending = PP_RANGE_INSERT_BEFORE;
         fixit.text = "static ";
