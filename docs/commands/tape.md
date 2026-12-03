@@ -411,6 +411,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
+- **Tables that grow** (#3743), in units of small main files, whose spans are
+  of base pages: 111,110 names that macros paste grow the identifier table
+  three times, from its block in the front's heap through both of its spans
+  (65,536, 131,072 and 262,144 slots), and a local array without a size whose
+  40,000 elements the generator holds to count them grows the tape past its
+  first room of 49,152 tokens. Each is compiled at the path's windows, then
+  with spans that ask for huge pages, with spans mapped afresh at windows of
+  {333, 47}, and with no huge pages (a busy host's compile, at {64, 5}): the
+  same bytes each time, and `run`'s frozen result.
 - **The driver's order.** Where the test runs in the compiler itself, three
   command lines by the driver, each in a child of the test's, on a unit both
   fast paths leave (an asm statement that is no template of this path's
