@@ -100,6 +100,10 @@ ranges-vector-conditional	ranges-vector-conditional.c	-	-std=gnu23 -fsyntax-only
 ranges-vector-conditional-no-carets	ranges-vector-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional types with carets disabled
 ranges-vector-conditional-object	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional diagnostics and later errors in object mode
 ranges-vector-conditional-valid	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible mask, vector and scalar conditions
+ranges-vector-conditional-typedefs	ranges-vector-conditional-typedefs.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	nearest shared vector typedef and scalar splat spellings
+ranges-vector-conditional-typedefs-no-carets	ranges-vector-conditional-typedefs.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional typedef spellings without source excerpts
+ranges-vector-conditional-typedefs-object	ranges-vector-conditional-typedefs.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional typedef diagnostics in object mode
+ranges-vector-conditional-typedefs-valid	ranges-vector-conditional-typedefs.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible vector aliases with nested scalar and vector arms
 ranges-boolean-conditional	ranges-boolean-conditional.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	Boolean vector arms with scalar predicates, both written operand ranges
 ranges-boolean-conditional-no-carets	ranges-boolean-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	Boolean vector conditional operand types without source excerpts
 ranges-boolean-conditional-object	ranges-boolean-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	Boolean vector conditional diagnostics and later errors in object mode
