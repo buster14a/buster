@@ -250,6 +250,9 @@ ranges-warning-events	ranges-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -
 attribute-tag-operands	attribute-tag-operands.c	-	-std=gnu23 -fsyntax-only -Wpedantic	attribute operand tag lookup, incomplete query ranges and kind fix-its
 attribute-tag-operands-valid	attribute-tag-operands-valid.c	-	-std=gnu23 -c -o /dev/null	valid named tag queries as allocation attribute indices
 attribute-tag-arrays	attribute-tag-arrays.c	-	-std=gnu23 -fsyntax-only -Wpedantic -ferror-limit=0	array type and bound diagnostics complete before later attribute names
+attribute-semantic-array-bounds	attribute-semantic-array-bounds.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	semantic array sizes precede a declaration attribute handler once its operand resolves
+attribute-semantic-array-bounds-object	attribute-semantic-array-bounds.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	semantic array bounds and cast type ranges in object mode
+attribute-semantic-array-bounds-valid	attribute-semantic-array-bounds.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	an ordinary mode identifier still changes the declared type
 constant-type-query	constant-type-query-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	a type operand range precedes the later array bound lookup error
 constant-type-query-alias	constant-type-query-ranges.c	-	-std=gnu17 -c -o /dev/null -DQUERY_ALIAS	the range includes the written typedef spelling
 constant-type-query-alignment	constant-type-query-ranges.c	-	-std=gnu23 -fsyntax-only -DQUERY_ALIGNMENT	alignment type operands share the query range

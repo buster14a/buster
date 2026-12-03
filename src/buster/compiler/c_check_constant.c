@@ -5903,9 +5903,10 @@ static TypeId check_input_constant_attribute_type(CheckInputReader* reader, Chec
     return result != 0 ? result : type;
 }
 
-// The attribute reader has bounded this named type and finished lookup in its flat array bound expressions.
+// The attribute reader has bounded this type and finished lookup in its flat array bound expressions.
 // The ordinary constant expression and type reducers can read that proof without entering attribute or tag binding.
-static bool check_input_constant_tag_array_operand(CheckInputReader* reader, const CheckInputAttribute* attribute, uint32_t open, uint32_t close)
+static bool check_input_constant_array_type_operand(CheckInputReader* reader, const CheckInputAttribute* attribute, uint32_t open,
+                                                    uint32_t close, bool query)
 {
     const uint64_t mark = reader->scratch->length;
     const Parser* parser = reader->parser;
@@ -5929,6 +5930,16 @@ static bool check_input_constant_tag_array_operand(CheckInputReader* reader, con
     {
         input.raw = true;
         input.type_operand = attribute;
+    }
+    uint32_t base = first;
+    while (valid && base < close && kinds[base] == PARSE_KIND_QUALIFIER)
+    {
+        base += 1;
+    }
+    if (valid && base < close && kinds[base] == PARSE_KIND_IDENTIFIER)
+    {
+        const uint32_t handle = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[base]);
+        valid = handle != 0 && reader->bindings.kind[handle - 1] == C_BINDING_TYPEDEF && check_constant_bind_ordinary(reader, base, handle);
     }
     for (uint32_t bracket = first; valid && bracket < close; bracket += 1)
     {
@@ -5957,10 +5968,21 @@ static bool check_input_constant_tag_array_operand(CheckInputReader* reader, con
     {
         const uint32_t before = reader->output->report_count;
         const TypeId type = check_constant_type(&input, first, close);
-        const uint32_t query = open - 1;
-        if (reader->output->report_count == before && type != 0 && parser->tokens.names[query] == C_NAME_SIZEOF && !type_is_complete(reader->types, type))
+        if (query && reader->output->report_count == before && type != 0 && parser->tokens.names[open - 1] == C_NAME_SIZEOF && !type_is_complete(reader->types, type))
         {
-            check_constant_tag_array_report(&input, query, CHECK_ARGUMENT_EXPRESSION_SIZEOF, type, close + 1, open);
+            check_constant_tag_array_report(&input, open - 1, CHECK_ARGUMENT_EXPRESSION_SIZEOF, type, close + 1, open);
+        }
+        else if (!query && reader->output->report_count == before && type_kind_is_array(type_kind(reader->types, type_strip_aligned(reader->types, type))))
+        {
+            check_constant_tag_array_report(&input, open, CHECK_ARGUMENT_EXPRESSION_ARRAY_CAST, type, 0, open);
+            if (reader->output->report_count > before)
+            {
+                CheckInputReport* report = reader->output->reports + before;
+                const uint32_t first_operand = close + 1;
+                const uint32_t last_operand = kinds[first_operand] == PARSE_KIND_L_PAREN ? parser->tree.parents[first_operand] : first_operand;
+                report->attribute_argument_range = (CheckInputTokenRange){ first_operand, last_operand + 1 };
+                report->type_spelling = check_input_typedef_spelling(reader->output, parser, close);
+            }
         }
     }
     reader->constant_names = names;
