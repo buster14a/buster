@@ -90,6 +90,7 @@ struct Tier1FrameRequest
     uint32_t call_count;
     uint32_t used_callee_saved;
     uint32_t flags;
+    bool swift_async_context;
 };
 
 typedef struct Tier1FrameRequirements Tier1FrameRequirements;
@@ -155,6 +156,7 @@ struct Tier1Frame
     // Dynamic frames reserve outgoing space at each call's current RSP, not in the fixed object area.
     bool dynamic_outgoing;
     bool frame_pointer;
+    bool swift_async;
     bool realigned;
     bool red_zone;
     bool variadic;
@@ -879,10 +881,11 @@ static void tier1_frame_steps(const Tier1FrameRequest* request, const Tier1Frame
 {
     const bool probe = (request->flags & BUSTER_TIER1_FRAME_PROBE_STACK) != 0;
     const uint32_t pushes = (uint32_t)__builtin_popcount(frame->saved_registers);
+    const int32_t swift_bytes = frame->swift_async ? BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES : 0;
     if (frame->frame_pointer)
     {
         tier1_frame_step(frame->prologue, &frame->prologue_count, TIER1_FRAME_PUSH_POINTER, BUSTER_ABI_RBP, BUSTER_ABI_RSP, -8, 8);
-        tier1_frame_step(frame->prologue, &frame->prologue_count, TIER1_FRAME_SET_POINTER, BUSTER_ABI_RBP, BUSTER_ABI_RSP, 0, 0);
+        tier1_frame_step(frame->prologue, &frame->prologue_count, TIER1_FRAME_SET_POINTER, BUSTER_ABI_RBP, BUSTER_ABI_RSP, swift_bytes, 0);
     }
     // Ascending encoder numbers are the unwind order: RBX, RBP, R12, R13, R14, R15.
     for (uint32_t saved = frame->saved_registers; saved != 0; saved &= saved - 1)
@@ -912,7 +915,7 @@ static void tier1_frame_steps(const Tier1FrameRequest* request, const Tier1Frame
     }
     // Every variadic store addresses RSP; a dynamic frame's RBP-relative displacements differ from RSP-relative ones by
     // the pushes and the fixed subtraction below rbp.
-    const int64_t to_rsp = frame->base_register == BUSTER_ABI_RBP ? (int64_t)frame->stack_adjust_bytes + 8 * pushes : 0;
+    const int64_t to_rsp = frame->base_register == BUSTER_ABI_RBP ? (int64_t)frame->stack_adjust_bytes + 8 * pushes + swift_bytes : 0;
     if (frame->variadic)
     {
         for (uint32_t i = 0; i < BUSTER_ABI_INTEGER_ARGUMENTS; i += 1)
@@ -932,7 +935,7 @@ static void tier1_frame_steps(const Tier1FrameRequest* request, const Tier1Frame
     {
         // rsp back to the last push, past whatever the body allocated or realigned: `lea rsp, [rbp - 8n]`, or with no
         // pushes `mov rsp, rbp`.
-        tier1_frame_step(frame->epilogue, &frame->epilogue_count, TIER1_FRAME_RESET_STACK, BUSTER_ABI_RSP, BUSTER_ABI_RBP, -(int32_t)(8 * pushes), 0);
+        tier1_frame_step(frame->epilogue, &frame->epilogue_count, TIER1_FRAME_RESET_STACK, BUSTER_ABI_RSP, BUSTER_ABI_RBP, -(int32_t)(8 * pushes) - swift_bytes, 0);
     }
     else if (frame->stack_adjust_bytes != 0)
     {
@@ -946,7 +949,11 @@ static void tier1_frame_steps(const Tier1FrameRequest* request, const Tier1Frame
     }
     if (frame->frame_pointer)
     {
-        tier1_frame_step(frame->epilogue, &frame->epilogue_count, TIER1_FRAME_POP_POINTER, BUSTER_ABI_RBP, BUSTER_ABI_RSP, 0, 8);
+        tier1_frame_step(frame->epilogue, &frame->epilogue_count, TIER1_FRAME_POP_POINTER, BUSTER_ABI_RBP, BUSTER_ABI_RSP, swift_bytes, 8);
+        if (swift_bytes != 0)
+        {
+            tier1_frame_step(frame->epilogue, &frame->epilogue_count, TIER1_FRAME_RELEASE, BUSTER_ABI_RSP, BUSTER_ABI_RSP, 0, (uint32_t)swift_bytes);
+        }
     }
 }
 
@@ -961,6 +968,7 @@ static Tier1FrameError tier1_frame_layout(const Tier1FrameRequest* request, Tier
         .outgoing_bytes = requirements.outgoing_bytes,
         .dynamic_outgoing = requirements.dynamic_stack && request->call_count != 0,
         .frame_pointer = requirements.frame_pointer,
+        .swift_async = requirements.frame_pointer && request->swift_async_context,
         .realigned = requirements.realigned,
         .variadic = (request->flags & BUSTER_TIER1_FRAME_VARIADIC) != 0,
         .probe_stack = (request->flags & BUSTER_TIER1_FRAME_PROBE_STACK) != 0,
@@ -999,7 +1007,8 @@ static Tier1FrameError tier1_frame_layout(const Tier1FrameRequest* request, Tier
     // The pushes, rbp's and the callee-saved registers', come before the subtraction, so rsp after them is entry RSP (8
     // modulo 16) less 8 per push: 0 or 8 modulo 16.
     const uint32_t pushes = (uint32_t)__builtin_popcount(candidate.saved_registers);
-    const uint64_t pushed = 8 * (uint64_t)pushes + (candidate.frame_pointer ? 8 : 0);
+    const uint32_t swift_bytes = candidate.swift_async ? BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES : 0;
+    const uint64_t pushed = 8 * (uint64_t)pushes + (candidate.frame_pointer ? 8 : 0) + swift_bytes;
     const uint32_t pushed_residue = (uint32_t)((8 + pushed) & 15);
     uint32_t data_alignment = requirements.object_alignment;
     data_alignment = candidate.variadic && data_alignment < 16 ? 16 : data_alignment;
@@ -1037,7 +1046,7 @@ static Tier1FrameError tier1_frame_layout(const Tier1FrameRequest* request, Tier
         candidate.red_zone_bytes = candidate.red_zone ? (uint32_t)red_span : 0;
         candidate.base_register = requirements.dynamic_stack ? (candidate.realigned ? BUSTER_TIER1_FRAME_REALIGN_BASE : BUSTER_ABI_RBP) : BUSTER_ABI_RSP;
         // RBP is the pushes and the subtraction above the post-prologue rsp.
-        const int64_t bias = candidate.red_zone ? -(int64_t)red_span : (candidate.base_register == BUSTER_ABI_RBP ? -(int64_t)(adjustment + 8 * pushes) : 0);
+        const int64_t bias = candidate.red_zone ? -(int64_t)red_span : (candidate.base_register == BUSTER_ABI_RBP ? -(int64_t)(adjustment + 8 * pushes + swift_bytes) : 0);
         for (uint32_t i = 0; i < work->count; i += 1)
         {
             const uint32_t group = work->object_class[i];
@@ -1051,7 +1060,7 @@ static Tier1FrameError tier1_frame_layout(const Tier1FrameRequest* request, Tier
         for (uint32_t saved = candidate.saved_registers; saved != 0; saved &= saved - 1)
         {
             const uint32_t reg = (uint32_t)__builtin_ctz(saved);
-            const int64_t below = 8 * (int64_t)(saved_index + 1);
+            const int64_t below = 8 * (int64_t)(saved_index + 1) + swift_bytes;
             candidate.save_offset[reg] = (int32_t)(candidate.frame_pointer ? -below : (int64_t)adjustment + 8 * (int64_t)pushes - below);
             saved_index += 1;
         }

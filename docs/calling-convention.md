@@ -2108,6 +2108,13 @@ bits, and `noescape` and `pass_object_size` (#1844), clang's
 `ExtParameterInfo`. A System V function without them, almost every function,
 is hashed, stored and compared as before.
 
+A definition with `swift_async_context` has an extended frame record when it
+uses rbp. Bit 60 of the saved frame link marks the record, and the incoming
+r14 value is immediately below it. The next slot holds the canonical saved
+rbp for DWARF unwinding and native return. The return address remains at
+`rbp+8`. Both compiler tiers describe the pushes and epilogue in their frame
+rows and validate the shape before emitting unwind information.
+
 The producer compiles synchronous Swift prototypes with integer values up to
 64 bits, pointers, `float`, `double` and `void` results
 (`check_lower_swift_scalar_signature`). These values use the ordinary System V

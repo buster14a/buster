@@ -768,6 +768,8 @@ struct Tier0Function
     // first and set to rsp (tier0_frame_registers), so that rbp chains the frames, and is no depth's register. Tier 1's
     // frame takes it too (c_check_tier1.c's Tier1EmitOptions.frame_flags).
     uint8_t frame_pointer;
+    // A swift_async_context parameter gives a framed definition an extended frame record.
+    bool swift_async_context;
     // Whether the frame and the allocations probe the stack as they grow it (#177, -fstack-clash-protection,
     // predefines_stack_clash): each page below rsp touched before rsp moves past it (tier0_emit_probes,
     // tier0_emit_stack), so that no frame or allocation steps over a guard page. Tier 1's frame takes it too
@@ -1001,6 +1003,7 @@ struct Tier0Code
     uint32_t frame_saved;
     uint32_t frame_size;
     bool frame_pointer;
+    bool frame_swift_async;
     uint8_t frame_alignment_log2;
     bool frame_base;
     bool frame_open;
@@ -4484,6 +4487,7 @@ struct Tier0Frame
     bool calls;
     bool moves;
     bool pointer;
+    bool swift_async;
     bool based;
     // Whether a parameter is an object (an aggregate's, tier0_object_parameters), without which the passes over the
     // parameters leave out what only objects need.
@@ -4997,7 +5001,7 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
     frame->preserved = tier0_preserved_general(function);
     frame->preserve_bytes = tier0_preserve_block_bytes(tier0_preserved_vectors(function), function->preserve_vector_bytes, function->preserve_mask_bytes);
     frame->pushes = (uint32_t)__builtin_popcount(frame->saved) + (frame->pointer ? 1u : 0u) + (frame->eh_return ? BUSTER_TIER0_EH_PUSHES : 0u) +
-                    (uint32_t)__builtin_popcount(frame->preserved);
+                    (frame->swift_async ? BUSTER_ABI_SWIFT_CONTEXT_FRAME_SLOTS : 0u) + (uint32_t)__builtin_popcount(frame->preserved);
 }
 
 // The frame's offsets and size, and the memory homes' displacements: the outgoing arguments at rsp, then the call
@@ -6570,6 +6574,10 @@ static void tier0_emit_teardown(const Tier0Frame* frame, bool unwinding, Tier0Wr
     if (frame->pointer)
     {
         tier0_put(writer, tier0_instruction(X86_FORM_POP_R64, 0, X86_REGISTER_RBP, 0, 0, 0));
+        if (frame->swift_async)
+        {
+            tier0_put(writer, tier0_instruction(X86_FORM_ADD_RM64_IMM8, 0, X86_REGISTER_RSP, 0, 0, BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES));
+        }
     }
 }
 
@@ -6577,7 +6585,7 @@ static void tier0_emit_teardown(const Tier0Frame* frame, bool unwinding, Tier0Wr
 // or mov) and the pops.
 static uint32_t tier0_count_teardown(const Tier0Frame* frame)
 {
-    return (frame->size != 0 || frame->pointer ? 1 : 0) + frame->pushes - (frame->eh_return ? BUSTER_TIER0_EH_PUSHES : 0);
+    return (frame->size != 0 || frame->pointer ? 1 : 0) + frame->pushes - (frame->eh_return ? BUSTER_TIER0_EH_PUSHES : 0) - frame->swift_async;
 }
 
 // Whether a dirty function's musttail calls (Tier0Function.zero_upper) clear the upper state before their teardowns
@@ -10453,7 +10461,20 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
     if (frame->pointer)
     {
         tier0_put(writer, tier0_instruction(X86_FORM_PUSH_R64, 0, X86_REGISTER_RBP, 0, 0, 0));
-        tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RSP, X86_REGISTER_RBP, BUSTER_X86_REGISTER_DIRECT, 0, 0));
+        if (frame->swift_async)
+        {
+            const int32_t bytes = BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
+            // Swift's stack walker sees a tagged frame chain and the incoming context immediately below it. The
+            // second saved rbp remains canonical for DWARF unwinding and the native epilogue.
+            tier0_put(writer, tier0_instruction(X86_FORM_PUSH_R64, 0, X86_REGISTER_R14, 0, 0, 0));
+            tier0_put(writer, tier0_instruction(X86_FORM_PUSH_R64, 0, X86_REGISTER_RBP, 0, 0, 0));
+            tier0_put(writer, tier0_instruction(X86_FORM_OR_RM8_IMM8, 0, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, bytes + BUSTER_ABI_SWIFT_CONTEXT_FRAME_TAG_BIT / 8, 1u << (BUSTER_ABI_SWIFT_CONTEXT_FRAME_TAG_BIT % 8)));
+            tier0_put(writer, tier0_instruction(X86_FORM_LEA_R64_M, X86_REGISTER_RBP, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, bytes, 0));
+        }
+        else
+        {
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RSP, X86_REGISTER_RBP, BUSTER_X86_REGISTER_DIRECT, 0, 0));
+        }
     }
     for (uint32_t c = 0; c < BUSTER_TIER0_CALLEE_SAVED; c += 1)
     {
@@ -10597,7 +10618,7 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
 // variadic saves (a store per argument register) when it has them. The epilogue's are tier0_count_epilogue's.
 static uint32_t tier0_count_prologue(const Tier0Function* function, const Tier0Frame* frame, const Tier0Home* homes, const uint32_t* references)
 {
-    uint32_t count = frame->pushes + (frame->pointer ? 1 : 0) + tier0_reservation_records(frame->probe, frame->size, frame->alignment_log2, frame->moves) +
+    uint32_t count = frame->pushes + (frame->pointer ? 1 : 0) + frame->swift_async + tier0_reservation_records(frame->probe, frame->size, frame->alignment_log2, frame->moves) +
                      tier0_realignment_records(frame->probe, frame->alignment_log2) + (frame->based ? 1 : 0) + tier0_preserve_records(function, true) +
                      (frame->interrupt == 0 ? 0 : frame->interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 3 : 2) + (frame->guard ? BUSTER_TIER0_GUARD_STORE_RECORDS : 0);
     count += function->incoming_variadic != 0 ? BUSTER_ABI_INTEGER_ARGUMENTS + BUSTER_ABI_VECTOR_ARGUMENTS : 0;
@@ -12044,6 +12065,7 @@ static inline __attribute__((always_inline)) void tier0_job_finish(Tier0Job* job
         code->frame_saved = frame->saved;
         code->frame_size = frame->size;
         code->frame_pointer = frame->pointer;
+        code->frame_swift_async = frame->swift_async;
         code->frame_alignment_log2 = frame->alignment_log2;
         code->frame_base = frame->based;
         code->frame_probe = frame->probe;
@@ -14733,6 +14755,7 @@ static inline __attribute__((always_inline)) uint32_t tier0_select_vector_entrie
     frame->fixed_slots = fixed ? 2 : 0;
     frame->calls = calls;
     tier0_frame_registers(frame, moves, kept, depth_count);
+    frame->swift_async = frame->pointer && function->swift_async_context;
     *error = *error == TIER0_OK && function->returns_twice && frame->based ? TIER0_ERROR_UNSUPPORTED : *error;
     // The list's count, which measuring takes as it is in a function without deep entries (#2874).
     entries->deferred_count = deferred_count;

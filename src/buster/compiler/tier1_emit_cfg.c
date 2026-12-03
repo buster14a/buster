@@ -1679,6 +1679,7 @@ static Tier1EmitError tier1_emit_cfg_frame(const Tier1SelectPlan* plan, const Ti
     if (error == TIER1_EMIT_OK)
     {
         const Tier1FrameRequest request = {
+            .swift_async_context = tier1_select_swift_async_context(plan->function),
             .slots = {
                 .start = prepared->starts,
                 .end = prepared->ends,

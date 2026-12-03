@@ -2383,6 +2383,20 @@ static bool tier1_cert_emitted_prologue(Tier1CertEmittedBuild* build, uint32_t* 
         build->saves[reg] = INT64_MIN;
     }
     uint32_t r = 0;
+    const bool swift = emitted->frame.frame_pointer && tier1_select_swift_async_context(build->plan->function);
+    valid = swift == emitted->frame.swift_async || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, 0);
+    if (swift)
+    {
+        for (; valid && r < BUSTER_TIER1_SWIFT_FRAME_RECORDS; r += 1)
+        {
+            const bool match = r < emitted->code.count && emitted->origins[r] == prologue &&
+                               tier1_cert_emitted_exactly(emitted->code.records[r], tier1_frame_emit_swift_record(r));
+            valid = match || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r);
+        }
+        sp = -8 - BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
+        build->saves[X86_REGISTER_RBP] = sp;
+        build->frame_pointer = -8;
+    }
     while (valid && r < emitted->code.count && emitted->origins[r] == prologue)
     {
         const X86Instruction record = emitted->code.records[r];
@@ -2439,12 +2453,13 @@ static bool tier1_cert_emitted_prologue(Tier1CertEmittedBuild* build, uint32_t* 
         pushed |= build->saves[reg] != INT64_MIN ? 1u << reg : 0;
     }
     const uint32_t expected = frame->saved_registers | (frame->frame_pointer ? 1u << X86_REGISTER_RBP : 0);
-    valid = valid && ((pushed == expected && (build->frame_pointer != INT64_MIN) == frame->frame_pointer && sp == -8 * (int64_t)__builtin_popcount(expected) - (int64_t)frame->stack_adjust_bytes) ||
+    const int32_t swift_bytes = swift ? BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES : 0;
+    valid = valid && ((pushed == expected && (build->frame_pointer != INT64_MIN) == frame->frame_pointer && sp == -8 * (int64_t)__builtin_popcount(expected) - (int64_t)frame->stack_adjust_bytes - swift_bytes) ||
                       tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r));
     // A frame pointer is the ABI's frame record: rbp pushed first and set right after, so that the caller's rbp is at it
     // and the return address above it, which the layout's offsets from rbp (tier1_emit_cfg_incoming's) and an unwinder
     // by frame pointers take.
-    valid = valid && (build->frame_pointer == INT64_MIN || (build->frame_pointer == -8 && build->saves[X86_REGISTER_RBP] == -8) || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r));
+    valid = valid && (build->frame_pointer == INT64_MIN || (build->frame_pointer == -8 && build->saves[X86_REGISTER_RBP] == -8 - swift_bytes) || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r));
     // A realigned frame's rsp is a multiple of its alignment, of 16 among them.
     const bool calls = emitted->prepared.call_count != 0;
     valid = valid && (!calls || realigned || ((sp % 16) + 16) % 16 == 8 || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r));
@@ -2458,7 +2473,17 @@ static bool tier1_cert_emitted_prologue_record(Tier1CertEmittedBuild* build, uin
 {
     const X86Instruction record = build->emitted->code.records[r];
     bool valid = build->code_count < build->code_capacity && tier1_cert_emitted_take_reference(build, r, 0);
-    if (valid && record.form == X86_FORM_PUSH_R64)
+    const bool swift = build->emitted->frame.swift_async;
+    if (valid && swift && r < 2)
+    {
+        // The exact prologue check established both extra words. They are outside the saving and object columns.
+        build->sp -= 8;
+    }
+    else if (valid && swift && r == 3)
+    {
+        // This byte write tags the first word only. The canonical saved rbp is in the third word.
+    }
+    else if (valid && record.form == X86_FORM_PUSH_R64)
     {
         build->sp -= 8;
         const uint32_t slot = tier1_cert_emitted_entry_frame(build, build->sp, 8);
@@ -2470,7 +2495,7 @@ static bool tier1_cert_emitted_prologue_record(Tier1CertEmittedBuild* build, uin
         };
         build->code_count += valid;
     }
-    else if (valid && record.form == X86_FORM_MOV_RM64_R64)
+    else if (valid && (record.form == X86_FORM_MOV_RM64_R64 || (swift && r == BUSTER_TIER1_SWIFT_FRAME_RECORDS - 1)))
     {
         Tier1CertSource* source = 0;
         Tier1CertInstruction* instruction = 0;
