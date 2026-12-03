@@ -345,6 +345,8 @@ struct CheckInputAttribute
     // kind): its argument count against clang's, an error after its subject's check (check_input_attribute_subjects),
     // as BUSTER_CHECK_COUNT_* and the bound.
     uint8_t count_check;
+    // A GNU declaration's mode diagnostics belong to its completed declarator.
+    bool declaration_mode;
     uint32_t count_bound;
     // A wrong-count list whose expressions still need the declaration evaluator before the handler's count check.
     bool parse_arguments;
@@ -3222,10 +3224,11 @@ static bool check_input_attribute_validate(CheckInputReader* reader, CheckInputA
                     // Warnings from forming the argument expression precede the handler's rejection.
                     reader->output->reports[before].completion = attribute->end;
                 }
-                // A C23 declaration's type diagnostics precede this handler. A tag can also reject the subject
-                // before inspecting the argument.
+                // A declaration's type diagnostics and preceding handlers run before this rejection. A tag can also
+                // reject the subject before inspecting the argument.
                 const bool record = reader->tag_attribute_kind == BUSTER_TYPE_KIND_STRUCT || reader->tag_attribute_kind == BUSTER_TYPE_KIND_UNION;
-                valid = (record || attribute->standard) && check_input_attribute_defer(reader, attributes, attribute, before, saved, saved_first, saved_end);
+                valid = (attribute->declaration_mode || record || attribute->standard) &&
+                        check_input_attribute_defer(reader, attributes, attribute, before, saved, saved_first, saved_end);
             }
             else if (!valid && (attribute->kind == CHECK_ATTRIBUTE_FORMAT || attribute->kind == CHECK_ATTRIBUTE_FORMAT_MATCHES))
             {
@@ -5883,7 +5886,7 @@ static bool check_input_attribute_cast_operand(CheckInputReader* reader, CheckIn
 }
 
 static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t* cursor, uint32_t end, bool standard,
-                                            uint32_t place, bool definition, bool read_expressions)
+                                            uint32_t place, bool definition, bool read_expressions, bool declaration_handlers)
 {
     const Parser* parser = reader->parser;
     uint32_t i = *cursor;
@@ -6001,6 +6004,7 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         if (known && rule != NULL)
         {
             attribute.kind = rule->kind;
+            attribute.declaration_mode = declaration_handlers && !standard && rule->kind == CHECK_ATTRIBUTE_MODE;
             attribute.schema = rule->schema;
         }
         // The parser can drop an attribute on an ill-formed expression argument before consulting placement.
@@ -7054,6 +7058,15 @@ static void check_input_attribute_operand_order(CheckInputReader* reader, uint32
     }
 }
 
+static bool check_input_attribute_inserted_terminator(const CheckInputReader* reader, uint32_t token)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t source = token < parser->tokens.count && !parser->tokens.identity_sources && parser->tokens.kinds[token] == PARSE_KIND_SEMI ?
+                            parse_source_index(&parser->tokens, token) : BUSTER_PP_NONE;
+    const PPTokens* pp = reader->pp != NULL ? &reader->pp->output : NULL;
+    return pp != NULL && source < pp->count && pp->kinds[source] != C_TOKEN_SEMI;
+}
+
 // A successful no-op leaves cursor unchanged. Failure retains the first exact diagnostic range and never consumes
 // a non-attribute token. The caller can report the specific message alongside its ordinary declaration failure.
 static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes,
@@ -7164,7 +7177,7 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
                     const uint32_t item = i;
                     const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, NULL);
                     const uint32_t moved = reader->output->recovered_count;
-                    valid = check_input_attribute_read_item(reader, attributes, &i, list_end, standard, place, definition, read_expressions);
+                    valid = check_input_attribute_read_item(reader, attributes, &i, list_end, standard, place, definition, read_expressions, declaration_handlers);
                     if (!valid && check_input_attribute_errors_recover(reader, attributes, &recovery, 0))
                     {
                         // Parser errors keep their place. An early declaration handler's error waits for its declarator.
@@ -7279,10 +7292,7 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
             {
                 // Resumed parsing supplies a semicolon with the next token's source. The attribute handlers precede
                 // the parser's missing-semicolon diagnostic, which publishes at that source.
-                const uint32_t source = i < parser->tokens.count && !parser->tokens.identity_sources && parser->tokens.kinds[i] == PARSE_KIND_SEMI ?
-                                        parse_source_index(&parser->tokens, i) : BUSTER_PP_NONE;
-                const PPTokens* pp = reader->pp != NULL ? &reader->pp->output : NULL;
-                const bool inserted = pp != NULL && source < pp->count && pp->kinds[source] != C_TOKEN_SEMI;
+                const bool inserted = check_input_attribute_inserted_terminator(reader, i);
                 // Only a declaration's consumer can clear a list's pending reports. Other subjects complete at the
                 // group's close, leaving the pending cursor available for subsequent declarations.
                 check_input_attribute_operand_order(reader, gnu_reports, gnu_reports_end, gnu_close,
@@ -7717,7 +7727,7 @@ static bool check_input_attribute_auto_type(CheckInputReader* reader, CheckInput
         const CheckInputAttribute* attribute = attributes->records + i;
         const bool kept = !attribute->ignored && !attribute->specifier_ignored;
         vector = vector == NULL && kept && (attribute->kind == CHECK_ATTRIBUTE_VECTOR_SIZE || attribute->kind == CHECK_ATTRIBUTE_EXT_VECTOR_TYPE) ? attribute : vector;
-        mode = mode == NULL && kept && attribute->kind == CHECK_ATTRIBUTE_MODE ? attribute : mode;
+        mode = mode == NULL && kept && attribute->kind == CHECK_ATTRIBUTE_MODE && attribute->deferred == NULL ? attribute : mode;
     }
     if (vector != NULL)
     {
@@ -7777,14 +7787,15 @@ static TypeId check_input_attribute_type_in_context(CheckInputReader* reader, Ch
         {
             const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, attribute);
             TypeId installed = 0;
-            const TypeId moded = check_input_attribute_mode(reader, attributes, attribute, result, &installed, attribute->standard ? &attribute->mode_warning : NULL);
+            const bool handler = attribute->standard || attribute->declaration_mode;
+            const TypeId moded = check_input_attribute_mode(reader, attributes, attribute, result, &installed, handler ? &attribute->mode_warning : NULL);
             // An error clang gives and goes on from, with the type it installs all the same (#1447). The specifiers' is each
             // declarator's in clang (AddModeAttr runs for each), which the later ones give again (CheckInputAttributeRepeat).
             const uint32_t made_count = reader->output->report_count - recovery.reports;
             CheckInputReport made[2] = { 0 };
-            for (uint32_t r = 0; attribute->standard && r < made_count; r += 1)
+            for (uint32_t r = 0; handler && r < made_count; r += 1)
             {
-                // The build needs the mode's type now. The C23 declaration handler's errors still follow its type pass.
+                // The build needs the mode's type now. The declaration handler's errors still follow its type pass.
                 CheckInputReport* report = reader->output->reports + recovery.reports + r;
                 report->declaration_attribute_argument = true;
                 report->sort = attribute->mode_warning ? attribute->first + 1 : report->sort;
@@ -11274,7 +11285,11 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
     const Parser* parser = reader->parser;
     const uint32_t warning_begin = reader->warning_events.count;
     const uint32_t report_begin = reader->output->report_count;
-    const uint32_t completion = ordering != NULL ? ordering->completion : reader->attribute_completion;
+    const uint32_t delimiter = ordering != NULL ? ordering->completion : reader->attribute_completion;
+    // The diagnostic view inserts a terminator at the next source token. The completed declaration's handlers
+    // run before the missing-semicolon error at that token.
+    const uint32_t completion = attributes != NULL && ordering != NULL && delimiter != 0 &&
+                                check_input_attribute_inserted_terminator(reader, delimiter) ? delimiter - 1 : delimiter;
     const uint64_t suborder_base = ordering != NULL ? BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER : 0;
     const uint32_t pointer_variable = BUSTER_CHECK_SUBJECT_VARIABLE | BUSTER_CHECK_SUBJECT_FUNCTION_POINTER;
     const uint32_t subjects = declaration | ((declaration & pointer_variable) == pointer_variable ? BUSTER_CHECK_SUBJECT_FUNCTION_POINTER_VARIABLE : 0);
@@ -11380,7 +11395,8 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
             continue;
         }
         CheckInputAttribute* attribute = attributes->records + i++;
-        if (ordering != NULL && attribute->standard && attribute->kind == CHECK_ATTRIBUTE_MODE && (attribute->deferred != NULL || attribute->ignored))
+        if (ordering != NULL && attribute->kind == CHECK_ATTRIBUTE_MODE && (attribute->standard || attribute->declaration_mode) &&
+            (attribute->deferred != NULL || attribute->ignored))
         {
             ordering->definition_completion = true;
         }
@@ -11913,6 +11929,25 @@ static bool check_input_attribute_after_handlers(CheckInputReader* reader, const
     return check_input_recover_reports(reader, reports);
 }
 
+// Some handlers need a complete definition to check the subject. Their reports take the attribute's position
+// among the other handlers. Clang checks weak linkage after those handlers at the same boundary.
+static void check_input_attribute_handler_order(CheckInputReader* reader, const CheckAttributeOrder* ordering,
+                                                const CheckInputAttribute* attribute, uint32_t report_index)
+{
+    const uint32_t completion = ordering->completion;
+    if (completion != 0 && ordering->definition_completion && report_index < reader->output->report_count)
+    {
+        CheckInputReport* report = reader->output->reports + report_index;
+        if (report->sort == 0)
+        {
+            // Multiversioning checks can set their own order.
+            report->completion = completion - check_input_attribute_inserted_terminator(reader, completion);
+            const uint64_t phase = attribute->kind == CHECK_ATTRIBUTE_WEAK ? 2 : 1;
+            report->suborder = phase * BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
+        }
+    }
+}
+
 // Clang finishes a declaration's common attribute lists before its declarator's lists. A bare weakref in the first
 // phase cannot borrow a target from the second. Its error drops that phase's weakrefs and leaves the declaration and
 // later attributes available. Shared specifiers restore subject-ignored attributes before the next declarator.
@@ -12081,16 +12116,9 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
             }
             valid = false;
         }
-        if (!valid && completion != 0 && ordering->definition_completion && reader->output->report_count > recovery.reports)
+        if (!valid)
         {
-            CheckInputReport* report = reader->output->reports + recovery.reports;
-            if (report->sort == 0)
-            {
-                // Alias and weakref errors take their place among the declaration handlers without changing where
-                // the errors are located. A multiversioning error already set its own diagnostic order above.
-                report->completion = completion;
-                report->suborder = BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
-            }
+            check_input_attribute_handler_order(reader, ordering, attribute, recovery.reports);
         }
         defining |= aliasing;
         weakref |= kind == CHECK_ATTRIBUTE_WEAKREF;

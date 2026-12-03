@@ -126,6 +126,9 @@ order-mixed-attribute-operands	order-mixed-attribute-operands.c	-	-std=gnu23 -fs
 order-mixed-attribute-operands-object	order-mixed-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	ordered operand and handler diagnostics in object mode
 order-adjacent-gnu-attributes	order-adjacent-gnu-attributes.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	adjacent GNU lists complete operand lookup before handlers
 order-adjacent-gnu-attributes-object	order-adjacent-gnu-attributes.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	GNU groups preserve parsing and handler order in object mode
+order-gnu-attribute-handlers	order-gnu-attribute-handlers.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	GNU mode identifier checks follow preceding handlers and the subject
+order-gnu-attribute-handlers-object	order-gnu-attribute-handlers.c	-	-std=gnu17 -c -o /dev/null -DREVERSE_WEAK -Werror=deprecated-attributes -ferror-limit=0	GNU handler order and warning promotion in object mode
+order-gnu-attribute-handlers-valid	order-gnu-attribute-handlers.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	accepted GNU modes and subsequent attributes still affect declarations
 fixits-semicolon	fixits-semicolon.c	-	-fsyntax-only	parser insertions and extraneous-token removal
 fixits-sizeof	fixits-sizeof.c	-	-std=gnu17 -fsyntax-only	missing type parentheses retain the complete declarator boundary
 fixits-multiline	fixits-multiline.c	-	-fsyntax-only -Wparentheses-equality	fix-it endpoints on different lines widen the snippet

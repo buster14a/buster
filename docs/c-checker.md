@@ -5631,6 +5631,10 @@ list. Parser diagnostics and type construction errors, such as `regparm(9)`,
 complete first. A shared specifier's alignment error is replayed before the
 later declarator's handlers. A parameter's unknown GNU-scoped standard
 attributes warn after its type is built and before the declaration handlers.
+GNU `mode` keeps an invalid identifier argument for the subject's handler.
+When the type builder installs a machine mode, its recovered diagnostics join
+the same publication boundary. An inserted semicolon leaves that boundary at
+the preceding token, before the missing-semicolon error.
 When a parameter diagnoses an
 attribute, its enclosing declarator's handlers complete after the parameter
 list, including handlers for attributes written before the declarator. This
