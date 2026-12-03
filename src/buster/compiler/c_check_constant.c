@@ -43,15 +43,20 @@ static CheckContext check_input_context(const CheckInputReader* reader, uint32_t
 // address formation and later member selection; a GNU object read never becomes a standard ICE.
 static bool check_input_const_rvalue(CheckInputReader* reader, uint32_t position, CheckValue* value)
 {
-    const CheckAction action = {
-        .op = CHECK_OP_VALUE,
-        .operands = { *value },
-        .context = check_input_context(reader, position, BUSTER_CHECK_NONE, true),
-    };
-    CheckActionResult checked = { 0 };
-    *value = check_action_operand(reader->types, &action, &checked, 0);
-    reader->output->resource |= checked.diagnostic == CHECK_DIAG_RESOURCE;
-    return checked.diagnostic == CHECK_DIAG_NONE;
+    bool valid = true;
+    if (!type_has_error(reader->types, value->type))
+    {
+        const CheckAction action = {
+            .op = CHECK_OP_VALUE,
+            .operands = { *value },
+            .context = check_input_context(reader, position, BUSTER_CHECK_NONE, true),
+        };
+        CheckActionResult checked = { 0 };
+        *value = check_action_operand(reader->types, &action, &checked, 0);
+        reader->output->resource |= checked.diagnostic == CHECK_DIAG_RESOURCE;
+        valid = checked.diagnostic == CHECK_DIAG_NONE;
+    }
+    return valid;
 }
 
 static bool check_input_integer_constant(const CheckInputReader* reader, const CheckValue* value)
@@ -3628,7 +3633,7 @@ static void check_constant_enum_layout_observe(CheckInputReader* reader, TypeId 
     }
 }
 
-static void check_constant_action(CheckConstantInput* input, const CheckAction* action, uint32_t callee,
+static void check_constant_action_checked(CheckConstantInput* input, const CheckAction* action, uint32_t callee,
                                    const CheckConstantRange* ranges, CheckActionResult* checked)
 {
     CheckInputReader* reader = input->reader;
@@ -3933,6 +3938,37 @@ static void check_constant_action(CheckConstantInput* input, const CheckAction* 
             check_constant_component_operand(input, action, callee, ranges, 1, warning.operands + 1);
         }
         check_input_constant_logical_warning(reader, &warning, checked, reader->ends[action->node] + 1);
+    }
+}
+
+// Keep the type that blocked a fold, without assigning a value to the rejected expression. This lets a declaration
+// using the result (for example an array bound using sizeof) recover as it did from the original type error.
+static void check_constant_action(CheckConstantInput* input, const CheckAction* action, uint32_t callee,
+                                  const CheckConstantRange* ranges, CheckActionResult* checked)
+{
+    const TypeTable* types = input->reader->types;
+    TypeId dependent = 0;
+    if (__builtin_expect(types->recovery_types != NULL, 0))
+    {
+        dependent = type_has_error(types, action->type) ? action->type : 0;
+        for (uint32_t operand = 0; dependent == 0 && operand < BUSTER_ARRAY_LENGTH(action->operands); operand += 1)
+        {
+            const TypeId type = action->operands[operand].type;
+            dependent = type_has_error(types, type) ? type : 0;
+        }
+        for (uint32_t argument = 0; dependent == 0 && action->arguments != NULL && argument < action->argument_count; argument += 1)
+        {
+            const TypeId type = action->arguments[argument].type;
+            dependent = type_has_error(types, type) ? type : 0;
+        }
+    }
+    if (dependent != 0)
+    {
+        *checked = (CheckActionResult){ .value = { .type = dependent, .category = CHECK_RVALUE } };
+    }
+    else
+    {
+        check_constant_action_checked(input, action, callee, ranges, checked);
     }
 }
 

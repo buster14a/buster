@@ -1156,6 +1156,35 @@ static void check_lower_unsupported(CheckLowerWriter* writer, const char* featur
     check_lower_fail(writer, CHECK_PROGRAM_UNSUPPORTED);
 }
 
+// On x86-64, a synchronous Swift call's ordinary scalar values occupy the same integer, SSE and stack
+// locations as System V's. A Swift indirect-result pointer is also an ordinary argument here, unlike an
+// LLVM sret operand or a context/error parameter.
+static bool check_lower_swift_scalar(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint8_t kind = type_kind(types, base);
+    const bool integer = kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM || kind == BUSTER_TYPE_KIND_BIT_INT;
+    return kind == BUSTER_TYPE_KIND_POINTER || kind == BUSTER_TYPE_KIND_NULLPTR || base == BUSTER_TYPE_FLOAT || base == BUSTER_TYPE_DOUBLE ||
+           (integer && type_is_complete(types, base) && type_size(types, base) <= BUSTER_ABI_SLOT_BYTES);
+}
+
+static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId function)
+{
+    uint32_t count = 0;
+    const TypeId* parameters = type_parameters(types, function, &count);
+    const TypeId result = type_return(types, function);
+    const uint8_t flags = types->types.flags[type_index(function)];
+    bool supported = (flags & (BUSTER_TYPE_FLAG_PROTOTYPE | BUSTER_TYPE_FLAG_VARIADIC)) == BUSTER_TYPE_FLAG_PROTOTYPE &&
+                     (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result));
+    for (uint32_t i = 0; supported && i < count; i += 1)
+    {
+        const TypeParameterABI abi = type_parameter_abi(types, function, i);
+        supported = (abi == TYPE_PARAMETER_ABI_ORDINARY || abi == TYPE_PARAMETER_ABI_SWIFT_INDIRECT_RESULT) &&
+                    check_lower_swift_scalar(types, parameters[i]);
+    }
+    return supported;
+}
+
 // A function type's calling convention that the backend doesn't compile, named for the diagnostic, or NULL for
 // System V's (#137, #147): clang 23 compiles ms_abi, vectorcall, regcall and preserve_none on x86-64 Linux with their
 // own argument registers, and preserve_most and preserve_all with System V's arguments but more registers preserved by
@@ -1165,10 +1194,9 @@ static void check_lower_unsupported(CheckLowerWriter* writer, const char* featur
 // for a definition's type and a call's callee's. intel_ocl_bicc (#1447) is the last three's kind on x86-64 Linux: clang's
 // X86_64ABIInfo classifies its arguments and result as System V's, and LLVM's CC_X86_64_Intel_OCL_BI gives its vectors
 // the registers System V's would (xmm0 to xmm3 first, then what CC_X86_64_C gives); its callee keeps more registers
-// (check_lower_preserve), but with AVX-512 fewer general ones too, which check_lower_convention_call refuses. swiftcall
-// and swiftasynccall are refused: Swift's own lowering of aggregates (a struct of up to four registers in them, not in
-// memory), swifterror's register (r12, which the callee writes the error into and the caller stores back) and
-// swifttailcc's callee-popped frame (swiftasynccall's) are no frame or location Tier 0 has.
+// (check_lower_preserve), but with AVX-512 fewer general ones too, which check_lower_convention_call refuses. The
+// synchronous Swift scalar subset uses the ordinary location plan. Swift aggregates, context/error registers and
+// swifttailcc's callee-popped frame still need their own lowering.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
     // (no_caller_saved_registers beside a convention, #1447, is that convention's arguments.)
@@ -1180,7 +1208,9 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
         case TYPE_FUNCTION_ABI_VECTOR: result = "functions of the vectorcall calling convention"; break;
         case TYPE_FUNCTION_ABI_REG: result = "functions of the regcall calling convention"; break;
         case TYPE_FUNCTION_ABI_PRESERVE_NONE: result = "functions of the preserve_none calling convention"; break;
-        case TYPE_FUNCTION_ABI_SWIFT: result = "functions of the swiftcall calling convention"; break;
+        case TYPE_FUNCTION_ABI_SWIFT:
+            result = check_lower_swift_scalar_signature(types, function) ? NULL : "functions of the swiftcall calling convention";
+            break;
         case TYPE_FUNCTION_ABI_SWIFT_ASYNC: result = "functions of the swiftasynccall calling convention"; break;
         case TYPE_FUNCTION_ABI_INTEL_OCL:
         case TYPE_FUNCTION_ABI_PRESERVE_MOST:
@@ -1192,7 +1222,7 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
     }
     // A Swift parameter ABI of another convention's function: swift_async_context's (#1447), which clang takes of any, and
     // LLVM's CC_X86_64_C passes in r14, a location Tier 0 hasn't.
-    if (result == NULL && type_function_has_swift_parameters(types, function))
+    if (result == NULL && convention != TYPE_FUNCTION_ABI_SWIFT && type_function_has_swift_parameters(types, function))
     {
         result = "functions with a swift_async_context parameter";
     }

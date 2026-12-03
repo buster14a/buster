@@ -409,10 +409,12 @@ typedef enum TypeError
 } TypeError;
 
 // Per type, by index. What base, index and extent hold depends on the kind:
-//   - POINTER: base is the pointee, with its qualifiers.
+//   - POINTER: base is the pointee, with its qualifiers. An error-dependent array parameter's adjusted pointer
+//     has the original array TypeId as its extent, separate from ordinary pointers to the same pointee.
 //   - ARRAY, INCOMPLETE_ARRAY, VARIABLE_ARRAY: base is the element without qualifiers, which go in the array's TypeId
 //     instead, as clang's canonical types hoist them (a const int[3] and an array of const int are one TypeId).
-//     extent is an ARRAY's length, and a VARIABLE_ARRAY's size expression (the caller's id for it; 0 is [*]).
+//     extent is an ARRAY's length, a VARIABLE_ARRAY's size expression (the caller's id for it; 0 is [*]), or the
+//     source token plus one of a recovered bound for an error-dependent INCOMPLETE_ARRAY.
 //   - FUNCTION: base is the return type, with its qualifiers (clang keeps them: int (void) and const int (void) are
 //     incompatible); index is the first parameter in TypeParameters and extent their count. Parameters are adjusted
 //     and unqualified, as C 6.7.6.3p15 and clang's canonical function types have them.
@@ -574,6 +576,9 @@ struct TypeTable
     // Whether an atomic struct/union has been made, monotonic like ext_vectors: only such a unit needs the
     // -Watomic-access member candidates in the common runtime-warning walk.
     bool atomic_records;
+    // Error-dependent types are recorded only during source-order recovery. A unit with an invalid declaration
+    // never merges a deferred type view, so ordinary units and deferred tables have no extra column.
+    uint64_t* recovery_types;
 };
 
 // How many records of each table there is room for: types besides the builtin ones, tags and members besides record 0,
@@ -1536,6 +1541,12 @@ static bool type_is_complete(const TypeTable* table, TypeId type)
     return (table->types.flags[type_resolved_index(table, type)] & BUSTER_TYPE_FLAG_COMPLETE) != 0;
 }
 
+static inline bool type_has_error(const TypeTable* table, TypeId type)
+{
+    const uint32_t index = type_index(type);
+    return __builtin_expect(table->recovery_types != NULL, 0) && index < table->types.count && ((table->recovery_types[index / 64] >> (index % 64)) & 1u) != 0;
+}
+
 static uint8_t type_arithmetic_code(const TypeTable* table, TypeId type)
 {
     return table->types.code[type_resolved_index(table, type)];
@@ -1887,6 +1898,7 @@ struct TypeProperties
     uint8_t alignment_log2;
     uint8_t code;
     uint8_t flags;
+    bool recovery;
 };
 
 static uint64_t type_bit_ceil(uint64_t value)
@@ -1951,10 +1963,12 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
     }
     else if (kind == BUSTER_TYPE_KIND_POINTER)
     {
-        result = flags == 0 && extent == 0 ? TYPE_ERROR_NONE : TYPE_ERROR_OPERAND;
+        result = flags == 0 && (extent == 0 || (extent <= UINT32_MAX && type_is_valid(table, (TypeId)extent) && type_has_error(table, (TypeId)extent))) ?
+                 TYPE_ERROR_NONE : TYPE_ERROR_OPERAND;
         properties->size = 8;
         properties->alignment_log2 = 3;
         properties->flags = BUSTER_TYPE_FLAG_COMPLETE | type_inherited_flags(table, base);
+        properties->recovery = extent != 0;
     }
     else if (type_kind_is_array(kind))
     {
@@ -1962,9 +1976,16 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         const uint64_t element_size = type_size(table, base);
         const uint32_t element_alignment_log2 = type_alignment_log2(table, base);
         uint64_t size = 0;
-        if (flags != 0 || (kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && extent != 0) || (kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY && extent > UINT32_MAX))
+        const bool recovery = kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && extent != 0 && table->recovery_types != NULL;
+        const bool dependent_element = type_has_error(table, base);
+        if (flags != 0 || (kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && extent != 0 && !recovery) ||
+            (kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY && extent > UINT32_MAX))
         {
             result = TYPE_ERROR_OPERAND;
+        }
+        else if (dependent_element)
+        {
+            // The element has no size to use to check or lay out a containing array.
         }
         else if (element_kind == BUSTER_TYPE_KIND_VOID || element_kind == BUSTER_TYPE_KIND_FUNCTION || !type_is_complete(table, base))
         {
@@ -1981,7 +2002,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         properties->size = size;
         properties->alignment_log2 = (uint8_t)element_alignment_log2;
         properties->flags = type_inherited_flags(table, base);
-        if (kind != BUSTER_TYPE_KIND_INCOMPLETE_ARRAY)
+        if (kind != BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && !dependent_element)
         {
             properties->flags |= BUSTER_TYPE_FLAG_COMPLETE;
         }
@@ -1989,6 +2010,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         {
             properties->flags |= BUSTER_TYPE_FLAG_VARIABLY_MODIFIED;
         }
+        properties->recovery = recovery;
     }
     else if (kind == BUSTER_TYPE_KIND_FUNCTION)
     {
@@ -2030,7 +2052,8 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         {
             result = TYPE_ERROR_OPERAND;
         }
-        else if (type_kind_is_array(result_kind) || result_kind == BUSTER_TYPE_KIND_FUNCTION || type_unqualified(result_type) == BUSTER_TYPE_HALF)
+        else if ((type_kind_is_array(result_kind) || result_kind == BUSTER_TYPE_KIND_FUNCTION || type_unqualified(result_type) == BUSTER_TYPE_HALF) &&
+                 !type_has_error(table, result_type))
         {
             result = TYPE_ERROR_RETURN;
         }
@@ -2054,6 +2077,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
                     result = TYPE_ERROR_PARAMETER;
                 }
                 properties->flags |= type_inherited_flags(table, parameter) & BUSTER_TYPE_FLAG_LAYOUT_VARIANT;
+                properties->recovery |= type_has_error(table, parameter);
             }
         }
     }
@@ -2192,6 +2216,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
             properties->flags = BUSTER_TYPE_FLAG_COMPLETE;
         }
     }
+    properties->recovery |= result == TYPE_ERROR_NONE && type_has_error(table, base);
     return result;
 }
 
@@ -2225,6 +2250,12 @@ static uint32_t type_append(TypeTable* table, uint8_t kind, uint8_t flags, TypeI
         types->extent[result] = extent;
         types->size[result] = properties.size;
         types->hash[result] = hash;
+        if (__builtin_expect(table->recovery_types != NULL, 0))
+        {
+            uint64_t* word = table->recovery_types + result / 64;
+            const uint64_t bit = 1ull << (result % 64);
+            *word = (*word & ~bit) | (properties.recovery ? bit : 0);
+        }
         types->count += 1;
         if (parameter_count != 0)
         {
@@ -2378,6 +2409,26 @@ static TypeId type_array(TypeTable* table, TypeId element, uint64_t length)
 static TypeId type_incomplete_array(TypeTable* table, TypeId element)
 {
     return type_derive(table, BUSTER_TYPE_KIND_INCOMPLETE_ARRAY, 0, element, 0);
+}
+
+// Give the array with a failed bound its own type. An ordinary incomplete array can be completed by an initializer;
+// this one records a source expression whose error prevents choosing an extent or computing a layout.
+static __attribute__((unused)) TypeId type_recovery_array(TypeTable* table, Arena* arena, TypeId element, uint32_t bound)
+{
+    if (table->recovery_types == NULL)
+    {
+        const uint64_t words = ((uint64_t)table->types.capacity + 63) / 64;
+        table->recovery_types = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words);
+        if (table->recovery_types != NULL)
+        {
+            memset(table->recovery_types, 0, words * sizeof(uint64_t));
+        }
+        else
+        {
+            type_set_error(table, TYPE_ERROR_FULL);
+        }
+    }
+    return table->recovery_types != NULL ? type_derive(table, BUSTER_TYPE_KIND_INCOMPLETE_ARRAY, 0, element, (uint64_t)bound + 1) : 0;
 }
 
 static TypeId type_variable_array(TypeTable* table, TypeId element, uint32_t expression)
@@ -3213,7 +3264,9 @@ static inline __attribute__((always_inline)) TypeId type_adjust_parameter(TypeTa
     const uint8_t kind = type_kind(table, result);
     if (type_kind_is_array(kind))
     {
-        result = type_pointer(table, type_element(table, result));
+        const TypeId element = type_element(table, result);
+        // Keep the failed bound's dependence in an adjusted parameter, even when its pointee is valid.
+        result = type_has_error(table, result) ? type_derive(table, BUSTER_TYPE_KIND_POINTER, 0, element, result) : type_pointer(table, element);
     }
     else if (kind == BUSTER_TYPE_KIND_FUNCTION)
     {
@@ -7301,7 +7354,7 @@ static void type_print_step(TypePrinter* printer, TypePrintFrame frame)
         {
             type_print_text(printer, " __attribute__((noreturn))");
         }
-        if (abi != TYPE_FUNCTION_ABI_NO_CALLER_SAVED && type_function_keeps_registers(table, frame.type))
+        if ((abi != TYPE_FUNCTION_ABI_NO_CALLER_SAVED || inside) && type_function_keeps_registers(table, frame.type))
         {
             type_print_text(printer, " __attribute__((no_caller_saved_registers))");
         }

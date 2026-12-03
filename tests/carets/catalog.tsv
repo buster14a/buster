@@ -52,6 +52,10 @@ target-abi	target-abi.c	-	-c -o /dev/null	AVX vectors' ABI warnings
 preserve-convention-spelling	preserve-convention-spelling.c	-	-std=gnu23 -fsyntax-only	later preserve conventions keep their attributed spelling after a register-saving type rebuild
 preserve-convention-spelling-object	preserve-convention-spelling.c	-	-std=gnu17 -c -o /dev/null	complete function pointer conversion diagnostics with register-saving conventions in object mode
 preserve-convention-spelling-valid	preserve-convention-spelling.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	compatible convention and register-saving type aliases keep accepting the same function
+convention-rebuild-chunks	convention-rebuild-chunks.c	-	-std=gnu23 -DUSE_C23 -fsyntax-only -ferror-limit=0	convention spelling follows the function, group and pointer application order
+convention-rebuild-chunks-object	convention-rebuild-chunks.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	register-saving convention spelling and macro provenance in object mode
+convention-rebuild-chunks-valid	convention-rebuild-chunks.c	-	-std=gnu23 -DUSE_C23 -DVALID_ONLY -c -o /dev/null	register-saving convention placements still accept compatible function pointers
+convention-rebuild-chunks-macro	convention-rebuild-chunks.c	-	-std=gnu23 -DMACROS_ONLY -fsyntax-only -ferror-limit=0	a lost convention macro stays absent when it is the unit's sole spelling
 # Highlighted ranges (#2376's second piece): each diagnostic's, through macros (the invocation a range maps to, and in
 # each "expanded from" note the range in the macro's body), over several lines and within the line limit.
 ranges-names	ranges-names.c	-	-fsyntax-only	a name that names nothing, directly and through macros' bodies and arguments
@@ -96,6 +100,10 @@ ranges-vector-conditional	ranges-vector-conditional.c	-	-std=gnu23 -fsyntax-only
 ranges-vector-conditional-no-carets	ranges-vector-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional types with carets disabled
 ranges-vector-conditional-object	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional diagnostics and later errors in object mode
 ranges-vector-conditional-valid	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible mask, vector and scalar conditions
+ranges-vector-conditional-typedefs	ranges-vector-conditional-typedefs.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	nearest shared vector typedef and scalar splat spellings
+ranges-vector-conditional-typedefs-no-carets	ranges-vector-conditional-typedefs.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional typedef spellings without source excerpts
+ranges-vector-conditional-typedefs-object	ranges-vector-conditional-typedefs.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional typedef diagnostics in object mode
+ranges-vector-conditional-typedefs-valid	ranges-vector-conditional-typedefs.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible vector aliases with nested scalar and vector arms
 ranges-boolean-conditional	ranges-boolean-conditional.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	Boolean vector arms with scalar predicates, both written operand ranges
 ranges-boolean-conditional-no-carets	ranges-boolean-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	Boolean vector conditional operand types without source excerpts
 ranges-boolean-conditional-object	ranges-boolean-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	Boolean vector conditional diagnostics and later errors in object mode
@@ -107,6 +115,10 @@ cpu-invalid-version-recovery	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -
 cpu-invalid-version-recovery-object	cpu-invalid-version-recovery.c	-	-std=gnu17 -Wall -c -o /dev/null -ferror-limit=0	unknown CPU diagnostics retain macro notes and reject object emission
 cpu-invalid-version-recovery-limit	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=2	recovered CPU attributes respect the diagnostic limit
 cpu-valid-version-control	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -c -o /dev/null -DVALID_CPU_VERSIONS	a valid version and dispatcher still produce an object
+cpu-shared-prefix	cpu-shared-prefix.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=0	shared CPU option diagnostics and subject checks run for each declarator
+cpu-shared-prefix-object	cpu-shared-prefix.c	-	-std=gnu17 -Wall -c -o /dev/null -ferror-limit=0	shared CPU diagnostics retain macro notes and declaration recovery in object mode
+cpu-shared-prefix-limit	cpu-shared-prefix.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=2	repeated shared CPU diagnostics count toward the error limit
+cpu-shared-prefix-control	cpu-shared-prefix.c	-	-std=gnu23 -Wall -c -o /dev/null -DVALID_CPU_PREFIX	a shared valid dispatcher still emits an object
 # Fix-it insertions, replacements and removals, including independent hints on attached notes.
 fixits-conditions	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality	assignment and comparison suggestions with two boundary inserts
 fixits-conditions-quiet	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -w	suppressed warnings leave no hints
@@ -117,6 +129,11 @@ diagnose-if-condition-note	diagnose-if-condition-note.c	-	-std=gnu23 -fsyntax-on
 diagnose-if-condition-note-object	diagnose-if-condition-note.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	diagnose_if note ranges survive inheritance and macro expansion in object mode
 diagnose-if-condition-note-promoted	diagnose-if-condition-note.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -Werror	promoted warnings retain the same condition notes
 diagnose-if-condition-note-quiet	diagnose-if-condition-note.c	-	-std=gnu23 -c -o /dev/null -DQUIET_CONDITIONS	an inactive condition permits object emission
+enable-if-candidate-range	enable-if-candidate-range.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	disabled ordinary calls highlight their candidate declarations and conditions
+enable-if-candidate-range-object	enable-if-candidate-range.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	ranges survive inherited conditions, comma declarators, macros and definitions
+enable-if-candidate-range-no-carets	enable-if-candidate-range.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics -ferror-limit=0	range metadata preserves the messages and their order when carets are disabled
+enable-if-candidate-range-limit	enable-if-candidate-range.c	-	-std=gnu23 -fsyntax-only -ferror-limit=2	candidate errors and notes retain their places under an error limit
+enable-if-candidate-range-permitted	enable-if-candidate-range.c	-	-std=gnu23 -c -o /dev/null -DPERMITTED_ONLY	a satisfied condition still permits object emission
 fixits-c23-attribute-operands	fixits-c23-attribute-operands.c	-	-std=gnu23 -fsyntax-only	C23 declaration operand boundaries and attribute-list recovery
 fixits-c23-attribute-operands-object	fixits-c23-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	C23 attribute delimiter locations and expansion notes in object mode
 order-c23-attribute-phases	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only	parser errors and type warnings precede declaration handlers
@@ -183,6 +200,9 @@ fixits-unicode-offsets	fixits-unicode-offsets.c	-	-std=gnu23 -fsyntax-only	uneva
 invalid-member-bound-syntax	invalid-member-bound.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	uninitialized array bounds retain member base ranges and later diagnostics
 invalid-member-bound-object	invalid-member-bound.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	array declarations and inline tag recovery through the object driver
 invalid-member-bound-valid	invalid-member-bound.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	known fields still produce the ordinary variable array type
+dependent-array-typedef-syntax	dependent-array-typedef.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid array typedefs preserve aliases and independent diagnostics
+dependent-array-typedef-object	dependent-array-typedef.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid array typedef recovery through the object driver
+dependent-array-typedef-valid	dependent-array-typedef.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	valid incomplete and variable arrays retain their ordinary types
 initialized-member-bound-syntax	initialized-member-bound.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	missing-field bounds retain unconverted initializers and independent static and extern diagnostics
 initialized-member-bound-object	initialized-member-bound.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid array objects retain siblings and initializer operands through the object driver
 initialized-member-bound-valid	initialized-member-bound.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	an ordinary complete array still converts a braced initializer and emits an object

@@ -4312,7 +4312,8 @@ What the lowering covers past scalars (#145's programs):
     attribute requires an identifier" at the attribute; two names of one
     mangling character (`atom, bonnell`, or two of none) are
     -Wfunction-multiversion's "CPU list contains duplicate entries; attribute
-    ignored" (warning ID 99). Each drops the attribute.
+    ignored" (warning ID 99). Each drops the attribute from its declarator.
+    A shared prefix is checked again for each declarator in the group.
   - *Declarations.* A declaration with either attribute is a version
     (`cpu_specific`) or its function's dispatcher (`cpu_dispatch`). One of the
     same kind and CPU list (the names in order) redeclares that version, whose
@@ -12949,9 +12950,10 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   `__builtin_object_size` of the parameter) still decides nothing. A diagnose_if reads the arguments, inherited or
   not, as clang binds them to the declaration that wrote it. The first
   enable_if that doesn't admit the call, in source order, is "no matching
-  function for call to 'f'" at the callee, its note "candidate disabled: M"
-  at the declaration the call found; otherwise the diagnose_if conditions
-  that hold are given at the call's `)`.
+  function for call to 'f'" at the callee, highlighting the declaration the
+  call found. The note "candidate disabled: M" points to that declaration's
+  name and underlines the condition where it was written. When the call is
+  admitted, the diagnose_if conditions that hold are given at the call's `)`.
 - **Overloadable functions** (`c_check_overload.c`). An overloadable
   function's conditions take part in its overload resolution, as clang's do:
   - *Viability.* After a candidate's argument count and conversions, its
@@ -13465,8 +13467,10 @@ which can disable it (`<= 8`, `!= (size_t)-1`).
   Each list a macro writes prints by that macro, per declaration
   (`MacroQualifiedType`, `check_driver_sugar_type`). There is no a.k.a.,
   since clang's `desugarForDiagnostic` doesn't look through these nodes.
-  `no_caller_saved_registers` beside a convention keeps none, since clang
-  rebuilds the type there.
+  The first `no_caller_saved_registers` that sets the bit rebuilds the type and
+  drops the earlier applied convention's written spelling. Conventions
+  applied afterward keep their spelling. A function chunk's own C23 attributes
+  apply before GNU attributes distributed from the specifiers or the declarator.
   A target address space that one macro writes throughout the unit prints by
   that macro, as clang's `MacroQualifiedType` does (`check_driver_space_macros`):
   `'AS1 int const *'`, `'ASN(3) int *'`, and the outermost of nested macros.
