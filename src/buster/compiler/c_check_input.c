@@ -327,8 +327,9 @@ typedef enum CheckInputMessage
     CHECK_INPUT_CONVENTION_CHANGE,
     // diagnose_if's and enable_if's (#1447, c_check_condition.c): an error diagnose_if's condition gives, its message at the
     // call's `)` (or at the use of a function whose condition no argument decides), its note "from 'diagnose_if' attribute
-    // on 'f':" at the attribute (`note_token`), the message's first string token plus one in `detail` and the function's
-    // name's token in `value`; a call no enable_if condition admits, "no matching function for call to 'f'" at the callee,
+    // on 'f':" at the attribute (`note_token`), the message's first string token plus one in `detail`, the function's
+    // name's token plus one in `subject` and the condition's spelling in `attribute_argument_range`; a call no enable_if
+    // condition admits, "no matching function for call to 'f'" at the callee,
     // its note "candidate disabled: M" at the function's declaration (`note_token`), M's token plus one in `detail`; and a
     // use of a function with a condition that isn't always true other than a call's, "cannot take address of function 'f'
     // because it has one or more non-tautological enable_if conditions", at the outermost `(` around the name (`value`).
@@ -777,7 +778,7 @@ struct CheckInputReport
         uint64_t value;
         // The expression highlighted by a format attribute argument diagnostic.
         CheckInputTokenRange format_argument_range;
-        // The bounded integer operand of a type attribute in a declaration-attribute expression.
+        // The bounded operand of a type attribute, or a diagnose_if note's condition.
         CheckInputTokenRange attribute_argument_range;
     };
     // The type a message names (CHECK_INPUT_VECTOR_ELEMENT's), and its typedef specifier's declaration
