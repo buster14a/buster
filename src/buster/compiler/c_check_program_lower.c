@@ -1233,13 +1233,40 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
 
 // AVX-512 intel_ocl_bicc can clobber rbp, r12 and r13 (LLVM's CSR_64_Intel_OCL_BI_AVX512).
 // no_caller_saved_registers has its own ABI kind and keeps them even when paired with intel_ocl_bicc.
-static void check_lower_call_ocl(CheckLowerWriter* writer, uint32_t call, TypeId type)
+static bool check_lower_ocl_clobbers(const CheckLowerWriter* writer, TypeId type)
 {
-    if ((writer->target.features & BUSTER_X86_FEATURE(AVX512F)) != 0 &&
-        type_function_abi_kind(writer->program->types, type) == TYPE_FUNCTION_ABI_INTEL_OCL)
+    return (writer->target.features & BUSTER_X86_FEATURE(AVX512F)) != 0 &&
+           type_function_abi_kind(writer->program->types, type) == TYPE_FUNCTION_ABI_INTEL_OCL;
+}
+
+static void check_lower_call_ocl(CheckLowerWriter* writer, uint32_t call, bool clobbers)
+{
+    if (clobbers)
     {
         writer->avx512_ocl_calls[writer->avx512_ocl_count++] = call;
     }
+}
+
+static const char check_lower_ocl_signature[] = "AVX-512 intel_ocl_bicc signatures outside the supported scalar argument placement";
+
+// The scalar values CC_Intel_OCL_BI places as CC_X86_64_C: an LLVM i32 must fit the first four general registers.
+// Smaller integers promote in the delegated convention, and i64 falls through to its remaining registers.
+// A null general count asks about the return type.
+static bool check_lower_ocl_value(const TypeTable* types, TypeId type, uint32_t* general)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint8_t kind = type_kind(types, base);
+    const uint64_t size = type_size(types, base);
+    const bool integer = kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM;
+    const bool pointer = kind == BUSTER_TYPE_KIND_POINTER || kind == BUSTER_TYPE_KIND_NULLPTR;
+    const bool floating = base == BUSTER_TYPE_FLOAT || base == BUSTER_TYPE_DOUBLE || base == BUSTER_TYPE_LONG_DOUBLE;
+    const bool valid = (integer && size <= 8 && (general == NULL || size != 4 || *general < 4)) || pointer || floating ||
+                       (general == NULL && kind == BUSTER_TYPE_KIND_VOID);
+    if (general != NULL)
+    {
+        *general += integer || pointer ? 1 : 0;
+    }
+    return valid;
 }
 
 // The registers a definition of `function`'s type keeps for its caller past System V's callee-saved ones (#147,
@@ -7504,6 +7531,21 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     // the 9700X, docs/c-lowering.md's "Plain calls and compact locals"). Any other takes each type's helpers, as the source
     // rows' lowering does.
     const TypeId result = check_stream_type(stream, node);
+    const bool ocl = !builtin && check_lower_ocl_clobbers(writer, type);
+    if (ocl && passed == NULL && count <= BUSTER_TIER0_MAX_CALL_ARGUMENTS)
+    {
+        uint32_t general = 0;
+        bool compatible = check_lower_ocl_value(types, result, NULL);
+        for (uint32_t kept = 0; compatible && kept < count; kept += 1)
+        {
+            const uint32_t a = kept + (kept >= omit ? omitted : 0);
+            const TypeId argument = stream->argument_conversions[first + a].type;
+            const TypeId passed_type = a < parameters && check_action_kind(types, parameter_types[a]) == BUSTER_TYPE_KIND_ATOMIC ?
+                                       parameter_types[a] : argument;
+            compatible = check_lower_ocl_value(types, passed_type, &general);
+        }
+        passed = compatible ? NULL : check_lower_ocl_signature;
+    }
     bool plain = writer->type_templates != NULL && !halves && !builtin && omitted == 0 && check_lower_plain_scalar(check_lower_type_info(writer, result), true);
     for (uint32_t a = 0; plain && a < parameters; a += 1)
     {
@@ -7573,7 +7615,7 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
         if (!builtin)
         {
             check_lower_call_noreturn(writer, call, type, flags, direct ? value.object : 0);
-            check_lower_call_ocl(writer, call, type);
+            check_lower_call_ocl(writer, call, ocl);
         }
         writer->call_result_objects[call] = !object_result ? 0 : object == BUSTER_CHECK_LOWER_HIDDEN ? BUSTER_TIER0_RESULT_HIDDEN : object + 1;
         // Tier 1 returns a forwarded result into an object of its own and copies it (ir_lower): past the inline copy's
@@ -11017,6 +11059,18 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
     const char* returned = !returns ? NULL : aggregate_result ? check_lower_by_value(writer, result, true) :
                                              check_lower_class(writer, result) == UINT8_MAX ? check_lower_type_feature(types, result) : NULL;
     refused = refused == NULL ? returned : refused;
+    const bool ocl = valid && check_lower_ocl_clobbers(writer, function);
+    uint32_t ocl_general = 0;
+    if (ocl && refused == NULL)
+    {
+        bool compatible = check_lower_ocl_value(types, result, NULL);
+        for (uint32_t r = 0; compatible && r < rest; r += 1)
+        {
+            compatible = members[r] == 0 && check_lower_ocl_value(types, targets[r], &ocl_general);
+        }
+        compatible = compatible && check_lower_ocl_value(types, format, &ocl_general);
+        refused = compatible ? NULL : check_lower_ocl_signature;
+    }
     // A record in a segment's space (#1447), whose fields' loads would take no override (its first argument's pointee).
     refused = refused == NULL && __builtin_expect(writer->segments, 0) && check_lower_segment(types, check_lower_atomic_pointee(writer, node))
                   ? "__builtin_dump_struct of a record in a segment's address space (256, 257 or 258: %gs, %fs or %ss)"
@@ -11034,10 +11088,13 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
         {
             refused = members[r] != 0 ? check_lower_passed_at(writer, unions[r], point) : NULL;
         }
+        uint32_t general = ocl_general;
         for (uint32_t k = 0; refused == NULL && k < line->count; k += 1)
         {
             const CheckLowerDumpOperand* operand = dump->operands + line->first + k;
-            refused = operand->kind == CHECK_LOWER_DUMP_VALUE ? check_lower_dump_passed(writer, operand->promoted) : NULL;
+            const TypeId argument = operand->kind == CHECK_LOWER_DUMP_VALUE ? operand->promoted : BUSTER_TYPE_ULONG;
+            refused = ocl && !check_lower_ocl_value(types, argument, &general) ? check_lower_ocl_signature :
+                      operand->kind == CHECK_LOWER_DUMP_VALUE ? check_lower_dump_passed(writer, operand->promoted) : NULL;
             refused = refused == NULL && operand->kind == CHECK_LOWER_DUMP_VALUE && operand->bit_member == 0 &&
                       check_lower_class(writer, operand->type) >= BUSTER_TYPED_CLASSES ? "__builtin_dump_struct of a field this compiler doesn't load" : refused;
         }
@@ -11079,7 +11136,7 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
             writer->call_counts[call] = arguments;
             writer->call_variadic[call] = variadic;
             writer->call_result_objects[call] = object != BUSTER_CHECK_NONE ? object + 1 : 0;
-            check_lower_call_ocl(writer, call, function);
+            check_lower_call_ocl(writer, call, ocl);
             abi->first[abi->count] = abi->argument_count;
             abi->results[abi->count] = result;
             abi->counts[abi->count] = arguments;
@@ -21691,6 +21748,17 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
     const TypeId* parameter_types = function != 0 ? type_parameters(types, function, &parameters) : NULL;
     const bool variadic = (flags & BUSTER_TYPE_FLAG_VARIADIC) != 0 || (flags & BUSTER_TYPE_FLAG_PROTOTYPE) == 0;
     const char* passed = function != 0 ? check_lower_convention(types, function) : NULL;
+    const bool ocl = function != 0 && check_lower_ocl_clobbers(writer, function);
+    if (ocl && passed == NULL && count <= BUSTER_TIER0_MAX_CALL_ARGUMENTS)
+    {
+        uint32_t general = 0;
+        bool compatible = check_lower_ocl_value(types, result, NULL);
+        for (uint32_t a = 0; compatible && a < count; a += 1)
+        {
+            compatible = check_lower_ocl_value(types, kept->side_argument_types[first + a], &general);
+        }
+        passed = compatible ? NULL : check_lower_ocl_signature;
+    }
     const SymbolId symbol = object != 0 && object < program->object_count ? program->object_symbols[object] : 0;
     if (function == 0 || (object != 0 && symbol == 0))
     {
@@ -21715,7 +21783,7 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
         writer->call_variadic[call] = variadic;
         writer->call_result_objects[call] = 0;
         check_lower_call_noreturn(writer, call, function, flags, object);
-        check_lower_call_ocl(writer, call, function);
+        check_lower_call_ocl(writer, call, ocl);
         abi->first[abi->count] = abi->argument_count;
         abi->results[abi->count] = result;
         abi->counts[abi->count] = count;

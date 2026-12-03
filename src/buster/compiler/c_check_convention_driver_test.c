@@ -35,6 +35,8 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
         "        f(n,2,3,4,5,6,7,8))))))))))))))));\n"
         "}\n"
         "long no_clobbers(long n) { return all_regs(n) + n; }\n"
+        "int __attribute__((intel_ocl_bicc)) mixed(int, int, int, int, long, long, signed char, short);\n"
+        "int mixed_call(void) { return mixed(1, 2, 3, 4, 5, 6, 7, 8); }\n"
         "extern int __attribute__((intel_ocl_bicc)) dump_print(const char *, ...);\n"
         "struct Empty { };\n"
         "long dump(Ocl *unused, long n) {\n"
@@ -63,6 +65,7 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
         "extern Sysv direct, indirect, deep, dump;\n"
         "extern long with_twice(volatile long *);\n"
         "extern long no_clobbers(long);\n"
+        "extern int mixed_call(void);\n"
         "extern long probe(Sysv *, Ocl *, long);\n"
         "extern char probe_end[];\n"
         "static int reached;\n"
@@ -81,6 +84,9 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
         "    return a + 2*b + 3*c + 5*d + 7*e + 11*f + 13*g + 17*h;\n"
         "}\n"
         "long __attribute__((intel_ocl_bicc, no_caller_saved_registers)) all_regs(long n) { return 3*n; }\n"
+        "int __attribute__((intel_ocl_bicc)) mixed(int a, int b, int c, int d, long e, long f, signed char g, short h) {\n"
+        "    return a + b + c + d + e + f + g + h;\n"
+        "}\n"
         "int __attribute__((intel_ocl_bicc)) dump_print(const char *format, ...) {\n"
         "    (void)format;\n"
         "    __asm__ volatile (\"mov $7, %%rbp; mov $8, %%r12; mov $9, %%r13\" ::: \"rbp\", \"r12\", \"r13\");\n"
@@ -126,9 +132,12 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
         "    volatile long values[] = {1, 2, 3, 4, 5, 6, 7, 8};\n"
         "    long f = with_twice(values);\n"
         "    printf(\"%ld %ld %ld %ld %ld %ld %d\\n\", a, b, c, d, e, f, reached);\n"
-        "    return a < 0 || b < 0 || c < 0 || d != 44 || e != 13 || f != 36 || reached != 7;\n"
+        "    return a < 0 || b < 0 || c < 0 || d != 44 || e != 13 || f != 36 || mixed_call() != 36 || reached != 7;\n"
         "}\n";
     static const char wrong_type[] = "void __attribute__((intel_ocl_bicc)) f(void);\nvoid (*p)(void) = f;\n";
+    static const char packed[] =
+        "int __attribute__((intel_ocl_bicc)) f(int, int, int, int, int, int, int, int);\n"
+        "int g(void) { return f(1, 2, 3, 4, 5, 6, 7, 8); }\n";
     char source[512];
     char foreign[512];
     char foreign_object[512];
@@ -205,6 +214,22 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
     else
     {
         check_test_expect(test, false, "AVX-512 OpenCL calls: incompatible pointer fixture written");
+    }
+    const bool packed_written = parse_test_write(source, packed, sizeof(packed) - 1);
+    const int packed_reference = packed_written ? check_test_driver_spawn(reference, &text) : -1;
+    check_test_expect(test, packed_reference == 0, "AVX-512 OpenCL calls: Clang takes the packed 32-bit stack arguments");
+    if (packed_written)
+    {
+        free(text);
+        for (uint32_t p = 0; p < 2; p += 1)
+        {
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-march=x86-64-v4", "-c", source,
+                                  "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+            const int status = check_test_driver_spawn(arguments, &text);
+            check_test_expect(test, status == 1 && text != NULL && strstr(text, "AVX-512 intel_ocl_bicc signatures outside the supported scalar argument placement") != NULL,
+                              "AVX-512 OpenCL calls: Buster diagnoses the unsupported packed argument layout");
+            free(text);
+        }
     }
     unlink(source);
     unlink(foreign);
