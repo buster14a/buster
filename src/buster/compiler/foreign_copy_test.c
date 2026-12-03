@@ -590,12 +590,49 @@ static void foreign_copy_test_marks(ForeignTestTally* tally)
     }
 }
 
+// Two DSOs export the same full-width address. Only the participating DSO owns these aliases,
+// including entry zero and the last entry in a partial vector.
+static void foreign_copy_test_aliases(ForeignTestTally* tally, Arena* arena)
+{
+    const uint64_t saved = arena->length;
+    uint64_t values[] = { UINT64_MAX, 0, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT32_MAX, UINT64_MAX, 1, UINT64_MAX };
+    uint16_t sections[] = { 1, 1, SHN_ABS, SHN_UNDEF, 1, 1, 2, 1, 3 };
+    uint8_t flags[] = { 0, 0, 0, 0, BUSTER_LINK_SYMBOL_TLS, 0, 0, 0, 0 };
+    uint64_t sizes[] = { 3, 10, 11, 12, 13, 14, 9, 15, 5 };
+    const ImportExports exports = {
+        .count = BUSTER_ARRAY_LENGTH(values),
+        .value = values,
+        .section = sections,
+        .flags = flags,
+        .size = sizes,
+    };
+    ForeignLinkCopy copies[] = { { .value = UINT64_MAX, .library = 0 }, { .value = UINT64_MAX, .library = 1 } };
+    uint32_t slots[4] = { 0 };
+    *foreign_link_copy_slot(slots, 3, copies, 0, UINT64_MAX) = 1;
+    *foreign_link_copy_slot(slots, 3, copies, 1, UINT64_MAX) = 2;
+    uint64_t count = 0;
+    const ForeignLinkCopyRange range = { .min = UINT64_MAX, .max = UINT64_MAX };
+    const bool fits = foreign_link_copy_aliases(&exports, 1, range, copies, slots, 3, arena, &count);
+    const ForeignLinkCopyAlias* alias = copies[1].aliases;
+    static const uint32_t expected[] = { 0, 6, 8 };
+    bool ordered = fits;
+    for (uint32_t i = 0; ordered && i < BUSTER_ARRAY_LENGTH(expected); i += 1)
+    {
+        ordered = alias != NULL && alias->export == expected[i];
+        alias = ordered ? alias->next : NULL;
+    }
+    foreign_test_expect(tally, ordered && alias == NULL && count == BUSTER_ARRAY_LENGTH(expected) && copies[1].alias_size == 9 && copies[0].aliases == NULL,
+                        "aliases stay in DSO export order with the largest eligible size", 0);
+    arena_pop_to(arena, saved);
+}
+
 static bool foreign_copy_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
 {
     ForeignTestTally tally = {
         .check = "foreign copy relocations",
     };
     foreign_copy_test_marks(&tally);
+    foreign_copy_test_aliases(&tally, arena);
     Runtime runtime;
     const bool found = runtime_import(&runtime) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
     foreign_test_expect(&tally, found, "find system dynamic loader", 0);
