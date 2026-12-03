@@ -683,6 +683,15 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
             // The argument registers of each class the calls take, and the outgoing area: the most stack slots a call's
             // arguments past their classes' registers take (#141).
             const IrCall* call = &function->calls[function->b[node]];
+            for (uint32_t a = 0; call->abi != 0 && a < call->argument_count; a += 1)
+            {
+                const IrPassed* argument = tier1_select_argument_record(function, call, a);
+                const uint8_t reg = argument->location.registers[0];
+                if (argument->location.kind == BUSTER_ABI_LOCATION_REGISTERS && (reg == BUSTER_ABI_R13 || reg == BUSTER_ABI_R14))
+                {
+                    prepared->context_call_registers |= 1u << reg;
+                }
+            }
             prepared->vector_reserved |= tier1_emit_cfg_call_reserved(function, call);
             prepared->upper_named |= vectors && tier1_select_call_wide(function, call);
             Tier1SelectPlaces places = { 0 };
@@ -862,7 +871,7 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
         const Tier1FrameError framed = tier1_frame_requirements(&request, &requirements);
         tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_FRAME, framed);
         error = framed == TIER1_FRAME_OK ? TIER1_EMIT_OK : framed == TIER1_FRAME_CAPACITY ? TIER1_EMIT_MEMORY : framed == TIER1_FRAME_OVERFLOW ? TIER1_EMIT_LIMIT : TIER1_EMIT_FRAME;
-        prepared->reserved_registers = requirements.reserved_registers | (1u << BUSTER_TIER1_SELECT_SCRATCH);
+        prepared->reserved_registers = requirements.reserved_registers | (1u << BUSTER_TIER1_SELECT_SCRATCH) | prepared->context_call_registers;
     }
     const uint32_t registers = options->register_mask & ~prepared->reserved_registers;
     // The xmm registers the floating values take (#141): every one but the class's scratch, or the options' of them.
@@ -1020,7 +1029,7 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
                 // wherever it is (tier1_emit_cfg_aggregate_copy).
                 const Tier1SelectPlace place = argument < arguments ? tier1_select_argument_place(function, called, argument, &places) : (Tier1SelectPlace){ .kind = BUSTER_TIER1_PLACE_GENERAL };
                 const uint8_t kind = place.kind;
-                const bool stacked = kind == BUSTER_TIER1_PLACE_STACK || kind == BUSTER_TIER1_PLACE_AGGREGATE;
+                const bool staged = kind == BUSTER_TIER1_PLACE_STACK || kind == BUSTER_TIER1_PLACE_AGGREGATE || tier1_select_context_place(place);
                 // A register argument's register (tier1_emit_call's destinations), an indirect call's callee's, and a
                 // destination that is a pointer value's rdi (#2820), the use after the callee's.
                 const bool indirect = call && function->op[node] == IR_CALL_INDIRECT;
@@ -1032,8 +1041,8 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
                 if (v != BUSTER_TIER1_CFG_NONE)
                 {
                     use_positions[use_cursors[v]] = base + 2 * node;
-                    use_required[use_cursors[v]] = !stacked;
-                    use_registers[use_cursors[v]] = reg;
+                    use_required[use_cursors[v]] = !staged;
+                    use_registers[use_cursors[v]] = staged ? UINT8_MAX : reg;
                     use_cursors[v] += 1;
                 }
             }
@@ -1676,7 +1685,7 @@ static Tier1EmitError tier1_emit_cfg_frame(const Tier1SelectPlan* plan, const Ti
             .calls = &prepared->call_abi,
             .call_count = prepared->call_count + prepared->asm_count != 0,
             // The callee-saved registers an asm body touches (#1839), which the prologue saves as clang's saves cpuid's rbx.
-            .used_callee_saved = emitted->callee_used | prepared->asm_callee,
+            .used_callee_saved = emitted->callee_used | prepared->asm_callee | prepared->context_call_registers,
             .flags = tier1_emit_cfg_frame_flags(plan->function, options, prepared->call_count + prepared->asm_count != 0),
         };
         const Tier1FrameError framed = tier1_frame_plan(&request, output, scratch, &emitted->frame);
@@ -1888,8 +1897,8 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
     const IrFunction* function = plan->function;
     const Tier1CfgInput* input = &emitted->cfg_input;
     const Tier1Allocation* allocation = &emitted->cfg.allocation;
-    uint32_t sources[BUSTER_ABI_INTEGER_ARGUMENTS];
-    uint32_t destinations[BUSTER_ABI_INTEGER_ARGUMENTS];
+    uint32_t sources[BUSTER_ABI_INTEGER_ARGUMENTS + 2];
+    uint32_t destinations[BUSTER_ABI_INTEGER_ARGUMENTS + 2];
     uint32_t vector_sources[BUSTER_ABI_VECTOR_ARGUMENTS];
     uint32_t vector_destinations[BUSTER_ABI_VECTOR_ARGUMENTS];
     uint32_t count = 0;
@@ -1941,7 +1950,7 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
         const bool vector = place.kind == BUSTER_TIER1_PLACE_VECTOR;
         const uint32_t interval = free ? tier1_cfg_interval_at(&emitted->cfg, v, 0) : BUSTER_TIER1_CFG_NONE;
         const uint32_t fragment = interval != BUSTER_TIER1_CFG_NONE ? allocation->fragment_offsets[interval] : 0;
-        const bool room = general ? count < BUSTER_ABI_INTEGER_ARGUMENTS : vectors < BUSTER_ABI_VECTOR_ARGUMENTS;
+        const bool room = general ? count < BUSTER_ARRAY_LENGTH(sources) : vectors < BUSTER_ABI_VECTOR_ARGUMENTS;
         error = !free || (!general && !vector) || (interval != BUSTER_TIER1_CFG_NONE && allocation->kinds[fragment] == BUSTER_TIER1_ALLOCATE_REGISTER && room) ? error : TIER1_EMIT_ALLOCATION;
         if (free && general && error == TIER1_EMIT_OK && allocation->registers[fragment] != tier1_select_parameter_registers[place.index])
         {
@@ -5008,11 +5017,24 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
                     const Tier1SelectPlace place = argument < arguments ? tier1_select_argument_place(function, called, argument, &places) : (Tier1SelectPlace){ .kind = BUSTER_TIER1_PLACE_GENERAL };
                     const bool stacked = place.kind == BUSTER_TIER1_PLACE_STACK;
                     const bool aggregate = place.kind == BUSTER_TIER1_PLACE_AGGREGATE;
+                    const bool context = tier1_select_context_place(place);
                     argument_registers[argument] = transitions.registers[value];
-                    registered &= stacked || aggregate || tier1_emit_cfg_holds(emitted, value, transitions.registers[value]);
+                    registered &= stacked || aggregate || context || tier1_emit_cfg_holds(emitted, value, transitions.registers[value]);
                     if (stacked && registered && error == TIER1_EMIT_OK)
                     {
                         error = tier1_emit_cfg_stack_argument(emitted, value, use, BUSTER_ABI_SLOT_BYTES * place.index, &buffer);
+                        tier1_emit_mark(&buffer, tier1_origin(TIER1_ORIGIN_MOVE, use), value);
+                    }
+                    if (context && registered && error == TIER1_EMIT_OK)
+                    {
+                        // Context registers are reserved across the body and saved by its frame. Stage their values
+                        // directly from the allocation before the parallel argument moves.
+                        uint8_t source = 0;
+                        bool in_register = false;
+                        const uint8_t destination = tier1_select_parameter_registers[place.index];
+                        error = tier1_emit_cfg_aggregate_address(emitted, value, use, &buffer, &source, &in_register);
+                        error = error != TIER1_EMIT_OK || tier1_emit_append(&buffer, tier1_emit_move(source, destination, 8)) ? error : TIER1_EMIT_MEMORY;
+                        argument_registers[argument] = destination;
                         tier1_emit_mark(&buffer, tier1_origin(TIER1_ORIGIN_MOVE, use), value);
                     }
                     // A by-value aggregate (#789): its bytes from its address now, before the moves, on the stack whole into
