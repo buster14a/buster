@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Typed-stream call metadata at the shared SysV bridge. Include after interpreter_native.c. No IR is built or executed.
+// Typed-stream call metadata at the shared native bridge. Include after interpreter_native.c. No IR is built or executed.
 
 static bool interpreter_typed_native(const InterpreterNativeRequest* request, const Tier0Function* function, uint32_t call, uint32_t first, uint64_t destination, uint32_t result_size, InterpreterValue* result)
 {
     InterpreterNativeRequest native = *request;
     IrPassed places[BUSTER_TIER0_MAX_CALL_ARGUMENTS];
     uint16_t types[BUSTER_TIER0_MAX_CALL_ARGUMENTS];
-    const bool contexts = function->context_call_registers != 0;
+    const bool fixed = function->context_call_registers != 0;
     bool records = result_size != 0 || (function->calls != 0 && function->calls[call].result.callee_pop_slots != 0);
     for (uint32_t a = 0; a < request->argument_count; a += 1)
     {
@@ -16,11 +16,7 @@ static bool interpreter_typed_native(const InterpreterNativeRequest* request, co
         if (function->argument_locations != 0)
         {
             const AbiLocation location = function->argument_locations[first + a];
-            // Fixed context operands need ABI records even when all other operands are scalars. The native bridge
-            // checks whether it can honor the locations and the stack pop before invoking the foreign function.
-            const uint8_t reg = location.registers[0];
-            const bool fixed = contexts && location.kind == BUSTER_ABI_LOCATION_REGISTERS && (reg == BUSTER_ABI_R13 || reg == BUSTER_ABI_R14);
-            records |= location.kind == BUSTER_ABI_LOCATION_IGNORE || fixed;
+            records |= location.kind == BUSTER_ABI_LOCATION_IGNORE || (fixed && interpreter_native_context_register(location) != BUSTER_ABI_REGISTER_NONE);
         }
     }
     bool valid = !records || (function->calls != 0 && (request->argument_count == 0 || function->argument_locations != 0));

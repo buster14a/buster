@@ -762,6 +762,92 @@ static void interpreter_native_test_host_files(InterpreterNativeTestTally* tally
                                    "a static executable binds no C library name its table doesn't give");
 }
 
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_contexts(void)
+{
+    __asm__("movq %r13, %rax; leaq (%rax,%r14,2), %rax; addq %rdi, %rax; retq");
+}
+
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_async(void)
+{
+    __asm__("movq 8(%rsp), %rax; addq 16(%rsp), %rax; addq %r14, %rax; movq $11, %r13; movq $12, %r14; retq $24");
+}
+
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_minimal(void)
+{
+    __asm__("movq $11, %r13; movq $12, %r14; movq $37, %rax; retq $8");
+}
+
+static void interpreter_native_test_swift(InterpreterNativeTestTally* tally)
+{
+    const uint16_t types[] = { IR_I64, IR_I64, IR_I64, IR_I64, IR_I64, IR_I64, IR_I64, IR_I64, IR_I64 };
+    const InterpreterValue arguments[] = { { .low = 11 }, { .low = 42 }, { .low = 5 }, { 0 }, { 0 }, { 0 }, { 0 }, { .low = 19 }, { .low = 28 } };
+    AbiLocation locations[BUSTER_ARRAY_LENGTH(types)] = {
+        { .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { BUSTER_ABI_R13, BUSTER_ABI_REGISTER_NONE } },
+        { .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { BUSTER_ABI_R14, BUSTER_ABI_REGISTER_NONE } },
+        { .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE } },
+    };
+    IrPassed passed[BUSTER_ARRAY_LENGTH(types)] = { { .location = locations[0] }, { .location = locations[1] }, { .location = locations[2] } };
+    AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .registers = { BUSTER_ABI_RAX, BUSTER_ABI_REGISTER_NONE }, .part_bytes = 8 },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2,
+    };
+    InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_contexts };
+    InterpreterNativeRequest request = {
+        .binding = &binding, .types = types, .arguments = arguments, .argument_count = 3,
+        .named_count = 3, .result_type = IR_I64, .abi = &abi, .passed = passed,
+    };
+    InterpreterValue result = { 0 };
+    const Tier0Function typed = {
+        .calls = &abi, .argument_locations = locations, .context_call_registers = (1u << BUSTER_ABI_R13) | (1u << BUSTER_ABI_R14),
+    };
+    InterpreterNativeRequest typed_request = request;
+    typed_request.abi = NULL;
+    typed_request.passed = NULL;
+    bool ok = interpreter_native_invoke(&request, &result);
+    interpreter_native_test_expect(tally, ok && result.low == 100, "native Swift ABI records pass r13 and r14 independently of rdi");
+    ok = interpreter_typed_native(&typed_request, &typed, 0, 0, 0, 0, &result);
+    interpreter_native_test_expect(tally, ok && result.low == 100, "typed calls retain scalar fixed-register ABI records");
+
+    passed[0].location.registers[0] = BUSTER_ABI_R14;
+    ok = interpreter_native_invoke(&request, &result);
+    interpreter_native_test_expect(tally, !ok, "a native call cannot write the same context register twice");
+    locations[0].registers[0] = BUSTER_ABI_R14;
+    for (uint32_t a = 0; a < BUSTER_ABI_INTEGER_ARGUMENTS; a += 1)
+    {
+        locations[a + 1] = (AbiLocation){ .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { abi_integer_arguments[a], BUSTER_ABI_REGISTER_NONE } };
+    }
+    locations[7] = (AbiLocation){ .kind = BUSTER_ABI_LOCATION_STACK, .stack_offset = 0 };
+    locations[8] = (AbiLocation){ .kind = BUSTER_ABI_LOCATION_STACK, .stack_offset = 8 };
+    for (uint32_t a = 0; a < BUSTER_ARRAY_LENGTH(passed); a += 1)
+    {
+        passed[a].location = locations[a];
+    }
+    abi.integer_registers = BUSTER_ABI_INTEGER_ARGUMENTS;
+    request.argument_count = BUSTER_ARRAY_LENGTH(types);
+    request.named_count = request.argument_count;
+    typed_request.argument_count = request.argument_count;
+    typed_request.named_count = request.named_count;
+    binding.address = (void*)interpreter_native_test_swift_async;
+    abi.stack_bytes = 16;
+    abi.result.callee_pop_slots = 3;
+    ok = interpreter_native_invoke(&request, &result);
+    interpreter_native_test_expect(tally, ok && result.low == 58, "native Swift async calls transport a context and two callee-popped stack slots");
+    ok = interpreter_typed_native(&typed_request, &typed, 0, 0, 0, 0, &result);
+    interpreter_native_test_expect(tally, ok && result.low == 58, "typed Swift async calls retain the native callee-pop ABI records");
+    abi.result.callee_pop_slots = 2;
+    ok = interpreter_native_invoke(&request, &result);
+    interpreter_native_test_expect(tally, !ok, "malformed Swift async stack padding is rejected before the native invocation");
+
+    binding.address = (void*)interpreter_native_test_swift_minimal;
+    abi.stack_bytes = 0;
+    abi.integer_registers = 0;
+    abi.result.callee_pop_slots = 1;
+    typed_request.argument_count = 0;
+    typed_request.named_count = 0;
+    ok = interpreter_typed_native(&typed_request, &typed, 0, 0, 0, 0, &result);
+    interpreter_native_test_expect(tally, ok && result.low == 37, "a typed no-argument Swift async call still leaves space for the callee pop");
+}
+
 static void interpreter_native_test_rejections(InterpreterNativeTestTally* tally)
 {
     const InterpreterNativeBinding binding = {
@@ -836,6 +922,7 @@ static __attribute__((unused)) int run_interpreter_native_tests(int argc, char**
     interpreter_native_test_allocations(&tally);
     interpreter_native_test_copy_definedness(&tally);
     interpreter_native_test_rejections(&tally);
+    interpreter_native_test_swift(&tally);
     interpreter_native_test_host_state(&tally);
     interpreter_native_test_host_files(&tally);
     printf("interpreter-native: %" PRIu64 " checks, %" PRIu64 " failures\n", tally.checks, tally.failures);

@@ -2131,6 +2131,10 @@ updated value into r12. The caller copies that value back through the
 original pointer before restoring live registers. An explicitly over-aligned
 error parameter still needs its own parameter object layout.
 
+The interpreter's native bridge places Swift context arguments in their
+recorded registers and restores the host registers and stack after scalar
+Swift asynchronous calls.
+
 Scalar `swiftasynccall` definitions and ordinary calls share the scalar
 argument locations and fixed-context placements. The callee pops the stack
 argument area padded so its size plus the return address is a multiple of 16.
