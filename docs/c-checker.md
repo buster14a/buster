@@ -12948,8 +12948,10 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   enable_if that doesn't admit the call, in source order, is "no matching
   function for call to 'f'" at the callee, highlighting the declaration the
   call found. The note "candidate disabled: M" points to that declaration's
-  name and underlines the condition where it was written. When the call is
-  admitted, the diagnose_if conditions that hold are given at the call's `)`.
+  name and underlines the condition where it was written. Independent
+  diagnose_if conditions are given at lookup. The call checks enable_if once
+  it has read the arguments, then gives the dependent diagnose_if conditions
+  that hold at its `)` even when enable_if rejected it.
 - **Overloadable functions** (`c_check_overload.c`). An overloadable
   function's conditions take part in its overload resolution, as clang's do:
   - *Viability.* After a candidate's argument count and conversions, its
