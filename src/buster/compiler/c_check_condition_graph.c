@@ -61,10 +61,10 @@ static const CheckOverloadResult* check_condition_selected(const CheckStream* st
 
 // The conditions of call `node`'s callee, where it names a function with a list: an enable_if that doesn't hold, the first
 // in source order, is "no matching function" at the callee's name, one the callee's declaration inherits reading its
-// parameters as unknown (#2464, check_condition_disabled); else the diagnose_if conditions that need the arguments and hold
-// are diagnosed at the call's `)`. An overload call's callee is its selected candidate, whose enable_ifs overload
-// resolution has checked (c_check_overload.c): its diagnose_ifs that name no parameter are diagnosed here too, at the
-// callee's name, as clang's use of the selected function gives them.
+// parameters as unknown (#2464, check_condition_disabled). It is checked once the arguments are read. The call still
+// diagnoses the diagnose_if conditions that need the arguments and hold at its `)`. An overload call's callee is its
+// selected candidate, whose enable_ifs overload resolution has checked (c_check_overload.c). Its diagnose_ifs that name
+// no parameter are diagnosed here too, at the callee's name, as clang's use of the selected function gives them.
 static void check_input_condition_call(CheckInputReader* reader, const CheckStream* stream, TypeTable* types, uint32_t node)
 {
     const CheckInput* input = reader->output;
@@ -91,14 +91,21 @@ static void check_input_condition_call(CheckInputReader* reader, const CheckStre
     }
     const uint32_t disabled = holds != NULL && selected == NULL ?
                               check_condition_disabled(types, &table, entry, bound, bound_count, graph->extensions, node, values) : BUSTER_CHECK_NONE;
+    const uint32_t open = graph->tokens[node];
+    const uint32_t close = open < count && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN ? parser->tree.parents[open] : open;
     if (disabled != BUSTER_CHECK_NONE)
     {
         const uint32_t before = reader->output->report_count;
         check_input_report(reader, name, CHECK_INPUT_ENABLE_IF_CALL);
         if (reader->output->report_count > before)
         {
-            reader->output->reports[before].note_token = declaration;
-            reader->output->reports[before].detail = input->conditions[disabled].message + 1;
+            const CheckCondition* condition = input->conditions + disabled;
+            CheckInputReport* report = reader->output->reports + before;
+            report->note_token = declaration;
+            report->detail = condition->message + 1;
+            report->attribute_argument_range = (CheckInputTokenRange){ condition->first, condition->end };
+            report->condition_declaration_range = (CheckInputTokenRange){ entry->first, entry->end };
+            report->completion = close < count ? close : 0;
         }
     }
     // An overload call's selected candidate's diagnose_ifs that name no parameter, at the callee's name.
@@ -114,7 +121,7 @@ static void check_input_condition_call(CheckInputReader* reader, const CheckStre
         check_condition_diagnose(reader, entry, name, holds);
     }
     any = false;
-    for (uint32_t i = 0; holds != NULL && disabled == BUSTER_CHECK_NONE && i < entry->count; i += 1)
+    for (uint32_t i = 0; holds != NULL && i < entry->count; i += 1)
     {
         const CheckCondition* condition = input->conditions + entry->conditions[i];
         bool known = false;
@@ -122,8 +129,6 @@ static void check_input_condition_call(CheckInputReader* reader, const CheckStre
                    check_condition_run(types, condition, bound, bound_count, graph->extensions, node, values, &known);
         any |= holds[i];
     }
-    const uint32_t open = graph->tokens[node];
-    const uint32_t close = open < count && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN ? parser->tree.parents[open] : open;
     if (any && close < count)
     {
         check_condition_diagnose(reader, entry, close, holds);

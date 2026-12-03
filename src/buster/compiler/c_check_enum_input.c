@@ -761,7 +761,7 @@ static bool check_input_enum_complete(CheckInputReader* reader, CheckTagFrame* f
     TypeId late_installed = 0;
     // The subject pass already published the late mode's vector deprecation.
     const TypeId late_checked = late_mode != NULL ?
-                                check_input_attribute_mode_with_warning(reader, frame->attributes, late_mode, frame->type, &late_installed, NULL, false) : 0;
+                                check_input_attribute_mode_with_warning(reader, frame->attributes, late_mode, frame->type, 0, &late_installed, NULL, false) : 0;
     uint8_t late_alignment = 0;
     const TypeId late_stand_in = late_mode != NULL && late_checked == 0 && late_installed != frame->type ?
                                  check_input_mode_enum_integer(reader->types, late_installed, &late_alignment) : 0;

@@ -5,13 +5,97 @@
 // 23 compiles ms_abi, vectorcall, regcall and preserve_none on x86-64 Linux with argument registers of their own,
 // swiftcall and swiftasynccall with Swift's lowering, swifterror's register and swifttailcc's frame (#1447), and
 // preserve_most, preserve_all and intel_ocl_bicc with System V's arguments but more registers kept by the callee; the
-// backend compiles System V's, and preserve_most's, preserve_all's and intel_ocl_bicc's definitions with Tier 0's
-// preserving frame (#1447). So -c must refuse, by both paths and naming the convention, a definition and a call of each of
-// the first six, directly and through a pointer, where clang compiles every one of them; a definition of a preserve_most,
+// backend compiles System V's, synchronous Swift scalar signatures, and preserve_most's, preserve_all's and
+// intel_ocl_bicc's definitions with Tier 0's preserving frame (#1447). So -c must refuse, by both paths and naming the
+// convention, a definition and a call of each remaining unsupported convention where clang compiles it. A preserve_most,
 // preserve_all or intel_ocl_bicc function must compile, and so must a call of one, which keeps whatever a System V caller
 // expects, and run: the callees built by clang, the callers by each path, values live across the calls, as clang's build
 // of both runs; and an intel_ocl_bicc call on an AVX-512 target, whose callee keeps fewer general registers, is refused. The preserving frames
 // themselves are check_test_driver_preserving_frames'. Include after c_check_common_driver_test.c.
+
+static void check_test_driver_swift_scalars(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    char source[PATH_MAX];
+    if (!check_test_fixture_path(source, sizeof(source), "calling-convention/swift-scalar.c"))
+    {
+        check_test_expect(test, false, "Swift scalar fixture path fits");
+        return;
+    }
+    char objects[2][3][512];
+    char program[512];
+    snprintf(program, sizeof(program), "%s/swift-scalar", directory);
+    bool compiled = true;
+    for (uint32_t role = 0; role < 2; role += 1)
+    {
+        // Compile the caller and callee independently, on Clang and both Buster paths. Their entire diagnostic output
+        // must agree. Splitting the units also exercises the indirect calls without devirtualization.
+        char* text = NULL;
+        snprintf(objects[role][0], sizeof(objects[role][0]), "%s/swift-scalar-%u-clang.o", directory, role);
+        char* reference[] = { (char*)clang, "-std=gnu23", "-Wall", "-O0", "-c", source, "-o", objects[role][0], role == 0 ? "-DCALLER" : NULL, NULL };
+        const int clang_status = check_test_driver_spawn(reference, &text);
+        const bool clang_quiet = clang_status == 0 && text != NULL && text[0] == 0;
+        check_test_expect(test, clang_quiet, role == 0 ? "Clang compiles the Swift scalar caller without diagnostics" : "Clang compiles the Swift scalar callee without diagnostics");
+        compiled &= clang_quiet;
+        for (uint32_t compiler = 1; compiler < 3; compiler += 1)
+        {
+            snprintf(objects[role][compiler], sizeof(objects[role][compiler]), "%s/swift-scalar-%u-%u.o", directory, role, compiler);
+            char* arguments[] = { (char*)executable, "-std=gnu23", "-Wall", "-c", source, "-o", objects[role][compiler], NULL, NULL, NULL };
+            uint32_t option = 7;
+            if (role == 0)
+            {
+                arguments[option++] = "-DCALLER";
+            }
+            if (compiler == 2)
+            {
+                arguments[option] = "--scalar";
+            }
+            char* ours = NULL;
+            const int status = check_test_driver_spawn(arguments, &ours);
+            const bool same = clang_quiet && status == clang_status && ours != NULL && strcmp(ours, text) == 0;
+            char description[1024];
+            snprintf(description, sizeof(description), "Swift scalar %s diagnostics agree by the %s path (status %d: %s)", role == 0 ? "caller" : "callee",
+                     compiler == 1 ? "vector" : "scalar", status, ours != NULL ? ours : "");
+            check_test_expect(test, same, description);
+            compiled &= same;
+            free(ours);
+        }
+        free(text);
+    }
+    // Both mixed directions and the Clang reference run. An all-Buster executable could agree with itself on a
+    // misplaced register or stack slot, so the mixed runs are the ABI check.
+    for (uint32_t caller = 0; compiled && caller < 3; caller += 1)
+    {
+        for (uint32_t callee = 0; callee < 3; callee += 1)
+        {
+            if (caller != 0 && callee != 0)
+            {
+                continue;
+            }
+            char* text = NULL;
+            char* link[] = { (char*)clang, objects[0][caller], objects[1][callee], "-o", program, NULL };
+            const int linked = check_test_driver_spawn(link, &text);
+            free(text);
+            char* run[] = { program, NULL };
+            const int status = linked == 0 ? check_test_driver_spawn(run, &text) : -1;
+            static const char* const names[] = { "Clang", "Buster vector", "Buster scalar" };
+            char description[256];
+            snprintf(description, sizeof(description), "Swift scalar ABI runs with a %s caller and a %s callee (status %d)", names[caller], names[callee], status);
+            check_test_expect(test, status == 0, description);
+            if (linked == 0)
+            {
+                free(text);
+            }
+        }
+    }
+    unlink(program);
+    for (uint32_t role = 0; role < 2; role += 1)
+    {
+        for (uint32_t compiler = 0; compiler < 3; compiler += 1)
+        {
+            unlink(objects[role][compiler]);
+        }
+    }
+}
 
 static void check_test_driver_conventions(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
@@ -21,10 +105,11 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     char object[512];
     snprintf(path, sizeof(path), "%s/convention.c", directory);
     snprintf(object, sizeof(object), "%s/convention.o", directory);
+    check_test_driver_swift_scalars(test, clang, executable, directory);
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(conventions); c += 1)
     {
         // The definition, a direct call and a call through a pointer, each a unit of its own.
-        const bool callable = c >= 6;
+        const bool callable = c == 4 || c >= 6;
         char sources[3][512];
         snprintf(sources[0], sizeof(sources[0]), "int __attribute__((%s)) f(int x, long y) { return x - (int)y; }\n", conventions[c]);
         snprintf(sources[1], sizeof(sources[1]), "int __attribute__((%s)) f(int x, long y);\nint g(int n) { return f(n, 2) + n; }\n", conventions[c]);
@@ -53,6 +138,30 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
                 check_test_expect(test, refused ? status == 1 && named : status == 0 && !named, description);
                 free(text);
             }
+        }
+    }
+    static const char* const swift_refusals[] = {
+        "struct pair { float x, y; };\n__attribute__((swiftcall)) struct pair f(float x) { return (struct pair){ x, x + 1 }; }\n",
+        "struct pair { float x, y; };\n__attribute__((swiftcall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
+        "__attribute__((swiftcall)) long f(void *__attribute__((swift_context)) c) { return *(long *)c; }\n",
+        "__attribute__((swiftcall)) void f(void *__attribute__((swift_context)), void **__attribute__((swift_error_result)));\n"
+        "void g(void *c, void **e) { f(c, e); }\n",
+    };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(swift_refusals); c += 1)
+    {
+        const bool written = parse_test_write(path, swift_refusals[c], strlen(swift_refusals[c]));
+        char* text = NULL;
+        char* reference[] = { (char*)clang, "-std=gnu17", "-Wall", "-c", path, "-o", object, NULL };
+        const int clang_status = written ? check_test_driver_spawn(reference, &text) : -1;
+        check_test_expect(test, clang_status == 0 && text != NULL && text[0] == 0, "Clang compiles a Swift signature needing different ABI locations");
+        free(text);
+        for (uint32_t p = 0; written && p < 2; p += 1)
+        {
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-Wall", "-c", path, "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+            const int status = check_test_driver_spawn(arguments, &text);
+            check_test_expect(test, status == 1 && text != NULL && strstr(text, "unsupported: functions of the swiftcall calling convention") != NULL,
+                              "a Swift signature needing different ABI locations is refused by name");
+            free(text);
         }
     }
     // preserve_most's and preserve_all's callees by clang, called by each path's code with values live across the calls.
