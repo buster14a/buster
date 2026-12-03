@@ -272,7 +272,7 @@ static uint32_t emitted_tier0_preserved(const Tier0Code* code)
 static uint64_t emitted_tier0_frame_room(const Tier0Code* code)
 {
     return 31 + 18 * (uint64_t)code->tail_count + (code->frame_eh_return ? 4 + 2 * (uint64_t)code->tail_count : 0) + 2 +
-           3 * (uint64_t)emitted_tier0_preserved(code) + (code->frame_interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 2 : 0);
+           3 * (uint64_t)emitted_tier0_preserved(code) + (code->frame_interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 2 : 0) + code->ocl_cfa_count;
 }
 
 // An interrupt service routine's frame with an error code (#147, Tier0Code.frame_interrupt), its `count` rows (room for
@@ -475,6 +475,34 @@ static uint32_t emitted_tier0_probe_rows(const Tier0Code* code, EmissionFrameRow
     return loop && count + 2 > room ? UINT32_MAX : result;
 }
 
+// Merge the CFA changes around AVX-512 OpenCL calls with the fixed and optional frame rows. Both streams are in
+// instruction order, including for functions with tail calls, so each row is moved at most once.
+static uint32_t emitted_tier0_ocl_rows(const Tier0Code* code, EmissionFrameRow* rows, uint32_t count, bool error_code)
+{
+    uint32_t ocl = code->ocl_cfa_count;
+    const uint32_t total = count + ocl;
+    for (uint32_t at = total; ocl != 0; at -= 1)
+    {
+        const uint32_t boundary = code->ocl_cfa_boundaries[ocl - 1];
+        if (count != 0 && rows[count - 1].offset > boundary)
+        {
+            rows[at - 1] = rows[--count];
+        }
+        else
+        {
+            ocl -= 1;
+            const uint8_t reg = (ocl & 1) != 0 ? X86_REGISTER_RBP : code->ocl_cfa_register;
+            rows[at - 1] = (EmissionFrameRow){
+                .offset = boundary,
+                .value = error_code ? 24 : 16,
+                .reg = emission_x86_registers[reg],
+                .kind = EMISSION_FRAME_CFA,
+            };
+        }
+    }
+    return total;
+}
+
 // Whether a Tier 0 body's unwind descriptor can be its frame's fixed shape at its final offsets, with no frame events
 // (EmittedCode.frame_direct): pushes, a reservation, a frame pointer and a realignment, each transition the end of its
 // prologue's or epilogue's record (unwind_tier0_frame_tails), and none of what emitted_from_tier0 adds rows to that
@@ -483,7 +511,7 @@ static uint32_t emitted_tier0_probe_rows(const Tier0Code* code, EmissionFrameRow
 // 0's frames are never open (Tier 1's are).
 static __attribute__((unused)) bool emitted_tier0_frame_direct(const Tier0Code* code)
 {
-    return !emitted_tier0_probe_loop(code) && emitted_tier0_preserved(code) == 0 && code->tail_count == 0;
+    return !emitted_tier0_probe_loop(code) && emitted_tier0_preserved(code) == 0 && code->tail_count == 0 && code->ocl_cfa_count == 0;
 }
 
 // Tier 0's code as the emission takes it: its records, columns, references and labels as they are; with `sources` its
@@ -552,10 +580,15 @@ static EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool s
         const uint32_t kept = emitted_tier0_preserved(code);
         result.frame_status = kept == 0 || count + 3 * (uint64_t)kept <= room ? result.frame_status : EMITTED_FRAME_UNDESCRIBED;
         count = kept != 0 && result.frame_status == EMITTED_FRAME_DESCRIBED ? emitted_tier0_preserve_rows(code, rows, count) : count;
-        // An interrupt service routine's with an error code (#147), whose CFA is 8 bytes further up, last.
+        // An interrupt service routine's with an error code (#147), whose CFA is 8 bytes further up.
         const bool error_code = code->frame_interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE;
         result.frame_status = !error_code || count + 2 <= room ? result.frame_status : EMITTED_FRAME_UNDESCRIBED;
         count = error_code && result.frame_status == EMITTED_FRAME_DESCRIBED ? emitted_tier0_interrupt_rows(code, rows, count) : count;
+        result.frame_status = count + (uint64_t)code->ocl_cfa_count <= room ? result.frame_status : EMITTED_FRAME_UNDESCRIBED;
+        if (code->ocl_cfa_count != 0 && result.frame_status == EMITTED_FRAME_DESCRIBED)
+        {
+            count = emitted_tier0_ocl_rows(code, rows, count, error_code);
+        }
         result.entry_error_code = error_code;
         if (code->frame_swift_async && result.frame_status == EMITTED_FRAME_DESCRIBED)
         {

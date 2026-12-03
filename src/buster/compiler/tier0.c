@@ -664,6 +664,9 @@ struct Tier0Function
     const uint32_t* call_first;
     const uint32_t* call_argument_counts;
     const uint8_t* call_variadic;
+    // Optional row per call: 0 or the one-based index of an AVX-512 intel_ocl_bicc call that can clobber rbp, r12 and r13.
+    const uint32_t* call_avx512_ocl;
+    uint32_t call_avx512_ocl_count;
     const AbiCall* calls;
     const AbiLocation* argument_locations;
     const uint8_t* argument_classes;
@@ -1002,6 +1005,10 @@ struct Tier0Code
     uint32_t asm_label_count;
     uint32_t* tail_records;
     uint32_t tail_count;
+    // Two ordered instruction boundaries per AVX-512 OpenCL call that temporarily changes the CFA register.
+    uint32_t* ocl_cfa_boundaries;
+    uint32_t ocl_cfa_count;
+    uint8_t ocl_cfa_register;
     uint32_t deferred;
     uint32_t deep;
     uint32_t frame_saved;
@@ -1197,6 +1204,7 @@ static int32_t tier0_returns_twice_depths(const Tier0Function* function, int32_t
 #define BUSTER_TIER0_CALLEE_SAVED 6
 #define BUSTER_TIER0_SAVED_R12 2
 #define BUSTER_TIER0_SAVED_R15 5
+#define BUSTER_TIER0_OCL_SAVE_BYTES 24
 static const uint8_t tier0_callee_saved[BUSTER_TIER0_CALLEE_SAVED] = {
     X86_REGISTER_RBX,
     X86_REGISTER_RBP,
@@ -1964,6 +1972,17 @@ static bool tier0_tail_call_valid(const Tier0Function* function, uint32_t c)
            (!eh || (function->call_targets[c] == 0 && offset && function->calls[c].stack_bytes == 0));
 }
 
+static bool tier0_call_avx512_ocl(const Tier0Function* function, uint32_t call)
+{
+    return __builtin_expect(function->call_avx512_ocl != 0, 0) && function->call_avx512_ocl[call] != 0;
+}
+
+// The AVX-512 OpenCL convention keeps rbx and r14. Leave r14 available for a Swift async context argument.
+static uint8_t tier0_ocl_cfa_register(const Tier0Function* function)
+{
+    return (function->context_call_registers & (1u << X86_REGISTER_R14)) != 0 ? X86_REGISTER_RBX : X86_REGISTER_R14;
+}
+
 // Call `c`'s locations and its aggregates' metadata (argument_sizes and call_result_objects), so that no emitter reads or
 // writes out of place: every argument where tier0_place_valid has it in the call's stack area, no register two arguments
 // take, and an aggregate of 64 KB at most; a result object an object with room for what the call stores, its hidden
@@ -1992,6 +2011,11 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
     // An asm body's arguments (#1839) are values in the registers its template finds them in: any general register but
     // rsp, and xmm0 to xmm15.
     const bool body = function->call_asm != 0 && function->call_asm[c] != 0;
+    if (tier0_call_avx512_ocl(function, c))
+    {
+        valid = valid && !body && (function->call_tails == 0 || function->call_tails[c] == 0) &&
+                function->call_avx512_ocl[c] <= function->call_avx512_ocl_count;
+    }
     const uint32_t allowed = body ? (0xffffu & ~(1u << X86_REGISTER_RSP)) | BUSTER_TIER0_XMM_ALL :
                                    BUSTER_TIER0_ARGUMENT_REGISTERS | (function->context_call_registers & BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS);
     for (uint32_t a = 0; valid && a < count; a += 1)
@@ -4173,6 +4197,7 @@ struct Tier0Entries
     uint32_t snapshot_words;
     uint32_t snapshot_depths;
     bool snapshot;
+    bool ocl_frame_pointer;
     // The deep entries (tier0_select_deep), 0 in a function without them: each entry's BUSTER_TIER0_DEEP_* flags, and
     // full-width depths before every entry and at count, where the byte columns hold the depths its records are made at.
     uint8_t* deep;
@@ -4463,6 +4488,8 @@ struct Tier0Frame
     uint32_t saved;
     uint32_t pushes;
     uint32_t save_area;
+    uint32_t ocl_area;
+    bool ocl_per_call;
     uint32_t save_slots;
     uint32_t swift_error_area;
     uint32_t fixed_area;
@@ -4998,6 +5025,17 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
         frame->saved |= (frame->clobbers & 1u << tier0_callee_saved[c]) != 0 ? 1u << c : 0;
     }
     frame->saved |= frame->based ? 1u << BUSTER_TIER0_SAVED_R15 : 0;
+    // The unwinder needs the incoming values even if the body otherwise leaves the registers alone. With a frame
+    // pointer, rbp already has a push, and the CFA moves to a register the callee keeps.
+    if (__builtin_expect(function->call_avx512_ocl != 0, 0))
+    {
+        const uint32_t changed = (1u << X86_REGISTER_R12) | (1u << X86_REGISTER_R13) |
+                                 (1u << (frame->pointer ? tier0_ocl_cfa_register(function) : X86_REGISTER_RBP));
+        for (uint32_t c = 0; c < BUSTER_TIER0_CALLEE_SAVED; c += 1)
+        {
+            frame->saved |= (changed & (1u << tier0_callee_saved[c])) != 0 ? 1u << c : 0;
+        }
+    }
     // __builtin_unwind_init's function saves them all (Tier0Function.unwind_init), rbp as the frame pointer where it is one,
     // and so does __builtin_setjmp's (Tier0Function.returns_twice), so that its return restores its caller's registers
     // whatever a longjmp left in them.
@@ -5132,6 +5170,15 @@ static bool tier0_layout_frame(const Tier0Function* function, Tier0Frame* frame,
     uint64_t offset = frame->moves ? (outgoing + 15) & ~UINT64_C(15) : (outgoing + 7) & ~UINT64_C(7);
     bool valid = offset <= INT32_MAX;
     frame->outgoing = valid ? (uint32_t)offset : 0;
+    frame->ocl_area = frame->outgoing;
+    // A returns_twice callee can resume after intervening calls reused the outgoing area or the spills of another call.
+    frame->ocl_per_call = function->returns_twice || function->calls_returns_twice;
+    if (__builtin_expect(function->call_avx512_ocl != 0, 0))
+    {
+        const uint32_t slots = frame->ocl_per_call ? function->call_avx512_ocl_count : 1;
+        offset += (uint64_t)BUSTER_TIER0_OCL_SAVE_BYTES * slots;
+    }
+    valid = valid && offset <= INT32_MAX;
     frame->save_area = valid ? (uint32_t)offset : 0;
     // A function that calls __builtin_setjmp gives each call a save region of its own (tier0_emit_call), so that what a call
     // saved below its arguments is still there when a longjmp resumes after it, whatever calls ran since.
@@ -5469,6 +5516,9 @@ struct Tier0Writer
     int32_t temporaries;
     // The code's asm label column (Tier0Code.asm_label_records), which an asm body's call record fills (#1839).
     uint32_t* asm_labels;
+    const Tier0Frame* ocl_frame;
+    uint32_t* ocl_cfa_boundaries;
+    uint32_t ocl_cfa_count;
 };
 
 static void tier0_put(Tier0Writer* writer, X86Instruction record)
@@ -7195,6 +7245,31 @@ static bool tier0_call_zeroes_upper(const Tier0Function* function, uint32_t call
 
 static void tier0_emit_callee(const Tier0Function* function, uint32_t call, Tier0Writer* writer);
 
+// Keep the frame pointer while the callee owns rbp, so the CFA and the incoming registers remain unwindable.
+// Unlike outgoing arguments, these frame spills also survive dynamic stack allocations and returns_twice reentry.
+static __attribute__((noinline)) void tier0_emit_ocl_save(const Tier0Function* function, uint32_t call, bool restore, Tier0Writer* writer)
+{
+    const Tier0Frame* frame = writer->ocl_frame;
+    const uint32_t slot = frame->ocl_per_call ? function->call_avx512_ocl[call] - 1 : 0;
+    const uint32_t offset = frame->ocl_area + BUSTER_TIER0_OCL_SAVE_BYTES * slot;
+    const uint8_t cfa = frame->pointer ? tier0_ocl_cfa_register(function) : X86_REGISTER_RBP;
+    const uint8_t saved[] = { X86_REGISTER_R12, X86_REGISTER_R13, cfa };
+    if (frame->pointer && restore)
+    {
+        tier0_move(writer, X86_REGISTER_RBP, cfa);
+        writer->ocl_cfa_boundaries[writer->ocl_cfa_count++] = writer->count;
+    }
+    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(saved); r += 1)
+    {
+        tier0_spill(writer, frame, saved[r], offset + 8 * r, restore);
+    }
+    if (frame->pointer && !restore)
+    {
+        tier0_move(writer, cfa, X86_REGISTER_RBP);
+        writer->ocl_cfa_boundaries[writer->ocl_cfa_count++] = writer->count;
+    }
+}
+
 // The call itself: the callee's `call` (a direct one's reference, or through r11), or an asm body's records in its place,
 // each that addresses the operand block (BUSTER_TIER0_ASM_BLOCK) addressing the block's home. A direct asm goto's body
 // (#2351) stops at its exits, and its jumps to its labels go to the labels' entries, the dispatch's BRANCH_TRUEs' targets.
@@ -7216,6 +7291,7 @@ static bool tier0_call_swift_error(const Tier0Function* function, uint32_t call)
 static void tier0_emit_call_record(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame, const Tier0Home* homes, uint32_t i, Tier0Writer* writer)
 {
     const uint32_t call = (uint32_t)function->values[i];
+    const bool ocl = tier0_call_avx512_ocl(function, call);
     const Tier0AsmBody* body = tier0_call_body(function, call);
     if (body != 0)
     {
@@ -7275,6 +7351,10 @@ static void tier0_emit_call_record(const Tier0Function* function, const Tier0Ent
     }
     else
     {
+        if (ocl)
+        {
+            tier0_emit_ocl_save(function, call, false, writer);
+        }
         // A dirty upper state cleared before the callee, which may run legacy SSE code (#3335), after al, but where an
         // argument is live in a ymm or zmm register.
         if (tier0_call_zeroes_upper(function, call))
@@ -7302,6 +7382,10 @@ static void tier0_emit_call_record(const Tier0Function* function, const Tier0Ent
             tier0_spill(writer, frame, X86_REGISTER_R11, error_area, true);
             tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_R12, X86_REGISTER_R11, BUSTER_X86_MEMORY_BASE, 0, 0));
         }
+    }
+    if (ocl)
+    {
+        tier0_emit_ocl_save(function, call, true, writer);
     }
 }
 
@@ -7349,6 +7433,11 @@ static uint32_t tier0_count_call_record(const Tier0Function* function, const Tie
 {
     const uint32_t call = (uint32_t)function->values[i];
     const Tier0AsmBody* body = tier0_call_body(function, call);
+    if (tier0_call_avx512_ocl(function, call))
+    {
+        *references += function->call_targets[call] != 0 ? 1 : 0;
+        return 7u + tier0_call_zeroes_upper(function, call) + (entries->ocl_frame_pointer ? 2 : 0);
+    }
     *references += body == 0 && function->call_targets[call] != 0 ? 1 : 0;
     return body != 0 ? tier0_body_records(entries, body, i) :
                       1u + tier0_call_zeroes_upper(function, call) + (function->calls[call].result.callee_pop_slots != 0) + 4u * tier0_call_swift_error(function, call);
@@ -11177,6 +11266,7 @@ struct Tier0Counts
     uint32_t branches;
     uint32_t references;
     uint32_t choices;
+    uint32_t ocl_cfa_count;
 };
 
 // How many records tier0_emit_deep writes for entry i, with its references and branch counted into `counts`, from what
@@ -12028,6 +12118,7 @@ static inline __attribute__((always_inline)) void tier0_job_measure(Tier0Job* jo
     if (job->error == TIER0_OK)
     {
         Tier0Error error = TIER0_OK;
+        entries->ocl_frame_pointer = function->call_avx512_ocl != 0 && frame->pointer;
         // The calls' entries in the thread's table (tier0_call_memo_find), where the function's calls can take it.
         entries->call_slots = tier0_call_memo_function(function, entries, frame) ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)function->count + 64) : 0;
         Tier0Counts counts = tier0_measure_vector(function, entries, homes, tier0_count_prologue(function, frame, homes, references), frame->memory);
@@ -12056,6 +12147,12 @@ static inline __attribute__((always_inline)) void tier0_job_measure(Tier0Job* jo
                                         function->count))
         {
             error = TIER0_ERROR_MEMORY;
+        }
+        if (error == TIER0_OK && counts.ocl_cfa_count != 0)
+        {
+            code->ocl_cfa_register = tier0_ocl_cfa_register(function);
+            code->ocl_cfa_boundaries = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, counts.ocl_cfa_count);
+            error = code->ocl_cfa_boundaries != 0 ? TIER0_OK : TIER0_ERROR_MEMORY;
         }
         // The asm bodies' labels (#1839): their names now, their records as the bodies' call records are written.
         uint32_t asm_labels = 0;
@@ -12349,6 +12446,10 @@ static __attribute__((noinline, cold)) Tier0Error tier0_mark_branches(const Tier
         for (uint32_t k = 0; k < code->tail_count; k += 1)
         {
             code->tail_records[k] = tier0_points_shift(points, leading, marks, code->tail_records[k], true);
+        }
+        for (uint32_t k = 0; k < code->ocl_cfa_count; k += 1)
+        {
+            code->ocl_cfa_boundaries[k] = tier0_points_shift(points, leading, marks, code->ocl_cfa_boundaries[k], false);
         }
         code->records = records;
         code->count = (uint32_t)total;
@@ -14946,7 +15047,7 @@ static uint32_t tier0_call_floating_arguments(const Tier0Function* function, uin
 }
 
 // Call entry i's entry in the thread's table, made by running the emitter where no call had its key yet:
-// BUSTER_TIER0_CALL_MEMO_NONE where the call has no key (an asm body's, one with a result object or of more than
+// BUSTER_TIER0_CALL_MEMO_NONE where the call has no key (an asm body's, AVX-512 OpenCL, one with a result object or of more than
 // BUSTER_TIER0_CALL_MEMO_ARGUMENTS arguments) or the table no room, and its records are then the emitter's. Its records'
 // count goes to `records`, and its reference to `references`, as tier0_count_deferred's would.
 static uint32_t tier0_call_memo_find(const Tier0Function* function, const Tier0Entries* entries, const Tier0Home* homes, uint32_t i, uint32_t* records,
@@ -14959,7 +15060,7 @@ static uint32_t tier0_call_memo_find(const Tier0Function* function, const Tier0E
     const bool indirect = function->call_targets[call] == 0;
     const bool variadic = function->call_variadic[call] != 0;
     const bool keyed = count <= BUSTER_TIER0_CALL_MEMO_ARGUMENTS && (function->call_asm == 0 || function->call_asm[call] == 0) &&
-                       (function->call_result_objects == 0 || function->call_result_objects[call] == 0);
+                       (function->call_result_objects == 0 || function->call_result_objects[call] == 0) && !tier0_call_avx512_ocl(function, call);
     uint32_t found = BUSTER_TIER0_CALL_MEMO_NONE;
     if (keyed && tier0_call_memo_ready(memo))
     {
@@ -15007,7 +15108,7 @@ static uint32_t tier0_call_memo_find(const Tier0Function* function, const Tier0E
             X86Instruction staged[BUSTER_TIER0_CALL_MEMO_STAGE];
             LinkReference reference;
             memset(&reference, 0, sizeof(reference));
-            Tier0Writer writer = { staged, 0, &reference, 0, 0, 0, 0, 0, 0, false, 0, 0 };
+            Tier0Writer writer = { .records = staged, .references = &reference };
             tier0_emit_call(function, entries, &canonical, homes, i, false, false, false, &writer);
             const uint32_t floating_arguments = tier0_call_floating_arguments(function, call);
             const uint32_t below = entries->depths[i] - (count - floating_arguments) - (indirect ? 1u : 0u);
@@ -15116,6 +15217,11 @@ static inline __attribute__((always_inline)) void tier0_measure_listed(const Tie
         {
             records = deep && entries->deep[i] != 0 ? tier0_count_deep(function, entries, homes, i, counts)
                                                     : tier0_count_deferred(function, entries, i, memory, &counts->references, &counts->branches);
+            if (__builtin_expect(entries->ocl_frame_pointer, 0) && function->kinds[i] == BUSTER_TYPED_CALL &&
+                tier0_call_avx512_ocl(function, (uint32_t)function->values[i]))
+            {
+                counts->ocl_cfa_count += 2;
+            }
         }
         entries->lengths[i] = records;
     }
@@ -15131,7 +15237,7 @@ static inline __attribute__((always_inline)) Tier0Counts tier0_measure_vector_en
     uint32_t* lengths = entries->lengths;
     uint32_t* listed = entries->deferred_entries;
     const Tier0HomeTable table = tier0_home_table(homes, function->local_count);
-    Tier0Counts counts = { 0, 0, 0 };
+    Tier0Counts counts = { 0 };
     const __m512i seven = _mm512_set1_epi64(7);
     const __m512i zero = _mm512_setzero_si512();
     const __m512i is_register = _mm512_set1_epi64((int64_t)(0xffull << (8 * offsetof(Tier0Home, is_register))));
@@ -15245,6 +15351,7 @@ static inline __attribute__((always_inline)) Tier0Counts tier0_measure_vector_en
         counts.branches + branches,
         counts.references + references,
         counts.choices + choices,
+        counts.ocl_cfa_count,
     };
     return all;
 }
@@ -15340,7 +15447,18 @@ static inline __attribute__((always_inline)) void tier0_emit_vector_entries(cons
     int64_t* choice_values = choices->values;
     uint16_t* contexts = choices->contexts;
     const Tier0HomeTable table = tier0_home_table(homes, function->local_count);
-    Tier0Writer writer = { records, 0, links, 0, branch_records, targets, 0, choices, 0, frame->interrupt != 0, frame->temporaries, code->asm_label_records };
+    Tier0Writer writer = {
+        .records = records,
+        .references = links,
+        .branches = branch_records,
+        .targets = targets,
+        .choices = choices,
+        .frame_temporaries = frame->interrupt != 0,
+        .temporaries = frame->temporaries,
+        .asm_labels = code->asm_label_records,
+        .ocl_frame = frame,
+        .ocl_cfa_boundaries = code->ocl_cfa_boundaries,
+    };
     tier0_emit_prologue(function, frame, homes, references, &writer);
     // The body's branches after the prologue's (a probe's loop's, #177).
     uint32_t branches = writer.branch_count;
@@ -15529,6 +15647,7 @@ static inline __attribute__((always_inline)) void tier0_emit_vector_entries(cons
     }
     code->branch_count = branches;
     code->reference_count = writer.reference_count;
+    code->ocl_cfa_count = writer.ocl_cfa_count;
     code->deferred += deferred_count;
     choices->count = requests;
 }
