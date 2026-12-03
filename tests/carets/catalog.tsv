@@ -287,6 +287,10 @@ c23-enum-suffix-recovery-object	c23-enum-suffix-recovery.c	-	-std=gnu17 -c -o /d
 c23-enum-suffix-recovery-extensions	c23-enum-suffix-recovery.c	-	-std=gnu17 -Wc23-extensions -fsyntax-only -ferror-limit=0	suffix list extension warnings precede type-placement and parser diagnostics
 c23-enum-suffix-recovery-limit	c23-enum-suffix-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=2	type placement and parser diagnostics respect the error limit
 c23-enum-suffix-recovery-control	c23-enum-suffix-recovery.c	-	-std=gnu23 -c -o /dev/null -DCORRECT_ENUMS	properly placed enum attributes preserve enumerator binding and object output
+c23-enum-member-recovery	c23-enum-member-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	rejected enum members diagnose type and syntax in order and preserve later members
+c23-enum-member-recovery-object	c23-enum-member-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	rejected enum members keep invalid record layouts and macro notes in object mode
+c23-enum-member-recovery-limit	c23-enum-member-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=3	incomplete-member errors and their notes follow the parser's first error at the brace
+c23-enum-member-recovery-control	c23-enum-member-recovery.c	-	-std=gnu23 -c -o /dev/null -DCORRECT_MEMBERS	a valid enum definition in a record still emits an object
 ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditional, subscript and call operands
 increment-operands-gnu17	ranges-increment-operands.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges including macro notes
 increment-operands-gnu23	ranges-increment-operands.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges under GNU23
