@@ -97,8 +97,12 @@ static void check_input_condition_call(CheckInputReader* reader, const CheckStre
         check_input_report(reader, name, CHECK_INPUT_ENABLE_IF_CALL);
         if (reader->output->report_count > before)
         {
-            reader->output->reports[before].note_token = declaration;
-            reader->output->reports[before].detail = input->conditions[disabled].message + 1;
+            const CheckCondition* condition = input->conditions + disabled;
+            CheckInputReport* report = reader->output->reports + before;
+            report->note_token = declaration;
+            report->detail = condition->message + 1;
+            report->attribute_argument_range = (CheckInputTokenRange){ condition->first, condition->end };
+            report->condition_declaration_range = (CheckInputTokenRange){ entry->first, entry->end };
         }
     }
     // An overload call's selected candidate's diagnose_ifs that name no parameter, at the callee's name.

@@ -329,8 +329,9 @@ typedef enum CheckInputMessage
     // call's `)` (or at the use of a function whose condition no argument decides), its note "from 'diagnose_if' attribute
     // on 'f':" at the attribute (`note_token`), the message's first string token plus one in `detail`, the function's
     // name's token plus one in `subject` and the condition's spelling in `attribute_argument_range`; a call no enable_if
-    // condition admits, "no matching function for call to 'f'" at the callee,
-    // its note "candidate disabled: M" at the function's declaration (`note_token`), M's token plus one in `detail`; and a
+    // condition admits, "no matching function for call to 'f'" at the callee with the candidate declaration's spelling,
+    // its note "candidate disabled: M" at the function's declaration (`note_token`) with the condition's spelling and
+    // M's token plus one in `detail`; and a
     // use of a function with a condition that isn't always true other than a call's, "cannot take address of function 'f'
     // because it has one or more non-tautological enable_if conditions", at the outermost `(` around the name (`value`).
     CHECK_INPUT_DIAGNOSE_IF_ERROR,
@@ -778,7 +779,7 @@ struct CheckInputReport
         uint64_t value;
         // The expression highlighted by a format attribute argument diagnostic.
         CheckInputTokenRange format_argument_range;
-        // The bounded operand of a type attribute, or a diagnose_if note's condition.
+        // The bounded operand of a type attribute, or a diagnose_if or enable_if note's condition.
         CheckInputTokenRange attribute_argument_range;
     };
     // The type a message names (CHECK_INPUT_VECTOR_ELEMENT's), and its typedef specifier's declaration
@@ -792,6 +793,8 @@ struct CheckInputReport
         };
         // The declaration of the referenced parameter when the attribute is on a function declaration.
         CheckInputTokenRange format_parameter_range;
+        // The visible candidate declaration highlighted at a disabled enable_if call.
+        CheckInputTokenRange condition_declaration_range;
     };
     // The note's token and kind (CheckInputNoteKind), or BUSTER_CHECK_NONE and CHECK_INPUT_NOTE_NONE.
     union
@@ -10066,6 +10069,10 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
             }
             frame->group_noderef = frame->group && check_input_noderef_new_attributes(frame->attributes, 0);
             frame->leading_attributes = frame->group && frame->attributes != NULL && frame->attributes->count != 0 ? check_input_spaces_claim(frame->attributes, 0) : 0;
+            if (frame->group && check_input_sugar_list(frame->attributes))
+            {
+                check_input_sugar_mark_chunk(frame->attributes, 0, frame->cursor);
+            }
             while (i < frame->end && parser->tokens.kinds[i] == PARSE_KIND_STAR)
             {
                 const uint32_t token = i;
@@ -10098,8 +10105,12 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 const CheckInputAttribute* nonnull_type = NULL;
                 for (uint32_t a = attribute_first; frame->attributes != NULL && a < frame->attributes->count; a += 1)
                 {
-                    const CheckInputAttribute* attribute = frame->attributes->records + a;
+                    CheckInputAttribute* attribute = frame->attributes->records + a;
                     nonnull_type = attribute->kind == CHECK_ATTRIBUTE_NULLABILITY && attribute->name == C_NAME_NONNULL ? attribute : nonnull_type;
+                    if (attribute->kind == CHECK_ATTRIBUTE_CALLING_CONVENTION)
+                    {
+                        attribute->convention_chunk = token + 1;
+                    }
                 }
                 parts[part_count] = (CheckDeclaratorPart)
                 {
@@ -10187,7 +10198,12 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 }
                 if (chunk_end > suffix)
                 {
+                    const uint32_t first = frame->attributes != NULL ? frame->attributes->count : 0;
                     valid = check_input_read_attributes(reader, &suffix, chunk_end, &frame->attributes);
+                    if (check_input_sugar_list(frame->attributes))
+                    {
+                        check_input_sugar_mark_chunk(frame->attributes, first, function->token + 1);
+                    }
                 }
                 const bool restored = c_bindings_restore(&reader->bindings, frame->binding_mark, suffix > close + 1 ? suffix : close);
                 reader->output->resource |= !restored;
@@ -10907,12 +10923,12 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                     const CheckInputAttributes* specifiers = frame->parameter ? frame->common_attributes : run->common_attributes;
                     if (__builtin_expect(!frame->parameter && (check_input_sugar_list(specifiers) || check_input_sugar_list(frame->attributes)), 0))
                     {
-                        check_input_declarator_sugar(reader, frame, specifiers, parts, reverse, type, true);
+                        check_input_declarator_sugar(reader, frame, specifiers, parts, reverse, i, type, true);
                     }
                     else if (__builtin_expect(reader->padding_sugar && frame->name != BUSTER_CHECK_NONE, 0))
                     {
                         // A unit that clears padding: its declarators' groups over arrays, a parameter's too (#1842's 1b).
-                        check_input_declarator_sugar(reader, frame, NULL, parts, reverse, type, false);
+                        check_input_declarator_sugar(reader, frame, NULL, parts, reverse, i, type, false);
                     }
                     else if (__builtin_expect(reader->output->sugar_entries != 0 && !frame->parameter && frame->name != BUSTER_CHECK_NONE, 0))
                     {
@@ -14636,7 +14652,11 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             // ones its previous declaration has.
             if (valid && reader->condition_attributes && function && !is_typedef)
             {
-                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration, attribute_completion);
+                // A comma declarator starts at the shared specifiers. The range excludes its delimiter, except that
+                // a definition includes its matched body.
+                const uint32_t close = kind == PARSE_KIND_L_BRACE ? parser->tree.parents[i] : BUSTER_CHECK_NONE;
+                const CheckInputTokenRange spelling = { declaration_group, close > i && close < count ? close + 1 : attribute_completion };
+                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration, attribute_completion, spelling);
             }
             // The type tags' rules and tags (#1447, c_check_type_safety_input.c), its own or its previous declaration's.
             if (valid && reader->type_tag_attributes && !is_typedef)

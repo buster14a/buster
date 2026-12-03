@@ -7243,7 +7243,7 @@ static void type_print_step(TypePrinter* printer, TypePrintFrame frame)
         {
             type_print_text(printer, " __attribute__((noreturn))");
         }
-        if (abi != TYPE_FUNCTION_ABI_NO_CALLER_SAVED && type_function_keeps_registers(table, frame.type))
+        if ((abi != TYPE_FUNCTION_ABI_NO_CALLER_SAVED || inside) && type_function_keeps_registers(table, frame.type))
         {
             type_print_text(printer, " __attribute__((no_caller_saved_registers))");
         }
