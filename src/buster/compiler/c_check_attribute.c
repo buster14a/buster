@@ -405,6 +405,8 @@ struct CheckInputAttribute
     // applied it to its pointer or its group's type, which the declarator's whole type then doesn't take (#1447).
     uint8_t space;
     bool space_applied;
+    // The declarator chunk owning this convention, its first token plus one. Zero for redistributed conventions.
+    uint32_t convention_chunk;
 };
 
 // An availability attribute's arguments as clang's parser reads them (#1447, check_input_availability_parse): its platform's

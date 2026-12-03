@@ -9995,6 +9995,10 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
             }
             frame->group_noderef = frame->group && check_input_noderef_new_attributes(frame->attributes, 0);
             frame->leading_attributes = frame->group && frame->attributes != NULL && frame->attributes->count != 0 ? check_input_spaces_claim(frame->attributes, 0) : 0;
+            if (frame->group && check_input_sugar_list(frame->attributes))
+            {
+                check_input_sugar_mark_chunk(frame->attributes, 0, frame->cursor);
+            }
             while (i < frame->end && parser->tokens.kinds[i] == PARSE_KIND_STAR)
             {
                 const uint32_t token = i;
@@ -10027,8 +10031,12 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 const CheckInputAttribute* nonnull_type = NULL;
                 for (uint32_t a = attribute_first; frame->attributes != NULL && a < frame->attributes->count; a += 1)
                 {
-                    const CheckInputAttribute* attribute = frame->attributes->records + a;
+                    CheckInputAttribute* attribute = frame->attributes->records + a;
                     nonnull_type = attribute->kind == CHECK_ATTRIBUTE_NULLABILITY && attribute->name == C_NAME_NONNULL ? attribute : nonnull_type;
+                    if (attribute->kind == CHECK_ATTRIBUTE_CALLING_CONVENTION)
+                    {
+                        attribute->convention_chunk = token + 1;
+                    }
                 }
                 parts[part_count] = (CheckDeclaratorPart)
                 {
@@ -10116,7 +10124,12 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 }
                 if (chunk_end > suffix)
                 {
+                    const uint32_t first = frame->attributes != NULL ? frame->attributes->count : 0;
                     valid = check_input_read_attributes(reader, &suffix, chunk_end, &frame->attributes);
+                    if (check_input_sugar_list(frame->attributes))
+                    {
+                        check_input_sugar_mark_chunk(frame->attributes, first, function->token + 1);
+                    }
                 }
                 const bool restored = c_bindings_restore(&reader->bindings, frame->binding_mark, suffix > close + 1 ? suffix : close);
                 reader->output->resource |= !restored;
@@ -10836,12 +10849,12 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                     const CheckInputAttributes* specifiers = frame->parameter ? frame->common_attributes : run->common_attributes;
                     if (__builtin_expect(!frame->parameter && (check_input_sugar_list(specifiers) || check_input_sugar_list(frame->attributes)), 0))
                     {
-                        check_input_declarator_sugar(reader, frame, specifiers, parts, reverse, type, true);
+                        check_input_declarator_sugar(reader, frame, specifiers, parts, reverse, i, type, true);
                     }
                     else if (__builtin_expect(reader->padding_sugar && frame->name != BUSTER_CHECK_NONE, 0))
                     {
                         // A unit that clears padding: its declarators' groups over arrays, a parameter's too (#1842's 1b).
-                        check_input_declarator_sugar(reader, frame, NULL, parts, reverse, type, false);
+                        check_input_declarator_sugar(reader, frame, NULL, parts, reverse, i, type, false);
                     }
                     else if (__builtin_expect(reader->output->sugar_entries != 0 && !frame->parameter && frame->name != BUSTER_CHECK_NONE, 0))
                     {
