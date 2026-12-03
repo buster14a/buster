@@ -621,7 +621,7 @@ static void foreign_copy_test_aliases(ForeignTestTally* tally, Arena* arena)
         ordered = alias != NULL && alias->export == expected[i];
         alias = ordered ? alias->next : NULL;
     }
-    foreign_test_expect(tally, ordered && alias == NULL && count == BUSTER_ARRAY_LENGTH(expected) && copies[1].size == 9 && copies[0].aliases == NULL,
+    foreign_test_expect(tally, ordered && alias == NULL && count == BUSTER_ARRAY_LENGTH(expected) && copies[1].alias_size == 9 && copies[0].aliases == NULL,
                         "aliases stay in DSO export order with the largest eligible size", 0);
     arena_pop_to(arena, saved);
 }

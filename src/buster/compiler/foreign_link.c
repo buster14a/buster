@@ -970,7 +970,7 @@ typedef struct ForeignLinkCopy ForeignLinkCopy;
 struct ForeignLinkCopy
 {
     uint64_t value;
-    uint64_t size;
+    uint64_t alias_size;
     ForeignLinkCopyAlias* aliases;
     uint32_t library;
     SymbolId symbol;
@@ -1029,7 +1029,7 @@ static bool foreign_link_copy_aliases(const ImportExports* exports, uint32_t lib
                 {
                     *alias = (ForeignLinkCopyAlias){ .next = copy->aliases, .export = e };
                     copy->aliases = alias;
-                    copy->size = exports->size[e] > copy->size ? exports->size[e] : copy->size;
+                    copy->alias_size = exports->size[e] > copy->alias_size ? exports->size[e] : copy->alias_size;
                     *capacity += 1;
                 }
             }
@@ -1128,7 +1128,6 @@ static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign*
             {
                 copies[copy_count] = (ForeignLinkCopy){
                     .value = value,
-                    .size = link->symbols.size[symbol],
                     .library = library,
                     .symbol = symbol,
                     .section = exports->section[e],
@@ -1156,10 +1155,11 @@ static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign*
     // the link's imports of them and new symbols for the others.
     for (uint32_t c = 0; result.error == FOREIGN_LINK_ERROR_NONE && c < copy_count; c += 1)
     {
-        ForeignLinkCopy* copy = &copies[c];
+        const ForeignLinkCopy* copy = &copies[c];
         const ForeignLibrary* library = &foreign->libraries[copy->library];
         const ImportExports* exports = &library->library.exports;
-        const AtomId atom = link_add_atom(link, BUSTER_LINK_CLASS_BSS, foreign_link_copy_alignment(foreign, library, copy->value, copy->section), copy->size, 0, 0);
+        const uint64_t size = copy->alias_size > link->symbols.size[copy->symbol] ? copy->alias_size : link->symbols.size[copy->symbol];
+        const AtomId atom = link_add_atom(link, BUSTER_LINK_CLASS_BSS, foreign_link_copy_alignment(foreign, library, copy->value, copy->section), size, 0, 0);
         result.error = atom != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_LINK;
         uint32_t added = 0;
         for (const ForeignLinkCopyAlias* alias = copy->aliases; result.error == FOREIGN_LINK_ERROR_NONE && alias != NULL; alias = alias->next)
