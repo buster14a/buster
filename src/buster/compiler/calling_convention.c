@@ -2109,6 +2109,8 @@ __attribute__((cold, noinline)) static AbiRare abi_vector_llvm(AbiTable* abi, co
     // The result, where LLVM breaks up the value clang returns.
     const bool odd = (count & (count - 1)) != 0;
     const bool held = in_vector || in_memory;
+    // In a general register a 17- to 32-element boolean vector coerces to an integer LLVM legalizes to i32.
+    result.pass |= bits && !held && integer_log2 == 2 ? BUSTER_ABI_PASS_LOW_I32 : 0;
     if ((bits && held) || (narrow && in_memory) || (wide && held) || (i128 && in_memory) || ((x87 || quad) && count > 2))
     {
         abi->results[index] = abi_demoted_result();
@@ -3984,7 +3986,8 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
         // One scalar or vector value, in a register or LLVM's own slot, carries its exact prefix. This includes atomic
         // scalars whose MEMORY class clang leaves to LLVM, and wide vectors in named variadic calls. Ordinary byval
         // slots still copy the union whole. Pairs and split halves keep FIRST and their eightbyte flags.
-        const __mmask16 prefix = transparent & single_value & (in_registers | placed) & (__mmask16)~own_slot & _mm512_cmpgt_epu32_mask(own_bytes, payload);
+        const __mmask16 prefix = transparent & single_value & (in_registers | placed) & (__mmask16)~(own_slot | packed) &
+                                 _mm512_cmpgt_epu32_mask(own_bytes, payload);
         flags = _mm512_mask_mov_epi32(flags, prefix, _mm512_or_si512(payload, _mm512_set1_epi32(BUSTER_ABI_FLAG_PREFIX)));
         flags = _mm512_mask_mov_epi32(flags, separate, _mm512_mask_blend_epi32(packed_high, _mm512_set1_epi32(BUSTER_ABI_FLAG_LOW),
                                                                             _mm512_set1_epi32(BUSTER_ABI_FLAG_HIGH)));

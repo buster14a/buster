@@ -20,6 +20,9 @@ OCL long parts(_Atomic long a,_Atomic long b,_Atomic long c,_Atomic long d,_Atom
     return a+2*b+3*c+5*d+7*e+11*f+13*x+17*l.i+19*l.l+23*h.l+29*h.i+31*z;
 }
 OCL long structs(int a,int b,int c,int d,int e,int f,struct Small s,struct Padded p,int z) { return a+b+c+d+e+f+2*s.a+3*s.b+5*p.i+7*z; }
+OCL long coerced(int a,int b,int c,int d,_BitInt(17) e,Flags32 f,int g) {
+    return a+2*b+3*c+5*d+7*e+11*f[0]+13*f[31]+17*g;
+}
 OCL long variadic(int a,int b,int c,int d,...) {
     __builtin_va_list args;
     __builtin_va_start(args,d);

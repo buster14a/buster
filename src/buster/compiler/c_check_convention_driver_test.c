@@ -363,8 +363,10 @@ static void check_test_driver_ocl_placement(CheckTest* test, const char* clang, 
         "long g(struct Big *p) { return f(*p); }\n",
         "long __attribute__((intel_ocl_bicc)) f(int,int,int,int,...);\n"
         "long g(void) { return f(1,2,3,4,5,6,7,8); }\n",
+        "long __attribute__((intel_ocl_bicc)) f(int,int,int,int,int,...);\n"
+        "long g(void) { return f(1,2,3,4,5,6L,7L,8L); }\n",
     };
-    static const char* const reasons[] = { "intel_ocl_bicc by-value aggregate passed in a register", "intel_ocl_bicc variadic signatures with packed integer arguments" };
+    static const char* const variadic_refusal = "intel_ocl_bicc variadic signatures with packed integer arguments";
     const bool avx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
                         __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl");
     char objects[2][4][512];
@@ -436,7 +438,8 @@ static void check_test_driver_ocl_placement(CheckTest* test, const char* clang, 
             {
                 char* arguments[] = { (char*)executable, "-std=gnu23", (char*)targets[t], "-c", path, "-o", objects[0][0], (char*)options[p], NULL };
                 const int status = check_test_driver_spawn(arguments, &text);
-                check_test_expect(test, reference_status == 0 && status == 1 && text != NULL && strstr(text, reasons[r]) != NULL, reasons[r]);
+                const char* reason = r == 0 ? "intel_ocl_bicc by-value aggregate passed in a register" : variadic_refusal;
+                check_test_expect(test, reference_status == 0 && status == 1 && text != NULL && strstr(text, reason) != NULL, reason);
                 free(text);
             }
         }
