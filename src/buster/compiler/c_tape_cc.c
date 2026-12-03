@@ -339,7 +339,10 @@ static uint8_t* tape_cc_static_bytes(TapeCC* cc, TapeInitTarget* target, uint64_
         else
         {
             target->size = end;
-            section->used = target->offset + end;
+            if (target->offset + end > section->used)
+            {
+                section->used = target->offset + end;
+            }
         }
     }
     return result;
@@ -539,7 +542,7 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
         if (target->is_static)
         {
             const uint8_t* const source = cc->compiled->sections[TAPE_SECTION_STRINGS].bytes + literal.disp;
-            uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + count);
+            uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + copied);
             memcpy(bytes + offset, source, copied);
             // The literal itself isn't used: the strings' section gives its bytes back.
             cc->compiled->sections[TAPE_SECTION_STRINGS].used = (uint64_t)literal.disp;
@@ -953,10 +956,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             const TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = target->base };
             tape_cc_zero(cc, &place, tape_cc_size(cc, type));
         }
-        else
-        {
-            (void)tape_cc_static_bytes(cc, target, tape_cc_size(cc, type));
-        }
+        // Static callers already reserved the complete object. An unsized array grows as the entries are written.
         while (depth != 0 && cc->bail == NULL)
         {
             const uint32_t kind = tape_cc_peek(cc, 0);
@@ -1476,6 +1476,10 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         }
     }
     TapeObjSym* const symbol = compiled->syms + sym;
+    if ((flags & BUSTER_TAPE_ATTR_RODATA) != 0)
+    {
+        symbol->extra_flags |= BUSTER_TAPE_SYM_NAMED_SECTION;
+    }
     if (__builtin_expect((attributes->format | spec->attributes.format | attributes->nonnull | spec->attributes.nonnull) != 0, 0) && is_function && sym != 0)
     {
         tape_cc_call_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format, attributes->nonnull | spec->attributes.nonnull);
@@ -1514,7 +1518,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     }
     if ((flags & BUSTER_TAPE_ATTR_PROTECTED) != 0)
     {
-        symbol->protected_visibility = 1;
+        symbol->extra_flags |= BUSTER_TAPE_SYM_PROTECTED;
     }
     const uint32_t alias = attributes->alias != 0 ? attributes->alias : spec->attributes.alias;
     if (alias != 0)
@@ -1557,6 +1561,32 @@ static bool tape_cc_object_const(const TapeCC* cc, uint32_t type)
     return (element & BUSTER_TAPE_TYPE_DEPTH) == 0 && (element & BUSTER_TAPE_TYPE_CONST) != 0;
 }
 
+// The initialized prefix is all that can contain nonzero bytes. A relocation can give zero bytes an address at link time.
+static void tape_cc_place_zero_static(TapeCompiled* compiled, TapeObjSym* symbol, uint64_t written, uint32_t align,
+                                      uint64_t previous_size, uint32_t previous_align)
+{
+    TapeSectionBytes* const data = compiled->sections + TAPE_SECTION_DATA;
+    const uint8_t* const bytes = data->bytes + symbol->value;
+    // A sparse nonzero initializer often writes just its last element.
+    uint64_t last_word = 0;
+    if (written >= sizeof(last_word))
+    {
+        memcpy(&last_word, bytes + written - sizeof(last_word), sizeof(last_word));
+    }
+    if (symbol->size != 0 && last_word == 0 && symbol->value + symbol->size == data->used &&
+        (written == 0 || (bytes[0] == 0 && memcmp(bytes, bytes + 1u, written - 1u) == 0)))
+    {
+        const uint64_t at = tape_object_try_reserve(compiled, TAPE_SECTION_BSS, symbol->size, align);
+        if (at != UINT64_MAX)
+        {
+            symbol->section = TAPE_SECTION_BSS;
+            symbol->value = at;
+            data->used = previous_size;
+            compiled->section_align[TAPE_SECTION_DATA] = previous_align;
+        }
+    }
+}
+
 // A static object defined: its place in a section, its initializer if `initialized` (the current token is past the `=`).
 static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool is_const, bool initialized, uint32_t wanted_align)
 {
@@ -1594,13 +1624,22 @@ static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool 
                 align = 16;
             }
             const uint32_t section = is_const ? TAPE_SECTION_RODATA : TAPE_SECTION_DATA;
+            const uint64_t previous_size = compiled->sections[section].used;
+            const uint32_t previous_align = compiled->section_align[section];
+            const uint32_t previous_relocs = compiled->reloc_counts[section];
             const uint64_t at = tape_object_reserve(compiled, section, 0, align);
             TapeInitTarget target = { .is_static = true, .movable = is_const, .section = section, .offset = at, .size = 0 };
             uint32_t count = 0;
             if (at != UINT64_MAX)
             {
                 (void)tape_cc_static_bytes(cc, &target, flexible ? 0 : size);
+                if (!is_const)
+                {
+                    // The entire object is reserved. Track just the initializer's writes for the zero test.
+                    target.size = 0;
+                }
                 tape_cc_initializer(cc, &target, type, &count);
+                const uint64_t written = target.size;
                 uint32_t final_type = type;
                 if (flexible)
                 {
@@ -1617,6 +1656,12 @@ static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool 
                 symbol->type = final_type;
                 symbol->flags |= BUSTER_TAPE_SYM_DEFINED;
                 symbol->flags &= (uint8_t)~BUSTER_TAPE_SYM_TENTATIVE;
+                if (target.section == TAPE_SECTION_DATA && (symbol->extra_flags & BUSTER_TAPE_SYM_NAMED_SECTION) == 0 &&
+                    compiled->reloc_counts[section] == previous_relocs &&
+                    cc->bail == NULL && compiled->bail == NULL)
+                {
+                    tape_cc_place_zero_static(compiled, symbol, written, align, previous_size, previous_align);
+                }
             }
         }
     }
@@ -3088,6 +3133,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .sym = sym });
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
+                if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0)
+                {
+                    cc->compiled->syms[sym].extra_flags |= BUSTER_TAPE_SYM_NAMED_SECTION;
+                }
                 tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
                 cc->bindings[name].type = cc->compiled->syms[sym].type;
 #if BUSTER_TAPE_DWARF

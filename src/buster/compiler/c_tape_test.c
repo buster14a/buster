@@ -2586,6 +2586,28 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
         ok = ok && passed;
     }
+    if (started && ok)
+    {
+        static const char source[] =
+            "unsigned char arena[65536] __attribute__((aligned(256))) = {0};\n"
+            "unsigned long allzero[] = { 0, 0, 0 }; int counter = 5; int *address = &counter;\n"
+            "extern unsigned char named[8192] __attribute__((section(\".rodata\"))); unsigned char named[8192] = {0};\n"
+            "unsigned char tail[33] = { [32] = 9 }; union F { double d; unsigned long u; };\n"
+            "union F minus = { .d = -0.0 };\n"
+            "long run(long x) { static unsigned char second[4096] = {0};\n"
+            "  if (((unsigned long)arena & 255) || arena[65535] || second[4095] || named[8191] || address != &counter) return -1;\n"
+            "  arena[65535] = x; second[4095] = x + 1; allzero[2] += x;\n"
+            "  return arena[65535] + second[4095] + allzero[2] + *address + tail[32] + (minus.u >> 63); }\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "zero initialized storage", &size) : NULL;
+        const bool passed = object != NULL && size >= 8192u && size < 65536u && tape_test_call(object, size, "zero initialized storage", 7, 37);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: zero initialized storage was materialized or loaded incorrectly\n");
+        }
+        free(object);
+        ok = ok && passed;
+    }
     if (started)
     {
         ok = tape_test_search(&paths, directory) && ok;
