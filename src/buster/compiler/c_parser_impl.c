@@ -5204,6 +5204,24 @@ static uint32_t parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token,
     return BUSTER_PARSE_NONE;
 }
 
+static void parse_scalar_clear_error(ParseScalar* parser)
+{
+    parser->error_token = BUSTER_PARSE_NONE;
+    parser->error_follow_token = BUSTER_PARSE_NONE;
+    parser->error_follow_paren = BUSTER_PARSE_NONE;
+    parser->error_resumed = false;
+    parser->error_resume_delete = false;
+    parser->error_resume_end = 0;
+    parser->error_resume_begin = 0;
+    parser->error_resume_at = 0;
+    parser->error_resume_closers = 0;
+    parser->error_resume_follow = 0;
+    parser->error_resume_attribute = false;
+    parser->error_resume_statement = false;
+    parser->error_resume_colon = false;
+    parser->error_probe = false;
+}
+
 // Back to file scope, between top-level declarations.
 static void parse_scalar_reset(ParseScalar* parser)
 {
@@ -5242,20 +5260,7 @@ static void parse_scalar_reset(ParseScalar* parser)
     parser->kr_declaration = BUSTER_PARSE_NONE;
     parser->typeless_function = 0;
     parser->kept_count = 0;
-    parser->error_token = BUSTER_PARSE_NONE;
-    parser->error_follow_token = BUSTER_PARSE_NONE;
-    parser->error_follow_paren = BUSTER_PARSE_NONE;
-    parser->error_resumed = false;
-    parser->error_resume_delete = false;
-    parser->error_resume_end = 0;
-    parser->error_resume_begin = 0;
-    parser->error_resume_at = 0;
-    parser->error_resume_closers = 0;
-    parser->error_resume_follow = 0;
-    parser->error_resume_attribute = false;
-    parser->error_resume_statement = false;
-    parser->error_resume_colon = false;
-    parser->error_probe = false;
+    parse_scalar_clear_error(parser);
 }
 
 // A suppress argument group in a GNU or clang-scoped C23 list. Unmatched groups reach this only after a parse error;
@@ -5976,9 +5981,6 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     const bool enum_suffix = parse_scalar_resume_enum_suffix(parser, call != NULL ? call : parser->frames);
     const bool file_enum_suffix = enum_suffix && call == NULL;
     const bool member_enum_suffix = enum_suffix && call != NULL && call->role == PARSE_ROLE_OPEN_STRUCT;
-    // The original parser discarded this whole file-scope record. Direct brace tails in separate records can
-    // recover together, without another parse per record.
-    const bool file_record_enum_suffix = member_enum_suffix && parser->frame_count == 2 && parser->kinds[at] == PARSE_KIND_L_BRACE;
     parse_scalar_resume_block_item(parser);
     const bool resumed = parser->error_resumed && parser->error_resume_end == 0 && parser->frame_count == 1 &&
                          stopped == parser->error_token && stopped > parser->item_begin;
@@ -6003,7 +6005,7 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .note = parser->error_note,
             .fixit_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS && (gnu_closer || rejected_macro_name),
             .resumed = parser->error_resumed,
-            .resume_discarded_item = file_enum_suffix || file_record_enum_suffix,
+            .resume_discarded_item = file_enum_suffix || member_enum_suffix,
             .resume_delete = parser->error_resume_delete,
             .resume_attribute_operand = resume_attribute_operand,
             .resume_end = parser->error_resume_end,
@@ -6080,7 +6082,7 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
         parser->errors += 1;
     }
     bool plain_declaration_end = false;
-    const uint32_t end = file_enum_suffix ? parser->error_resume_end - 1 :
+    const uint32_t end = file_enum_suffix || member_enum_suffix ? parser->error_resume_end - 1 :
                          resumed ? stopped - 1 : parse_scalar_skip(parser, stopped, parser->brackets, &plain_declaration_end);
     if (missing_attribute_name)
     {
@@ -6113,14 +6115,30 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             diagnostic->fixit_type_end = parse_scalar_missing_type_end(parser, diagnostic->token, end);
         }
     }
-    for (uint32_t t = parser->item_begin; t <= end && t < parser->count; t += 1)
+    for (uint32_t t = member_enum_suffix ? at : parser->item_begin; t <= end && t < parser->count; t += 1)
     {
         parser->roles[t] = PARSE_ROLE_ERROR;
         parser->depths[t] = 0;
         parser->parents[t] = BUSTER_PARSE_ROOT;
     }
-    parse_scalar_restore(parser, parser->item_log);
-    parse_scalar_reset(parser);
+    if (member_enum_suffix)
+    {
+        // The rejected tail ends before the next member or this record's closer. Keep this frame and let the
+        // checker repair all independent tails together, even within one record.
+        ParseFrame* record = parser->frames + parser->frame_count - 1;
+        ParseStep step = { .depth = parser->frame_count - 1 };
+        parse_scalar_terminator(parser, end, record, &step);
+        if (parser->kinds[end] == PARSE_KIND_SEMI)
+        {
+            parse_scalar_emit(parser, end, step.role, step.depth);
+        }
+        parse_scalar_clear_error(parser);
+    }
+    else
+    {
+        parse_scalar_restore(parser, parser->item_log);
+        parse_scalar_reset(parser);
+    }
     return end;
 }
 

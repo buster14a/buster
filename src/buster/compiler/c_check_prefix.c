@@ -830,8 +830,8 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                               diagnostic->message == PARSE_MESSAGE_UNKNOWN_TYPE_NAME;
             const bool other = diagnostic->error && !check_prefix_resumes(current, diagnostic, count) && !type;
             limit = other && diagnostic->token < limit ? diagnostic->token : limit;
-            // A tail inside a declaration can change how the parser reads its remaining tokens. A whole discarded
-            // item already synchronized at file scope, so all such items can be removed in the same round.
+            // A tail inside a declaration can change how the parser reads its remaining tokens. The parser already
+            // synchronized past a discarded item, so all such items can be removed in the same round.
             if (!other && diagnostic->error && diagnostic->resume_end != 0 && !diagnostic->resume_discarded_item && diagnostic->token < limit)
             {
                 limit = diagnostic->token + 1;
