@@ -2108,12 +2108,15 @@ bits, and `noescape` and `pass_object_size` (#1844), clang's
 `ExtParameterInfo`. A System V function without them, almost every function,
 is hashed, stored and compared as before.
 
-The producer refuses each of the first six by name
-(`check_lower_convention`): a definition, and a call through a function type
-of one, directly or through a pointer. Swift's aggregate lowering, swifterror's
-register and swifttailcc's callee-popped frame are no location or frame Tier 0
-has. A function of another convention with a `swift_async_context` parameter,
-which clang takes and LLVM's `CC_X86_64_C` passes in r14, is refused too.
+The producer compiles synchronous Swift prototypes with integer values up to
+64 bits, pointers, `float`, `double` and `void` results
+(`check_lower_swift_scalar_signature`). These values use the ordinary System V
+locations on x86-64, including a `swift_indirect_result` pointer. Definitions,
+direct calls and calls through pointers share that location plan. The producer
+refuses other Swift signatures, including aggregates and fixed-register
+parameters, and `swiftasynccall`, which needs a callee-popped frame
+(`check_lower_convention`). It also refuses `ms_abi`, `vectorcall`, `regcall`,
+`preserve_none` and other conventions with a `swift_async_context` parameter.
 
 `intel_ocl_bicc` passes System V's arguments on x86-64 Linux: clang's
 `X86_64ABIInfo` classifies them as System V's, and LLVM's

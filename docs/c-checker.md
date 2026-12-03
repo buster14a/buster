@@ -12949,9 +12949,10 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   `__builtin_object_size` of the parameter) still decides nothing. A diagnose_if reads the arguments, inherited or
   not, as clang binds them to the declaration that wrote it. The first
   enable_if that doesn't admit the call, in source order, is "no matching
-  function for call to 'f'" at the callee, its note "candidate disabled: M"
-  at the declaration the call found; otherwise the diagnose_if conditions
-  that hold are given at the call's `)`.
+  function for call to 'f'" at the callee, highlighting the declaration the
+  call found. The note "candidate disabled: M" points to that declaration's
+  name and underlines the condition where it was written. When the call is
+  admitted, the diagnose_if conditions that hold are given at the call's `)`.
 - **Overloadable functions** (`c_check_overload.c`). An overloadable
   function's conditions take part in its overload resolution, as clang's do:
   - *Viability.* After a candidate's argument count and conversions, its

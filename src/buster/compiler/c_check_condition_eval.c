@@ -78,6 +78,9 @@ struct CheckConditionDeclaration
     uint32_t declaration;
     uint32_t count;
     const uint32_t* conditions;
+    // The visible declaration's half-open token range, for a disabled candidate's diagnostic.
+    uint32_t first;
+    uint32_t end;
     // Whether some diagnose_if holds at every use, some enable_if isn't always true, and some condition needs a call's
     // arguments.
     bool independent;

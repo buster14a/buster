@@ -7389,7 +7389,7 @@ static uint32_t check_input_mode_width(String8 mode, bool* integer, bool* comple
 // signedness where it is an integer and a base vector's bytes; else (another error, or a complex mode of a vector, clang's
 // second error then) the base, which clang keeps.
 static TypeId check_input_attribute_mode_with_warning(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, TypeId base,
-                                                      TypeId* installed, bool* deferred_warning, bool publish_warning)
+                                                      TypeId enum_base, TypeId* installed, bool* deferred_warning, bool publish_warning)
 {
     TypeTable* types = reader->types;
     String8 rest = { 0 };
@@ -7401,10 +7401,11 @@ static TypeId check_input_attribute_mode_with_warning(CheckInputReader* reader, 
     const TypeId old = type_strip_aligned(types, base);
     const uint8_t old_kind = type_kind(types, old);
     const bool vector_base = old_kind == BUSTER_TYPE_KIND_VECTOR || old_kind == BUSTER_TYPE_KIND_EXT_VECTOR;
-    const TypeId element = vector_base ? type_strip_aligned(types, type_element(types, old)) : old;
+    const TypeId old_element = vector_base ? type_strip_aligned(types, type_element(types, old)) : old;
+    const bool enumeration = type_kind(types, old_element) == BUSTER_TYPE_KIND_ENUM;
+    const TypeId element = enumeration && enum_base != 0 ? type_strip_aligned(types, enum_base) : old_element;
     const uint8_t kind = type_kind(types, element);
-    const bool enumeration = kind == BUSTER_TYPE_KIND_ENUM;
-    const bool integral = kind == BUSTER_TYPE_KIND_INTEGER || enumeration;
+    const bool integral = kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM;
     const bool builtin = kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_FLOATING || kind == BUSTER_TYPE_KIND_VOID || kind == BUSTER_TYPE_KIND_NULLPTR;
     const bool complex_floating = kind == BUSTER_TYPE_KIND_COMPLEX && type_kind(types, type_strip_aligned(types, type_element(types, element))) == BUSTER_TYPE_KIND_FLOATING;
     const bool floating = kind == BUSTER_TYPE_KIND_FLOATING || complex_floating;
@@ -7412,7 +7413,7 @@ static TypeId check_input_attribute_mode_with_warning(CheckInputReader* reader, 
     bool is_signed = false;
     // (An enum with no integer type yet takes int's, signed, as clang's AddModeAttr defaults it.)
     const bool signed_base = (integral && check_action_integer_type(types, element, &integer_width, &is_signed) && is_signed) ||
-                             (enumeration && !type_is_complete(types, element));
+                             (kind == BUSTER_TYPE_KIND_ENUM && !type_is_complete(types, element));
     TypeId result = 0;
     if (integer_mode)
     {
@@ -7510,7 +7511,7 @@ static TypeId check_input_attribute_mode_with_warning(CheckInputReader* reader, 
 static TypeId check_input_attribute_mode(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, TypeId base,
                                          TypeId* installed, bool* deferred_warning)
 {
-    return check_input_attribute_mode_with_warning(reader, attributes, attribute, base, installed, deferred_warning, true);
+    return check_input_attribute_mode_with_warning(reader, attributes, attribute, base, 0, installed, deferred_warning, true);
 }
 
 // An enum's stand-in for the type a mode's error still installs (#1447, check_input_attribute_mode's `installed`): clang's
