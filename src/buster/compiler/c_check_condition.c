@@ -35,6 +35,7 @@
 
 #define CHECK_CONDITION_OPAQUE_CALL 1u
 #define CHECK_CONDITION_OPAQUE_WRITE 2u
+#define CHECK_CONDITION_QUERY_OBJECT_SIZE 3u
 
 // The unit's conditions as the checker reads them (c_check_condition_eval.c), kept in its graph for overload resolution.
 static CheckConditionTable check_condition_table(const CheckInput* input)
@@ -280,7 +281,7 @@ typedef enum CheckConditionBuild
 // the declaration evaluator gives (in the scope: check_input_constant_read's scoped names), or the condition never
 // produces one.
 static CheckConditionBuild check_condition_steps(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, uint32_t parameters,
-                                                 uint32_t list, TypeId function, uint32_t first, uint32_t end, CheckCondition* condition)
+                                                 uint32_t list, TypeId function, uint32_t first, uint32_t end, bool object_sizes, CheckCondition* condition)
 {
     const Parser* parser = reader->parser;
     const uint32_t n = end - first;
@@ -388,8 +389,10 @@ static CheckConditionBuild check_condition_steps(CheckInputReader* reader, Check
                                 BUSTER_CHECK_NONE;
         const bool call = parser->tree.roles[token] == PARSE_ROLE_CLOSE_CALL && called < parser->tokens.count &&
                           reader->declaration_kinds[called] == C_BINDING_FUNCTION && first_child[callee - first] == BUSTER_CHECK_NONE;
+        const bool object_size = object_sizes && parser->tree.roles[token] == PARSE_ROLE_CLOSE_CALL && callee != BUSTER_CHECK_NONE &&
+                                 check_constant_builtin_name(reader, parser->tokens.names[callee]) == CBUILTIN_OBJECT_SIZE;
         const bool write = parser->tree.roles[token] == PARSE_ROLE_ASSIGN || kind == PARSE_KIND_PLUSPLUS || kind == PARSE_KIND_MINUSMINUS;
-        opaque[v] = call ? CHECK_CONDITION_OPAQUE_CALL : write ? CHECK_CONDITION_OPAQUE_WRITE : 0;
+        opaque[v] = object_size ? CHECK_CONDITION_QUERY_OBJECT_SIZE : call ? CHECK_CONDITION_OPAQUE_CALL : write ? CHECK_CONDITION_OPAQUE_WRITE : 0;
     }
     // The nodes no step is made for, parents first: a constant's inside, a bracket's opener, a conditional's `?` and a
     // cast's type name.
@@ -402,7 +405,8 @@ static CheckConditionBuild check_condition_steps(CheckInputReader* reader, Check
         const uint8_t kind = parser->tokens.kinds[token];
         const bool opener = ((kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE) && first_child[v] == BUSTER_CHECK_NONE) || kind == PARSE_KIND_QUESTION;
         const bool type_name = !top && parser->tokens.kinds[parent] == PARSE_KIND_R_PAREN && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_CAST && token < parent;
-        const bool callee = !top && opaque[parent - first] == CHECK_CONDITION_OPAQUE_CALL && first_child[parent - first] == v;
+        const bool callee = !top && (opaque[parent - first] == CHECK_CONDITION_OPAQUE_CALL || opaque[parent - first] == CHECK_CONDITION_QUERY_OBJECT_SIZE) &&
+                            first_child[parent - first] == v;
         skipped[v] = !top && (skipped[parent - first] || constant_node[parent - first] || opener || type_name || callee);
     }
     uint32_t parameter_count = 0;
@@ -415,6 +419,13 @@ static CheckConditionBuild check_condition_steps(CheckInputReader* reader, Check
         const uint32_t token = first + v;
         const uint8_t kind = parser->tokens.kinds[token];
         const uint8_t role = parser->tree.roles[token];
+        step_of[v] = BUSTER_CHECK_NONE;
+        const uint32_t parent = parser->tree.parents[token];
+        if (role == PARSE_ROLE_SEPARATOR && parent >= first && parent < end && opaque[parent - first] == CHECK_CONDITION_QUERY_OBJECT_SIZE)
+        {
+            // The argument separator contributes no operation. Its children remain available to the builtin.
+            continue;
+        }
         // The operands: the children but the brackets' own openers and a conditional's `?`.
         uint32_t operands[4] = { BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE };
         uint32_t operand_count = 0;
@@ -447,7 +458,7 @@ static CheckConditionBuild check_condition_steps(CheckInputReader* reader, Check
             uint32_t written = BUSTER_CHECK_NONE;
             for (uint32_t t = low[v]; !evaluated && written == BUSTER_CHECK_NONE && t <= high[v]; t += 1)
             {
-                written = opaque[t] == CHECK_CONDITION_OPAQUE_CALL ? first + first_child[t] : opaque[t] != 0 ? first + t : BUSTER_CHECK_NONE;
+                written = opaque[t] == CHECK_CONDITION_OPAQUE_CALL ? first + first_child[t] : opaque[t] == CHECK_CONDITION_OPAQUE_WRITE ? first + t : BUSTER_CHECK_NONE;
             }
             const uint32_t noted = variable != BUSTER_CHECK_NONE && (written == BUSTER_CHECK_NONE || variable < written) ? variable : written;
             if (!evaluated && noted != BUSTER_CHECK_NONE && !avoidable)
@@ -465,6 +476,26 @@ static CheckConditionBuild check_condition_steps(CheckInputReader* reader, Check
                 constants[constant_count] = value;
                 steps[step_count] = (CheckConditionStep){ .op = BUSTER_CHECK_CONDITION_CONSTANT, .index = constant_count, .operands = { 0, 0, 0 } };
                 constant_count += 1;
+                step_of[v] = step_count++;
+            }
+        }
+        else if (!skipped[v] && opaque[v] == CHECK_CONDITION_QUERY_OBJECT_SIZE)
+        {
+            // A query of a parameter reads the caller's object extent, even though its pointer value may be unknown.
+            // The attribute expression has already checked the mode and operand types.
+            const uint32_t separator = operand_count == 2 ? operands[1] : BUSTER_CHECK_NONE;
+            const uint32_t argument = separator != BUSTER_CHECK_NONE ? first_child[separator] : BUSTER_CHECK_NONE;
+            const uint32_t mode_node = argument != BUSTER_CHECK_NONE ? next_sibling[argument] : BUSTER_CHECK_NONE;
+            const CheckConditionStep* pointer = argument != BUSTER_CHECK_NONE && step_of[argument] < step_count ? &steps[step_of[argument]] : NULL;
+            const CheckConditionStep* mode = mode_node != BUSTER_CHECK_NONE && step_of[mode_node] < step_count ? &steps[step_of[mode_node]] : NULL;
+            const bool supported = pointer != NULL && pointer->op == BUSTER_CHECK_CONDITION_PARAMETER && mode != NULL &&
+                                   mode->op == BUSTER_CHECK_CONDITION_CONSTANT && constants[mode->index].constant_kind == CHECK_CONSTANT_INTEGER &&
+                                   constants[mode->index].integer <= 3;
+            result = supported ? result : CHECK_CONDITION_UNSUPPORTED;
+            if (supported)
+            {
+                steps[step_count] = (CheckConditionStep){ .op = BUSTER_CHECK_CONDITION_OBJECT_SIZE, .index = pointer->index,
+                                                         .operands = { (uint32_t)constants[mode->index].integer, 0, 0 } };
                 step_of[v] = step_count++;
             }
         }
@@ -639,7 +670,7 @@ static bool check_condition_diagnostic(CheckInputReader* reader, CheckInputAttri
 // One attribute's condition (above), into `condition`: its kind, message and state, its steps where it names a parameter.
 // A system header's condition whose shape the steps don't take is opaque; a user's is "not yet supported".
 static CheckConditionBuild check_condition_build(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute* attribute, uint32_t parameters,
-                                                 uint32_t list, TypeId function, uint32_t name, bool system, CheckCondition* condition)
+                                                 uint32_t list, TypeId function, uint32_t name, bool system, bool object_sizes, CheckCondition* condition)
 {
     const Parser* parser = reader->parser;
     uint32_t first = 0;
@@ -727,8 +758,8 @@ static CheckConditionBuild check_condition_build(CheckInputReader* reader, Check
     }
     else if (valid)
     {
-        result = check_action_is_scalar(reader->types, value.type) ? check_condition_steps(reader, attributes, attribute, parameters, list, function, first, end, condition) :
-                                                                     CHECK_CONDITION_UNSUPPORTED;
+        result = check_action_is_scalar(reader->types, value.type) ?
+                 check_condition_steps(reader, attributes, attribute, parameters, list, function, first, end, object_sizes, condition) : CHECK_CONDITION_UNSUPPORTED;
         condition->state = result == CHECK_CONDITION_BUILT ? CHECK_CONDITION_DEPENDENT : CHECK_CONDITION_OPAQUE;
         result = result == CHECK_CONDITION_UNSUPPORTED && system ? CHECK_CONDITION_BUILT : result;
     }
@@ -911,7 +942,7 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
             // (A user's object-size wrapper keeps a shape the steps don't take, a `__builtin_object_size` of its parameter, as
             // a system header's condition is kept: it decides nothing.)
             const CheckConditionBuild built = check_condition_build(reader, attributes, attribute, parameters, list, function, name, system || object_sized,
-                                                                    &condition);
+                                                                    !overloadable && !object_sized && attribute->kind == CHECK_ATTRIBUTE_ENABLE_IF, &condition);
             // A system header's condition whose shape the steps don't take is kept and decides nothing.
             if (built == CHECK_CONDITION_UNSUPPORTED)
             {
@@ -1134,6 +1165,7 @@ typedef struct CheckConditionCall
 {
     const CheckStream* stream;
     const CheckValue* arguments;
+    const CheckConditionBounds* bounds;
     uint32_t declaration;
     uint32_t name;
     uint32_t location;
@@ -1211,7 +1243,7 @@ static void check_condition_call(CheckInputReader* reader, const CheckConditionC
     {
         check_condition_bind_call(reader, call, &table, entry, bound);
         const uint32_t disabled = call->selected ? BUSTER_CHECK_NONE :
-                                  check_condition_disabled(reader->types, &table, entry, bound, call->count, call->extensions, call->node, values);
+                                  check_condition_disabled(reader->types, &table, entry, bound, call->count, call->extensions, call->node, call->bounds, values);
         if (disabled != BUSTER_CHECK_NONE)
         {
             const uint32_t before = reader->output->report_count;
@@ -1245,7 +1277,7 @@ static void check_condition_call(CheckInputReader* reader, const CheckConditionC
             const CheckCondition* condition = input->conditions + entry->conditions[i];
             bool known = false;
             holds[i] = condition->kind != CHECK_CONDITION_ENABLE && condition->state == CHECK_CONDITION_DEPENDENT &&
-                       check_condition_run(reader->types, condition, bound, call->count, call->extensions, call->node, values, &known);
+                       check_condition_run(reader->types, condition, bound, call->count, call->extensions, call->node, NULL, values, &known);
             any |= holds[i];
         }
         if (any && call->close < count)

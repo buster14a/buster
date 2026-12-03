@@ -866,6 +866,91 @@ static uint32_t check_stream_overload_head(const CheckStream* stream, uint32_t n
 // Whether `value` has more than the stream's columns hold: a field past its type, flags, category, constant kind and
 // object, or a category or a constant kind past a byte. A long double component counts by its ten bytes, never by the six
 // of padding that a store of the type leaves as they were (c_check_literals.c), which no reader reads.
+// Whether `node`'s value, a pointer or an array that decays to one, points into a named object or a string literal at a
+// constant byte offset from its start (#2983): its object in *object and the offset in *offset. The checker's value says
+// so for an array (`buf`, `s.name`) and for a static object's address constant; for an automatic object's address it
+// keeps no constant, so `&x`, `&a[i]` and `p + i` (or `p - i`) of a constant i and a cast of a pointer are taken apart
+// here, down their one pointer operand at most `steps` operators, each one's move added to the offset. Where `node`
+// itself is an array, *own is its bytes, the closest subobject that a query of mode 1 or 3 bounds by; else UINT64_MAX.
+static __attribute__((unused)) bool check_graph_object_address(const TypeTable* types, const CheckGraph* graph, const CheckStream* stream, uint32_t node,
+                                                               uint32_t steps, uint32_t* object, int64_t* offset, uint64_t* own)
+{
+    int64_t moved = 0;
+    bool found = false;
+    bool walking = true;
+    for (uint32_t step = 0; walking && step <= steps; step += 1)
+    {
+        const CheckValue value = node < stream->count ? check_stream_value(stream, node) : (CheckValue){ 0 };
+        const uint8_t kind = value.type != 0 ? check_action_kind(types, value.type) : 0;
+        const bool designated = value.object != 0 && value.constant_kind == CHECK_CONSTANT_ADDRESS && value.fault == CHECK_FAULT_NONE &&
+                                ((value.category == CHECK_LVALUE && type_kind_is_array(kind)) || value.category == CHECK_RVALUE);
+        const CheckOp op = node < stream->count ? graph->ops[node] : CHECK_OP_COUNT;
+        const bool last = step == steps;
+        uint32_t next = BUSTER_CHECK_NONE;
+        if (step == 0)
+        {
+            const bool array = value.category == CHECK_LVALUE && type_kind_is_array(kind) && type_is_complete(types, value.type) &&
+                               (type_inherited_flags(types, value.type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
+            *own = array ? type_size(types, value.type) : UINT64_MAX;
+        }
+        if (designated)
+        {
+            *object = value.object;
+            *offset = value.offset + moved;
+            found = true;
+        }
+        else if (!last && (op == CHECK_OP_ADDRESS || op == CHECK_OP_CAST || op == CHECK_OP_CONVERT) && graph->operand0[node] < stream->count)
+        {
+            // `&x`, an lvalue's address that its value designates; `&a[i]`; or a pointer's or an array's conversion to a
+            // pointer.
+            const uint32_t operand = graph->operand0[node];
+            const CheckValue lvalue = check_stream_value(stream, operand);
+            const uint8_t from = lvalue.type != 0 ? check_action_kind(types, lvalue.type) : 0;
+            const bool designator = op == CHECK_OP_ADDRESS && lvalue.category == CHECK_LVALUE && lvalue.object != 0 &&
+                                    lvalue.constant_kind == CHECK_CONSTANT_ADDRESS && lvalue.fault == CHECK_FAULT_NONE;
+            if (designator)
+            {
+                *object = lvalue.object;
+                *offset = lvalue.offset + moved;
+                found = true;
+            }
+            else if (op == CHECK_OP_ADDRESS ? graph->ops[operand] == CHECK_OP_SUBSCRIPT :
+                                              kind == BUSTER_TYPE_KIND_POINTER && (from == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(from)))
+            {
+                next = operand;
+            }
+        }
+        else if (!last && (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_SUBSCRIPT) && graph->operand0[node] < stream->count &&
+                 graph->operand1[node] < stream->count)
+        {
+            // A pointer and an integer constant, in either order for `+` and `[]`: the pointer's place moved by the
+            // constant's elements (the pointer's, or an array's that decays). Each move is under 2^56 bytes (fewer than
+            // 2^24 elements of at most 2^32 bytes), so `steps` of them don't overflow.
+            const uint32_t a = graph->operand0[node];
+            const uint32_t b = graph->operand1[node];
+            const TypeId a_type = check_stream_type(stream, a);
+            const bool a_pointer = a_type != 0 && (check_action_kind(types, a_type) == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(check_action_kind(types, a_type)));
+            const uint32_t pointer = a_pointer || op == CHECK_OP_SUBTRACT ? a : b;
+            const uint32_t index = a_pointer || op == CHECK_OP_SUBTRACT ? b : a;
+            const CheckValue count = check_stream_value(stream, index);
+            const TypeId pointer_type = type_strip_aligned(types, check_stream_type(stream, pointer));
+            const TypeId element = pointer_type != 0 ? type_element(types, pointer_type) : 0;
+            const bool constant = count.constant_kind == CHECK_CONSTANT_INTEGER && count.fault == CHECK_FAULT_NONE && element != 0 && type_is_complete(types, element) &&
+                                  (type_inherited_flags(types, element) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0 && type_size(types, element) <= UINT32_MAX;
+            const int64_t elements = (int64_t)count.integer;
+            if (constant && elements > -(INT64_C(1) << 24) && elements < (INT64_C(1) << 24))
+            {
+                const int64_t bytes = elements * (int64_t)type_size(types, element);
+                moved += op == CHECK_OP_SUBTRACT ? -bytes : bytes;
+                next = pointer;
+            }
+        }
+        walking = !found && next != BUSTER_CHECK_NONE;
+        node = next;
+    }
+    return found;
+}
+
 static bool check_stream_value_rest(const CheckValue* value)
 {
     const uint64_t rest = (uint64_t)value->integer | (uint64_t)(value->integer >> 64) | value->floating_storage[0] | (value->floating_storage[1] & 0xffff) |
