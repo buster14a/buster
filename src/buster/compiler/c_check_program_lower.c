@@ -577,6 +577,7 @@ struct CheckLowerAbi
     uint32_t* named;
     uint32_t* first;
     uint8_t* variadic;
+    bool ocl;
     uint32_t count;
     uint32_t argument_count;
     uint32_t capacity;
@@ -1195,8 +1196,8 @@ static bool check_lower_has_context(const TypeTable* types, TypeId type, uint32_
 }
 
 // Intel OpenCL tries its four integer registers before delegating a pointer to the System V assignments. Only that
-// delegation sees swift_async_context and can reserve r14. With these scalar signatures, the remaining arguments
-// use the System V plan. Narrow integer stack arguments and aggregate coercions have their own OpenCL layout.
+// delegation sees swift_async_context and can reserve r14. In a scalar signature, each general argument before that
+// threshold takes a register, and each argument after it leaves the first four occupied even when it takes a slot.
 static bool check_lower_ocl_context_signature(const TypeTable* types, TypeId type, uint32_t* fixed)
 {
     const uint8_t flags = types->types.flags[type_index(type)];
@@ -1217,7 +1218,6 @@ static bool check_lower_ocl_context_signature(const TypeTable* types, TypeId typ
         }
         else if (parameter != BUSTER_TYPE_FLOAT && parameter != BUSTER_TYPE_DOUBLE)
         {
-            supported = (general < 4 || type_size(types, parameter) == BUSTER_ABI_SLOT_BYTES);
             general += 1;
         }
         supported &= check_lower_swift_scalar(types, parameter);
@@ -1272,12 +1272,9 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // the callee, as no_caller_saved_registers' System V function keeps every register. A definition or a call of any of the
 // first four is refused. The last three's definitions keep their registers with Tier 0's preserving frame
 // (check_lower_preserve), and their calls are System V's, whose callees keep whatever a System V caller expects. The same
-// for a definition's type and a call's callee's. An intel_ocl_bicc scalar call with System V placement saves rbp, r12 and r13
-// on AVX-512 (check_lower_call_ocl). The unsupported cases follow the gate described below. Clang's X86_64ABIInfo
-// classifies OpenCL arguments and results as System V's, and LLVM's CC_X86_64_Intel_OCL_BI gives its vectors
-// the registers System V's would (xmm0 to xmm3 first, then what CC_X86_64_C gives); its callee keeps more registers
-// (check_lower_preserve), but with AVX-512 fewer general ones too, which check_lower_convention_call refuses. The
-// Swift scalar subset uses the ordinary location plan, with context and error parameters placed independently and
+// for a definition's type and a call's callee's. Intel OpenCL uses clang's System V type classifier and its own
+// argument placement (abi_assign_lanes). Tier 0 saves its clobbered rbp, r12 and r13 on AVX-512 (check_lower_call_ocl).
+// The Swift scalar subset uses the ordinary location plan, with context and error parameters placed independently and
 // asynchronous stack pops derived after assignment. Swift aggregates need separate lowering.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
@@ -1302,7 +1299,7 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
                 uint32_t fixed = 0;
                 if (!check_lower_ocl_context_signature(types, function, &fixed))
                 {
-                    result = "non-scalar or narrow-stack intel_ocl_bicc signatures with swift_async_context";
+                    result = "non-scalar intel_ocl_bicc signatures with swift_async_context";
                 }
             }
             break;
@@ -1314,6 +1311,13 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
         case TYPE_FUNCTION_ABI_INVALID: break;
     }
     return result;
+}
+
+static uint8_t check_lower_abi_flags(CheckLowerAbi* abi, const TypeTable* types, TypeId type, bool variadic)
+{
+    const bool ocl = type_function_convention(types, type) == TYPE_FUNCTION_ABI_INTEL_OCL;
+    abi->ocl |= ocl;
+    return (variadic ? BUSTER_ABI_SIGNATURE_VARIADIC : 0) | (ocl ? BUSTER_ABI_SIGNATURE_INTEL_OCL : 0);
 }
 
 // AVX-512 intel_ocl_bicc can clobber rbp, r12 and r13 (LLVM's CSR_64_Intel_OCL_BI_AVX512).
@@ -1330,34 +1334,6 @@ static void check_lower_call_ocl(CheckLowerWriter* writer, uint32_t call, bool c
     {
         writer->avx512_ocl_calls[writer->avx512_ocl_count++] = call;
     }
-}
-
-static const char check_lower_ocl_signature[] = "AVX-512 intel_ocl_bicc signatures outside the supported scalar argument placement";
-
-// The scalar values CC_Intel_OCL_BI places as CC_X86_64_C: an LLVM i32 must fit the first four general registers.
-// Smaller integers promote in the delegated convention, and i64 falls through to its remaining registers.
-// A null general count asks about the return type.
-static bool check_lower_ocl_value(const TypeTable* types, TypeId type, uint32_t* general)
-{
-    const TypeId base = type_unqualified(type_strip_aligned(types, type));
-    const uint8_t kind = type_kind(types, base);
-    const uint64_t size = type_size(types, base);
-    const bool integer = kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM;
-    const bool pointer = kind == BUSTER_TYPE_KIND_POINTER || kind == BUSTER_TYPE_KIND_NULLPTR;
-    const bool floating = base == BUSTER_TYPE_FLOAT || base == BUSTER_TYPE_DOUBLE || base == BUSTER_TYPE_LONG_DOUBLE;
-    const bool valid = (integer && size <= 8 && (general == NULL || size != 4 || *general < 4)) || pointer || floating ||
-                       (general == NULL && kind == BUSTER_TYPE_KIND_VOID);
-    if (general != NULL)
-    {
-        *general += integer || pointer ? 1 : 0;
-    }
-    return valid;
-}
-
-static const char* check_lower_convention_call(const TypeTable* types, TypeId type, TypeId result, bool ocl)
-{
-    const char* reason = check_lower_convention(types, type);
-    return reason == NULL && ocl && !check_lower_ocl_value(types, result, NULL) ? check_lower_ocl_signature : reason;
 }
 
 // The registers a definition of `function`'s type keeps for its caller past System V's callee-saved ones (#147,
@@ -7615,9 +7591,7 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     CheckLowerAbi* abi = writer->abi;
     // What the parameters' and the arguments' types need that isn't lowered, the first one's (a struct or a union passes
     // its address, and its bytes go where abi_assign puts them), after the callee's calling convention.
-    const TypeId result = check_stream_type(stream, node);
-    const bool ocl = !builtin && check_lower_ocl_clobbers(writer, type);
-    const char* passed = check_lower_convention_call(types, type, result, ocl);
+    const char* passed = check_lower_convention(types, type);
     const bool contexts = !builtin && type_function_has_parameter_abis(types, type);
     const bool asynchronous = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && type_function_convention(types, type) == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
     if (passed == NULL && tail && asynchronous)
@@ -7633,20 +7607,8 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     // their packed classes and facts alone, but in the source rows' lowering (#1048: 0.05 ms of sqlite3.c's lowering on
     // the 9700X, docs/c-lowering.md's "Plain calls and compact locals"). Any other takes each type's helpers, as the source
     // rows' lowering does.
-    if (ocl && passed == NULL && count <= BUSTER_TIER0_MAX_CALL_ARGUMENTS)
-    {
-        uint32_t general = 0;
-        bool compatible = true;
-        for (uint32_t kept = 0; compatible && kept < count; kept += 1)
-        {
-            const uint32_t a = kept + (kept >= omit ? omitted : 0);
-            const TypeId argument = stream->argument_conversions[first + a].type;
-            const TypeId passed_type = a < parameters && check_action_kind(types, parameter_types[a]) == BUSTER_TYPE_KIND_ATOMIC ?
-                                       parameter_types[a] : argument;
-            compatible = check_lower_ocl_value(types, passed_type, &general);
-        }
-        passed = compatible ? NULL : check_lower_ocl_signature;
-    }
+    const TypeId result = check_stream_type(stream, node);
+    const bool ocl = !builtin && check_lower_ocl_clobbers(writer, type);
     bool plain = writer->type_templates != NULL && !halves && !builtin && omitted == 0 && check_lower_plain_scalar(check_lower_type_info(writer, result), true);
     for (uint32_t a = 0; plain && a < parameters; a += 1)
     {
@@ -7737,7 +7699,7 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
         abi->results[abi->count] = result;
         abi->counts[abi->count] = count + chained;
         abi->named[abi->count] = ((flags & BUSTER_TYPE_FLAG_PROTOTYPE) != 0 ? parameters - omitted : count) + chained;
-        abi->variadic[abi->count++] = variadic;
+        abi->variadic[abi->count++] = check_lower_abi_flags(abi, types, builtin ? 0 : type, variadic);
         if (chained != 0)
         {
             abi->arguments[abi->argument_count++] = BUSTER_TYPE_VOID;
@@ -11084,17 +11046,6 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
                                              check_lower_class(writer, result) == UINT8_MAX ? check_lower_type_feature(types, result) : NULL;
     refused = refused == NULL ? returned : refused;
     const bool ocl = valid && check_lower_ocl_clobbers(writer, function);
-    uint32_t ocl_general = 0;
-    if (ocl && refused == NULL)
-    {
-        bool compatible = check_lower_ocl_value(types, result, NULL);
-        for (uint32_t r = 0; compatible && r < rest; r += 1)
-        {
-            compatible = members[r] == 0 && check_lower_ocl_value(types, targets[r], &ocl_general);
-        }
-        compatible = compatible && check_lower_ocl_value(types, format, &ocl_general);
-        refused = compatible ? NULL : check_lower_ocl_signature;
-    }
     // A record in a segment's space (#1447), whose fields' loads would take no override (its first argument's pointee).
     refused = refused == NULL && __builtin_expect(writer->segments, 0) && check_lower_segment(types, check_lower_atomic_pointee(writer, node))
                   ? "__builtin_dump_struct of a record in a segment's address space (256, 257 or 258: %gs, %fs or %ss)"
@@ -11112,13 +11063,10 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
         {
             refused = members[r] != 0 ? check_lower_passed_at(writer, unions[r], point) : NULL;
         }
-        uint32_t general = ocl_general;
         for (uint32_t k = 0; refused == NULL && k < line->count; k += 1)
         {
             const CheckLowerDumpOperand* operand = dump->operands + line->first + k;
-            const TypeId argument = operand->kind == CHECK_LOWER_DUMP_VALUE ? operand->promoted : BUSTER_TYPE_ULONG;
-            refused = ocl && !check_lower_ocl_value(types, argument, &general) ? check_lower_ocl_signature :
-                      operand->kind == CHECK_LOWER_DUMP_VALUE ? check_lower_dump_passed(writer, operand->promoted) : NULL;
+            refused = operand->kind == CHECK_LOWER_DUMP_VALUE ? check_lower_dump_passed(writer, operand->promoted) : NULL;
             refused = refused == NULL && operand->kind == CHECK_LOWER_DUMP_VALUE && operand->bit_member == 0 &&
                       check_lower_class(writer, operand->type) >= BUSTER_TYPED_CLASSES ? "__builtin_dump_struct of a field this compiler doesn't load" : refused;
         }
@@ -11165,7 +11113,7 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
             abi->results[abi->count] = result;
             abi->counts[abi->count] = arguments;
             abi->named[abi->count] = prototype ? parameters : arguments;
-            abi->variadic[abi->count++] = variadic;
+            abi->variadic[abi->count++] = check_lower_abi_flags(abi, types, function, variadic);
             for (uint32_t a = 0; a < arguments; a += 1)
             {
                 const CheckLowerDumpOperand* operand = a > rest ? dump->operands + line->first + (a - rest - 1) : NULL;
@@ -19789,7 +19737,7 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
         {
             const bool variadic = (types->types.flags[type_index(type)] & BUSTER_TYPE_FLAG_VARIADIC) != 0;
             writer->call_variadic[call] = variadic;
-            writer->abi->variadic[writer->abi->count - 1] = variadic;
+            writer->abi->variadic[writer->abi->count - 1] = check_lower_abi_flags(writer->abi, types, type, variadic);
             check_lower_call_ocl(writer, call, check_lower_ocl_clobbers(writer, type));
             writer->call_result_objects[call] = object_result ? object + 1 : 0;
             writer->aggregates |= object_result;
@@ -21774,18 +21722,8 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
     uint32_t parameters = 0;
     const TypeId* parameter_types = function != 0 ? type_parameters(types, function, &parameters) : NULL;
     const bool variadic = (flags & BUSTER_TYPE_FLAG_VARIADIC) != 0 || (flags & BUSTER_TYPE_FLAG_PROTOTYPE) == 0;
+    const char* passed = function != 0 ? check_lower_convention(types, function) : NULL;
     const bool ocl = function != 0 && check_lower_ocl_clobbers(writer, function);
-    const char* passed = function != 0 ? check_lower_convention_call(types, function, result, ocl) : NULL;
-    if (ocl && passed == NULL && count <= BUSTER_TIER0_MAX_CALL_ARGUMENTS)
-    {
-        uint32_t general = 0;
-        bool compatible = true;
-        for (uint32_t a = 0; compatible && a < count; a += 1)
-        {
-            compatible = check_lower_ocl_value(types, kept->side_argument_types[first + a], &general);
-        }
-        passed = compatible ? NULL : check_lower_ocl_signature;
-    }
     const SymbolId symbol = object != 0 && object < program->object_count ? program->object_symbols[object] : 0;
     if (function == 0 || (object != 0 && symbol == 0))
     {
@@ -21821,7 +21759,7 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
         abi->results[abi->count] = result;
         abi->counts[abi->count] = count;
         abi->named[abi->count] = (flags & BUSTER_TYPE_FLAG_PROTOTYPE) != 0 ? parameters : count;
-        abi->variadic[abi->count++] = variadic;
+        abi->variadic[abi->count++] = check_lower_abi_flags(abi, types, function, variadic);
         for (uint32_t a = 0; a < count; a += 1)
         {
             const TypeId argument = kept->side_argument_types[first + a];
@@ -22099,6 +22037,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
     status->label_symbol_count = 0;
     writer->label_symbol_capacity = shared->label_symbol_capacity + lowered->case_symbol_count - writer->label_symbol_used;
     abi->count = 0;
+    abi->ocl = false;
     abi->argument_count = 0;
     abi->chains = 0;
     abi->placed_count = 0;
@@ -22239,7 +22178,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         shared->signatures[b] = abi->count;
         abi->first[abi->count] = abi->argument_count;
         abi->results[abi->count] = result;
-        abi->variadic[abi->count] = writer->variadic;
+        abi->variadic[abi->count] = check_lower_abi_flags(abi, types, bare ? 0 : type, writer->variadic);
         // A struct or union result goes through a hidden pointer (parameter 0, in rdi) or comes back in registers from
         // the address each return gives (Tier0Function.result_size).
         const bool aggregate_result = check_lower_aggregate(writer, result);
@@ -22484,12 +22423,11 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             }
             else
             {
-                const uint8_t variadic = 1;
                 const AbiSignatures signature = {
                     .results = abi->results + shared->signatures[b],
                     .counts = &declared,
                     .named = &declared,
-                    .variadic = &variadic,
+                    .variadic = abi->variadic + shared->signatures[b],
                     .count = 1,
                     .arguments = abi->arguments + abi->first[shared->signatures[b]],
                 };
@@ -23134,6 +23072,22 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         {
             Tier0Function* function = &lowered->functions[b];
             const uint32_t signature_index = shared->signatures[b];
+            if (abi->ocl)
+            {
+                uint8_t refused = 0;
+                for (uint32_t c = 0; c <= function->call_count && refused == 0; c += 1)
+                {
+                    refused = calls[signature_index + c].flags;
+                }
+                if (refused != 0)
+                {
+                    writer->token = program->bodies[b].declaration;
+                    check_lower_unsupported(writer, (refused & BUSTER_ABI_OCL_BYVAL_REGISTER) != 0 ?
+                                           "intel_ocl_bicc by-value aggregate passed in a register" :
+                                           "intel_ocl_bicc variadic signatures with packed integer arguments");
+                    break;
+                }
+            }
             const uint32_t first = abi->first[signature_index];
             const uint32_t declared = abi->counts[signature_index];
             function->parameters = locations + first;

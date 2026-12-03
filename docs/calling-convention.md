@@ -2150,9 +2150,12 @@ LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,
 rsi, rdx and rcx. It assigns i32 to packed 4-byte stack slots when those
 registers are occupied. Its floating-point arguments and vectors first take
 xmm0 to xmm3 (ymm or zmm by width). Other assignments delegate to
-`CC_X86_64_C`. Buster admits AVX-512 calls for scalar signatures whose
-placement matches System V, including i32 arguments in the first four
-general registers. Its callee keeps xmm8 to xmm15
+`CC_X86_64_C`. Buster uses that placement in callers and definitions on
+baseline x86-64 and AVX-512, with four-byte slots also for aggregate parts
+coerced to i32. A by-value object that LLVM tries to assign to an early
+general register would arrive without its stack copy. Packed integers in a
+variadic signature disagree with the locations used by `va_start` and
+`va_arg`. Buster diagnoses those layouts before emission. Its callee keeps xmm8 to xmm15
 (`CSR_64_Intel_OCL_BI`), whole YMMs with AVX (`_AVX`), and with AVX-512F
 (`_AVX512`) rbx, rsi, r14 and r15 of the general registers, zmm16 to zmm31 and
 k4 to k7: rbp, r12 and r13 are the caller's to keep then. A definition compiles
@@ -2163,9 +2166,15 @@ frame, with distinct spills for calls that may be resumed after later calls.
 In a frame that uses rbp, the caller holds the frame pointer in r14 across the
 call, or rbx when a Swift context may need r14, and emits unwind rows for the
 temporary CFA change. An OpenCL scalar signature puts `swift_async_context`
-in the next available one of rdi, rsi, rdx and rcx, then r14. Signatures with
-OpenCL context parameters and aggregates or narrow integer stack arguments
-are refused. Tier 0 emits these calls. Ordinary Tier 1 delegates them to Tier 0.
+in the next available one of rdi, rsi, rdx and rcx, then r14. The ordinary
+OpenCL placement applies to the remaining arguments, including packed integer
+slots. Aggregate signatures with OpenCL context parameters are refused. Tier 0
+emits these calls. Ordinary Tier 1 delegates them to Tier 0.
+
+The `interpret-c` foreign-call bridge still assigns ordinary scalar arguments
+using System V's layout, including on baseline x86-64. It refuses foreign
+AVX-512 OpenCL calls because its frame relies on registers those callees can
+clobber.
 
 A call of a `preserve_most` or `preserve_all` function, or of a
 `no_caller_saved_registers` one, compiles as a System V call, since its callee

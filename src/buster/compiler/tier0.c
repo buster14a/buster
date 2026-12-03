@@ -1504,6 +1504,7 @@ struct Tier0Part
     uint8_t offset;
     uint8_t bytes;
     uint8_t load;
+    uint8_t stack;
 };
 
 // An ABI register (BUSTER_ABI_*, a vector register's with BUSTER_ABI_REGISTER_VECTOR) as Tier 0 numbers it.
@@ -1581,6 +1582,16 @@ static uint32_t tier0_parts_of(const uint8_t* registers, bool high, bool low, bo
     return count;
 }
 
+static uint32_t tier0_argument_slot(AbiLocation location)
+{
+    return (abi_location_flags(location) & BUSTER_ABI_FLAG_PACKED_I32) != 0 ? 4 : BUSTER_ABI_SLOT_BYTES;
+}
+
+static uint32_t tier0_packed_parts_extent(AbiLocation location)
+{
+    return location.registers[0] + ((location.flags & BUSTER_ABI_FLAG_HIGH) != 0 ? 4u : BUSTER_ABI_SLOT_BYTES);
+}
+
 // Whether an aggregate at `location` is on the stack whole, its bytes in its slots from its first: STACK, but for the high
 // eightbyte alone (BUSTER_ABI_FLAG_HIGH, which abi_assign puts in one slot when LLVM has no register left for it) and the
 // low eightbyte alone of a larger value (BUSTER_ABI_FLAG_LOW, in one slot too: a copy of the value would run into the
@@ -1603,7 +1614,8 @@ static uint32_t tier0_location_size(AbiLocation location, uint32_t size)
 static uint32_t tier0_whole_bytes(AbiLocation location, uint32_t size)
 {
     size = tier0_location_size(location, size);
-    return (abi_location_flags(location) & BUSTER_ABI_FLAG_PAYLOAD) != 0 ? abi_vector_payload_bytes(size) : size;
+    return (abi_location_flags(location) & BUSTER_ABI_FLAG_PAYLOAD) != 0 ? abi_vector_payload_bytes(size) :
+           tier0_argument_slot(location) == 4 && size > 4 ? 4 : size;
 }
 
 // The bytes of the stack an aggregate of `size` bytes on the stack whole at `location` takes: its size rounded up to 8,
@@ -1613,7 +1625,8 @@ static uint64_t tier0_whole_slot(AbiLocation location, uint32_t size)
     size = tier0_location_size(location, size);
     const bool payload = (abi_location_flags(location) & BUSTER_ABI_FLAG_PAYLOAD) != 0;
     const bool prefix = (location.flags & BUSTER_ABI_FLAG_PREFIX) != 0 && size > BUSTER_ABI_SLOT_BYTES;
-    return payload || prefix ? abi_vector_register_bytes(abi_vector_payload_bytes(size)) : ((uint64_t)size + 7) & ~UINT64_C(7);
+    const uint32_t slot = tier0_argument_slot(location);
+    return slot == 4 ? slot : payload || prefix ? abi_vector_register_bytes(abi_vector_payload_bytes(size)) : ((uint64_t)size + 7) & ~UINT64_C(7);
 }
 
 // The parts of an aggregate argument or parameter of `size` bytes at `location` (none on the stack whole or ignored).
@@ -1621,11 +1634,29 @@ static uint32_t tier0_location_parts(AbiLocation location, uint32_t size, Tier0P
 {
     size = tier0_location_size(location, size);
     const uint8_t flags = abi_location_flags(location);
+    if (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS)
+    {
+        parts[0] = (Tier0Part){ .reg = BUSTER_TIER0_PART_STACK, .bytes = (flags & BUSTER_ABI_FLAG_LOW) != 0 ? 4 : 8 };
+        parts[1] = (Tier0Part){ .reg = BUSTER_TIER0_PART_STACK, .offset = 8, .bytes = (flags & BUSTER_ABI_FLAG_HIGH) != 0 ? 4 : 8,
+                                .stack = location.registers[0] };
+        return 2;
+    }
     const bool high = (flags & BUSTER_ABI_FLAG_HIGH) != 0;
     const bool low = location.kind == BUSTER_ABI_LOCATION_STACK && (flags & BUSTER_ABI_FLAG_LOW) != 0;
     const bool registers = location.kind == BUSTER_ABI_LOCATION_REGISTERS || location.kind == BUSTER_ABI_LOCATION_SPLIT;
     const bool slot = location.kind == BUSTER_ABI_LOCATION_STACK && (high || low);
-    return registers || slot ? tier0_parts_of(location.registers, high, low, location.kind != BUSTER_ABI_LOCATION_REGISTERS, size, parts) : 0;
+    const uint32_t count = registers || slot ? tier0_parts_of(location.registers, high, low, location.kind != BUSTER_ABI_LOCATION_REGISTERS, size, parts) : 0;
+    if (tier0_argument_slot(location) == 4)
+    {
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            if (parts[k].reg == BUSTER_TIER0_PART_STACK)
+            {
+                parts[k].bytes = parts[k].bytes < 4 ? parts[k].bytes : 4;
+            }
+        }
+    }
+    return count;
 }
 
 // Whether parameter `p` keeps its incoming stack bytes as its home: a value on the stack, or an aggregate on the stack
@@ -1641,7 +1672,9 @@ static bool tier0_parameter_in_place(const Tier0Function* function, uint32_t p)
     const bool aligned = alignment_log2 <= BUSTER_TIER0_FRAME_ALIGNMENT_LOG2 && location.stack_offset % (1u << alignment_log2) == 0;
     // A PAYLOAD slot (#2113) holds the payload alone, which may end before the object's size: its bytes are copied.
     // So does a FIRST one (#1844), of the object's first 16 bytes alone.
-    const bool payload = (abi_location_flags(location) & (BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) != 0 || (location.flags & BUSTER_ABI_FLAG_PREFIX) != 0;
+    const bool payload = (abi_location_flags(location) & (BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) != 0 ||
+                         (location.flags & BUSTER_ABI_FLAG_PREFIX) != 0 ||
+                         (tier0_argument_slot(location) == 4 && tier0_is_object(function, p) && function->local_sizes[p] > 4);
     return tier0_is_object(function, p) ? tier0_aggregate_whole(location) && aligned && !payload : location.kind == BUSTER_ABI_LOCATION_STACK;
 }
 
@@ -1804,6 +1837,15 @@ static bool tier0_parts_valid(const uint8_t* registers, bool high, bool split, u
 static bool tier0_aggregate_location_valid(AbiLocation location, uint32_t size, uint64_t stack_bytes, uint32_t allowed)
 {
     const uint8_t flags = abi_location_flags(location);
+    if (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS)
+    {
+        const uint32_t first = flags == BUSTER_ABI_FLAG_LOW ? 4 : 8;
+        const uint32_t gap = location.registers[0];
+        const uint64_t offset = location.stack_offset;
+        const bool aligned = offset % first == 0 && (flags == BUSTER_ABI_FLAG_HIGH || (offset + gap) % 8 == 0);
+        return (flags == BUSTER_ABI_FLAG_LOW || flags == BUSTER_ABI_FLAG_HIGH) && size > 8 && size <= 16 && aligned &&
+               (gap == first || gap == 8) && offset + tier0_packed_parts_extent(location) <= stack_bytes;
+    }
     const bool prefix_valid = abi_location_prefix_valid(location, size);
     // FIRST, of a value past 16 bytes, isn't PAYLOAD's.
     const bool first = (flags & BUSTER_ABI_FLAG_FIRST) != 0;
@@ -1813,10 +1855,11 @@ static bool tier0_aggregate_location_valid(AbiLocation location, uint32_t size, 
     const bool low = (flags & BUSTER_ABI_FLAG_LOW) != 0;
     const bool whole = tier0_aggregate_whole(location);
     const bool payload = (flags & BUSTER_ABI_FLAG_PAYLOAD) != 0;
-    const uint64_t slot = whole ? tier0_whole_slot(location, size) : BUSTER_ABI_SLOT_BYTES;
+    const uint32_t stack_slot = tier0_argument_slot(location);
+    const uint64_t slot = whole ? tier0_whole_slot(location, size) : stack_slot;
     const bool stack = location.kind == BUSTER_ABI_LOCATION_STACK || location.kind == BUSTER_ABI_LOCATION_SPLIT;
     bool valid = location.kind == BUSTER_ABI_LOCATION_IGNORE || stack || location.kind == BUSTER_ABI_LOCATION_REGISTERS;
-    valid = valid && (!stack || (location.stack_offset % BUSTER_ABI_SLOT_BYTES == 0 && (uint64_t)location.stack_offset + slot <= stack_bytes));
+    valid = valid && (!stack || (location.stack_offset % stack_slot == 0 && (uint64_t)location.stack_offset + slot <= stack_bytes));
     if (location.kind == BUSTER_ABI_LOCATION_STACK && (high || low))
     {
         valid = valid && !(high && low) && location.registers[0] == BUSTER_ABI_REGISTER_NONE && location.registers[1] == BUSTER_ABI_REGISTER_NONE &&
@@ -1907,8 +1950,9 @@ static bool tier0_place_valid(AbiLocation location, uint32_t size, uint64_t stac
     if (size == 0)
     {
         const bool in_register = location.kind == BUSTER_ABI_LOCATION_REGISTERS;
-        const bool slot = location.kind == BUSTER_ABI_LOCATION_STACK && location.stack_offset % BUSTER_ABI_SLOT_BYTES == 0 &&
-                          (uint64_t)location.stack_offset + BUSTER_ABI_SLOT_BYTES <= stack_bytes;
+        const uint32_t bytes = tier0_argument_slot(location);
+        const bool slot = location.kind == BUSTER_ABI_LOCATION_STACK && location.stack_offset % bytes == 0 &&
+                          (uint64_t)location.stack_offset + bytes <= stack_bytes;
         valid = location.kind == BUSTER_ABI_LOCATION_IGNORE || (in_register && first != 0) || slot;
         *registers = in_register ? first : 0;
     }
@@ -1931,8 +1975,10 @@ static uint64_t tier0_incoming_bytes(const Tier0Function* function)
     {
         const AbiLocation location = function->parameters[p];
         const uint32_t size = tier0_is_object(function, p) ? function->local_sizes[p] : 0;
-        const uint64_t slot = size != 0 && tier0_aggregate_whole(location) ? tier0_whole_slot(location, size) : BUSTER_ABI_SLOT_BYTES;
-        const bool stack = location.kind == BUSTER_ABI_LOCATION_STACK || location.kind == BUSTER_ABI_LOCATION_SPLIT;
+        const bool separate = location.kind == BUSTER_ABI_LOCATION_STACK_PARTS;
+        const uint64_t slot = separate ? tier0_packed_parts_extent(location) :
+                              size != 0 && tier0_aggregate_whole(location) ? tier0_whole_slot(location, size) : tier0_argument_slot(location);
+        const bool stack = location.kind == BUSTER_ABI_LOCATION_STACK || location.kind == BUSTER_ABI_LOCATION_SPLIT || separate;
         const uint64_t reach = stack ? (uint64_t)location.stack_offset + slot : 0;
         end = reach > end ? reach : end;
     }
@@ -5293,7 +5339,7 @@ static bool tier0_layout_frame(const Tier0Function* function, Tier0Frame* frame,
     for (uint32_t p = 0; p < function->parameter_count; p += 1)
     {
         const uint32_t kind = function->parameters[p].kind;
-        if (kind == BUSTER_ABI_LOCATION_STACK || kind == BUSTER_ABI_LOCATION_SPLIT)
+        if (kind == BUSTER_ABI_LOCATION_STACK || kind == BUSTER_ABI_LOCATION_SPLIT || kind == BUSTER_ABI_LOCATION_STACK_PARTS)
         {
             const uint64_t place = incoming + function->parameters[p].stack_offset;
             valid = valid && place <= INT32_MAX;
@@ -6045,7 +6091,7 @@ static __attribute__((noinline)) uint32_t tier0_place_aggregates(const Tier0Func
                 aggregate->temporaries[k] = (uint8_t)temporaries;
                 if (part.reg == BUSTER_TIER0_PART_STACK)
                 {
-                    tier0_copy(writer, X86_REGISTER_RSP, (int32_t)location.stack_offset, source, part.offset, part.bytes, general, xmm, false);
+                    tier0_copy(writer, X86_REGISTER_RSP, (int32_t)(location.stack_offset + part.stack), source, part.offset, part.bytes, general, xmm, false);
                 }
                 else if (part.load == BUSTER_TIER0_PART_TEMPORARY)
                 {
@@ -7535,7 +7581,8 @@ static inline __attribute__((always_inline)) void tier0_emit_call(const Tier0Fun
             }
             else if (location.kind == BUSTER_ABI_LOCATION_STACK)
             {
-                const uint32_t form = is_floating ? (class == BUSTER_TYPED_CLASS_F32 ? X86_FORM_MOVSS_XM32_X : X86_FORM_MOVSD_XM64_X) : X86_FORM_MOV_RM64_R64;
+                const uint32_t form = is_floating ? (class == BUSTER_TYPED_CLASS_F32 ? X86_FORM_MOVSS_XM32_X : X86_FORM_MOVSD_XM64_X) :
+                                      tier0_argument_slot(location) == 4 ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
                 tier0_put(writer, tier0_instruction(form, (uint8_t)(source & 15), X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, (int32_t)location.stack_offset, 0));
             }
             else if (location.kind == BUSTER_ABI_LOCATION_REGISTERS)
@@ -9905,7 +9952,7 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
                         const Tier0Part part = parts[k];
                         if (pass == 0 && part.reg == BUSTER_TIER0_PART_STACK)
                         {
-                            tier0_copy(writer, X86_REGISTER_RSP, (int32_t)location.stack_offset, X86_REGISTER_RAX, part.offset, part.bytes,
+                            tier0_copy(writer, X86_REGISTER_RSP, (int32_t)(location.stack_offset + part.stack), X86_REGISTER_RAX, part.offset, part.bytes,
                                        X86_REGISTER_R10, 0, false);
                         }
                         else if (pass == 0 && part.load == BUSTER_TIER0_PART_TEMPORARY)
@@ -9930,7 +9977,8 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
             {
                 tier0_spill(writer, frame, X86_REGISTER_RAX, slot, true);
                 tier0_extend(writer, class, X86_REGISTER_RAX);
-                tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, (int32_t)location.stack_offset, 0));
+                const uint32_t form = tier0_argument_slot(location) == 4 ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
+                tier0_put(writer, tier0_instruction(form, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, (int32_t)location.stack_offset, 0));
             }
             else if (pass == 1 && location.kind == BUSTER_ABI_LOCATION_REGISTERS)
             {
@@ -10699,8 +10747,13 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
             {
                 if (parts[k].reg == BUSTER_TIER0_PART_STACK)
                 {
-                    tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RAX, base, BUSTER_X86_MEMORY_BASE, incoming, 0));
-                    tier0_store_part(writer, X86_REGISTER_RAX, 8, homes[p], parts[k].offset);
+                    const bool packed = tier0_argument_slot(location) == 4 ||
+                                        (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS && parts[k].bytes == 4);
+                    const uint32_t load = packed ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64;
+                    const uint32_t store = packed ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
+                    tier0_put(writer, tier0_instruction(load, X86_REGISTER_RAX, base, BUSTER_X86_MEMORY_BASE, incoming + parts[k].stack, 0));
+                    tier0_put(writer, tier0_instruction(store, X86_REGISTER_RAX, homes[p].reg, homes[p].mode,
+                                                       homes[p].displacement + parts[k].offset, 0));
                 }
             }
             if (tier0_aggregate_whole(location) && !tier0_parameter_in_place(function, p))
@@ -16784,8 +16837,10 @@ static bool tier0_scan_arguments(const Tier0Function* function)
             const __m512i bit = _mm512_and_si512(_mm512_sllv_epi64(_mm512_set1_epi64(1), number), _mm512_set1_epi64(allowed));
             const __mmask8 argument_register = _mm512_cmplt_epu64_mask(_mm512_andnot_si512(_mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR), reg), _mm512_set1_epi64(16)) &
                                                _mm512_test_epi64_mask(bit, bit);
-            const __mmask8 slot = _mm512_testn_epi64_mask(offset, _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES - 1)) &
-                                  _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES)), stack_bytes);
+            const __mmask8 packed = _mm512_test_epi64_mask(locations, _mm512_set1_epi64((uint64_t)BUSTER_ABI_FLAG_PACKED_I32 << 56));
+            const __m512i bytes = _mm512_mask_blend_epi64(packed, _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES), _mm512_set1_epi64(4));
+            const __mmask8 slot = _mm512_testn_epi64_mask(offset, _mm512_sub_epi64(bytes, _mm512_set1_epi64(1))) &
+                                  _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, bytes), stack_bytes);
             const __mmask8 placed = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_IGNORE)) | (registers & argument_register) | (stack & slot);
             const __mmask8 floating = _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F32)) | _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F64));
             const __mmask8 x87 = _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
