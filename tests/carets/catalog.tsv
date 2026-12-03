@@ -129,6 +129,10 @@ fixits-typos	fixits-typos.c	-	-fsyntax-only	typo replacements belong to the corr
 fixits-qualified-attribute-type	fixits-qualified-attribute-type.c	-	-std=gnu23 -fsyntax-only	unknown qualified attribute types preserve the spelling fix, note, and declaration recovery
 order-mixed-attribute-operands	order-mixed-attribute-operands.c	-	-std=gnu23 -fsyntax-only	operand lookup and spelling fixes precede attribute handlers
 order-mixed-attribute-operands-object	order-mixed-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	ordered operand and handler diagnostics in object mode
+attribute-volatile-comma	attribute-volatile-comma.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	volatile object reads in discarded attribute operands
+attribute-volatile-comma-no-carets	attribute-volatile-comma.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	volatile attribute reads and genuine unused values without source excerpts
+attribute-volatile-comma-object	attribute-volatile-comma.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	attribute constant-expression errors and retained comma warnings in object mode
+attribute-volatile-comma-valid	attribute-volatile-comma.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	valid parameter-dependent attribute condition
 order-adjacent-gnu-attributes	order-adjacent-gnu-attributes.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	adjacent GNU lists complete operand lookup before handlers
 order-adjacent-gnu-attributes-object	order-adjacent-gnu-attributes.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	GNU groups preserve parsing and handler order in object mode
 order-gnu-attribute-handlers	order-gnu-attribute-handlers.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	GNU mode identifier checks follow preceding handlers and the subject
