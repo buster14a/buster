@@ -1006,6 +1006,40 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a missing enumerator after sixteen cases, with an alias",
+        .source =
+          "enum A { A0 = -8, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, Alias = A0, Tail = 15 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch ((enum A)x)\n"
+          "    {\n"
+          "        case A15: case A0: case A1: case A2: case A3: case A4: case A5: case A6:\n"
+          "        case A7: case A8: case A9: case A10: case A11: case A12: case A13: case A14: return 1;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n",
+        .reason = "-Wswitch",
+        .loud = true,
+    },
+    {
+        .name = "a case in a hole of a large enum switch even with a default",
+        .source =
+          "enum A { A0 = -8, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, Alias = A0, Tail = 15 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch ((enum A)x)\n"
+          "    {\n"
+          "        case A15: case A0: case A1: case A2: case A3: case A4: case A5: case A6:\n"
+          "        case A7: case A8: case A9: case A10: case A11: case A12: case A13: case A14: return 1;\n"
+          "        case 10: return 2;\n"
+          "        default: return 3;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n",
+        .reason = "-Wswitch",
+        .loud = true,
+    },
+    {
         .name = "a switch on an anonymous enum's object with a case it doesn't have, without -w (-Wswitch)",
         .source = "enum { D1, D2 } d;\nlong run(long x)\n{\n    switch (d)\n    {\n        case D1: case D2: case 7: return x;\n        default: return 0;\n    }\n}\n",
         .reason = "-Wswitch",
