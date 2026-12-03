@@ -6838,6 +6838,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             }
                             else if (kind == CHECK_INPUT_ENABLE_IF_CALL)
                             {
+                                const CheckInputTokenRange spelling = report->condition_declaration_range;
+                                if (spelling.first < spelling.end && spelling.end <= count)
+                                {
+                                    pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, spelling.first),
+                                                                   parse_source_index(&parser->tokens, spelling.end - 1));
+                                }
+                                check_warning_note_range(parser, report->attribute_argument_range.first, report->attribute_argument_range.end, &note);
                                 pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, notes, "no matching function for call to '%.*s'",
                                                             (int)function_name.length, function_name.pointer);
                             }
