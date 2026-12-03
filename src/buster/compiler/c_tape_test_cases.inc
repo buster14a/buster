@@ -2032,6 +2032,34 @@
           "}\n",
     },
     {
+        .name = "unaligned vector members at three widths with a global and an indexed local",
+        .argument = 1,
+        .expected = 149,
+        .source =
+          "typedef unsigned long long V __attribute__((vector_size(64), aligned(1)));\n"
+          "typedef unsigned long long H __attribute__((vector_size(32), aligned(1)));\n"
+          "typedef unsigned long long Q __attribute__((vector_size(16), aligned(1)));\n"
+          "static V seed;\n"
+          "struct __attribute__((packed)) Box { unsigned char prefix[65]; V v; H h; Q q; };\n"
+          "static unsigned long long mix(struct Box *p, unsigned i)\n"
+          "{\n"
+          "    V v = p[i].v ^ seed;\n"
+          "    H h = p[i].h + p[0].h;\n"
+          "    Q q = p[i].q ^ p[0].q;\n"
+          "    return v[i] + h[i] + q[i];\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Box b[2];\n"
+          "    for (unsigned i=0; i<8; ++i) {\n"
+          "        seed[i]=100+i; b[1].v[i]=37*i+3;\n"
+          "        if (i<4) { b[0].h[i]=7*i+1; b[1].h[i]=11*i+9; }\n"
+          "        if (i<2) { b[0].q[i]=23*i+5; b[1].q[i]=31*i+17; }\n"
+          "    }\n"
+          "    return (long)mix(b,(unsigned)x);\n"
+          "}\n",
+    },
+    {
         .name = "vectors: GNU vector operators, casts, elements, shufflevector and ia32 builtins of 16, 32 and 64 bytes, through nodebug functions set aside",
         .argument = 7,
         .expected = INT64_C(480750046790),

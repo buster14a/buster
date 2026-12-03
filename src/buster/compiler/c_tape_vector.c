@@ -147,7 +147,8 @@ static uint32_t tape_cc_vector_signed(uint32_t size)
 
 // An opcode with its map (1 0F, 2 0F38, 3 0F3A), its mandatory prefix (0 none, 1 66, 2 F3, 3 F2) and W.
 #define TAPE_V_OP(map, pp, w, op) ((uint32_t)(op) | ((uint32_t)(map) << 8) | ((uint32_t)(pp) << 10) | ((uint32_t)(w) << 12))
-#define TAPE_V_MEM 0xffu       // an operand that is the memory at [r11]
+#define TAPE_V_MEMORY 0x100u   // the low byte carries the ModRM mode and the full base register
+#define TAPE_V_MEM_R11 (TAPE_V_MEMORY | TAPE_R11)
 #define TAPE_V_NO_IMM (-1)
 
 typedef enum TapeVectorEncoding
@@ -158,7 +159,7 @@ typedef enum TapeVectorEncoding
 } TapeVectorEncoding;
 
 // One instruction: `reg` the ModRM reg field (a register or an opcode's extension), `vvvv` VEX's and EVEX's other
-// source (0 where the instruction has none), `rm` a register or TAPE_V_MEM, `mask` EVEX's opmask (0 none),
+// source (0 where the instruction has none), `rm` a register or a memory base and ModRM mode, `mask` EVEX's opmask (0 none),
 // `zeroing` its {z}. `bytes` is the vector length: 16, 32 or 64. Registers are 0 to 15.
 static void tape_v_emit(TapeCC* cc, uint32_t op, uint32_t encoding, uint32_t bytes, uint32_t reg, uint32_t vvvv, uint32_t rm, uint32_t mask, bool zeroing, int32_t imm)
 {
@@ -167,8 +168,9 @@ static void tape_v_emit(TapeCC* cc, uint32_t op, uint32_t encoding, uint32_t byt
     const uint32_t pp = (op >> 10) & 3u;
     const uint32_t w = (op >> 12) & 1u;
     const uint32_t r = (reg >> 3) & 1u;
-    const uint32_t b = rm == TAPE_V_MEM ? 1u : (rm >> 3) & 1u;
-    const uint32_t modrm = rm == TAPE_V_MEM ? (((reg & 7u) << 3) | 3u) : (0xc0u | ((reg & 7u) << 3) | (rm & 7u));
+    const uint32_t b = (rm >> 3) & 1u;
+    const uint32_t mode = (rm & TAPE_V_MEMORY) != 0 ? rm & 0xc0u : 0xc0u;
+    const uint32_t modrm = mode | ((reg & 7u) << 3) | (rm & 7u);
     if (encoding == TAPE_V_LEGACY)
     {
         static const uint8_t prefixes[4] = { 0, 0x66, 0xf3, 0xf2 };
@@ -226,18 +228,46 @@ static void tape_v_op(TapeCC* cc, uint32_t op, uint32_t bytes, uint32_t reg, uin
     tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, reg, rm, 0, false, imm);
 }
 
-// movdqu, vmovdqu, vmovdqu64 between a register and the memory at [r11] (`store` writes the memory).
-static void tape_v_move(TapeCC* cc, uint32_t reg, uint32_t bytes, bool store)
-{
-    const uint32_t op = TAPE_V_OP(1, 2, bytes == 64u ? 1u : 0u, store ? 0x7fu : 0x6fu);
-    tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, 0, TAPE_V_MEM, 0, false, TAPE_V_NO_IMM);
-}
-
-// A vector object's address in r11.
-static void tape_v_address(TapeCC* cc, TapeValue* v)
+// Move a whole unaligned vector. SSE shares the scalar emitter's memory addressing, including indexed and
+// RIP-relative objects. The wider moves encode a base and displacement directly; EVEX's disp8 counts whole vectors.
+static void tape_v_move(TapeCC* cc, uint32_t reg, uint32_t bytes, bool store, TapeValue* v)
 {
     tape_cc_ready(cc, v);
-    tape_x_rm(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, v, 0);
+    const uint32_t opcode = store ? 0x7fu : 0x6fu;
+    if (bytes == 16u)
+    {
+        tape_x_rm(cc, opcode | BUSTER_TAPE_X_F3 | BUSTER_TAPE_X_0F, reg, v, 0);
+    }
+    else
+    {
+        const uint32_t op = TAPE_V_OP(1, 2, bytes == 64u, opcode);
+        if ((v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_IND) && v->index == 0 && (v->reg & 7u) != 4u)
+        {
+            const int32_t disp = v->disp;
+            const int32_t scale = bytes == 64u ? 64 : 1;
+            const int32_t scaled = disp / scale;
+            const bool none = disp == 0 && (v->reg & 7u) != 5u;
+            const bool small = scaled == (int8_t)scaled && scaled * scale == disp;
+            const uint32_t mode = none ? 0u : (small ? 0x40u : 0x80u);
+            tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, 0, TAPE_V_MEMORY | mode | v->reg, 0, false, TAPE_V_NO_IMM);
+            if (!none)
+            {
+                if (small) { tape_x_imm8(cc, scaled); }
+                else { tape_x_imm32(cc, disp); }
+            }
+        }
+        else
+        {
+            tape_x_rm(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, v, 0);
+            tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, 0, TAPE_V_MEM_R11, 0, false, TAPE_V_NO_IMM);
+        }
+    }
+}
+
+static void tape_v_store_slot(TapeCC* cc, uint32_t reg, uint32_t bytes, int32_t slot)
+{
+    TapeValue target = { .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+    tape_v_move(cc, reg, bytes, true, &target);
 }
 
 // A vector value into a vector register of its own; the value's own registers are free after it.
@@ -250,9 +280,8 @@ static uint32_t tape_v_to_reg(TapeCC* cc, TapeValue* v, uint32_t bytes)
     }
     else
     {
-        tape_v_address(cc, v);
+        tape_v_move(cc, reg, bytes, false, v);
         tape_cc_release(cc, v);
-        tape_v_move(cc, reg, bytes, false);
     }
     v->kind = TAPE_VALUE_VOID;
     return reg;
@@ -262,8 +291,7 @@ static uint32_t tape_v_to_reg(TapeCC* cc, TapeValue* v, uint32_t bytes)
 static void tape_v_result(TapeCC* cc, TapeValue* into, uint32_t type, uint32_t reg, uint32_t bytes)
 {
     const int32_t slot = tape_cc_temp_slot(cc, bytes, 16);
-    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
-    tape_v_move(cc, reg, bytes, true);
+    tape_v_store_slot(cc, reg, bytes, slot);
     cc->xmm_free |= 1u << reg;
     *into = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
 }
@@ -494,23 +522,20 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_cast(TapeCC* cc, Tape
 static __attribute__((noinline, cold)) void tape_cc_vector_arg_load(TapeCC* cc, TapeValue* v, uint32_t reg)
 {
     const uint32_t bytes = tape_cc_size(cc, v->type);
-    tape_v_address(cc, v);
+    tape_v_move(cc, reg, bytes, false, v);
     tape_cc_release(cc, v);
-    tape_v_move(cc, reg, bytes, false);
 }
 
 // A call's result from its first register to its slot.
 static __attribute__((noinline, cold)) void tape_cc_vector_result(TapeCC* cc, uint32_t type, int32_t slot)
 {
-    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
-    tape_v_move(cc, 0, tape_cc_size(cc, type), true);
+    tape_v_store_slot(cc, 0, tape_cc_size(cc, type), slot);
 }
 
 // A parameter from its register to its slot.
 static __attribute__((noinline, cold)) void tape_cc_vector_param(TapeCC* cc, uint32_t type, uint32_t reg, int32_t slot)
 {
-    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
-    tape_v_move(cc, reg, tape_cc_size(cc, type), true);
+    tape_v_store_slot(cc, reg, tape_cc_size(cc, type), slot);
 }
 
 // A return's value into the first register.
@@ -955,9 +980,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_vector(TapeCC* 
                 if (third)
                 {
                     tape_cc_vector_take_xmm0(cc);
-                    tape_v_address(cc, args + 2);
+                    tape_v_move(cc, 0, 16, false, args + 2);
                     tape_cc_release(cc, args + 2);
-                    tape_v_move(cc, 0, 16, false);
                     args[2].kind = TAPE_VALUE_VOID;
                 }
                 const uint32_t a = tape_v_to_reg(cc, args, 16);
@@ -1058,7 +1082,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_vector(TapeCC* 
                 tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, pointer);
                 cc->gp_free |= (1u << pointer) & BUSTER_TAPE_GP_TEMPS;
                 args[0].kind = TAPE_VALUE_VOID;
-                tape_v_emit(cc, TAPE_V_OP(1, 3, 0, 0x6f), TAPE_V_EVEX, 64, v, 0, TAPE_V_MEM, masked ? 1u : 0u, false, TAPE_V_NO_IMM);
+                tape_v_emit(cc, TAPE_V_OP(1, 3, 0, 0x6f), TAPE_V_EVEX, 64, v, 0, TAPE_V_MEM_R11, masked ? 1u : 0u, false, TAPE_V_NO_IMM);
                 tape_v_result(cc, &result, type, v, 64);
             }
             else
