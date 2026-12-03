@@ -1067,7 +1067,7 @@ static void check_deferred_body(CheckDeferred* deferred, CheckDeferredLane* lane
     reader->parameter_vla_begin = cut->parameter_vla_begin;
     reader->parameter_vla_end = cut->vlas;
     reader->specifier_owner = BUSTER_CHECK_NONE;
-    reader->specifier_query_depth = 0;
+    reader->specifier_query = NULL;
     reader->specifier_pending = false;
     reader->tag_run = NULL;
     reader->ordered_attribute_bindings = NULL;

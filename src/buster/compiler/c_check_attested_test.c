@@ -1039,7 +1039,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "specifier_c23_auto", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_constexpr", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_restrict", CHECK_ATTESTED_FIELD_TRANSIENT },
-    { "specifier_query_depth", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "specifier_query", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "tag_run", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_placeholder", CHECK_ATTESTED_FIELD_TRANSIENT },

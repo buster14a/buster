@@ -7857,6 +7857,15 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 const uint32_t range = type_query ? parse_source_index(&parser->tokens, located + 1) : source;
                                 pp_diagnostic_range_tokens(pp, range, parse_source_index(&parser->tokens, report->subject - 1));
                             }
+                            if (argument_error == CHECK_ARGUMENT_EXPRESSION_BINARY && report->message == CHECK_INPUT_CONSTANT_EXPRESSION && ranged &&
+                                report->binary_left_first < located && report->binary_right_first > located &&
+                                report->binary_right_first < report->binary_right_end)
+                            {
+                                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, report->binary_left_first),
+                                                           parse_source_index(&parser->tokens, located - 1));
+                                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, report->binary_right_first),
+                                                           parse_source_index(&parser->tokens, report->binary_right_end - 1));
+                            }
                             const bool tag_kind = argument_error == CHECK_ARGUMENT_EXPRESSION_TAG_KIND;
                             if (tag_kind)
                             {

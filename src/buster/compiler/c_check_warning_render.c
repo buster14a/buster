@@ -1125,7 +1125,30 @@ static String8 check_driver_typeof_text(const Parser* parser, Preprocessor* pp, 
         }
         else if (operand)
         {
-            const char* printed = check_semantic_requirement(parser, pp, first, close, NULL, scratch);
+            const char** tokens = NULL;
+            bool valid = true;
+            for (uint32_t token = first; valid && token < close && input->declared_types != NULL; token += 1)
+            {
+                if (parser->tree.roles[token] == PARSE_ROLE_OPEN_COMPOUND && type_has_error(types, input->declared_types[token]))
+                {
+                    const uint32_t end = parser->tree.parents[token];
+                    if (tokens == NULL)
+                    {
+                        tokens = BUSTER_ARENA_PUSH_ARRAY(scratch, const char*, close - first);
+                        valid = tokens != NULL;
+                        if (valid)
+                        {
+                            memset(tokens, 0, (uint64_t)(close - first) * sizeof(*tokens));
+                        }
+                    }
+                    for (uint32_t item = token; valid && item <= end && item < close; item += 1)
+                    {
+                        tokens[item - first] = "";
+                    }
+                    token = end < close ? end : close;
+                }
+            }
+            const char* printed = valid ? check_semantic_requirement(parser, pp, first, close, tokens, scratch) : NULL;
             inner = printed != NULL ? (String8){ .pointer = (char*)printed, .length = strlen(printed) } : (String8){ 0 };
             expression = inner.length != 0;
         }

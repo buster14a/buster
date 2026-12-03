@@ -266,3 +266,6 @@ vla-bound-format-recovered	vla-bound-format.c	-	-std=gnu23 -fsyntax-only -Wall -
 typeof-typedef-recovery-object	typeof-typedef-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	failed typeof typedefs keep first bindings and independent diagnostics in object mode
 dropped-typedef-use	dropped-typedef-use.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	file-scope users of discarded typedefs keep later diagnostics and type corrections
 dropped-typedef-use-object	dropped-typedef-use.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid stand-ins and valid redeclarations in object mode
+dependent-compound-typeof	dependent-compound-typeof.c	-	-std=gnu23 -fsyntax-only	an invalid compound literal type query retains its initializer spelling and later diagnostics
+dependent-compound-typeof-object	dependent-compound-typeof.c	-	-std=gnu17 -c -o /dev/null	invalid compound type queries retain binary operand ranges and independent block errors in object mode
+dependent-compound-typeof-valid	dependent-compound-typeof.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	a valid compound literal type query keeps its array type and emits an object

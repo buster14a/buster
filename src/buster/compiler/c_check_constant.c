@@ -2743,7 +2743,8 @@ static bool check_constant_bind(CheckConstantInput* input, bool type_name)
             // `}`, the evaluation's leaf, as it is the expression walk's.
             const uint32_t close = parser->tree.parents[token];
             const uint32_t body_end = close > token && close + 1 < input->end ? parser->tree.parents[close + 1] : input->end;
-            valid = body_end > close && body_end < input->end && reader->initializer_declarations[body_end] == token;
+            valid = body_end > close && body_end < input->end &&
+                    (reader->initializer_declarations[body_end] == token || type_has_error(reader->types, reader->declared_types[token]));
             for (uint32_t item = token; valid && item < body_end; item += 1)
             {
                 input->syntax[item - input->first] = true;
@@ -3828,6 +3829,21 @@ static void check_constant_action_checked(CheckConstantInput* input, const Check
             .actual = action->argument_count,
             .variadic = variadic,
         };
+        if (reader->specifier_query != NULL && reader->specifier_query->rejected_compound != 0 && check_action_operand_count(action) == 2)
+        {
+            for (uint32_t slot = 0; slot < BUSTER_ARRAY_LENGTH(input->diagnosed->operands); slot += 1)
+            {
+                const CheckConstantRange range = check_constant_action_source(input, callee, ranges, slot);
+                const Parser* parser = reader->parser;
+                uint32_t first = range.first;
+                if (first < range.end && first < input->end && parser->tree.roles[first] == PARSE_ROLE_OPEN_COMPOUND &&
+                    type_has_error(reader->types, reader->declared_types[first]))
+                {
+                    first = parser->tree.parents[first] + 1;
+                }
+                input->diagnosed->operands[slot] = (CheckInputTokenRange){ .first = first, .end = range.end };
+            }
+        }
     }
     const uint32_t warning = checked->warnings & CHECK_WARNING_KR_CALLS;
     if (warning != 0)
@@ -4126,6 +4142,8 @@ static bool check_constant_evaluate(CheckConstantInput* input)
             // A compound literal's object (check_constant_bind), as the expression walk's leaf at this `}` has it.
             const uint32_t declaration = reader->initializer_declarations[token];
             valid = declaration < parser->tokens.count && check_input_bit(reader->output->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND) && reader->declared_types[declaration] != 0;
+            const uint32_t close = reader->first_child[token];
+            const bool recovered = !valid && close < token && type_has_error(reader->types, reader->query_types[close]);
             if (valid)
             {
                 input->values[index] = (CheckValue)
@@ -4136,6 +4154,12 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                     .constant_kind = CHECK_CONSTANT_ADDRESS,
                     .object = reader->objects[declaration],
                 };
+                produced = true;
+            }
+            else if (recovered)
+            {
+                input->values[index] = (CheckValue){ .type = BUSTER_TYPE_VOID, .category = CHECK_RVALUE };
+                valid = true;
                 produced = true;
             }
         }
@@ -6300,10 +6324,11 @@ static __attribute__((unused)) bool check_input_evaluate_cached(CheckInputReader
     return check_input_constant_read(reader, first, end, false, true, false, value, &unused, 0, NULL);
 }
 
-static __attribute__((unused)) bool check_input_evaluate_cached_at(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value, uint32_t* failed_token)
+static __attribute__((unused)) bool check_input_evaluate_cached_at(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value,
+                                                                 uint32_t* failed_token, CheckConstantFailure* failure)
 {
     TypeId unused = 0;
-    return check_input_constant_read(reader, first, end, false, true, false, value, &unused, failed_token, NULL);
+    return check_input_constant_read(reader, first, end, false, true, false, value, &unused, failed_token, failure);
 }
 
 static bool check_input_constant_value(CheckInputReader* reader, uint32_t first, uint32_t end, int64_t* number, CheckValue* value)
