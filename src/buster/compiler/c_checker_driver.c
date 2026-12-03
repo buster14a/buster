@@ -349,6 +349,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_VM_EXTERN: result = "variably modified type declaration cannot have 'extern' linkage"; break;
         case CHECK_INPUT_VLA_FIELD: result = "fields must have a constant size: 'variable length array in structure' extension will never be supported"; break;
         case CHECK_INPUT_INVALID_DECL_GROUP_SEMI: result = "expected ';' after top level declarator"; break;
+        case CHECK_INPUT_INVALID_BLOCK_DECL_GROUP_SEMI: result = "expected ';' at end of declaration"; break;
         case CHECK_INPUT_DROPPED_SUPPRESS_DECLARATION: result = "expected identifier or '('"; break;
         default: result = "invalid checker input"; break;
     }
@@ -8270,7 +8271,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             pp_diagnose_placed_sources_phase(pp, PP_SEVERITY_ERROR, pp->output.locations[source], pp_history_at(pp, source), publication,
                                                               PP_DIAGNOSTIC_SEMANTIC, &note, 1, "%s", message);
                         }
-                        else if (kind == CHECK_INPUT_INVALID_DECL_GROUP_SEMI && located > 0 && located < count)
+                        else if ((kind == CHECK_INPUT_INVALID_DECL_GROUP_SEMI || kind == CHECK_INPUT_INVALID_BLOCK_DECL_GROUP_SEMI) &&
+                                 located > 0 && located < count)
                         {
                             pp_history_ensure(pp);
                             const uint32_t previous = parse_source_index(&parser->tokens, located - 1);

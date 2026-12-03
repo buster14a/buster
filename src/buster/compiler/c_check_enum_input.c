@@ -491,6 +491,7 @@ static bool check_input_enum_read(CheckInputReader* reader, CheckTagFrame* frame
             value_first = job->first;
             if (*nested_tag == BUSTER_CHECK_NONE)
             {
+                missing |= valid && type_has_error(reader->types, value.type);
                 valid = !missing && valid && check_input_const_rvalue(reader, i, &value);
                 const bool array_query = failure.diagnostic == CHECK_DIAG_INCOMPLETE &&
                                          (failure.op == CHECK_OP_SIZEOF || failure.op == CHECK_OP_ALIGNOF) &&

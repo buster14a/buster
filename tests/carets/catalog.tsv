@@ -200,6 +200,9 @@ fixits-unicode-offsets	fixits-unicode-offsets.c	-	-std=gnu23 -fsyntax-only	uneva
 invalid-member-bound-syntax	invalid-member-bound.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	uninitialized array bounds retain member base ranges and later diagnostics
 invalid-member-bound-object	invalid-member-bound.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	array declarations and inline tag recovery through the object driver
 invalid-member-bound-valid	invalid-member-bound.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	known fields still produce the ordinary variable array type
+dependent-array-typedef-syntax	dependent-array-typedef.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid array typedefs preserve aliases and independent diagnostics
+dependent-array-typedef-object	dependent-array-typedef.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid array typedef recovery through the object driver
+dependent-array-typedef-valid	dependent-array-typedef.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	valid incomplete and variable arrays retain their ordinary types
 initialized-member-bound-syntax	initialized-member-bound.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	missing-field bounds retain unconverted initializers and independent static and extern diagnostics
 initialized-member-bound-object	initialized-member-bound.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid array objects retain siblings and initializer operands through the object driver
 initialized-member-bound-valid	initialized-member-bound.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	an ordinary complete array still converts a braced initializer and emits an object
