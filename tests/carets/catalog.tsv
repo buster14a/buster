@@ -74,6 +74,9 @@ unevaluated-escape-ranges-object	unevaluated-escape-ranges.c	-	-std=gnu17 -c -o 
 attribute-alignment-operand	attribute-alignment-operand.c	-	-std=gnu23 -fsyntax-only	invalid alignments underline their operand without including the offset
 attribute-alignment-operand-object	attribute-alignment-operand.c	-	-std=gnu23 -c -o /dev/null	alignment operand ranges and recovery through object emission
 attribute-alignment-operand-valid	attribute-alignment-operand.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	valid alignment expressions and offsets produce no diagnostics
+attribute-diagnose-as-builtin-fortify	attribute-diagnose-as-builtin-fortify.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fortify warnings at wrapper calls use mapped arguments and the selected declaration
+attribute-diagnose-as-builtin-fortify-object	attribute-diagnose-as-builtin-fortify.c	-	-std=gnu17 -c -o /dev/null -DNO_LIBRARY -fno-builtin -Werror=fortify-source	explicit builtin annotations still warn after implicit builtins are disabled
+attribute-diagnose-as-builtin-fortify-valid	attribute-diagnose-as-builtin-fortify.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fortify annotation leaves safe and indirect calls quiet
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found
 ranges-include-angled	ranges-include-angled.c	-	-E -o /dev/null	an angled header name not found, under -E
 unavailable-before-parse-error	unavailable-before-parse-error.c	-	-std=gnu23 -fsyntax-only	an ordinary unavailable use and its declaration note precede a later parser error

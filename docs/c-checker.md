@@ -11664,8 +11664,8 @@ arguments against the function. The checker now gives these as clang does.
     (`check_input_generic_undeclared`). Refused by name is an index of 0, on
     which clang 23 crashes. A definition's identifier list compares its parameters by
     their declarations' types, the promoted prototype's standing aside, as
-    clang's ParmVarDecl types do. The attribute does not forward the named builtin’s `-Wfortify-source` checks
-    to calls of the annotated function.
+    clang's ParmVarDecl types do. Direct calls use the validated argument mapping
+    for the named builtin's destination-size checks in `c_check_call_warnings.c`.
 
   clang's NEON vectors (#1447), `neon_vector_type(N)` and
   `neon_polyvector_type(N)`, are vectors on x86-64 too: GNU vectors of a kind
@@ -12720,8 +12720,6 @@ arguments against the function. The checker now gives these as clang does.
     declarator alone, and a TCB function's call clang declares implicitly
     with an error (C99 and later) has no `-Wtcb-enforcement` warning after
     it.
-    Calls through `diagnose_as_builtin` still lack the annotated builtin’s
-    `-Wfortify-source` checks.
   - A bare tag declaration's C23 lists after its name (#1447,
     `check_input_tag_attributes`): a struct's or a union's, right after the
     name, are clang's parser's "an attribute list cannot appear here" at the

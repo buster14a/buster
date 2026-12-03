@@ -405,6 +405,8 @@ struct CheckInputAttribute
     // applied it to its pointer or its group's type, which the declarator's whole type then doesn't take (#1447).
     uint8_t space;
     bool space_applied;
+    // For a checked diagnose_as_builtin, text holds the builtin's plain name and argument_values its mapping.
+    bool diagnose_builtin;
 };
 
 // An availability attribute's arguments as clang's parser reads them (#1447, check_input_availability_parse): its platform's
@@ -490,6 +492,8 @@ struct CheckInputAttributes
     // Present only when at least one parameter requests an object size. Immutable output-arena bytes.
     const uint8_t* object_sizes;
     uint32_t object_size_count;
+    // The first validated diagnose_as_builtin record plus one, or zero. Calls need only the selected declaration.
+    uint32_t diagnose_builtin;
     // Where the first warning of an attribute the list dropped completes, plus one, or 0 for none: one clang gives where it
     // processes the declaration's attributes, after its type's (#147, check_input_attribute_type_warnings): an unknown
     // one's (after its first token), another language's or a type name's declaration attribute's (at it, so one before).
@@ -2360,6 +2364,10 @@ static bool check_input_attribute_append(CheckInputReader* reader, CheckInputAtt
     if (valid)
     {
         attributes->records[attributes->count++] = attribute;
+        if (attribute.diagnose_builtin && !attribute.ignored && !attribute.subject_ignored && attributes->diagnose_builtin == 0)
+        {
+            attributes->diagnose_builtin = attributes->count;
+        }
         attributes->counted |= attribute.kind == CHECK_ATTRIBUTE_COUNTED_BY;
         attributes->prefix_modes |= check_input_attribute_prefix_mode(&attribute);
         attributes->results |= attribute.kind == CHECK_ATTRIBUTE_CONST || attribute.kind == CHECK_ATTRIBUTE_PURE || attribute.kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT;
@@ -2375,6 +2383,7 @@ static bool check_input_attribute_copy(CheckInputReader* reader, const CheckInpu
     destination->records = 0;
     destination->capacity = 0;
     destination->count = 0;
+    destination->diagnose_builtin = 0;
     destination->unknown_begin = NULL;
     destination->unknown_end = NULL;
     bool valid = source->error == CHECK_ATTRIBUTE_ERROR_NONE;
@@ -2399,6 +2408,7 @@ static bool check_input_analyzer_noreturn(const InternTable* names, const CheckI
 // Nonnull adds parameter indices; format_matches replaces only a contract of the same archetype and parameter.
 #define CHECK_INHERITED_NONNULL 32u
 #define CHECK_INHERITED_FORMAT_MATCHES 128u
+#define CHECK_INHERITED_DIAGNOSE_BUILTIN 256u
 
 static uint32_t check_input_inherited_contract(const InternTable* names, const CheckInputAttribute* attribute)
 {
@@ -2409,6 +2419,7 @@ static uint32_t check_input_inherited_contract(const InternTable* names, const C
                          attribute->kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT ? 8u :
                          attribute->kind == CHECK_ATTRIBUTE_NONNULL ? CHECK_INHERITED_NONNULL :
                          attribute->kind == CHECK_ATTRIBUTE_RETURNS_NONNULL ? 64u :
+                         attribute->diagnose_builtin ? CHECK_INHERITED_DIAGNOSE_BUILTIN :
                          check_input_analyzer_noreturn(names, attribute) ? 16u : 0u;
     const uint32_t result = !attribute->ignored && !attribute->subject_ignored ? bit : 0u;
     return result;
