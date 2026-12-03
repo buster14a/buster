@@ -3551,7 +3551,7 @@ static uint32_t tape_cc_store_literal(TapeCC* cc, const uint8_t* bytes, uint32_t
     uint32_t offset = (uint32_t)section->used;
     uint32_t size_tag = size;
     TapeLiteralSlot* set = NULL;
-    if (persistent)
+    if (persistent && size <= section->capacity)
     {
         __m128i key = tape_ident_fold(tape_ident_first32(bytes, length));
         if (length > 32u)
