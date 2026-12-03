@@ -2464,7 +2464,8 @@ static bool ir_typed_own_records(const Tier0Function* input)
     bool own = input->result_size != 0 || input->result.kind == BUSTER_ABI_RESULT_MEMORY;
     for (uint32_t p = 0; p < input->parameter_count; p += 1)
     {
-        own |= tier0_is_object(input, p);
+        const uint8_t reg = input->parameters[p].registers[0];
+        own |= tier0_is_object(input, p) || (input->parameters[p].kind == BUSTER_ABI_LOCATION_REGISTERS && (reg == BUSTER_ABI_R13 || reg == BUSTER_ABI_R14));
     }
     return own;
 }
@@ -2476,7 +2477,7 @@ static bool ir_typed_own_records(const Tier0Function* input)
 static bool ir_typed_ignored_arguments(const Tier0Function* input)
 {
     const uint32_t count = input->argument_locations != 0 ? input->argument_count : 0;
-    bool ignored = false;
+    bool ignored = input->context_call_registers != 0;
     for (uint32_t first = 0; !ignored && first < count; first += 8)
     {
         const uint32_t lanes = count - first < 8 ? count - first : 8;
@@ -2515,7 +2516,7 @@ static bool ir_typed_aggregate_call(const Tier0Function* input, uint32_t call, b
         const uint8_t class = input->argument_classes[argument];
         const bool general_class = class >= BUSTER_TYPED_CLASS_I8 && class <= BUSTER_TYPED_CLASS_U64;
         aggregate |= (input->argument_sizes != 0 && input->argument_sizes[argument] != 0) || location.kind == BUSTER_ABI_LOCATION_IGNORE ||
-                     (location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[0] == BUSTER_ABI_R10) ||
+                     (location.kind == BUSTER_ABI_LOCATION_REGISTERS && (location.registers[0] == BUSTER_ABI_R10 || location.registers[0] == BUSTER_ABI_R13 || location.registers[0] == BUSTER_ABI_R14)) ||
                      (location.kind == BUSTER_ABI_LOCATION_STACK && general_class && general < BUSTER_ABI_INTEGER_ARGUMENTS) ||
                      (located && location.kind == BUSTER_ABI_LOCATION_STACK && location.stack_offset != slots * BUSTER_ABI_SLOT_BYTES);
         slots += location.kind == BUSTER_ABI_LOCATION_STACK ? 1 : 0;

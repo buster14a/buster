@@ -1412,6 +1412,37 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_inser
     }
 }
 
+// Move a token range's exact file spelling, including trivia between its endpoints. Both edits must map to the same
+// file. A macro can be moved by its complete invocation when neither edit would change part of an expansion.
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_move_tokens(Preprocessor* pp, uint32_t first, uint32_t last, uint32_t before, Arena* scratch)
+{
+    if (pp->options.carets && pp->diagnostic_fixit_count + 2 <= BUSTER_PP_DIAGNOSTIC_FIXITS && pp_history_ensure(pp) && pp_output_ensure(pp))
+    {
+        PPDiagnosticFixIt edits[] = {
+            { .range = { .begin = before, .end = before, .pending = PP_RANGE_INSERT_BEFORE }, .text = "" },
+            { .range = { .begin = first, .end = last, .pending = PP_RANGE_TOKENS }, .text = "" },
+        };
+        if (pp_diagnostic_resolve_fixits(pp, edits, edits, BUSTER_ARRAY_LENGTH(edits), true) == BUSTER_ARRAY_LENGTH(edits))
+        {
+            const PPDiagnosticRange moved = edits[1].range;
+            const uint32_t file = pp_find_range(pp, moved.begin);
+            const uint32_t length = moved.end - moved.begin + moved.end_length;
+            if (file != BUSTER_PP_NONE && pp_find_range(pp, edits[0].range.begin) == file && length <= BUSTER_PP_SNIPPET_BYTES)
+            {
+                char* text = arena_push(scratch, (uint64_t)length + 1, 1);
+                if (text != NULL)
+                {
+                    memcpy(text, pp->ranges[file].bytes + (moved.begin - pp->ranges[file].base), length);
+                    text[length] = 0;
+                    edits[0].text = text;
+                    memcpy(pp->diagnostic_fixits + pp->diagnostic_fixit_count, edits, sizeof(edits));
+                    pp->diagnostic_fixit_count += BUSTER_ARRAY_LENGTH(edits);
+                }
+            }
+        }
+    }
+}
+
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_characters(Preprocessor* pp, uint32_t location, uint32_t length, const char* text)
 {
     if (pp->diagnostic_fixit_count < BUSTER_PP_DIAGNOSTIC_FIXITS && location != 0 && text != NULL)

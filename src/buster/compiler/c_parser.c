@@ -349,6 +349,8 @@ static const char* const parse_predeclared_typedefs[] =
 // On a recovered call's opener and its retained argument delimiters, this marks where a later error can
 // resume. On a placeholder operand or member name, it tells the checker to cut the invalid expression.
 #define BUSTER_PARSE_RECOVERY_ARGUMENT BUSTER_PARSE_RECOVERED_TYPE
+// On an enum keyword in a recovery view, the suffix attributes precede a rejected body.
+#define BUSTER_PARSE_RECOVERED_ENUM_SUFFIX BUSTER_PARSE_RECOVERED_TYPE
 _Static_assert(BUSTER_PARSE_RECOVERED_TYPE == BUSTER_PP_NAME_LINE, "private parser flag cleared during preprocessing-token conversion");
 // Private recovery views mark a repaired argument ')' when clang dropped the attribute. An erased GNU argument
 // also marks the kept list delimiter. The parser does not need the preprocessor printer's NAME_SPACE/NAME_LINE

@@ -2026,7 +2026,7 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
                     // diagnose_if's and enable_if's conditions at the call (#1447, c_check_condition_graph.c).
                     if (input->condition_declaration_count != 0)
                     {
-                        check_input_condition_call(&reader, stream, types, node);
+                        check_input_condition_call(&reader, stream, node);
                     }
                     const uint32_t begin = graph->argument_offsets[node];
                     for (uint32_t i = 0; i < graph->argument_counts[node]; i += 1)

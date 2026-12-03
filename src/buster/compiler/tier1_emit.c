@@ -202,6 +202,8 @@ struct Tier1EmitPrepared
     // frame), and the callee-saved registers they touch, which its prologue saves.
     uint32_t asm_count;
     uint32_t asm_callee;
+    // Callee-saved registers overwritten by this function's Swift context argument moves.
+    uint32_t context_call_registers;
     // An opaque assembled byte span whose record positions post-allocation scheduling must retain (#2351).
     bool asm_opaque;
     // Secondary result snapshots by producer node (#2144). The lists contain IR_ASM_RESULT nodes only; each body's
@@ -1420,8 +1422,8 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     const bool indirect = function->op[node] == IR_CALL_INDIRECT;
     const uint8_t callee = tier1_select_callee_register(function, call);
     const bool pointer = tier1_select_call_destination(function, node) != BUSTER_IR_NONE;
-    uint32_t sources[BUSTER_ABI_INTEGER_ARGUMENTS + 3];
-    uint32_t destinations[BUSTER_ABI_INTEGER_ARGUMENTS + 3];
+    uint32_t sources[BUSTER_ABI_INTEGER_ARGUMENTS + 5];
+    uint32_t destinations[BUSTER_ABI_INTEGER_ARGUMENTS + 5];
     uint32_t vector_sources[BUSTER_ABI_VECTOR_ARGUMENTS];
     uint32_t vector_destinations[BUSTER_ABI_VECTOR_ARGUMENTS];
     uint32_t general = 0;

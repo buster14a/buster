@@ -2113,10 +2113,14 @@ The producer compiles synchronous Swift prototypes with integer values up to
 (`check_lower_swift_scalar_signature`). These values use the ordinary System V
 locations on x86-64, including a `swift_indirect_result` pointer. Definitions,
 direct calls and calls through pointers share that location plan. The producer
-refuses other Swift signatures, including aggregates and fixed-register
-parameters, and `swiftasynccall`, which needs a callee-popped frame
-(`check_lower_convention`). It also refuses `ms_abi`, `vectorcall`, `regcall`,
-`preserve_none` and other conventions with a `swift_async_context` parameter.
+places `swift_context` in r13 and `swift_async_context` in r14 independently
+of the ordinary argument sequence. A later parameter with the same context
+attribute takes an ordinary location. The same `swift_async_context`
+placement applies to ordinary System V calls. Caller frames preserve the
+context registers across the argument setup. `check_lower_convention` refuses
+Swift aggregates, `swift_error_result`, `swiftasynccall`, `ms_abi`,
+`vectorcall`, `regcall` and `preserve_none`. A `musttail` call with a fixed
+context register needs to place it after restoring the frame.
 
 `intel_ocl_bicc` uses clang's System V type classifier on x86-64 Linux.
 LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,

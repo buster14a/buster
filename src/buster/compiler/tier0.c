@@ -754,6 +754,8 @@ struct Tier0Function
     const uint8_t* call_noreturn;
     bool entry_records;
     bool choice_requests;
+    // The callee-saved registers written by Swift context argument moves in this function's calls.
+    uint16_t context_call_registers;
     // Optional lifetimes of the frame's objects (#177), which Tier 0 ignores and ir_lower turns into IR_LIFETIME markers
     // before their entries: lifetime_count events, event k before entry lifetime_entries[k] (nondecreasing, below
     // count), of local lifetime_locals[k] without BUSTER_TIER0_LIFETIME_END, the end of its object's lifetime where that
@@ -850,6 +852,7 @@ struct Tier0Function
 #define BUSTER_TIER0_TAIL_EH 2
 // The registers an eh_return function saves past the callee-saved ones, rdx's push then rax's (Tier0Frame.eh_return).
 #define BUSTER_TIER0_EH_PUSHES 2
+#define BUSTER_TIER0_CONTEXT_REGISTERS (1u << X86_REGISTER_R13 | 1u << X86_REGISTER_R14)
 
 // Whether local `local` is an object in the frame (Tier0Function.local_sizes).
 static bool tier0_is_object(const Tier0Function* function, uint64_t local)
@@ -869,7 +872,8 @@ static bool tier0_asm_bodies_valid(const Tier0Function* function);
 // per function, and inline it changed clang's code for their shared passes (tier0_job_select) whenever it changed.
 static __attribute__((noinline)) bool tier0_frame_input_valid(const Tier0Function* function)
 {
-    bool valid = function->local_count <= BUSTER_TIER0_MAX_LOCALS && function->parameter_count <= function->local_count;
+    bool valid = function->local_count <= BUSTER_TIER0_MAX_LOCALS && function->parameter_count <= function->local_count &&
+                 (function->context_call_registers & ~BUSTER_TIER0_CONTEXT_REGISTERS) == 0;
     // A guarded frame's check calls the C library's report, whose symbol it has (#3558).
     valid = valid && function->stack_protector <= BUSTER_TIER0_GUARD_EXEMPT && (function->stack_protector != BUSTER_TIER0_GUARD_ON || function->stack_check_fail != 0);
     const AbiCall* incoming = function->incoming_variadic;
@@ -1784,7 +1788,7 @@ static bool tier0_parts_valid(const uint8_t* registers, bool high, bool split, u
 // Whether `location` places an aggregate of `size` bytes: ignored, on the stack inside `stack_bytes` (the area its call's
 // arguments take, or an incoming one's) whole, or in argument registers (tier0_parts_valid), a SPLIT one's stack part in
 // an 8-byte slot, as is the high or the low eightbyte alone on the stack, with no register.
-static bool tier0_aggregate_location_valid(AbiLocation location, uint32_t size, uint64_t stack_bytes)
+static bool tier0_aggregate_location_valid(AbiLocation location, uint32_t size, uint64_t stack_bytes, uint32_t allowed)
 {
     const uint8_t flags = abi_location_flags(location);
     const bool prefix_valid = abi_location_prefix_valid(location, size);
@@ -1807,7 +1811,9 @@ static bool tier0_aggregate_location_valid(AbiLocation location, uint32_t size, 
     }
     else if (location.kind == BUSTER_ABI_LOCATION_REGISTERS || location.kind == BUSTER_ABI_LOCATION_SPLIT)
     {
-        valid = valid && tier0_parts_valid(location.registers, high, location.kind == BUSTER_ABI_LOCATION_SPLIT, size, BUSTER_TIER0_ARGUMENT_REGISTERS);
+        // An explicitly aligned context value has a frame object's storage. Its argument still occupies one register.
+        const uint32_t registers = BUSTER_TIER0_ARGUMENT_REGISTERS | (size == BUSTER_ABI_SLOT_BYTES ? allowed & BUSTER_TIER0_CONTEXT_REGISTERS : 0);
+        valid = valid && tier0_parts_valid(location.registers, high, location.kind == BUSTER_ABI_LOCATION_SPLIT, size, registers);
     }
     // LOW is a STACK location's alone, and PAYLOAD a whole one's, of a record past its payload (#2113).
     valid = valid && (!low || location.kind == BUSTER_ABI_LOCATION_STACK);
@@ -1896,7 +1902,7 @@ static bool tier0_place_valid(AbiLocation location, uint32_t size, uint64_t stac
     else
     {
         const bool parts = location.kind == BUSTER_ABI_LOCATION_REGISTERS || location.kind == BUSTER_ABI_LOCATION_SPLIT;
-        valid = tier0_aggregate_location_valid(location, size, stack_bytes);
+        valid = tier0_aggregate_location_valid(location, size, stack_bytes, allowed);
         *registers = parts ? first | tier0_register_bit(location.registers[1], allowed) : 0;
     }
     return valid;
@@ -1985,7 +1991,8 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
         valid = valid && !body && (function->call_tails == 0 || function->call_tails[c] == 0) &&
                 function->call_avx512_ocl[c] <= function->call_avx512_ocl_count;
     }
-    const uint32_t allowed = body ? (0xffffu & ~(1u << X86_REGISTER_RSP)) | BUSTER_TIER0_XMM_ALL : BUSTER_TIER0_ARGUMENT_REGISTERS;
+    const uint32_t allowed = body ? (0xffffu & ~(1u << X86_REGISTER_RSP)) | BUSTER_TIER0_XMM_ALL :
+                                   BUSTER_TIER0_ARGUMENT_REGISTERS | (function->context_call_registers & BUSTER_TIER0_CONTEXT_REGISTERS);
     for (uint32_t a = 0; valid && a < count; a += 1)
     {
         const uint32_t size = function->argument_sizes != 0 ? function->argument_sizes[first + a] : 0;
@@ -2055,7 +2062,7 @@ static bool tier0_parameters_valid(const Tier0Function* function)
         const bool object = tier0_is_object(function, p);
         uint32_t registers = 0;
         valid = (!object || (function->local_alignments != 0 && function->local_alignments[p] <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2)) &&
-                tier0_place_valid(function->parameters[p], object ? function->local_sizes[p] : 0, incoming, BUSTER_TIER0_ARGUMENT_REGISTERS, &registers) &&
+                tier0_place_valid(function->parameters[p], object ? function->local_sizes[p] : 0, incoming, BUSTER_TIER0_ARGUMENT_REGISTERS | BUSTER_TIER0_CONTEXT_REGISTERS, &registers) &&
                 (taken & registers) == 0;
         taken |= registers;
     }
@@ -7070,7 +7077,7 @@ static void tier0_emit_asm_results(const Tier0Function* function, const Tier0Hom
 static uint32_t tier0_call_saved(const Tier0Function* function, uint32_t call, uint32_t below)
 {
     const Tier0AsmBody* body = tier0_call_body(function, call);
-    const bool callee_saved = body != 0 && (body->touched & 0xffffu & ~BUSTER_TIER0_GENERAL_CALLER_SAVED) != 0;
+    const bool callee_saved = function->context_call_registers != 0 || (body != 0 && (body->touched & 0xffffu & ~BUSTER_TIER0_GENERAL_CALLER_SAVED) != 0);
     const uint32_t limit = callee_saved ? BUSTER_TIER0_INTEGER_DEPTHS : BUSTER_TIER0_CALLER_SAVED_DEPTHS;
     return below < limit ? below : limit;
 }
@@ -14792,7 +14799,7 @@ static inline __attribute__((always_inline)) uint32_t tier0_select_vector_entrie
     *error = integer_reached >= depth_count || floating_reached >= BUSTER_TIER0_FLOATING_DEPTHS || slot_top >= BUSTER_TIER0_INTEGER_DEPTHS ? TIER0_ERROR_DEPTH : TIER0_OK;
     frame->integer_top = integer_reached;
     frame->floating_top = floating_reached;
-    frame->clobbers = clobbers | tier0_depth_registers(integer_reached, floating_reached);
+    frame->clobbers = clobbers | tier0_depth_registers(integer_reached, floating_reached) | function->context_call_registers;
     frame->save_slots = save_slots;
     frame->fixed_slots = fixed ? 2 : 0;
     frame->calls = calls;
@@ -14949,7 +14956,8 @@ static uint32_t tier0_call_memo_find(const Tier0Function* function, const Tier0E
         const uint64_t header = (uint64_t)entries->depths[i] | (uint64_t)entries->floating_depths[i] << 8 | (uint64_t)count << 16 |
                                 (uint64_t)((indirect ? 1u : 0u) | (variadic ? 2u : 0u) | tier0_stack(function->classes[i]) << 2 |
                                            (tier0_call_zeroes_upper(function, call) ? 16u : 0u)) << 24 |
-                                (uint64_t)(variadic ? function->calls[call].vector_registers : 0) << 32;
+                                (uint64_t)(variadic ? function->calls[call].vector_registers : 0) << 32 |
+                                (uint64_t)(function->context_call_registers != 0) << 40;
         const __mmask8 arguments = (__mmask8)_bzhi_u32(0xff, count);
         const __m512i locations = _mm512_maskz_loadu_epi64(arguments, function->argument_locations + first);
         const __m128i classes = _mm_maskz_loadu_epi8((__mmask16)arguments, function->argument_classes + first);
@@ -16625,6 +16633,7 @@ static bool tier0_scan_arguments(const Tier0Function* function)
     const __m512i zero = _mm512_setzero_si512();
     const __m512i low_dwords = _mm512_set1_epi64(0xffffffffll);
     const __m512i byte = _mm512_set1_epi64(0xff);
+    const uint32_t allowed = BUSTER_TIER0_ARGUMENT_REGISTERS | (function->context_call_registers & BUSTER_TIER0_CONTEXT_REGISTERS);
     bool valid = true;
     for (uint32_t c = 0; valid && c < function->call_count; c += 1)
     {
@@ -16647,7 +16656,7 @@ static bool tier0_scan_arguments(const Tier0Function* function)
             // A register's bit (tier0_register_bit): a vector one's from BUSTER_TIER0_XMM(0), of the argument registers.
             const __mmask8 vector = _mm512_test_epi64_mask(reg, _mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR));
             const __m512i number = _mm512_mask_add_epi64(reg, vector, _mm512_and_si512(reg, _mm512_set1_epi64(0x1f)), _mm512_set1_epi64(BUSTER_TIER0_XMM(0)));
-            const __m512i bit = _mm512_and_si512(_mm512_sllv_epi64(_mm512_set1_epi64(1), number), _mm512_set1_epi64(BUSTER_TIER0_ARGUMENT_REGISTERS));
+            const __m512i bit = _mm512_and_si512(_mm512_sllv_epi64(_mm512_set1_epi64(1), number), _mm512_set1_epi64(allowed));
             const __mmask8 argument_register = _mm512_cmplt_epu64_mask(_mm512_andnot_si512(_mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR), reg), _mm512_set1_epi64(16)) &
                                                _mm512_test_epi64_mask(bit, bit);
             const __mmask8 slot = _mm512_testn_epi64_mask(offset, _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES - 1)) &
