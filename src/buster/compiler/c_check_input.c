@@ -17125,9 +17125,10 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             reader->constant_abi_origin = 0;
             reader->constant_noderef = NULL;
             CheckConstantFailure failure = { .token = BUSTER_CHECK_NONE, .callee = BUSTER_CHECK_NONE };
+            TypeId unused = 0;
             const bool evaluated = !job->rejected_operand &&
-                                   check_input_evaluate_cached_at(reader, job->keyword + 2, job->closing, &value,
-                                                                  &failed_token, job->rejected_compound != 0 ? &failure : NULL);
+                                   check_input_constant_read(reader, job->keyword + 2, job->closing, false, true, false,
+                                                             &value, &unused, &failed_token, job->rejected_compound != 0 ? &failure : NULL);
             check_input_warning_suppress(reader, job->keyword + 2, job->closing, check_constant_unevaluated_warnings());
             job->result = evaluated && (value.flags & BUSTER_CHECK_BIT_FIELD) == 0 ? value.type : 0;
             job->result_abi_origin = evaluated ? reader->constant_abi_origin : 0;

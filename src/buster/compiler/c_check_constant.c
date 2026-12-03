@@ -6341,11 +6341,10 @@ static __attribute__((unused)) bool check_input_evaluate_cached(CheckInputReader
     return check_input_constant_read(reader, first, end, false, true, false, value, &unused, 0, NULL);
 }
 
-static __attribute__((unused)) bool check_input_evaluate_cached_at(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value,
-                                                                 uint32_t* failed_token, CheckConstantFailure* failure)
+static __attribute__((unused)) bool check_input_evaluate_cached_at(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value, uint32_t* failed_token)
 {
     TypeId unused = 0;
-    return check_input_constant_read(reader, first, end, false, true, false, value, &unused, failed_token, failure);
+    return check_input_constant_read(reader, first, end, false, true, false, value, &unused, failed_token, NULL);
 }
 
 static bool check_input_constant_value(CheckInputReader* reader, uint32_t first, uint32_t end, int64_t* number, CheckValue* value)
