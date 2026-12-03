@@ -3117,6 +3117,30 @@
           "}\n",
     },
     {
+        .name = "unaligned 63-byte record passed and returned alongside nine floating-point arguments",
+        .argument = 17,
+        .expected = INT64_C(1708837627029385738),
+        .source =
+          "struct Row { unsigned char b[63]; };\n"
+          "struct Slot { unsigned char before; struct Row row; unsigned char after; };\n"
+          "static struct Row pass(double a, double b, double c, double d, double e, double f, double g, double h, double i, struct Row row)\n"
+          "{\n"
+          "    row.b[31] += (unsigned int)(a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i);\n"
+          "    return row;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Slot s = { 23, {{ 0 }}, 43 };\n"
+          "    struct Slot t = { 67, {{ 0 }}, 89 };\n"
+          "    for (unsigned i = 0; i < sizeof(s.row.b); i++) s.row.b[i] = (unsigned char)(x + 3*i);\n"
+          "    double v = (double)x;\n"
+          "    t.row = pass(v+1, v+2, v+3, v+4, v+5, v+6, v+7, v+8, v+9, s.row);\n"
+          "    unsigned long sum = s.before + 3*s.after + 5*t.before + 7*t.after;\n"
+          "    for (unsigned i = 0; i < sizeof(s.row.b); i++) sum = 31*sum + 13*s.row.b[i] + t.row.b[i];\n"
+          "    return (long)(sum >> 1);\n"
+          "}\n",
+    },
+    {
         .name = "fixed registers evicted in a row: a 128-bit multiplication, a record's copy and a clear under values waiting in registers",
         .argument = 7,
         .expected = INT64_C(6055109500614049361),
