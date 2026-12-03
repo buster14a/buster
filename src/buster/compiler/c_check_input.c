@@ -766,7 +766,12 @@ struct CheckInputReport
     // Optional order among a completed declaration's diagnostics, whose locations need not follow that order.
     uint64_t suborder;
     // The declaration a message located elsewhere names, or a redeclaration's prior declaration, plus one; 0 for none.
-    uint32_t subject;
+    union
+    {
+        uint32_t subject;
+        // Exclusive right operand end for a constant-expression binary diagnostic.
+        uint32_t binary_right_end;
+    };
     // The attribute a message names (its name token); a counted argument's syntax error keeps its owner for recovery.
     // Zero or BUSTER_CHECK_NONE when the message has no attribute.
     uint32_t attribute;
@@ -801,6 +806,8 @@ struct CheckInputReport
     union
     {
         uint32_t note_token;
+        // First token of the left operand in a constant-expression binary diagnostic with no note.
+        uint32_t binary_left_first;
         // A format index's replacement value plus one, or zero.
         uint32_t format_index_fixit;
     };
@@ -837,9 +844,13 @@ struct CheckInputReport
     bool keeps_body;
     // The report carries format attribute ranges and an optional replacement index.
     bool format_ranges;
-    // CHECK_INPUT_TAG_INCOMPATIBLE's bit-fields' widths, each plus one (0 for no bit-field), the second definition's in
-    // the high half; else 0.
-    uint32_t bit_widths;
+    union
+    {
+        // CHECK_INPUT_TAG_INCOMPATIBLE's bit-field widths plus one, or 0. The second width is in the high half.
+        uint32_t bit_widths;
+        // First token of the right operand in a constant-expression binary diagnostic.
+        uint32_t binary_right_first;
+    };
     // A recovered declarator that a diagnostic view can read again, its name token plus one, or 0.
     uint32_t kept_declaration;
 };
@@ -2054,6 +2065,11 @@ struct CheckWarningQueries
 };
 struct CheckInputSpecifierJob
 {
+    // The suspended type query around this one, if there is one.
+    CheckInputSpecifierJob* previous;
+    // A rejected compound literal's existing dependent type, used when the query's operand also fails.
+    TypeId rejected_compound;
+    bool rejected_operand;
     uint32_t first;
     uint32_t keyword;
     uint32_t closing;
@@ -2262,7 +2278,7 @@ struct CheckInputReader
     // A free-standing declaration's restrict, reported at its first keyword (#147), or an atomic __auto_type's restrict,
     // reported at each declarator's name (#1844), from the last specifiers, or BUSTER_CHECK_NONE.
     uint32_t specifier_restrict;
-    uint32_t specifier_query_depth;
+    CheckInputSpecifierJob* specifier_query;
     CheckTagRun* tag_run;
     bool specifier_pending;
     // Whether the specifiers check_input_specifiers read last made an __auto_type placeholder's type (1) or C23 auto's (2),
@@ -2847,6 +2863,7 @@ struct CheckConstantFailure
     uint32_t expected;
     uint32_t actual;
     bool variadic;
+    CheckInputTokenRange operands[2];
 };
 
 // The keyword of control statement `node`, the closing parenthesis of its condition (an if's, a while's, a switch's) or
@@ -4704,7 +4721,12 @@ static void check_input_report_typed(CheckInputReader* reader, uint32_t token, C
 
 static void check_input_incomplete_variable(CheckInputReader* reader, uint32_t name, TypeId type)
 {
+    const uint32_t before = reader->output->report_count;
     check_input_report_typed(reader, name, CHECK_INPUT_INCOMPLETE_OBJECT, type, name, 0);
+    if (reader->output->report_count > before && reader->output->reports[before].type_spelling == 0)
+    {
+        reader->output->reports[before].type_spelling = check_input_typeof_spelling(reader->output, reader->parser, name);
+    }
 }
 
 // A variable's incomplete type's error, its one report from `before` (#1447): clang marks the declaration invalid and
@@ -7022,7 +7044,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
                 {
                     *job = (CheckInputSpecifierJob)
                     {
-                        .first = first, .keyword = i, .closing = close, .qualifiers = qualifiers,
+                        .previous = reader->specifier_query, .first = first, .keyword = i, .closing = close, .qualifiers = qualifiers,
                         .longs = longs, .shorts = shorts, .signedness = signedness, .storage = storage, .restrict_token = restrict_token,
                         .complex_token = complex_token,
                         .base = base, .attributes = attributes, .abi_origin = abi_origin, .noderef_base = noderef, .integer_seen = integer_seen, .saw = saw,
@@ -7038,7 +7060,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
                     reader->ignored[i] = true;
                     reader->ignored[i + 1] = true;
                     reader->specifier_pending = true;
-                    reader->specifier_query_depth += 1;
+                    reader->specifier_query = job;
                 }
                 return 0;
             }
@@ -16951,7 +16973,7 @@ static inline __attribute__((always_inline)) void check_input_resolve_name(Check
         }
         const CheckTagRun* tag = reader->tag_run;
         const bool member_bound = tag != NULL && i > tag->opening && i < tag->completion;
-        if (intrinsic == CHECK_INPUT_INTRINSIC_NOT_FOUND && __builtin_expect(reader->specifier_query_depth != 0 || i < reader->inference_end || member_bound, 0))
+        if (intrinsic == CHECK_INPUT_INTRINSIC_NOT_FOUND && __builtin_expect(reader->specifier_query != NULL || i < reader->inference_end || member_bound, 0))
         {
             // The suspended type query consumes this expression before the final batch replay. Capture
             // its declaration while the source scope is active; the replay still verifies the same event.
@@ -16962,9 +16984,15 @@ static inline __attribute__((always_inline)) void check_input_resolve_name(Check
                 reader->output->declarations[i] = declaration;
                 reader->declared_types[i] = reader->declared_types[declaration];
             }
-            else if (reader->specifier_query_depth != 0)
+            else if (reader->specifier_query != NULL)
             {
+                CheckInputSpecifierJob* const query = reader->specifier_query;
+                const uint32_t before = reader->output->report_count;
                 check_input_report(reader, i, CHECK_INPUT_UNDECLARED);
+                if (query->rejected_compound != 0 && check_input_recover_reports(reader, before))
+                {
+                    query->rejected_operand = true;
+                }
             }
             else if (role == PARSE_ROLE_OPERAND && i < reader->array_inference_end && i >= reader->array_inference_quiet_end &&
                      !reader->lane && reader->deferred == NULL &&
@@ -17175,14 +17203,27 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             uint32_t failed_token = BUSTER_CHECK_NONE;
             reader->constant_abi_origin = 0;
             reader->constant_noderef = NULL;
-            const bool evaluated = check_input_evaluate_cached_at(reader, job->keyword + 2, job->closing, &value, &failed_token);
+            CheckConstantFailure failure = { .token = BUSTER_CHECK_NONE, .callee = BUSTER_CHECK_NONE };
+            TypeId unused = 0;
+            const bool evaluated = !job->rejected_operand &&
+                                   check_input_constant_read(reader, job->keyword + 2, job->closing, false, true, false,
+                                                             &value, &unused, &failed_token, job->rejected_compound != 0 ? &failure : NULL);
             check_input_warning_suppress(reader, job->keyword + 2, job->closing, check_constant_unevaluated_warnings());
             job->result = evaluated && (value.flags & BUSTER_CHECK_BIT_FIELD) == 0 ? value.type : 0;
             job->result_abi_origin = evaluated ? reader->constant_abi_origin : 0;
             job->noderef_result = evaluated ? reader->constant_noderef : NULL;
-            if (!evaluated && failed_token < parser->tokens.count && !reader->output->resource)
+            if (job->rejected_operand)
             {
-                check_input_report(reader, failed_token, CHECK_INPUT_DECLARATION);
+                job->result = job->rejected_compound;
+            }
+            else if (!evaluated && failed_token < parser->tokens.count && !reader->output->resource)
+            {
+                const uint32_t before = reader->output->report_count;
+                check_input_constant_failure_report(reader, &failure, job->keyword + 2, failed_token);
+                if (failure.diagnostic != CHECK_DIAG_NONE && check_input_recover_reports(reader, before))
+                {
+                    job->result = job->rejected_compound;
+                }
             }
             const uint32_t name = parser->tokens.names[job->keyword];
             if (name == C_NAME_TYPEOF_UNQUAL || name == C_NAME_GNU_TYPEOF_UNQUAL || name == C_NAME_GNU_TYPEOF_UNQUAL2)
@@ -17194,7 +17235,7 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                               check_input_type_result(reader, type_unextend(reader->types, job->result, BUSTER_TYPE_SPACE_MASK | BUSTER_TYPE_GC_MASK)) : job->result;
             }
             job->ready = true;
-            reader->specifier_query_depth -= 1;
+            reader->specifier_query = job->previous;
             if (job->result != 0)
             {
                 check_input_declaration(reader, job->first);
@@ -17514,6 +17555,12 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                     check_input_report(reader, i, CHECK_INPUT_DECLARATION);
                 }
                 reader->query_types[close] = type;
+                if (role == PARSE_ROLE_OPEN_COMPOUND && reader->specifier_query != NULL && type_has_error(reader->types, type))
+                {
+                    // This type query still has the initializer expression, but the rejected type names no object.
+                    reader->declared_types[i] = type;
+                    reader->specifier_query->rejected_compound = type;
+                }
                 if (role == PARSE_ROLE_OPEN_COMPOUND && type != 0 && !type_has_error(reader->types, type))
                 {
                     const uint32_t body = close + 1;
