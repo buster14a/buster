@@ -2156,6 +2156,11 @@ OpenCL placement applies to the remaining arguments, including packed integer
 slots. Aggregate signatures with OpenCL context parameters are refused. Tier 0
 emits these calls. Ordinary Tier 1 delegates them to Tier 0.
 
+The `interpret-c` foreign-call bridge still assigns ordinary scalar arguments
+using System V's layout, including on baseline x86-64. It refuses foreign
+AVX-512 OpenCL calls because its frame relies on registers those callees can
+clobber.
+
 A call of a `preserve_most` or `preserve_all` function, or of a
 `no_caller_saved_registers` one, compiles as a System V call, since its callee
 keeps everything a System V caller expects. A definition of one compiles with
