@@ -14218,6 +14218,97 @@ static void check_lower_library_memory(CheckLowerWriter* writer, uint32_t node, 
     check_lower_operand(writer, node, 3, false, stream->argument_conversions[first].type);
 }
 
+static inline bool check_lower_memory_call(CheckOp op)
+{
+    return op == CHECK_OP_CALL || op == CHECK_OP_BUILTIN_MISC;
+}
+
+// A bounded memcmp observed only for zero. XOR the corresponding words and OR the differences: this avoids
+// finding and subtracting the first unequal byte. The last load can overlap the preceding one but ends at the
+// supplied length. Both pointers are still evaluated once, in the usual argument order.
+static __attribute__((noinline)) bool check_lower_memory_truth(CheckLowerWriter* writer, uint32_t call, uint32_t zero, bool equal)
+{
+    const CheckProgram* const program = writer->program;
+    const CheckGraph* const graph = &program->input->graph;
+    const CheckStream* const stream = program->stream;
+    const CheckOp callee = graph->ops[call];
+    bool compare = callee == CHECK_OP_BUILTIN_MISC && graph->members[call] == CBUILTIN_MEMCMP;
+    if (callee == CHECK_OP_CALL)
+    {
+        const uint32_t row = check_program_call_computed(program, call, &writer->target);
+        compare = row < BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS && cbuiltin_library_plain_folds[row].computed == CBUILTIN_LIBRARY_COMPUTED_COMPARE &&
+                  (program->wrapper_count == 0 || check_lower_wrapper_of(writer, call) == BUSTER_CHECK_NONE);
+    }
+    uint64_t value = 0;
+    uint64_t size = 0;
+    const uint32_t first = graph->argument_offsets[call];
+    if (!compare || graph->argument_counts[call] != 3 ||
+        (zero != BUSTER_CHECK_NONE && (type_size(program->types, check_stream_type(stream, zero)) > 8 || !check_program_constant_operand(graph, stream, zero, &value) || value != 0)) ||
+        !check_program_constant_operand(graph, stream, graph->argument_nodes[first + 2], &size) || size < 2 || size > BUSTER_CBUILTIN_LIBRARY_INLINE_BYTES)
+    {
+        return false;
+    }
+    const uint32_t bytes = (uint32_t)size;
+    const uint32_t piece = bytes >= 8 ? 8 : bytes >= 4 ? 4 : 2;
+    const uint8_t part = check_lower_piece_class(piece);
+    const uint8_t wide = piece == 8 ? BUSTER_TYPED_CLASS_U64 : BUSTER_TYPED_CLASS_U32;
+    const uint32_t count = (bytes + piece - 1u) / piece;
+    const uint32_t pointers[] = { check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64), check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64) };
+    check_lower_instruction(writer, equal ? BUSTER_TYPED_EQ : BUSTER_TYPED_NE, BUSTER_TYPED_CLASS_I32, 0);
+    if (count > 1)
+    {
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, wide, 0);
+    }
+    for (uint32_t p = count; p-- > 0;)
+    {
+        if (p != 0)
+        {
+            check_lower_instruction(writer, BUSTER_TYPED_OR, wide, 0);
+        }
+        if (count > 1)
+        {
+            check_lower_instruction(writer, BUSTER_TYPED_XOR, wide, 0);
+        }
+        const uint32_t offset = p + 1u == count ? bytes - piece : p * piece;
+        for (uint32_t i = 2; i-- > 0;)
+        {
+            if (part != wide)
+            {
+                check_lower_instruction(writer, BUSTER_TYPED_CONVERT, wide, 0);
+            }
+            check_lower_instruction(writer, BUSTER_TYPED_LOAD, part, 0);
+            check_lower_piece_address(writer, pointers[i], offset);
+        }
+    }
+    for (uint32_t i = 2; i-- > 0;)
+    {
+        check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, pointers[i]);
+        check_lower_operand(writer, call, 3u + i, false, stream->argument_conversions[first + i].type);
+    }
+    return true;
+}
+
+static inline bool check_lower_compare_to_zero(CheckLowerWriter* writer, uint32_t a, uint32_t b, bool equal)
+{
+    const CheckGraph* const graph = &writer->program->input->graph;
+    if (check_lower_memory_call(graph->ops[a]))
+    {
+        return check_lower_memory_truth(writer, a, b, equal);
+    }
+    return check_lower_memory_call(graph->ops[b]) && check_lower_memory_truth(writer, b, a, equal);
+}
+
+static inline void check_lower_truth_operand(CheckLowerWriter* writer, uint32_t node, TypeId type, bool negate)
+{
+    const CheckGraph* const graph = &writer->program->input->graph;
+    const uint32_t child = graph->operand0[node];
+    if (!check_lower_memory_call(graph->ops[child]) || !check_lower_memory_truth(writer, child, BUSTER_CHECK_NONE, negate))
+    {
+        check_lower_truth(writer, type, negate);
+        check_lower_operand(writer, node, 0, false, type);
+    }
+}
+
 // A plain library builtin's call that the code computes (check_program_call_computed's row of
 // cbuiltin_library_plain_folds), or a __builtin_ form's of the same library builtin (check_lower_library_row's).
 static void check_lower_library_computed(CheckLowerWriter* writer, uint32_t node, uint32_t row)
@@ -17261,14 +17352,17 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
         check_lower_instruction(writer, op == CHECK_OP_NEGATIVE ? BUSTER_TYPED_NEG : BUSTER_TYPED_NOT, class, 0);
         check_lower_operand(writer, node, 0, false, type_a);
     }
+    else if ((op == CHECK_OP_EQUAL || op == CHECK_OP_NOT_EQUAL) && check_lower_compare_to_zero(writer, a, b, op == CHECK_OP_EQUAL))
+    {
+        // The comparison consumed the bounded memcmp directly.
+    }
     else if (op == CHECK_OP_CONDITION && check_lower_condition_branches(writer, node))
     {
         // A statement's condition with `&&` or `||`: its branches (check_lower_branch, #2883).
     }
     else if (op == CHECK_OP_NOT || op == CHECK_OP_CONDITION)
     {
-        check_lower_truth(writer, type_a, op == CHECK_OP_NOT);
-        check_lower_operand(writer, node, 0, false, type_a);
+        check_lower_truth_operand(writer, node, type_a, op == CHECK_OP_NOT);
     }
     else if (op == CHECK_OP_COMMA)
     {
