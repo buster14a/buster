@@ -703,7 +703,9 @@ static CheckConditionBuild check_condition_build(CheckInputReader* reader, Check
     else if (valid && !dependent)
     {
         bool truth = false;
-        const bool known = value.constant_kind != CHECK_CONSTANT_NONE && check_input_const_rvalue(reader, end, &value) && check_action_truth(reader->types, &value, &truth);
+        // A known result can carry an evaluated effect from a discarded operand, such as a volatile read.
+        const bool known = value.constant_kind != CHECK_CONSTANT_NONE && check_input_const_rvalue(reader, end, &value) &&
+                           (value.flags & BUSTER_CHECK_SIDE_EFFECT) == 0 && check_action_truth(reader->types, &value, &truth);
         condition->state = truth ? CHECK_CONDITION_TRUE : CHECK_CONDITION_FALSE;
         if (!known)
         {

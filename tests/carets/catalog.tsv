@@ -164,6 +164,10 @@ attribute-volatile-comma-object	attribute-volatile-comma.c	-	-std=gnu23 -c -o /d
 attribute-volatile-comma-valid	attribute-volatile-comma.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	valid parameter-dependent attribute condition
 order-adjacent-gnu-attributes	order-adjacent-gnu-attributes.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	adjacent GNU lists complete operand lookup before handlers
 order-adjacent-gnu-attributes-object	order-adjacent-gnu-attributes.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	GNU groups preserve parsing and handler order in object mode
+attribute-independent-volatile-condition	attribute-independent-volatile-condition.c	-	-std=gnu23 -fsyntax-only -Wno-unused-value -ferror-limit=0	independent attribute conditions reject evaluated volatile reads
+attribute-independent-volatile-condition-no-carets	attribute-independent-volatile-condition.c	-	-std=gnu17 -fsyntax-only -Wno-unused-value -ferror-limit=0 -fno-caret-diagnostics	independent attribute constant-expression errors without source excerpts
+attribute-independent-volatile-condition-object	attribute-independent-volatile-condition.c	-	-std=gnu23 -c -o /dev/null -Wno-unused-value -ferror-limit=0	volatile attribute conditions reject object emission
+attribute-independent-volatile-condition-valid	attribute-independent-volatile-condition.c	-	-std=gnu23 -c -o /dev/null -Wno-unused-value -DVALID_ONLY	unevaluated and unselected volatile operands permit constant conditions
 order-gnu-attribute-handlers	order-gnu-attribute-handlers.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	GNU mode identifier checks follow preceding handlers and the subject
 order-gnu-attribute-handlers-object	order-gnu-attribute-handlers.c	-	-std=gnu17 -c -o /dev/null -DREVERSE_WEAK -Werror=deprecated-attributes -ferror-limit=0	GNU handler order and warning promotion in object mode
 order-gnu-attribute-handlers-valid	order-gnu-attribute-handlers.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	accepted GNU modes and subsequent attributes still affect declarations
