@@ -606,6 +606,9 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
         case CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER:
             snprintf(text, capacity, "size of array has non-integer type %.*s", (int)literal.length, literal.pointer);
             break;
+        case CHECK_ARGUMENT_EXPRESSION_ARRAY_CAST:
+            snprintf(text, capacity, "used type %.*s where arithmetic or pointer type is required", (int)literal.length, literal.pointer);
+            break;
         case CHECK_ARGUMENT_EXPRESSION_SIZEOF:
         {
             // The keyword as clang names it (#1447, the value its name: check_constant_failure_error): `alignof` for _Alignof
@@ -1322,6 +1325,7 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
         report->message == CHECK_INPUT_ADDRESS_SPACE_TOO_HIGH ||
         (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
          (report->detail == CHECK_ARGUMENT_ZERO_VECTOR || report->detail == CHECK_ARGUMENT_EXT_VECTOR_INTEGER || report->detail == CHECK_ARGUMENT_ALIGNMENT_POWER ||
+          report->detail == CHECK_ARGUMENT_EXPRESSION_ARRAY_CAST ||
           (report->detail & 0xffu) == CHECK_ARGUMENT_ASSUME_ALIGNED_INTEGER)))
     {
         const CheckInputTokenRange argument = report->attribute_argument_range;
@@ -7792,6 +7796,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_SIZEOF ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_INCOMPLETE ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER ||
+                                                (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_CAST ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_BINARY ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_INCOMPLETE_ARITHMETIC ||
