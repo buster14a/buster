@@ -71,6 +71,7 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_CALL_DEPRECATED 0x10u
 // The library's abs, labs, llabs, fabs, fabsf or fabsl: its argument's type is looked at (-Wabsolute-value, #3820).
 #define BUSTER_TAPE_CALL_ABS      0x20u
+#define BUSTER_TAPE_CALL_TARGET   0x40u // a target attribute on the function or an earlier declaration
 // The driver was asked whether the function is one of the library's builtins that are const or pure (`abs`, `isalpha`).
 #define BUSTER_TAPE_CALL_ASKED    0x80u
 

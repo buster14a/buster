@@ -19149,6 +19149,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     .predefines_text = predef_buf,
                     .predefines_length = predef_len,
                     .flt_eval_method = flt_eval_method,
+                    .popcnt = (options.target.features & BUSTER_X86_FEATURE(POPCNT)) != 0,
                     .predefines_path = options.predefines_path,
                     .directories = (const char* const*)direct_search.directories,
                     .directory_system = direct_search.directory_system,

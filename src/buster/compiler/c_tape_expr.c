@@ -1975,7 +1975,14 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             else
             {
                 tape_cc_arith_reg(cc, args, cls, wide ? TAPE_CLASS_U64 : TAPE_CLASS_U32);
-                tape_cc_popcount(cc, args->reg, wide);
+                if (cc->function_popcnt)
+                {
+                    tape_x_rr(cc, 0xb8 | BUSTER_TAPE_X_F3 | BUSTER_TAPE_X_0F | (wide ? BUSTER_TAPE_X_W : 0u), args->reg, args->reg);
+                }
+                else
+                {
+                    tape_cc_popcount(cc, args->reg, wide);
+                }
                 result = args[0];
                 result.type = BUSTER_TAPE_T_INT;
                 result.flags = 0;
