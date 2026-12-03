@@ -1270,10 +1270,11 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // the callee, as no_caller_saved_registers' System V function keeps every register. A definition or a call of any of the
 // first four is refused. The last three's definitions keep their registers with Tier 0's preserving frame
 // (check_lower_preserve), and their calls are System V's, whose callees keep whatever a System V caller expects. The same
-// for a definition's type and a call's callee's. intel_ocl_bicc (#1447) is the last three's kind on x86-64 Linux: clang's
-// X86_64ABIInfo classifies its arguments and result as System V's, and LLVM's CC_X86_64_Intel_OCL_BI gives its vectors
+// for a definition's type and a call's callee's. An intel_ocl_bicc scalar call with System V placement saves rbp, r12 and r13
+// on AVX-512 (check_lower_call_ocl). The unsupported cases follow the gate described below. Clang's X86_64ABIInfo
+// classifies OpenCL arguments and results as System V's, and LLVM's CC_X86_64_Intel_OCL_BI gives its vectors
 // the registers System V's would (xmm0 to xmm3 first, then what CC_X86_64_C gives); its callee keeps more registers
-// (check_lower_preserve), but with AVX-512 the caller saves rbp, r12 and r13 (check_lower_call_ocl). The
+// (check_lower_preserve), but with AVX-512 fewer general ones too, which check_lower_convention_call refuses. The
 // Swift scalar subset uses the ordinary location plan, with context parameters placed independently and asynchronous
 // stack pops derived after assignment. Swift aggregates and swifterror need separate lowering.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
@@ -1349,6 +1350,12 @@ static bool check_lower_ocl_value(const TypeTable* types, TypeId type, uint32_t*
         *general += integer || pointer ? 1 : 0;
     }
     return valid;
+}
+
+static const char* check_lower_convention_call(const TypeTable* types, TypeId type, TypeId result, bool ocl)
+{
+    const char* reason = check_lower_convention(types, type);
+    return reason == NULL && ocl && !check_lower_ocl_value(types, result, NULL) ? check_lower_ocl_signature : reason;
 }
 
 // The registers a definition of `function`'s type keeps for its caller past System V's callee-saved ones (#147,
@@ -7606,7 +7613,9 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     CheckLowerAbi* abi = writer->abi;
     // What the parameters' and the arguments' types need that isn't lowered, the first one's (a struct or a union passes
     // its address, and its bytes go where abi_assign puts them), after the callee's calling convention.
-    const char* passed = check_lower_convention(types, type);
+    const TypeId result = check_stream_type(stream, node);
+    const bool ocl = !builtin && check_lower_ocl_clobbers(writer, type);
+    const char* passed = check_lower_convention_call(types, type, result, ocl);
     const bool contexts = !builtin && type_function_has_parameter_abis(types, type);
     const bool asynchronous = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && type_function_convention(types, type) == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
     if (passed == NULL && tail && asynchronous)
@@ -7622,12 +7631,10 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     // their packed classes and facts alone, but in the source rows' lowering (#1048: 0.05 ms of sqlite3.c's lowering on
     // the 9700X, docs/c-lowering.md's "Plain calls and compact locals"). Any other takes each type's helpers, as the source
     // rows' lowering does.
-    const TypeId result = check_stream_type(stream, node);
-    const bool ocl = !builtin && check_lower_ocl_clobbers(writer, type);
     if (ocl && passed == NULL && count <= BUSTER_TIER0_MAX_CALL_ARGUMENTS)
     {
         uint32_t general = 0;
-        bool compatible = check_lower_ocl_value(types, result, NULL);
+        bool compatible = true;
         for (uint32_t kept = 0; compatible && kept < count; kept += 1)
         {
             const uint32_t a = kept + (kept >= omit ? omitted : 0);
@@ -21852,12 +21859,12 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
     uint32_t parameters = 0;
     const TypeId* parameter_types = function != 0 ? type_parameters(types, function, &parameters) : NULL;
     const bool variadic = (flags & BUSTER_TYPE_FLAG_VARIADIC) != 0 || (flags & BUSTER_TYPE_FLAG_PROTOTYPE) == 0;
-    const char* passed = function != 0 ? check_lower_convention(types, function) : NULL;
     const bool ocl = function != 0 && check_lower_ocl_clobbers(writer, function);
+    const char* passed = function != 0 ? check_lower_convention_call(types, function, result, ocl) : NULL;
     if (ocl && passed == NULL && count <= BUSTER_TIER0_MAX_CALL_ARGUMENTS)
     {
         uint32_t general = 0;
-        bool compatible = check_lower_ocl_value(types, result, NULL);
+        bool compatible = true;
         for (uint32_t a = 0; compatible && a < count; a += 1)
         {
             compatible = check_lower_ocl_value(types, kept->side_argument_types[first + a], &general);
