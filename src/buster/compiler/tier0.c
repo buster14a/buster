@@ -664,8 +664,9 @@ struct Tier0Function
     const uint32_t* call_first;
     const uint32_t* call_argument_counts;
     const uint8_t* call_variadic;
-    // Optional byte per call for AVX-512 intel_ocl_bicc, which does not keep rbp, r12 or r13.
-    const uint8_t* call_avx512_ocl;
+    // Optional row per call: 0 or the one-based index of an AVX-512 intel_ocl_bicc call that can clobber rbp, r12 and r13.
+    const uint32_t* call_avx512_ocl;
+    uint32_t call_avx512_ocl_count;
     const AbiCall* calls;
     const AbiLocation* argument_locations;
     const uint8_t* argument_classes;
@@ -1982,7 +1983,7 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
     if (tier0_call_avx512_ocl(function, c))
     {
         valid = valid && !body && (function->call_tails == 0 || function->call_tails[c] == 0) &&
-                stack_bytes % BUSTER_ABI_SLOT_BYTES == 0 && stack_bytes <= INT32_MAX - BUSTER_TIER0_OCL_SAVE_BYTES;
+                function->call_avx512_ocl[c] <= function->call_avx512_ocl_count;
     }
     const uint32_t allowed = body ? (0xffffu & ~(1u << X86_REGISTER_RSP)) | BUSTER_TIER0_XMM_ALL : BUSTER_TIER0_ARGUMENT_REGISTERS;
     for (uint32_t a = 0; valid && a < count; a += 1)
@@ -4449,6 +4450,8 @@ struct Tier0Frame
     uint32_t saved;
     uint32_t pushes;
     uint32_t save_area;
+    uint32_t ocl_area;
+    bool ocl_per_call;
     uint32_t save_slots;
     uint32_t fixed_area;
     uint32_t fixed_slots;
@@ -5117,13 +5120,21 @@ static bool tier0_layout_frame(const Tier0Function* function, Tier0Frame* frame,
     uint64_t outgoing = 0;
     for (uint32_t c = 0; c < function->call_count; c += 1)
     {
-        const uint64_t bytes = (uint64_t)function->calls[c].stack_bytes + (tier0_call_avx512_ocl(function, c) ? BUSTER_TIER0_OCL_SAVE_BYTES : 0);
-        outgoing = bytes > outgoing ? bytes : outgoing;
+        outgoing = function->calls[c].stack_bytes > outgoing ? function->calls[c].stack_bytes : outgoing;
     }
     // With entries that move rsp, a multiple of 16: where an allocation starts, aligned, above the outgoing arguments.
     uint64_t offset = frame->moves ? (outgoing + 15) & ~UINT64_C(15) : (outgoing + 7) & ~UINT64_C(7);
     bool valid = offset <= INT32_MAX;
     frame->outgoing = valid ? (uint32_t)offset : 0;
+    frame->ocl_area = frame->outgoing;
+    // A returns_twice callee can resume after intervening calls reused the outgoing area or the spills of another call.
+    frame->ocl_per_call = function->returns_twice || function->calls_returns_twice;
+    if (__builtin_expect(function->call_avx512_ocl != 0, 0))
+    {
+        const uint32_t slots = frame->ocl_per_call ? function->call_avx512_ocl_count : 1;
+        offset += (uint64_t)BUSTER_TIER0_OCL_SAVE_BYTES * slots;
+    }
+    valid = valid && offset <= INT32_MAX;
     frame->save_area = valid ? (uint32_t)offset : 0;
     // A function that calls __builtin_setjmp gives each call a save region of its own (tier0_emit_call), so that what a call
     // saved below its arguments is still there when a longjmp resumes after it, whatever calls ran since.
@@ -7180,30 +7191,31 @@ static bool tier0_call_zeroes_upper(const Tier0Function* function, uint32_t call
 
 static void tier0_emit_callee(const Tier0Function* function, uint32_t call, Tier0Writer* writer);
 
-// Slots after the stack arguments in the current outgoing area also work with dynamic stack allocations. r14 keeps
-// the frame pointer while the callee owns rbp, so the caller's CFA and its saved registers remain unwindable.
-static __attribute__((noinline)) void tier0_emit_ocl_callee(const Tier0Function* function, uint32_t call, bool pointer, Tier0Writer* writer)
+// r14 keeps the frame pointer while the callee owns rbp, so the CFA and the incoming registers remain unwindable.
+// Unlike outgoing arguments, these frame spills also survive dynamic stack allocations and returns_twice reentry.
+static __attribute__((noinline)) void tier0_emit_ocl_callee(const Tier0Function* function, const Tier0Frame* frame, uint32_t call, Tier0Writer* writer)
 {
-    const int32_t stack = (int32_t)function->calls[call].stack_bytes;
-    const uint8_t saved[] = { X86_REGISTER_R12, X86_REGISTER_R13, pointer ? X86_REGISTER_R14 : X86_REGISTER_RBP };
+    const uint32_t slot = frame->ocl_per_call ? function->call_avx512_ocl[call] - 1 : 0;
+    const uint32_t offset = frame->ocl_area + BUSTER_TIER0_OCL_SAVE_BYTES * slot;
+    const uint8_t saved[] = { X86_REGISTER_R12, X86_REGISTER_R13, frame->pointer ? X86_REGISTER_R14 : X86_REGISTER_RBP };
     for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(saved); r += 1)
     {
-        tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, saved[r], X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, stack + 8 * (int32_t)r, 0));
+        tier0_spill(writer, frame, saved[r], offset + 8 * r, false);
     }
-    if (pointer)
+    if (frame->pointer)
     {
         tier0_move(writer, X86_REGISTER_R14, X86_REGISTER_RBP);
         writer->ocl_cfa_boundaries[writer->ocl_cfa_count++] = writer->count;
     }
     tier0_emit_callee(function, call, writer);
-    if (pointer)
+    if (frame->pointer)
     {
         tier0_move(writer, X86_REGISTER_RBP, X86_REGISTER_R14);
         writer->ocl_cfa_boundaries[writer->ocl_cfa_count++] = writer->count;
     }
     for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(saved); r += 1)
     {
-        tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, saved[r], X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, stack + 8 * (int32_t)r, 0));
+        tier0_spill(writer, frame, saved[r], offset + 8 * r, true);
     }
 }
 
@@ -7213,7 +7225,8 @@ static __attribute__((noinline)) void tier0_emit_ocl_callee(const Tier0Function*
 // One with stores writes a copy of them per exit instead, as clang's callbr's targets' blocks have: the fall-through's
 // after the template, jumping past the others, then each label's, which the template's jumps to it reach, jumping to
 // the label's entry.
-static void tier0_emit_call_record(const Tier0Function* function, const Tier0Entries* entries, const Tier0Home* homes, uint32_t i, Tier0Writer* writer)
+static void tier0_emit_call_record(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame,
+                                   const Tier0Home* homes, uint32_t i, Tier0Writer* writer)
 {
     const uint32_t call = (uint32_t)function->values[i];
     const Tier0AsmBody* body = tier0_call_body(function, call);
@@ -7283,7 +7296,7 @@ static void tier0_emit_call_record(const Tier0Function* function, const Tier0Ent
         }
         if (tier0_call_avx512_ocl(function, call))
         {
-            tier0_emit_ocl_callee(function, call, entries->ocl_frame_pointer, writer);
+            tier0_emit_ocl_callee(function, frame, call, writer);
         }
         else
         {
@@ -7485,7 +7498,7 @@ static inline __attribute__((always_inline)) void tier0_emit_call(const Tier0Fun
         {
             tier0_put(writer, tier0_instruction(X86_FORM_MOV_R32_IMM32, 0, X86_REGISTER_RAX, 0, 0, function->calls[call].vector_registers));
         }
-        tier0_emit_call_record(function, entries, homes, i, writer);
+        tier0_emit_call_record(function, entries, frame, homes, i, writer);
         const uint32_t result = tier0_stack(function->classes[i]);
         const Tier0AsmBody* body = tier0_call_body(function, call);
         if (body != NULL && body->result_registers != 0)
@@ -9858,7 +9871,7 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
         {
             tier0_put(writer, tier0_instruction(X86_FORM_MOV_R32_IMM32, 0, X86_REGISTER_RAX, 0, 0, function->calls[call].vector_registers));
         }
-        tier0_emit_call_record(function, entries, homes, i, writer);
+        tier0_emit_call_record(function, entries, frame, homes, i, writer);
         const Tier0AsmBody* body = tier0_call_body(function, call);
         const bool asm_results = body != NULL && body->result_registers != 0;
         if (asm_results)

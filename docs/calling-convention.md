@@ -2126,10 +2126,10 @@ k4 to k7: rbp, r12 and r13 are the caller's to keep then. A definition compiles
 with Tier 0's preserving frame (the general registers System V's frame keeps,
 rsi with AVX-512, and the vector registers by their bits; the block keeps k0 to
 k7, a superset). A caller on an AVX-512 target saves the three registers in its
-outgoing stack area after the arguments. In a frame that uses rbp, the caller
-holds the frame pointer in r14 across the call and emits unwind rows for the
-temporary CFA change. Tier 0 emits these calls. Ordinary Tier 1 delegates them
-to Tier 0.
+frame, with distinct spills for calls that may be resumed after later calls.
+In a frame that uses rbp, the caller holds the frame pointer in r14 across the
+call and emits unwind rows for the temporary CFA change. Tier 0 emits these
+calls. Ordinary Tier 1 delegates them to Tier 0.
 
 A call of a `preserve_most` or `preserve_all` function, or of a
 `no_caller_saved_registers` one, compiles as a System V call, since its callee

@@ -22630,15 +22630,16 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         if (writer->avx512_ocl_count != 0 && status->status == CHECK_PROGRAM_OK)
         {
-            uint8_t* calls = BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, writer->call_count);
+            uint32_t* calls = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, writer->call_count);
             if (calls != NULL)
             {
-                memset(calls, 0, writer->call_count);
+                memset(calls, 0, (uint64_t)writer->call_count * sizeof(*calls));
                 for (uint32_t k = 0; k < writer->avx512_ocl_count; k += 1)
                 {
-                    calls[writer->avx512_ocl_calls[k]] = 1;
+                    calls[writer->avx512_ocl_calls[k]] = k + 1;
                 }
                 function->call_avx512_ocl = calls;
+                function->call_avx512_ocl_count = writer->avx512_ocl_count;
             }
             else
             {
