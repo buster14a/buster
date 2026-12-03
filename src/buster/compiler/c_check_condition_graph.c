@@ -27,21 +27,8 @@ static uint64_t check_condition_call_object_size(const void* context, uint32_t p
     uint64_t own = UINT64_MAX;
     const bool subobject = (mode & 1u) != 0;
     const bool address = argument < call->stream->count && (check_stream_flags(call->stream, argument) & BUSTER_CHECK_SIDE_EFFECT) == 0 &&
-                         check_graph_object_address(types, &input->graph, call->stream, argument, 8, subobject, &object, &offset, &own) &&
-                         object - 1 < input->token_count && offset >= 0;
-    const uint32_t string = address && check_sparse_present(input->string_ids) ? check_sparse_get(input->string_ids, object - 1) : BUSTER_CHECK_NONE;
-    const TypeId type = address && string >= input->string_count ? input->declared_types[object - 1] : 0;
-    const bool named = type != 0 && check_action_kind(types, type) != BUSTER_TYPE_KIND_FUNCTION && type_is_complete(types, type) &&
-                       (type_inherited_flags(types, type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
-    uint64_t result = mode < 2 ? UINT64_MAX : 0;
-    // At source evaluation a string literal has a bound only in subobject modes, as in check_input_builtin_evidence.
-    if (named || (subobject && string < input->string_count))
-    {
-        const uint64_t size = named ? type_size(types, type) : input->strings[string].byte_count;
-        const uint64_t remaining = (uint64_t)offset < size ? size - (uint64_t)offset : 0;
-        result = subobject && own < remaining ? own : remaining;
-    }
-    return result;
+                         check_graph_object_address(types, &input->graph, call->stream, argument, 8, subobject, &object, &offset, &own);
+    return check_condition_object_extent(input, types, address ? object : 0, offset, own, mode);
 }
 
 // The overload call `node`'s selected candidate (CheckStream.overloads, in node order), or NULL where it isn't one or

@@ -1161,6 +1161,25 @@ static void check_condition_diagnose(CheckInputReader* reader, const CheckCondit
     }
 }
 
+static uint64_t check_condition_object_extent(const CheckInput* input, const TypeTable* types, uint32_t object, int64_t offset, uint64_t own, uint32_t mode)
+{
+    const bool address = object - 1 < input->token_count && offset >= 0;
+    const bool subobject = (mode & 1u) != 0;
+    const uint32_t string = address && check_sparse_present(input->string_ids) ? check_sparse_get(input->string_ids, object - 1) : BUSTER_CHECK_NONE;
+    const TypeId type = address && string >= input->string_count ? input->declared_types[object - 1] : 0;
+    const bool named = type != 0 && check_action_kind(types, type) != BUSTER_TYPE_KIND_FUNCTION && type_is_complete(types, type) &&
+                       (type_inherited_flags(types, type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
+    uint64_t result = mode < 2 ? UINT64_MAX : 0;
+    // At source evaluation a string literal has a bound only in subobject modes, as in check_input_builtin_evidence.
+    if (named || (subobject && string < input->string_count))
+    {
+        const uint64_t size = named ? type_size(types, type) : input->strings[string].byte_count;
+        const uint64_t remaining = (uint64_t)offset < size ? size - (uint64_t)offset : 0;
+        result = subobject && own < remaining ? own : remaining;
+    }
+    return result;
+}
+
 typedef struct CheckConditionCall
 {
     const CheckStream* stream;
@@ -1288,12 +1307,38 @@ static void check_condition_call(CheckInputReader* reader, const CheckConditionC
     arena_pop_to(reader->scratch, mark);
 }
 
+typedef struct CheckConditionQueryBounds CheckConditionQueryBounds;
+struct CheckConditionQueryBounds
+{
+    const CheckInput* input;
+    const TypeTable* types;
+    const CheckValue* arguments;
+};
+
+// A declaration-time call can prove a bound from an address or array designator its argument already supplies.
+static uint64_t check_condition_query_object_size(const void* context, uint32_t parameter, uint32_t mode)
+{
+    const CheckConditionQueryBounds* query = context;
+    const CheckValue* value = &query->arguments[parameter];
+    const TypeTable* types = query->types;
+    const bool array = value->category == CHECK_LVALUE && type_kind_is_array(check_action_kind(types, value->type));
+    const bool address = value->constant_kind == CHECK_CONSTANT_ADDRESS && value->fault == CHECK_FAULT_NONE &&
+                         (value->flags & BUSTER_CHECK_SIDE_EFFECT) == 0 && (array || value->category == CHECK_RVALUE);
+    const bool fixed = address && array && type_is_complete(types, value->type) &&
+                       (type_inherited_flags(types, value->type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
+    const uint64_t own = fixed ? type_size(types, value->type) : UINT64_MAX;
+    return check_condition_object_extent(query->input, types, address ? value->object : 0, value->offset, own, mode);
+}
+
 // Calls in typeof are typed by the declaration evaluator and do not leave a node for the warning graph.
 static void check_input_condition_query(CheckInputReader* reader, const CheckAction* action, uint32_t name, uint32_t location, uint32_t close)
 {
     const uint32_t declaration = reader->output->declarations[name];
+    const CheckConditionQueryBounds objects = { .input = reader->output, .types = reader->types, .arguments = action->arguments };
+    const CheckConditionBounds bounds = { .object_size = check_condition_query_object_size, .context = &objects };
     const CheckConditionCall call = {
         .arguments = action->arguments,
+        .bounds = &bounds,
         .declaration = declaration,
         .name = name,
         .location = location,
