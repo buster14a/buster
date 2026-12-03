@@ -3536,9 +3536,9 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_index
 // ---------------------------------------------------------------------------------------------------------------------
 // Operands that aren't a name or a small constant.
 
-static bool tape_cc_same_literal(const TapeSectionBytes* section, TapeLiteralSlot slot, const uint8_t* bytes, uint32_t size)
+static bool tape_cc_same_literal(const TapeSectionBytes* section, TapeLiteralSlot slot, const uint8_t* bytes, uint32_t length, uint32_t size_tag)
 {
-    return slot.size == size && memcmp(section->bytes + slot.offset, bytes, size - 1u) == 0;
+    return slot.size_tag == size_tag && memcmp(section->bytes + slot.offset, bytes, length) == 0;
 }
 
 // Return a literal's offset in the object. A hash collision can only evict a hint: the length and all the decoded
@@ -3549,6 +3549,7 @@ static uint32_t tape_cc_store_literal(TapeCC* cc, const uint8_t* bytes, uint32_t
     TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
     const uint32_t size = length + 1u;
     uint32_t offset = (uint32_t)section->used;
+    uint32_t size_tag = size;
     TapeLiteralSlot* set = NULL;
     if (persistent)
     {
@@ -3559,13 +3560,15 @@ static uint32_t tape_cc_store_literal(TapeCC* cc, const uint8_t* bytes, uint32_t
             key = _mm_xor_si128(key, tape_ident_fold(last));
         }
         const uint32_t hash = tape_ident_hash(key, length);
+        // Equal-length literals often share a set. Reject most of them before reading the earlier object's bytes.
+        size_tag |= hash << 29;
         set = cc->literal_sets[(hash * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_TAPE_LITERAL_SET_BITS)];
     }
-    if (set != NULL && tape_cc_same_literal(section, set[0], bytes, size))
+    if (set != NULL && tape_cc_same_literal(section, set[0], bytes, length, size_tag))
     {
         offset = set[0].offset;
     }
-    else if (set != NULL && tape_cc_same_literal(section, set[1], bytes, size))
+    else if (set != NULL && tape_cc_same_literal(section, set[1], bytes, length, size_tag))
     {
         offset = set[1].offset;
     }
@@ -3580,7 +3583,7 @@ static uint32_t tape_cc_store_literal(TapeCC* cc, const uint8_t* bytes, uint32_t
         if (set != NULL)
         {
             set[1] = set[0];
-            set[0] = (TapeLiteralSlot){ .offset = offset, .size = size };
+            set[0] = (TapeLiteralSlot){ .offset = offset, .size_tag = size_tag };
         }
     }
     else

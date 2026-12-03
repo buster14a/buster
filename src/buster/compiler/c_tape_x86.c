@@ -516,12 +516,13 @@ _Static_assert(sizeof(TapeF80) == 16u, "a long double constant is a long double 
 
 // Two recent literals per set. Evicting a hint leaves its object's bytes intact.
 #define BUSTER_TAPE_LITERAL_SET_BITS 9u
+_Static_assert(BUSTER_TAPE_DATA_MAX < (UINT64_C(1) << 29), "a string section size fits the literal tag");
 
 typedef struct TapeLiteralSlot TapeLiteralSlot;
 struct TapeLiteralSlot
 {
     uint32_t offset;
-    uint32_t size;      // includes the terminating NUL; zero is an unused slot
+    uint32_t size_tag;  // size including NUL in 29 bits, three hash bits above it; zero is unused
 };
 
 typedef struct TapeCC TapeCC;
