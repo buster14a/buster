@@ -2586,6 +2586,11 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
         ok = ok && passed;
     }
+    if (started)
+    {
+        ok = tape_test_search(&paths, directory) && ok;
+        ok = tape_test_lazy(&paths, directory) && ok;
+    }
     if (started && ok)
     {
         static const char source[] =
@@ -2607,11 +2612,6 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         free(object);
         ok = ok && passed;
-    }
-    if (started)
-    {
-        ok = tape_test_search(&paths, directory) && ok;
-        ok = tape_test_lazy(&paths, directory) && ok;
     }
     // Trigraphs: where they are replaced a unit with one is left, wherever it lies in a block of 64 bytes and at the
     // text's last bytes; a `??` that starts none, and any unit where they aren't replaced, is compiled.
