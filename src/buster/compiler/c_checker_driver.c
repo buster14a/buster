@@ -4905,8 +4905,8 @@ static bool check_driver_vector_logical_rejection(const Parser* parser, Preproce
             const bool nonreal = left_vector != right_vector && !check_vector_real(types, other);
             const bool gnu = check_action_kind(types, left_type) == BUSTER_TYPE_KIND_VECTOR ||
                              check_action_kind(types, right_type) == BUSTER_TYPE_KIND_VECTOR;
-            const uint32_t left_name = check_semantic_operator_spelling(parser, input, stream, types, first);
-            const uint32_t right_name = check_semantic_operator_spelling(parser, input, stream, types, second);
+            const uint32_t left_name = check_semantic_operator_spelling(parser, pp, input, stream, types, spell, scratch, first);
+            const uint32_t right_name = check_semantic_operator_spelling(parser, pp, input, stream, types, spell, scratch, second);
             const uint32_t left_spelling = type_qualifiers(left_written) != type_qualifiers(left_type) ?
                                            check_semantic_unqualified_typedef_spelling(parser, input, left_type, left_name) : left_name;
             const uint32_t right_spelling = type_qualifiers(right_written) != type_qualifiers(right_type) ?
@@ -8080,25 +8080,25 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         else if (phase == 0 && input->reports[index].message == CHECK_INPUT_AUTO_TYPE_ATOMIC_INITIALIZER && token < count)
                         {
                             const CheckInputReport* report = input->reports + index;
-                            const uint64_t mark = scratch->length;
-                            CheckWarningSpelling spell = { .count = pp->table->count };
-                            spell.bytes = BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, spell.count);
-                            spell.lengths = spell.bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, spell.count) : NULL;
-                            for (uint32_t s = 0; spell.lengths != NULL && s < spell.count; s += 1)
-                            {
-                                spell.bytes[s] = intern_bytes(pp->table, s);
-                                spell.lengths[s] = intern_length(pp->table, s);
-                            }
-                            const bool spelled = spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &spell, scratch);
-                            const String8 declared = check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, token, false, scratch);
-                            // Deduction precedes the expression graph. Its recovered initializer now has the graph's
-                            // spelling: a conditional preserves a typedef only when both value arms use that typedef.
+                            // Deduction precedes the expression graph. The recovered initializer gets its spelling
+                            // from the checked expression, as operands of other diagnostics do.
                             const uint32_t initialize = check_sparse_get(input->initializer_nodes, token);
                             const uint32_t value_node = initialize < nodes && initialize < input->graph.count && input->graph.ops[initialize] == CHECK_OP_INITIALIZE ?
                                                         input->graph.operand0[initialize] : BUSTER_CHECK_NONE;
                             const uint32_t value_spelling = report->type_spelling != 0 ? report->type_spelling :
-                                                           value_node < nodes ? check_semantic_operator_spelling(parser, input, stream, types, value_node) : 0;
-                            const String8 initializer = spelled ? check_driver_warning_type(parser, pp, input, types, &spell, scratch, (TypeId)report->value, value_spelling) : (String8){ 0 };
+                                                           value_node < nodes ? check_semantic_operator_spelling(parser, pp, input, stream, types, &spell, scratch, value_node) : 0;
+                            const uint64_t mark = scratch->length;
+                            CheckWarningSpelling auto_spell = { .count = pp->table->count, .vector = spell.vector };
+                            auto_spell.bytes = BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, auto_spell.count);
+                            auto_spell.lengths = auto_spell.bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, auto_spell.count) : NULL;
+                            for (uint32_t s = 0; auto_spell.lengths != NULL && s < auto_spell.count; s += 1)
+                            {
+                                auto_spell.bytes[s] = intern_bytes(pp->table, s);
+                                auto_spell.lengths[s] = intern_length(pp->table, s);
+                            }
+                            const bool spelled = auto_spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &auto_spell, scratch);
+                            const String8 declared = check_semantic_auto_type_spelling(parser, pp, input, types, &auto_spell, report->type, token, false, scratch);
+                            const String8 initializer = spelled ? check_driver_warning_type(parser, pp, input, types, &auto_spell, scratch, (TypeId)report->value, value_spelling) : (String8){ 0 };
                             const uint32_t name = parser->tokens.names[token];
                             pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication,
                                                   "variable '%.*s' with type %.*s has incompatible initializer of type %.*s",
