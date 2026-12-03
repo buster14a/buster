@@ -1130,6 +1130,155 @@ static void check_condition_diagnose(CheckInputReader* reader, const CheckCondit
     }
 }
 
+typedef struct CheckConditionCall
+{
+    const CheckStream* stream;
+    const CheckValue* arguments;
+    uint32_t declaration;
+    uint32_t name;
+    uint32_t location;
+    uint32_t close;
+    uint32_t node;
+    uint32_t extensions;
+    uint32_t count;
+    bool selected;
+} CheckConditionCall;
+
+// Bind each parameter read by a condition from the checked call's operands. The graph supplies argument nodes,
+// and the type-query evaluator supplies the corresponding checked values directly.
+static void check_condition_bind_call(CheckInputReader* reader, const CheckConditionCall* call, const CheckConditionTable* table,
+                                      const CheckConditionDeclaration* entry, CheckValue* bound)
+{
+    const TypeTable* types = reader->types;
+    const CheckGraph* graph = &reader->output->graph;
+    const uint32_t begin = call->stream != NULL ? graph->argument_offsets[call->node] : 0;
+    for (uint32_t p = 0; p < call->count; p += 1)
+    {
+        bound[p] = (CheckValue){ .type = BUSTER_TYPE_INT, .category = CHECK_RVALUE };
+    }
+    for (uint32_t i = 0; i < entry->count; i += 1)
+    {
+        const CheckCondition* condition = table->conditions + entry->conditions[i];
+        for (uint32_t s = 0; s < condition->step_count; s += 1)
+        {
+            const CheckConditionStep* step = condition->steps + s;
+            if (step->op == BUSTER_CHECK_CONDITION_PARAMETER && step->index < call->count)
+            {
+                const uint32_t argument = call->stream != NULL ? graph->argument_nodes[begin + step->index] : 0;
+                const CheckValue value = call->stream != NULL ? check_stream_value(call->stream, argument) : call->arguments[step->index];
+                const bool pointer = type_kind(types, type_strip_aligned(types, step->type)) == BUSTER_TYPE_KIND_POINTER;
+                const bool nonnull = pointer && value.fault == CHECK_FAULT_NONE &&
+                                     ((call->stream != NULL && graph->ops[argument] == CHECK_OP_ADDRESS) || value.category == CHECK_FUNCTION ||
+                                      (value.category == CHECK_LVALUE && type_kind_is_array(type_kind(types, type_strip_aligned(types, value.type)))) ||
+                                      (value.constant_kind == CHECK_CONSTANT_ADDRESS && (value.flags & BUSTER_CHECK_NONNULL_ADDRESS) != 0 &&
+                                       value.category != CHECK_LVALUE));
+                bound[step->index] = check_condition_bind(reader->types, value, nonnull, step->type, call->node);
+            }
+        }
+    }
+}
+
+// Check the completed call's enable_if and dependent diagnose_if conditions. Lookup diagnoses independent conditions
+// for ordinary names. For an overload, resolution checked enable_if and the selected name's independent checks run here.
+static void check_condition_call(CheckInputReader* reader, const CheckConditionCall* call)
+{
+    const CheckInput* input = reader->output;
+    const uint32_t count = reader->parser->tokens.count;
+    const CheckConditionDeclaration* entry = call->declaration < count ? check_condition_declaration(input, call->declaration) : NULL;
+    if (entry == NULL || !(entry->dependent || (call->selected && entry->independent)))
+    {
+        return;
+    }
+    // A type-query call has no graph node where lookup can discard a call whose callee diagnosed an independent error.
+    if (call->stream == NULL && entry->independent)
+    {
+        for (uint32_t i = 0; i < entry->count; i += 1)
+        {
+            const CheckCondition* condition = input->conditions + entry->conditions[i];
+            if (condition->kind == CHECK_CONDITION_ERROR && condition->state == CHECK_CONDITION_TRUE && condition->group == 0)
+            {
+                return;
+            }
+        }
+    }
+    const CheckConditionTable table = check_condition_table(input);
+    const uint64_t mark = reader->scratch->length;
+    CheckValue* values = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, CheckValue, (uint64_t)check_condition_steps_needed(&table, entry) + 1);
+    CheckValue* bound = values != NULL ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, CheckValue, (uint64_t)call->count + 1) : NULL;
+    bool* holds = bound != NULL ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, bool, entry->count) : NULL;
+    reader->output->resource |= holds == NULL;
+    if (holds != NULL)
+    {
+        check_condition_bind_call(reader, call, &table, entry, bound);
+        const uint32_t disabled = call->selected ? BUSTER_CHECK_NONE :
+                                  check_condition_disabled(reader->types, &table, entry, bound, call->count, call->extensions, call->node, values);
+        if (disabled != BUSTER_CHECK_NONE)
+        {
+            const uint32_t before = reader->output->report_count;
+            check_input_report(reader, call->location, CHECK_INPUT_ENABLE_IF_CALL);
+            if (reader->output->report_count > before)
+            {
+                const CheckCondition* condition = input->conditions + disabled;
+                CheckInputReport* report = reader->output->reports + before;
+                report->subject = call->name + 1;
+                report->note_token = call->declaration;
+                report->detail = condition->message + 1;
+                report->attribute_argument_range = (CheckInputTokenRange){ condition->first, condition->end };
+                report->condition_declaration_range = (CheckInputTokenRange){ entry->first, entry->end };
+                report->completion = call->close < count ? call->close : 0;
+            }
+        }
+        bool any = false;
+        for (uint32_t i = 0; call->selected && i < entry->count; i += 1)
+        {
+            const CheckCondition* condition = input->conditions + entry->conditions[i];
+            holds[i] = condition->kind != CHECK_CONDITION_ENABLE && condition->state == CHECK_CONDITION_TRUE;
+            any |= holds[i];
+        }
+        if (any && call->name < count)
+        {
+            check_condition_diagnose(reader, entry, call->name, holds);
+        }
+        any = false;
+        for (uint32_t i = 0; i < entry->count; i += 1)
+        {
+            const CheckCondition* condition = input->conditions + entry->conditions[i];
+            bool known = false;
+            holds[i] = condition->kind != CHECK_CONDITION_ENABLE && condition->state == CHECK_CONDITION_DEPENDENT &&
+                       check_condition_run(reader->types, condition, bound, call->count, call->extensions, call->node, values, &known);
+            any |= holds[i];
+        }
+        if (any && call->close < count)
+        {
+            check_condition_diagnose(reader, entry, call->close, holds);
+        }
+    }
+    arena_pop_to(reader->scratch, mark);
+}
+
+// Calls in typeof are typed by the declaration evaluator and do not leave a node for the warning graph.
+static void check_input_condition_query(CheckInputReader* reader, const CheckAction* action, uint32_t name, uint32_t location, uint32_t close)
+{
+    const uint32_t declaration = reader->output->declarations[name];
+    const CheckConditionCall call = {
+        .arguments = action->arguments,
+        .declaration = declaration,
+        .name = name,
+        .location = location,
+        .close = close,
+        .node = action->node,
+        .extensions = action->context.extensions,
+        .count = action->argument_count,
+    };
+    const uint32_t before = reader->output->report_count;
+    check_condition_call(reader, &call);
+    // The disabled call still supplies the queried type. Keep later declarations in the reader.
+    if (reader->output->report_count > before)
+    {
+        reader->output->resource |= !check_input_recover_reports(reader, before);
+    }
+}
+
 // One use of a function with conditions, at `token`, of `entry`'s declaration: the diagnose_if conditions that name no
 // parameter and hold. Whether the use converts the function's name to its address where an enable_if restricts it (other
 // than a call's callee and outside sizeof's, alignof's and typeof's operands), whose error check_condition_addresses decides.

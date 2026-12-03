@@ -8433,6 +8433,8 @@ static uint32_t check_input_nonnull_flag(const CheckInputReader* reader, uint32_
 
 static uint32_t check_input_first_token(const CheckInputReader* reader, uint32_t token);
 
+static void check_input_condition_query(CheckInputReader* reader, const CheckAction* action, uint32_t name, uint32_t location, uint32_t close);
+
 #include "c_check_constant.c"
 #include "c_check_attribute_expression.c"
 #include "c_check_select.c"
