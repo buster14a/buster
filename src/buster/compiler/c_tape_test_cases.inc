@@ -1,4 +1,14 @@
     {
+        .name = "runtime expressions with precedence warnings suppressed",
+        .argument = 5,
+        .expected = INT64_C(41),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    return (x << 1 + 2) + (x & x - 3 == 2) + (!x == x - 3);\n"
+          "}\n",
+    },
+    {
         .name = "operands that aren't evaluated",
         .argument = 5,
         .expected = INT64_C(29),

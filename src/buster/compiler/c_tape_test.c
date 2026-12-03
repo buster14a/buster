@@ -767,6 +767,34 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "isn't called",
     },
     {
+        .name = "a bitwise operator applied to a comparison",
+        .source = "long f(long x, long y, long z) { return x & y == z; }\n",
+        .reason = "precedence",
+        .loud = true,
+    },
+    {
+        .name = "a shift by an unparenthesized sum",
+        .source = "long f(long x, long y, long z) { return x << y + z; }\n",
+        .reason = "precedence",
+        .loud = true,
+    },
+    {
+        .name = "a logical negation compared with an integer",
+        .source = "long f(long x, long y, long z) { return !x == y; }\n",
+        .reason = "precedence",
+        .loud = true,
+    },
+    {
+        .name = "a shift by a floating sum with warnings disabled",
+        .source = "long f(long x, long y, double z) { return x << y + z; }\n",
+        .reason = "floating operands",
+    },
+    {
+        .name = "chained relational comparisons with warnings disabled",
+        .source = "long f(long x, long y, long z) { return x < y <= z; }\n",
+        .reason = "precedence",
+    },
+    {
         .name = "a comparison inside & in an enumerator's value (-Wparentheses)",
         .source = "enum E\n{\n    A = 1 < 2 & 3\n};\nlong run(long x)\n{\n    return x + A;\n}\n",
         .reason = "precedence",

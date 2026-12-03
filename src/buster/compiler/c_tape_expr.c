@@ -2624,7 +2624,8 @@ static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc,
     const TapeValue* const b = cc->vtop;
     const bool null = (token == TAPE_EQ || token == TAPE_NE) && (((left & BUSTER_TAPE_LAST_ADDRESS) != 0 && b->kind == TAPE_VALUE_IMM && b->imm == 0) ||
                                                                  ((right & BUSTER_TAPE_LAST_ADDRESS) != 0 && a->kind == TAPE_VALUE_IMM && a->imm == 0));
-    if (questioned || shifted || negated || chained || null)
+    // -w suppresses the precedence warnings, but clang rejects chained relational comparisons even with -w.
+    if (chained || null || (!cc->request->quiet && (questioned || shifted || negated)))
     {
         tape_cc_bail(cc, "an operator's precedence clang questions (-Wparentheses, -Wshift-op-parentheses, -Wlogical-not-parentheses)");
     }
