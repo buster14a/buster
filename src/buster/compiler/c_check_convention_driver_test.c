@@ -13,7 +13,7 @@
 // of both runs; and an intel_ocl_bicc call on an AVX-512 target, whose callee keeps fewer general registers, is refused. The preserving frames
 // themselves are check_test_driver_preserving_frames'. Include after c_check_common_driver_test.c.
 
-static void check_test_driver_swift_abi(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* fixture)
+static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* fixture, bool tier1)
 {
     char source[PATH_MAX];
     if (!check_test_fixture_path(source, sizeof(source), fixture))
@@ -22,7 +22,7 @@ static void check_test_driver_swift_abi(CheckTest* test, const char* clang, cons
         return;
     }
     static const char* const names[] = { "Clang", "Buster vector", "Buster scalar", "Buster Tier 1 vector", "Buster Tier 1 scalar" };
-    const uint32_t compiler_count = BUSTER_ARRAY_LENGTH(names);
+    const uint32_t compiler_count = tier1 ? BUSTER_ARRAY_LENGTH(names) : 3;
     char objects[2][BUSTER_ARRAY_LENGTH(names)][512];
     char program[512];
     snprintf(program, sizeof(program), "%s/swift-abi", directory);
@@ -102,6 +102,11 @@ static void check_test_driver_swift_abi(CheckTest* test, const char* clang, cons
     }
 }
 
+static void check_test_driver_swift_abi(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* fixture)
+{
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, fixture, true);
+}
+
 static void check_test_driver_conventions(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char* const conventions[] = { "ms_abi", "vectorcall", "regcall", "preserve_none", "swiftcall", "swiftasynccall", "preserve_most", "preserve_all",
@@ -113,6 +118,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-scalar.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-context.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-async.c");
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-error.c", false);
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(conventions); c += 1)
     {
         // The definition, a direct call and a call through a pointer, each a unit of its own.
@@ -156,9 +162,8 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
           "unsupported: functions of the swiftcall calling convention" },
         { "struct pair { float x, y; };\n__attribute__((swiftcall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
           "unsupported: functions of the swiftcall calling convention" },
-        { "__attribute__((swiftcall)) void f(void *__attribute__((swift_context)), void **__attribute__((swift_error_result)));\n"
-          "void g(void *c, void **e) { f(c, e); }\n",
-          "unsupported: functions of the swiftcall calling convention" },
+        { "__attribute__((swiftcall)) void f(void *__attribute__((swift_context)) c, void **__attribute__((swift_error_result, aligned(32))) e) { *e = c; }\n",
+          "unsupported: over-aligned swift_error_result parameters" },
         { "__attribute__((swiftcall)) long f(void *__attribute__((swift_context)));\n"
           "__attribute__((swiftcall)) long g(void *__attribute__((swift_context)) c) { __attribute__((musttail)) return f(c); }\n",
           "unsupported: Swift parameter attributes in a musttail call" },

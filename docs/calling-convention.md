@@ -2117,7 +2117,12 @@ places `swift_context` in r13 and `swift_async_context` in r14 independently
 of the ordinary argument sequence. A later parameter with the same context
 attribute takes an ordinary location. The same `swift_async_context`
 placement applies to ordinary System V calls. Caller frames preserve the
-context registers across the argument setup.
+context registers across the argument setup. Tier 0 passes the pointer
+stored through a `swift_error_result` parameter in r12. The callee exposes
+the incoming value through its own local slot, and its epilogue loads the
+updated value into r12. The caller copies that value back through the
+original pointer before restoring live registers. An explicitly over-aligned
+error parameter still needs its own parameter object layout.
 
 Scalar `swiftasynccall` definitions and ordinary calls share the scalar
 argument locations and fixed-context placements. The callee pops the stack
@@ -2125,10 +2130,9 @@ argument area padded so its size plus the return address is a multiple of 16.
 The caller keeps a frame pointer across the stack adjustment and preserves
 r13 and r14, which an asynchronous callee may overwrite. A `musttail` call
 with the asynchronous convention still needs the return-address relocation
-for a callee-popped frame. A `musttail` call with a fixed context register
-needs to place it after restoring the frame. `check_lower_convention` also
-refuses Swift aggregates, `swift_error_result`, `ms_abi`, `vectorcall`,
-`regcall` and `preserve_none`.
+for a callee-popped frame. A `musttail` call with a fixed Swift parameter
+needs its own teardown and argument transport. `check_lower_convention`
+refuses Swift aggregates, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
 
 `intel_ocl_bicc` passes System V's arguments on x86-64 Linux: clang's
 `X86_64ABIInfo` classifies them as System V's, and LLVM's

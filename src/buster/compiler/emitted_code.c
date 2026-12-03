@@ -138,6 +138,7 @@ struct EmittedCode
     // A Tier 0 body whose frame is the fixed shape alone (emitted_tier0_frame_direct): it has no frame events, and its
     // unwind descriptor is made from its Tier0Code at its final offsets (unwind_tier0_frame_tails), once it is encoded.
     bool frame_direct;
+    bool swift_error_return;
     // The producer's failure (Tier 0's Tier0Error, which the emission reports; 0 for none) and its node.
     uint32_t error;
     uint32_t node;
@@ -445,6 +446,7 @@ static __attribute__((unused)) bool emitted_tier0_frame_direct(const Tier0Code* 
 static EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool sources, bool assembly, Arena* arena)
 {
     EmittedCode result = {
+        .swift_error_return = code->swift_error_return,
         .records = code->records,
         .count = code->count,
         .branches = code->branches,
@@ -1287,6 +1289,10 @@ static EmittedVerdict emitted_verify_frames(const EmittedCode* code, Arena* scra
     }
     // The check: the records in order, the rules as the events give them, each reached record's state against them.
     EmittedRules rules = emitted_initial_rules();
+    if (code->swift_error_return)
+    {
+        rules.kinds[emission_x86_registers[X86_REGISTER_R12]] = EMITTED_RULE_UNCHECKED;
+    }
     EmittedRules remembered[BUSTER_EMITTED_STATES];
     uint32_t depth = 0;
     bool deep = false;

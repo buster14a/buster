@@ -3269,6 +3269,10 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
     {
         check.error = IR_ERROR_STRUCTURE;
     }
+    else if (input->swift_error_parameter != 0 || (input->context_call_registers & BUSTER_TIER0_SWIFT_ERROR_REGISTER) != 0)
+    {
+        check.error = IR_ERROR_UNSUPPORTED;
+    }
     // The objects' lifetime events (#177), which Tier 0 doesn't read: each of a local, in entry order, before an entry.
     for (uint32_t k = 0; check.error == IR_OK && k < input->lifetime_count; k += 1)
     {
