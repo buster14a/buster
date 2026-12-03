@@ -2876,7 +2876,7 @@ static void check_program_emit_code_half(CheckEmitRun* run, CheckEmitLane* lane,
                     // read, as it doesn't a naked function's; and so does one that moves a value into rsp (#1846, tier0_asm_stack).
                     // A frame of the fixed shape alone has no events: its descriptor is made from the frame at its final offsets
                     // (check_program_emit_frame_checked).
-                    const bool direct = naked == 0 && emitted_tier0_frame_direct(code);
+                    const bool direct = naked == 0 && !code->frame_swift_async && emitted_tier0_frame_direct(code);
                     run->codes[b] = emitted_from_tier0(code, run->unwind && naked == 0 && !direct, run->sources,
                                                        naked != 0 || tier0_asm_leaves(source) || tier0_asm_stack(source), lane->code);
                     run->codes[b].frame_direct = direct;

@@ -367,6 +367,24 @@ static bool unwind_tier0_release(const X86Instruction* record, uint32_t pushes)
     return lea || mov;
 }
 
+// An extended Swift frame puts the context and the canonical saved rbp below the tagged frame pointer.
+static bool unwind_tier0_swift_frame(const X86Instruction* records)
+{
+    const int32_t bytes = BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
+    const X86Instruction tag = tier0_instruction(X86_FORM_OR_RM8_IMM8, 0, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE,
+                                                 bytes + BUSTER_ABI_SWIFT_CONTEXT_FRAME_TAG_BIT / 8, 1u << (BUSTER_ABI_SWIFT_CONTEXT_FRAME_TAG_BIT % 8));
+    const X86Instruction frame = tier0_instruction(X86_FORM_LEA_R64_M, X86_REGISTER_RBP, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, bytes, 0);
+    return unwind_tier0_stack(&records[1], X86_FORM_PUSH_R64, X86_REGISTER_R14) &&
+           unwind_tier0_stack(&records[2], X86_FORM_PUSH_R64, X86_REGISTER_RBP) && memcmp(&records[3], &tag, sizeof(tag)) == 0 &&
+           memcmp(&records[4], &frame, sizeof(frame)) == 0;
+}
+
+static bool unwind_tier0_swift_release(const X86Instruction* record)
+{
+    uint32_t adjustment = 0;
+    return unwind_tier0_adjustment(record, false, &adjustment) && adjustment == BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
+}
+
 // The descriptor of a function from the frame its producer published (Tier0Code.frame_saved, frame_size, frame_pointer,
 // frame_alignment_log2 and frame_base, #395), with no pass over its body: tier0_emit_prologue's pushes (rbp's and its mov
 // first with a frame pointer), reservation and realignment (a realigned frame's and of rsp, and its base's mov to r15)
@@ -392,6 +410,9 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
     const uint32_t saved = code != 0 ? code->frame_saved : 0;
     const uint32_t pushes = (uint32_t)__builtin_popcount(saved);
     const bool pointer = code != 0 && code->frame_pointer;
+    const bool swift = code != 0 && code->frame_swift_async;
+    const uint32_t swift_slots = swift ? BUSTER_ABI_SWIFT_CONTEXT_FRAME_SLOTS : 0;
+    const uint32_t pointer_records = pointer ? 2 + swift_slots + swift : 0;
     const bool reserved = code != 0 && code->frame_size != 0 && !pointer;
     const uint32_t alignment_log2 = code != 0 ? code->frame_alignment_log2 : 0;
     const bool base = code != 0 && code->frame_base;
@@ -423,8 +444,8 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
     // The prologue's records, and the epilogue's: its teardown, from its release (a frame pointer's lea or mov, which is
     // no transition), and its ret.
     const uint32_t realignment = tier0_realignment_records(probe, alignment_log2) + (base ? 1 : 0);
-    const uint32_t prologue = (pointer ? 2 + pushes + eh_pushes + kept + blocked + reservation + realignment : pushes + (reserved ? reservation : 0));
-    const uint32_t teardown = pointer ? 1 + kept + pushes + 1 : pushes + (reserved ? 1 : 0);
+    const uint32_t prologue = (pointer ? pointer_records + pushes + eh_pushes + kept + blocked + reservation + realignment : pushes + (reserved ? reservation : 0));
+    const uint32_t teardown = pointer ? 1 + kept + pushes + 1 + swift : pushes + (reserved ? 1 : 0);
     // An interrupt service routine's (#147, Tier0Code.frame_interrupt): a preserving frame's, whose ret is iretq, after
     // the error code's add where it has one, no transition of the fixed shape (emitted_tier0_interrupt_rows).
     const uint32_t interrupt = code != 0 ? code->frame_interrupt : 0;
@@ -439,7 +460,7 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
     if (code == 0 || output == 0 || code->error != TIER0_OK || code->records == 0 || code->count == 0 || saved >= 64 || (eh && (!pointer || open)) ||
         ((preserved != 0 || block != 0) && (!pointer || open || eh || code->tail_count != 0 || (preserved & ~UNWIND_TIER0_PRESERVABLE) != 0)) ||
         (interrupt != 0 && (interrupt > BUSTER_TIER0_INTERRUPT_ERROR_CODE || (preserved == 0 && block == 0))) ||
-        (pointer && (saved & 2) != 0) || !realigned || prologue + epilogue + (block != 0 ? stores : 0) > code->count || size == 0 || (final_offsets != 0 && final_offsets[0] != 0) ||
+        (pointer && (saved & 2) != 0) || (swift && (!pointer || final_offsets != 0)) || !realigned || prologue + epilogue + (block != 0 ? stores : 0) > code->count || size == 0 || (final_offsets != 0 && final_offsets[0] != 0) ||
         (final_offsets == 0 && size != code->count))
     {
         error = UNWIND_ERROR_INVALID;
@@ -462,13 +483,14 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
     const X86Instruction* records = error == UNWIND_OK ? code->records : 0;
     if (records != 0 && pointer)
     {
-        error = unwind_tier0_stack(&records[0], X86_FORM_PUSH_R64, X86_REGISTER_RBP) &&
-                records[1].form == X86_FORM_MOV_RM64_R64 && records[1].reg == X86_REGISTER_RSP && records[1].rm == X86_REGISTER_RBP &&
-                records[1].mode == BUSTER_X86_REGISTER_DIRECT ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED;
+        const bool sets = swift ? unwind_tier0_swift_frame(records) :
+                          records[1].form == X86_FORM_MOV_RM64_R64 && records[1].reg == X86_REGISTER_RSP && records[1].rm == X86_REGISTER_RBP &&
+                          records[1].mode == BUSTER_X86_REGISTER_DIRECT;
+        error = unwind_tier0_stack(&records[0], X86_FORM_PUSH_R64, X86_REGISTER_RBP) && sets ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED;
         events[count++] = 0;
-        events[count++] = 1;
+        events[count++] = pointer_records - 1;
     }
-    uint32_t at = pointer ? 2 : 0;
+    uint32_t at = pointer_records;
     // Each kept register's push, in its bit's order, the set bits alone: `saved` is under 64, its bits
     // unwind_tier0_saved_registers' six, and `preserved` within UNWIND_TIER0_PRESERVABLE, both checked above.
     for (uint32_t bits = records != 0 ? saved : 0; error == UNWIND_OK && bits != 0; bits &= bits - 1)
@@ -494,7 +516,7 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
         // described as the register's save or reload.
         uint32_t amount = 0;
         error = unwind_tier0_adjustment(&records[at], true, &amount) && amount == block ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED;
-        const int32_t start = -(int32_t)(8 * (pushes + kept) + block);
+        const int32_t start = -(int32_t)(8 * (pushes + kept + swift_slots) + block);
         const uint32_t loads = code->count - epilogue - stores;
         for (uint32_t k = 0; error == UNWIND_OK && k < stores; k += 1)
         {
@@ -528,7 +550,7 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
     at = code != 0 ? code->count - epilogue : 0;
     if (records != 0 && error == UNWIND_OK && !open && (pointer || reserved))
     {
-        error = pointer ? (unwind_tier0_release(&records[at], pushes + kept) ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED)
+        error = pointer ? (unwind_tier0_release(&records[at], pushes + kept + swift_slots) ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED)
                         : (unwind_tier0_adjustment(&records[at], false, &amount) && amount == code->frame_size ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED);
         if (reserved)
         {
@@ -553,6 +575,10 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
         error = unwind_tier0_stack(&records[at], X86_FORM_POP_R64, X86_REGISTER_RBP) ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED;
         events[count++] = at;
         at += 1;
+        if (error == UNWIND_OK && swift)
+        {
+            error = unwind_tier0_swift_release(&records[at++]) ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED;
+        }
     }
     if (records != 0 && error == UNWIND_OK && stepped != 0)
     {
@@ -605,7 +631,7 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
         if (error == UNWIND_OK && (pointer || reserved))
         {
             uint32_t amount = 0;
-            error = pointer ? (unwind_tier0_release(&records[record], pushes + (unwinding ? eh_pushes : 0)) ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED)
+            error = pointer ? (unwind_tier0_release(&records[record], pushes + swift_slots + (unwinding ? eh_pushes : 0)) ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED)
                             : (unwind_tier0_adjustment(&records[record], false, &amount) && amount == code->frame_size ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED);
             if (reserved)
             {
@@ -630,6 +656,10 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
             error = unwind_tier0_stack(&records[record], X86_FORM_POP_R64, X86_REGISTER_RBP) ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED;
             ends[ended++] = record;
             record += 1;
+            if (error == UNWIND_OK && swift)
+            {
+                error = unwind_tier0_swift_release(&records[record++]) ? UNWIND_OK : UNWIND_ERROR_UNSUPPORTED;
+            }
         }
         // An eh_return's rsp, from rcx.
         const X86Instruction* setting = error == UNWIND_OK && unwinding ? &records[record] : 0;

@@ -108,6 +108,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
                                                "intel_ocl_bicc" };
     char path[512];
     char object[512];
+    check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-frame-record.c");
     snprintf(path, sizeof(path), "%s/convention.c", directory);
     snprintf(object, sizeof(object), "%s/convention.o", directory);
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-scalar.c");

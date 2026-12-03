@@ -22344,9 +22344,14 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         writer->token = body.declaration;
         check_lower_source(writer, body.declaration);
+        function->swift_async_context = false;
         if (!bare && status->status == CHECK_PROGRAM_OK && type_function_has_parameter_abis(types, type))
         {
             (void)check_lower_place_contexts(abi, types, type, abi->argument_count - declared, declared);
+            for (uint32_t p = 0; p < declared && !function->swift_async_context; p += 1)
+            {
+                function->swift_async_context = type_parameter_abi(types, type, p) == TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT;
+            }
         }
         abi->counts[abi->count] = declared;
         abi->named[abi->count++] = declared;
