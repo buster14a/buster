@@ -387,6 +387,28 @@
           "}\n",
     },
     {
+        .name = "unsigned constant divisors across live arguments",
+        .argument = 0,
+        .expected = INT64_C(27618250),
+        .source =
+          "static unsigned long mix(unsigned long a, unsigned long b, unsigned long c, unsigned long d,\n"
+          "                         unsigned long e, unsigned long f, unsigned long g, unsigned long h)\n"
+          "{\n"
+          "    return a ^ b ^ c ^ d ^ e ^ f ^ g ^ h;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long v[3] = {0xfffffffffffffff1UL, 0x8000000000001111UL, 1234567890123456789UL};\n"
+          "    unsigned i = (unsigned)x;\n"
+          "    unsigned long n = v[i];\n"
+          "    unsigned long q = mix(n / 7, n % 7, v[i+1] / 14, v[i+1] % 14, n / 1000000007,\n"
+          "                          n % 0xffffffffffffffc5UL, (unsigned)n / 85u, (unsigned)n % 100u);\n"
+          "    v[i++] %= 7;\n"
+          "    q ^= v[0] + n / (i+1) + ((n % 28) == (n/10)%10);\n"
+          "    return (long)(q & 0x7fffffff);\n"
+          "}\n",
+    },
+    {
         .name = "unsigned wrap and shifts",
         .argument = 123456789,
         .expected = INT64_C(-3586553499381584261),

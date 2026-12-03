@@ -21,6 +21,7 @@
 #define BUSTER_C_TAPE_VALUES_C
 
 #include "buster/compiler/c_tape_types.c"
+#include "buster/compiler/integer_reciprocal.h"
 
 // Whether the operation being compiled is evaluated where control can reach it (#3820): not in sizeof's or typeof's
 // operand, a _Generic's controlling expression or unselected association, an arm or operand a constant condition
@@ -2255,6 +2256,94 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
     }
 }
 
+// Put the dividend in rax and free rdx for the upper product or remainder.
+static void tape_cc_dividend(TapeCC* cc, TapeValue* a, uint32_t ca, uint32_t cls)
+{
+    tape_cc_ready(cc, a);
+    if (!(a->kind == TAPE_VALUE_REG && a->reg == TAPE_RAX))
+    {
+        // Whatever else is in rax leaves; the dividend's own registers are a's to give up.
+        if (((BUSTER_TAPE_KINDS_GP >> a->kind) & 1u) != 0 && (a->reg == TAPE_RAX || (a->index != 0 && (a->index & 15u) == TAPE_RAX)))
+        {
+            TapeValue dividend = *a;
+            tape_cc_load_into(cc, &dividend, ca, cls, TAPE_RAX);
+        }
+        else
+        {
+            tape_cc_gp_evict(cc, TAPE_RAX);
+            TapeValue dividend = *a;
+            tape_cc_load_into(cc, &dividend, ca, cls, TAPE_RAX);
+        }
+        tape_cc_gp_take(cc, TAPE_RAX);
+        a->kind = TAPE_VALUE_REG;
+        a->reg = TAPE_RAX;
+        a->index = 0;
+        a->flags = 0;
+    }
+    else
+    {
+        tape_cc_arith_reg(cc, a, ca, cls);
+    }
+    tape_cc_gp_evict(cc, TAPE_RDX);
+}
+
+// The high half of n * multiplier, with the recipe's correction when the multiplier has an extra bit. R11 keeps
+// the original dividend when a correction or remainder needs it; rdx may be both the multiplier and the upper result.
+static __attribute__((noinline)) void tape_cc_unsigned_reciprocal(TapeCC* cc, TapeValue* a, uint32_t ca, uint32_t cls, uint64_t divisor, bool remainder)
+{
+    const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE);
+    const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
+    const IntegerReciprocal recipe = integer_reciprocal_unsigned(divisor, wide ? 64u : 32u);
+    tape_cc_dividend(cc, a, ca, cls);
+    if (remainder || recipe.add)
+    {
+        tape_x_rr(cc, 0x8b | w, TAPE_R11, TAPE_RAX);
+    }
+    if (recipe.pre_shift != 0)
+    {
+        tape_x_rr(cc, 0xc1 | w, 5, TAPE_RAX);
+        tape_x_imm8(cc, recipe.pre_shift);
+    }
+    tape_x_mov_ri(cc, TAPE_RDX, (int64_t)recipe.multiplier, wide);
+    tape_x_rr(cc, 0xf7 | w, 4, TAPE_RDX);
+    if (recipe.add)
+    {
+        tape_x_rr(cc, 0x8b | w, TAPE_RAX, TAPE_R11);
+        tape_x_rr(cc, 0x29 | w, TAPE_RDX, TAPE_RAX);
+        tape_x_rr(cc, 0xd1 | w, 5, TAPE_RAX);
+        tape_x_rr(cc, 0x01 | w, TAPE_RAX, TAPE_RDX);
+    }
+    const uint32_t shift = recipe.post_shift - (uint32_t)recipe.add;
+    if (shift != 0)
+    {
+        tape_x_rr(cc, 0xc1 | w, 5, TAPE_RDX);
+        tape_x_imm8(cc, (int32_t)shift);
+    }
+    if (remainder)
+    {
+        if (!wide || divisor == (uint64_t)(int64_t)(int32_t)divisor)
+        {
+            const bool small = (int32_t)divisor == (int8_t)divisor;
+            tape_x_rr(cc, (small ? 0x6bu : 0x69u) | w, TAPE_RDX, TAPE_RDX);
+            if (small) { tape_x_imm8(cc, (int8_t)divisor); }
+            else { tape_x_imm32(cc, (int32_t)divisor); }
+        }
+        else
+        {
+            tape_x_mov_ri(cc, TAPE_RAX, (int64_t)divisor, true);
+            tape_x_rr(cc, 0xaf | BUSTER_TAPE_X_0F | w, TAPE_RDX, TAPE_RAX);
+        }
+        tape_x_rr(cc, 0x8b | w, TAPE_RAX, TAPE_R11);
+        tape_x_rr(cc, 0x29 | w, TAPE_RDX, TAPE_RAX);
+    }
+    else
+    {
+        cc->gp_free |= 1u << TAPE_RAX;
+        tape_cc_gp_take(cc, TAPE_RDX);
+        a->reg = TAPE_RDX;
+    }
+}
+
 // Multiplication, division, remainder and the shifts, of integers at class `cls`.
 static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb, uint32_t cls)
 {
@@ -2344,6 +2433,7 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
     {
         // Division and remainder: the dividend in rax (and rdx), the result in rax or rdx.
         const bool remainder = token == TAPE_PERCENT;
+        const uint64_t divisor = wide ? (uint64_t)b->imm : (uint32_t)b->imm;
         if (__builtin_expect(b->kind == TAPE_VALUE_IMM && b->imm == 0, 0) && tape_cc_diagnosed(cc))
         {
             // -Wdivision-by-zero's (#3820).
@@ -2370,6 +2460,10 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
                 tape_x_imm8(cc, __builtin_ctzll((uint64_t)b->imm));
             }
         }
+        else if (!is_signed && b->kind == TAPE_VALUE_IMM && divisor >= 3u && (divisor & (divisor - 1u)) != 0)
+        {
+            tape_cc_unsigned_reciprocal(cc, a, ca, cls, divisor, remainder);
+        }
         else
         {
             // The divisor somewhere that isn't rax or rdx; then the dividend into rax.
@@ -2388,32 +2482,7 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
                 cc->gp_free |= 1u << old;
                 b->reg = (uint8_t)to;
             }
-            tape_cc_ready(cc, a);
-            if (!(a->kind == TAPE_VALUE_REG && a->reg == TAPE_RAX))
-            {
-                // Whatever else is in rax leaves; the dividend's own registers are a's to give up.
-                if (((BUSTER_TAPE_KINDS_GP >> a->kind) & 1u) != 0 && (a->reg == TAPE_RAX || (a->index != 0 && (a->index & 15u) == TAPE_RAX)))
-                {
-                    TapeValue dividend = *a;
-                    tape_cc_load_into(cc, &dividend, ca, cls, TAPE_RAX);
-                }
-                else
-                {
-                    tape_cc_gp_evict(cc, TAPE_RAX);
-                    TapeValue dividend = *a;
-                    tape_cc_load_into(cc, &dividend, ca, cls, TAPE_RAX);
-                }
-                tape_cc_gp_take(cc, TAPE_RAX);
-                a->kind = TAPE_VALUE_REG;
-                a->reg = TAPE_RAX;
-                a->index = 0;
-                a->flags = 0;
-            }
-            else
-            {
-                tape_cc_arith_reg(cc, a, ca, cls);
-            }
-            tape_cc_gp_evict(cc, TAPE_RDX);
+            tape_cc_dividend(cc, a, ca, cls);
             if (is_signed)
             {
                 tape_x_byte(cc, wide ? 0x48 : 0x99);

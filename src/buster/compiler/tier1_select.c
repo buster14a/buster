@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include "host_isa.h"
+#include "buster/compiler/integer_reciprocal.h"
 
 #define BUSTER_TIER1_SELECT_NONE UINT32_MAX
 #define BUSTER_TIER1_SELECT_NO_REGISTER UINT8_MAX
@@ -653,51 +654,6 @@ static uint32_t tier1_select_log2(uint64_t value)
     return value != 0 && (value & (value - 1)) == 0 ? (uint32_t)__builtin_ctzll(value) : UINT32_MAX;
 }
 
-// A division by a constant as a multiplication by its reciprocal (Granlund and Montgomery, "Division by Invariant
-// Integers using Multiplication", PLDI 1994), for N-bit words, N the width's bits:
-// - unsigned: the quotient is the high N bits of the dividend, shifted right by `pre_shift`, times `multiplier`, shifted
-//   right by `post_shift`. Where the multiplier needs N + 1 bits (`add`), `multiplier` is its low N bits and t that high
-//   product: the quotient is (((n - t) >> 1) + t) >> (post_shift - 1), in which n - t can't borrow nor the sum carry.
-// - signed, by the divisor's magnitude: the signed high product of the dividend and `multiplier`, plus the dividend where
-//   the multiplier is 2^(N - 1) or more (`add`: `multiplier` is then negative as an N-bit number), shifted right
-//   arithmetically by `post_shift`, plus one where that is negative, which makes the floor C's rounding toward zero; and
-//   negated for a negative divisor.
-typedef struct Tier1SelectReciprocal Tier1SelectReciprocal;
-struct Tier1SelectReciprocal
-{
-    uint64_t multiplier;
-    uint8_t pre_shift;
-    uint8_t post_shift;
-    bool add;
-};
-
-// floor((2^power + addend) / divisor), for `power` at most 128 (2^128 as the largest 128-bit number plus one), `addend`
-// below 2^127 and a nonzero divisor.
-static unsigned __int128 tier1_select_quotient_power(uint32_t power, unsigned __int128 addend, uint64_t divisor)
-{
-    const unsigned __int128 all = ~(unsigned __int128)0;
-    return power < 128 ? (((unsigned __int128)1 << power) + addend) / divisor : all / divisor + (all % divisor + 1 + addend) / divisor;
-}
-
-// Granlund and Montgomery's CHOOSE_MULTIPLIER (their Figure 6.2) for a divisor of at least 3 that isn't a power of two, an
-// N-bit word and dividends of `precision` bits: the multiplier, below 2^(N + 1) (and below 2^N for a precision below N),
-// and its shift.
-static unsigned __int128 tier1_select_multiplier(uint64_t divisor, uint32_t bits, uint32_t precision, uint8_t* post_shift)
-{
-    const uint32_t log = 64 - (uint32_t)__builtin_clzll(divisor - 1);
-    unsigned __int128 low = tier1_select_quotient_power(bits + log, 0, divisor);
-    unsigned __int128 high = tier1_select_quotient_power(bits + log, (unsigned __int128)1 << (bits + log - precision), divisor);
-    uint32_t shift = log;
-    while ((low >> 1) < (high >> 1) && shift > 0)
-    {
-        low >>= 1;
-        high >>= 1;
-        shift -= 1;
-    }
-    *post_shift = (uint8_t)shift;
-    return high;
-}
-
 // The magnitude of a signed divisor whose two's complement is the width's bits of `divisor`.
 static uint64_t tier1_select_magnitude(uint64_t divisor, uint32_t width)
 {
@@ -716,31 +672,21 @@ static bool tier1_select_reciprocal_divisor(uint64_t divisor, uint32_t width, bo
 }
 
 // A divisor's reciprocal (tier1_select_reciprocal_divisor's), its width's bits for an unsigned one.
-static Tier1SelectReciprocal tier1_select_reciprocal(uint64_t divisor, uint32_t width, bool is_signed)
+static IntegerReciprocal tier1_select_reciprocal(uint64_t divisor, uint32_t width, bool is_signed)
 {
     const uint32_t bits = width * 8;
-    const unsigned __int128 word = (unsigned __int128)1 << bits;
-    Tier1SelectReciprocal result = {0};
-    unsigned __int128 multiplier = 0;
+    IntegerReciprocal result = { 0 };
     if (is_signed)
     {
-        multiplier = tier1_select_multiplier(tier1_select_magnitude(divisor, width), bits, bits - 1, &result.post_shift);
+        const unsigned __int128 word = (unsigned __int128)1 << bits;
+        const unsigned __int128 multiplier = integer_reciprocal_multiplier(tier1_select_magnitude(divisor, width), bits, bits - 1, &result.post_shift);
         result.add = multiplier >= word >> 1;
+        result.multiplier = (uint64_t)(multiplier & (word - 1));
     }
     else
     {
-        multiplier = tier1_select_multiplier(divisor, bits, bits, &result.post_shift);
-        // An even divisor whose multiplier needs N + 1 bits: the dividend shifted right by the divisor's zero bits, whose
-        // odd part's multiplier then fits N bits (their Figure 6.2's retry).
-        const uint32_t zeros = (uint32_t)__builtin_ctzll(divisor);
-        if (multiplier >= word && zeros != 0)
-        {
-            multiplier = tier1_select_multiplier(divisor >> zeros, bits, bits - zeros, &result.post_shift);
-            result.pre_shift = (uint8_t)zeros;
-        }
-        result.add = multiplier >= word;
+        result = integer_reciprocal_unsigned(divisor, bits);
     }
-    result.multiplier = (uint64_t)(multiplier & (word - 1));
     return result;
 }
 
@@ -3762,7 +3708,7 @@ static uint32_t tier1_select_reciprocal_records(const Tier1SelectHoles* holes, X
     const uint32_t width = holes->width;
     const bool is_signed = (holes->scale & 1) != 0;
     const bool remainder = (holes->scale & 2) != 0;
-    const Tier1SelectReciprocal reciprocal = tier1_select_reciprocal(holes->immediate, width, is_signed);
+    const IntegerReciprocal reciprocal = tier1_select_reciprocal(holes->immediate, width, is_signed);
     const uint8_t rax = X86_REGISTER_RAX;
     const uint8_t rdx = X86_REGISTER_RDX;
     const bool kept = remainder || reciprocal.add;
