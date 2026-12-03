@@ -5537,6 +5537,7 @@ struct Tier0Writer
     int32_t temporaries;
     // The code's asm label column (Tier0Code.asm_label_records), which an asm body's call record fills (#1839).
     uint32_t* asm_labels;
+    const Tier0Frame* ocl_frame;
     uint32_t* ocl_cfa_boundaries;
     uint32_t ocl_cfa_count;
 };
@@ -7263,30 +7264,26 @@ static void tier0_emit_callee(const Tier0Function* function, uint32_t call, Tier
 
 // Keep the frame pointer while the callee owns rbp, so the CFA and the incoming registers remain unwindable.
 // Unlike outgoing arguments, these frame spills also survive dynamic stack allocations and returns_twice reentry.
-static __attribute__((noinline)) void tier0_emit_ocl_callee(const Tier0Function* function, const Tier0Frame* frame, uint32_t call, Tier0Writer* writer)
+static __attribute__((noinline)) void tier0_emit_ocl_save(const Tier0Function* function, uint32_t call, bool restore, Tier0Writer* writer)
 {
+    const Tier0Frame* frame = writer->ocl_frame;
     const uint32_t slot = frame->ocl_per_call ? function->call_avx512_ocl[call] - 1 : 0;
     const uint32_t offset = frame->ocl_area + BUSTER_TIER0_OCL_SAVE_BYTES * slot;
     const uint8_t cfa = frame->pointer ? tier0_ocl_cfa_register(function) : X86_REGISTER_RBP;
     const uint8_t saved[] = { X86_REGISTER_R12, X86_REGISTER_R13, cfa };
-    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(saved); r += 1)
-    {
-        tier0_spill(writer, frame, saved[r], offset + 8 * r, false);
-    }
-    if (frame->pointer)
-    {
-        tier0_move(writer, cfa, X86_REGISTER_RBP);
-        writer->ocl_cfa_boundaries[writer->ocl_cfa_count++] = writer->count;
-    }
-    tier0_emit_callee(function, call, writer);
-    if (frame->pointer)
+    if (frame->pointer && restore)
     {
         tier0_move(writer, X86_REGISTER_RBP, cfa);
         writer->ocl_cfa_boundaries[writer->ocl_cfa_count++] = writer->count;
     }
     for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(saved); r += 1)
     {
-        tier0_spill(writer, frame, saved[r], offset + 8 * r, true);
+        tier0_spill(writer, frame, saved[r], offset + 8 * r, restore);
+    }
+    if (frame->pointer && !restore)
+    {
+        tier0_move(writer, cfa, X86_REGISTER_RBP);
+        writer->ocl_cfa_boundaries[writer->ocl_cfa_count++] = writer->count;
     }
 }
 
@@ -7296,10 +7293,10 @@ static __attribute__((noinline)) void tier0_emit_ocl_callee(const Tier0Function*
 // One with stores writes a copy of them per exit instead, as clang's callbr's targets' blocks have: the fall-through's
 // after the template, jumping past the others, then each label's, which the template's jumps to it reach, jumping to
 // the label's entry.
-static void tier0_emit_call_record(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame,
-                                   const Tier0Home* homes, uint32_t i, Tier0Writer* writer)
+static void tier0_emit_call_record(const Tier0Function* function, const Tier0Entries* entries, const Tier0Home* homes, uint32_t i, Tier0Writer* writer)
 {
     const uint32_t call = (uint32_t)function->values[i];
+    const bool ocl = tier0_call_avx512_ocl(function, call);
     const Tier0AsmBody* body = tier0_call_body(function, call);
     if (body != 0)
     {
@@ -7359,26 +7356,27 @@ static void tier0_emit_call_record(const Tier0Function* function, const Tier0Ent
     }
     else
     {
+        if (ocl)
+        {
+            tier0_emit_ocl_save(function, call, false, writer);
+        }
         // A dirty upper state cleared before the callee, which may run legacy SSE code (#3335), after al, but where an
         // argument is live in a ymm or zmm register.
         if (tier0_call_zeroes_upper(function, call))
         {
             tier0_put(writer, tier0_instruction(X86_FORM_VZEROUPPER, 0, 0, 0, 0, 0));
         }
-        if (tier0_call_avx512_ocl(function, call))
-        {
-            tier0_emit_ocl_callee(function, frame, call, writer);
-        }
-        else
-        {
-            tier0_emit_callee(function, call, writer);
-        }
+        tier0_emit_callee(function, call, writer);
         const uint32_t popped = (uint32_t)function->calls[call].result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES;
         if (popped != 0)
         {
             const uint32_t form = tier0_immediate_form(X86_FORM_SUB_RM64_IMM8, X86_FORM_SUB_RM64_IMM32, popped);
             tier0_put(writer, tier0_instruction(form, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)popped));
         }
+    }
+    if (ocl)
+    {
+        tier0_emit_ocl_save(function, call, true, writer);
     }
 }
 
@@ -7426,9 +7424,13 @@ static uint32_t tier0_count_call_record(const Tier0Function* function, const Tie
 {
     const uint32_t call = (uint32_t)function->values[i];
     const Tier0AsmBody* body = tier0_call_body(function, call);
+    if (tier0_call_avx512_ocl(function, call))
+    {
+        *references += function->call_targets[call] != 0 ? 1 : 0;
+        return 7u + tier0_call_zeroes_upper(function, call) + (entries->ocl_frame_pointer ? 2 : 0);
+    }
     *references += body == 0 && function->call_targets[call] != 0 ? 1 : 0;
-    const uint32_t ocl = tier0_call_avx512_ocl(function, call) ? 6 + (entries->ocl_frame_pointer ? 2 : 0) : 0;
-    return body != 0 ? tier0_body_records(entries, body, i) : 1u + tier0_call_zeroes_upper(function, call) + (function->calls[call].result.callee_pop_slots != 0) + ocl;
+    return body != 0 ? tier0_body_records(entries, body, i) : 1u + tier0_call_zeroes_upper(function, call) + (function->calls[call].result.callee_pop_slots != 0);
 }
 
 // A call: the depths below its arguments (and an indirect call's callee) saved, the stack arguments stored, the register
@@ -7576,7 +7578,7 @@ static inline __attribute__((always_inline)) void tier0_emit_call(const Tier0Fun
         {
             tier0_put(writer, tier0_instruction(X86_FORM_MOV_R32_IMM32, 0, X86_REGISTER_RAX, 0, 0, function->calls[call].vector_registers));
         }
-        tier0_emit_call_record(function, entries, frame, homes, i, writer);
+        tier0_emit_call_record(function, entries, homes, i, writer);
         const uint32_t result = tier0_stack(function->classes[i]);
         const Tier0AsmBody* body = tier0_call_body(function, call);
         if (body != NULL && body->result_registers != 0)
@@ -9950,7 +9952,7 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
         {
             tier0_put(writer, tier0_instruction(X86_FORM_MOV_R32_IMM32, 0, X86_REGISTER_RAX, 0, 0, function->calls[call].vector_registers));
         }
-        tier0_emit_call_record(function, entries, frame, homes, i, writer);
+        tier0_emit_call_record(function, entries, homes, i, writer);
         const Tier0AsmBody* body = tier0_call_body(function, call);
         const bool asm_results = body != NULL && body->result_registers != 0;
         if (asm_results)
@@ -15425,6 +15427,7 @@ static inline __attribute__((always_inline)) void tier0_emit_vector_entries(cons
         .frame_temporaries = frame->interrupt != 0,
         .temporaries = frame->temporaries,
         .asm_labels = code->asm_label_records,
+        .ocl_frame = frame,
         .ocl_cfa_boundaries = code->ocl_cfa_boundaries,
     };
     tier0_emit_prologue(function, frame, homes, references, &writer);

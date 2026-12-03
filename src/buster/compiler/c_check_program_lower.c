@@ -1270,11 +1270,9 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // the callee, as no_caller_saved_registers' System V function keeps every register. A definition or a call of any of the
 // first four is refused. The last three's definitions keep their registers with Tier 0's preserving frame
 // (check_lower_preserve), and their calls are System V's, whose callees keep whatever a System V caller expects. The same
-// for a definition's type and a call's callee's. intel_ocl_bicc (#1447) is the last three's kind on x86-64 Linux: clang's
-// X86_64ABIInfo classifies its arguments and result as System V's, and LLVM's CC_X86_64_Intel_OCL_BI gives its vectors
-// the registers System V's would (xmm0 to xmm3 first, then what CC_X86_64_C gives); its callee keeps more registers
-// (check_lower_preserve), but with AVX-512 the caller saves rbp, r12 and r13 (check_lower_call_ocl). The
-// Swift scalar subset uses the ordinary location plan, with context parameters placed independently and asynchronous
+// for a definition's type and a call's callee's. Intel OpenCL uses clang's System V type classifier and its own
+// argument placement (abi_assign_lanes). Tier 0 saves its clobbered rbp, r12 and r13 on AVX-512 (check_lower_call_ocl).
+// The Swift scalar subset uses the ordinary location plan, with context parameters placed independently and asynchronous
 // stack pops derived after assignment. Swift aggregates and swifterror need separate lowering.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
