@@ -2350,7 +2350,9 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
                     .chain = chain_value,
                 };
                 InterpreterValue returned = { 0 };
-                if (binding == 0 || !interpreter_typed_native_arguments(program, function, first, stack + argument_base, count) ||
+                // The native bridge keeps its frame and call state in rbp and r12, which AVX-512 OpenCL may clobber.
+                if (binding == 0 || tier0_call_avx512_ocl(function, (uint32_t)value) ||
+                    !interpreter_typed_native_arguments(program, function, first, stack + argument_base, count) ||
                     !interpreter_typed_native(&request, function, (uint32_t)value, first, destination, result_size, &returned))
                 {
                     status = binding == 0 ? INTERPRETER_SYMBOL : INTERPRETER_NATIVE;
