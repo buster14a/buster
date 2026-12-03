@@ -2127,9 +2127,12 @@ LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,
 rsi, rdx and rcx. It assigns i32 to packed 4-byte stack slots when those
 registers are occupied. Its floating-point arguments and vectors first take
 xmm0 to xmm3 (ymm or zmm by width). Other assignments delegate to
-`CC_X86_64_C`. Buster admits AVX-512 calls for scalar signatures whose
-placement matches System V, including i32 arguments in the first four
-general registers. Its callee keeps xmm8 to xmm15
+`CC_X86_64_C`. Buster uses that placement in callers and definitions on
+baseline x86-64 and AVX-512, with four-byte slots also for aggregate parts
+coerced to i32. A by-value object that LLVM tries to assign to an early
+general register would arrive without its stack copy. Packed integers in a
+variadic signature disagree with the locations used by `va_start` and
+`va_arg`. Buster diagnoses those layouts before emission. Its callee keeps xmm8 to xmm15
 (`CSR_64_Intel_OCL_BI`), whole YMMs with AVX (`_AVX`), and with AVX-512F
 (`_AVX512`) rbx, rsi, r14 and r15 of the general registers, zmm16 to zmm31 and
 k4 to k7: rbp, r12 and r13 are the caller's to keep then. A definition compiles

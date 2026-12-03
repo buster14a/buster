@@ -177,9 +177,6 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
         "    return a < 0 || b < 0 || c < 0 || d != 44 || e != 13 || f != 36 || g != 116 || h != 16 || i != 39 || j != 18 || mixed_call() != 36 || reached != 10;\n"
         "}\n";
     static const char wrong_type[] = "void __attribute__((intel_ocl_bicc)) f(void);\nvoid (*p)(void) = f;\n";
-    static const char packed[] =
-        "int __attribute__((intel_ocl_bicc)) f(int, int, int, int, int, int, int, int);\n"
-        "int g(void) { return f(1, 2, 3, 4, 5, 6, 7, 8); }\n";
     char source[512];
     char foreign[512];
     char foreign_object[512];
@@ -256,22 +253,6 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
     else
     {
         check_test_expect(test, false, "AVX-512 OpenCL calls: incompatible pointer fixture written");
-    }
-    const bool packed_written = parse_test_write(source, packed, sizeof(packed) - 1);
-    const int packed_reference = packed_written ? check_test_driver_spawn(reference, &text) : -1;
-    check_test_expect(test, packed_reference == 0, "AVX-512 OpenCL calls: Clang takes the packed 32-bit stack arguments");
-    if (packed_written)
-    {
-        free(text);
-        for (uint32_t p = 0; p < 2; p += 1)
-        {
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-march=x86-64-v4", "-c", source,
-                                  "-o", object, p == 1 ? "--scalar" : NULL, NULL };
-            const int status = check_test_driver_spawn(arguments, &text);
-            check_test_expect(test, status == 1 && text != NULL && strstr(text, "AVX-512 intel_ocl_bicc signatures outside the supported scalar argument placement") != NULL,
-                              "AVX-512 OpenCL calls: Buster diagnoses the unsupported packed argument layout");
-            free(text);
-        }
     }
     unlink(source);
     unlink(foreign);
@@ -369,8 +350,111 @@ static void check_test_driver_swift_abi(CheckTest* test, const char* clang, cons
     }
 }
 
+// Cross-link the same fixtures in both directions. Keep the ordinary System V control alongside Intel OpenCL's
+// four-byte slots, the hidden pointer, wider values that still use r8/r9, and aggregates with split stack parts.
+static void check_test_driver_ocl_placement(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const char* const targets[] = { "-march=x86-64", "-march=x86-64-v4" };
+    static const char* const roles[] = { "caller", "callee" };
+    static const char* const options[] = { NULL, "--scalar", "--node-bodies" };
+    static const char* const refused[] = {
+        "struct Big { long a,b,c; };\n"
+        "long __attribute__((intel_ocl_bicc)) f(struct Big);\n"
+        "long g(struct Big *p) { return f(*p); }\n",
+        "long __attribute__((intel_ocl_bicc)) f(int,int,int,int,...);\n"
+        "long g(void) { return f(1,2,3,4,5,6,7,8); }\n",
+    };
+    static const char* const reasons[] = { "intel_ocl_bicc by-value aggregate passed in a register", "intel_ocl_bicc variadic signatures with packed integer arguments" };
+    const bool avx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+                        __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl");
+    char objects[2][4][512];
+    char path[512];
+    char linked[512];
+    snprintf(linked, sizeof(linked), "%s/intel-ocl-placement-run", directory);
+    for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(targets); t += 1)
+    {
+        bool compiled = true;
+        for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(roles); r += 1)
+        {
+            snprintf(path, sizeof(path), "%s/calling-convention/intel-ocl-placement-%s.c", check_test_fixture_root, roles[r]);
+            for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(objects[r]); k += 1)
+            {
+                snprintf(objects[r][k], sizeof(objects[r][k]), "%s/intel-ocl-%s-%u.o", directory, roles[r], k);
+            }
+            char* expected = NULL;
+            char* reference[] = { (char*)clang, "-std=gnu23", "-Wall", "-O1", (char*)targets[t], "-c", path, "-o", objects[r][0], NULL };
+            const int reference_status = check_test_driver_spawn(reference, &expected);
+            check_test_expect(test, reference_status == 0, "Intel OpenCL placement: Clang compiles the mixed fixture");
+            for (uint32_t p = 0; p < BUSTER_ARRAY_LENGTH(options); p += 1)
+            {
+                char* text = NULL;
+                char* arguments[] = { (char*)executable, "--verify", "-std=gnu23", "-Wall", (char*)targets[t], "-c", path, "-o", objects[r][p + 1],
+                                      (char*)options[p], p == 2 ? "-O2" : NULL, NULL };
+                const int status = check_test_driver_spawn(arguments, &text);
+                const bool equal = reference_status == 0 && status == 0 && expected != NULL && text != NULL && strcmp(expected, text) == 0;
+                char description[1024];
+                snprintf(description, sizeof(description), "Intel OpenCL placement: %s %s compiler path %u matches Clang diagnostics (%d: %s)",
+                         targets[t], roles[r], p, status, text != NULL ? text : "");
+                check_test_expect(test, equal, description);
+                free(text);
+                compiled &= equal;
+            }
+            free(expected);
+        }
+        if (compiled && (t == 0 || avx512))
+        {
+            char expected[256] = { 0 };
+            for (uint32_t k = 0; k < 7; k += 1)
+            {
+                const uint32_t caller = k <= 3 ? k : 0;
+                const uint32_t callee = k <= 3 ? 0 : k - 3;
+                char* command[] = { (char*)clang, objects[0][caller], objects[1][callee], "-o", linked, NULL };
+                char* text = NULL;
+                const int status = check_test_driver_spawn(command, &text);
+                free(text);
+                char actual[256] = { 0 };
+                const bool ran = status == 0 && check_test_driver_capture(linked, actual, sizeof(actual));
+                if (k == 0)
+                {
+                    memcpy(expected, actual, sizeof(expected));
+                }
+                char description[512];
+                snprintf(description, sizeof(description), "Intel OpenCL placement: %s executable with caller %u and callee %u matches Clang (%s)",
+                         targets[t], caller, callee, ran ? actual : "failed");
+                check_test_expect(test, ran && actual[0] != 0 && strcmp(expected, actual) == 0, description);
+            }
+        }
+        snprintf(path, sizeof(path), "%s/intel-ocl-unsupported.c", directory);
+        for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(refused); r += 1)
+        {
+            const bool written = parse_test_write(path, refused[r], strlen(refused[r]));
+            char* text = NULL;
+            char* reference[] = { (char*)clang, "-std=gnu23", (char*)targets[t], "-c", path, "-o", objects[0][0], NULL };
+            const int reference_status = written ? check_test_driver_spawn(reference, &text) : -1;
+            free(text);
+            for (uint32_t p = 0; written && p < 2; p += 1)
+            {
+                char* arguments[] = { (char*)executable, "-std=gnu23", (char*)targets[t], "-c", path, "-o", objects[0][0], (char*)options[p], NULL };
+                const int status = check_test_driver_spawn(arguments, &text);
+                check_test_expect(test, reference_status == 0 && status == 1 && text != NULL && strstr(text, reasons[r]) != NULL, reasons[r]);
+                free(text);
+            }
+        }
+        unlink(path);
+        unlink(linked);
+        for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(roles); r += 1)
+        {
+            for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(objects[r]); k += 1)
+            {
+                unlink(objects[r][k]);
+            }
+        }
+    }
+}
+
 static void check_test_driver_conventions(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
+    check_test_driver_ocl_placement(test, clang, executable, directory);
     static const char* const conventions[] = { "ms_abi", "vectorcall", "regcall", "preserve_none", "swiftcall", "swiftasynccall", "preserve_most", "preserve_all",
                                                "intel_ocl_bicc" };
     char path[512];

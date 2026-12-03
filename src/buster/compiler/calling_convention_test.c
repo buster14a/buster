@@ -225,7 +225,7 @@ static void abi_test_assign_starved(const AbiTable* abi, AbiSignatures signature
             .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2,
             .integer_registers = result.kind == BUSTER_ABI_RESULT_MEMORY ? 1 : 0,
             .vector_registers = 0,
-            .padding = 0,
+            .flags = 0,
             .result = result,
         };
         group[grouped] = c;
@@ -6757,7 +6757,7 @@ static void abi_test_mask_unpassed(const AbiTable* abi, const TypeTable* table, 
         const uint64_t layout = abi->layout[index];
         bool narrow = false;
         const uint64_t low_bytes = low == BUSTER_ABI_SSE ? 1ull << abi_sse_part(layout, 0, size, &narrow) : 8;
-        const uint32_t high_alignment_log2 = high == BUSTER_ABI_SSE ? abi_sse_part(layout, 8, size, &narrow) : high == BUSTER_ABI_INTEGER ? abi_integer_part(layout, size) : 3;
+        const uint32_t high_alignment_log2 = high == BUSTER_ABI_SSE ? abi_sse_part(layout, 8, size, &narrow) : high == BUSTER_ABI_INTEGER ? abi_integer_part(layout, size, 8) : 3;
         const uint64_t high_alignment = 1ull << high_alignment_log2;
         const bool paired = size > 8 && (high == BUSTER_ABI_SSE || high == BUSTER_ABI_INTEGER) && low != BUSTER_ABI_NO_CLASS;
         const bool widened = paired && (low_bytes + high_alignment - 1) / high_alignment * high_alignment != 8;
