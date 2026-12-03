@@ -19851,6 +19851,7 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
             const bool variadic = (types->types.flags[type_index(type)] & BUSTER_TYPE_FLAG_VARIADIC) != 0;
             writer->call_variadic[call] = variadic;
             writer->abi->variadic[writer->abi->count - 1] = variadic;
+            check_lower_call_ocl(writer, call, check_lower_ocl_clobbers(writer, type));
             writer->call_result_objects[call] = object_result ? object + 1 : 0;
             writer->aggregates |= object_result;
             if (atomic_bool)
