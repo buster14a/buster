@@ -966,6 +966,8 @@ static void check_test_driver_checks_attributes(CheckTest* test, const char* cla
         "enum E : int { S = 1, k = _Generic((typeof(1) [[clang::address_space(S)]] *)0, int [[clang::address_space(1)]] *: 1, default: 0) };\n"
         "static_assert(k == 1);\n",
         "enum E { k = _Generic((int [[clang::opencl_global]] *)0, int [[clang::opencl_global]] *: 1, default: 0) };\nstatic_assert(k == 1);\n",
+        "enum E { k = _Generic((int [[clang::address_space(1), clang::address_space(1)]] *)0, int [[clang::address_space(1)]] *: 1, default: 0) };\n"
+        "static_assert(k == 1);\n",
         "enum E { k = _Generic((int [[clang::address_space()]])0, default: 1) };\n",
         "enum E { k = _Generic((int [[clang::address_space(1)]])missing, default: 1) };\n",
         "enum E { k = _Generic((int [[clang::address_space(1)]])0, default: 1) };\nint x = missing;\n",

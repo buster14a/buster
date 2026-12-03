@@ -5728,19 +5728,23 @@ static bool check_constant_input_initialize(CheckConstantInput* input, CheckInpu
         }
         const Parser* parser = reader->parser;
         uint32_t attribute_end = first;
+        uint32_t attribute_depth = 0;
         for (uint32_t token = first; token < end && !input->raw; token += 1)
         {
             const uint8_t kind = parser->tokens.kinds[token];
             const uint8_t role = parser->tree.roles[token];
-            const uint32_t parent = parser->tree.parents[token];
-            if (role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST && parent > token && parent < end)
+            if (role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST)
             {
-                attribute_end = parent;
+                const uint32_t close = parser->tree.parents[token];
+                if (close > token && close < end)
+                {
+                    attribute_end = close;
+                    attribute_depth = (uint32_t)parser->tree.depths[token] + 1;
+                }
             }
-            // The namespace separator and the attribute's argument opener are list syntax. Only tokens within
-            // the argument can require raw expression evaluation.
-            const bool attribute_head = token < attribute_end && (parent == attribute_end ||
-                                        (kind == PARSE_KIND_L_PAREN && parent > token && parent < attribute_end && parser->tree.parents[parent] == attribute_end));
+            // Names, namespace separators and argument openers are at the list's item depth, including when
+            // several items are joined by commas. Actual argument tokens have their own depth.
+            const bool attribute_head = token < attribute_end && parser->tree.depths[token] == attribute_depth;
             // A prototype's `...`, which the parser reads as its list's last operand, ends a type name's parameter list
             // the parser structured (`sizeof(int (*)(int, ...))`, #3744): no raw token.
             const bool variadic = kind == PARSE_KIND_ELLIPSIS && token + 1 < end && parser->tree.roles[token + 1] == PARSE_ROLE_CLOSE_FUNCTION;
