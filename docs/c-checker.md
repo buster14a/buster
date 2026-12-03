@@ -13467,8 +13467,10 @@ which can disable it (`<= 8`, `!= (size_t)-1`).
   Each list a macro writes prints by that macro, per declaration
   (`MacroQualifiedType`, `check_driver_sugar_type`). There is no a.k.a.,
   since clang's `desugarForDiagnostic` doesn't look through these nodes.
-  `no_caller_saved_registers` beside a convention keeps none, since clang
-  rebuilds the type there.
+  The first `no_caller_saved_registers` that sets the bit rebuilds the type and
+  drops the earlier applied convention's written spelling. Conventions
+  applied afterward keep their spelling. A function chunk's own C23 attributes
+  apply before GNU attributes distributed from the specifiers or the declarator.
   A target address space that one macro writes throughout the unit prints by
   that macro, as clang's `MacroQualifiedType` does (`check_driver_space_macros`):
   `'AS1 int const *'`, `'ASN(3) int *'`, and the outermost of nested macros.

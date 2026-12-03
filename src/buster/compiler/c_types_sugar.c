@@ -21,6 +21,7 @@
 //   - MACRO: the macro an ATTRIBUTED came from (MacroQualifiedType), inner that ATTRIBUTED; word is the attribute list's
 //     first token plus one, whose macro the caller resolves when it prints (TypeNames.sugar_macro_*), since only rendering reads
 //     the expansion history. One the caller doesn't resolve prints as its ATTRIBUTED.
+//   - CANONICAL: a function rebuild removed the convention's spelling. Print its canonical type directly.
 //
 // Entry points: type_sugar_initialize, type_sugar_make, type_sugar_print (clang's TypePrinter over the nodes, each
 // sugar-free part printed by type_print), type_sugar_macro_tokens (the tokens a print resolves).
@@ -30,6 +31,7 @@
 #define BUSTER_TYPE_SUGAR_PAREN 3
 #define BUSTER_TYPE_SUGAR_ATTRIBUTED 4
 #define BUSTER_TYPE_SUGAR_MACRO 5
+#define BUSTER_TYPE_SUGAR_CANONICAL 6
 // The deepest chain a print follows: a declarator's chunks, which clang's own nesting limit bounds well below it.
 #define BUSTER_TYPE_SUGAR_LEVELS 64
 // The placeholder a sugar-free part prints with, where its type sits inside another level (clang's non-empty
@@ -262,7 +264,11 @@ static uint32_t type_sugar_levels(const TypeTable* table, const TypeSugarTable* 
         uint32_t next = sugar->inner[current];
         // A macro its caller didn't resolve prints as its ATTRIBUTED does, whose levels follow.
         const bool resolved = kind == BUSTER_TYPE_SUGAR_MACRO && (macros || type_sugar_macro_text(names, sugar->word[current]).length != 0);
-        if (kind == BUSTER_TYPE_SUGAR_MACRO && !resolved)
+        if (kind == BUSTER_TYPE_SUGAR_CANONICAL)
+        {
+            leaf = own;
+        }
+        else if (kind == BUSTER_TYPE_SUGAR_MACRO && !resolved)
         {
             leaf = 0;
         }
@@ -287,7 +293,7 @@ static uint32_t type_sugar_levels(const TypeTable* table, const TypeSugarTable* 
         }
         current = next;
     }
-    if (count != 0 && leaf != 0)
+    if (leaf != 0)
     {
         levels[count] = (TypeSugarLevel){ .type = leaf, .leaf = true };
         count += 1;

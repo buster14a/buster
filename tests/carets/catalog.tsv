@@ -52,6 +52,10 @@ target-abi	target-abi.c	-	-c -o /dev/null	AVX vectors' ABI warnings
 preserve-convention-spelling	preserve-convention-spelling.c	-	-std=gnu23 -fsyntax-only	later preserve conventions keep their attributed spelling after a register-saving type rebuild
 preserve-convention-spelling-object	preserve-convention-spelling.c	-	-std=gnu17 -c -o /dev/null	complete function pointer conversion diagnostics with register-saving conventions in object mode
 preserve-convention-spelling-valid	preserve-convention-spelling.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	compatible convention and register-saving type aliases keep accepting the same function
+convention-rebuild-chunks	convention-rebuild-chunks.c	-	-std=gnu23 -DUSE_C23 -fsyntax-only -ferror-limit=0	convention spelling follows the function, group and pointer application order
+convention-rebuild-chunks-object	convention-rebuild-chunks.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	register-saving convention spelling and macro provenance in object mode
+convention-rebuild-chunks-valid	convention-rebuild-chunks.c	-	-std=gnu23 -DUSE_C23 -DVALID_ONLY -c -o /dev/null	register-saving convention placements still accept compatible function pointers
+convention-rebuild-chunks-macro	convention-rebuild-chunks.c	-	-std=gnu23 -DMACROS_ONLY -fsyntax-only -ferror-limit=0	a lost convention macro stays absent when it is the unit's sole spelling
 # Highlighted ranges (#2376's second piece): each diagnostic's, through macros (the invocation a range maps to, and in
 # each "expanded from" note the range in the macro's body), over several lines and within the line limit.
 ranges-names	ranges-names.c	-	-fsyntax-only	a name that names nothing, directly and through macros' bodies and arguments
