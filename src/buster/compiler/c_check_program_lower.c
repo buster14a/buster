@@ -583,7 +583,7 @@ struct CheckLowerAbi
     uint32_t argument_capacity;
     // The static chains among the arguments (#148): each a void argument, which check_lower_chain_location puts in r10.
     uint32_t chains;
-    // The asm bodies' arguments (#1839, check_lower_asm_call): each a void argument too, in a register of its own,
+    // The asm bodies' and Swift contexts' arguments: each a void argument too, in a register of its own,
     // `placed` the arguments' indices and `placed_registers` their registers (calling_convention.c's numbering), which
     // check_lower_asm_locations puts them in after abi_assign.
     uint32_t* placed;
@@ -822,6 +822,7 @@ struct CheckLowerWriter
     // check_lower_call_body makes a TAIL_CALL.
     uint32_t tail;
     bool tails;
+    uint16_t context_call_registers;
     // __builtin_call_with_static_chain's node while its call lowers (#148): check_lower_call_body passes its chain, the
     // builtin's second argument, as the call's argument 0 in r10 (check_lower_chain_location).
     uint32_t chain;
@@ -1168,6 +1169,40 @@ static bool check_lower_swift_scalar(const TypeTable* types, TypeId type)
            (integer && type_is_complete(types, base) && type_size(types, base) <= BUSTER_ABI_SLOT_BYTES);
 }
 
+static uint8_t check_lower_context_register(TypeParameterABI abi)
+{
+    return abi == TYPE_PARAMETER_ABI_SWIFT_CONTEXT ? BUSTER_ABI_R13 : abi == TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT ? BUSTER_ABI_R14 : BUSTER_ABI_REGISTER_NONE;
+}
+
+static bool check_lower_has_context(const TypeTable* types, TypeId type, uint32_t count)
+{
+    bool context = false;
+    for (uint32_t p = 0; !context && p < count; p += 1)
+    {
+        context = check_lower_context_register(type_parameter_abi(types, type, p)) != BUSTER_ABI_REGISTER_NONE;
+    }
+    return context;
+}
+
+// The first parameter for each fixed context register takes it. Further parameters with that attribute go in
+// ordinary locations. The void placeholder consumes neither a register nor a slot in the ordinary assignment.
+static __attribute__((noinline)) uint16_t check_lower_place_contexts(CheckLowerAbi* abi, const TypeTable* types, TypeId type, uint32_t first, uint32_t count)
+{
+    uint16_t registers = 0;
+    for (uint32_t p = 0; p < count; p += 1)
+    {
+        const uint8_t reg = check_lower_context_register(type_parameter_abi(types, type, p));
+        if (reg != BUSTER_ABI_REGISTER_NONE && (registers & (1u << reg)) == 0)
+        {
+            registers |= (uint16_t)(1u << reg);
+            abi->placed[abi->placed_count] = first + p;
+            abi->placed_registers[abi->placed_count++] = reg;
+            abi->arguments[first + p] = BUSTER_TYPE_VOID;
+        }
+    }
+    return registers;
+}
+
 static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId function)
 {
     uint32_t count = 0;
@@ -1179,7 +1214,7 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
     for (uint32_t i = 0; supported && i < count; i += 1)
     {
         const TypeParameterABI abi = type_parameter_abi(types, function, i);
-        supported = (abi == TYPE_PARAMETER_ABI_ORDINARY || abi == TYPE_PARAMETER_ABI_SWIFT_INDIRECT_RESULT) &&
+        supported = abi != TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT &&
                     check_lower_swift_scalar(types, parameters[i]);
     }
     return supported;
@@ -1195,8 +1230,8 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // X86_64ABIInfo classifies its arguments and result as System V's, and LLVM's CC_X86_64_Intel_OCL_BI gives its vectors
 // the registers System V's would (xmm0 to xmm3 first, then what CC_X86_64_C gives); its callee keeps more registers
 // (check_lower_preserve), but with AVX-512 fewer general ones too, which check_lower_convention_call refuses. The
-// synchronous Swift scalar subset uses the ordinary location plan. Swift aggregates, context/error registers and
-// swifttailcc's callee-popped frame still need their own lowering.
+// synchronous Swift scalar subset uses the ordinary location plan, with context parameters placed independently.
+// Swift aggregates, swifterror and swifttailcc's callee-popped frame still need their own lowering.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
     // (no_caller_saved_registers beside a convention, #1447, is that convention's arguments.)
@@ -1219,12 +1254,6 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
         case TYPE_FUNCTION_ABI_SYSV:
         case TYPE_FUNCTION_ABI_COUNT:
         case TYPE_FUNCTION_ABI_INVALID: break;
-    }
-    // A Swift parameter ABI of another convention's function: swift_async_context's (#1447), which clang takes of any, and
-    // LLVM's CC_X86_64_C passes in r14, a location Tier 0 hasn't.
-    if (result == NULL && convention != TYPE_FUNCTION_ABI_SWIFT && type_function_has_swift_parameters(types, function))
-    {
-        result = "functions with a swift_async_context parameter";
     }
     return result;
 }
@@ -7499,6 +7528,11 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     // What the parameters' and the arguments' types need that isn't lowered, the first one's (a struct or a union passes
     // its address, and its bytes go where abi_assign puts them), after the callee's calling convention.
     const char* passed = check_lower_convention_call(types, type, writer->target.features);
+    const bool contexts = !builtin && type_function_has_parameter_abis(types, type);
+    if (passed == NULL && tail && contexts && check_lower_has_context(types, type, parameters))
+    {
+        passed = "Swift parameter attributes in a musttail call";
+    }
     // A plain call: a source call whose parameters and arguments are all plain scalars (check_lower_plain_scalar), none a
     // transparent union's, and whose result is one or void, which passes every check below and records its arguments by
     // their packed classes and facts alone, but in the source rows' lowering (#1048: 0.05 ms of sqlite3.c's lowering on
@@ -7645,6 +7679,10 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
             writer->argument_sizes[writer->argument_count] = aggregate ? (uint32_t)type_size(types, passed_type) : vector != 0 ? vector : wide ? 16 : 0;
             writer->aggregates |= aggregate || wide || vector != 0;
             writer->argument_classes[writer->argument_count++] = class;
+        }
+        if (contexts && writer->output->status == CHECK_PROGRAM_OK)
+        {
+            writer->context_call_registers |= check_lower_place_contexts(abi, types, type, abi->argument_count - count, parameters < count ? parameters : count);
         }
         // The result's address is the call's value, except for a call that writes an initializer's destination
         // (check_lower_init_call) or where the hidden pointer points (check_lower_return_forward), whose value nothing
@@ -21724,6 +21762,10 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
             writer->argument_sizes[writer->argument_count] = 0;
             writer->argument_classes[writer->argument_count++] = writer->type_templates != NULL ? (uint8_t)check_lower_type_info(writer, argument) : check_lower_value_class(writer, argument);
         }
+        if (type_function_has_parameter_abis(types, function))
+        {
+            writer->context_call_registers |= check_lower_place_contexts(abi, types, function, abi->argument_count - count, parameters < count ? parameters : count);
+        }
     }
 }
 
@@ -22057,6 +22099,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->objects = false;
         writer->aggregates = false;
         writer->tails = false;
+        writer->context_call_registers = 0;
         writer->tail = BUSTER_CHECK_NONE;
         writer->chain = BUSTER_CHECK_NONE;
         writer->wrapper_depth = 0;
@@ -22301,6 +22344,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         writer->token = body.declaration;
         check_lower_source(writer, body.declaration);
+        if (!bare && status->status == CHECK_PROGRAM_OK && type_function_has_parameter_abis(types, type))
+        {
+            (void)check_lower_place_contexts(abi, types, type, abi->argument_count - declared, declared);
+        }
         abi->counts[abi->count] = declared;
         abi->named[abi->count++] = declared;
         if (writer->variadic && status->status == CHECK_PROGRAM_OK)
@@ -22835,6 +22882,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         function->count = writer->count;
         function->local_count = writer->local_count;
         function->call_count = writer->call_count;
+        function->context_call_registers = writer->context_call_registers;
         function->argument_count = writer->argument_count;
         // A target with AVX-512F but not AVX512VL (#3880): a function with a vector of 64 bytes and none of 16 or 32, which
         // its rows of AVX-512F's own forms (check_vector_wide_row) make, takes the EVEX transport of such a target, whose
@@ -22919,7 +22967,8 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         {
             check_lower_chain_location(abi, locations);
         }
-        // The asm bodies' arguments in their registers (#1839), after the chains', which would take their void type for one.
+        // The asm bodies' arguments and Swift contexts in their own registers, after the chains', which interpret their
+        // placeholder void type as a static chain.
         for (uint32_t k = 0; k < abi->placed_count; k += 1)
         {
             locations[abi->placed[k]] = (AbiLocation){
