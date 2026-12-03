@@ -4723,6 +4723,19 @@ static const IrPassed* tier1_select_parameter_record(const IrFunction* function,
     return function->parameter_passed != 0 && parameter < function->parameter_count ? &function->passed[function->parameter_passed - 1 + parameter] : 0;
 }
 
+// A native Tier 1 definition has an r14 ABI argument only for swift_async_context. Preserving conventions
+// such as OpenCL, whose first four integer argument registers take priority, use the Tier 0 producer instead.
+static bool tier1_select_swift_async_context(const IrFunction* function)
+{
+    bool context = false;
+    for (uint32_t p = 0; function->parameter_passed != 0 && !context && p < function->parameter_count; p += 1)
+    {
+        const AbiLocation location = tier1_select_parameter_record(function, p)->location;
+        context = location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[0] == BUSTER_ABI_R14;
+    }
+    return context;
+}
+
 // A call's argument's ABI record (#789), where the call has them (IrCall.abi), else 0.
 static const IrPassed* tier1_select_argument_record(const IrFunction* function, const IrCall* call, uint32_t argument)
 {

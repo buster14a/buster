@@ -12,6 +12,7 @@
 #define BUSTER_CHECK_CONDITION_CONSTANT 0xffffffffu
 #define BUSTER_CHECK_CONDITION_PARAMETER 0xfffffffeu
 #define BUSTER_CHECK_CONDITION_COMMA 0xfffffffdu
+#define BUSTER_CHECK_CONDITION_OBJECT_SIZE 0xfffffffcu
 
 typedef enum CheckConditionKind
 {
@@ -32,7 +33,8 @@ typedef enum CheckConditionState
 } CheckConditionState;
 
 // One step of a condition's program, in postorder: a constant (`index` into CheckCondition.constants), a parameter (its
-// place `index`, of type `type`) or a CheckOp on earlier steps' values (`operands`, a cast's destination `type`).
+// place `index`, of type `type`), a mode `operands[0]` object-size query of parameter `index`, or a CheckOp on earlier
+// steps' values (`operands`, a cast's destination `type`).
 typedef struct CheckConditionStep CheckConditionStep;
 struct CheckConditionStep
 {
@@ -40,6 +42,13 @@ struct CheckConditionStep
     uint32_t operands[3];
     uint32_t index;
     TypeId type;
+};
+
+typedef struct CheckConditionBounds CheckConditionBounds;
+struct CheckConditionBounds
+{
+    uint64_t (*object_size)(const void* context, uint32_t parameter, uint32_t mode);
+    const void* context;
 };
 
 typedef struct CheckCondition CheckCondition;
@@ -160,7 +169,7 @@ static CheckValue check_condition_bind(TypeTable* types, CheckValue value, bool 
 // unknown value of its type, which an operator that doesn't read it still skips. Its steps run in order on `values`, the
 // scratch room of a value for each; the actions are checked with the call's `extensions` at its `node`.
 static bool check_condition_run(TypeTable* types, const CheckCondition* condition, const CheckValue* bound, uint32_t count, uint32_t extensions, uint32_t node,
-                                CheckValue* values, bool* known)
+                                const CheckConditionBounds* bounds, CheckValue* values, bool* known)
 {
     bool valid = true;
     for (uint32_t s = 0; valid && s < condition->step_count; s += 1)
@@ -184,6 +193,13 @@ static bool check_condition_run(TypeTable* types, const CheckCondition* conditio
                 .category = CHECK_RVALUE,
             };
             values[s] = !valid ? (CheckValue){ 0 } : bound != NULL ? bound[step->index] : unknown;
+        }
+        else if (step->op == BUSTER_CHECK_CONDITION_OBJECT_SIZE)
+        {
+            const uint32_t mode = step->operands[0];
+            valid = step->index < count;
+            const uint64_t size = valid && bounds != NULL ? bounds->object_size(bounds->context, step->index, mode) : mode < 2 ? UINT64_MAX : 0;
+            values[s] = (CheckValue){ .type = BUSTER_TYPE_ULONG, .category = CHECK_RVALUE, .constant_kind = CHECK_CONSTANT_INTEGER, .integer = size };
         }
         else
         {
@@ -254,17 +270,18 @@ static uint32_t check_condition_steps_needed(const CheckConditionTable* table, c
 // inherits reads every parameter as unknown (#2464): clang binds the arguments to the called declaration's parameters,
 // and the condition names those of the declaration that wrote it.
 static uint32_t check_condition_disabled(TypeTable* types, const CheckConditionTable* table, const CheckConditionDeclaration* entry, const CheckValue* bound,
-                                         uint32_t count, uint32_t extensions, uint32_t node, CheckValue* values)
+                                         uint32_t count, uint32_t extensions, uint32_t node, const CheckConditionBounds* bounds, CheckValue* values)
 {
     const CheckCondition* conditions = table->conditions;
     uint32_t disabled = UINT32_MAX;
     for (uint32_t i = 0; disabled == UINT32_MAX && entry->restricted && i < entry->count; i += 1)
     {
         const CheckCondition* condition = conditions + entry->conditions[i];
-        const CheckValue* parameters = condition->declaration == entry->declaration ? bound : NULL;
+        const bool same = condition->declaration == entry->declaration;
         bool known = false;
         const bool admits = condition->kind != CHECK_CONDITION_ENABLE || condition->state == CHECK_CONDITION_TRUE || condition->state == CHECK_CONDITION_OPAQUE ||
-                            (condition->state == CHECK_CONDITION_DEPENDENT && check_condition_run(types, condition, parameters, count, extensions, node, values, &known));
+                            (condition->state == CHECK_CONDITION_DEPENDENT &&
+                             check_condition_run(types, condition, same ? bound : NULL, count, extensions, node, same ? bounds : NULL, values, &known));
         disabled = admits ? UINT32_MAX : entry->conditions[i];
     }
     return disabled;

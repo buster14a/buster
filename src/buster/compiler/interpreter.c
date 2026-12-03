@@ -1393,6 +1393,10 @@ static uint64_t interpreter_typed_local_address(const Tier0Function* function, I
 
 static InterpreterStatus interpreter_typed_enter(const Tier0Function* function, InterpreterValue* locals, uint8_t* defined, uint32_t local_base, const InterpreterValue* arguments, uint32_t count, const InterpreterTypedIncoming* incoming, InterpreterRuntime* runtime, uint32_t owner, Arena* arena)
 {
+    if (function->swift_error_parameter != 0)
+    {
+        return INTERPRETER_INVALID;
+    }
     const uint64_t mark = arena->length;
     const uint32_t local_count = function->local_count;
     const bool check_undefined = runtime->check_undefined;
@@ -1807,7 +1811,7 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
         uint32_t pushed = (traits & BUSTER_INTERPRETER_TYPED_PUSHED) != 0;
         if (kind == BUSTER_TYPED_CALL)
         {
-            if (value >= function->call_count)
+            if (value >= function->call_count || tier0_call_swift_error(function, (uint32_t)value))
             {
                 status = INTERPRETER_INVALID;
                 break;

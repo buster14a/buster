@@ -3420,7 +3420,7 @@ static __attribute__((noinline)) void check_common_enum_cast(const Parser* parse
         const uint32_t leaf = op == CHECK_OP_COMMA && node == root && !arm ? check_common_enum_cast_unselected(graph, graph->operand1[node]) : node;
         const TypeId coerced = leaf < graph->count ? check_common_enum_coerced(input, stream, leaf) : 0;
         const TypeId leaf_enum = coerced != 0 ? type_unqualified(type_strip_aligned(types, coerced)) : 0;
-        const bool converts = leaf_enum != 0 && type_kind(types, leaf_enum) == BUSTER_TYPE_KIND_ENUM && leaf_enum != target_enum &&
+        const bool converts = leaf_enum != 0 && type_kind(types, leaf_enum) == BUSTER_TYPE_KIND_ENUM && !type_enum_same_tag(types, leaf_enum, target_enum) &&
                               check_common_enum_cast_reached(stream, types, leaf, target_enum);
         if (converts && !rendered)
         {
@@ -7441,8 +7441,7 @@ static void check_common_enum_mix(const Parser* parser, Preprocessor* pp, const 
     const bool right_enum = check_action_kind(types, right_type) == BUSTER_TYPE_KIND_ENUM;
     const bool floating = (!compound && left_enum && check_common_floating_kind(types, right_type)) ||
                           (right_enum && check_common_floating_kind(types, left_type));
-    const bool mixed = !floating && !compound && left_enum && right_enum &&
-                       type_unqualified(type_strip_aligned(types, left_type)) != type_unqualified(type_strip_aligned(types, right_type));
+    const bool mixed = !floating && !compound && left_enum && right_enum && !type_enum_same_tag(types, left_type, right_type);
     if (floating || mixed)
     {
         if (pp->fatal || question >= parser->tokens.count)
@@ -12521,7 +12520,7 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
         uint32_t enum_close = BUSTER_CHECK_NONE;
         for (uint32_t i = 0; input->enum_definitions != NULL && i < input->enum_definition_count; i += 1)
         {
-            if (type_unqualified(input->enum_definitions[i].type) == enum_type)
+            if (type_enum_same_tag(types, input->enum_definitions[i].type, enum_type))
             {
                 enum_open = input->enum_definitions[i].open;
                 enum_close = input->enum_definitions[i].close;

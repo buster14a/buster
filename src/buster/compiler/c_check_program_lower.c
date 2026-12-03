@@ -830,6 +830,9 @@ struct CheckLowerWriter
     bool tails;
     uint16_t context_call_registers;
     bool asynchronous_calls;
+    uint32_t swift_error_parameter;
+    uint32_t swift_error_binding;
+    bool swift_error_volatile;
     // __builtin_call_with_static_chain's node while its call lowers (#148): check_lower_call_body passes its chain, the
     // builtin's second argument, as the call's argument 0 in r10 (check_lower_chain_location).
     uint32_t chain;
@@ -1178,7 +1181,8 @@ static bool check_lower_swift_scalar(const TypeTable* types, TypeId type)
 
 static uint8_t check_lower_context_register(TypeParameterABI abi)
 {
-    return abi == TYPE_PARAMETER_ABI_SWIFT_CONTEXT ? BUSTER_ABI_R13 : abi == TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT ? BUSTER_ABI_R14 : BUSTER_ABI_REGISTER_NONE;
+    return abi == TYPE_PARAMETER_ABI_SWIFT_CONTEXT ? BUSTER_ABI_R13 : abi == TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT ? BUSTER_ABI_R14 :
+           abi == TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT ? BUSTER_ABI_R12 : BUSTER_ABI_REGISTER_NONE;
 }
 
 static bool check_lower_has_context(const TypeTable* types, TypeId type, uint32_t count)
@@ -1257,9 +1261,7 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
                      (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result));
     for (uint32_t i = 0; supported && i < count; i += 1)
     {
-        const TypeParameterABI abi = type_parameter_abi(types, function, i);
-        supported = abi != TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT &&
-                    check_lower_swift_scalar(types, parameters[i]);
+        supported = check_lower_swift_scalar(types, parameters[i]);
     }
     return supported;
 }
@@ -1272,8 +1274,8 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // (check_lower_preserve), and their calls are System V's, whose callees keep whatever a System V caller expects. The same
 // for a definition's type and a call's callee's. Intel OpenCL uses clang's System V type classifier and its own
 // argument placement (abi_assign_lanes). Tier 0 saves its clobbered rbp, r12 and r13 on AVX-512 (check_lower_call_ocl).
-// The Swift scalar subset uses the ordinary location plan, with context parameters placed independently and asynchronous
-// stack pops derived after assignment. Swift aggregates and swifterror need separate lowering.
+// The Swift scalar subset uses the ordinary location plan, with context and error parameters placed independently and
+// asynchronous stack pops derived after assignment. Swift aggregates need separate lowering.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
     // (no_caller_saved_registers beside a convention, #1447, is that convention's arguments.)
@@ -7897,99 +7899,11 @@ static uint32_t check_lower_wrapper_of(const CheckLowerWriter* writer, uint32_t 
     return valid ? low : BUSTER_CHECK_NONE;
 }
 
-// Whether `node`'s value, a pointer or an array that decays to one, points into a named object or a string literal at a
-// constant byte offset from its start (#2983): its object in *object and the offset in *offset. The checker's value says
-// so for an array (`buf`, `s.name`) and for a static object's address constant; for an automatic object's address it
-// keeps no constant, so `&x`, `&a[i]` and `p + i` (or `p - i`) of a constant i and a cast of a pointer are taken apart
-// here, down their one pointer operand at most `steps` operators, each one's move added to the offset. Where `node`
-// itself is an array, *own is its bytes, the closest subobject that a query of mode 1 or 3 bounds by; else UINT64_MAX.
-static bool check_lower_wrapper_address(const CheckLowerWriter* writer, uint32_t node, uint32_t steps, uint32_t* object, int64_t* offset, uint64_t* own)
-{
-    const CheckProgram* program = writer->program;
-    const CheckGraph* graph = &program->input->graph;
-    const CheckStream* stream = program->stream;
-    const TypeTable* types = program->types;
-    int64_t moved = 0;
-    bool found = false;
-    bool walking = true;
-    for (uint32_t step = 0; walking && step <= steps; step += 1)
-    {
-        const CheckValue value = node < stream->count ? check_stream_value(stream, node) : (CheckValue){ 0 };
-        const uint8_t kind = value.type != 0 ? check_action_kind(types, value.type) : 0;
-        const bool designated = value.object != 0 && value.constant_kind == CHECK_CONSTANT_ADDRESS && value.fault == CHECK_FAULT_NONE &&
-                                ((value.category == CHECK_LVALUE && type_kind_is_array(kind)) || value.category == CHECK_RVALUE);
-        const CheckOp op = node < stream->count ? graph->ops[node] : CHECK_OP_COUNT;
-        const bool last = step == steps;
-        uint32_t next = BUSTER_CHECK_NONE;
-        if (step == 0)
-        {
-            const bool array = value.category == CHECK_LVALUE && type_kind_is_array(kind) && type_is_complete(types, value.type) &&
-                               (type_inherited_flags(types, value.type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
-            *own = array ? type_size(types, value.type) : UINT64_MAX;
-        }
-        if (designated)
-        {
-            *object = value.object;
-            *offset = value.offset + moved;
-            found = true;
-        }
-        else if (!last && (op == CHECK_OP_ADDRESS || op == CHECK_OP_CAST || op == CHECK_OP_CONVERT) && graph->operand0[node] < stream->count)
-        {
-            // `&x`, an lvalue's address that its value designates; `&a[i]`; or a pointer's or an array's conversion to a
-            // pointer.
-            const uint32_t operand = graph->operand0[node];
-            const CheckValue lvalue = check_stream_value(stream, operand);
-            const uint8_t from = lvalue.type != 0 ? check_action_kind(types, lvalue.type) : 0;
-            const bool designator = op == CHECK_OP_ADDRESS && lvalue.category == CHECK_LVALUE && lvalue.object != 0 &&
-                                    lvalue.constant_kind == CHECK_CONSTANT_ADDRESS && lvalue.fault == CHECK_FAULT_NONE;
-            if (designator)
-            {
-                *object = lvalue.object;
-                *offset = lvalue.offset + moved;
-                found = true;
-            }
-            else if (op == CHECK_OP_ADDRESS ? graph->ops[operand] == CHECK_OP_SUBSCRIPT :
-                                              kind == BUSTER_TYPE_KIND_POINTER && (from == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(from)))
-            {
-                next = operand;
-            }
-        }
-        else if (!last && (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_SUBSCRIPT) && graph->operand0[node] < stream->count &&
-                 graph->operand1[node] < stream->count)
-        {
-            // A pointer and an integer constant, in either order for `+` and `[]`: the pointer's place moved by the
-            // constant's elements (the pointer's, or an array's that decays). Each move is under 2^56 bytes (fewer than
-            // 2^24 elements of at most 2^32 bytes), so `steps` of them don't overflow.
-            const uint32_t a = graph->operand0[node];
-            const uint32_t b = graph->operand1[node];
-            const TypeId a_type = check_stream_type(stream, a);
-            const bool a_pointer = a_type != 0 && (check_action_kind(types, a_type) == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(check_action_kind(types, a_type)));
-            const uint32_t pointer = a_pointer || op == CHECK_OP_SUBTRACT ? a : b;
-            const uint32_t index = a_pointer || op == CHECK_OP_SUBTRACT ? b : a;
-            const CheckValue count = check_stream_value(stream, index);
-            const TypeId pointer_type = type_strip_aligned(types, check_stream_type(stream, pointer));
-            const TypeId element = pointer_type != 0 ? type_element(types, pointer_type) : 0;
-            const bool constant = count.constant_kind == CHECK_CONSTANT_INTEGER && count.fault == CHECK_FAULT_NONE && element != 0 && type_is_complete(types, element) &&
-                                  (type_inherited_flags(types, element) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0 && type_size(types, element) <= UINT32_MAX;
-            const int64_t elements = (int64_t)count.integer;
-            if (constant && elements > -(INT64_C(1) << 24) && elements < (INT64_C(1) << 24))
-            {
-                const int64_t bytes = elements * (int64_t)type_size(types, element);
-                moved += op == CHECK_OP_SUBTRACT ? -bytes : bytes;
-                next = pointer;
-            }
-        }
-        walking = !found && next != BUSTER_CHECK_NONE;
-        node = next;
-    }
-    return found;
-}
-
 // __builtin_object_size's answer in mode `mode` (__builtin_dynamic_object_size's too) for `argument`, a call's, which a
 // wrapper's query of the parameter it binds reads (#2983), as clang's code answers it, of a parameter `declared` with
 // pass_object_size (CheckProgramWrapper.sizes) or not. Where the argument points into a named object of a complete,
 // fixed type (as the checker's own bound of a named object, check_input_builtin_evidence) or a string literal
-// (check_lower_wrapper_address), at a constant offset: the bytes from there to its end, 0 past it.
+// (check_graph_object_address), at a constant offset: the bytes from there to its end, 0 past it.
 // - A parameter without the attribute: clang's code generation leaves the query to LLVM's objectsize once the wrapper
 //   is inlined, which knows objects, not subobjects, so modes 1 and 3 answer as 0 and 2 do (through glibc 2.39's
 //   wrappers `strcpy (s.a, ...)` is bounded by `s`).
@@ -8006,7 +7920,8 @@ static uint64_t check_lower_wrapper_size(const CheckLowerWriter* writer, uint32_
     uint32_t object = 0;
     int64_t offset = 0;
     uint64_t own = UINT64_MAX;
-    const bool address = check_lower_wrapper_address(writer, argument, 8, &object, &offset, &own) && object - 1 < input->token_count && offset >= 0;
+    const bool address = check_graph_object_address(types, &input->graph, program->stream, argument, 8, false, &object, &offset, &own) &&
+                         object - 1 < input->token_count && offset >= 0;
     const uint32_t string = address && check_sparse_present(input->string_ids) ? check_sparse_get(input->string_ids, object - 1) : BUSTER_CHECK_NONE;
     const uint32_t found = address && object < program->object_count && program->object_declarations != NULL ? program->object_declarations[object] : BUSTER_CHECK_NONE;
     const uint32_t declaration = found != BUSTER_CHECK_NONE ? found : object - 1;
@@ -22194,6 +22109,9 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->tails = false;
         writer->context_call_registers = 0;
         writer->asynchronous_calls = false;
+        writer->swift_error_parameter = 0;
+        writer->swift_error_binding = 0;
+        writer->swift_error_volatile = false;
         writer->tail = BUSTER_CHECK_NONE;
         writer->chain = BUSTER_CHECK_NONE;
         writer->wrapper_depth = 0;
@@ -22319,6 +22237,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         // still consumes its register(s) or stack slot; only the source object's binding is absent (#792).
         uint32_t parameter_count = 0;
         const TypeId* parameter_types = type_parameters(types, type, &parameter_count);
+        const bool fixed_parameters = !bare && type_function_has_parameter_abis(types, type);
         uint32_t parameter = check_sparse_get(input->parameters, body.opening);
         for (uint32_t p = 0; !bare && p < parameter_count; p += 1)
         {
@@ -22331,6 +22250,33 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             const uint32_t info = !kr && writer->type_templates != NULL ? check_lower_type_info(writer, parameter_type) : UINT8_MAX;
             const bool plain = check_lower_plain_scalar(info, false) && ((info >> 8) & BUSTER_CHECK_LOWER_TYPE_ADDRESS) == 0;
             const CheckInputAttributes* plain_attributes = plain && named ? check_input_attributes_at(input, parameter) : NULL;
+            if (fixed_parameters && type_parameter_abi(types, type, p) == TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT)
+            {
+                // The incoming register contains the error value. Give it a distinct address and initialize the C
+                // parameter to point there after all incoming parameters have taken their locals.
+                writer->token = named ? parameter : body.declaration;
+                const CheckInputAttributes* attributes = named ? check_input_attributes_at(input, parameter) : NULL;
+                if (type_alignment_log2(types, declared_type) > 3 || (attributes != NULL && attributes->alignment_log2 > 4))
+                {
+                    check_lower_unsupported(writer, "over-aligned swift_error_result parameters");
+                }
+                const uint32_t local = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+                if (local < writer->local_count)
+                {
+                    writer->local_flags[local] |= BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
+                    writer->swift_error_parameter = local + 1;
+                }
+                if (named)
+                {
+                    writer->swift_error_binding = input->objects[parameter];
+                    writer->swift_error_volatile = (type_qualifiers(declared_type) & BUSTER_TYPE_VOLATILE) != 0;
+                    parameter = check_sparse_get(input->parameter_next, parameter);
+                }
+                abi->arguments[abi->argument_count++] = parameter_type;
+                function->parameter_count += 1;
+                declared += 1;
+                continue;
+            }
             if (plain && (plain_attributes == 0 || plain_attributes->alignment_log2 == 0) && type_alignment_log2(types, parameter_type) <= 3)
             {
                 writer->token = named ? parameter : body.declaration;
@@ -22391,6 +22337,17 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             function->parameter_count += 1;
             declared += 1;
         }
+        if (writer->swift_error_binding != 0 && status->status == CHECK_PROGRAM_OK)
+        {
+            const uint32_t local = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+            writer->local_map[writer->swift_error_binding] = local;
+            if (writer->swift_error_volatile && local < writer->local_count)
+            {
+                writer->local_flags[local] |= BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_VOLATILE;
+            }
+            check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, writer->swift_error_parameter - 1);
+            check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, local);
+        }
         // Incoming ABI locals must remain the contiguous prefix, including a hidden result pointer. Allocate the
         // declared objects only after that prefix, then convert once before any body expression can read or address
         // them. This cold pass exists only for K&R definitions; ordinary prototypes keep their original path.
@@ -22438,9 +22395,14 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         writer->token = body.declaration;
         check_lower_source(writer, body.declaration);
+        function->swift_async_context = false;
         if (!bare && status->status == CHECK_PROGRAM_OK && type_function_has_parameter_abis(types, type))
         {
             (void)check_lower_place_contexts(abi, types, type, abi->argument_count - declared, declared);
+            for (uint32_t p = 0; p < declared && !function->swift_async_context; p += 1)
+            {
+                function->swift_async_context = type_parameter_abi(types, type, p) == TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT;
+            }
         }
         if (!bare && type_function_convention(types, type) == TYPE_FUNCTION_ABI_SWIFT_ASYNC)
         {
@@ -22999,6 +22961,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         function->call_count = writer->call_count;
         function->context_call_registers = writer->context_call_registers;
         function->asynchronous_calls = writer->asynchronous_calls;
+        function->swift_error_parameter = writer->swift_error_parameter;
         function->argument_count = writer->argument_count;
         // A target with AVX-512F but not AVX512VL (#3880): a function with a vector of 64 bytes and none of 16 or 32, which
         // its rows of AVX-512F's own forms (check_vector_wide_row) make, takes the EVEX transport of such a target, whose

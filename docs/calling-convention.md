@@ -2108,6 +2108,13 @@ bits, and `noescape` and `pass_object_size` (#1844), clang's
 `ExtParameterInfo`. A System V function without them, almost every function,
 is hashed, stored and compared as before.
 
+A definition with `swift_async_context` has an extended frame record when it
+uses rbp. Bit 60 of the saved frame link marks the record, and the incoming
+r14 value is immediately below it. The next slot holds the canonical saved
+rbp for DWARF unwinding and native return. The return address remains at
+`rbp+8`. Both compiler tiers describe the pushes and epilogue in their frame
+rows and validate the shape before emitting unwind information.
+
 The producer compiles synchronous Swift prototypes with integer values up to
 64 bits, pointers, `float`, `double` and `void` results
 (`check_lower_swift_scalar_signature`). These values use the ordinary System V
@@ -2117,7 +2124,16 @@ places `swift_context` in r13 and `swift_async_context` in r14 independently
 of the ordinary argument sequence. A later parameter with the same context
 attribute takes an ordinary location. The same `swift_async_context`
 placement applies to ordinary System V calls. Caller frames preserve the
-context registers across the argument setup.
+context registers across the argument setup. Tier 0 passes the pointer
+stored through a `swift_error_result` parameter in r12. The callee exposes
+the incoming value through its own local slot, and its epilogue loads the
+updated value into r12. The caller copies that value back through the
+original pointer before restoring live registers. An explicitly over-aligned
+error parameter still needs its own parameter object layout.
+
+The interpreter's native bridge places Swift context arguments in their
+recorded registers and restores the host registers and stack after scalar
+Swift asynchronous calls.
 
 Scalar `swiftasynccall` definitions and ordinary calls share the scalar
 argument locations and fixed-context placements. The callee pops the stack
@@ -2125,10 +2141,9 @@ argument area padded so its size plus the return address is a multiple of 16.
 The caller keeps a frame pointer across the stack adjustment and preserves
 r13 and r14, which an asynchronous callee may overwrite. A `musttail` call
 with the asynchronous convention still needs the return-address relocation
-for a callee-popped frame. A `musttail` call with a fixed context register
-needs to place it after restoring the frame. `check_lower_convention` also
-refuses Swift aggregates, `swift_error_result`, `ms_abi`, `vectorcall`,
-`regcall` and `preserve_none`.
+for a callee-popped frame. A `musttail` call with a fixed Swift parameter
+needs its own teardown and argument transport. `check_lower_convention`
+refuses Swift aggregates, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
 
 `intel_ocl_bicc` uses clang's System V type classifier on x86-64 Linux.
 LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,

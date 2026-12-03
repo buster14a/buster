@@ -170,6 +170,10 @@ static const uint8_t abi_integer_results[BUSTER_ABI_INTEGER_RESULTS] = {
 #define BUSTER_ABI_STACK_ALIGNMENT_LOG2 4
 // A stack argument's slot: its size rounded up to this, aligned to this or to its alignment if larger.
 #define BUSTER_ABI_SLOT_BYTES 8
+// Swift's extended frame adds the context and a second word below the tagged frame pointer.
+#define BUSTER_ABI_SWIFT_CONTEXT_FRAME_SLOTS 2
+#define BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES (BUSTER_ABI_SWIFT_CONTEXT_FRAME_SLOTS * BUSTER_ABI_SLOT_BYTES)
+#define BUSTER_ABI_SWIFT_CONTEXT_FRAME_TAG_BIT 60
 #define BUSTER_ABI_SLOT_LOG2 3
 // A variadic call sets al to the number of vector registers its arguments use (an upper bound, 0 to 8).
 #define BUSTER_ABI_VARIADIC_COUNT_REGISTER BUSTER_ABI_RAX
