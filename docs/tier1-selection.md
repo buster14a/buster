@@ -313,6 +313,11 @@ patterns are:
 - Signed/unsigned integer comparisons, comparisons with zero through the shared
   flags-aware form chooser, comparison/branch fusion, simple selects using
   `cmov`, unconditional branches, returns and `IR_UNREACHABLE` as `ud2`.
+  An equality or inequality with zero after a single-use constant-mask AND
+  uses the zero flag from `test` directly. A mask in the low byte can test a
+  byte register. A folded load retains its access width, including for a
+  low-byte mask. A positive mask with bit 31 set can test a dword register,
+  while a qword memory operand requires a sign-extendible immediate.
 - Selects of integer comparisons (#2676, `TIER1_RULE_SELECT_COMPARE`): a select
   whose condition is an `icmp` only it reads, in its block, through C's truth
   values as a branch's, is the comparison's `cmp`, then a `mov` of the value the
