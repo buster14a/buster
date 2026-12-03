@@ -5726,15 +5726,28 @@ static bool check_constant_input_initialize(CheckConstantInput* input, CheckInpu
         {
             memset(input->proof_values, 0, (uint64_t)count * sizeof(CheckValue));
         }
-        for (uint32_t token = first; token < end; token += 1)
+        const Parser* parser = reader->parser;
+        uint32_t attribute_end = first;
+        for (uint32_t token = first; token < end && !input->raw; token += 1)
         {
-            const uint8_t kind = reader->parser->tokens.kinds[token];
+            const uint8_t kind = parser->tokens.kinds[token];
+            const uint8_t role = parser->tree.roles[token];
+            const uint32_t parent = parser->tree.parents[token];
+            if (role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST && parent > token && parent < end)
+            {
+                attribute_end = parent;
+            }
+            // The namespace separator and the attribute's argument opener are list syntax. Only tokens within
+            // the argument can require raw expression evaluation.
+            const bool attribute_head = token < attribute_end && (parent == attribute_end ||
+                                        (kind == PARSE_KIND_L_PAREN && parent > token && parent < attribute_end && parser->tree.parents[parent] == attribute_end));
             // A prototype's `...`, which the parser reads as its list's last operand, ends a type name's parameter list
             // the parser structured (`sizeof(int (*)(int, ...))`, #3744): no raw token.
-            const bool variadic = kind == PARSE_KIND_ELLIPSIS && token + 1 < end && reader->parser->tree.roles[token + 1] == PARSE_ROLE_CLOSE_FUNCTION;
-            input->raw |= reader->parser->tree.roles[token] == PARSE_ROLE_OPERAND && kind != PARSE_KIND_NUMBER && kind != PARSE_KIND_CHARACTER &&
-                         kind != PARSE_KIND_STRING && kind != PARSE_KIND_IDENTIFIER && kind != PARSE_KIND_DEFAULT && !variadic;
-            input->raw |= token > first && kind == PARSE_KIND_L_PAREN && check_input_attribute_call_open(reader->parser, token);
+            const bool variadic = kind == PARSE_KIND_ELLIPSIS && token + 1 < end && parser->tree.roles[token + 1] == PARSE_ROLE_CLOSE_FUNCTION;
+            input->raw = !attribute_head &&
+                         ((role == PARSE_ROLE_OPERAND && kind != PARSE_KIND_NUMBER && kind != PARSE_KIND_CHARACTER && kind != PARSE_KIND_STRING &&
+                           kind != PARSE_KIND_IDENTIFIER && kind != PARSE_KIND_DEFAULT && !variadic) ||
+                          (token > first && kind == PARSE_KIND_L_PAREN && check_input_attribute_call_open(parser, token)));
         }
     }
     return valid;
