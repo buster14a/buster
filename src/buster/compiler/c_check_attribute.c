@@ -4990,6 +4990,7 @@ static void check_input_attribute_clang_macro(CheckInputReader* reader, uint32_t
 #define BUSTER_CHECK_PLACE_FUNCTION 4u
 #define BUSTER_CHECK_PLACE_GROUP 5u
 #define BUSTER_CHECK_PLACE_PROHIBITED 6u
+#define BUSTER_CHECK_PLACE_REJECTED_TAG_SUFFIX 7u
 
 static uint32_t check_input_standard_place(const Parser* parser, uint32_t open)
 {
@@ -5965,6 +5966,7 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
                                             uint32_t place, bool definition, bool read_expressions, bool declaration_handlers)
 {
     const Parser* parser = reader->parser;
+    const bool rejected_tag = place == BUSTER_CHECK_PLACE_REJECTED_TAG_SUFFIX;
     uint32_t i = *cursor;
     CheckInputAttribute attribute = { .first = i, .name_token = i, .standard = standard,
                                       .specifier_type = standard && place == BUSTER_CHECK_PLACE_SPECIFIERS };
@@ -6269,6 +6271,11 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             check_input_report(reader, unbound, CHECK_INPUT_UNDECLARED);
             list_parse = BUSTER_CHECK_PARSED_ERROR;
         }
+        if (rejected_tag && valid && known && !custom && !condition && !forbids && !escaped && literal == BUSTER_CHECK_NONE &&
+            list_parse != BUSTER_CHECK_PARSED_ERROR && check_input_attribute_parsed(reader, attributes, &attribute) == BUSTER_CHECK_PARSED_ERROR)
+        {
+            list_parse = BUSTER_CHECK_PARSED_ERROR;
+        }
         // Lookup errors belong to the argument. Dropping its attribute lets the declaration continue.
         for (uint32_t r = probe_reports; r < reader->output->report_count; r += 1)
         {
@@ -6303,6 +6310,10 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             if (reader->output->report_count > before)
             {
                 reader->output->reports[before].attribute = attribute.name_token;
+                if (rejected_tag && code == BUSTER_CHECK_COUNT_FORBIDDEN)
+                {
+                    reader->output->reports[before].attribute_argument_range = (CheckInputTokenRange){ attribute.name_token + 1, attribute.argument_end + 1 };
+                }
                 // After the arguments' own errors, however their declaration completes them, an "expected expression" at
                 // their `)` among them.
                 if (previous != 0)
@@ -6313,7 +6324,7 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             check_input_attribute_drop_previous(attributes, previous != 0 ? previous_first : BUSTER_CHECK_NONE);
         }
         // Dropped by the parser, as an escape's error drops one: its list and declaration go on without it.
-        if (parsed_list || required_list || list_parse == BUSTER_CHECK_PARSED_ERROR)
+        if ((parsed_list && !rejected_tag) || required_list || list_parse == BUSTER_CHECK_PARSED_ERROR)
         {
             valid = false;
             escaped = true;
@@ -6508,6 +6519,16 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         }
         else if (valid && (dropped || place == BUSTER_CHECK_PLACE_PROHIBITED))
         {
+            unknown = true;
+        }
+        else if (valid && rejected_tag)
+        {
+            // Read the argument syntax of a rejected enum's suffix and diagnose its type placement. No type or
+            // declaration handler consumes the attribute when the parser rejects the declarator.
+            if (misplaced)
+            {
+                check_input_report(reader, attribute.first, CHECK_INPUT_ATTRIBUTE_TYPES);
+            }
             unknown = true;
         }
         else if (valid && chunk_gnu && !typed)
