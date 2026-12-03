@@ -225,6 +225,9 @@ attribute-enum-vector-mode	attribute-enum-vector-mode.c	-	-std=gnu23 -fsyntax-on
 attribute-enum-vector-mode-object	attribute-enum-vector-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	enum mode deprecation promotion and later errors in object mode
 attribute-enum-vector-mode-suppressed	attribute-enum-vector-mode.c	-	-std=gnu23 -fsyntax-only -Wno-deprecated-attributes -ferror-limit=0	enum vector mode errors remain after warning suppression
 attribute-enum-vector-mode-valid	attribute-enum-vector-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	accepted modes retain enum layouts and object deprecation
+attribute-fixed-enum-head-mode	attribute-fixed-enum-head-mode.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fixed enum header modes affect base layout before enumerators and recover rejected modes
+attribute-fixed-enum-head-mode-object	attribute-fixed-enum-head-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	fixed enum vector mode follows Clang warning and error order
+attribute-fixed-enum-head-mode-valid	attribute-fixed-enum-head-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fixed enum modes preserve signedness and publish the base of a forward declaration
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
 ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditional, subscript and call operands
 increment-operands-gnu17	ranges-increment-operands.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges including macro notes

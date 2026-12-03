@@ -6005,6 +6005,40 @@ static const CheckInputAttribute* check_input_enum_mode(const CheckInputAttribut
     return result;
 }
 
+// On a new fixed enum, mode handlers read the written underlying type before the tag layout is published.
+// Each successful attribute supplies the input type to the next handler, then the body reads the resulting base.
+static bool check_input_fixed_enum_head(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type,
+                                        TypeId* underlying, uint8_t* alignment)
+{
+    TypeId installed_base = *underlying;
+    bool valid = true;
+    for (uint32_t i = 0; valid && attributes != NULL && i < attributes->count; i += 1)
+    {
+        CheckInputAttribute* attribute = attributes->records + i;
+        if (attribute->kind == CHECK_ATTRIBUTE_MODE && !attribute->ignored && !attribute->subject_ignored &&
+            attribute->count_check == BUSTER_CHECK_COUNT_NONE && attribute->deferred == NULL)
+        {
+            const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, attribute);
+            TypeId installed = 0;
+            const TypeId moded = check_input_attribute_mode_with_warning(reader, attributes, attribute, type, installed_base, &installed, NULL, true);
+            valid = check_input_attribute_recover(reader, attributes, &recovery, 0, false, moded != 0);
+            if (valid && installed != type && installed != 0)
+            {
+                installed_base = installed;
+            }
+        }
+    }
+    if (valid && installed_base != *underlying)
+    {
+        uint8_t stand_in_alignment = 0;
+        const TypeId layout = type_kind(reader->types, installed_base) == BUSTER_TYPE_KIND_INTEGER ? installed_base :
+                              check_input_mode_enum_integer(reader->types, installed_base, &stand_in_alignment);
+        *underlying = layout != 0 ? layout : *underlying;
+        *alignment = *alignment == 0 ? stand_in_alignment : *alignment;
+    }
+    return valid;
+}
+
 static TypeId check_input_tag_allocate(CheckInputReader* reader, uint8_t kind, uint32_t name, uint32_t declaration, bool body)
 {
     const TypeId type = check_input_type_result(reader, type_tag(reader->types, kind, name));
@@ -6294,8 +6328,11 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
                 if (fixed)
                 {
                     // Complete here: at the `{` or the `;` after the base.
-                    const CheckInputAttributes* attributes = check_input_attributes_at(reader->output, token);
-                    valid = type_enum_complete(reader->types, type, underlying, attributes != 0 ? attributes->alignment_log2 : 0);
+                    CheckInputAttributes* attributes = check_input_attributes_at(reader->output, token);
+                    uint8_t alignment = attributes != NULL ? attributes->alignment_log2 : 0;
+                    TypeId base = underlying;
+                    valid = check_input_fixed_enum_head(reader, attributes, type, &base, &alignment) &&
+                            type_enum_complete(reader->types, type, base, alignment);
                     reader->output->resource |= !valid && reader->types->last_error == TYPE_ERROR_FULL;
                     reader->tag_completions[tag] = i;
                     reader->enum_fixed[tag] = BUSTER_CHECK_ENUM_FIXED;
