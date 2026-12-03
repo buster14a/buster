@@ -10838,6 +10838,10 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         type = stand_in ? BUSTER_TYPE_INT :
                                type != 0 ? check_input_vla_type(reader, part->token, type, frame->name, frame->parameter_context || reader->kr_declarator, part->kind,
                                                                 part->extent) : 0;
+                        if (__builtin_expect(reader->enum_layout_query != NULL && !stand_in, 0))
+                        {
+                            check_constant_enum_layout_observe(reader, type, part->token, false);
+                        }
                         if (type != 0 && !stand_in && part->zero_length)
                         {
                             // Declarator parts are completed from the inner array out. Keep their common completion so
@@ -12015,6 +12019,10 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                 uint32_t position = valid ? reader->types->tags.member_begin[record_tag] : 0;
                 for (uint32_t member = frame->first; valid && member != BUSTER_CHECK_NONE; member = members[member].next)
                 {
+                    if (__builtin_expect(reader->enum_layout_query != NULL, 0))
+                    {
+                        check_constant_enum_layout_observe(reader, members[member].member.type, members[member].token, false);
+                    }
                     if (members[member].mark != 0)
                     {
                         check_input_mark_member(reader, position, members + member);
