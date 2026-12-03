@@ -4565,7 +4565,8 @@ static const CheckInputArgumentsRow* check_input_attribute_gnu_arguments(CheckIn
 // declaration" (`keyword` the tag's: 0 struct, 1 union, 2 enum), an alignment specifier's "'_Alignas' attribute ignored";
 // at its token, or after the declaration's `;` (`delimiter`, after the storage class's warnings). Whether there was no
 // error.
-static bool check_input_attribute_ignored_lists(CheckInputReader* reader, uint32_t first, uint32_t end, bool warn, uint32_t keyword, uint32_t delimiter)
+static bool check_input_attribute_ignored_lists(CheckInputReader* reader, uint32_t first, uint32_t end, bool warn, uint32_t keyword, uint32_t delimiter,
+                                                bool before_standard)
 {
     const Parser* parser = reader->parser;
     const uint32_t identifiers = BUSTER_CHECK_ARGUMENTS_VARIADIC_IDENTIFIER | BUSTER_CHECK_ARGUMENTS_STRICT_IDENTIFIER;
@@ -4690,6 +4691,7 @@ static bool check_input_attribute_ignored_lists(CheckInputReader* reader, uint32
                         .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                         .completion_kind = delimiter != BUSTER_CHECK_NONE ? CHECK_WARNING_COMPLETE_AFTER_DELIMITER : CHECK_WARNING_COMPLETE_AT_TOKEN,
                         .completion = delimiter != BUSTER_CHECK_NONE ? delimiter : name + 1,
+                        .suborder = before_standard ? (uint64_t)name + 1 : 0,
                         .payload = { .name = parser->tokens.names[name], .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = gnu ? keyword : 0 },
                     };
                     check_input_warning_event(reader, &event, NULL, 0);
@@ -5662,7 +5664,7 @@ static uint32_t check_input_attribute_item_end(const Parser* parser, uint32_t it
     return t;
 }
 
-static void check_input_standard_attribute_warning(CheckInputReader* reader, uint32_t first)
+static void check_input_standard_attribute_warning(CheckInputReader* reader, uint32_t first, uint32_t before_handler)
 {
     if (reader->parser->language.standard < 2023)
     {
@@ -5675,7 +5677,8 @@ static void check_input_standard_attribute_warning(CheckInputReader* reader, uin
             .token = first,
             .source = BUSTER_CHECK_WARNING_NO_SOURCE,
             .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
-            .completion = first + 1,
+            .completion = before_handler != 0 ? before_handler : first + 1,
+            .suborder = before_handler != 0 ? (uint64_t)first + 1 : 0,
             .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
         };
         check_input_warning_once(reader, &extension);
@@ -5804,7 +5807,7 @@ static uint32_t check_input_attribute_nested_type_list(CheckInputReader* reader,
     }
     if (valid && items != NULL)
     {
-        check_input_standard_attribute_warning(reader, open);
+        check_input_standard_attribute_warning(reader, open, 0);
         *items = (CheckNestedAttributeItems){ .unknown = unrecognized, .types = types };
     }
     if (valid && items != NULL && misplaced != 0)
@@ -7138,7 +7141,7 @@ static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* 
             i = open + 2;
             if (valid && standard)
             {
-                check_input_standard_attribute_warning(reader, first);
+                check_input_standard_attribute_warning(reader, first, reader->tag_name_list);
             }
             if (valid && (place == BUSTER_CHECK_PLACE_QUALIFIERS || place == BUSTER_CHECK_PLACE_GROUP))
             {

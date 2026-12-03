@@ -2261,6 +2261,7 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_range_offse
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_ranges_clear(Preprocessor* pp);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_tokens(Preprocessor* pp, uint32_t first, uint32_t last, const char* text);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_insert(Preprocessor* pp, uint32_t token, bool after, const char* text);
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_move_tokens(Preprocessor* pp, uint32_t first, uint32_t last, uint32_t before, Arena* scratch);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixit_characters(Preprocessor* pp, uint32_t location, uint32_t length, const char* text);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixits_clear(Preprocessor* pp);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_location_in_main_file(const Preprocessor* pp, uint32_t location);

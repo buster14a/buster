@@ -12725,17 +12725,13 @@ arguments against the function. The checker now gives these as clang does.
   - A bare tag declaration's C23 lists after its name (#1447,
     `check_input_tag_attributes`): a struct's or a union's, right after the
     name, are clang's parser's "an attribute list cannot appear here" at the
-    first, then its Sema's of each attribute as the tag's own list's
-    (`CheckInputReader.tag_name_list`): a type attribute's count error or
-    "cannot be applied to a declaration", an unknown one's warning. The
-    declaration goes on, its errors recovered. An enum's, or lists after a
-    GNU list, are ignored with `-Wignored-attributes`' "attribute
-    'clang::neon_vector_type' is ignored, place it after "enum" ...", its
-    scope named. Not yet clang's: the tag doesn't take such a list's other
-    attributes (a later use of `struct V [[deprecated]];`'s tag isn't
-    deprecated); an enum's list's, or a list's after a GNU list, declaration
-    attributes (`deprecated`) are clang's "cannot be applied to types" error,
-    not the warning. A rejected unit's readings keep such a declaration, its
+    first, with a fix-it moving the list before the tag name. The tag takes
+    these attributes as if written there (`CheckInputReader.tag_name_list`),
+    and their subject and argument diagnostics still apply. An enum's lists
+    and a suffix that includes a GNU list place C23 attributes on the type.
+    Declaration attributes in that position give "cannot be applied to types"
+    before the bare declaration warns that its suffix attributes are ignored.
+    A rejected unit's readings keep such a declaration, its
     misplaced list's report one that leaves it valid
     (`check_driver_report_keeps_valid`, #2468), so that a later constant that
     reads the tag (`_Alignof(struct V)`) keeps the unit's later warnings
@@ -12744,7 +12740,7 @@ arguments against the function. The checker now gives these as clang does.
     body (#2268, `check_input_tag`): the parser reads on past them
     (`parse_scalar_tag`, whose tree the vector path's rules build too), and
     the checker gives clang's parser's "an attribute list cannot appear here"
-    at the first, recovered, then reads them on as the tag's own, with the
+    with the same move fix-it, then reads them on as the tag's own, with the
     ones before its name (`CheckMisplacedCXX11Attribute`): their Sema's
     errors, as a bare declaration's, and the layout takes them
     (`[[gnu::packed]]`, `[[gnu::aligned(16)]]`). An enum's list there, which
