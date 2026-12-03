@@ -3577,10 +3577,53 @@ static bool check_constant_component_operand(CheckConstantInput* input, const Ch
     return result;
 }
 
+static void check_constant_enum_layout(CheckInputReader* reader, const CheckAction* action)
+{
+    const TypeTable* types = reader->types;
+    const TypeId operand = type_strip_aligned(types, action->type != 0 ? action->type : action->operands[0].type);
+    TypeId element = operand;
+    if (type_kind_is_array(type_kind(types, operand)))
+    {
+        if (reader->enum_layout_elements == NULL)
+        {
+            reader->enum_layout_elements = BUSTER_ARENA_PUSH_ARRAY(reader->warning_query_arena, TypeId, types->types.capacity);
+            if (reader->enum_layout_elements != NULL)
+            {
+                memset(reader->enum_layout_elements, 0, (uint64_t)types->types.capacity * sizeof(*reader->enum_layout_elements));
+            }
+            reader->output->resource |= reader->enum_layout_elements == NULL;
+        }
+        TypeId* elements = reader->enum_layout_elements;
+        // Every array element is an older type. An uncached link is read once in each direction across all queries.
+        while (elements != NULL && type_kind_is_array(type_kind(types, element)) && elements[type_index(element)] == 0)
+        {
+            element = type_strip_aligned(types, type_element(types, element));
+        }
+        if (elements != NULL && elements[type_index(element)] != 0)
+        {
+            element = elements[type_index(element)];
+        }
+        for (TypeId at = operand; elements != NULL && type_kind_is_array(type_kind(types, at)) && elements[type_index(at)] == 0;
+             at = type_strip_aligned(types, type_element(types, at)))
+        {
+            elements[type_index(at)] = element;
+        }
+    }
+    if (type_kind(types, element) == BUSTER_TYPE_KIND_ENUM && !check_input_warning_unevaluated(reader, action->node))
+    {
+        const uint32_t tag = types->types.index[type_index(element)];
+        reader->enum_layout_query[tag] = action->node + 1;
+    }
+}
+
 static void check_constant_action(CheckConstantInput* input, const CheckAction* action, uint32_t callee,
                                    const CheckConstantRange* ranges, CheckActionResult* checked)
 {
     CheckInputReader* reader = input->reader;
+    if (__builtin_expect(reader->enum_layout_query != NULL && (action->op == CHECK_OP_SIZEOF || action->op == CHECK_OP_ALIGNOF), 0))
+    {
+        check_constant_enum_layout(reader, action);
+    }
     CheckAction known;
     uint32_t source = callee;
     if (action->op == CHECK_OP_CALL && (reader->output->kr_parameter_count != 0 || reader->output->implicit_function_count != 0))
