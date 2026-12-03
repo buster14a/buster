@@ -2670,17 +2670,20 @@ static uint32_t fval_wide_base(FastExprCtx* ex, FastVal* v, int32_t* disp)
     return frame ? FREG_RBP : fval_addr_to_gp(ex, v, true);
 }
 
-// Set ZF from both halves and release the operand. The flags can feed a branch, !, or a conversion to _Bool.
-static void fval_test_wide(FastExprCtx* ex, FastVal* v)
+// The two halves can load independently. Return the register holding their OR, with ZF live for a branch or setcc.
+static uint32_t fval_test_wide(FastExprCtx* ex, FastVal* v)
 {
     FastObj* const obj = ex->cc->obj;
     int32_t disp = 0;
     const uint32_t base = fval_wide_base(ex, v, &disp);
-    const uint32_t word = fval_alloc_gp(ex);
+    const uint32_t high = fval_alloc_gp(ex);
+    const uint32_t low = base == FREG_RBP ? fval_alloc_gp(ex) : base;
+    x86_load(obj, high, base, disp + 8, 8u, false);
+    x86_load(obj, low, base, disp, 8u, false);
     fval_flush_flags(ex);
-    x86_load(obj, word, base, disp, 8u, false);
-    x86_alu_memory64(obj, 0x0bu, word, base, disp + 8);
-    ex->gp_used &= (uint16_t)~((1u << word) | (1u << base));
+    x86_alu_rr(obj, true, 0x09u, low, high);
+    ex->gp_used &= (uint16_t)~(1u << high);
+    return low;
 }
 
 // Load any integer/pointer/bitfield/array/func FastVal into a GP register (sign-extending 32-bit signed values
@@ -3077,8 +3080,7 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT void fval_convert_full(FastEx
         {
             if (dst_bool)
             {
-                fval_test_wide(ex, v);
-                const uint32_t result = fval_alloc_gp(ex);
+                const uint32_t result = fval_test_wide(ex, v);
                 x86_setcc_zext(obj, FCC_NE, result);
                 *v = (FastVal){ .type = FTYPE_BOOL, .kind = FVAL_REG, .reg = (uint8_t)result };
                 return;
@@ -4021,7 +4023,8 @@ static void fval_branch(FastExprCtx* ex, FastVal* v, bool jump_if_true, uint32_t
     }
     if (ftype_is_i128(t))
     {
-        fval_test_wide(ex, v);
+        const uint32_t word = fval_test_wide(ex, v);
+        ex->gp_used &= (uint16_t)~(1u << word);
         x86_jcc_label(obj, jump_if_true ? FCC_NE : FCC_E, target_label);
         return;
     }
@@ -4981,7 +4984,8 @@ static __attribute__((noinline)) void fval_compare_wide(FastExprCtx* ex, uint8_t
     if ((equality || unsigned_zero) && (left_zero || right_zero) && ftype_is_i128(tested->type) && tested->kind != FVAL_IMM)
     {
         condition = op == FTOK_EQ || op == FTOK_LE || op == FTOK_GE ? FCC_E : FCC_NE;
-        fval_test_wide(ex, tested);
+        const uint32_t word = fval_test_wide(ex, tested);
+        ex->gp_used &= (uint16_t)~(1u << word);
     }
     else
     {
@@ -8090,7 +8094,8 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
         const FastType t = ftype_decay(cc, v->type);
         if (ftype_is_i128(t))
         {
-            fval_test_wide(ex, v);
+            const uint32_t word = fval_test_wide(ex, v);
+            ex->gp_used &= (uint16_t)~(1u << word);
             *v = (FastVal){ .type = FTYPE_I32, .kind = FVAL_FLAGS, .cc_code = FCC_E, .op = FTOK_BANG };
             return;
         }
