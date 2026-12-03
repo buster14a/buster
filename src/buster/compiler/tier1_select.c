@@ -6637,6 +6637,66 @@ static uint32_t tier1_select_next_origin(const IrFunction* function, const uint3
     return origin;
 }
 
+// A macro may load its operand twice. Retain the earlier access if both plain loads read the
+// same address with no intervening access, call, stack change or fence.
+static bool tier1_select_rotate_source(const Tier1SelectForest* forest, uint32_t node, uint32_t a, uint32_t b)
+{
+    const IrFunction* f = forest->function;
+    const uint32_t first = a < b ? a : b;
+    const uint32_t second = a < b ? b : a;
+    bool same = first == second;
+    if (!same && f->op[first] == IR_LOAD && f->op[second] == IR_LOAD && f->flags[first] == 0 && f->flags[second] == 0 &&
+        forest->blocks[first] == forest->blocks[node] && forest->blocks[second] == forest->blocks[node] && forest->barriers[second] == first + 1)
+    {
+        int64_t first_offset = 0;
+        int64_t second_offset = 0;
+        const uint32_t first_base = tier1_select_next_origin(f, forest->blocks, f->a[first], &first_offset);
+        const uint32_t second_base = tier1_select_next_origin(f, forest->blocks, f->a[second], &second_offset);
+        same = first_base == second_base && first_offset == second_offset;
+    }
+    return same;
+}
+
+// Two complementary shifts of one value occupy disjoint bits, so both OR and XOR reconstruct a rotate.
+// The BURS classifier gives opposite shift pairs a direct production. Keep the register operation if
+// the counts, source or single-use proof fail.
+static void tier1_select_rotate(const Tier1SelectForest* forest, uint32_t node, Tier1SelectPattern* pattern)
+{
+    const IrFunction* f = forest->function;
+    const uint32_t a = f->a[node];
+    const uint32_t b = f->b[node];
+    const bool left_first = f->op[a] == IR_SHL;
+    const uint32_t left = left_first ? a : b;
+    const uint32_t right = left_first ? b : a;
+    if (f->op[left] == IR_SHL && f->op[right] == IR_LSHR &&
+        tier1_select_tree_child(forest, node, left) && tier1_select_tree_child(forest, node, right))
+    {
+        const uint32_t bits = ir_type_bits[f->type[node]];
+        uint64_t left_count = 0;
+        uint64_t right_count = 0;
+        if (tier1_select_constant(f, f->b[left], &left_count) && left_count != 0 && left_count < bits &&
+            tier1_select_constant(f, f->b[right], &right_count) && right_count == bits - left_count &&
+            tier1_select_rotate_source(forest, node, f->a[left], f->a[right]))
+        {
+            const uint32_t first = f->a[left] < f->a[right] ? f->a[left] : f->a[right];
+            const uint32_t second = f->a[left] < f->a[right] ? f->a[right] : f->a[left];
+            pattern->rule = TIER1_RULE_IMMEDIATE;
+            pattern->operation = left_count <= right_count ? X86_OPERATION_ROL : X86_OPERATION_ROR;
+            pattern->immediate = left_count <= right_count ? left_count : right_count;
+            pattern->values[0] = first;
+            pattern->values[1] = BUSTER_IR_NONE;
+            pattern->intrinsic_cost = 2;
+            pattern->fold_count = 2;
+            if (first != second)
+            {
+                tier1_select_fold(forest, second == f->a[left] ? left : right, second, pattern);
+            }
+            tier1_select_fold(forest, left, f->b[left], pattern);
+            tier1_select_fold(forest, right, f->b[right], pattern);
+        }
+    }
+}
+
 // Whether phi `phi` takes `value` among its first BUSTER_TIER1_SELECT_NEXT_INCOMING incoming values.
 static bool tier1_select_phi_takes(const IrFunction* function, uint32_t phi, uint32_t value)
 {
@@ -8447,6 +8507,10 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         base.values[0] = a;
         base.values[1] = b;
         base.intrinsic_cost = 3;
+        if (integer && (op == IR_OR || op == IR_XOR))
+        {
+            tier1_select_rotate(forest, node, &base);
+        }
         tier1_select_add_candidate(&candidates, base);
         if (op == IR_ADD)
         {
