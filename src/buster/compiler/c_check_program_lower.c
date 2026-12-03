@@ -827,6 +827,9 @@ struct CheckLowerWriter
     bool tails;
     uint16_t context_call_registers;
     bool asynchronous_calls;
+    uint32_t swift_error_parameter;
+    uint32_t swift_error_binding;
+    bool swift_error_volatile;
     // __builtin_call_with_static_chain's node while its call lowers (#148): check_lower_call_body passes its chain, the
     // builtin's second argument, as the call's argument 0 in r10 (check_lower_chain_location).
     uint32_t chain;
@@ -1175,7 +1178,8 @@ static bool check_lower_swift_scalar(const TypeTable* types, TypeId type)
 
 static uint8_t check_lower_context_register(TypeParameterABI abi)
 {
-    return abi == TYPE_PARAMETER_ABI_SWIFT_CONTEXT ? BUSTER_ABI_R13 : abi == TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT ? BUSTER_ABI_R14 : BUSTER_ABI_REGISTER_NONE;
+    return abi == TYPE_PARAMETER_ABI_SWIFT_CONTEXT ? BUSTER_ABI_R13 : abi == TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT ? BUSTER_ABI_R14 :
+           abi == TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT ? BUSTER_ABI_R12 : BUSTER_ABI_REGISTER_NONE;
 }
 
 static bool check_lower_has_context(const TypeTable* types, TypeId type, uint32_t count)
@@ -1217,9 +1221,7 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
                      (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result));
     for (uint32_t i = 0; supported && i < count; i += 1)
     {
-        const TypeParameterABI abi = type_parameter_abi(types, function, i);
-        supported = abi != TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT &&
-                    check_lower_swift_scalar(types, parameters[i]);
+        supported = check_lower_swift_scalar(types, parameters[i]);
     }
     return supported;
 }
@@ -1234,8 +1236,8 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // X86_64ABIInfo classifies its arguments and result as System V's, and LLVM's CC_X86_64_Intel_OCL_BI gives its vectors
 // the registers System V's would (xmm0 to xmm3 first, then what CC_X86_64_C gives); its callee keeps more registers
 // (check_lower_preserve), but with AVX-512 fewer general ones too, which check_lower_convention_call refuses. The
-// Swift scalar subset uses the ordinary location plan, with context parameters placed independently and asynchronous
-// stack pops derived after assignment. Swift aggregates and swifterror need separate lowering.
+// Swift scalar subset uses the ordinary location plan, with context and error parameters placed independently and
+// asynchronous stack pops derived after assignment. Swift aggregates need separate lowering.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
     // (no_caller_saved_registers beside a convention, #1447, is that convention's arguments.)
@@ -22040,6 +22042,9 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->tails = false;
         writer->context_call_registers = 0;
         writer->asynchronous_calls = false;
+        writer->swift_error_parameter = 0;
+        writer->swift_error_binding = 0;
+        writer->swift_error_volatile = false;
         writer->tail = BUSTER_CHECK_NONE;
         writer->chain = BUSTER_CHECK_NONE;
         writer->wrapper_depth = 0;
@@ -22165,6 +22170,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         // still consumes its register(s) or stack slot; only the source object's binding is absent (#792).
         uint32_t parameter_count = 0;
         const TypeId* parameter_types = type_parameters(types, type, &parameter_count);
+        const bool fixed_parameters = !bare && type_function_has_parameter_abis(types, type);
         uint32_t parameter = check_sparse_get(input->parameters, body.opening);
         for (uint32_t p = 0; !bare && p < parameter_count; p += 1)
         {
@@ -22177,6 +22183,33 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             const uint32_t info = !kr && writer->type_templates != NULL ? check_lower_type_info(writer, parameter_type) : UINT8_MAX;
             const bool plain = check_lower_plain_scalar(info, false) && ((info >> 8) & BUSTER_CHECK_LOWER_TYPE_ADDRESS) == 0;
             const CheckInputAttributes* plain_attributes = plain && named ? check_input_attributes_at(input, parameter) : NULL;
+            if (fixed_parameters && type_parameter_abi(types, type, p) == TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT)
+            {
+                // The incoming register contains the error value. Give it a distinct address and initialize the C
+                // parameter to point there after all incoming parameters have taken their locals.
+                writer->token = named ? parameter : body.declaration;
+                const CheckInputAttributes* attributes = named ? check_input_attributes_at(input, parameter) : NULL;
+                if (type_alignment_log2(types, declared_type) > 3 || (attributes != NULL && attributes->alignment_log2 > 4))
+                {
+                    check_lower_unsupported(writer, "over-aligned swift_error_result parameters");
+                }
+                const uint32_t local = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+                if (local < writer->local_count)
+                {
+                    writer->local_flags[local] |= BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
+                    writer->swift_error_parameter = local + 1;
+                }
+                if (named)
+                {
+                    writer->swift_error_binding = input->objects[parameter];
+                    writer->swift_error_volatile = (type_qualifiers(declared_type) & BUSTER_TYPE_VOLATILE) != 0;
+                    parameter = check_sparse_get(input->parameter_next, parameter);
+                }
+                abi->arguments[abi->argument_count++] = parameter_type;
+                function->parameter_count += 1;
+                declared += 1;
+                continue;
+            }
             if (plain && (plain_attributes == 0 || plain_attributes->alignment_log2 == 0) && type_alignment_log2(types, parameter_type) <= 3)
             {
                 writer->token = named ? parameter : body.declaration;
@@ -22236,6 +22269,17 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             }
             function->parameter_count += 1;
             declared += 1;
+        }
+        if (writer->swift_error_binding != 0 && status->status == CHECK_PROGRAM_OK)
+        {
+            const uint32_t local = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+            writer->local_map[writer->swift_error_binding] = local;
+            if (writer->swift_error_volatile && local < writer->local_count)
+            {
+                writer->local_flags[local] |= BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_VOLATILE;
+            }
+            check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, writer->swift_error_parameter - 1);
+            check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, local);
         }
         // Incoming ABI locals must remain the contiguous prefix, including a hidden result pointer. Allocate the
         // declared objects only after that prefix, then convert once before any body expression can read or address
@@ -22833,6 +22877,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         function->call_count = writer->call_count;
         function->context_call_registers = writer->context_call_registers;
         function->asynchronous_calls = writer->asynchronous_calls;
+        function->swift_error_parameter = writer->swift_error_parameter;
         function->argument_count = writer->argument_count;
         // A target with AVX-512F but not AVX512VL (#3880): a function with a vector of 64 bytes and none of 16 or 32, which
         // its rows of AVX-512F's own forms (check_vector_wide_row) make, takes the EVEX transport of such a target, whose
