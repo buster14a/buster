@@ -799,6 +799,9 @@ static bool check_input_enum_complete(CheckInputReader* reader, CheckTagFrame* f
             }
         }
         const bool c23 = reader->parser->language.standard >= 2023;
+        const TypeId constants = c23 && changed && valid && frame->first != BUSTER_CHECK_NONE ?
+                                 check_input_type_result(reader, type_enum_layout_view(reader->types, frame->type, mode_alignment)) : frame->type;
+        valid &= constants != 0;
         for (uint32_t member = frame->first; valid && (c23 || changed) && member != BUSTER_CHECK_NONE; member = members[member].next)
         {
             const uint32_t token = members[member].member.name;
@@ -812,7 +815,7 @@ static bool check_input_enum_complete(CheckInputReader* reader, CheckTagFrame* f
                 check_action_convert_plain(reader->types, &value, base, token);
                 reader->enum_values[token] = value.integer;
             }
-            reader->declared_types[token] = c23 ? frame->type : base;
+            reader->declared_types[token] = c23 ? constants : base;
         }
         reader->enum_fixed[tag] = BUSTER_CHECK_ENUM_LISTED;
     }

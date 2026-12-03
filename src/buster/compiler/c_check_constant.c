@@ -903,8 +903,7 @@ static __attribute__((noinline)) void check_constant_enum_mix(CheckConstantInput
         enumerations += check_action_kind(reader->types, coerced[i]) == BUSTER_TYPE_KIND_ENUM;
     }
     // Enumerations of different types, or one and a floating operand: check_common_enum_mix decides the rest.
-    const bool different = enumerations == 2 && type_unqualified(type_strip_aligned(reader->types, coerced[0])) !=
-                                                type_unqualified(type_strip_aligned(reader->types, coerced[1]));
+    const bool different = enumerations == 2 && !type_enum_same_tag(reader->types, coerced[0], coerced[1]);
     if (different || (enumerations == 1 && floating == 1))
     {
         const CheckWarningEvent event =

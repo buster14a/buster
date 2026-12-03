@@ -127,7 +127,7 @@ static uint32_t check_mangle_substitution(CheckMangle* writer, TypeId type)
         const uint32_t matches = _mm512_mask_cmpeq_epi32_mask(active, values, _mm512_set1_epi32((int32_t)type));
         found = matches != 0 ? first + (uint32_t)__builtin_ctz(matches) : found;
     }
-    const bool aligned = (types->types.flags[type_index(type)] & BUSTER_TYPE_FLAG_ALIGNED_INSIDE) != 0;
+    const bool aligned = (types->types.flags[type_index(type)] & BUSTER_TYPE_FLAG_LAYOUT_VARIANT) != 0;
     for (uint32_t i = 0; found == BUSTER_CHECK_NONE && writer->status == CHECK_MANGLE_OK &&
                          (aligned || writer->aligned_substitution) && i < writer->substitution_count; i += 1)
     {
@@ -425,7 +425,7 @@ static CheckMangleStatus check_mangle_name(CheckMangleSource* source, TypeId fun
             if (room)
             {
                 ((TypeId*)writer.substitutions)[writer.substitution_count++] = task.type;
-                writer.aligned_substitution |= (types->types.flags[type_index(task.type)] & BUSTER_TYPE_FLAG_ALIGNED_INSIDE) != 0;
+                writer.aligned_substitution |= (types->types.flags[type_index(task.type)] & BUSTER_TYPE_FLAG_LAYOUT_VARIANT) != 0;
             }
         }
     }

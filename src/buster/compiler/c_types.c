@@ -231,8 +231,8 @@ _Static_assert(BUSTER_TYPE_KIND_QUALIFIED == BUSTER_TYPE_KIND_ALIGNED + 1 && BUS
 // A complete object type: its size and alignment are known (a variable length array's size only at run time).
 #define BUSTER_TYPE_FLAG_COMPLETE 0x04
 #define BUSTER_TYPE_FLAG_VARIABLY_MODIFIED 0x08
-// The type is or contains an ALIGNED type, so its canonical form (clang's, which has no typedefs) is another type.
-#define BUSTER_TYPE_FLAG_ALIGNED_INSIDE 0x10
+// The type contains a layout variant, or is one. Canonical comparisons look through alignment and enum layout variants.
+#define BUSTER_TYPE_FLAG_LAYOUT_VARIANT 0x10
 // A struct or union whose members are set, whether or not it has been laid out yet.
 #define BUSTER_TYPE_FLAG_DEFINED 0x20
 // A struct or union whose last member is a flexible array member.
@@ -637,6 +637,7 @@ struct TypeRecordAttributes
 #define BUSTER_TYPE_CHANGE_ENUM 5
 #define BUSTER_TYPE_CHANGE_TRANSPARENT 6
 #define BUSTER_TYPE_CHANGE_ENUM_MODE 7
+#define BUSTER_TYPE_CHANGE_ENUM_LAYOUT 8
 // The largest mark of a predefined type (TypeChanges.predefined) a replay keeps apart.
 #define BUSTER_TYPE_PREDEFINED_MARKS 32
 
@@ -651,7 +652,7 @@ struct TypeChange
     uint8_t kind;
     uint8_t flags;
     uint8_t alignment_log2;
-    // DERIVE: the request's base; ENUM: the underlying type.
+    // DERIVE: the request's base; ENUM: the underlying type; ENUM_LAYOUT: the enum whose identity the view shares.
     TypeId base;
     // DERIVE: the request's extent (a FUNCTION's parameter count). ENUM_MODE: the prior size.
     uint64_t extent;
@@ -1652,7 +1653,7 @@ static TypeId type_return(const TypeTable* table, TypeId function)
 // The flags a derived type inherits from what it is derived from.
 static uint8_t type_inherited_flags(const TypeTable* table, TypeId type)
 {
-    return table->types.flags[type >> BUSTER_TYPE_INDEX_SHIFT] & (BUSTER_TYPE_FLAG_VARIABLY_MODIFIED | BUSTER_TYPE_FLAG_ALIGNED_INSIDE);
+    return table->types.flags[type >> BUSTER_TYPE_INDEX_SHIFT] & (BUSTER_TYPE_FLAG_VARIABLY_MODIFIED | BUSTER_TYPE_FLAG_LAYOUT_VARIANT);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2052,7 +2053,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
                 {
                     result = TYPE_ERROR_PARAMETER;
                 }
-                properties->flags |= type_inherited_flags(table, parameter) & BUSTER_TYPE_FLAG_ALIGNED_INSIDE;
+                properties->flags |= type_inherited_flags(table, parameter) & BUSTER_TYPE_FLAG_LAYOUT_VARIANT;
             }
         }
     }
@@ -2148,7 +2149,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
             result = TYPE_ERROR_ALIGNMENT;
         }
         properties->alignment_log2 = (uint8_t)extent;
-        properties->flags = BUSTER_TYPE_FLAG_ALIGNED_INSIDE | (type_inherited_flags(table, base) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED);
+        properties->flags = BUSTER_TYPE_FLAG_LAYOUT_VARIANT | (type_inherited_flags(table, base) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED);
     }
     else if (kind == BUSTER_TYPE_KIND_BIT_INT)
     {
@@ -3885,6 +3886,59 @@ static __attribute__((unused)) void type_enum_unmode(TypeTable* table, const Typ
     table->types.size[index] = change->extent;
     table->types.alignment_log2[index] = (uint8_t)change->count;
     table->tags.alignment_log2[change->tag] = (uint8_t)change->name;
+}
+
+// A constant declared by a fixed enum gets the final layout, which can differ from a layout already read by a tag
+// type name. Both types have the same tag identity. A view needs no tag allocation or entry in the derived-type index.
+static TypeId type_enum_layout_view(TypeTable* table, TypeId enumeration, uint8_t alignment_log2)
+{
+    TypeColumns* types = &table->types;
+    const uint32_t source = type_index(enumeration);
+    const TypeId integer = types->base[source];
+    const uint64_t size = types->size[type_index(integer)];
+    const uint8_t alignment = alignment_log2 != 0 ? (uint8_t)(alignment_log2 - 1) : types->alignment_log2[type_index(integer)];
+    TypeId result = enumeration;
+    if (types->size[source] != size || types->alignment_log2[source] != alignment)
+    {
+        result = 0;
+        if (types->count == types->capacity)
+        {
+            type_set_error(table, TYPE_ERROR_FULL);
+        }
+        else
+        {
+            const uint32_t index = types->count++;
+            result = (TypeId)index << BUSTER_TYPE_INDEX_SHIFT;
+            types->kind[index] = BUSTER_TYPE_KIND_ENUM;
+            types->code[index] = types->code[source];
+            types->flags[index] = BUSTER_TYPE_FLAG_COMPLETE | BUSTER_TYPE_FLAG_LAYOUT_VARIANT;
+            types->alignment_log2[index] = alignment;
+            types->base[index] = integer;
+            types->index[index] = types->index[source];
+            types->extent[index] = 0;
+            types->size[index] = size;
+            types->hash[index] = 0;
+            const TypeChange change = {
+                .operation = BUSTER_TYPE_CHANGE_ENUM_LAYOUT,
+                .alignment_log2 = alignment_log2,
+                .base = enumeration,
+                .type = result,
+                .tag = types->index[source],
+            };
+            type_change_record(table, change, 0, 0, 0, 0);
+        }
+    }
+    return result;
+}
+
+static bool type_enum_same_tag(const TypeTable* table, TypeId left, TypeId right)
+{
+    const TypeId l = type_strip_aligned(table, left);
+    const TypeId r = type_strip_aligned(table, right);
+    const uint32_t a = type_index(l);
+    const uint32_t b = type_index(r);
+    return table->types.kind[a] == BUSTER_TYPE_KIND_ENUM && table->types.kind[b] == BUSTER_TYPE_KIND_ENUM &&
+           table->types.index[a] == table->types.index[b];
 }
 
 // A fixed enum's aligned attribute after its body (#1447), where nothing has asked its layout since its completion at the
@@ -5756,6 +5810,10 @@ static bool type_merge_shallow(const TypeTable* table, TypeId left, TypeId right
         result = type_qualifiers(l) == 0 && ((left_kind == BUSTER_TYPE_KIND_ENUM && type_enum_matches(table, l, r)) ||
                                              (right_kind == BUSTER_TYPE_KIND_ENUM && type_enum_matches(table, r, l)));
     }
+    else if (left_kind == BUSTER_TYPE_KIND_ENUM)
+    {
+        result = table->types.index[type_index(l)] == table->types.index[type_index(r)];
+    }
     else if (left_kind == BUSTER_TYPE_KIND_POINTER || left_kind == BUSTER_TYPE_KIND_ATOMIC)
     {
         *leaf = false;
@@ -5951,7 +6009,7 @@ static bool type_canonical_shallow(const TypeTable* table, TypeId l, TypeId r)
     const uint32_t li = type_index(l);
     const uint32_t ri = type_index(r);
     const uint8_t kind = types->kind[li];
-    const bool inside = ((types->flags[li] | types->flags[ri]) & BUSTER_TYPE_FLAG_ALIGNED_INSIDE) != 0;
+    const bool inside = ((types->flags[li] | types->flags[ri]) & BUSTER_TYPE_FLAG_LAYOUT_VARIANT) != 0;
     return inside && type_qualifiers(l) == type_qualifiers(r) && kind == types->kind[ri] && type_key_flags(kind, types->flags[li]) == type_key_flags(kind, types->flags[ri]) &&
            types->extent[li] == types->extent[ri] && (kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind) || kind == BUSTER_TYPE_KIND_FUNCTION || kind == BUSTER_TYPE_KIND_ATOMIC) &&
            (kind != BUSTER_TYPE_KIND_FUNCTION || (type_function_info(table, li) == type_function_info(table, ri) &&
@@ -5967,9 +6025,9 @@ static bool type_canonical_shallow(const TypeTable* table, TypeId l, TypeId r)
 // or in `arena` when nothing shares it. TYPE_ANSWER_FULL if the stacks or `known` couldn't grow.
 static TypeAnswer type_canonical_compare(const TypeTable* table, TypeId left, TypeId right, TypePairMemo* known, Arena* arena)
 {
-    const uint8_t aligned = (table->types.flags[type_index(left)] | table->types.flags[type_index(right)]) & BUSTER_TYPE_FLAG_ALIGNED_INSIDE;
+    const uint8_t variants = (table->types.flags[type_index(left)] | table->types.flags[type_index(right)]) & BUSTER_TYPE_FLAG_LAYOUT_VARIANT;
     TypeAnswer result = left == right ? TYPE_ANSWER_YES : TYPE_ANSWER_NO;
-    if (left != right && aligned != 0)
+    if (left != right && variants != 0)
     {
         const Scratch stacks = {
             .arena = arena,
@@ -6007,7 +6065,7 @@ static TypeAnswer type_canonical_compare(const TypeTable* table, TypeId left, Ty
                 {
                     same = false;
                 }
-                else if (l == r)
+                else if (l == r || (type_qualifiers(l) == type_qualifiers(r) && type_enum_same_tag(table, l, r)))
                 {
                     same = true;
                 }
@@ -7730,6 +7788,15 @@ static bool type_replay_change(TypeTable* table, TypeReplayPart* part, const Typ
     else if (change->operation == BUSTER_TYPE_CHANGE_ENUM_MODE)
     {
         type_enum_remode(table, type_replay_type(part, change->type), type_replay_type(part, change->base), change->alignment_log2, change->flags != 0);
+    }
+    else if (change->operation == BUSTER_TYPE_CHANGE_ENUM_LAYOUT)
+    {
+        const TypeId made = type_enum_layout_view(table, type_replay_type(part, change->base), change->alignment_log2);
+        valid = made != 0 && local >= part->base;
+        if (valid)
+        {
+            part->types[local - part->base] = type_index(made);
+        }
     }
     else if (change->operation == BUSTER_TYPE_CHANGE_TRANSPARENT)
     {
