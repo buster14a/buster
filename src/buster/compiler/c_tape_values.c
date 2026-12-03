@@ -1810,7 +1810,11 @@ static __attribute__((noinline)) void tape_cc_copy_record(TapeCC* cc, TapeValue*
         TapeValue from = *source;
         TapeValue to = *target;
         uint32_t done = 0;
-        if (size >= 16u && cc->xmm_free != 0)
+        // A small record returned in two registers was just stored in separate eightbytes. A single wide
+        // reload from that stack slot can't forward both stores. A native vector was stored in one piece.
+        const bool split_local = size == 16u && from.kind == TAPE_VALUE_LOCAL && to.kind == TAPE_VALUE_LOCAL &&
+                                 cc->types[from.type >> BUSTER_TAPE_TYPE_SHIFT].abi != BUSTER_TAPE_ABI_MEMORY;
+        if (size >= 16u && !split_local && cc->xmm_free != 0)
         {
             // Borrow a free vector register for whole, possibly unaligned chunks. The tail stays within the record.
             const uint32_t reg = tape_cc_xmm_alloc(cc);

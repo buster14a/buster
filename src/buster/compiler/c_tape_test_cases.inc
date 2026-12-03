@@ -3117,6 +3117,26 @@
           "}\n",
     },
     {
+        .name = "sixteen-byte integer and vector results copied through locals",
+        .argument = 17,
+        .expected = INT64_C(7085469308326502342),
+        .source =
+          "struct Words { unsigned long a, b; };\n"
+          "typedef unsigned long V __attribute__((vector_size(16)));\n"
+          "static struct Words words(unsigned long x) { return (struct Words){x+7, 3*x+5}; }\n"
+          "static V vector(unsigned long x) { return (V){5*x+1, 7*x+3}; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long sum = 0;\n"
+          "    for (unsigned i = 0; i < 33; ++i) {\n"
+          "        struct Words p = words((unsigned long)x+i);\n"
+          "        V v = vector((unsigned long)x+i);\n"
+          "        sum = sum*17 + (p.a ^ p.b) + (v[0] ^ v[1]);\n"
+          "    }\n"
+          "    return (long)(sum >> 1);\n"
+          "}\n",
+    },
+    {
         .name = "unaligned 63-byte record passed and returned alongside nine floating-point arguments",
         .argument = 17,
         .expected = INT64_C(1708837627029385738),
