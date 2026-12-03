@@ -107,6 +107,10 @@ cpu-invalid-version-recovery	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -
 cpu-invalid-version-recovery-object	cpu-invalid-version-recovery.c	-	-std=gnu17 -Wall -c -o /dev/null -ferror-limit=0	unknown CPU diagnostics retain macro notes and reject object emission
 cpu-invalid-version-recovery-limit	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=2	recovered CPU attributes respect the diagnostic limit
 cpu-valid-version-control	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -c -o /dev/null -DVALID_CPU_VERSIONS	a valid version and dispatcher still produce an object
+cpu-shared-prefix	cpu-shared-prefix.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=0	shared CPU option diagnostics and subject checks run for each declarator
+cpu-shared-prefix-object	cpu-shared-prefix.c	-	-std=gnu17 -Wall -c -o /dev/null -ferror-limit=0	shared CPU diagnostics retain macro notes and declaration recovery in object mode
+cpu-shared-prefix-limit	cpu-shared-prefix.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=2	repeated shared CPU diagnostics count toward the error limit
+cpu-shared-prefix-control	cpu-shared-prefix.c	-	-std=gnu23 -Wall -c -o /dev/null -DVALID_CPU_PREFIX	a shared valid dispatcher still emits an object
 # Fix-it insertions, replacements and removals, including independent hints on attached notes.
 fixits-conditions	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality	assignment and comparison suggestions with two boundary inserts
 fixits-conditions-quiet	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -w	suppressed warnings leave no hints
