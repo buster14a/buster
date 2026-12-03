@@ -7839,99 +7839,11 @@ static uint32_t check_lower_wrapper_of(const CheckLowerWriter* writer, uint32_t 
     return valid ? low : BUSTER_CHECK_NONE;
 }
 
-// Whether `node`'s value, a pointer or an array that decays to one, points into a named object or a string literal at a
-// constant byte offset from its start (#2983): its object in *object and the offset in *offset. The checker's value says
-// so for an array (`buf`, `s.name`) and for a static object's address constant; for an automatic object's address it
-// keeps no constant, so `&x`, `&a[i]` and `p + i` (or `p - i`) of a constant i and a cast of a pointer are taken apart
-// here, down their one pointer operand at most `steps` operators, each one's move added to the offset. Where `node`
-// itself is an array, *own is its bytes, the closest subobject that a query of mode 1 or 3 bounds by; else UINT64_MAX.
-static bool check_lower_wrapper_address(const CheckLowerWriter* writer, uint32_t node, uint32_t steps, uint32_t* object, int64_t* offset, uint64_t* own)
-{
-    const CheckProgram* program = writer->program;
-    const CheckGraph* graph = &program->input->graph;
-    const CheckStream* stream = program->stream;
-    const TypeTable* types = program->types;
-    int64_t moved = 0;
-    bool found = false;
-    bool walking = true;
-    for (uint32_t step = 0; walking && step <= steps; step += 1)
-    {
-        const CheckValue value = node < stream->count ? check_stream_value(stream, node) : (CheckValue){ 0 };
-        const uint8_t kind = value.type != 0 ? check_action_kind(types, value.type) : 0;
-        const bool designated = value.object != 0 && value.constant_kind == CHECK_CONSTANT_ADDRESS && value.fault == CHECK_FAULT_NONE &&
-                                ((value.category == CHECK_LVALUE && type_kind_is_array(kind)) || value.category == CHECK_RVALUE);
-        const CheckOp op = node < stream->count ? graph->ops[node] : CHECK_OP_COUNT;
-        const bool last = step == steps;
-        uint32_t next = BUSTER_CHECK_NONE;
-        if (step == 0)
-        {
-            const bool array = value.category == CHECK_LVALUE && type_kind_is_array(kind) && type_is_complete(types, value.type) &&
-                               (type_inherited_flags(types, value.type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
-            *own = array ? type_size(types, value.type) : UINT64_MAX;
-        }
-        if (designated)
-        {
-            *object = value.object;
-            *offset = value.offset + moved;
-            found = true;
-        }
-        else if (!last && (op == CHECK_OP_ADDRESS || op == CHECK_OP_CAST || op == CHECK_OP_CONVERT) && graph->operand0[node] < stream->count)
-        {
-            // `&x`, an lvalue's address that its value designates; `&a[i]`; or a pointer's or an array's conversion to a
-            // pointer.
-            const uint32_t operand = graph->operand0[node];
-            const CheckValue lvalue = check_stream_value(stream, operand);
-            const uint8_t from = lvalue.type != 0 ? check_action_kind(types, lvalue.type) : 0;
-            const bool designator = op == CHECK_OP_ADDRESS && lvalue.category == CHECK_LVALUE && lvalue.object != 0 &&
-                                    lvalue.constant_kind == CHECK_CONSTANT_ADDRESS && lvalue.fault == CHECK_FAULT_NONE;
-            if (designator)
-            {
-                *object = lvalue.object;
-                *offset = lvalue.offset + moved;
-                found = true;
-            }
-            else if (op == CHECK_OP_ADDRESS ? graph->ops[operand] == CHECK_OP_SUBSCRIPT :
-                                              kind == BUSTER_TYPE_KIND_POINTER && (from == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(from)))
-            {
-                next = operand;
-            }
-        }
-        else if (!last && (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_SUBSCRIPT) && graph->operand0[node] < stream->count &&
-                 graph->operand1[node] < stream->count)
-        {
-            // A pointer and an integer constant, in either order for `+` and `[]`: the pointer's place moved by the
-            // constant's elements (the pointer's, or an array's that decays). Each move is under 2^56 bytes (fewer than
-            // 2^24 elements of at most 2^32 bytes), so `steps` of them don't overflow.
-            const uint32_t a = graph->operand0[node];
-            const uint32_t b = graph->operand1[node];
-            const TypeId a_type = check_stream_type(stream, a);
-            const bool a_pointer = a_type != 0 && (check_action_kind(types, a_type) == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(check_action_kind(types, a_type)));
-            const uint32_t pointer = a_pointer || op == CHECK_OP_SUBTRACT ? a : b;
-            const uint32_t index = a_pointer || op == CHECK_OP_SUBTRACT ? b : a;
-            const CheckValue count = check_stream_value(stream, index);
-            const TypeId pointer_type = type_strip_aligned(types, check_stream_type(stream, pointer));
-            const TypeId element = pointer_type != 0 ? type_element(types, pointer_type) : 0;
-            const bool constant = count.constant_kind == CHECK_CONSTANT_INTEGER && count.fault == CHECK_FAULT_NONE && element != 0 && type_is_complete(types, element) &&
-                                  (type_inherited_flags(types, element) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0 && type_size(types, element) <= UINT32_MAX;
-            const int64_t elements = (int64_t)count.integer;
-            if (constant && elements > -(INT64_C(1) << 24) && elements < (INT64_C(1) << 24))
-            {
-                const int64_t bytes = elements * (int64_t)type_size(types, element);
-                moved += op == CHECK_OP_SUBTRACT ? -bytes : bytes;
-                next = pointer;
-            }
-        }
-        walking = !found && next != BUSTER_CHECK_NONE;
-        node = next;
-    }
-    return found;
-}
-
 // __builtin_object_size's answer in mode `mode` (__builtin_dynamic_object_size's too) for `argument`, a call's, which a
 // wrapper's query of the parameter it binds reads (#2983), as clang's code answers it, of a parameter `declared` with
 // pass_object_size (CheckProgramWrapper.sizes) or not. Where the argument points into a named object of a complete,
 // fixed type (as the checker's own bound of a named object, check_input_builtin_evidence) or a string literal
-// (check_lower_wrapper_address), at a constant offset: the bytes from there to its end, 0 past it.
+// (check_graph_object_address), at a constant offset: the bytes from there to its end, 0 past it.
 // - A parameter without the attribute: clang's code generation leaves the query to LLVM's objectsize once the wrapper
 //   is inlined, which knows objects, not subobjects, so modes 1 and 3 answer as 0 and 2 do (through glibc 2.39's
 //   wrappers `strcpy (s.a, ...)` is bounded by `s`).
@@ -7948,7 +7860,8 @@ static uint64_t check_lower_wrapper_size(const CheckLowerWriter* writer, uint32_
     uint32_t object = 0;
     int64_t offset = 0;
     uint64_t own = UINT64_MAX;
-    const bool address = check_lower_wrapper_address(writer, argument, 8, &object, &offset, &own) && object - 1 < input->token_count && offset >= 0;
+    const bool address = check_graph_object_address(types, &input->graph, program->stream, argument, 8, false, &object, &offset, &own) &&
+                         object - 1 < input->token_count && offset >= 0;
     const uint32_t string = address && check_sparse_present(input->string_ids) ? check_sparse_get(input->string_ids, object - 1) : BUSTER_CHECK_NONE;
     const uint32_t found = address && object < program->object_count && program->object_declarations != NULL ? program->object_declarations[object] : BUSTER_CHECK_NONE;
     const uint32_t declaration = found != BUSTER_CHECK_NONE ? found : object - 1;

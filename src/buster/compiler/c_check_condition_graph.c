@@ -7,6 +7,30 @@
 // type (c_check_condition_eval.c). Included by c_check_warning_graph.c, whose pass over the checked calls calls check_input_condition_call: a unit
 // without conditions pays a count test there.
 
+typedef struct CheckConditionCallBounds CheckConditionCallBounds;
+struct CheckConditionCallBounds
+{
+    const CheckInput* input;
+    const CheckStream* stream;
+    const TypeTable* types;
+    uint32_t first_argument;
+};
+
+static uint64_t check_condition_call_object_size(const void* context, uint32_t parameter, uint32_t mode)
+{
+    const CheckConditionCallBounds* call = context;
+    const CheckInput* input = call->input;
+    const TypeTable* types = call->types;
+    const uint32_t argument = input->graph.argument_nodes[call->first_argument + parameter];
+    uint32_t object = 0;
+    int64_t offset = 0;
+    uint64_t own = UINT64_MAX;
+    const bool subobject = (mode & 1u) != 0;
+    const bool address = argument < call->stream->count && (check_stream_flags(call->stream, argument) & BUSTER_CHECK_SIDE_EFFECT) == 0 &&
+                         check_graph_object_address(types, &input->graph, call->stream, argument, 8, subobject, &object, &offset, &own);
+    return check_condition_object_extent(input, types, address ? object : 0, offset, own, mode);
+}
+
 // The overload call `node`'s selected candidate (CheckStream.overloads, in node order), or NULL where it isn't one or
 // none was selected.
 static const CheckOverloadResult* check_condition_selected(const CheckStream* stream, uint32_t node)
@@ -39,8 +63,13 @@ static void check_input_condition_call(CheckInputReader* reader, const CheckStre
                                  name < count && parser->tokens.kinds[name] == PARSE_KIND_IDENTIFIER ? input->declarations[name] : count;
     const uint32_t open = graph->tokens[node];
     const uint32_t close = open < count && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN ? parser->tree.parents[open] : open;
+    const CheckConditionCallBounds object_sizes = {
+        .input = input, .stream = stream, .types = reader->types, .first_argument = graph->argument_offsets[node],
+    };
+    const CheckConditionBounds bounds = { .object_size = check_condition_call_object_size, .context = &object_sizes };
     const CheckConditionCall call = {
         .stream = stream,
+        .bounds = &bounds,
         .declaration = declaration,
         .name = name,
         .location = name,

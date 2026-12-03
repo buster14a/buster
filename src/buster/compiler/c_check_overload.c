@@ -558,7 +558,7 @@ static bool check_overload_enabled(TypeTable* table, const CheckOverloadRequest*
                                    original->category != CHECK_LVALUE));
             bound[p] = check_condition_bind(table, *original, nonnull, parameters[p], 0);
         }
-        *disabled = *full ? UINT32_MAX : check_condition_disabled(table, conditions, entry, bound, bound_count, request->context.semantic.extensions, 0, values);
+        *disabled = *full ? UINT32_MAX : check_condition_disabled(table, conditions, entry, bound, bound_count, request->context.semantic.extensions, 0, NULL, values);
         enabled = *disabled == UINT32_MAX;
         arena_pop_to(scratch, mark);
     }
