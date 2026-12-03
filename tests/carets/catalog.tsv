@@ -136,6 +136,11 @@ enable-if-candidate-range-limit	enable-if-candidate-range.c	-	-std=gnu23 -fsynta
 enable-if-candidate-range-permitted	enable-if-candidate-range.c	-	-std=gnu23 -c -o /dev/null -DPERMITTED_ONLY	a satisfied condition still permits object emission
 fixits-c23-attribute-operands	fixits-c23-attribute-operands.c	-	-std=gnu23 -fsyntax-only	C23 declaration operand boundaries and attribute-list recovery
 fixits-c23-attribute-operands-object	fixits-c23-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	C23 attribute delimiter locations and expansion notes in object mode
+c23-tag-suffix	c23-tag-suffix.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	misplaced record attributes highlight and move the list while enum type errors precede the ignored attributes
+c23-tag-suffix-object	c23-tag-suffix.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	recovered record attributes retain deprecation notes through macros and later lookups
+c23-tag-suffix-extensions	c23-tag-suffix.c	-	-std=gnu17 -Wc23-extensions -fsyntax-only -ferror-limit=0	extension warnings for each list precede the suffix placement checks
+c23-tag-suffix-limit	c23-tag-suffix.c	-	-std=gnu23 -fsyntax-only -ferror-limit=2	type placement diagnostics retain order under an error limit
+c23-tag-suffix-control	c23-tag-suffix.c	-	-std=gnu23 -c -o /dev/null -DCORRECT_PLACEMENT	properly placed tag attributes still produce the declared alignment and an object
 order-c23-attribute-phases	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only	parser errors and type warnings precede declaration handlers
 order-c23-attribute-phases-object	order-c23-attribute-phases.c	-	-std=gnu17 -c -o /dev/null	C23 attribute warnings and errors in object mode
 order-c23-attribute-phases-promoted	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only -Werror=unknown-attributes	type warning promotion retains diagnostic order

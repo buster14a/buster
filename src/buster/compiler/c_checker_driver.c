@@ -1318,7 +1318,8 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
     {
         pp_diagnostic_range_tokens(pp, source, source);
     }
-    if ((report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_MODE_ENUM_VECTOR) ||
+    if (report->message == CHECK_INPUT_ATTRIBUTE_LIST_PLACE || (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
+        ((report->detail & 0xffu) == CHECK_ARGUMENT_MODE_ENUM_VECTOR || (report->detail & 0xffu) == CHECK_ARGUMENT_INVALID_ON_DECLARATION)) ||
         report->message == CHECK_INPUT_ADDRESS_SPACE_CONSTANT || report->message == CHECK_INPUT_ADDRESS_SPACE_NEGATIVE ||
         report->message == CHECK_INPUT_ADDRESS_SPACE_TOO_HIGH ||
         (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
@@ -1328,7 +1329,13 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
         const CheckInputTokenRange argument = report->attribute_argument_range;
         if (argument.first < argument.end && argument.end <= parser->tokens.count)
         {
-            pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, argument.first), parse_source_index(&parser->tokens, argument.end - 1));
+            const uint32_t first = parse_source_index(&parser->tokens, argument.first);
+            const uint32_t last = parse_source_index(&parser->tokens, argument.end - 1);
+            pp_diagnostic_range_tokens(pp, first, last);
+            if (report->message == CHECK_INPUT_ATTRIBUTE_LIST_PLACE && report->subject != 0 && report->subject <= parser->tokens.count)
+            {
+                pp_diagnostic_fixit_move_tokens(pp, first, last, parse_source_index(&parser->tokens, report->subject - 1), scratch);
+            }
         }
     }
     if (report->format_ranges)

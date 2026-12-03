@@ -2277,15 +2277,9 @@ struct CheckInputReader
     // ext_vector_type: ProcessDeclAttribute leaves GNU type attributes to a declarator's type) are read without their
     // arguments' values.
     uint8_t tag_attribute_kind;
-    // The attributes being read are a C23 list after a bare tag declaration's name (#1447, check_input_tag_attributes), which
-    // clang's parser refuses and its Sema still applies to the tag, as the tag's own list.
-    bool tag_name_list;
-    // That list's tokens [tag_name_list_first, tag_name_list_end) and the subjects its tag gives, which
-    // check_input_tag_attributes leaves to check_input_tag to read after the identity: the constant reader's way to the
-    // identity (check_constant_tag_finish) reads no attributes. tag_name_list_end is 0 where none waits.
-    uint32_t tag_name_list_first;
-    uint32_t tag_name_list_end;
-    uint32_t tag_name_list_subjects;
+    // The opener of a C23 suffix list applied to a record, or zero. The parser warns of pre-C23 list syntax before
+    // diagnosing the placement of these lists, which Clang applies to the tag (#1447).
+    uint32_t tag_name_list;
     // The constexpr values the initializers' finishes have read, newest first.
     CheckConstexprValue* constexpr_values;
     uint32_t constexpr_count;
@@ -5824,7 +5818,7 @@ static uint32_t check_input_tag_definition_name(const CheckInputReader* reader, 
 // 'X' is ignored, place it after "struct" to apply attribute to type declaration", its tag's keyword in `data`; or one
 // after the tag's definition, "attribute declaration must precede definition", noted at the definition's name.
 static void check_input_tag_attribute_warning(CheckInputReader* reader, const CheckInputAttribute* attribute, CheckWarningEventKind kind, uint32_t data,
-                                              uint32_t definition)
+                                              uint32_t definition, uint32_t delimiter)
 {
     const Parser* parser = reader->parser;
     const uint32_t scope_name = attribute->standard && attribute->first != attribute->name_token ? parser->tokens.names[attribute->first] : 0;
@@ -5834,8 +5828,10 @@ static void check_input_tag_attribute_warning(CheckInputReader* reader, const Ch
         .kind = kind,
         .token = attribute->first,
         .source = BUSTER_CHECK_WARNING_NO_SOURCE,
-        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
-        .completion = attribute->first + 1,
+        .completion_kind = delimiter != BUSTER_CHECK_NONE ? CHECK_WARNING_COMPLETE_AFTER_DELIMITER : CHECK_WARNING_COMPLETE_AT_TOKEN,
+        .completion = delimiter != BUSTER_CHECK_NONE ? delimiter : attribute->first + 1,
+        // The bare declaration's ignored GNU attributes are diagnosed first.
+        .suborder = delimiter != BUSTER_CHECK_NONE ? BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + attribute->first : 0,
         // (A C23 attribute's scope, which TAG_ATTRIBUTE_PLACE's data doesn't hold, is its token's: the warning names it.)
         .payload = { .name = attribute->name, .token = kind == CHECK_WARNING_EVENT_TAG_ATTRIBUTE_PLACE && scope_name != 0 ? attribute->first : BUSTER_CHECK_WARNING_NO_SOURCE,
                      .data = kind == CHECK_WARNING_EVENT_TAG_ATTRIBUTE_PLACE ? data : scope_name | (attribute->standard ? BUSTER_CHECK_WARNING_STANDARD_ATTRIBUTE : 0) },
@@ -5851,9 +5847,9 @@ static void check_input_tag_attribute_warning(CheckInputReader* reader, const Ch
     check_input_warning_event(reader, &event, noted ? &note : NULL, noted ? 1 : 0);
 }
 
-// A tag declaration's attributes (#147), as clang's parser and ActOnTag take them. Those after a bare declaration's
-// name ([after_name, after)) are ignored with clang's warning, and a C23 list there is its parser's error, as is one
-// before a reference's name. An enum reference's own (before its name, at `token`) are ignored without a word; any
+// A tag declaration's attributes (#147), as clang's parser and ActOnTag take them. Ignore a bare declaration's suffix
+// ([after_name, after)) after checking its type placement, except for a C23 record list that was moved before the name.
+// A C23 list before a reference's name is a parser error. An enum reference's own attributes are ignored; any
 // other declaration's are checked as a struct's, a union's or an enum's, then:
 // - on a definition, joined after its earlier declarations' (at the tag's first declaration, `canonical`), which they
 //   take, as clang's definition inherits them;
@@ -5863,29 +5859,28 @@ static void check_input_tag_attribute_warning(CheckInputReader* reader, const Ch
 static void check_input_availability_tag_merge(CheckInputReader* reader, const CheckInputAttributes* own, const CheckInputAttributes* previous, uint32_t point);
 
 static bool check_input_tag_attributes(CheckInputReader* reader, uint32_t token, uint32_t declaration, TypeId type, bool body, bool bare, uint32_t after_name,
-                                       uint32_t after, uint32_t point)
+                                       uint32_t after, uint32_t point, uint32_t moved_list_end)
 {
     const Parser* parser = reader->parser;
     bool valid = true;
     const uint8_t kind = type_kind(reader->types, type);
     const uint32_t keyword = kind == BUSTER_TYPE_KIND_UNION ? 1u : kind == BUSTER_TYPE_KIND_ENUM ? 2u : 0u;
-    // A bare declaration's attributes after its name, which nothing takes: clang's parser's reading of them alone, and its
-    // warning of each (check_input_attribute_ignored_lists). A C23 list there is its parser's error, after which its Sema
-    // applies the list to the tag as the tag's own (#1447): a type attribute's count error, or "cannot be applied to a
-    // declaration" (check_input_attribute_rule's tag_list). The declaration goes on, as clang's does, its errors recovered.
-    // (The list's other attributes are read and checked, but the tag doesn't take them.)
-    for (uint32_t i = after_name; valid && bare && i < after;)
+    // A bare declaration's remaining suffix attributes are ignored. A moved C23 record list has already been read.
+    const uint32_t suffix = moved_list_end != 0 ? moved_list_end : after_name;
+    const uint32_t before = reader->output->report_count;
+    bool standard = false;
+    for (uint32_t i = suffix; valid && bare && i < after;)
     {
-        // The C23 lists from `i` on, which clang's parser reads together: one error at the first, of a struct's or a union's
-        // right after its name. An enum's, or lists after a GNU one, its parser ignores as a GNU list's, warning of each.
+        // The C23 lists from `i` on, whose attributes Clang ignores with a warning.
         const bool lists = parser->tokens.kinds[i] == PARSE_KIND_L_SQUARE && check_input_attribute_starts(parser, i, after);
-        const bool list = lists && i == after_name && kind != BUSTER_TYPE_KIND_ENUM;
+        standard |= lists;
         uint32_t list_end = i;
         while (list_end < after && parser->tokens.kinds[list_end] == PARSE_KIND_L_SQUARE && check_input_attribute_starts(parser, list_end, after))
         {
+            check_input_standard_attribute_warning(reader, list_end, 0);
             list_end = parser->tree.parents[list_end] < after ? parser->tree.parents[list_end] + 1 : after;
         }
-        for (uint32_t t = i + 2; lists && !list && t < list_end; t += 1)
+        for (uint32_t t = i + 2; lists && t < list_end; t += 1)
         {
             // Each item's name: the identifier (or keyword) before its arguments, a comma or the list's end, its scope's
             // three tokens before it (the parser's `::` is two colons).
@@ -5898,29 +5893,34 @@ static bool check_input_tag_attributes(CheckInputReader* reader, uint32_t token,
             if (item)
             {
                 const CheckInputAttribute ignored = { .first = scoped ? t - 3 : t, .name_token = t, .name = parser->tokens.names[t], .standard = true };
-                check_input_tag_attribute_warning(reader, &ignored, CHECK_WARNING_EVENT_TAG_ATTRIBUTE_PLACE, keyword, BUSTER_CHECK_NONE);
+                const String8 scope = scoped ? check_input_attribute_name(reader, parser->tokens.names[ignored.first]) : (String8){ 0 };
+                const String8 name = check_input_attribute_name(reader, ignored.name);
+                const CheckInputFactRow* fact = check_input_fact_row(scope, name, scoped, true);
+                if (fact != NULL && (fact->flags & BUSTER_CHECK_FACT_TYPE) == 0 && check_input_attribute_clang_knows(scope, name, scoped, true))
+                {
+                    // The specifier's type checks follow the parser's diagnostics for all of its lists.
+                    const uint32_t reports = reader->output->report_count;
+                    check_input_report(reader, ignored.first, CHECK_INPUT_ATTRIBUTE_TYPES);
+                    if (reader->output->report_count != reports)
+                    {
+                        reader->output->reports[reports].completion = point;
+                    }
+                }
+                check_input_tag_attribute_warning(reader, &ignored, CHECK_WARNING_EVENT_TAG_ATTRIBUTE_PLACE, keyword, BUSTER_CHECK_NONE, point);
             }
             t = item && next == PARSE_KIND_L_PAREN ? parser->tree.parents[t + 1] : t;
         }
-        if (lists && !list)
+        if (lists)
         {
             // (Read: the specifiers take nothing of them, as check_input_attribute_ignored_lists marks a GNU list.)
             memset(reader->ignored + i, 1, list_end - i);
         }
-        if (list)
-        {
-            const uint32_t before = reader->output->report_count;
-            check_input_report(reader, i, CHECK_INPUT_ATTRIBUTE_LIST_PLACE);
-            // Read by check_input_tag after the identity, with their subjects' and counts' checks as the tag's own list's
-            // (below).
-            reader->tag_name_list_first = i;
-            reader->tag_name_list_end = list_end;
-            reader->tag_name_list_subjects = kind == BUSTER_TYPE_KIND_UNION ? BUSTER_CHECK_SUBJECT_UNION : BUSTER_CHECK_SUBJECT_STRUCT;
-            valid = !reader->output->resource && (reader->output->report_count == before || check_input_recover_reports(reader, before));
-        }
-        i = lists ? list_end : i + 1;
+        const uint8_t suffix_kind = parser->tokens.kinds[i];
+        i = lists ? list_end : (suffix_kind == PARSE_KIND_ATTRIBUTE || suffix_kind == PARSE_KIND_ALIGNAS) && i + 1 < after ?
+                             check_input_attribute_after_group(parser, i + 1, after) : i + 1;
     }
-    valid = valid && (!bare || check_input_attribute_ignored_lists(reader, after_name, after, true, keyword, BUSTER_CHECK_NONE));
+    valid = !standard || (!reader->output->resource && (reader->output->report_count == before || check_input_recover_reports(reader, before)));
+    valid = valid && (!bare || check_input_attribute_ignored_lists(reader, suffix, after, true, keyword, standard ? point : BUSTER_CHECK_NONE, standard));
     // A reference's C23 list before its name, which clang's parser rejects at its first attribute. One after its name is
     // its type's (check_input_standard_place).
     const uint32_t name_end = after_name;
@@ -5999,7 +5999,7 @@ static bool check_input_tag_attributes(CheckInputReader* reader, uint32_t token,
                                                        attribute->kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT);
             if (!attribute->ignored && !attribute->subject_ignored && complete && !had && !later)
             {
-                check_input_tag_attribute_warning(reader, attribute, CHECK_WARNING_EVENT_TAG_ATTRIBUTE_DEFINED, 0, definition);
+                check_input_tag_attribute_warning(reader, attribute, CHECK_WARNING_EVENT_TAG_ATTRIBUTE_DEFINED, 0, definition, BUSTER_CHECK_NONE);
                 attribute->ignored = true;
             }
             if (!attribute->ignored && !attribute->subject_ignored && !complete && named && kept == 0)
@@ -6172,7 +6172,7 @@ static TypeId check_input_tag_reference(CheckInputReader* reader, uint32_t token
     return type;
 }
 
-static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token, uint32_t end, bool definition)
+static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token, uint32_t end, bool definition, uint32_t moved_list_end)
 {
     const Parser* parser = reader->parser;
     TypeId type = check_input_memo_get(reader, reader->tag_types, token);
@@ -6184,8 +6184,8 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
                              parser->tokens.names[token] == C_NAME_UNION ? BUSTER_TYPE_KIND_UNION : BUSTER_TYPE_KIND_STRUCT;
         const uint32_t name = i < end && parser->tokens.kinds[i] == PARSE_KIND_IDENTIFIER ? parser->tokens.names[i] : 0;
         const uint32_t declaration = name != 0 ? i++ : token;
-        // Attributes after the name are the declaration's, not the tag's: before a `;` they make it a reference, as clang
-        // has it (`struct S __attribute__((unused));` names the visible S), where a `;` right after the name declares one.
+        // A semicolon after the name declares a tag in this scope. Suffix attributes normally act on a reference to
+        // the visible tag (`struct S __attribute__((unused));`), except for a C23 list moved before the name.
         const uint32_t after_name = i;
         i = check_input_skip_attributes(parser, i, end);
         const bool attributed = i != after_name;
@@ -6193,7 +6193,7 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
         i = check_input_enum_base_end(parser, token, colon, end);
         const bool fixed = i != colon;
         const bool body = i < end && parser->tokens.kinds[i] == PARSE_KIND_L_BRACE;
-        const bool forward = !attributed && i < end && parser->tokens.kinds[i] == PARSE_KIND_SEMI;
+        const bool forward = (!attributed || moved_list_end == i) && i < end && parser->tokens.kinds[i] == PARSE_KIND_SEMI;
         const uint32_t previous = name != 0 ? c_bindings_lookup(&reader->bindings, C_BINDING_TAG, name) : 0;
         const uint32_t depth = check_input_declaration_depth(reader);
         const bool same_scope = previous != 0 && reader->bindings.depth[previous - 1] == depth;
@@ -6430,7 +6430,7 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
         // declaration's or a reference's kept for its definition or warned of after it; those after a reference's name are
         // its declarators' (the specifiers read them: the tag ends at the name), and a bare declaration's ignored.
         const bool bare = (!body || skipped) && i < end && parser->tokens.kinds[i] == PARSE_KIND_SEMI;
-        valid = valid && (dropped || check_input_tag_attributes(reader, token, declaration, type, body && !skipped, bare, after_name, colon, i));
+        valid = valid && (dropped || check_input_tag_attributes(reader, token, declaration, type, body && !skipped, bare, after_name, colon, i, moved_list_end));
         if (valid)
         {
             reader->ignored[token] = true;
@@ -6453,14 +6453,13 @@ static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t
     TypeId type = check_input_memo_get(reader, reader->tag_types, token);
     if (type == 0)
     {
-        // The attributes before the name are the tag's; those after it aren't (check_input_tag_identity, #147).
+        // Read the tag's attributes before its name (#147). A misplaced C23 record list joins them below.
         uint32_t cursor = token + 1;
         CheckInputAttributes* attributes = 0;
         reader->tag_attribute_kind = reader->parser->tokens.kinds[token] == PARSE_KIND_ENUM ? BUSTER_TYPE_KIND_ENUM : BUSTER_TYPE_KIND_STRUCT;
         bool valid = check_input_read_attributes(reader, &cursor, end, &attributes);
-        // C23 lists between a struct's or a union's name and its body (#2268): clang's parser's "an attribute list cannot
-        // appear here" at the first, after which it reads them on as the tag's own (CheckMisplacedCXX11Attribute), with the
-        // ones before the name.
+        // Clang's CheckMisplacedCXX11Attribute moves a record's C23 suffix list before its name when the list is followed
+        // by the body or terminator. Read it with the record's other attributes, before choosing its identity.
         const Parser* parser = reader->parser;
         const uint32_t list = valid && parser->tokens.kinds[token] == PARSE_KIND_STRUCT && cursor + 1 < end && parser->tokens.kinds[cursor] == PARSE_KIND_IDENTIFIER &&
                               parser->tokens.kinds[cursor + 1] == PARSE_KIND_L_SQUARE && check_input_attribute_starts(parser, cursor + 1, end) ? cursor + 1 : BUSTER_CHECK_NONE;
@@ -6469,40 +6468,36 @@ static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t
         {
             list_end = parser->tree.parents[list_end] < end ? parser->tree.parents[list_end] + 1 : end;
         }
-        if (list_end < end && parser->tokens.kinds[list_end] == PARSE_KIND_L_BRACE)
+        const bool moved = list_end < end && (parser->tokens.kinds[list_end] == PARSE_KIND_L_BRACE || parser->tokens.kinds[list_end] == PARSE_KIND_SEMI);
+        const uint32_t recovered = reader->output->recovered_count;
+        if (moved)
         {
             const uint32_t before = reader->output->report_count;
-            check_input_report(reader, list, CHECK_INPUT_ATTRIBUTE_LIST_PLACE);
+            check_input_report_subject(reader, list, CHECK_INPUT_ATTRIBUTE_LIST_PLACE, cursor);
+            if (reader->output->report_count != before)
+            {
+                reader->output->reports[before].attribute_argument_range = (CheckInputTokenRange){ list, list_end };
+            }
             valid = !reader->output->resource && check_input_recover_reports(reader, before);
             uint32_t at = list;
-            reader->tag_name_list = true;
+            reader->tag_name_list = list;
             valid = valid && check_input_read_attributes(reader, &at, list_end, &attributes);
-            reader->tag_name_list = false;
+            reader->tag_name_list = 0;
             memset(reader->ignored + list, 1, list_end - list);
         }
         reader->tag_attribute_kind = BUSTER_TYPE_KIND_NONE;
         // Before the identity, which completes an enum with a fixed underlying type and its alignment attribute.
         check_input_set_attributes_at(reader->output, token, valid ? attributes : 0);
-        reader->tag_name_list_end = 0;
-        type = valid ? check_input_tag_identity(reader, token, end, definition) : 0;
-        // A C23 list after a bare declaration's name (check_input_tag_attributes): read as the tag's, its errors recovered.
-        if (type != 0 && reader->tag_name_list_end != 0)
+        type = valid ? check_input_tag_identity(reader, token, end, definition, moved ? list_end : 0) : 0;
+        // A handler rejecting a recovered record attribute highlights the tag name beside the attribute.
+        for (uint32_t r = recovered; moved && r < reader->output->recovered_count; r += 1)
         {
-            const uint32_t before = reader->output->report_count;
-            uint32_t list = reader->tag_name_list_first;
-            CheckInputAttributes* listed = 0;
-            reader->tag_attribute_kind = type_kind(reader->types, type);
-            reader->tag_name_list = true;
-            const bool read = check_input_read_attributes(reader, &list, reader->tag_name_list_end, &listed);
-            reader->tag_attribute_kind = BUSTER_TYPE_KIND_NONE;
-            reader->tag_name_list = false;
-            reader->tag_name_list_end = 0;
-            if (read && listed != 0)
+            CheckInputReport* report = reader->output->recovered_reports + r;
+            if (report->token >= list && report->token < list_end && report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
+                (report->detail & 0xffu) == CHECK_ARGUMENT_INVALID_ON_DECLARATION)
             {
-                (void)check_input_attribute_subjects(reader, listed, reader->tag_name_list_subjects, 0, token, BUSTER_CHECK_NONE);
+                report->attribute_argument_range = (CheckInputTokenRange){ cursor, cursor + 1 };
             }
-            const bool recovered = !reader->output->resource && (reader->output->report_count == before || check_input_recover_reports(reader, before));
-            type = recovered ? type : 0;
         }
     }
     return type;
@@ -14016,7 +14011,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
     {
         // The recovery kept specifiers and earlier GNU attribute arguments, but clang never finished the declaration.
         reader->specifier_restrict = BUSTER_CHECK_NONE;
-        check_input_attribute_ignored_lists(reader, first, i, false, 0, i);
+        check_input_attribute_ignored_lists(reader, first, i, false, 0, i, false);
         return;
     }
     if (!continuation)
@@ -14045,7 +14040,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
     if (attribute_only)
     {
         valid = check_input_attribute_subjects(reader, common_attributes, 0, 0, first, BUSTER_CHECK_NONE) &&
-                check_input_attribute_ignored_lists(reader, first, i, false, 0, i);
+                check_input_attribute_ignored_lists(reader, first, i, false, 0, i, false);
     }
     if (declares_nothing && !attribute_only && !invalid_specifiers)
     {
@@ -14117,7 +14112,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             const bool tag_type = base_kind == BUSTER_TYPE_KIND_STRUCT || base_kind == BUSTER_TYPE_KIND_UNION || base_kind == BUSTER_TYPE_KIND_ENUM;
             const uint32_t keyword = base_kind == BUSTER_TYPE_KIND_UNION ? 1u : base_kind == BUSTER_TYPE_KIND_ENUM ? 2u : 0u;
             const bool dropped = keyword_token != BUSTER_CHECK_NONE && keyword_token == reader->dropped_tag;
-            valid = (!free_standing || check_input_attribute_ignored_lists(reader, first, i, tag && tag_type && !dropped, keyword, i)) && !leading_list;
+            valid = (!free_standing || check_input_attribute_ignored_lists(reader, first, i, tag && tag_type && !dropped, keyword, i, false)) && !leading_list;
         }
         valid = valid && !specifier_errors;
     }
