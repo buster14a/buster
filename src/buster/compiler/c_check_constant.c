@@ -158,6 +158,9 @@ struct CheckConstantAttributes
     bool publish;
 };
 
+// Besides statement syntax, the per-token column marks a token-only arithmetic attribute argument.
+#define BUSTER_CHECK_CONSTANT_RAW_ARGUMENT 4u
+
 typedef struct CheckConstantInput CheckConstantInput;
 typedef struct CheckConstantRange CheckConstantRange;
 // Optional evidence for an attribute argument's parser diagnostics. Other constant/type queries keep their existing
@@ -206,6 +209,7 @@ struct CheckConstantInput
     CheckConstantFailure* diagnosed;
     const CheckInputAttribute* type_operand;
     bool raw;
+    bool raw_attribute_arguments;
     bool cached;
     bool query_calls;
     // Attribute expressions may refer to a completed declarator's parameters or a record's earlier members. Those
@@ -1365,14 +1369,21 @@ static TypeId check_constant_specifiers(CheckConstantInput* input, uint32_t* cur
     return valid ? check_input_type_result(reader, type_qualify(reader->types, base, qualifiers)) : 0;
 }
 
+static bool check_constant_raw_range(const CheckConstantInput* input, uint32_t first)
+{
+    return input->raw || (input->raw_attribute_arguments && first >= input->first && first < input->end &&
+                          (input->statement_syntax[first - input->first] & BUSTER_CHECK_CONSTANT_RAW_ARGUMENT) != 0);
+}
+
 static uint32_t check_constant_range_root(const CheckConstantInput* input, uint32_t first, uint32_t end)
 {
     uint32_t root = BUSTER_CHECK_NONE;
-    if (input->raw && first < end)
+    const bool raw = check_constant_raw_range(input, first);
+    if (raw && first < end)
     {
         root = first;
     }
-    else if (!input->raw)
+    else if (!raw)
     {
         root = check_input_range_root(input->reader, first, end);
     }
@@ -2173,6 +2184,13 @@ static bool check_constant_attribute_prepare(CheckConstantInput* input, uint32_t
                     {
                         memset(input->attribute_syntax + begin - input->first, 0, end - begin);
                         memset(input->syntax + begin - input->first, 0, end - begin);
+                        if (input->raw_attribute_arguments && attribute->standard)
+                        {
+                            for (uint32_t token = begin; token < end; token += 1)
+                            {
+                                input->statement_syntax[token - input->first] |= BUSTER_CHECK_CONSTANT_RAW_ARGUMENT;
+                            }
+                        }
                         const bool type = attribute->kind == CHECK_ATTRIBUTE_ALIGNAS &&
                                           (input->raw ? check_constant_raw_type_start(input, begin) : check_constant_type_start(reader->parser, begin));
                         if (type)
@@ -2280,7 +2298,8 @@ static bool check_constant_attribute_evaluate(CheckConstantInput* input, CheckCo
             else if (valid)
             {
                 CheckValue value = { 0 };
-                valid = (!input->raw || check_constant_raw_expression(input, first, end)) && check_constant_range_value(input, first, end, &value);
+                valid = (!check_constant_raw_range(input, first) || check_constant_raw_expression(input, first, end)) &&
+                        check_constant_range_value(input, first, end, &value);
                 const bool integral = valid && check_input_integer_attribute(reader, &value) && check_action_i64(reader->types, &value, &integer);
                 // vector_size's size of no integer constant stays unresolved: its element type is checked first, then its
                 // size, with clang's error (check_input_vector_size, #147).
@@ -4021,7 +4040,8 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                 *input->failed_token = token;
             }
         }
-        if (input->syntax[index] && !source_syntax)
+        // The attribute job evaluates this bounded operand at its close. Name binding still follows source order.
+        if ((input->syntax[index] && !source_syntax) || (input->statement_syntax[index] & BUSTER_CHECK_CONSTANT_RAW_ARGUMENT) != 0)
         {
             continue;
         }
@@ -5703,6 +5723,17 @@ static inline __attribute__((always_inline)) uint64_t check_constant_column(uint
     return offset;
 }
 
+// These operands need source-order name binding and the existing arithmetic reducer. A type query or an
+// independently bound call uses the existing raw reader's type and call preparation instead.
+static bool check_constant_raw_arithmetic_token(uint8_t kind, bool call)
+{
+    const CheckOp op = check_input_binary(kind);
+    return !call && (kind == PARSE_KIND_NUMBER || kind == PARSE_KIND_CHARACTER || kind == PARSE_KIND_IDENTIFIER || kind == PARSE_KIND_STRING ||
+                     kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_EXCLAIM || kind == PARSE_KIND_TILDE ||
+                     kind == PARSE_KIND_QUESTION || kind == PARSE_KIND_COLON || kind == PARSE_KIND_COMMA ||
+                     (op >= CHECK_OP_ADD && op <= CHECK_OP_LOGICAL_OR));
+}
+
 static bool check_constant_input_initialize(CheckConstantInput* input, CheckInputReader* reader, uint32_t first, uint32_t end, bool cached, uint32_t* failed_token)
 {
     const uint32_t count = end >= first ? end - first : 0;
@@ -5796,6 +5827,8 @@ static bool check_constant_input_initialize(CheckConstantInput* input, CheckInpu
         const Parser* parser = reader->parser;
         uint32_t attribute_end = first;
         uint32_t attribute_depth = 0;
+        bool raw_argument = false;
+        bool needs_raw_binding = false;
         for (uint32_t token = first; token < end && !input->raw; token += 1)
         {
             const uint8_t kind = parser->tokens.kinds[token];
@@ -5811,15 +5844,26 @@ static bool check_constant_input_initialize(CheckConstantInput* input, CheckInpu
             }
             // Names, namespace separators and argument openers are at the list's item depth, including when
             // several items are joined by commas. Actual argument tokens have their own depth.
-            const bool attribute_head = token < attribute_end && parser->tree.depths[token] == attribute_depth;
+            const bool list = token < attribute_end;
+            const bool attribute_head = list && parser->tree.depths[token] == attribute_depth;
             // A prototype's `...`, which the parser reads as its list's last operand, ends a type name's parameter list
             // the parser structured (`sizeof(int (*)(int, ...))`, #3744): no raw token.
             const bool variadic = kind == PARSE_KIND_ELLIPSIS && token + 1 < end && parser->tree.roles[token + 1] == PARSE_ROLE_CLOSE_FUNCTION;
-            input->raw = !attribute_head &&
-                         ((role == PARSE_ROLE_OPERAND && kind != PARSE_KIND_NUMBER && kind != PARSE_KIND_CHARACTER && kind != PARSE_KIND_STRING &&
-                           kind != PARSE_KIND_IDENTIFIER && kind != PARSE_KIND_DEFAULT && !variadic) ||
-                          (token > first && kind == PARSE_KIND_L_PAREN && check_input_attribute_call_open(parser, token)));
+            const bool call = token > first && kind == PARSE_KIND_L_PAREN && check_input_attribute_call_open(parser, token);
+            const bool raw = call || (role == PARSE_ROLE_OPERAND && kind != PARSE_KIND_NUMBER && kind != PARSE_KIND_CHARACTER &&
+                                      kind != PARSE_KIND_STRING && kind != PARSE_KIND_IDENTIFIER && kind != PARSE_KIND_DEFAULT && !variadic);
+            if (list && parser->tree.depths[token] > attribute_depth)
+            {
+                raw_argument |= raw;
+                needs_raw_binding |= !check_constant_raw_arithmetic_token(kind, call);
+            }
+            else
+            {
+                input->raw |= !attribute_head && raw;
+            }
         }
+        input->raw |= raw_argument && needs_raw_binding;
+        input->raw_attribute_arguments = raw_argument && !input->raw;
     }
     return valid;
 }
