@@ -913,8 +913,7 @@ static __attribute__((noinline)) void check_constant_enum_mix(CheckConstantInput
         enumerations += check_action_kind(reader->types, coerced[i]) == BUSTER_TYPE_KIND_ENUM;
     }
     // Enumerations of different types, or one and a floating operand: check_common_enum_mix decides the rest.
-    const bool different = enumerations == 2 && type_unqualified(type_strip_aligned(reader->types, coerced[0])) !=
-                                                type_unqualified(type_strip_aligned(reader->types, coerced[1]));
+    const bool different = enumerations == 2 && !type_enum_same_tag(reader->types, coerced[0], coerced[1]);
     if (different || (enumerations == 1 && floating == 1))
     {
         const CheckWarningEvent event =
@@ -1430,6 +1429,8 @@ static void check_constant_tag_array_report(CheckConstantInput* input, uint32_t 
     }
 }
 
+static void check_constant_enum_layout_observe(CheckInputReader* reader, TypeId type, uint32_t position, bool query);
+
 static TypeId check_constant_type(CheckConstantInput* input, uint32_t first, uint32_t end)
 {
     CheckInputReader* reader = input->reader;
@@ -1777,6 +1778,10 @@ static TypeId check_constant_type(CheckConstantInput* input, uint32_t first, uin
                             type = check_input_type_result(reader, part->kind == BUSTER_TYPE_KIND_ARRAY ? type_array(reader->types, type, part->extent) :
                                part->kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY ? type_variable_array(reader->types, type, (uint32_t)part->extent) :
                                                                               type_incomplete_array(reader->types, type));
+                            if (__builtin_expect(reader->enum_layout_query != NULL, 0))
+                            {
+                                check_constant_enum_layout_observe(reader, type, part->token, false);
+                            }
                         }
                         if (type != 0 && !rejected && part->zero_length)
                         {
@@ -3625,10 +3630,12 @@ static bool check_constant_component_operand(CheckConstantInput* input, const Ch
     return result;
 }
 
-static void check_constant_enum_layout(CheckInputReader* reader, const CheckAction* action)
+// Forming an array or a record's by-value field checks its element layout, including inside an unevaluated operand.
+// The size or alignment of a scalar is observed only when the query runs.
+static void check_constant_enum_layout_observe(CheckInputReader* reader, TypeId type, uint32_t position, bool query)
 {
     const TypeTable* types = reader->types;
-    const TypeId operand = type_strip_aligned(types, action->type != 0 ? action->type : action->operands[0].type);
+    const TypeId operand = type_strip_aligned(types, type);
     TypeId element = operand;
     if (type_kind_is_array(type_kind(types, operand)))
     {
@@ -3657,10 +3664,15 @@ static void check_constant_enum_layout(CheckInputReader* reader, const CheckActi
             elements[type_index(at)] = element;
         }
     }
-    if (type_kind(types, element) == BUSTER_TYPE_KIND_ENUM && !check_input_warning_unevaluated(reader, action->node))
+    if (type_kind(types, element) == BUSTER_TYPE_KIND_ATOMIC)
+    {
+        element = type_strip_aligned(types, types->types.base[type_index(element)]);
+    }
+    if (type_kind(types, element) == BUSTER_TYPE_KIND_ENUM && (!query || !check_input_warning_unevaluated(reader, position)))
     {
         const uint32_t tag = types->types.index[type_index(element)];
-        reader->enum_layout_query[tag] = action->node + 1;
+        uint32_t* observed = reader->enum_layout_query + tag;
+        *observed = position + 1 > *observed ? position + 1 : *observed;
     }
 }
 
@@ -3668,10 +3680,6 @@ static void check_constant_action_checked(CheckConstantInput* input, const Check
                                    const CheckConstantRange* ranges, CheckActionResult* checked)
 {
     CheckInputReader* reader = input->reader;
-    if (__builtin_expect(reader->enum_layout_query != NULL && (action->op == CHECK_OP_SIZEOF || action->op == CHECK_OP_ALIGNOF), 0))
-    {
-        check_constant_enum_layout(reader, action);
-    }
     CheckAction known;
     uint32_t source = callee;
     if (action->op == CHECK_OP_CALL && (reader->output->kr_parameter_count != 0 || reader->output->implicit_function_count != 0))
@@ -3857,6 +3865,12 @@ static void check_constant_action_checked(CheckConstantInput* input, const Check
         {
             *checked = (CheckActionResult){ .diagnostic = reader->output->resource ? CHECK_DIAG_RESOURCE : CHECK_DIAG_INCOMPATIBLE };
         }
+    }
+    if (__builtin_expect(reader->enum_layout_query != NULL && checked->diagnostic == CHECK_DIAG_NONE &&
+                         (action->op == CHECK_OP_SIZEOF || action->op == CHECK_OP_ALIGNOF), 0))
+    {
+        const TypeId type = action->type != 0 ? action->type : action->operands[0].type;
+        check_constant_enum_layout_observe(reader, type, action->node, true);
     }
     if (input->diagnosed != NULL && input->diagnosed->diagnostic == CHECK_DIAG_NONE && checked->diagnostic != CHECK_DIAG_NONE)
     {

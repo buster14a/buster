@@ -284,6 +284,11 @@ attribute-fixed-enum-head-mode-valid	attribute-fixed-enum-head-mode.c	-	-std=gnu
 attribute-fixed-enum-tail-mode	attribute-fixed-enum-tail-mode.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fixed enum modes after the list affect layout and diagnostic recovery
 attribute-fixed-enum-tail-mode-object	attribute-fixed-enum-tail-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	fixed enum mode warnings are emitted once and later declarations survive
 attribute-fixed-enum-tail-mode-valid	attribute-fixed-enum-tail-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fixed enum mode distinguishes enumerator conversions and cached layouts
+attribute-fixed-enum-aggregate-layout	attribute-fixed-enum-aggregate-layout.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	actual aggregate layout queries preserve fixed enum layout through nested fields
+attribute-fixed-enum-aggregate-layout-object	attribute-fixed-enum-aggregate-layout.c	-	-std=gnu17 -DVALID_ONLY -c -o /dev/null	forward record fields pointer controls and unevaluated query controls
+attribute-fixed-enum-constant-layout	attribute-fixed-enum-constant-layout.c	-	-std=gnu23 -Wenum-enum-conversion -fsyntax-only -ferror-limit=0	enumerator layout views preserve tag identity and publish later errors
+attribute-fixed-enum-constant-layout-object	attribute-fixed-enum-constant-layout.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	enumerator layout through typeof and derived types in object mode
+attribute-fixed-enum-constant-layout-gnu17	attribute-fixed-enum-constant-layout.c	-	-std=gnu17 -DVALID_ONLY -c -o /dev/null	GNU17 enumerator integer layout control
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
 c23-enum-suffix-recovery	c23-enum-suffix-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	enum suffix type-placement errors precede the rejected body and retain independent lookups
 c23-enum-suffix-recovery-object	c23-enum-suffix-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	recovery handles scoped attributes, macro provenance, fixed base introducers and a missing terminator
