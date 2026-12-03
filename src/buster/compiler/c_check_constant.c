@@ -2241,7 +2241,7 @@ static bool check_constant_tag_finish(CheckConstantInput* input, uint32_t positi
         const uint32_t token = next - 1;
         const bool definition = input->deferred_tags && position < input->end &&
                                 input->reader->parser->tokens.kinds[position] == PARSE_KIND_L_BRACE;
-        valid = (input->cached ? check_input_memo_get(input->reader, input->reader->tag_types, token) : check_input_tag_identity(input->reader, token, input->end, definition)) != 0;
+        valid = (input->cached ? check_input_memo_get(input->reader, input->reader->tag_types, token) : check_input_tag_identity(input->reader, token, input->end, definition, 0)) != 0;
         if (valid && definition)
         {
             input->pending_tag = token;
