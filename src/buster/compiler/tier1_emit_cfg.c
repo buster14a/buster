@@ -704,6 +704,11 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
             // The frame takes the most of them (Tier1FrameRequest.calls): it realigns itself to it, and a dynamic frame
             // rounds its allocations and calls' areas to it (tier1_emit_cfg_stack_alignment; #1204's review, #1450).
             const AbiCall* abi = call->abi != 0 ? &function->abi_calls[call->abi - 1].call : 0;
+            if (abi != 0 && abi->result.callee_pop_slots != 0)
+            {
+                prepared->asynchronous_calls = true;
+                prepared->context_call_registers |= BUSTER_TIER0_CONTEXT_REGISTERS;
+            }
             const uint32_t general = abi != 0 ? abi->integer_registers : places.general;
             const uint32_t vectors = abi != 0 ? abi->vector_registers : places.vector;
             const uint32_t stacked = tier1_select_call_stack_bytes(function, call);
@@ -865,7 +870,8 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
             },
             .calls = &prepared->call_abi,
             .call_count = prepared->call_count + prepared->asm_count != 0,
-            .flags = tier1_emit_cfg_frame_flags(plan->function, options, prepared->call_count + prepared->asm_count != 0),
+            .flags = tier1_emit_cfg_frame_flags(plan->function, options, prepared->call_count + prepared->asm_count != 0) |
+                     (prepared->asynchronous_calls ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0),
         };
         Tier1FrameRequirements requirements = { 0 };
         const Tier1FrameError framed = tier1_frame_requirements(&request, &requirements);
@@ -1686,7 +1692,8 @@ static Tier1EmitError tier1_emit_cfg_frame(const Tier1SelectPlan* plan, const Ti
             .call_count = prepared->call_count + prepared->asm_count != 0,
             // The callee-saved registers an asm body touches (#1839), which the prologue saves as clang's saves cpuid's rbx.
             .used_callee_saved = emitted->callee_used | prepared->asm_callee | prepared->context_call_registers,
-            .flags = tier1_emit_cfg_frame_flags(plan->function, options, prepared->call_count + prepared->asm_count != 0),
+            .flags = tier1_emit_cfg_frame_flags(plan->function, options, prepared->call_count + prepared->asm_count != 0) |
+                     (prepared->asynchronous_calls ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0),
         };
         const Tier1FrameError framed = tier1_frame_plan(&request, output, scratch, &emitted->frame);
         tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_FRAME, framed);
@@ -5345,7 +5352,13 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
                         error = TIER1_EMIT_FRAME;
                     }
                     tier1_emit_mark(&buffer, tier1_origin(TIER1_ORIGIN_FRAME, 1), BUSTER_IR_NONE);
-                    if (error == TIER1_EMIT_OK && !tier1_emit_append(&buffer, selected_records.records[r]))
+                    X86Instruction record = selected_records.records[r];
+                    if (returns_here && r + 1 == selected_records.count && function->result_abi.callee_pop_slots != 0)
+                    {
+                        record.form = X86_FORM_RET_IMM16;
+                        record.immediate = (int32_t)((uint32_t)function->result_abi.callee_pop_slots * BUSTER_ABI_SLOT_BYTES);
+                    }
+                    if (error == TIER1_EMIT_OK && !tier1_emit_append(&buffer, record))
                     {
                         error = TIER1_EMIT_MEMORY;
                     }
