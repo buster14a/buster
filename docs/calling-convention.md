@@ -2119,6 +2119,10 @@ attribute takes an ordinary location. The same `swift_async_context`
 placement applies to ordinary System V calls. Caller frames preserve the
 context registers across the argument setup.
 
+The interpreter's native bridge places Swift context arguments in their
+recorded registers and restores the host registers and stack after scalar
+Swift asynchronous calls.
+
 Scalar `swiftasynccall` definitions and ordinary calls share the scalar
 argument locations and fixed-context placements. The callee pops the stack
 argument area padded so its size plus the return address is a multiple of 16.
