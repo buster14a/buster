@@ -16,5 +16,8 @@ int main(void) {
            structs(1,2,3,4,5,6,(struct Small){7,8},(struct Padded){9},10), copy(1,2,3,4,val,8),
            span(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21), variadic(1,2,3,4,5L,6L,7L,8L),
            coerced(1,2,3,4,-5,(Flags32){1},7), context(1,2,3,4,5,&context_value,7,8));
+    __int128 whole = ((__int128)16 << 64) | 8;
+    printf("%ld %ld %ld %ld %ld\n", vector_coercion(1,2,3,4,(Vector1){6},8), bool_coercion(1,2,3,4,5,6,(Flags24){1},8),
+           pair(1,2,3,4,5,whole,9,10), bit_pair(1,2,3,4,5,whole,9,10), struct_pair(1,2,3,4,5,(struct Wide){whole},9,10));
     return val.a != 5;
 }

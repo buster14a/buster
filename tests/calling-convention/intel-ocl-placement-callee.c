@@ -23,6 +23,13 @@ OCL long structs(int a,int b,int c,int d,int e,int f,struct Small s,struct Padde
 OCL long coerced(int a,int b,int c,int d,_BitInt(17) e,Flags32 f,int g) {
     return a+2*b+3*c+5*d+7*e+11*f[0]+13*f[31]+17*g;
 }
+OCL long vector_coercion(int a,int b,int c,int d,Vector1 e,int f) { return a+b+c+d+10*e[0]+f; }
+OCL long bool_coercion(long a,long b,long c,long d,long e,long f,Flags24 g,int h) { return a+b+c+d+e+f+10*g[0]+h; }
+OCL long pair(int a,int b,int c,int d,int e,__int128 f,int g,long h) { return a+b+c+d+e+7*(long)f+11*(long)(f>>64)+g+h; }
+OCL long bit_pair(int a,int b,int c,int d,int e,_BitInt(128) f,int g,long h) { return a+b+c+d+e+7*(long)f+11*(long)(f>>64)+g+h; }
+OCL long struct_pair(int a,int b,int c,int d,int e,struct Wide f,int g,long h) {
+    return a+b+c+d+e+7*(long)f.value+11*(long)(f.value>>64)+g+h;
+}
 OCL long context(int a,int b,int c,int d,int e,long *__attribute__((swift_async_context)) p,long f,int g) {
     return a+2*b+3*c+5*d+7*e+11*(*p)+13*f+17*g;
 }

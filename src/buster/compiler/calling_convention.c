@@ -2317,7 +2317,7 @@ static void abi_finish_passing(AbiTable* abi, const TypeTable* table, uint32_t i
         pass |= abi_low_general(abi, table, index, low, high) ? BUSTER_ABI_PASS_LOW_GENERAL : 0;
     }
     pass |= aggregate || illegal_vector ? BUSTER_ABI_PASS_AGGREGATE : 0;
-    if (aggregate && (pass & BUSTER_ABI_PASS_PAIR) == 0)
+    if ((aggregate || illegal_vector) && (pass & BUSTER_ABI_PASS_PAIR) == 0)
     {
         const uint64_t layout = abi->layout[index];
         bool narrow = false;
@@ -2355,7 +2355,7 @@ static void abi_finish_passing(AbiTable* abi, const TypeTable* table, uint32_t i
         rare = abi_finish_rare(abi, table, index, rare, own_alignment_log2);
     }
     abi->storage[index] = (uint8_t)((abi->storage[index] & ~BUSTER_ABI_STORAGE_FALLBACK_I32) |
-                                   (aggregate && size >= 3 && size <= 4 ? BUSTER_ABI_STORAGE_FALLBACK_I32 : 0));
+                                   ((aggregate || illegal_vector) && size >= 3 && size <= 4 ? BUSTER_ABI_STORAGE_FALLBACK_I32 : 0));
     abi->stack_bytes[index] = rare.slot > UINT32_MAX ? UINT32_MAX : (uint32_t)rare.slot;
     abi->pass[index] = rare.pass;
     abi->transparent[index] = kind == BUSTER_TYPE_KIND_UNION ? abi_finish_transparent(abi, table, index) : 0;
@@ -3517,6 +3517,7 @@ struct AbiLanesArguments
     __mmask16 value_halves;
     __mmask16 late_vector;
     __mmask16 late_general;
+    __mmask16 late_pair;
     __mmask16 integer;
     __mmask16 integer_register;
     __mmask16 wholes;
@@ -3595,12 +3596,15 @@ static AbiLanesDecision abi_lanes_decide(const AbiLanesArguments* arguments, __m
     // for a general register, after a PAIR that clang counted two for and LLVM put on the stack.
     result.late_vector = arguments->late_vector & clang_short_vectors & vectors_free;
     result.late_general = arguments->late_general & clang_none & general_free;
-    const __mmask16 rest = arguments->counted & (__mmask16)~(result.late_vector | result.late_general);
+    // Clang's getIndirectResult keeps a scalar __int128 direct even when its frontend count has no pair. OpenCL's
+    // earlier packed i32 slots can leave two physical registers for it. A by-value aggregate still takes its slot.
+    const __mmask16 late_pair = arguments->late_pair & clang_short_integers;
+    const __mmask16 rest = arguments->counted & (__mmask16)~(result.late_vector | result.late_general | late_pair);
     // In memory, or with too few registers as clang counts them; else what clang counts registers for: one value (a
     // vector register, or two general ones) or an eightbyte at a time.
     result.memory = rest & (arguments->in_memory | clang_short_integers | clang_short_vectors);
     const __mmask16 taken = rest & (__mmask16)~result.memory;
-    result.whole = taken & arguments->wholes;
+    result.whole = (taken | late_pair) & arguments->wholes;
     result.halves = taken & (__mmask16)~arguments->wholes;
     // With no general register free as clang counts them, an integer (getIndirectResult) in the general register LLVM
     // has left.
@@ -3803,6 +3807,7 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
         arguments.value_halves = uncounted & _mm512_cmpeq_epi32_mask(value, _mm512_set1_epi32(BUSTER_ABI_VALUE_HALVES));
         arguments.late_vector = counted & (__mmask16)~in_memory & (__mmask16)~aggregate & no_integers & (__mmask16)~wide_variadic;
         arguments.late_general = counted & (__mmask16)~in_memory & (__mmask16)~(aggregate | pair) & no_vectors & _mm512_cmpeq_epi32_mask(need_integers, one);
+        arguments.late_pair = ocl ? counted & pair & (__mmask16)~(aggregate | in_memory) : 0;
         // With no general register free, clang passes an aggregate of 8 bytes or less, aligned to 8 or less, as an
         // integer of its size, MEMORY or not (a GROWN one's copy takes more, a transparent union's GROWN member's too,
         // #3400); one of no size is an i0, which takes none (EMPTY).
