@@ -12286,7 +12286,9 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                     const bool invalid_declarator = run->invalid || run->parameter_invalid;
                     TypeId type = check_input_declarator_end(reader, run, &i, &name, &parameters);
                     frame->member_run = 0;
-                    failed_token = name != BUSTER_CHECK_NONE ? name : declarator;
+                    const bool rejected_enum = i < frame->close && parser->tokens.kinds[i] == PARSE_KIND_SEMI &&
+                                               (parser->tokens.flags[i] & BUSTER_PARSE_RECOVERED_ENUM_MEMBER) == BUSTER_PARSE_RECOVERED_ENUM_MEMBER;
+                    failed_token = rejected_enum ? frame->member_begin : name != BUSTER_CHECK_NONE ? name : declarator;
                     CheckInputAttributes* attributes = check_input_merge_attributes(reader, common_attributes, reader->declarator_attributes);
                     uint8_t abi_origin = reader->declarator_abi_origin;
                     const CheckNoderefType* noderef = reader->declarator_noderef;
@@ -12301,7 +12303,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                     uint64_t field_bits = 0;
                     bool field_negative = false;
                     bool width_outside = false;
-                    bool widthless = false;
+                    bool widthless = rejected_enum;
                     if (i < frame->close && parser->tokens.kinds[i] == PARSE_KIND_COLON)
                     {
                         const uint32_t colon = i++;
@@ -12555,6 +12557,9 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                         }
                         if (valid)
                         {
+                            // A rejected anonymous enum member still leaves the enclosing record invalid, even
+                            // when it refers to an already complete enum.
+                            member.invalid |= rejected_enum;
                             // A deprecated or unavailable attribute's mark, for its uses (#147, check_input_member_uses).
                             const CheckInputAttribute* mark = name != BUSTER_CHECK_NONE ? check_input_deprecated_record(attributes) : NULL;
                             const bool message = mark != NULL && mark->argument_first < mark->argument_end &&

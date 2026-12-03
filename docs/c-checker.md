@@ -12752,9 +12752,13 @@ arguments against the function. The checker now gives these as clang does.
     type. The parser retains the list and resumes after the rejected body.
     The checker gives "cannot be applied to types" for declaration
     attributes before the parser's "expected identifier or '('" error.
-    The rejected body's names never enter scope. As a bare declaration's,
-    a recovered list's report leaves the
-    declaration valid for a rejected unit's readings (#2468).
+    The rejected body's names never enter scope. As with a bare declaration,
+    the recovered list leaves the declaration available for diagnostic-only
+    readings (#2468). For a rejected enum body on a record member, type checks
+    precede "expected member name or ';' after declaration specifiers". An
+    incomplete field adds its forward declaration note, then the parser
+    proposes a semicolon. Later members stay available for lookup and the
+    invalid record takes Clang's recovery size and alignment of one.
 - **Tests.** `test-checker` checks the facts table's order and bounds, its
   counts and five rows, and conflicting conventions on a function and on
   another type (`c_check_attribute_test.c`). `test-checker-driver` compares

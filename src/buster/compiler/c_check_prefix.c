@@ -483,6 +483,13 @@ static uint32_t check_prefix_resume_begin(const ParseDiagnostic* diagnostic, uin
     return diagnostic->resume_begin == BUSTER_PARSE_NONE ? 0 : diagnostic->resume_begin != 0 ? diagnostic->resume_begin : at;
 }
 
+static bool check_prefix_rejected_enum_suffix(const Parser* view, const ParseDiagnostic* diagnostic)
+{
+    return diagnostic != NULL && (diagnostic->message == PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN || diagnostic->message == PARSE_MESSAGE_EXPECTED_MEMBER_NAME) &&
+           diagnostic->resume_end > diagnostic->token && diagnostic->token < view->tokens.count &&
+           diagnostic->argument < diagnostic->token && view->tokens.kinds[diagnostic->argument] == PARSE_KIND_ENUM;
+}
+
 // Whether the view's parse puts a `;` before diagnostic `d`'s token: a resumed error before `limit`, its first other, with no
 // pragma between (check_prefix_pragma_between).
 static bool check_prefix_resumes(const Parser* view, const ParseDiagnostic* diagnostic, uint32_t limit)
@@ -510,7 +517,7 @@ static bool check_prefix_resumes(const Parser* view, const ParseDiagnostic* diag
     }
     valid &= !diagnostic->resume_delete || diagnostic->resume_end != 0;
     valid &= diagnostic->resume_begin == 0 || (diagnostic->resume_delete && diagnostic->resume_end != 0);
-    if (valid && diagnostic->message == PARSE_MESSAGE_EXPECTED_MEMBER_NAME)
+    if (valid && diagnostic->message == PARSE_MESSAGE_EXPECTED_MEMBER_NAME && !check_prefix_rejected_enum_suffix(view, diagnostic))
     {
         const uint32_t end = diagnostic->publication;
         valid = at == diagnostic->token && view->tokens.kinds[at] == PARSE_KIND_L_SQUARE && end > at + 1 && end < view->tokens.count &&
@@ -853,7 +860,9 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
             const uint32_t begin = check_prefix_resume_begin(diagnostic, at);
             ordered &= !taken || repairs == 0 || begin > last;
             last = taken ? (diagnostic->resume_end != 0 ? diagnostic->resume_end - 1 : at) : last;
-            insert += taken && !diagnostic->resume_delete && diagnostic->message != PARSE_MESSAGE_EXPECTED_MEMBER_NAME ? (diagnostic->resume_closers != 0 ? diagnostic->resume_closers : 1u) + (diagnostic->resume_follow != 0) : 0u;
+            const bool member_enum = taken && diagnostic->message == PARSE_MESSAGE_EXPECTED_MEMBER_NAME && check_prefix_rejected_enum_suffix(current, diagnostic);
+            insert += taken && !diagnostic->resume_delete && (diagnostic->message != PARSE_MESSAGE_EXPECTED_MEMBER_NAME || member_enum) ?
+                      (diagnostic->resume_closers != 0 ? diagnostic->resume_closers : 1u) + (diagnostic->resume_follow != 0) : 0u;
             insert += taken && diagnostic->resume_delete ? diagnostic->resume_closers + diagnostic->resume_terminate : 0u;
             following += taken && diagnostic->resume_follow;
             const uint32_t attributes = taken ? check_prefix_call_attributes(diagnostic) : 0;
@@ -920,6 +929,7 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                                    diagnostic != 0 && taken && !(diagnostic->tail && diagnostic->attribute_operand_end != 0);
                 const uint32_t at = diagnostic != NULL && diagnostic->resume_at != 0 ? diagnostic->resume_at : diagnostic != NULL ? diagnostic->token : count;
                 const uint32_t to = diagnostic != 0 ? check_prefix_resume_begin(diagnostic, at) : count;
+                const bool rejected_enum = check_prefix_rejected_enum_suffix(current, diagnostic);
                 if (taken)
                 {
                     const uint32_t length = to - from;
@@ -927,8 +937,7 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                     memcpy(view->tokens.names + written, current->tokens.names + from, (uint64_t)length * sizeof(uint32_t));
                     parse_copy_sources(view->tokens.sources + written, &current->tokens, from, length);
                     memcpy(view->tokens.flags + written, current->tokens.flags + from, length);
-                    if (diagnostic != NULL && diagnostic->message == PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN && diagnostic->resume_end > at &&
-                        diagnostic->argument >= from && diagnostic->argument < to && current->tokens.kinds[diagnostic->argument] == PARSE_KIND_ENUM)
+                    if (rejected_enum && diagnostic->argument >= from && diagnostic->argument < to)
                     {
                         view->tokens.flags[written + diagnostic->argument - from] |= BUSTER_PARSE_RECOVERED_ENUM_SUFFIX;
                     }
@@ -1053,7 +1062,7 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                                 written += 1;
                             }
                         }
-                        else if (diagnostic->message == PARSE_MESSAGE_EXPECTED_MEMBER_NAME)
+                        else if (diagnostic->message == PARSE_MESSAGE_EXPECTED_MEMBER_NAME && !rejected_enum)
                         {
                             marked_member = at;
                         }
@@ -1071,6 +1080,10 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                                 view->tokens.sources[written] = parse_source_index(&current->tokens, source);
                                 view->tokens.flags[written] = c < closers && kind == PARSE_KIND_R_PAREN && diagnostic->resume_at != 0 ?
                                                                  BUSTER_PARSE_DROPPED_ATTRIBUTE : 0;
+                                if (rejected_enum && diagnostic->message == PARSE_MESSAGE_EXPECTED_MEMBER_NAME)
+                                {
+                                    view->tokens.flags[written] = BUSTER_PARSE_RECOVERED_ENUM_MEMBER;
+                                }
                                 if (diagnostic->resume_operand)
                                 {
                                     check_prefix_missing_operand(&view->tokens, written, diagnostic->message == PARSE_MESSAGE_EXPECTED_IDENTIFIER);
