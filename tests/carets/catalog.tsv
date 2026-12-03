@@ -113,6 +113,10 @@ fixits-conditions-quiet	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equali
 fixits-conditions-no-carets	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -fno-caret-diagnostics	fix-it metadata leaves diagnostics without carets unchanged
 fixits-conditions-carets-again	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -fno-caret-diagnostics -fcaret-diagnostics	reenabling carets restores fix-it lines
 # Condition diagnostics (#1447).
+diagnose-if-disabled-calls	diagnose-if-disabled-calls.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	independent conditions, disabled candidate error and dependent conditions follow call construction order
+diagnose-if-disabled-calls-object	diagnose-if-disabled-calls.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0 -Werror=user-defined-warnings	promoted condition warnings and notes retain order in object mode
+diagnose-if-disabled-calls-suppressed	diagnose-if-disabled-calls.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -Wno-user-defined-warnings	disabled warning group still gives condition errors and keeps independent errors
+diagnose-if-disabled-calls-valid	diagnose-if-disabled-calls.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	an enabled call with an inactive diagnosis emits an object
 diagnose-if-condition-note	diagnose-if-condition-note.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	diagnose_if warning and error notes underline the condition's spelling
 diagnose-if-condition-note-object	diagnose-if-condition-note.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	diagnose_if note ranges survive inheritance and macro expansion in object mode
 diagnose-if-condition-note-promoted	diagnose-if-condition-note.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -Werror	promoted warnings retain the same condition notes
