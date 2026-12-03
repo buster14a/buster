@@ -1701,6 +1701,13 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
             .expected = 65351,
         },
         {
+            .name = "short string macros used after their system header has returned",
+            .header = "#define FMT \"hhd\"\n#define EMPTY \"\"\n#define ESC \"a\\tb\"\n",
+            .big_tail = "#define FMT \"ld\"\n#define WRAP(x) x \"z\"\n",
+            .source = "#include <lazy.h>\n#include <lazy_big.h>\nlong run(long x) { return x + FMT[1] + sizeof(EMPTY) + ESC[1] + sizeof(WRAP(\"a\")); }\n",
+            .expected = 118,
+        },
+        {
             // Macros defined again in a system header (#3743: X11's keysymdef.h has no guard, and the RAD Debugger's
             // units include it twice): lazy.h included twice, a used macro read between (K2, by the #if, so its second
             // line is compared and quietly the same), and in lazy_big.h another body for an unread one (K3) and a

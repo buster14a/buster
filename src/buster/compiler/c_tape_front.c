@@ -3626,7 +3626,7 @@ static uint32_t front_macro_use(TapeFront* F, uint32_t id)
 // nothing in it can be what the front or clang says something of: a name of ASCII letters, digits and underscores, a
 // `(` right after it, parameters that are distinct such names (no `...`), and a body of such names, numbers, white
 // space, spliced lines' ends and the punctuators `()[]{},;+-*<>=!&|^~.:?`. No `#` (a # or ## to check), no `%` (`%:`
-// is one), no `/` but a block comment's that closes on the line (front_lazy_line_end), no quote, no other backslash, no
+// is one), no `/` but a block comment's that closes on the line (front_lazy_line_end), no quote except a final plain string of name bytes, no other backslash, no
 // byte past ASCII, no `$`, no `__VA_`, and a newline at its end. And the name must be no macro yet (a redefinition is
 // compared now) or a lazy one not read yet (whose line the new one replaces unread), and not `defined`. A number that
 // the front doesn't take leaves the unit where the macro is used, and not at all if it isn't: clang says nothing of an
@@ -3677,6 +3677,8 @@ static const uint8_t* front_lazy_comment_end(const uint8_t* at)
     return result;
 }
 
+static const uint8_t* front_name_end(const uint8_t* q);
+
 // Where a lazy macro's line ends, from `p`: its first newline that no backslash splices. NULL where a byte before it
 // is none of front_lazy_bytes, a backslash isn't a newline's, or `__VA_` is: 64 bytes a step. (A text's padding is
 // zeros, which end the scan; the loads past a block read into it.) A block comment that closes on the line is passed
@@ -3710,10 +3712,15 @@ static const uint8_t* front_lazy_line_end(const uint8_t* p)
         const uint64_t stop = bad & first & ~ends;
         if (stop != 0)
         {
-            // The first byte the line can't have, but a comment's `/*`: the scan goes on past the comment, whose `*/`
-            // no splice stands before.
+            // A comment can end before the newline. A final unprefixed string of name bytes is also
+            // safe to read at first use (the predefined printf formats are nearly a hundred such lines).
             const uint8_t* const at = p + _tzcnt_u64(stop);
             const uint8_t* const after = at[0] == '/' && at[1] == '*' ? front_lazy_comment_end(at) : NULL;
+            if (at[0] == '"' && (at[-1] == ' ' || at[-1] == '\t'))
+            {
+                const uint8_t* const close = front_name_end(at + 1);
+                result = close[0] == '"' && close[1] == '\n' ? close + 1 : NULL;
+            }
             scanning = after != NULL;
             p = after;
             spliced = 0;
