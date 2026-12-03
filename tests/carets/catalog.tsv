@@ -278,6 +278,9 @@ attribute-enum-vector-mode-valid	attribute-enum-vector-mode.c	-	-std=gnu23 -DVAL
 attribute-fixed-enum-head-mode	attribute-fixed-enum-head-mode.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fixed enum header modes affect base layout before enumerators and recover rejected modes
 attribute-fixed-enum-head-mode-object	attribute-fixed-enum-head-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	fixed enum vector mode follows Clang warning and error order
 attribute-fixed-enum-head-mode-valid	attribute-fixed-enum-head-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fixed enum modes preserve signedness and publish the base of a forward declaration
+attribute-fixed-enum-tail-mode	attribute-fixed-enum-tail-mode.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fixed enum modes after the list affect layout and diagnostic recovery
+attribute-fixed-enum-tail-mode-object	attribute-fixed-enum-tail-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	fixed enum mode warnings are emitted once and later declarations survive
+attribute-fixed-enum-tail-mode-valid	attribute-fixed-enum-tail-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fixed enum mode distinguishes enumerator conversions and cached layouts
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
 c23-enum-suffix-recovery	c23-enum-suffix-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	enum suffix type-placement errors precede the rejected body and retain independent lookups
 c23-enum-suffix-recovery-object	c23-enum-suffix-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	recovery handles scoped attributes, macro provenance, fixed base introducers and a missing terminator

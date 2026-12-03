@@ -2621,6 +2621,12 @@ struct CheckInputReader
     // Per tag: whether an enum has a fixed underlying type (C23's `enum E : T`), which completes it at its base, and
     // whether its enumerators were listed yet (BUSTER_CHECK_ENUM_*).
     uint8_t* enum_fixed;
+    // The defining name of a fixed enum can be different from the name that first completed its layout.
+    uint32_t* fixed_enum_definitions;
+    // Last constant size or alignment query of each enum. Queries outside a definition don't set its cached layout.
+    uint32_t* enum_layout_query;
+    // The innermost element of an array participating in one of those queries, memoized by type index.
+    TypeId* enum_layout_elements;
     // Per tag: its latest declaration's name, clang's most recent redeclaration, which an enum's mismatch notes (#1447).
     // Unset where nothing declared it again: a reader trusts it only for a name its tag's first declaration declares.
     uint32_t* tag_declared;
@@ -5804,6 +5810,11 @@ static uint32_t check_input_tag_definition_name(const CheckInputReader* reader, 
 {
     const Parser* parser = reader->parser;
     const uint32_t tag = reader->types->types.index[type_index(type)];
+    if (type_kind(reader->types, type) == BUSTER_TYPE_KIND_ENUM && reader->enum_fixed[tag] != BUSTER_CHECK_ENUM_NONE)
+    {
+        const uint32_t definition = reader->fixed_enum_definitions != NULL ? reader->fixed_enum_definitions[tag] : 0;
+        return definition != 0 ? definition - 1 : BUSTER_CHECK_NONE;
+    }
     const uint32_t completion = reader->tag_completions[tag];
     uint32_t result = BUSTER_CHECK_NONE;
     uint32_t i = completion != BUSTER_CHECK_NONE && completion > 0 && completion <= parser->tokens.count ? completion - 1 : 0;
@@ -5970,8 +5981,10 @@ static bool check_input_tag_attributes(CheckInputReader* reader, uint32_t token,
         // (The tag's keyword is its declaration's first token, where some handlers warn.) Its attributes' expressions' names
         // first, which clang's parser looks up (#1447: objc_bridge's second argument).
         valid = check_input_tag_names(reader, own) && check_input_attribute_subjects(reader, own, subjects, 0, token, BUSTER_CHECK_NONE);
-        // Complete before this declaration: a fixed enum's first declaration completes it with its attributes.
-        const bool complete = type_is_complete(reader->types, type) && canonical != declaration;
+        // A fixed enum's layout is complete at its forward declaration. Attributes can still precede its definition.
+        const uint32_t tag = reader->types->types.index[type_index(type)];
+        const bool fixed = kind == BUSTER_TYPE_KIND_ENUM && reader->enum_fixed[tag] != BUSTER_CHECK_ENUM_NONE;
+        const bool complete = (fixed ? reader->enum_fixed[tag] == BUSTER_CHECK_ENUM_LISTED : type_is_complete(reader->types, type)) && canonical != declaration;
         for (uint32_t r = 0; valid && kind == BUSTER_TYPE_KIND_UNION && !complete && r < own->count; r += 1)
         {
             // transparent_union of no definition is ignored with clang's warning, which it gives twice: its handler's,
@@ -6057,20 +6070,22 @@ static const CheckInputAttribute* check_input_enum_mode(const CheckInputAttribut
 
 // On a new fixed enum, mode handlers read the written underlying type before the tag layout is published.
 // Each successful attribute supplies the input type to the next handler, then the body reads the resulting base.
-static bool check_input_fixed_enum_head(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type,
-                                        TypeId* underlying, uint8_t* alignment)
+static bool check_input_fixed_enum_modes(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId type,
+                                         TypeId* underlying, uint8_t* alignment, uint32_t after)
 {
     TypeId installed_base = *underlying;
     bool valid = true;
     for (uint32_t i = 0; valid && attributes != NULL && i < attributes->count; i += 1)
     {
         CheckInputAttribute* attribute = attributes->records + i;
-        if (attribute->kind == CHECK_ATTRIBUTE_MODE && !attribute->ignored && !attribute->subject_ignored &&
+        if ((after == BUSTER_CHECK_NONE || attribute->first > after) &&
+            attribute->kind == CHECK_ATTRIBUTE_MODE && !attribute->ignored && !attribute->subject_ignored &&
             attribute->count_check == BUSTER_CHECK_COUNT_NONE && attribute->deferred == NULL)
         {
             const CheckInputAttributeRecovery recovery = check_input_attribute_recovery(reader, attributes, attribute);
             TypeId installed = 0;
-            const TypeId moded = check_input_attribute_mode_with_warning(reader, attributes, attribute, type, installed_base, &installed, NULL, true);
+            const TypeId moded = check_input_attribute_mode_with_warning(reader, attributes, attribute, type, installed_base, &installed, NULL,
+                                                                         after == BUSTER_CHECK_NONE);
             valid = check_input_attribute_recover(reader, attributes, &recovery, 0, false, moded != 0);
             if (valid && installed != type && installed != 0)
             {
@@ -6098,6 +6113,14 @@ static TypeId check_input_tag_allocate(CheckInputReader* reader, uint8_t kind, u
         reader->tag_completions[tag] = BUSTER_CHECK_NONE;
         // A deferred body's tag can take an index that an earlier body on its lane had.
         reader->enum_fixed[tag] = BUSTER_CHECK_ENUM_NONE;
+        if (reader->fixed_enum_definitions != NULL)
+        {
+            reader->fixed_enum_definitions[tag] = 0;
+        }
+        if (reader->enum_layout_query != NULL)
+        {
+            reader->enum_layout_query[tag] = 0;
+        }
         reader->tag_declared[tag] = declaration;
         if (reader->transparent_unions != NULL)
         {
@@ -6438,6 +6461,17 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
             if (valid && !dropped && tag != 0 && (body || forward))
             {
                 reader->tag_declared[tag] = declaration;
+                if (state == BUSTER_CHECK_ENUM_FIXED && based)
+                {
+                    CheckInputAttributes* attributes = check_input_attributes_at(reader->output, token);
+                    TypeId base = underlying;
+                    uint8_t alignment = attributes != NULL && attributes->alignment_log2 != 0 ? attributes->alignment_log2 : reader->types->tags.alignment_log2[tag];
+                    valid = check_input_fixed_enum_modes(reader, attributes, type, &base, &alignment, BUSTER_CHECK_NONE);
+                    if (valid && base != underlying)
+                    {
+                        type_enum_remode(reader->types, type, base, alignment, false);
+                    }
+                }
             }
         }
         else if (valid)
@@ -6454,7 +6488,7 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
                     CheckInputAttributes* attributes = check_input_attributes_at(reader->output, token);
                     uint8_t alignment = attributes != NULL ? attributes->alignment_log2 : 0;
                     TypeId base = underlying;
-                    valid = check_input_fixed_enum_head(reader, attributes, type, &base, &alignment) &&
+                    valid = check_input_fixed_enum_modes(reader, attributes, type, &base, &alignment, BUSTER_CHECK_NONE) &&
                             type_enum_complete(reader->types, type, base, alignment);
                     reader->output->resource |= !valid && reader->types->last_error == TYPE_ERROR_FULL;
                     reader->tag_completions[tag] = i;
@@ -12240,12 +12274,29 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                 // An enum with a fixed underlying type was complete at its base already, and stays so from there.
                 const uint32_t tag = reader->types->types.index[type_index(frame->type)];
                 reader->tag_completions[tag] = reader->enum_fixed[tag] == BUSTER_CHECK_ENUM_NONE ? i + 1 : reader->tag_completions[tag];
+                if (kind == BUSTER_TYPE_KIND_ENUM && reader->enum_fixed[tag] == BUSTER_CHECK_ENUM_LISTED)
+                {
+                    if (reader->fixed_enum_definitions == NULL)
+                    {
+                        reader->fixed_enum_definitions = BUSTER_ARENA_PUSH_ARRAY(reader->warning_query_arena, uint32_t, reader->types->tags.capacity);
+                        valid = reader->fixed_enum_definitions != NULL;
+                        if (valid)
+                        {
+                            memset(reader->fixed_enum_definitions, 0, (uint64_t)reader->types->tags.capacity * sizeof(*reader->fixed_enum_definitions));
+                        }
+                        reader->output->resource |= !valid;
+                    }
+                    if (valid)
+                    {
+                        reader->fixed_enum_definitions[tag] = reader->tag_declared[tag] + 1;
+                    }
+                }
                 check_input_transparent_union(reader, frame->type, frame->attributes, after);
                 // A C23 redefinition, compared with the record or the enum it redefines (c_check_tag_compatible.c,
                 // c_check_enum_input.c).
-                valid = reader->c23_count == 0 ||
-                        (kind == BUSTER_TYPE_KIND_ENUM ? check_tag_enum_compatible(reader, frame, members) :
-                                                         check_input_tag_compatible(reader, frame->token, frame->type, frame->attributes));
+                valid = valid && (reader->c23_count == 0 ||
+                                  (kind == BUSTER_TYPE_KIND_ENUM ? check_tag_enum_compatible(reader, frame, members) :
+                                                                   check_input_tag_compatible(reader, frame->token, frame->type, frame->attributes)));
             }
             const CheckTagFrame* parent = depth > 1 ? frame - 1 : NULL;
             const uint8_t parent_kind = parent != NULL ? type_kind(reader->types, parent->type) : BUSTER_TYPE_KIND_NONE;
@@ -12287,6 +12338,20 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
         }
         else if (kind == BUSTER_TYPE_KIND_ENUM)
         {
+            const uint32_t tag = reader->types->types.index[type_index(frame->type)];
+            if (reader->enum_layout_query == NULL && frame->close + 1 < end &&
+                reader->enum_fixed[tag] == BUSTER_CHECK_ENUM_FIXED &&
+                check_input_attribute_starts(parser, frame->close + 1, end))
+            {
+                reader->enum_layout_query = BUSTER_ARENA_PUSH_ARRAY(reader->warning_query_arena, uint32_t, reader->types->tags.capacity);
+                valid = reader->enum_layout_query != NULL;
+                reader->output->resource |= !valid;
+                if (!valid)
+                {
+                    break;
+                }
+                memset(reader->enum_layout_query, 0, (uint64_t)reader->types->tags.capacity * sizeof(*reader->enum_layout_query));
+            }
             uint32_t nested = BUSTER_CHECK_NONE;
             valid = check_input_enum_read(reader, frame, members, &member_count, &nested);
             if (valid && nested != BUSTER_CHECK_NONE)

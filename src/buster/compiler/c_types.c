@@ -633,13 +633,15 @@ struct TypeRecordAttributes
 // A change is what a mutating call did: DERIVE a derived type (type_find_or_add's request, normalized already, so that
 // the replay normalizes nothing), TAG a tag (type_tag), DEFINE a record's members (type_record_define), LAYOUT a
 // record's layout and completion (type_finish_record), ENUM an enum's completion (type_enum_complete) and TRANSPARENT a
-// union made transparent. A request that fails changes nothing but last_error, of which a record keeps the last write.
+// union made transparent. ENUM_MODE changes a completed enum's integer type and, if still unobserved, its layout.
+// A request that fails changes nothing but last_error, of which a record keeps the last write.
 #define BUSTER_TYPE_CHANGE_DERIVE 1
 #define BUSTER_TYPE_CHANGE_TAG 2
 #define BUSTER_TYPE_CHANGE_DEFINE 3
 #define BUSTER_TYPE_CHANGE_LAYOUT 4
 #define BUSTER_TYPE_CHANGE_ENUM 5
 #define BUSTER_TYPE_CHANGE_TRANSPARENT 6
+#define BUSTER_TYPE_CHANGE_ENUM_MODE 7
 // The largest mark of a predefined type (TypeChanges.predefined) a replay keeps apart.
 #define BUSTER_TYPE_PREDEFINED_MARKS 32
 
@@ -656,15 +658,15 @@ struct TypeChange
     uint8_t alignment_log2;
     // DERIVE: the request's base; ENUM: the underlying type.
     TypeId base;
-    // DERIVE: the request's extent (a FUNCTION's parameter count).
+    // DERIVE: the request's extent (a FUNCTION's parameter count). ENUM_MODE: the prior size.
     uint64_t extent;
     // A FUNCTION's DERIVE: its first parameter in TypeChanges.parameters. DEFINE: its first member in
-    // TypeChanges.members, and how many.
+    // TypeChanges.members, and how many. ENUM_MODE: the prior integer type and natural alignment.
     uint32_t first;
     uint32_t count;
     // The type made (DERIVE, TAG) or changed (DEFINE, LAYOUT, ENUM, TRANSPARENT), in the recording table's ids.
     TypeId type;
-    // TAG: the tag's name, and its mark (TypeChanges.predefined), 0 for none.
+    // TAG: the tag's name, and its mark (TypeChanges.predefined), 0 for none. ENUM_MODE: the prior explicit alignment.
     uint32_t name;
     uint32_t predefined;
     // TAG, DEFINE, LAYOUT, ENUM and TRANSPARENT: the tag's index in the recording table.
@@ -3852,6 +3854,20 @@ static TypeId type_enum_underlying(bool packed, uint32_t negative_bits, uint32_t
 // The underlying type loses its qualifiers and ALIGNED, as clang's (with a warning, in C23) and its getTypeInfo for an
 // enum do; it may be bool but not a _BitInt or another enum. The enum's size is its underlying type's, and its alignment
 // the aligned attribute's if it has one, which may lower it.
+static void type_enum_layout(TypeTable* table, TypeId enumeration, TypeId integer, uint8_t alignment_log2, bool keep_layout)
+{
+    TypeColumns* types = &table->types;
+    const uint32_t index = type_index(enumeration);
+    types->base[index] = integer;
+    types->code[index] = types->code[type_index(integer)];
+    if (!keep_layout)
+    {
+        types->size[index] = types->size[type_index(integer)];
+        types->alignment_log2[index] = alignment_log2 != 0 ? (uint8_t)(alignment_log2 - 1) : types->alignment_log2[type_index(integer)];
+        table->tags.alignment_log2[types->index[index]] = alignment_log2;
+    }
+}
+
 static bool type_enum_complete(TypeTable* table, TypeId enumeration, TypeId underlying, uint8_t alignment_log2)
 {
     TypeError error = TYPE_ERROR_NONE;
@@ -3872,12 +3888,8 @@ static bool type_enum_complete(TypeTable* table, TypeId enumeration, TypeId unde
         TypeColumns* types = &table->types;
         const uint32_t index = type_index(enumeration);
         const TypeId integer = type_unqualified(type_strip_aligned(table, underlying));
-        types->base[index] = integer;
-        types->code[index] = types->code[type_index(integer)];
-        types->size[index] = types->size[type_index(integer)];
-        types->alignment_log2[index] = alignment_log2 != 0 ? (uint8_t)(alignment_log2 - 1) : types->alignment_log2[type_index(integer)];
+        type_enum_layout(table, enumeration, integer, alignment_log2, false);
         types->flags[index] |= BUSTER_TYPE_FLAG_COMPLETE;
-        table->tags.alignment_log2[types->index[index]] = alignment_log2;
         table->tags.completions += 1;
         table->tags.completion[types->index[index]] = table->tags.completions;
         const TypeChange change = {
@@ -3894,6 +3906,38 @@ static bool type_enum_complete(TypeTable* table, TypeId enumeration, TypeId unde
         type_set_error(table, error);
     }
     return error == TYPE_ERROR_NONE;
+}
+
+// A mode on a completed fixed enum is part of the type history. Layout queries may have cached the original width,
+// even though later operations and enumerators use the new integer type.
+static void type_enum_remode(TypeTable* table, TypeId enumeration, TypeId integer, uint8_t alignment_log2, bool keep_layout)
+{
+    const uint32_t index = type_index(enumeration);
+    const uint32_t tag = table->types.index[index];
+    const TypeChange change = {
+        .operation = BUSTER_TYPE_CHANGE_ENUM_MODE,
+        .flags = keep_layout,
+        .alignment_log2 = alignment_log2,
+        .base = integer,
+        .extent = table->types.size[index],
+        .first = table->types.base[index],
+        .count = table->types.alignment_log2[index],
+        .type = enumeration,
+        .name = table->tags.alignment_log2[tag],
+        .tag = tag,
+    };
+    type_enum_layout(table, enumeration, integer, alignment_log2, keep_layout);
+    type_change_record(table, change, 0, 0, 0, 0);
+}
+
+static __attribute__((unused)) void type_enum_unmode(TypeTable* table, const TypeChange* change)
+{
+    const uint32_t index = type_index(change->type);
+    table->types.base[index] = change->first;
+    table->types.code[index] = table->types.code[type_index(change->first)];
+    table->types.size[index] = change->extent;
+    table->types.alignment_log2[index] = (uint8_t)change->count;
+    table->tags.alignment_log2[change->tag] = (uint8_t)change->name;
 }
 
 // A fixed enum's aligned attribute after its body (#1447), where nothing has asked its layout since its completion at the
@@ -7735,6 +7779,10 @@ static bool type_replay_change(TypeTable* table, TypeReplayPart* part, const Typ
     else if (change->operation == BUSTER_TYPE_CHANGE_ENUM)
     {
         valid = type_enum_complete(table, type_replay_type(part, change->type), type_replay_type(part, change->base), change->alignment_log2);
+    }
+    else if (change->operation == BUSTER_TYPE_CHANGE_ENUM_MODE)
+    {
+        type_enum_remode(table, type_replay_type(part, change->type), type_replay_type(part, change->base), change->alignment_log2, change->flags != 0);
     }
     else if (change->operation == BUSTER_TYPE_CHANGE_TRANSPARENT)
     {
