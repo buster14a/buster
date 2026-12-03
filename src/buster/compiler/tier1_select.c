@@ -107,9 +107,10 @@ typedef enum Tier1SelectRule
     // takes, saving another value live past it there (tier1_emit_cfg_fixed).
     TIER1_RULE_DIVIDE,
     TIER1_RULE_SHIFT,
-    // A signed division or remainder of values[0] by 2^`scale` (`immediate`'s bits as TIER1_RULE_DIVIDE's), rounded
+    // A signed division or remainder of values[0] by ±2^`scale` (`immediate`'s bits as TIER1_RULE_DIVIDE's), rounded
     // toward zero as C's: the dividend plus 2^scale - 1 where it is negative, a bias the scratch register computes from
-    // its sign, shifted right, or for the remainder masked and the bias taken back. An unsigned one is a shift or a mask
+    // its sign, shifted right and negated for a negative divisor (`operation` NEG), or for the remainder masked and
+    // the bias taken back. An unsigned one is a shift or a mask
     // (TIER1_RULE_IMMEDIATE).
     TIER1_RULE_DIVIDE_POWER,
     // A division or remainder of values[0] by the constant `immediate` (the width's bits; tier1_select_reciprocal_divisor
@@ -2837,14 +2838,31 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
         tier1_select_append(&result, biased);
         if ((holes->immediate & 2) != 0)
         {
-            const int32_t mask = (int32_t)((UINT64_C(1) << shift) - 1);
-            const uint16_t form = mask <= 127 ? (width == 8 ? X86_FORM_AND_RM64_IMM8 : X86_FORM_AND_RM32_IMM8) : (width == 8 ? X86_FORM_AND_RM64_IMM32 : X86_FORM_AND_RM32_IMM32);
-            tier1_select_append(&result, (X86Instruction){ .form = form, .rm = destination, .immediate = mask });
+            // Keep the low bits before undoing the bias. A 32-bit write clears the upper half too.
+            if (shift < 32)
+            {
+                const int32_t mask = (int32_t)((UINT32_C(1) << shift) - 1);
+                tier1_select_append(&result, (X86Instruction){ .form = mask <= 127 ? X86_FORM_AND_RM32_IMM8 : X86_FORM_AND_RM32_IMM32, .rm = destination, .immediate = mask });
+            }
+            else if (shift == 32)
+            {
+                tier1_select_append(&result, tier1_select_move(4, destination, destination));
+            }
+            else
+            {
+                const int32_t discard = (int32_t)(bits - shift);
+                tier1_select_append(&result, (X86Instruction){ .form = X86_FORM_SHL_RM64_IMM8, .rm = destination, .immediate = discard });
+                tier1_select_append(&result, (X86Instruction){ .form = X86_FORM_SHR_RM64_IMM8, .rm = destination, .immediate = discard });
+            }
             tier1_select_append(&result, tier1_select_register_record(width == 8 ? X86_FORM_SUB_R64_RM64 : X86_FORM_SUB_R32_RM32, destination, bias));
         }
         else
         {
             tier1_select_append(&result, (X86Instruction){ .form = width == 8 ? X86_FORM_SAR_RM64_IMM8 : X86_FORM_SAR_RM32_IMM8, .rm = destination, .immediate = (int32_t)shift });
+            if (holes->operation == X86_OPERATION_NEG)
+            {
+                tier1_select_append(&result, (X86Instruction){ .form = width == 8 ? X86_FORM_NEG_RM64 : X86_FORM_NEG_RM32, .rm = destination });
+            }
         }
         break;
     }
@@ -8583,20 +8601,19 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         base.intrinsic_cost = 8;
         tier1_select_add_candidate(&candidates, base);
         // By a power of two 2^k: unsigned, a shift right by k or a mask of k bits (a copy and zero for 2^0), and signed,
-        // TIER1_RULE_DIVIDE_POWER's sequence, for a positive divisor (k at most the width's bits less 2).
+        // TIER1_RULE_DIVIDE_POWER's sequence for either sign. Keep -1 on idiv so INT_MIN / -1 still traps.
         const uint32_t bits = width * 8;
         uint64_t divisor = 0;
         const bool constant = tier1_select_constant(function, b, &divisor);
         divisor &= bits < 64 ? (UINT64_C(1) << bits) - 1 : UINT64_MAX;
-        const uint32_t shift = constant ? tier1_select_log2(divisor) : UINT32_MAX;
         const bool is_signed = op == IR_SDIV || op == IR_SREM;
         const bool remainder = op == IR_SREM || op == IR_UREM;
+        const uint64_t magnitude = is_signed ? tier1_select_magnitude(divisor, width) : divisor;
+        const uint32_t shift = constant ? tier1_select_log2(magnitude) : UINT32_MAX;
         Tier1SelectPattern folded = base;
         folded.values[1] = BUSTER_IR_NONE;
         tier1_select_fold(forest, node, b, &folded);
-        const bool unsigned_power = shift < bits && (!is_signed || shift == 0);
-        const bool signed_power = is_signed && shift >= 1 && shift <= bits - 2;
-        const bool mask = (unsigned_power || signed_power) && tier1_select_immediate_fits(width, divisor - 1);
+        const bool unsigned_power = shift < bits && (!is_signed || divisor == 1);
         if (unsigned_power && !remainder && shift == 0)
         {
             folded.rule = TIER1_RULE_COPY;
@@ -8611,7 +8628,7 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             folded.intrinsic_cost = 2;
             tier1_select_add_candidate(&candidates, folded);
         }
-        else if (unsigned_power && mask)
+        else if (unsigned_power && tier1_select_immediate_fits(width, divisor - 1))
         {
             folded.rule = TIER1_RULE_IMMEDIATE;
             folded.operation = X86_OPERATION_AND;
@@ -8619,11 +8636,13 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             folded.intrinsic_cost = 2;
             tier1_select_add_candidate(&candidates, folded);
         }
-        else if (signed_power && (!remainder || mask))
+        else if (is_signed && shift >= 1 && shift < bits)
         {
             folded.rule = TIER1_RULE_DIVIDE_POWER;
             folded.scale = (uint8_t)shift;
-            folded.intrinsic_cost = 5;
+            const bool negate = !remainder && (divisor >> (bits - 1)) != 0;
+            folded.operation = negate ? X86_OPERATION_NEG : X86_OPERATION_NONE;
+            folded.intrinsic_cost = 5 + negate + (remainder && shift > 32);
             tier1_select_add_candidate(&candidates, folded);
         }
         // By any other constant but those div and idiv keep (tier1_select_reciprocal_divisor): its reciprocal. Its cost is
