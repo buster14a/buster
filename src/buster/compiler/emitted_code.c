@@ -441,7 +441,7 @@ static uint32_t emitted_tier0_ocl_rows(const Tier0Code* code, EmissionFrameRow* 
         else
         {
             ocl -= 1;
-            const uint8_t reg = (ocl & 1) != 0 ? X86_REGISTER_RBP : X86_REGISTER_R14;
+            const uint8_t reg = (ocl & 1) != 0 ? X86_REGISTER_RBP : code->ocl_cfa_register;
             rows[at - 1] = (EmissionFrameRow){
                 .offset = boundary,
                 .value = error_code ? 24 : 16,

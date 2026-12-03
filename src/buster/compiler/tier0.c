@@ -997,9 +997,10 @@ struct Tier0Code
     uint32_t asm_label_count;
     uint32_t* tail_records;
     uint32_t tail_count;
-    // Two ordered instruction boundaries per AVX-512 OpenCL call that switches its CFA from rbp to r14 and back.
+    // Two ordered instruction boundaries per AVX-512 OpenCL call that temporarily changes the CFA register.
     uint32_t* ocl_cfa_boundaries;
     uint32_t ocl_cfa_count;
+    uint8_t ocl_cfa_register;
     uint32_t deferred;
     uint32_t deep;
     uint32_t frame_saved;
@@ -1962,6 +1963,12 @@ static bool tier0_tail_call_valid(const Tier0Function* function, uint32_t c)
 static bool tier0_call_avx512_ocl(const Tier0Function* function, uint32_t call)
 {
     return __builtin_expect(function->call_avx512_ocl != 0, 0) && function->call_avx512_ocl[call] != 0;
+}
+
+// The AVX-512 OpenCL convention keeps rbx and r14. Leave r14 available for a Swift async context argument.
+static uint8_t tier0_ocl_cfa_register(const Tier0Function* function)
+{
+    return (function->context_call_registers & (1u << X86_REGISTER_R14)) != 0 ? X86_REGISTER_RBX : X86_REGISTER_R14;
 }
 
 // Call `c`'s locations and its aggregates' metadata (argument_sizes and call_result_objects), so that no emitter reads or
@@ -4993,11 +5000,11 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
     }
     frame->saved |= frame->based ? 1u << BUSTER_TIER0_SAVED_R15 : 0;
     // The unwinder needs the incoming values even if the body otherwise leaves the registers alone. With a frame
-    // pointer, rbp already has a push, and r14 holds the CFA base while the callee can clobber rbp.
+    // pointer, rbp already has a push, and the CFA moves to a register the callee keeps.
     if (__builtin_expect(function->call_avx512_ocl != 0, 0))
     {
         const uint32_t changed = (1u << X86_REGISTER_R12) | (1u << X86_REGISTER_R13) |
-                                 (1u << (frame->pointer ? X86_REGISTER_R14 : X86_REGISTER_RBP));
+                                 (1u << (frame->pointer ? tier0_ocl_cfa_register(function) : X86_REGISTER_RBP));
         for (uint32_t c = 0; c < BUSTER_TIER0_CALLEE_SAVED; c += 1)
         {
             frame->saved |= (changed & (1u << tier0_callee_saved[c])) != 0 ? 1u << c : 0;
@@ -7198,26 +7205,27 @@ static bool tier0_call_zeroes_upper(const Tier0Function* function, uint32_t call
 
 static void tier0_emit_callee(const Tier0Function* function, uint32_t call, Tier0Writer* writer);
 
-// r14 keeps the frame pointer while the callee owns rbp, so the CFA and the incoming registers remain unwindable.
+// Keep the frame pointer while the callee owns rbp, so the CFA and the incoming registers remain unwindable.
 // Unlike outgoing arguments, these frame spills also survive dynamic stack allocations and returns_twice reentry.
 static __attribute__((noinline)) void tier0_emit_ocl_callee(const Tier0Function* function, const Tier0Frame* frame, uint32_t call, Tier0Writer* writer)
 {
     const uint32_t slot = frame->ocl_per_call ? function->call_avx512_ocl[call] - 1 : 0;
     const uint32_t offset = frame->ocl_area + BUSTER_TIER0_OCL_SAVE_BYTES * slot;
-    const uint8_t saved[] = { X86_REGISTER_R12, X86_REGISTER_R13, frame->pointer ? X86_REGISTER_R14 : X86_REGISTER_RBP };
+    const uint8_t cfa = frame->pointer ? tier0_ocl_cfa_register(function) : X86_REGISTER_RBP;
+    const uint8_t saved[] = { X86_REGISTER_R12, X86_REGISTER_R13, cfa };
     for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(saved); r += 1)
     {
         tier0_spill(writer, frame, saved[r], offset + 8 * r, false);
     }
     if (frame->pointer)
     {
-        tier0_move(writer, X86_REGISTER_R14, X86_REGISTER_RBP);
+        tier0_move(writer, cfa, X86_REGISTER_RBP);
         writer->ocl_cfa_boundaries[writer->ocl_cfa_count++] = writer->count;
     }
     tier0_emit_callee(function, call, writer);
     if (frame->pointer)
     {
-        tier0_move(writer, X86_REGISTER_RBP, X86_REGISTER_R14);
+        tier0_move(writer, X86_REGISTER_RBP, cfa);
         writer->ocl_cfa_boundaries[writer->ocl_cfa_count++] = writer->count;
     }
     for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(saved); r += 1)
@@ -12044,6 +12052,7 @@ static inline __attribute__((always_inline)) void tier0_job_measure(Tier0Job* jo
         }
         if (error == TIER0_OK && counts.ocl_cfa_count != 0)
         {
+            code->ocl_cfa_register = tier0_ocl_cfa_register(function);
             code->ocl_cfa_boundaries = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, counts.ocl_cfa_count);
             error = code->ocl_cfa_boundaries != 0 ? TIER0_OK : TIER0_ERROR_MEMORY;
         }

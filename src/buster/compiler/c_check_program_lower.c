@@ -1186,14 +1186,52 @@ static bool check_lower_has_context(const TypeTable* types, TypeId type, uint32_
     return context;
 }
 
+// Intel OpenCL tries its four integer registers before delegating a pointer to the System V assignments. Only that
+// delegation sees swift_async_context and can reserve r14. With these scalar signatures, the remaining arguments
+// use the System V plan. Narrow integer stack arguments and aggregate coercions have their own OpenCL layout.
+static bool check_lower_ocl_context_signature(const TypeTable* types, TypeId type, uint32_t* fixed)
+{
+    const uint8_t flags = types->types.flags[type_index(type)];
+    const TypeId result = type_return(types, type);
+    uint32_t count = 0;
+    const TypeId* parameters = type_parameters(types, type, &count);
+    *fixed = UINT32_MAX;
+    bool supported = (flags & (BUSTER_TYPE_FLAG_PROTOTYPE | BUSTER_TYPE_FLAG_VARIADIC)) == BUSTER_TYPE_FLAG_PROTOTYPE &&
+                     (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result));
+    uint32_t general = 0;
+    for (uint32_t p = 0; supported && p < count; p += 1)
+    {
+        const TypeId parameter = type_unqualified(type_strip_aligned(types, parameters[p]));
+        const TypeParameterABI attribute = type_parameter_abi(types, type, p);
+        if (general >= 4 && *fixed == UINT32_MAX && attribute == TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT)
+        {
+            *fixed = p;
+        }
+        else if (parameter != BUSTER_TYPE_FLOAT && parameter != BUSTER_TYPE_DOUBLE)
+        {
+            supported = (general < 4 || type_size(types, parameter) == BUSTER_ABI_SLOT_BYTES);
+            general += 1;
+        }
+        supported &= check_lower_swift_scalar(types, parameter);
+    }
+    return supported;
+}
+
 // The first parameter for each fixed context register takes it. Further parameters with that attribute go in
 // ordinary locations. The void placeholder consumes neither a register nor a slot in the ordinary assignment.
 static __attribute__((noinline)) uint16_t check_lower_place_contexts(CheckLowerAbi* abi, const TypeTable* types, TypeId type, uint32_t first, uint32_t count)
 {
     uint16_t registers = 0;
+    uint32_t ocl_fixed = UINT32_MAX;
+    const bool ocl = type_function_convention(types, type) == TYPE_FUNCTION_ABI_INTEL_OCL;
+    if (ocl)
+    {
+        (void)check_lower_ocl_context_signature(types, type, &ocl_fixed);
+    }
     for (uint32_t p = 0; p < count; p += 1)
     {
-        const uint8_t reg = check_lower_context_register(type_parameter_abi(types, type, p));
+        const uint8_t reg = ocl ? (p == ocl_fixed ? BUSTER_ABI_R14 : BUSTER_ABI_REGISTER_NONE) :
+                                  check_lower_context_register(type_parameter_abi(types, type, p));
         if (reg != BUSTER_ABI_REGISTER_NONE && (registers & (1u << reg)) == 0)
         {
             registers |= (uint16_t)(1u << reg);
@@ -1250,6 +1288,15 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
             break;
         case TYPE_FUNCTION_ABI_SWIFT_ASYNC: result = "functions of the swiftasynccall calling convention"; break;
         case TYPE_FUNCTION_ABI_INTEL_OCL:
+            if (type_function_has_parameter_abis(types, function))
+            {
+                uint32_t fixed = 0;
+                if (!check_lower_ocl_context_signature(types, function, &fixed))
+                {
+                    result = "non-scalar or narrow-stack intel_ocl_bicc signatures with swift_async_context";
+                }
+            }
+            break;
         case TYPE_FUNCTION_ABI_PRESERVE_MOST:
         case TYPE_FUNCTION_ABI_PRESERVE_ALL:
         case TYPE_FUNCTION_ABI_NO_CALLER_SAVED:
