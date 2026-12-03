@@ -817,6 +817,8 @@ struct CheckLowerWriter
     // noreturn_count of them: a body's few, which its end makes the function's column.
     uint32_t* noreturn_calls;
     uint32_t noreturn_count;
+    uint32_t* avx512_ocl_calls;
+    uint32_t avx512_ocl_count;
     // Tail calls (#147's musttail): whether the function has one, which its TAIL_CALL entries' rows then say
     // (Tier0Function.call_tails); and the call node a musttail return lowers now (check_lower_tail_return), which
     // check_lower_call_body makes a TAIL_CALL.
@@ -1165,7 +1167,7 @@ static void check_lower_unsupported(CheckLowerWriter* writer, const char* featur
 // for a definition's type and a call's callee's. intel_ocl_bicc (#1447) is the last three's kind on x86-64 Linux: clang's
 // X86_64ABIInfo classifies its arguments and result as System V's, and LLVM's CC_X86_64_Intel_OCL_BI gives its vectors
 // the registers System V's would (xmm0 to xmm3 first, then what CC_X86_64_C gives); its callee keeps more registers
-// (check_lower_preserve), but with AVX-512 fewer general ones too, which check_lower_convention_call refuses. swiftcall
+// (check_lower_preserve), but with AVX-512 fewer general ones too (check_lower_call_ocl). swiftcall
 // and swiftasynccall are refused: Swift's own lowering of aggregates (a struct of up to four registers in them, not in
 // memory), swifterror's register (r12, which the callee writes the error into and the caller stores back) and
 // swifttailcc's callee-popped frame (swiftasynccall's) are no frame or location Tier 0 has.
@@ -1199,18 +1201,15 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
     return result;
 }
 
-// A call's callee's convention that the backend doesn't compile (check_lower_convention), on the caller's instruction set
-// `target`: with AVX-512F, intel_ocl_bicc's callee keeps rbx, rsi, r14 and r15 of the general registers alone (LLVM's
-// CSR_64_Intel_OCL_BI_AVX512), and Tier 0's frame keeps rbp, r12 and r13 across a call.
-static const char* check_lower_convention_call(const TypeTable* types, TypeId function, uint64_t target)
+// AVX-512 intel_ocl_bicc can clobber rbp, r12 and r13 (LLVM's CSR_64_Intel_OCL_BI_AVX512).
+// no_caller_saved_registers has its own ABI kind and keeps them even when paired with intel_ocl_bicc.
+static void check_lower_call_ocl(CheckLowerWriter* writer, uint32_t call, TypeId type)
 {
-    const char* result = check_lower_convention(types, function);
-    // (One with no_caller_saved_registers keeps every register, #1447: its abi_kind is the bit's, which this isn't.)
-    if (result == NULL && type_function_abi_kind(types, function) == TYPE_FUNCTION_ABI_INTEL_OCL && (target & BUSTER_X86_FEATURE(AVX512F)) != 0)
+    if ((writer->target.features & BUSTER_X86_FEATURE(AVX512F)) != 0 &&
+        type_function_abi_kind(writer->program->types, type) == TYPE_FUNCTION_ABI_INTEL_OCL)
     {
-        result = "calls of intel_ocl_bicc functions on an AVX-512 target, whose callees don't keep rbp, r12 and r13";
+        writer->avx512_ocl_calls[writer->avx512_ocl_count++] = call;
     }
-    return result;
 }
 
 // The registers a definition of `function`'s type keeps for its caller past System V's callee-saved ones (#147,
@@ -7468,7 +7467,7 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     CheckLowerAbi* abi = writer->abi;
     // What the parameters' and the arguments' types need that isn't lowered, the first one's (a struct or a union passes
     // its address, and its bytes go where abi_assign puts them), after the callee's calling convention.
-    const char* passed = check_lower_convention_call(types, type, writer->target.features);
+    const char* passed = check_lower_convention(types, type);
     // A plain call: a source call whose parameters and arguments are all plain scalars (check_lower_plain_scalar), none a
     // transparent union's, and whose result is one or void, which passes every check below and records its arguments by
     // their packed classes and facts alone, but in the source rows' lowering (#1048: 0.05 ms of sqlite3.c's lowering on
@@ -7544,6 +7543,7 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
         if (!builtin)
         {
             check_lower_call_noreturn(writer, call, type, flags, direct ? value.object : 0);
+            check_lower_call_ocl(writer, call, type);
         }
         writer->call_result_objects[call] = !object_result ? 0 : object == BUSTER_CHECK_LOWER_HIDDEN ? BUSTER_TIER0_RESULT_HIDDEN : object + 1;
         // Tier 1 returns a forwarded result into an object of its own and copies it (ir_lower): past the inline copy's
@@ -11049,6 +11049,7 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
             writer->call_counts[call] = arguments;
             writer->call_variadic[call] = variadic;
             writer->call_result_objects[call] = object != BUSTER_CHECK_NONE ? object + 1 : 0;
+            check_lower_call_ocl(writer, call, function);
             abi->first[abi->count] = abi->argument_count;
             abi->results[abi->count] = result;
             abi->counts[abi->count] = arguments;
@@ -21465,6 +21466,7 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
     BUSTER_CHECK_LOWER_COLUMN(argument_sizes, uint32_t, argument_capacity);
     BUSTER_CHECK_LOWER_COLUMN(call_result_objects, uint32_t, abi_capacity);
     BUSTER_CHECK_LOWER_COLUMN(noreturn_calls, uint32_t, abi_capacity);
+    BUSTER_CHECK_LOWER_COLUMN(avx512_ocl_calls, uint32_t, abi_capacity);
     BUSTER_CHECK_LOWER_COLUMN(varargs, CBuiltinVaLowerCall, (uint64_t)program->stream->varargs_count + 1);
     BUSTER_CHECK_LOWER_COLUMN(builtins, CBuiltinLowerCall, (uint64_t)shared->builtin_count + 1);
     BUSTER_CHECK_LOWER_COLUMN(builtin_operands, CheckLowerBuiltinOperands, (uint64_t)shared->integer_builtin_count + 1);
@@ -21577,6 +21579,7 @@ static bool check_lower_fit_calls(CheckLowerWriter* writer, uint64_t calls, uint
         BUSTER_CHECK_LOWER_GROW(writer->call_variadic, uint8_t);
         BUSTER_CHECK_LOWER_GROW(writer->call_result_objects, uint32_t);
         BUSTER_CHECK_LOWER_GROW(writer->noreturn_calls, uint32_t);
+        BUSTER_CHECK_LOWER_GROW(writer->avx512_ocl_calls, uint32_t);
 #undef BUSTER_CHECK_LOWER_GROW
         abi->capacity = valid ? (uint32_t)grown : abi->capacity;
     }
@@ -21657,7 +21660,7 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
     uint32_t parameters = 0;
     const TypeId* parameter_types = function != 0 ? type_parameters(types, function, &parameters) : NULL;
     const bool variadic = (flags & BUSTER_TYPE_FLAG_VARIADIC) != 0 || (flags & BUSTER_TYPE_FLAG_PROTOTYPE) == 0;
-    const char* passed = function != 0 ? check_lower_convention_call(types, function, writer->target.features) : NULL;
+    const char* passed = function != 0 ? check_lower_convention(types, function) : NULL;
     const SymbolId symbol = object != 0 && object < program->object_count ? program->object_symbols[object] : 0;
     if (function == 0 || (object != 0 && symbol == 0))
     {
@@ -21682,6 +21685,7 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
         writer->call_variadic[call] = variadic;
         writer->call_result_objects[call] = 0;
         check_lower_call_noreturn(writer, call, function, flags, object);
+        check_lower_call_ocl(writer, call, function);
         abi->first[abi->count] = abi->argument_count;
         abi->results[abi->count] = result;
         abi->counts[abi->count] = count;
@@ -22011,6 +22015,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->local_count = 0;
         writer->call_count = 0;
         writer->noreturn_count = 0;
+        writer->avx512_ocl_count = 0;
         writer->argument_count = 0;
         writer->builtin_count = 0;
         writer->atomic_count = 0;
@@ -22617,6 +22622,23 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                     noreturn[writer->noreturn_calls[k]] = 1;
                 }
                 function->call_noreturn = noreturn;
+            }
+            else
+            {
+                check_lower_fail(writer, CHECK_PROGRAM_RESOURCE);
+            }
+        }
+        if (writer->avx512_ocl_count != 0 && status->status == CHECK_PROGRAM_OK)
+        {
+            uint8_t* calls = BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, writer->call_count);
+            if (calls != NULL)
+            {
+                memset(calls, 0, writer->call_count);
+                for (uint32_t k = 0; k < writer->avx512_ocl_count; k += 1)
+                {
+                    calls[writer->avx512_ocl_calls[k]] = 1;
+                }
+                function->call_avx512_ocl = calls;
             }
             else
             {

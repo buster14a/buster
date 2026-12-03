@@ -3283,10 +3283,11 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
         // The IR carries named labels and scalar results. Leaving the function still requires Tier 0.
         leaves |= input->asm_bodies[k].leaves;
     }
-    if (check.error == IR_OK && (input->unwind_init || input->returns_twice || tier0_preserving(input) || input->realign_stack || leaves))
+    if (check.error == IR_OK && (input->unwind_init || input->returns_twice || tier0_preserving(input) || input->realign_stack || input->call_avx512_ocl != 0 || leaves))
     {
         // An asm body that returns from its function (#1839, Tier0AsmBody.leaves), whose function keeps no local and no
         // value in a callee-saved register, as __builtin_setjmp's keeps none, is Tier 0's too.
+        // Tier 1's call frames also require System V's callee-saved registers (Tier0Function.call_avx512_ocl).
         // __builtin_unwind_init's frame, which saves every callee-saved register (Tier0Function.unwind_init),
         // __builtin_setjmp's, which keeps nothing in one (Tier0Function.returns_twice), a preserving function's, which
         // keeps registers for its caller past them (#147, Tier0Function.preserve_general), and a force_align_arg_pointer

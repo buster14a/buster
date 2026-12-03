@@ -10,8 +10,180 @@
 // the first six, directly and through a pointer, where clang compiles every one of them; a definition of a preserve_most,
 // preserve_all or intel_ocl_bicc function must compile, and so must a call of one, which keeps whatever a System V caller
 // expects, and run: the callees built by clang, the callers by each path, values live across the calls, as clang's build
-// of both runs; and an intel_ocl_bicc call on an AVX-512 target, whose callee keeps fewer general registers, is refused. The preserving frames
-// themselves are check_test_driver_preserving_frames'. Include after c_check_common_driver_test.c.
+// of both runs. The preserving frames are check_test_driver_preserving_frames'. Include after c_check_common_driver_test.c.
+
+// A Clang callee actually clobbers rbp, r12 and r13. Check the original register values both in a backtrace through the
+// caller and when it returns. Cover direct and indirect calls, stack arguments, dynamic realignment and deep entries.
+static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const char callers[] =
+        "typedef long __attribute__((intel_ocl_bicc)) Ocl(long, long, long, long, long, long, long, long);\n"
+        "extern Ocl foreign;\n"
+        "extern long __attribute__((intel_ocl_bicc, no_caller_saved_registers)) all_regs(long);\n"
+        "long direct(Ocl *unused, long n) {\n"
+        "    (void)unused;\n"
+        "    return foreign(n, n+1, n+2, n+3, n+4, n+5, n+6, n+7) + n;\n"
+        "}\n"
+        "long indirect(Ocl *f, long n) {\n"
+        "    _Alignas(64) volatile long aligned = 19;\n"
+        "    volatile long buffer[n];\n"
+        "    buffer[n-1] = 23;\n"
+        "    return n + f(n, 2, 3, 4, 5, 6, 7, 8) * (buffer[n-1] + aligned) + foreign(1, 2, 3, 4, 5, 6, 7, 8);\n"
+        "}\n"
+        "long deep(Ocl *f, long n) {\n"
+        "    return n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+\n"
+        "        f(n,2,3,4,5,6,7,8))))))))))))))));\n"
+        "}\n"
+        "long no_clobbers(long n) { return all_regs(n) + n; }\n"
+        "extern int __attribute__((intel_ocl_bicc)) dump_print(const char *, ...);\n"
+        "struct Empty { };\n"
+        "long dump(Ocl *unused, long n) {\n"
+        "    (void)unused;\n"
+        "    struct Empty x;\n"
+        "    __builtin_dump_struct(&x, dump_print);\n"
+        "    return n + 1;\n"
+        "}\n";
+    static const char callee[] =
+        "#include <stdint.h>\n"
+        "#include <stdio.h>\n"
+        "#include <unwind.h>\n"
+        "typedef long __attribute__((intel_ocl_bicc)) Ocl(long, long, long, long, long, long, long, long);\n"
+        "typedef long Sysv(Ocl *, long);\n"
+        "extern Sysv direct, indirect, deep, dump;\n"
+        "extern long no_clobbers(long);\n"
+        "extern long probe(Sysv *, Ocl *, long);\n"
+        "extern char probe_end[];\n"
+        "static int reached;\n"
+        "static _Unwind_Reason_Code visit(struct _Unwind_Context *context, void *unused) {\n"
+        "    (void)unused;\n"
+        "    uintptr_t pc = _Unwind_GetIP(context);\n"
+        "    if (pc > (uintptr_t)probe && pc < (uintptr_t)probe_end) {\n"
+        "        reached += _Unwind_GetGR(context, 6) == 51 && _Unwind_GetGR(context, 12) == 52 &&\n"
+        "                   _Unwind_GetGR(context, 13) == 53 && _Unwind_GetGR(context, 14) == 54;\n"
+        "    }\n"
+        "    return _URC_NO_REASON;\n"
+        "}\n"
+        "long __attribute__((intel_ocl_bicc)) foreign(long a, long b, long c, long d, long e, long f, long g, long h) {\n"
+        "    __asm__ volatile (\"mov $7, %%rbp; mov $8, %%r12; mov $9, %%r13\" ::: \"rbp\", \"r12\", \"r13\");\n"
+        "    _Unwind_Backtrace(visit, 0);\n"
+        "    return a + 2*b + 3*c + 5*d + 7*e + 11*f + 13*g + 17*h;\n"
+        "}\n"
+        "long __attribute__((intel_ocl_bicc, no_caller_saved_registers)) all_regs(long n) { return 3*n; }\n"
+        "int __attribute__((intel_ocl_bicc)) dump_print(const char *format, ...) {\n"
+        "    (void)format;\n"
+        "    __asm__ volatile (\"mov $7, %%rbp; mov $8, %%r12; mov $9, %%r13\" ::: \"rbp\", \"r12\", \"r13\");\n"
+        "    _Unwind_Backtrace(visit, 0);\n"
+        "    return 0;\n"
+        "}\n"
+        "__asm__(\n"
+        "    \".text\\n.globl probe\\n.type probe,@function\\nprobe:\\n.cfi_startproc\\n\"\n"
+        "    \"push %rbp\\n.cfi_adjust_cfa_offset 8\\n.cfi_offset %rbp,-16\\n\"\n"
+        "    \"push %r12\\n.cfi_adjust_cfa_offset 8\\n.cfi_offset %r12,-24\\n\"\n"
+        "    \"push %r13\\n.cfi_adjust_cfa_offset 8\\n.cfi_offset %r13,-32\\n\"\n"
+        "    \"push %r14\\n.cfi_adjust_cfa_offset 8\\n.cfi_offset %r14,-40\\n\"\n"
+        "    \"sub $8,%rsp\\n.cfi_adjust_cfa_offset 8\\n\"\n"
+        "    \"mov %rdi,%rax\\nmov %rsi,%rdi\\nmov %rdx,%rsi\\n\"\n"
+        "    \"mov $51,%rbp\\nmov $52,%r12\\nmov $53,%r13\\nmov $54,%r14\\ncall *%rax\\n\"\n"
+        "    \"cmp $51,%rbp\\njne 1f\\ncmp $52,%r12\\njne 1f\\ncmp $53,%r13\\njne 1f\\ncmp $54,%r14\\nje 2f\\n1: mov $-1,%rax\\n\"\n"
+        "    \"2: add $8,%rsp\\n.cfi_adjust_cfa_offset -8\\n\"\n"
+        "    \"pop %r14\\n.cfi_adjust_cfa_offset -8\\n.cfi_restore %r14\\n\"\n"
+        "    \"pop %r13\\n.cfi_adjust_cfa_offset -8\\n.cfi_restore %r13\\n\"\n"
+        "    \"pop %r12\\n.cfi_adjust_cfa_offset -8\\n.cfi_restore %r12\\n\"\n"
+        "    \"pop %rbp\\n.cfi_adjust_cfa_offset -8\\n.cfi_restore %rbp\\n\"\n"
+        "    \"ret\\n.cfi_endproc\\n.size probe,.-probe\\n.globl probe_end\\nprobe_end:\\n\");\n"
+        "int main(void) {\n"
+        "    long a = probe(direct, foreign, 9);\n"
+        "    long b = probe(indirect, foreign, 3);\n"
+        "    long c = probe(deep, foreign, 7);\n"
+        "    long d = no_clobbers(11);\n"
+        "    long e = probe(dump, foreign, 12);\n"
+        "    printf(\"%ld %ld %ld %ld %ld %d\\n\", a, b, c, d, e, reached);\n"
+        "    return a < 0 || b < 0 || c < 0 || d != 44 || e != 13 || reached != 7;\n"
+        "}\n";
+    static const char wrong_type[] = "void __attribute__((intel_ocl_bicc)) f(void);\nvoid (*p)(void) = f;\n";
+    char source[512];
+    char foreign[512];
+    char foreign_object[512];
+    char object[512];
+    char linked[512];
+    snprintf(source, sizeof(source), "%s/ocl-avx512-callers.c", directory);
+    snprintf(foreign, sizeof(foreign), "%s/ocl-avx512-callee.c", directory);
+    snprintf(foreign_object, sizeof(foreign_object), "%s/ocl-avx512-callee.o", directory);
+    snprintf(object, sizeof(object), "%s/ocl-avx512-caller.o", directory);
+    snprintf(linked, sizeof(linked), "%s/ocl-avx512-run", directory);
+    const bool written = parse_test_write(source, callers, sizeof(callers) - 1) && parse_test_write(foreign, callee, sizeof(callee) - 1);
+    check_test_expect(test, written, "AVX-512 OpenCL calls: fixtures written");
+    const bool run = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512dq") &&
+                     __builtin_cpu_supports("avx512vl");
+    char* build_callee[] = { (char*)clang, "-std=gnu17", "-O2", "-fomit-frame-pointer", "-march=x86-64-v4", "-c", foreign, "-o", foreign_object, NULL };
+    char* reference[] = { (char*)clang, "-std=gnu17", "-Wall", "-O2", "-g", "-fomit-frame-pointer", "-march=x86-64-v4", "-c", source, "-o", object, NULL };
+    char* link[] = { (char*)clang, object, foreign_object, "-o", linked, NULL };
+    char* reference_text = NULL;
+    const int reference_status = written ? check_test_driver_spawn(reference, &reference_text) : -1;
+    check_test_expect(test, reference_status == 0, "AVX-512 OpenCL calls: pinned Clang compiles the callers");
+    char* text = NULL;
+    const bool callee_built = written && check_test_driver_spawn(build_callee, &text) == 0;
+    check_test_expect(test, callee_built, "AVX-512 OpenCL calls: pinned Clang compiles the clobbering callee");
+    free(text);
+    text = NULL;
+    char expected[128] = { 0 };
+    if (run)
+    {
+        const bool built = callee_built && reference_status == 0 && check_test_driver_spawn(link, &text) == 0;
+        free(text);
+        check_test_expect(test, built && check_test_driver_capture(linked, expected, sizeof(expected)), "AVX-512 OpenCL calls: pinned Clang's build recovers the registers");
+    }
+    for (uint32_t p = 0; written && p < 2; p += 1)
+    {
+        for (uint32_t f = 0; f < 2; f += 1)
+        {
+            char* arguments[] = { (char*)executable, "--verify", "-std=gnu17", "-Wall", "-g", "-march=x86-64-v4",
+                                  f == 0 ? "-fomit-frame-pointer" : "-fno-omit-frame-pointer", "-c", source,
+                                  "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+            const int status = check_test_driver_spawn(arguments, &text);
+            char description[1024];
+            snprintf(description, sizeof(description), "AVX-512 OpenCL calls: %s path, with%s frame pointers, matches Clang diagnostics (%d: %s)",
+                     p == 1 ? "scalar" : "vector", f == 0 ? "out" : "", status, text != NULL ? text : "");
+            check_test_expect(test, status == 0 && reference_status == 0 && text != NULL && reference_text != NULL && strcmp(text, reference_text) == 0, description);
+            free(text);
+            text = NULL;
+            if (run)
+            {
+                const bool built = status == 0 && callee_built && check_test_driver_spawn(link, &text) == 0;
+                free(text);
+                char ran[128] = { 0 };
+                const bool running = built && check_test_driver_capture(linked, ran, sizeof(ran));
+                snprintf(description, sizeof(description), "AVX-512 OpenCL calls: %s path, with%s frame pointers, matches Clang execution (%s)",
+                         p == 1 ? "scalar" : "vector", f == 0 ? "out" : "", running ? ran : "failed");
+                check_test_expect(test, running && strcmp(ran, expected) == 0, description);
+            }
+        }
+    }
+    free(reference_text);
+    if (parse_test_write(source, wrong_type, sizeof(wrong_type) - 1))
+    {
+        char* wrong_reference[] = { (char*)clang, "-std=gnu17", "-Wall", "-march=x86-64-v4", "-fsyntax-only", source, NULL };
+        const int rejected = check_test_driver_spawn(wrong_reference, &reference_text);
+        for (uint32_t p = 0; p < 2; p += 1)
+        {
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-Wall", "-march=x86-64-v4", "-fsyntax-only", source, p == 1 ? "--scalar" : NULL, NULL };
+            const int status = check_test_driver_spawn(arguments, &text);
+            check_test_expect(test, rejected == 1 && status == 1 && text != NULL && reference_text != NULL && strcmp(text, reference_text) == 0,
+                              "AVX-512 OpenCL calls: an incompatible pointer conversion still gives the full Clang diagnostic");
+            free(text);
+        }
+        free(reference_text);
+    }
+    else
+    {
+        check_test_expect(test, false, "AVX-512 OpenCL calls: incompatible pointer fixture written");
+    }
+    unlink(source);
+    unlink(foreign);
+    unlink(foreign_object);
+    unlink(object);
+    unlink(linked);
+}
 
 static void check_test_driver_conventions(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
@@ -142,24 +314,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
             free(text);
         }
     }
-    // An intel_ocl_bicc call on an AVX-512 target, whose callee keeps rbx, rsi, r14 and r15 of the general registers alone
-    // (LLVM's CSR_64_Intel_OCL_BI_AVX512), is refused by name, where clang compiles it (#1447).
-    static const char wide_call[] = "int __attribute__((intel_ocl_bicc)) f(int x);\nint g(int n) { return f(n) + n; }\n";
-    const bool wide_written = parse_test_write(path, wide_call, sizeof(wide_call) - 1);
-    char* reference_call[] = { (char*)clang, "-std=gnu17", "-O0", "-march=x86-64-v4", "-c", path, "-o", object, NULL };
-    const int wide_clang = wide_written ? check_test_driver_spawn(reference_call, &text) : -1;
-    free(text);
-    for (uint32_t p = 0; wide_written && p < 2; p += 1)
-    {
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-march=x86-64-v4", "-c", path, "-o", object, p == 1 ? "--scalar" : NULL, NULL };
-        const int status = check_test_driver_spawn(arguments, &text);
-        char description[1024];
-        snprintf(description, sizeof(description), "conventions: an intel_ocl_bicc call on an AVX-512 target by the %s path is refused by name (status %d, clang %d: %s)",
-                 p == 1 ? "scalar" : "vector", status, wide_clang, text != NULL ? text : "");
-        check_test_expect(test, wide_clang == 0 && status == 1 && text != NULL &&
-                                    strstr(text, "unsupported: calls of intel_ocl_bicc functions on an AVX-512 target") != NULL, description);
-        free(text);
-    }
+    check_test_driver_ocl_avx512(test, clang, executable, directory);
     // A call of a type no convention takes (a vector of long doubles) in a part of 256, 271 and 512 arguments and results,
     // its argument the part's second (the function's parameter is the first): the lowering checks the part's types 16 at a
     // time, and a lane mask from a remaining count past 255 must keep every lane (#3394's review).
