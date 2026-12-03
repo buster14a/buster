@@ -106,9 +106,10 @@ static bool unwind_tier0_offset(const Tier0Code* code, const uint32_t* final_off
 // Whether a function's last record ends it: the epilogue's ret, or for a frameless function (no push, reservation or
 // frame pointer: the CFA rsp + 8 throughout) a ud2, which never returns, as the terminal builtins' helper is
 // (c_builtin_terminal_helpers.c, __builtin_trap's and __builtin_unreachable's, #523).
-static bool unwind_tier0_end(const X86Instruction* record, bool frameless)
+static bool unwind_tier0_end(const X86Instruction* record, bool frameless, uint8_t pop_slots)
 {
-    return record->form == X86_FORM_RET || (frameless && record->form == X86_FORM_UD2);
+    return pop_slots != 0 ? record->form == X86_FORM_RET_IMM16 && record->immediate == (int32_t)((uint32_t)pop_slots * BUSTER_ABI_SLOT_BYTES) :
+                            record->form == X86_FORM_RET || (frameless && record->form == X86_FORM_UD2);
 }
 
 static bool unwind_tier0_store(const X86Instruction* record, const X86Effects* effects, uint32_t frame_size, uint32_t pushes)
@@ -187,7 +188,7 @@ static UnwindError unwind_tier0(const Tier0Code* code, const uint32_t* final_off
     uint32_t epilogue = 0;
     if (error == UNWIND_OK)
     {
-        if (suffix > code->count - begin || !unwind_tier0_end(&code->records[code->count - 1], pushes == 0 && built.frame_size == 0))
+        if (suffix > code->count - begin || !unwind_tier0_end(&code->records[code->count - 1], pushes == 0 && built.frame_size == 0, code->return_pop_slots))
         {
             error = UNWIND_ERROR_UNSUPPORTED;
         }
@@ -563,10 +564,10 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
     }
     const bool frameless = saved == 0 && !pointer && code != 0 && code->frame_size == 0;
     const bool ended = records != 0 && at == code->count - 1 &&
-                       (interrupt != 0 ? records[at].form == X86_FORM_IRETQ : unwind_tier0_end(&records[at], frameless));
+                       (interrupt != 0 ? records[at].form == X86_FORM_IRETQ : unwind_tier0_end(&records[at], frameless, code->return_pop_slots));
     error = records != 0 && error == UNWIND_OK && !open && !ended ? UNWIND_ERROR_UNSUPPORTED : error;
     // An open frame's last record is no epilogue's ret: one that is would be its epilogue, read as the body's.
-    error = records != 0 && error == UNWIND_OK && open && records[code->count - 1].form == X86_FORM_RET ? UNWIND_ERROR_UNSUPPORTED : error;
+    error = records != 0 && error == UNWIND_OK && open && unwind_tier0_end(&records[code->count - 1], false, code->return_pop_slots) ? UNWIND_ERROR_UNSUPPORTED : error;
     // The transitions' ends, each after the one before and before the ret's end, as branch sizing's offsets have them.
     uint32_t previous = 0;
     for (uint32_t event = 0; error == UNWIND_OK && event < count; event += 1)
@@ -639,7 +640,7 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
         // return's ret.
         const X86Instruction* jumping = error == UNWIND_OK ? &records[jump] : 0;
         const bool through = jumping != 0 && jumping->form == X86_FORM_JMP_RM64 && jumping->mode == BUSTER_X86_REGISTER_DIRECT && jumping->rm == X86_REGISTER_R11;
-        error = jumping != 0 && (through || (!unwinding && (jumping->form == (X86_FORM_JMP_REL32 | BUSTER_X86_FORM_FIXUP) || jumping->form == X86_FORM_RET))) ? UNWIND_OK :
+        error = jumping != 0 && (through || (!unwinding && (jumping->form == (X86_FORM_JMP_REL32 | BUSTER_X86_FORM_FIXUP) || unwind_tier0_end(jumping, false, code->return_pop_slots)))) ? UNWIND_OK :
                 error == UNWIND_OK ? UNWIND_ERROR_UNSUPPORTED : error;
         ends[ended++] = jump;
         for (uint32_t event = 0; error == UNWIND_OK && event < ended; event += 1)

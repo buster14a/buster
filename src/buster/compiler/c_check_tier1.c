@@ -285,10 +285,14 @@ static bool check_tier1_lane_reserve(CheckTier1Lane* lane, uint32_t k)
 static bool check_tier1_frame(const Tier1EmitResult* emitted, uint32_t count, uint32_t* epilogue)
 {
     const X86Instruction* records = emitted->code.records;
+    const uint32_t return_pop_slots = emitted->prepared.function != 0 ? emitted->prepared.function->result_abi.callee_pop_slots : 0;
+    const uint32_t return_form = return_pop_slots != 0 ? X86_FORM_RET_IMM16 : X86_FORM_RET;
     bool valid = emitted->frame_event_count == 0 || emitted->frame_events != 0;
     for (uint32_t k = 0; valid && k < emitted->exit_count; k += 1)
     {
-        valid = emitted->exits[k] < count && records[emitted->exits[k]].form == X86_FORM_RET && (k == 0 || emitted->exits[k] > emitted->exits[k - 1]);
+        const uint32_t exit = emitted->exits[k];
+        valid = exit < count && records[exit].form == return_form && (k == 0 || exit > emitted->exits[k - 1]) &&
+                (return_pop_slots == 0 || records[exit].immediate == (int32_t)(return_pop_slots * BUSTER_ABI_SLOT_BYTES));
     }
     // Each bracket closes right after an exit's ret, in the exits' order: the epilogue its remembering opens.
     uint32_t exit = 0;

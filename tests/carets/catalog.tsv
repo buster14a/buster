@@ -278,12 +278,19 @@ attribute-enum-vector-mode-valid	attribute-enum-vector-mode.c	-	-std=gnu23 -DVAL
 attribute-fixed-enum-head-mode	attribute-fixed-enum-head-mode.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fixed enum header modes affect base layout before enumerators and recover rejected modes
 attribute-fixed-enum-head-mode-object	attribute-fixed-enum-head-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	fixed enum vector mode follows Clang warning and error order
 attribute-fixed-enum-head-mode-valid	attribute-fixed-enum-head-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fixed enum modes preserve signedness and publish the base of a forward declaration
+attribute-fixed-enum-tail-mode	attribute-fixed-enum-tail-mode.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fixed enum modes after the list affect layout and diagnostic recovery
+attribute-fixed-enum-tail-mode-object	attribute-fixed-enum-tail-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	fixed enum mode warnings are emitted once and later declarations survive
+attribute-fixed-enum-tail-mode-valid	attribute-fixed-enum-tail-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fixed enum mode distinguishes enumerator conversions and cached layouts
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
 c23-enum-suffix-recovery	c23-enum-suffix-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	enum suffix type-placement errors precede the rejected body and retain independent lookups
 c23-enum-suffix-recovery-object	c23-enum-suffix-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	recovery handles scoped attributes, macro provenance, fixed base introducers and a missing terminator
 c23-enum-suffix-recovery-extensions	c23-enum-suffix-recovery.c	-	-std=gnu17 -Wc23-extensions -fsyntax-only -ferror-limit=0	suffix list extension warnings precede type-placement and parser diagnostics
 c23-enum-suffix-recovery-limit	c23-enum-suffix-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=2	type placement and parser diagnostics respect the error limit
 c23-enum-suffix-recovery-control	c23-enum-suffix-recovery.c	-	-std=gnu23 -c -o /dev/null -DCORRECT_ENUMS	properly placed enum attributes preserve enumerator binding and object output
+c23-enum-member-recovery	c23-enum-member-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	rejected enum members diagnose type and syntax in order and preserve later members
+c23-enum-member-recovery-object	c23-enum-member-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	rejected enum members keep invalid record layouts and macro notes in object mode
+c23-enum-member-recovery-limit	c23-enum-member-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=3	incomplete-member errors and their notes follow the parser's first error at the brace
+c23-enum-member-recovery-control	c23-enum-member-recovery.c	-	-std=gnu23 -c -o /dev/null -DCORRECT_MEMBERS	a valid enum definition in a record still emits an object
 ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditional, subscript and call operands
 increment-operands-gnu17	ranges-increment-operands.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges including macro notes
 increment-operands-gnu23	ranges-increment-operands.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges under GNU23
@@ -321,3 +328,6 @@ vla-bound-format-recovered	vla-bound-format.c	-	-std=gnu23 -fsyntax-only -Wall -
 typeof-typedef-recovery-object	typeof-typedef-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	failed typeof typedefs keep first bindings and independent diagnostics in object mode
 dropped-typedef-use	dropped-typedef-use.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	file-scope users of discarded typedefs keep later diagnostics and type corrections
 dropped-typedef-use-object	dropped-typedef-use.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid stand-ins and valid redeclarations in object mode
+dependent-compound-typeof	dependent-compound-typeof.c	-	-std=gnu23 -fsyntax-only	an invalid compound literal type query retains its initializer spelling and later diagnostics
+dependent-compound-typeof-object	dependent-compound-typeof.c	-	-std=gnu17 -c -o /dev/null	invalid compound type queries retain binary operand ranges and independent block errors in object mode
+dependent-compound-typeof-valid	dependent-compound-typeof.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	a valid compound literal type query keeps its array type and emits an object

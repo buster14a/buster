@@ -2461,7 +2461,7 @@ static __attribute__((always_inline)) inline void ir_typed_copy(IrTypedSink* sin
 // or through a hidden pointer): its IR function then has its own ABI records.
 static bool ir_typed_own_records(const Tier0Function* input)
 {
-    bool own = input->result_size != 0 || input->result.kind == BUSTER_ABI_RESULT_MEMORY;
+    bool own = input->result_size != 0 || input->result.kind == BUSTER_ABI_RESULT_MEMORY || input->result.callee_pop_slots != 0;
     for (uint32_t p = 0; p < input->parameter_count; p += 1)
     {
         const uint8_t reg = input->parameters[p].registers[0];
@@ -2503,7 +2503,8 @@ static bool ir_typed_ignored_arguments(const Tier0Function* input)
 // a transparent union's member, which takes the union's own slot, aligned to 16, where clang has no register for it).
 static bool ir_typed_aggregate_call(const Tier0Function* input, uint32_t call, bool ignored)
 {
-    bool aggregate = input->call_result_objects != 0 && input->call_result_objects[call] != 0;
+    bool aggregate = (input->asynchronous_calls && input->calls[call].result.callee_pop_slots != 0) ||
+                     (input->call_result_objects != 0 && input->call_result_objects[call] != 0);
     const bool located = ignored || (input->argument_sizes != 0 && input->argument_locations != 0);
     uint32_t general = 0;
     uint32_t slots = 0;

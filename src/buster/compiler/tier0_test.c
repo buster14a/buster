@@ -4887,12 +4887,12 @@ struct Tier0TestPassing
 #define BUSTER_TIER0_TEST_VALUE(class, kind, first, offset)                                                             \
     { 0, BUSTER_TYPED_CLASS_##class, 0, { (offset), { (first), BUSTER_TIER0_TEST_N }, BUSTER_ABI_LOCATION_##kind, 0 } }
 #define BUSTER_TIER0_TEST_RESULT(kind, flags, part_bytes, first, second)                                                \
-    { BUSTER_ABI_RESULT_##kind, (flags), (part_bytes), { (first), (second), BUSTER_TIER0_TEST_N, BUSTER_TIER0_TEST_N }, 0 }
+    { BUSTER_ABI_RESULT_##kind, (flags), (part_bytes), { (first), (second), BUSTER_TIER0_TEST_N, BUSTER_TIER0_TEST_N }, { 0 } }
 #define BUSTER_TIER0_TEST_NO_RESULT BUSTER_TIER0_TEST_RESULT(IGNORE, 0, 0, BUSTER_TIER0_TEST_N, BUSTER_TIER0_TEST_N)
 // A vector result split across `count` XMM registers from xmm0, 16 bytes each (#1193).
 #define BUSTER_TIER0_TEST_SPLIT(count)                                                                                  \
     { BUSTER_ABI_RESULT_REGISTERS, 0, 16, { BUSTER_TIER0_TEST_X(0), BUSTER_TIER0_TEST_X(1), (count) > 2 ? BUSTER_TIER0_TEST_X(2) : BUSTER_TIER0_TEST_N,             \
-      (count) > 2 ? BUSTER_TIER0_TEST_X(3) : BUSTER_TIER0_TEST_N }, 0 }
+      (count) > 2 ? BUSTER_TIER0_TEST_X(3) : BUSTER_TIER0_TEST_N }, { 0 } }
 
 static const Tier0TestPassing tier0_test_passings[] = {
     // Each kind of general part, and aggregates on the stack whole: a 24-byte one aligned to 16 in a slot at 56, which

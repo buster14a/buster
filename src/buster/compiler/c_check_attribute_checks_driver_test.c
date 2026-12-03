@@ -972,6 +972,20 @@ static void check_test_driver_checks_attributes(CheckTest* test, const char* cla
         "enum E { k = _Generic((int [[clang::address_space(1)]])missing, default: 1) };\n",
         "enum E { k = _Generic((int [[clang::address_space(1)]])0, default: 1) };\nint x = missing;\n",
         "enum E { S = 1, k = sizeof(int [[clang::address_space(S + 1)]]) };\nstatic_assert(k == sizeof(int));\n",
+        // Arithmetic in the attribute's operand still uses the raw reducer. The surrounding enum initializer and
+        // generic selection use their parser roles, with the attribute's names bound in source order.
+        "enum E { S = 1, k = _Generic((int [[clang::address_space(S + 1)]] *)0, int [[clang::address_space(2)]] *: 1, default: 0) };\n"
+        "static_assert(k == 1);\n",
+        "enum E : unsigned { S = 1, k = _Generic((int [[clang::address_space(((S * 4) + 2) >> 1)]] *)0, int [[clang::address_space(3)]] *: 1, default: 0) };\n"
+        "static_assert(k == 1);\n",
+        "enum E : unsigned { S = 1, k = _Generic((int [[clang::address_space(S ? 3 : 2)]] *)0, int [[clang::address_space(S + 2)]] *: 1, default: 0) };\n"
+        "static_assert(k == 1);\n",
+        "enum E : unsigned { S = 1, k = _Generic((int [[clang::address_space(S + 1), clang::address_space(1 + S)]] *)0, "
+        "int [[clang::address_space(2)]] *: 1, default: 0) };\nstatic_assert(k == 1);\n",
+        "int f(void) { enum E : unsigned { S = 1, k = _Generic((int [[clang::address_space(S + 1)]] *)0, "
+        "int [[clang::address_space(2)]] *: 1, default: 0) }; return k; }\n",
+        "enum E : unsigned { S = 1, k = _Generic((int [[clang::address_space(S + 1)]])missing, default: 1) };\n",
+        "enum E : unsigned { k = _Generic((int [[clang::address_space(missing + 1)]])0, default: 1) };\n",
         "[[gnu::aligned(sizeof(int [[clang::address_space(1)]]))]] int p;\n",
         "int p __attribute__((aligned(sizeof(int [[clang::address_space(1)]]))));\n",
         "typedef int T; [[gnu::aligned(sizeof(T [[clang::address_space(1)]]))]] int p;\n",

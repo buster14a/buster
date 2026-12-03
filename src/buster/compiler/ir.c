@@ -2260,7 +2260,9 @@ static IrCheck ir_check_shape(const IrFunction* f)
     }
     // The function's own ABI records: its parameters', an aggregate's a ptr, and an aggregate result's a ptr too.
     const uint32_t own = f->parameter_passed;
-    if (check.error == IR_OK && ((own != 0 && !ir_slice(own - 1, f->parameter_count, f->passed_count)) || (f->result_size != 0 && (own == 0 || f->result_type != IR_PTR))))
+    const bool asynchronous = f->result_abi.callee_pop_slots != 0;
+    if (check.error == IR_OK && ((own != 0 && !ir_slice(own - 1, f->parameter_count, f->passed_count)) || (f->result_size != 0 && (own == 0 || f->result_type != IR_PTR)) ||
+                                (asynchronous && (own == 0 || f->variadic || (f->result_abi.callee_pop_slots & 1u) == 0))))
     {
         check = ir_check(IR_ERROR_METADATA, BUSTER_IR_NONE, 0);
     }
@@ -2283,8 +2285,10 @@ static IrCheck ir_check_shape(const IrFunction* f)
     {
         const IrCall call = f->calls[c];
         const IrAbiCall* abi = call.abi != 0 && call.abi <= f->abi_call_count ? &f->abi_calls[call.abi - 1] : 0;
+        const bool async_call = abi != 0 && abi->call.result.callee_pop_slots != 0;
         if (call.result_type >= IR_TYPE_COUNT || call.argument_count > UINT32_MAX - 3 || !ir_slice(call.argument_first, call.argument_count, f->extra_count) || !ir_slice(call.type_first, call.parameter_count, f->call_type_count) || call.argument_count < call.parameter_count || (!call.variadic && call.argument_count != call.parameter_count) ||
             (call.abi != 0 && (abi == 0 || !ir_slice(abi->passed, call.argument_count, f->passed_count) || (abi->result_size != 0 && call.result_type != IR_VOID))) ||
+            (async_call && (call.variadic || abi->call.result.callee_pop_slots != abi_swift_callee_pop_slots(abi->call.stack_bytes))) ||
             (call.row != 0 && !ir_row_call_valid(f, &call)) || (call.body != 0 && !ir_body_call_valid(f, &call)))
         {
             check = ir_check(IR_ERROR_METADATA, BUSTER_IR_NONE, c);
@@ -4244,7 +4248,12 @@ static void ir_print_location(FILE* output, AbiLocation location)
 static void ir_print_return(FILE* output, AbiReturn result)
 {
     _Static_assert(BUSTER_ABI_RESULT_PARTS == 4, "a result prints four registers");
-    fprintf(output, "ret(%u,%u,%u,%u,%u,%u,%u)", result.kind, result.flags, result.part_bytes, result.registers[0], result.registers[1], result.registers[2], result.registers[3]);
+    fprintf(output, "ret(%u,%u,%u,%u,%u,%u,%u", result.kind, result.flags, result.part_bytes, result.registers[0], result.registers[1], result.registers[2], result.registers[3]);
+    if (result.callee_pop_slots != 0)
+    {
+        fprintf(output, ",%u", result.callee_pop_slots);
+    }
+    fputc(')', output);
 }
 
 static void ir_print_abi_call(FILE* output, AbiCall call)

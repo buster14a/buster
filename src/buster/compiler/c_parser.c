@@ -361,6 +361,8 @@ _Static_assert(BUSTER_PARSE_RECOVERED_TYPE == BUSTER_PP_NAME_LINE, "private pars
 // On an opening bracket a diagnostic view reads a nameless member's array bound. On a ']' or ';' it
 // retained the preceding member operand up to a malformed tail. The original delimiters keep their sources.
 #define BUSTER_PARSE_MEMBER_RECOVERY BUSTER_PARSE_DROPPED_ATTRIBUTE
+// The synthetic semicolon that ends a record's rejected enum member.
+#define BUSTER_PARSE_RECOVERED_ENUM_MEMBER (BUSTER_PARSE_DROPPED_DECLARATOR | BUSTER_PARSE_MEMBER_RECOVERY)
 #define BUSTER_PARSE_PP_FLAGS ((uint8_t)~(BUSTER_PP_NAME_SPACE | BUSTER_PP_NAME_LINE))
 _Static_assert(BUSTER_PARSE_DROPPED_ATTRIBUTE == BUSTER_PP_NAME_SPACE, "private parser flag cleared during preprocessing-token conversion");
 // An argument can synchronize at a comma or at the end of a call, group or subscript.

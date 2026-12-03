@@ -756,6 +756,8 @@ struct Tier0Function
     bool choice_requests;
     // The callee-saved registers written by Swift context argument moves in this function's calls.
     uint16_t context_call_registers;
+    // A caller whose callee pops its arguments needs a frame pointer across the stack-pointer adjustment.
+    bool asynchronous_calls;
     // Optional lifetimes of the frame's objects (#177), which Tier 0 ignores and ir_lower turns into IR_LIFETIME markers
     // before their entries: lifetime_count events, event k before entry lifetime_entries[k] (nondecreasing, below
     // count), of local lifetime_locals[k] without BUSTER_TIER0_LIFETIME_END, the end of its object's lifetime where that
@@ -1019,6 +1021,7 @@ struct Tier0Code
     // Whether the frame is an eh_return function's (Tier0Frame.eh_return): rdx and rax pushed after the callee-saved
     // registers, and its tail calls' teardowns those of __builtin_eh_return (tier0_emit_tail).
     bool frame_eh_return;
+    uint8_t return_pop_slots;
     // A preserving function's general registers (#147, Tier0Frame.preserved): pushed after the callee-saved ones in their
     // numbers' order, with a frame pointer, and popped first. Its vector registers (`frame_preserve_vectors`, a bit per
     // register, `frame_preserve_vector_bytes` each) and its mask registers (`frame_preserve_mask_bytes`, k0 to k7, or 0):
@@ -1990,6 +1993,12 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
     // is realigned (tier0_frame_alignment_vector).
     uint32_t taken = 0;
     bool valid = (uint64_t)first + count <= function->argument_count && function->calls[c].stack_alignment_log2 <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2;
+    if (result.callee_pop_slots != 0)
+    {
+        valid = valid && function->asynchronous_calls && (function->context_call_registers & BUSTER_TIER0_CONTEXT_REGISTERS) == BUSTER_TIER0_CONTEXT_REGISTERS &&
+                result.callee_pop_slots == abi_swift_callee_pop_slots(stack_bytes) && !function->call_variadic[c] &&
+                (function->call_tails == 0 || function->call_tails[c] == 0);
+    }
     // An asm body's arguments (#1839) are values in the registers its template finds them in: any general register but
     // rsp, and xmm0 to xmm15.
     const bool body = function->call_asm != 0 && function->call_asm[c] != 0;
@@ -2073,7 +2082,8 @@ static bool tier0_parameters_valid(const Tier0Function* function)
                 (taken & registers) == 0;
         taken |= registers;
     }
-    return valid;
+    return valid && (function->result.callee_pop_slots == 0 ||
+                     (function->incoming_variadic == 0 && function->result.callee_pop_slots == abi_swift_callee_pop_slots(tier0_incoming_bytes(function))));
 }
 
 // The aggregates' metadata (argument_sizes, call_result_objects and result_size; the parameters that are objects
@@ -4580,7 +4590,7 @@ static bool tier0_value_object(const Tier0Function* function, uint64_t local, ui
 // restores rsp from rbp.
 static bool tier0_kept_pointer(const Tier0Function* function, bool calls)
 {
-    return function->eh_return || tier0_preserving(function) || tier0_asm_leaves(function) || function->frame_pointer == BUSTER_TIER0_FRAME_POINTER_ALL ||
+    return function->eh_return || function->asynchronous_calls || tier0_preserving(function) || tier0_asm_leaves(function) || function->frame_pointer == BUSTER_TIER0_FRAME_POINTER_ALL ||
            (function->frame_pointer == BUSTER_TIER0_FRAME_POINTER_NON_LEAF && calls);
 }
 
@@ -7317,6 +7327,12 @@ static void tier0_emit_call_record(const Tier0Function* function, const Tier0Ent
         {
             tier0_emit_callee(function, call, writer);
         }
+        const uint32_t popped = (uint32_t)function->calls[call].result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES;
+        if (popped != 0)
+        {
+            const uint32_t form = tier0_immediate_form(X86_FORM_SUB_RM64_IMM8, X86_FORM_SUB_RM64_IMM32, popped);
+            tier0_put(writer, tier0_instruction(form, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)popped));
+        }
     }
 }
 
@@ -7366,7 +7382,7 @@ static uint32_t tier0_count_call_record(const Tier0Function* function, const Tie
     const Tier0AsmBody* body = tier0_call_body(function, call);
     *references += body == 0 && function->call_targets[call] != 0 ? 1 : 0;
     const uint32_t ocl = tier0_call_avx512_ocl(function, call) ? 6 + (entries->ocl_frame_pointer ? 2 : 0) : 0;
-    return body != 0 ? tier0_body_records(entries, body, i) : 1 + (tier0_call_zeroes_upper(function, call) ? 1 : 0) + ocl;
+    return body != 0 ? tier0_body_records(entries, body, i) : 1u + tier0_call_zeroes_upper(function, call) + (function->calls[call].result.callee_pop_slots != 0) + ocl;
 }
 
 // A call: the depths below its arguments (and an indirect call's callee) saved, the stack arguments stored, the register
@@ -10808,7 +10824,9 @@ static void tier0_emit_epilogue(const Tier0Function* function, const Tier0Entrie
     {
         tier0_put(writer, tier0_instruction(X86_FORM_ADD_RM64_IMM8, 0, X86_REGISTER_RSP, 0, 0, 8));
     }
-    tier0_put(writer, tier0_instruction(frame->interrupt != 0 ? X86_FORM_IRETQ : X86_FORM_RET, 0, 0, 0, 0, 0));
+    const uint32_t popped = (uint32_t)function->result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES;
+    const uint32_t form = frame->interrupt != 0 ? X86_FORM_IRETQ : popped != 0 ? X86_FORM_RET_IMM16 : X86_FORM_RET;
+    tier0_put(writer, tier0_instruction(form, 0, 0, 0, 0, (int32_t)popped));
 }
 
 // How many records tier0_emit_epilogue writes, without writing them: a guarded frame's check, the result's loads
@@ -12126,6 +12144,7 @@ static inline __attribute__((always_inline)) void tier0_job_finish(Tier0Job* job
         code->frame_probe = frame->probe;
         code->frame_moves = frame->moves;
         code->frame_eh_return = frame->eh_return;
+        code->return_pop_slots = function->result.callee_pop_slots;
         code->frame_preserved = frame->preserved;
         code->frame_preserve_vectors = frame->preserve_bytes != 0 ? tier0_preserved_vectors(function) : 0;
         code->frame_preserve_vector_bytes = frame->preserve_bytes != 0 ? function->preserve_vector_bytes : 0;
@@ -14966,7 +14985,7 @@ static uint32_t tier0_call_memo_find(const Tier0Function* function, const Tier0E
                                 (uint64_t)((indirect ? 1u : 0u) | (variadic ? 2u : 0u) | tier0_stack(function->classes[i]) << 2 |
                                            (tier0_call_zeroes_upper(function, call) ? 16u : 0u)) << 24 |
                                 (uint64_t)(variadic ? function->calls[call].vector_registers : 0) << 32 |
-                                (uint64_t)(function->context_call_registers != 0) << 40;
+                                (uint64_t)(function->context_call_registers != 0) << 40 | (uint64_t)function->calls[call].result.callee_pop_slots << 48;
         const __mmask8 arguments = (__mmask8)_bzhi_u32(0xff, count);
         const __m512i locations = _mm512_maskz_loadu_epi64(arguments, function->argument_locations + first);
         const __m128i classes = _mm_maskz_loadu_epi8((__mmask16)arguments, function->argument_classes + first);
@@ -16481,6 +16500,18 @@ static Tier0ScanCallQuarter tier0_scan_call_words(const Tier0Function* function,
     quarter.refused = lanes & (_mm512_cmpgt_epu32_mask(counts, _mm512_set1_epi32(BUSTER_TIER0_MAX_CALL_ARGUMENTS)) |
                                _mm512_cmpgt_epu32_mask(_mm512_and_si512(alignments, byte), _mm512_set1_epi32(BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2)) |
                                _mm512_cmpeq_epi32_mask(_mm512_and_si512(kinds, byte), _mm512_set1_epi32(BUSTER_ABI_RESULT_MEMORY)));
+    const __m512i popped = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(_mm512_srli_epi64(halves[0], 56))),
+                                            _mm512_cvtepi64_epi32(_mm512_srli_epi64(halves[1], 56)), 1);
+    const __mmask16 asynchronous = lanes & _mm512_test_epi32_mask(popped, popped);
+    if (asynchronous != 0)
+    {
+        const __m512i bytes = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(areas[0])), _mm512_cvtepi64_epi32(areas[1]), 1);
+        const __m512i slots = _mm512_or_si512(_mm512_srli_epi32(_mm512_add_epi32(bytes, _mm512_set1_epi32(BUSTER_ABI_SLOT_BYTES - 1)), BUSTER_ABI_SLOT_LOG2), one);
+        const __mmask16 variadic = _mm_test_epi8_mask(_mm_maskz_loadu_epi8(lanes, function->call_variadic + first), _mm_set1_epi8(1));
+        const __mmask16 tail = function->call_tails != 0 ? _mm_test_epi8_mask(_mm_maskz_loadu_epi8(lanes, function->call_tails + first), _mm_set1_epi8(-1)) : 0;
+        const bool kept = function->asynchronous_calls && (function->context_call_registers & BUSTER_TIER0_CONTEXT_REGISTERS) == BUSTER_TIER0_CONTEXT_REGISTERS;
+        quarter.refused |= asynchronous & (kept ? _mm512_cmpneq_epi32_mask(popped, slots) | variadic | tail : 0xffffu);
+    }
     const __m512i operands = _mm512_mask_add_epi32(counts, indirect, counts, one);
     const __m512i words = _mm512_or_si512(_mm512_or_si512(operands, _mm512_slli_epi32(results, 8)), _mm512_maskz_mov_epi32(indirect, _mm512_set1_epi32(1 << 24)));
     quarter.words = _mm512_maskz_mov_epi32(lanes, words);

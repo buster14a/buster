@@ -798,6 +798,7 @@ struct Tier1CertEmittedKernel
     uint32_t outgoing;
     // A call's: every register the ABI lets its callee change is killed after its arguments are read.
     bool call;
+    bool asynchronous_call;
     // An asm body's (#1839, TIER1_RULE_ASM): its records of forms x86 semantics doesn't cover write only memory, and every
     // register it touches (IrAsmBody.touched, .masks) is killed after it, as the front end's account of its template.
     const IrAsmBody* body;
@@ -1448,6 +1449,7 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
     const uint32_t vector_count = abi != 0 ? abi->call.vector_registers : vectors;
     kernel->outgoing = tier1_select_call_stack_bytes(function, call);
     kernel->call = true;
+    kernel->asynchronous_call = abi != 0 && abi->call.result.callee_pop_slots != 0;
     if (valid && call->variadic)
     {
         kernel->records[kernel->count++] = vector_count == 0 ? (X86Instruction){ .form = X86_FORM_XOR_R32_RM32, .reg = X86_REGISTER_RAX, .rm = X86_REGISTER_RAX }
@@ -1473,6 +1475,12 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
         };
         kernel->referenced = kernel->count;
         kernel->records[kernel->count++] = (X86Instruction){ .form = X86_FORM_CALL_REL32 | BUSTER_X86_FORM_FIXUP };
+    }
+    if (valid && kernel->asynchronous_call)
+    {
+        const uint32_t popped = (uint32_t)abi->call.result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES;
+        const uint32_t form = tier0_immediate_form(X86_FORM_SUB_RM64_IMM8, X86_FORM_SUB_RM64_IMM32, popped);
+        kernel->records[kernel->count++] = (X86Instruction){ .form = (uint16_t)form, .rm = X86_REGISTER_RSP, .immediate = (int32_t)popped };
     }
     // The result, by its type: a floating one from xmm0, a narrow one zero-extended from al or ax, any other moved where it
     // isn't in rax. An I32 in rax has no move: its bits past its 32 are unspecified in Tier 1 (#1116), as above.
@@ -1923,10 +1931,14 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
                 mask_holds[record.reg] = mask_copied;
             }
         }
-        // No record writes the frame base register but the prologue and the epilogues, nor rsp but a call's and a ret's
-        // own push and pop.
+        // The only body effects on rsp are a call's or a return's stack effects, including the verified immediate
+        // restoration after a Swift asynchronous callee pops its argument area.
         const bool control = (written & (BUSTER_X86_RESOURCE_CALL | BUSTER_X86_RESOURCE_CONTROL)) != 0;
-        valid = ((written & BUSTER_X86_RESOURCE_GPR(build->base)) == 0 || (build->base == X86_REGISTER_RSP && control)) && ((written & BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RSP)) == 0 || control);
+        const uint32_t previous = kernel->asynchronous_call && r > first_record ? build->emitted->code.records[r - 1].form & ~BUSTER_X86_FORM_FIXUP : 0;
+        const bool restored = (previous == X86_FORM_CALL_REL32 || previous == X86_FORM_CALL_RM64) &&
+                              (record.form == X86_FORM_SUB_RM64_IMM8 || record.form == X86_FORM_SUB_RM64_IMM32) && record.rm == X86_REGISTER_RSP;
+        valid = ((written & BUSTER_X86_RESOURCE_GPR(build->base)) == 0 || (build->base == X86_REGISTER_RSP && (control || restored))) &&
+                ((written & BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RSP)) == 0 || control || restored);
         valid = valid && (build->frame_pointer == INT64_MIN || (written & BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RBP)) == 0);
         valid = valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, UINT32_MAX);
         // A store into the frame kills the bytes it writes that are the frame's storage, but one that leaves them as they
@@ -1960,6 +1972,7 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
         writes |= BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RAX) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RCX) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RDX) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RSI) |
                   BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RDI) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R8) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R9) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R10) |
                   BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R11) | BUSTER_X86_RESOURCE_VECTORS;
+        writes |= kernel->asynchronous_call ? BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R13) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R14) : 0;
         masks |= 0xff00;
         // And the stack below rsp: the call's push of its return address, and the callee's frame, over the red zone's
         // staging slots (#789).
@@ -3318,6 +3331,11 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
     // A call's by-value aggregates' steps before it, all decoded (#789, #1284).
     bool valid = !calls || (tier1_cert_emitted_steps_begin(build, node) && (build->step_next == build->step_before || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r)));
     valid = valid && (tier1_cert_emitted_kernel(build, node, &kernel) || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r));
+    if (valid && returns && function->result_abi.callee_pop_slots != 0 && kernel.count != 0)
+    {
+        kernel.records[kernel.count - 1].form = X86_FORM_RET_IMM16;
+        kernel.records[kernel.count - 1].immediate = (int32_t)((uint32_t)function->result_abi.callee_pop_slots * BUSTER_ABI_SLOT_BYTES);
+    }
     build->step_next = calls ? build->step_before : build->step_next;
     uint32_t found_count = 0;
     uint32_t at = r;

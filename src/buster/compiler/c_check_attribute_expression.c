@@ -200,6 +200,14 @@ static void check_input_constant_failure_report(CheckInputReader* reader, const 
         }
         report->note_token = mapped.note_token;
         report->note_kind = mapped.note_kind;
+        if (mapped.error == CHECK_ARGUMENT_EXPRESSION_BINARY && failure->operands[0].end == failure->token &&
+            failure->operands[0].first < failure->token && failure->operands[1].first > failure->token &&
+            failure->operands[1].first < failure->operands[1].end)
+        {
+            report->binary_left_first = failure->operands[0].first;
+            report->binary_right_first = failure->operands[1].first;
+            report->binary_right_end = failure->operands[1].end;
+        }
     }
 }
 

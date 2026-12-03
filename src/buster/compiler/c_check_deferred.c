@@ -696,6 +696,8 @@ static bool check_deferred_lane_prepare(CheckDeferred* deferred, CheckDeferredLa
     // The top level's memo of declared builtins' verdicts (CheckInputReader.intrinsic_source) is the top reader's alone:
     // a lane, which no lane's write may reach, keeps none, and its pre-check works each verdict out again.
     reader->intrinsic_source = NULL;
+    reader->enum_layout_query = NULL;
+    reader->enum_layout_elements = NULL;
     // An active declaration group's result spelling stays within its reader and lexical scope.
     reader->declaration_result_spellings = NULL;
     reader->declaration_result_capacity = 0;
@@ -765,6 +767,9 @@ static bool check_deferred_lane_prepare(CheckDeferred* deferred, CheckDeferredLa
     // which take the indices after the top level's and are set where each is made (check_input_tag_identity).
     reader->enum_fixed = reader->tag_completions != 0 ? check_deferred_copy(arena, top->enum_fixed, top->types->tags.count, tags, sizeof(uint8_t)) : 0;
     valid = reader->enum_fixed != 0;
+    reader->fixed_enum_definitions = valid && top->fixed_enum_definitions != NULL ?
+                                     check_deferred_copy(arena, top->fixed_enum_definitions, top->types->tags.count, tags, sizeof(uint32_t)) : NULL;
+    valid = valid && (top->fixed_enum_definitions == NULL || reader->fixed_enum_definitions != NULL);
     // Each tag's latest declaration, set where a body's tag is made: a body declares none of the top level's again.
     reader->tag_declared = valid ? check_deferred_copy(arena, 0, 0, tags, sizeof(uint32_t)) : 0;
     valid = reader->tag_declared != 0;
@@ -1008,26 +1013,45 @@ static void check_deferred_heads_clear(CheckDeferredLane* lane)
 
 // Sets the lane's table to have the top level's withdrawals from `first` on withdrawn, and those before given back: the
 // completions and transparency the top level made after a body's opening, which source order's table hasn't there. A
-// tag's two withdrawals commute (a completion's clears its transparency too), so the lane moves from the withdrawals it
-// has to these by the difference alone. Giving back a completion gives back the tag's final columns, its transparency
-// among them, which comes out again where the top level made it after the opening.
+// lane moves by the difference alone. Reverse order preserves each prior enum mode. Giving back a completion gives
+// back the tag's final columns, then restores its initial enum mode or withdraws its later transparency.
 static void check_deferred_withdraw_to(CheckDeferred* deferred, CheckDeferredLane* lane, uint32_t first)
 {
     const TypeChanges* changes = &deferred->top_changes;
     TypeTable* types = &lane->types;
-    for (uint32_t i = first; i < lane->withdrawn_from; i += 1)
+    for (uint32_t i = lane->withdrawn_from; i-- > first;)
     {
         const TypeChange* change = changes->items + deferred->withdrawals[i];
-        type_tag_withdraw(types, change->tag, change->operation == BUSTER_TYPE_CHANGE_TRANSPARENT);
+        if (change->operation == BUSTER_TYPE_CHANGE_ENUM_MODE)
+        {
+            type_enum_unmode(types, change);
+        }
+        else
+        {
+            type_tag_withdraw(types, change->tag, change->operation == BUSTER_TYPE_CHANGE_TRANSPARENT);
+        }
     }
     for (uint32_t i = lane->withdrawn_from; i < first; i += 1)
     {
-        const uint32_t tag = changes->items[deferred->withdrawals[i]].tag;
-        const uint32_t transparency = deferred->transparencies[tag];
-        type_tag_restore(types, &deferred->top, tag);
-        if (transparency != BUSTER_CHECK_NONE && transparency >= first)
+        const TypeChange* change = changes->items + deferred->withdrawals[i];
+        const uint32_t tag = change->tag;
+        if (change->operation == BUSTER_TYPE_CHANGE_ENUM_MODE)
         {
-            type_tag_withdraw(types, tag, true);
+            type_enum_layout(types, change->type, change->base, change->alignment_log2, change->flags != 0);
+        }
+        else
+        {
+            const uint32_t transparency = deferred->transparencies[tag];
+            type_tag_restore(types, &deferred->top, tag);
+            if (change->operation == BUSTER_TYPE_CHANGE_ENUM)
+            {
+                const TypeId integer = type_unqualified(type_strip_aligned(types, change->base));
+                type_enum_layout(types, change->type, integer, change->alignment_log2, false);
+            }
+            if (transparency != BUSTER_CHECK_NONE && transparency >= first)
+            {
+                type_tag_withdraw(types, tag, true);
+            }
         }
     }
     lane->withdrawn += first > lane->withdrawn_from ? first - lane->withdrawn_from : lane->withdrawn_from - first;
@@ -1067,7 +1091,7 @@ static void check_deferred_body(CheckDeferred* deferred, CheckDeferredLane* lane
     reader->parameter_vla_begin = cut->parameter_vla_begin;
     reader->parameter_vla_end = cut->vlas;
     reader->specifier_owner = BUSTER_CHECK_NONE;
-    reader->specifier_query_depth = 0;
+    reader->specifier_query = NULL;
     reader->specifier_pending = false;
     reader->tag_run = NULL;
     reader->ordered_attribute_bindings = NULL;
@@ -1322,6 +1346,10 @@ static void check_deferred_body(CheckDeferred* deferred, CheckDeferredLane* lane
     // The lane back to the top level's state.
     const uint64_t undo_begin = deferred->timing ? check_deferred_now() : 0;
     check_deferred_heads_clear(lane);
+    if (reader->enum_layout_elements != NULL)
+    {
+        memset(reader->enum_layout_elements + view.types, 0, (uint64_t)(types->types.count - view.types) * sizeof(*reader->enum_layout_elements));
+    }
     const bool reset = type_view_reset(types, view);
     // The top level's tags the body changed, back to the top level's state: the view takes back the members a
     // completion appended, which the tag would still name, though nothing after the body can reach a parameter-list
@@ -2685,6 +2713,7 @@ static void check_deferred_bodies(CheckDeferred* deferred, CheckInputReader* rea
     {
         const TypeChange* change = deferred->top_changes.items + i;
         const bool completes = change->operation == BUSTER_TYPE_CHANGE_LAYOUT || change->operation == BUSTER_TYPE_CHANGE_ENUM ||
+                               change->operation == BUSTER_TYPE_CHANGE_ENUM_MODE ||
                                change->operation == BUSTER_TYPE_CHANGE_TRANSPARENT;
         if (change->operation == BUSTER_TYPE_CHANGE_TRANSPARENT)
         {

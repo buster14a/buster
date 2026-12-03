@@ -2117,10 +2117,18 @@ places `swift_context` in r13 and `swift_async_context` in r14 independently
 of the ordinary argument sequence. A later parameter with the same context
 attribute takes an ordinary location. The same `swift_async_context`
 placement applies to ordinary System V calls. Caller frames preserve the
-context registers across the argument setup. `check_lower_convention` refuses
-Swift aggregates, `swift_error_result`, `swiftasynccall`, `ms_abi`,
-`vectorcall`, `regcall` and `preserve_none`. A `musttail` call with a fixed
-context register needs to place it after restoring the frame.
+context registers across the argument setup.
+
+Scalar `swiftasynccall` definitions and ordinary calls share the scalar
+argument locations and fixed-context placements. The callee pops the stack
+argument area padded so its size plus the return address is a multiple of 16.
+The caller keeps a frame pointer across the stack adjustment and preserves
+r13 and r14, which an asynchronous callee may overwrite. A `musttail` call
+with the asynchronous convention still needs the return-address relocation
+for a callee-popped frame. A `musttail` call with a fixed context register
+needs to place it after restoring the frame. `check_lower_convention` also
+refuses Swift aggregates, `swift_error_result`, `ms_abi`, `vectorcall`,
+`regcall` and `preserve_none`.
 
 `intel_ocl_bicc` uses clang's System V type classifier on x86-64 Linux.
 LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,

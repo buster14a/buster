@@ -5,7 +5,7 @@
 // 23 compiles ms_abi, vectorcall, regcall and preserve_none on x86-64 Linux with argument registers of their own,
 // swiftcall and swiftasynccall with Swift's lowering, swifterror's register and swifttailcc's frame (#1447), and
 // preserve_most, preserve_all and intel_ocl_bicc with System V's arguments but more registers kept by the callee; the
-// backend compiles System V's, synchronous Swift scalar signatures, and preserve_most's, preserve_all's and
+// backend compiles System V's, Swift scalar signatures, and preserve_most's, preserve_all's and
 // intel_ocl_bicc's definitions with Tier 0's preserving frame (#1447). So -c must refuse, by both paths and naming the
 // convention, a definition and a call of each remaining unsupported convention where clang compiles it. A preserve_most,
 // preserve_all or intel_ocl_bicc function must compile, and so must a call of one, which keeps whatever a System V caller
@@ -379,10 +379,11 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     snprintf(object, sizeof(object), "%s/convention.o", directory);
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-scalar.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-context.c");
+    check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-async.c");
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(conventions); c += 1)
     {
         // The definition, a direct call and a call through a pointer, each a unit of its own.
-        const bool callable = c == 4 || c >= 6;
+        const bool callable = c >= 4;
         char sources[3][512];
         snprintf(sources[0], sizeof(sources[0]), "int __attribute__((%s)) f(int x, long y) { return x - (int)y; }\n", conventions[c]);
         snprintf(sources[1], sizeof(sources[1]), "int __attribute__((%s)) f(int x, long y);\nint g(int n) { return f(n, 2) + n; }\n", conventions[c]);
@@ -428,6 +429,11 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
         { "__attribute__((swiftcall)) long f(void *__attribute__((swift_context)));\n"
           "__attribute__((swiftcall)) long g(void *__attribute__((swift_context)) c) { __attribute__((musttail)) return f(c); }\n",
           "unsupported: Swift parameter attributes in a musttail call" },
+        { "struct pair { float x, y; };\n__attribute__((swiftasynccall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
+          "unsupported: functions of the swiftasynccall calling convention" },
+        { "__attribute__((swiftasynccall)) long f(long);\n"
+          "__attribute__((swiftasynccall)) long g(long x) { __attribute__((musttail)) return f(x); }\n",
+          "unsupported: swiftasynccall in a musttail call" },
     };
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(swift_refusals); c += 1)
     {
