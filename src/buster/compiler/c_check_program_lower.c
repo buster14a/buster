@@ -7843,7 +7843,8 @@ static uint64_t check_lower_wrapper_size(const CheckLowerWriter* writer, uint32_
     uint32_t object = 0;
     int64_t offset = 0;
     uint64_t own = UINT64_MAX;
-    const bool address = check_graph_object_address(types, &input->graph, program->stream, argument, 8, &object, &offset, &own) && object - 1 < input->token_count && offset >= 0;
+    const bool address = check_graph_object_address(types, &input->graph, program->stream, argument, 8, false, &object, &offset, &own) &&
+                         object - 1 < input->token_count && offset >= 0;
     const uint32_t string = address && check_sparse_present(input->string_ids) ? check_sparse_get(input->string_ids, object - 1) : BUSTER_CHECK_NONE;
     const uint32_t found = address && object < program->object_count && program->object_declarations != NULL ? program->object_declarations[object] : BUSTER_CHECK_NONE;
     const uint32_t declaration = found != BUSTER_CHECK_NONE ? found : object - 1;

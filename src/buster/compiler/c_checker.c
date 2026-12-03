@@ -863,21 +863,20 @@ static uint32_t check_stream_overload_head(const CheckStream* stream, uint32_t n
     return result;
 }
 
-// Whether `value` has more than the stream's columns hold: a field past its type, flags, category, constant kind and
-// object, or a category or a constant kind past a byte. A long double component counts by its ten bytes, never by the six
-// of padding that a store of the type leaves as they were (c_check_literals.c), which no reader reads.
 // Whether `node`'s value, a pointer or an array that decays to one, points into a named object or a string literal at a
 // constant byte offset from its start (#2983): its object in *object and the offset in *offset. The checker's value says
 // so for an array (`buf`, `s.name`) and for a static object's address constant; for an automatic object's address it
 // keeps no constant, so `&x`, `&a[i]` and `p + i` (or `p - i`) of a constant i and a cast of a pointer are taken apart
-// here, down their one pointer operand at most `steps` operators, each one's move added to the offset. Where `node`
-// itself is an array, *own is its bytes, the closest subobject that a query of mode 1 or 3 bounds by; else UINT64_MAX.
+// here, down their one pointer operand at most `steps` operators, each one's move added to the offset. `own` is the
+// array's own size for lowering. A source subobject query follows the written address path to get the remaining bytes
+// of the closest array or addressed object, even when the stream already knows the whole object's address.
 static __attribute__((unused)) bool check_graph_object_address(const TypeTable* types, const CheckGraph* graph, const CheckStream* stream, uint32_t node,
-                                                               uint32_t steps, uint32_t* object, int64_t* offset, uint64_t* own)
+                                                               uint32_t steps, bool subobject, uint32_t* object, int64_t* offset, uint64_t* own)
 {
     int64_t moved = 0;
     bool found = false;
     bool walking = true;
+    *own = UINT64_MAX;
     for (uint32_t step = 0; walking && step <= steps; step += 1)
     {
         const CheckValue value = node < stream->count ? check_stream_value(stream, node) : (CheckValue){ 0 };
@@ -887,19 +886,25 @@ static __attribute__((unused)) bool check_graph_object_address(const TypeTable* 
         const CheckOp op = node < stream->count ? graph->ops[node] : CHECK_OP_COUNT;
         const bool last = step == steps;
         uint32_t next = BUSTER_CHECK_NONE;
-        if (step == 0)
+        if (step == 0 || (subobject && *own == UINT64_MAX))
         {
             const bool array = value.category == CHECK_LVALUE && type_kind_is_array(kind) && type_is_complete(types, value.type) &&
                                (type_inherited_flags(types, value.type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0;
-            *own = array ? type_size(types, value.type) : UINT64_MAX;
+            if (array && moved >= 0)
+            {
+                const uint64_t bytes = type_size(types, value.type);
+                *own = (uint64_t)moved < bytes ? bytes - (uint64_t)moved : 0;
+            }
         }
-        if (designated)
+        if (designated && !found)
         {
             *object = value.object;
             *offset = value.offset + moved;
             found = true;
         }
-        else if (!last && (op == CHECK_OP_ADDRESS || op == CHECK_OP_CAST || op == CHECK_OP_CONVERT) && graph->operand0[node] < stream->count)
+        const bool closer = subobject && *own == UINT64_MAX;
+        const bool follow_operand = !last && (!found || closer);
+        if (follow_operand && (op == CHECK_OP_ADDRESS || op == CHECK_OP_CAST || op == CHECK_OP_CONVERT) && graph->operand0[node] < stream->count)
         {
             // `&x`, an lvalue's address that its value designates; `&a[i]`; or a pointer's or an array's conversion to a
             // pointer.
@@ -908,19 +913,25 @@ static __attribute__((unused)) bool check_graph_object_address(const TypeTable* 
             const uint8_t from = lvalue.type != 0 ? check_action_kind(types, lvalue.type) : 0;
             const bool designator = op == CHECK_OP_ADDRESS && lvalue.category == CHECK_LVALUE && lvalue.object != 0 &&
                                     lvalue.constant_kind == CHECK_CONSTANT_ADDRESS && lvalue.fault == CHECK_FAULT_NONE;
-            if (designator)
+            const bool subscript = graph->ops[operand] == CHECK_OP_SUBSCRIPT;
+            if (designator && !found)
             {
                 *object = lvalue.object;
                 *offset = lvalue.offset + moved;
                 found = true;
             }
-            else if (op == CHECK_OP_ADDRESS ? graph->ops[operand] == CHECK_OP_SUBSCRIPT :
-                                              kind == BUSTER_TYPE_KIND_POINTER && (from == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(from)))
+            if (closer && designator && !subscript && moved >= 0 && type_is_complete(types, lvalue.type) &&
+                (type_inherited_flags(types, lvalue.type) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED) == 0)
+            {
+                const uint64_t bytes = type_size(types, lvalue.type);
+                *own = (uint64_t)moved < bytes ? bytes - (uint64_t)moved : 0;
+            }
+            if (op == CHECK_OP_ADDRESS ? subscript && (!found || closer) : kind == BUSTER_TYPE_KIND_POINTER && (from == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(from)))
             {
                 next = operand;
             }
         }
-        else if (!last && (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_SUBSCRIPT) && graph->operand0[node] < stream->count &&
+        else if (follow_operand && (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_SUBSCRIPT) && graph->operand0[node] < stream->count &&
                  graph->operand1[node] < stream->count)
         {
             // A pointer and an integer constant, in either order for `+` and `[]`: the pointer's place moved by the
@@ -945,12 +956,15 @@ static __attribute__((unused)) bool check_graph_object_address(const TypeTable* 
                 next = pointer;
             }
         }
-        walking = !found && next != BUSTER_CHECK_NONE;
+        walking = next != BUSTER_CHECK_NONE && (!found || (subobject && *own == UINT64_MAX));
         node = next;
     }
     return found;
 }
 
+// Whether `value` has more than the stream's columns hold: a field past its type, flags, category, constant kind and
+// object, or a category or a constant kind past a byte. A long double component counts by its ten bytes, never by the six
+// of padding that a store of the type leaves as they were (c_check_literals.c), which no reader reads.
 static bool check_stream_value_rest(const CheckValue* value)
 {
     const uint64_t rest = (uint64_t)value->integer | (uint64_t)(value->integer >> 64) | value->floating_storage[0] | (value->floating_storage[1] & 0xffff) |
