@@ -117,6 +117,11 @@ diagnose-if-condition-note	diagnose-if-condition-note.c	-	-std=gnu23 -fsyntax-on
 diagnose-if-condition-note-object	diagnose-if-condition-note.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	diagnose_if note ranges survive inheritance and macro expansion in object mode
 diagnose-if-condition-note-promoted	diagnose-if-condition-note.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -Werror	promoted warnings retain the same condition notes
 diagnose-if-condition-note-quiet	diagnose-if-condition-note.c	-	-std=gnu23 -c -o /dev/null -DQUIET_CONDITIONS	an inactive condition permits object emission
+enable-if-candidate-range	enable-if-candidate-range.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	disabled ordinary calls highlight their candidate declarations and conditions
+enable-if-candidate-range-object	enable-if-candidate-range.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	ranges survive inherited conditions, comma declarators, macros and definitions
+enable-if-candidate-range-no-carets	enable-if-candidate-range.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics -ferror-limit=0	range metadata preserves the messages and their order when carets are disabled
+enable-if-candidate-range-limit	enable-if-candidate-range.c	-	-std=gnu23 -fsyntax-only -ferror-limit=2	candidate errors and notes retain their places under an error limit
+enable-if-candidate-range-permitted	enable-if-candidate-range.c	-	-std=gnu23 -c -o /dev/null -DPERMITTED_ONLY	a satisfied condition still permits object emission
 fixits-c23-attribute-operands	fixits-c23-attribute-operands.c	-	-std=gnu23 -fsyntax-only	C23 declaration operand boundaries and attribute-list recovery
 fixits-c23-attribute-operands-object	fixits-c23-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	C23 attribute delimiter locations and expansion notes in object mode
 order-c23-attribute-phases	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only	parser errors and type warnings precede declaration handlers

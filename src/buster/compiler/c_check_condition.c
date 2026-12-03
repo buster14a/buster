@@ -876,7 +876,7 @@ static uint32_t check_condition_overload_prior(CheckInputReader* reader, uint32_
 // its previous declaration `previous` has, the list kept where any holds. The function's type is `type`, its parameters'
 // names `parameters` and its parameter list's `(` `list`. False after an error.
 static bool check_input_conditions(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t name, TypeId type, uint32_t parameters, uint32_t list,
-                                   uint32_t previous, uint32_t completion)
+                                   uint32_t previous, uint32_t completion, CheckInputTokenRange spelling)
 {
     CheckInput* input = reader->output;
     const Parser* parser = reader->parser;
@@ -996,7 +996,7 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
     }
     if (valid && count != 0)
     {
-        CheckConditionDeclaration entry = { .declaration = name, .count = count, .conditions = list_indices };
+        CheckConditionDeclaration entry = { .declaration = name, .count = count, .conditions = list_indices, .first = spelling.first, .end = spelling.end };
         for (uint32_t i = 0; i < count; i += 1)
         {
             const CheckCondition* condition = input->conditions + list_indices[i];
