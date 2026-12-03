@@ -17,6 +17,7 @@ OCL long parts(_Atomic long,_Atomic long,_Atomic long,_Atomic long,_Atomic long,
 OCL long structs(int,int,int,int,int,int,struct Small,struct Padded,int);
 typedef _Bool Flags32 __attribute__((ext_vector_type(32)));
 OCL long coerced(int,int,int,int,_BitInt(17),Flags32,int);
+OCL long context(int,int,int,int,int,long *__attribute__((swift_async_context)),long,int);
 OCL long variadic(int,int,int,int,...);
 OCL long copy(int,int,int,int,struct Big,int);
 OCL long span(int,int,int,int,int,int,int,int,int,int,int,int,int,int,int,int,int,int,int,int,int);

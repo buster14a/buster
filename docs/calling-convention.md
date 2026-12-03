@@ -2143,9 +2143,10 @@ frame, with distinct spills for calls that may be resumed after later calls.
 In a frame that uses rbp, the caller holds the frame pointer in r14 across the
 call, or rbx when a Swift context may need r14, and emits unwind rows for the
 temporary CFA change. An OpenCL scalar signature puts `swift_async_context`
-in the next available one of rdi, rsi, rdx and rcx, then r14. Signatures with
-OpenCL context parameters and aggregates or narrow integer stack arguments
-are refused. Tier 0 emits these calls. Ordinary Tier 1 delegates them to Tier 0.
+in the next available one of rdi, rsi, rdx and rcx, then r14. The ordinary
+OpenCL placement applies to the remaining arguments, including packed integer
+slots. Aggregate signatures with OpenCL context parameters are refused. Tier 0
+emits these calls. Ordinary Tier 1 delegates them to Tier 0.
 
 A call of a `preserve_most` or `preserve_all` function, or of a
 `no_caller_saved_registers` one, compiles as a System V call, since its callee

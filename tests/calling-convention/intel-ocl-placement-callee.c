@@ -23,6 +23,9 @@ OCL long structs(int a,int b,int c,int d,int e,int f,struct Small s,struct Padde
 OCL long coerced(int a,int b,int c,int d,_BitInt(17) e,Flags32 f,int g) {
     return a+2*b+3*c+5*d+7*e+11*f[0]+13*f[31]+17*g;
 }
+OCL long context(int a,int b,int c,int d,int e,long *__attribute__((swift_async_context)) p,long f,int g) {
+    return a+2*b+3*c+5*d+7*e+11*(*p)+13*f+17*g;
+}
 OCL long variadic(int a,int b,int c,int d,...) {
     __builtin_va_list args;
     __builtin_va_start(args,d);

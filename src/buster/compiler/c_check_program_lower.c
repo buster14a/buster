@@ -1188,8 +1188,8 @@ static bool check_lower_has_context(const TypeTable* types, TypeId type, uint32_
 }
 
 // Intel OpenCL tries its four integer registers before delegating a pointer to the System V assignments. Only that
-// delegation sees swift_async_context and can reserve r14. With these scalar signatures, the remaining arguments
-// use the System V plan. Narrow integer stack arguments and aggregate coercions have their own OpenCL layout.
+// delegation sees swift_async_context and can reserve r14. In a scalar signature, each general argument before that
+// threshold takes a register, and each argument after it leaves the first four occupied even when it takes a slot.
 static bool check_lower_ocl_context_signature(const TypeTable* types, TypeId type, uint32_t* fixed)
 {
     const uint8_t flags = types->types.flags[type_index(type)];
@@ -1210,7 +1210,6 @@ static bool check_lower_ocl_context_signature(const TypeTable* types, TypeId typ
         }
         else if (parameter != BUSTER_TYPE_FLOAT && parameter != BUSTER_TYPE_DOUBLE)
         {
-            supported = (general < 4 || type_size(types, parameter) == BUSTER_ABI_SLOT_BYTES);
             general += 1;
         }
         supported &= check_lower_swift_scalar(types, parameter);
@@ -1294,7 +1293,7 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
                 uint32_t fixed = 0;
                 if (!check_lower_ocl_context_signature(types, function, &fixed))
                 {
-                    result = "non-scalar or narrow-stack intel_ocl_bicc signatures with swift_async_context";
+                    result = "non-scalar intel_ocl_bicc signatures with swift_async_context";
                 }
             }
             break;
