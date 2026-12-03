@@ -542,6 +542,8 @@ struct TapeFront
     uint32_t source_last_line;
     uint16_t source_last_file;
     uint16_t source_segment_file; // the file the raw segment's tokens came from
+    uint16_t* source_file_slots;  // newest file index plus one by exact name, once #line needs a larger table
+    uint32_t source_slot_count;
 #endif
 };
 
@@ -8261,34 +8263,71 @@ static void front_file_end(TapeFront* F)
 // one compress. A segment's resolution then copies the lines of the tokens it copies and gives an expansion's tokens
 // the line of the name that was expanded.
 
-// A name's place among the tape's files, made where it is new. A #line's name is met again and again (a generated
-// parser names its grammar and itself in turn), so it is looked for first, from the newest; a file's own is new.
+// The newest file of this name, or an empty slot. A physical file always gets a new row, even when #line already
+// named it; keeping the latest index reproduces the backward search when a later #line names that file again.
+static uint16_t* front_source_slot(const Tape* tape, uint16_t* slots, uint32_t count, const uint8_t* name, uint32_t length)
+{
+    uint32_t at = front_path_hash(name, length) & (count - 1u);
+    while (slots[at] != 0)
+    {
+        const TapeSourceFile* const file = tape->files + (slots[at] - 1u);
+        if (file->length == length && memcmp(tape->file_names + file->name, name, length) == 0) { break; }
+        at = (at + 1u) & (count - 1u);
+    }
+    return slots + at;
+}
+
+// A debug build with enough files to need an index. The slots stay at most half full. Replaying the rows in
+// insertion order also handles a physical and a presumed file with the same spelling.
+static bool front_source_grow_slots(TapeFront* F)
+{
+    Tape* const tape = F->tape;
+    const uint32_t count = 1u << (32u - (uint32_t)__builtin_clz(2u * tape->file_count + 1u));
+    uint16_t* const slots = (uint16_t*)front_heap(F, (uint64_t)count * sizeof(*slots), 64);
+    if (slots == NULL) { return false; }
+    for (uint32_t i = 0; i < tape->file_count; i += 1)
+    {
+        const TapeSourceFile* const file = tape->files + i;
+        *front_source_slot(tape, slots, count, tape->file_names + file->name, file->length) = (uint16_t)(i + 1u);
+    }
+    F->source_file_slots = slots;
+    F->source_slot_count = count;
+    return true;
+}
+
+// A name's place among the tape's files. A small generated parser often alternates just its own name and its
+// grammar's; the backward search also leaves units without named #line directives free of any index upkeep.
 static uint32_t front_source_file(TapeFront* F, const uint8_t* name, uint32_t length, bool system, bool search)
 {
     Tape* const tape = F->tape;
-    uint32_t index = UINT32_MAX;
-    for (uint32_t i = search ? tape->file_count : 0; i != 0 && index == UINT32_MAX; i -= 1)
+    uint16_t* slot = NULL;
+    if (F->source_file_slots != NULL || (search && tape->file_count >= 16u))
     {
-        const TapeSourceFile* const file = tape->files + (i - 1u);
-        index = file->length == length && memcmp(tape->file_names + file->name, name, length) == 0 ? i - 1u : index;
+        if ((tape->file_count + 1u) * 2u > F->source_slot_count && !front_source_grow_slots(F)) { return 0; }
+        slot = front_source_slot(tape, F->source_file_slots, F->source_slot_count, name, length);
+        if (search && *slot != 0) { return *slot - 1u; }
     }
-    if (index == UINT32_MAX)
+    else if (search)
     {
-        if (tape->file_count + 1u >= tape->file_capacity || (uint64_t)tape->file_names_used + length + 1u > tape->file_names_capacity || length == 0)
+        for (uint32_t i = tape->file_count; i != 0; i -= 1)
         {
-            front_bail(F, "more source files than the debug information's tables hold, or one without a name");
-            index = 0;
-        }
-        else
-        {
-            index = tape->file_count;
-            tape->files[index] = (TapeSourceFile){ .name = tape->file_names_used, .length = length, .system = (uint8_t)system };
-            memcpy(tape->file_names + tape->file_names_used, name, length);
-            tape->file_names[tape->file_names_used + length] = 0;
-            tape->file_names_used += length + 1u;
-            tape->file_count = index + 1u;
+            const TapeSourceFile* const file = tape->files + (i - 1u);
+            if (file->length == length && memcmp(tape->file_names + file->name, name, length) == 0) { return i - 1u; }
         }
     }
+    if (tape->file_count + 1u >= tape->file_capacity || (uint64_t)tape->file_names_used + length + 1u > tape->file_names_capacity || length == 0)
+    {
+        front_bail(F, "more source files than the debug information's tables hold, or one without a name");
+        return 0;
+    }
+    const uint32_t index = tape->file_count;
+    tape->files[index] = (TapeSourceFile){ .name = tape->file_names_used, .length = length, .system = (uint8_t)system };
+    memcpy(tape->file_names + tape->file_names_used, name, length);
+    tape->file_names[tape->file_names_used + length] = 0;
+    tape->file_names_used += length + 1u;
+    tape->file_count = index + 1u;
+    _Static_assert(BUSTER_TAPE_SOURCE_FILES_MAX <= UINT16_MAX + 1u, "every file row plus one fits a debug name slot");
+    if (slot != NULL) { *slot = (uint16_t)(index + 1u); }
     return index;
 }
 

@@ -8,6 +8,49 @@
 // reads and the text is frozen again the same way.
 
     {
+        .name = "lines: revisiting two equal-length colliding file names after building the index",
+        .own_lines = false,
+        .expected = 81,
+        .source =
+          "static void (*stop)(long);\n"
+          "#line 1 \"origin-01.y\"\n"
+          "#line 1 \"origin-02.y\"\n"
+          "#line 1 \"origin-03.y\"\n"
+          "#line 1 \"origin-04.y\"\n"
+          "#line 1 \"origin-05.y\"\n"
+          "#line 1 \"origin-06.y\"\n"
+          "#line 1 \"origin-07.y\"\n"
+          "#line 1 \"origin-08.y\"\n"
+          "#line 1 \"origin-09.y\"\n"
+          "#line 1 \"origin-0a.y\"\n"
+          "#line 1 \"origin-0b.y\"\n"
+          "#line 1 \"origin-0c.y\"\n"
+          "#line 1 \"origin-0d.y\"\n"
+          "#line 1 \"origin-0e.y\"\n"
+          "#line 1 \"origin-0f.y\"\n"
+          "#line 1 \"origin-10.y\"\n"
+          "#line 1 \"origin-00.y\"\n"
+          "#line 1 \"origin-43.y\"\n"
+          "#line 15 \"origin-00.y\"\n"
+          "long run(long x)\n"
+          "{\n"
+          "    stop = (void (*)(long))x; x = 0;\n"
+          "#line 81 \"origin-43.y\"\n"
+          "    x += __LINE__;\n"
+          "#line 93 \"origin-00.y\"\n"
+          "    stop(__LINE__);\n"
+          "#line 105 \"origin-43.y\"\n"
+          "    return x;\n"
+          "}\n",
+        .seen =
+          "at line 93\n"
+          "  #0 run (origin-00.y:93)\n"
+          "    x: long = 81\n"
+          "  the unit's\n"
+          "    stop: void (long)* = <outside>\n"
+          "rows of run: origin-00.y:16 origin-00.y:17^ origin-43.y:81 origin-00.y:93 origin-43.y:105 origin-43.y:106\n",
+    },
+    {
         .name = "scopes: blocks, shadowing, a loop's own object, a caller's frame",
         .own_lines = true,
         .expected = 15,
