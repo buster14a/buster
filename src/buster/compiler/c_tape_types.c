@@ -146,7 +146,32 @@ static inline void tape_cc_hold_end(TapeCC* cc, uint32_t start, uint32_t outer)
     cc->hold = outer == UINT32_MAX ? UINT32_MAX : cc->hold + outer;
 }
 
-// Tokens skipped to the `)` that matches a `(` already taken.
+// A string literal clang reads unevaluated (#3820: a _Static_assert's message, an attribute's string argument): a
+// numeric escape in it is clang's error, an encoding prefix its -Winvalid-unevaluated-string.
+static __attribute__((noinline, cold)) void tape_cc_unevaluated_string_check(TapeCC* cc, const TapeString* string)
+{
+    if ((string->flags & BUSTER_TAPE_STRING_NUMERIC) != 0)
+    {
+        tape_cc_bail(cc, "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)");
+    }
+    else
+    {
+        tape_cc_bail_warning(cc, "an encoding prefix on a string that isn't evaluated (-Winvalid-unevaluated-string)");
+    }
+}
+
+// The string literal at the current token, read unevaluated.
+static inline void tape_cc_unevaluated_string(TapeCC* cc)
+{
+    const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
+    if ((string->flags | string->prefix) != 0)
+    {
+        tape_cc_unevaluated_string_check(cc, string);
+    }
+}
+
+// Tokens skipped to the `)` that matches a `(` already taken: an attribute's arguments (whose string literals clang
+// reads unevaluated: one inside an expression there is evaluated, and leaves for nothing), a mode's, an _Atomic's type.
 static void tape_cc_skip_parens(TapeCC* cc)
 {
     uint32_t depth = 1;
@@ -160,6 +185,10 @@ static void tape_cc_skip_parens(TapeCC* cc)
         }
         else
         {
+            if (kind == TAPE_STRING)
+            {
+                tape_cc_unevaluated_string(cc);
+            }
             depth += kind == TAPE_LPAREN;
             depth -= kind == TAPE_RPAREN;
             cc->pos += 1;
@@ -726,6 +755,7 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_PROTECTED 0x0080u
 #define BUSTER_TAPE_ATTR_USED      0x0010u
 #define BUSTER_TAPE_ATTR_MODE      0x0020u // a mode attribute: fine only on a type the path refuses anyway
+#define BUSTER_TAPE_ATTR_VISIBILITY 0x0040u // a visibility attribute, default's too: a later declaration's must match (#3820)
 #define BUSTER_TAPE_ATTR_NODEBUG   0x0400u // a static function's body waits for its first use (tape_cc_defer)
 #define BUSTER_TAPE_ATTR_RODATA    0x0100u // section(".rodata"), which places nothing otherwise (tape_cc_attributes)
 #define BUSTER_TAPE_ATTR_TRANSPARENT 0x0200u // transparent_union: a parameter of the union's type takes its first member's
@@ -929,6 +959,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_section(TapeCC* cc
     }
     else
     {
+        tape_cc_unevaluated_string(cc);
         const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
         const char* const text = (const char*)cc->tape->string_bytes + string->offset;
         if (string->length == 7u && memcmp(text, ".rodata", 7) == 0)
@@ -960,6 +991,7 @@ static __attribute__((noinline, cold)) void tape_cc_alignas(TapeCC* cc, TapeAttr
     }
     tape_cc_expect(cc, TAPE_RPAREN, "expected ) after _Alignas");
     attributes->flags |= BUSTER_TAPE_ATTR_ALIGNAS;
+    cc->declared_alignment = 1;
     if (value < 0 || value > 4096 || (value & (value - 1)) != 0)
     {
         tape_cc_bail(cc, "an alignment the path doesn't make");
@@ -1130,7 +1162,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         const bool arguments = tape_cc_peek(cc, 0) == TAPE_LPAREN;
                         switch (action)
                         {
-                            case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED; break;
+                            case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED; cc->declared_alignment = 1; break;
                             case TAPE_ATTRIBUTE_NORETURN: attributes->flags |= BUSTER_TAPE_ATTR_NORETURN; break;
                             case TAPE_ATTRIBUTE_PURE: attributes->flags |= BUSTER_TAPE_ATTR_PURE; break;
                             case TAPE_ATTRIBUTE_MUST_USE: attributes->flags |= BUSTER_TAPE_ATTR_MUST_USE; break;
@@ -1175,6 +1207,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         }
                         else if (action == TAPE_ATTRIBUTE_ALIGNED)
                         {
+                            cc->declared_alignment = 1;
                             if (arguments)
                             {
                                 cc->pos += 1;
@@ -1219,9 +1252,11 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             }
                             else
                             {
+                                tape_cc_unevaluated_string(cc);
                                 const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
                                 const char* const text = (const char*)cc->tape->string_bytes + string->offset;
                                 // (`internal` is `hidden` in the object, as clang writes it and the direct path does.)
+                                attributes->flags |= BUSTER_TAPE_ATTR_VISIBILITY;
                                 if ((string->length == 6u && memcmp(text, "hidden", 6) == 0) || (string->length == 8u && memcmp(text, "internal", 8) == 0))
                                 {
                                     attributes->flags |= BUSTER_TAPE_ATTR_HIDDEN;
@@ -1251,6 +1286,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             }
                             else
                             {
+                                tape_cc_unevaluated_string(cc);
                                 attributes->alias = target;
                                 cc->pos += 1;
                                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after an alias's name");

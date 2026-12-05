@@ -76,6 +76,72 @@
           "}\n",
     },
     {
+        .name = "strings clang reads unevaluated with simple escapes, a UCN and a stringizing's, beside evaluated ones with numeric escapes and a u8 prefix",
+        .argument = 5,
+        .expected = INT64_C(80106),
+        .source =
+          "#define S(x) #x\n"
+          "_Static_assert(sizeof(\"\\x61\") == 2, \"simple \\\"escapes\\\" \\\\ \\n \\? \\a and \\u00e9 \" S(stringized \"\\x61\"));\n"
+          "static long v __attribute__((aligned(sizeof(\"\\x61\\x62\\x63\\x64\\x65\\x66\\x67\\x68\\x69\\x6a\\x6b\\x6c\\x6d\\x6e\\x6f\")))) = 3;\n"
+          "long old(long x) __attribute__((deprecated(\"an old \\\"one\\\"\\t\")));\n"
+          "__attribute__((visibility(\"hidden\"))) long helper(long x);\n"
+          "long helper(long x)\n"
+          "{\n"
+          "    return x * 7 + (long)sizeof(u8\"\\101\") + \"\\x41\\102\"[1];\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    _Static_assert(1, \"in a function\" \" \" \"too\");\n"
+          "    return helper(x) + v + (long)((unsigned long)&v % 16u) * 1000 + (long)__alignof__(x + 1) * 10000;\n"
+          "}\n",
+    },
+    {
+        .name = "universal character names clang passes in a skipped group: a letter's, in literals and comments, past U+10FFFF, with too few digits",
+        .argument = 5,
+        .expected = INT64_C(17),
+        .source =
+          "#if 0\n"
+          "\\u00e9 \"\\u0041\" '\\u0041' x\\U00110000 \\u00\n"
+          "/* \\u0041 */\n"
+          "// \\u0041\n"
+          "\"a\\\" \\u0041\"\n"
+          "#else\n"
+          "const long k = 3;\n"
+          "#endif\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x * k + x / 2;\n"
+          "}\n",
+    },
+    {
+        .name = "divisions by const objects clang doesn't fold to zero: nonzero ones, run-time initializers, a parameter, an extern one",
+        .argument = 5,
+        .expected = INT64_C(360340),
+        .source =
+          "const long k = 3;\n"
+          "static const int ka[2] = { 0, 4 };\n"
+          "extern const int ek;\n"
+          "const int ek = 6;\n"
+          "struct P\n"
+          "{\n"
+          "    long a;\n"
+          "    int m;\n"
+          "};\n"
+          "static const struct P kp = { 0, 7 };\n"
+          "long divide(const long d)\n"
+          "{\n"
+          "    return 840 / d;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    const long n = x + 1;\n"
+          "    const long z = 0;\n"
+          "    const int la[2] = { 0, (int)x };\n"
+          "    const struct P lp = { 0, (int)x + 2 };\n"
+          "    return 1000000 / k + 100000 / ka[1] + 10000 / ek + 1000 / kp.m + 100 / n + z + 70 / la[1] + 7 / lp.m + divide(x) + 1000000 * (ka[0] + lp.a);\n"
+          "}\n",
+    },
+    {
         .name = "values that are no objects read: a comma's, a cast's to its own type, a unary +'s, a call's record's and a conditional's members, an assignment's record, a long double cast",
         .argument = 5,
         .expected = INT64_C(321841),

@@ -2274,6 +2274,32 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
 }
 
 // Multiplication, division, remainder and the shifts, of integers at class `cls`.
+
+// Whether the divisor `b`, a const object at a constant place, is one clang folds to zero (#3820, -Wdivision-by-zero):
+// a static one's bytes (one another module may preempt or a thread's too, an IND that keeps its symbol) are its
+// initializer's, read where they were written; a tentative one's or an undefined one's clang doesn't fold. An automatic
+// one's binding says its initializer was the constant 0, an automatic aggregate's that its initializer was constants
+// (wider: any element or member, a const volatile object too). Not through arithmetic, a cast or a unary operator,
+// which clang folds as well (`1 / (k - 5)`).
+static __attribute__((noinline, cold)) bool tape_cc_const_zero(const TapeCC* cc, const TapeValue* b, uint32_t cb)
+{
+    bool zero = b->kind == TAPE_VALUE_LOCAL;
+    const bool symbol = b->kind == TAPE_VALUE_GLOBAL || (b->kind == TAPE_VALUE_IND && b->index == 0 && b->sym < cc->compiled->sym_count);
+    if (symbol && tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        const TapeObjSym* const object = cc->compiled->syms + b->sym;
+        const uint8_t* const bytes = cc->compiled->sections[object->section].bytes;
+        const uint32_t size = tape_class_sizes[cb];
+        if ((object->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && bytes != NULL && b->disp >= 0 && (uint64_t)b->disp + size <= object->size)
+        {
+            uint64_t value = 0;
+            memcpy(&value, bytes + object->value + (uint64_t)b->disp, size);
+            zero = value == 0;
+        }
+    }
+    return zero;
+}
+
 static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb, uint32_t cls)
 {
     const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE);
@@ -2366,6 +2392,15 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
         {
             // -Wdivision-by-zero's (#3820).
             tape_cc_bail(cc, "a division or a remainder by a constant zero");
+        }
+        // A const object's divisor, an element's or a member's of one at a constant place too: clang folds the value its
+        // initializer gave (tape_cc_const_zero).
+        if (__builtin_expect(((((uint32_t)(b->kind == TAPE_VALUE_GLOBAL) | ((uint32_t)(b->kind == TAPE_VALUE_IND) & (uint32_t)(b->sym != 0))) &
+                               (uint32_t)((b->type & BUSTER_TAPE_TYPE_CONST) != 0)) |
+                              ((uint32_t)(b->kind == TAPE_VALUE_LOCAL) & (uint32_t)((b->sym & BUSTER_TAPE_LOCAL_CONST_ZERO) != 0))) != 0, 0) &&
+            tape_cc_const_zero(cc, b, cb) && tape_cc_diagnosed(cc))
+        {
+            tape_cc_bail_warning(cc, "a division or a remainder by a const object clang folds to zero");
         }
         if (b->kind == TAPE_VALUE_IMM && !is_signed && b->imm > 0 && (b->imm & (b->imm - 1)) == 0)
         {

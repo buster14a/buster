@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 126 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 129 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -428,7 +428,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 264 units the path must leave (a syntax error, an
+- **Refusals.** 296 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -789,6 +789,40 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Objects and builtins**: `*` of a null pointer constant where clang's run-time diagnostics speak
   (`-Wnull-dereference`: the dereference's own case for a constant, from the unary operator alone, not `->`), an
   atomic builtin that changes a const object, and a builtin function's name cast to void instead of called.
+  `__alignof__` of a name or a member is its declaration's alignment in clang (an `aligned` attribute's, even below
+  the type's; a packed record's member's 1): the path keeps no declaration's, and once a unit declared an alignment
+  (`aligned`, `packed`, `_Alignas`, `#pragma pack`: `TapeCC.declared_alignment`) `__alignof__` of an object leaves;
+  before, every name's and member's is its type's. It wrote the type's alignment before (8 for an `aligned(16)`
+  object), a wrong value, not a diagnostic.
+- **Unevaluated strings**: clang reads a `_Static_assert`'s message and an attribute's string arguments unevaluated
+  (`ParseUnevaluatedStringLiteralExpression`). A numeric escape there (`\x`, octal, `\0`) is its error, and an
+  encoding prefix (`L`, `u`, `U`, `u8`) its `-Winvalid-unevaluated-string`; simple escapes and universal character
+  names are taken. The front marks a literal with a numeric escape or a `u8` prefix (`TapeString.flags`,
+  `BUSTER_TAPE_STRING_*`: its decoding's escape branches, a stringizing's included, set them, and a `u8` literal is
+  decoded for its mark), and the message's loop, the section's, visibility's and alias's readers and
+  `tape_cc_skip_parens` (every other attribute's arguments) test it with the prefix (`tape_cc_unevaluated_string`):
+  a string inside an attribute's expression is evaluated by clang and leaves for nothing.
+- **Visibility again**: a visibility attribute unlike an earlier declaration's own (`default` after `hidden` too) is
+  clang's error; `internal` is `hidden`'s to clang and to the object. The attribute's reader marks every visibility
+  (`BUSTER_TAPE_ATTR_VISIBILITY`, `default` too) and `tape_cc_global_symbol` keeps on the symbol that one was given
+  (`BUSTER_TAPE_SYM_VISIBLE`) beside its hidden and protected bits, which a later one must match.
+- **Universal character names outside literals**: clang refuses one of a basic character, `$`, `@` or `` ` ``, a
+  control character or a surrogate, also in a skipped group (but not past U+10FFFF, nor with too few digits, nor in a
+  literal or a comment there), and `\N{...}` naming a basic character. In live text the front's stray backslash
+  before `u`, `U` or `N` leaves (wider: any name, a macro's body's too, though C allows a letter's in an identifier,
+  which the path's identifiers don't take). In a skipped group the mark scan (`front_skip_mark`) and the block walk
+  (`front_skip`) add a backslash before `u`, `U` or `N` to the bytes they stop at, and the cold `front_skip_name`
+  reads the digits outside literals and comments: `\N{`, a splice among them, a point below U+00A0 or a surrogate
+  leaves.
+- **Division by a const object's zero**: clang folds a const object's initializer where it divides, and a zero is
+  `-Wdivision-by-zero`. The division's divisor test (beside the constant 0's) sends a const object at a constant
+  place to the cold `tape_cc_const_zero`: a static one's bytes, an element's or a member's of one too, and one
+  reached through the GOT or a thread's (the `IND` keeps its symbol), are read where its initializer wrote them, so
+  a tentative or an undefined one isn't folded, as in clang; an automatic one's binding is marked
+  (`BUSTER_TAPE_LOCAL_CONST_ZERO`) where its initializer was the constant 0 (`TapeCC.init_zero`), or for an
+  aggregate whose initializer was constants (`TapeCC.init_runtime`; wider: any element or member). Wider: a const
+  volatile object, which clang doesn't fold; a miss: a divisor clang folds through arithmetic, a cast or a unary
+  operator (`x / (k - 5)`, `x / (int)k`), and a thread-local one a zero initializer left in `.tbss`.
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.

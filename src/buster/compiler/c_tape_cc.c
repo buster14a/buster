@@ -389,6 +389,8 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     if (!target->is_static)
     {
         TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = target->base + (int32_t)offset };
+        cc->init_zero = (uint32_t)(cc->vtop->kind == TAPE_VALUE_IMM) & (uint32_t)(cc->vtop->imm == 0);
+        cc->init_runtime |= (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM);
         tape_cc_store(cc, &place, cc->vtop);
         cc->vtop -= 1;
     }
@@ -1509,13 +1511,21 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         // A weak declaration of a name with internal linkage: clang's error (#3820).
         tape_cc_bail(cc, "a weak declaration with internal linkage");
     }
-    if ((flags & BUSTER_TAPE_ATTR_HIDDEN) != 0)
+    if ((flags & BUSTER_TAPE_ATTR_VISIBILITY) != 0)
     {
-        symbol->flags |= BUSTER_TAPE_SYM_HIDDEN;
-    }
-    if ((flags & BUSTER_TAPE_ATTR_PROTECTED) != 0)
-    {
-        symbol->extra_flags |= BUSTER_TAPE_SYM_PROTECTED;
+        // A visibility that isn't an earlier declaration's own attribute's: clang's error (#3820; internal is hidden's
+        // to clang too).
+        const uint8_t hidden = (uint8_t)(((flags & BUSTER_TAPE_ATTR_HIDDEN) != 0) * BUSTER_TAPE_SYM_HIDDEN);
+        const uint8_t protected_bit = (uint8_t)(((flags & BUSTER_TAPE_ATTR_PROTECTED) != 0) * BUSTER_TAPE_SYM_PROTECTED);
+        const uint32_t differs = (uint32_t)((symbol->extra_flags & BUSTER_TAPE_SYM_VISIBLE) != 0) &
+                                 (uint32_t)(((symbol->flags & BUSTER_TAPE_SYM_HIDDEN) != hidden) |
+                                            ((symbol->extra_flags & BUSTER_TAPE_SYM_PROTECTED) != protected_bit));
+        if (__builtin_expect(differs != 0, 0))
+        {
+            tape_cc_bail(cc, "a visibility that doesn't match an earlier declaration's");
+        }
+        symbol->flags |= hidden;
+        symbol->extra_flags |= (uint8_t)(protected_bit | BUSTER_TAPE_SYM_VISIBLE);
     }
     const uint32_t alias = attributes->alias != 0 ? attributes->alias : spec->attributes.alias;
     if (alias != 0)
@@ -2815,6 +2825,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         {
             while (tape_cc_peek(cc, 0) == TAPE_STRING)
             {
+                tape_cc_unevaluated_string(cc);
                 cc->pos += 1;
             }
         }
@@ -3126,7 +3137,20 @@ static bool tape_cc_declaration(TapeCC* cc)
                     if (initialized)
                     {
                         TapeInitTarget target = { .is_static = false, .base = at };
+                        cc->init_zero = 0;
+                        cc->init_runtime = 0;
                         tape_cc_initializer(cc, &target, type, NULL);
+                        // A const object clang folds to zero, as a divisor (tape_cc_const_zero): a scalar the constant 0
+                        // initialized, an aggregate (an array's elements const) constants initialized; not a pointer
+                        // const itself.
+                        uint32_t element = type;
+                        while (tape_cc_class(cc, element) == TAPE_CLASS_ARRAY)
+                        {
+                            element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
+                        }
+                        const uint32_t scalar = (uint32_t)tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) & cc->init_zero;
+                        const uint32_t aggregate = (uint32_t)(cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD) & (cc->init_runtime ^ 1u);
+                        cc->bindings[name].sym |= (uint32_t)((element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO;
                     }
                 }
             }
@@ -4669,6 +4693,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             case TAPE_PRAGMA_PACK:
                 // #pragma pack inside a function, for the records it defines: no statement.
                 cc->pack = cc->data[cc->pos];
+                cc->declared_alignment = 1;
                 cc->pos += 1;
                 break;
             case TAPE_PRAGMA_LOOP:
@@ -4885,6 +4910,7 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* 
                 if (kind == TAPE_PRAGMA_PACK)
                 {
                     cc->pack = cc->data[cc->pos];
+                    cc->declared_alignment = 1;
                     cc->pos += 1;
                 }
                 else

@@ -62,6 +62,7 @@ struct TapeSectionBytes
 // TapeObjSym.extra_flags: additional attributes from any of the symbol's declarations.
 #define BUSTER_TAPE_SYM_PROTECTED     0x01u
 #define BUSTER_TAPE_SYM_NAMED_SECTION 0x02u
+#define BUSTER_TAPE_SYM_VISIBLE       0x04u // a declaration had a visibility attribute (default's too, #3820)
 
 // What a function's calls are to the full pipeline's checks (TapeCompiled.sym_calls, #3820): one of a noreturn function
 // ends what follows it; one of a const or pure function has no effect; a warn_unused_result one's value must be used.

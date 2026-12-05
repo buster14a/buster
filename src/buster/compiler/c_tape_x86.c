@@ -343,9 +343,11 @@ typedef enum TapeValueKind
 #define BUSTER_TAPE_INDEX_PRESENT 0x80u
 
 // A LOCAL binding's sym, unused otherwise: a register object's, whose address isn't taken, and a parameter declared as
-// an array, which is a pointer: sizeof of it is -Wsizeof-array-argument's (#3820).
+// an array, which is a pointer: sizeof of it is -Wsizeof-array-argument's (#3820). A const object clang folds to zero:
+// a scalar its initializer gave the constant 0, an aggregate with an initializer (a divisor, tape_cc_const_zero).
 #define BUSTER_TAPE_LOCAL_REGISTER 1u
 #define BUSTER_TAPE_LOCAL_ARRAY_PARAM 2u
+#define BUSTER_TAPE_LOCAL_CONST_ZERO 4u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -705,6 +707,10 @@ struct TapeCC
     uint32_t transparent_count;    // any member's type), for tape_cc_qualifier_check (#3820)
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
+    uint32_t init_zero;        // the last automatic scalar's initializer stored the constant 0 (#3820, tape_cc_const_zero)
+    uint32_t init_runtime;     // an automatic object's initializer stored a value that isn't a constant
+    uint32_t declared_alignment;   // 1 once the unit declared an alignment (aligned, packed, _Alignas, #pragma pack): a
+                                   // name's or a member's own may then differ from its type's (__alignof__, #3820)
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;

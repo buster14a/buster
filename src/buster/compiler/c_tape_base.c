@@ -896,8 +896,15 @@ struct TapeString
     uint32_t offset;       // in Tape.string_bytes
     uint32_t length;
     uint8_t prefix;
-    uint8_t pad[3];
+    uint8_t flags;         // BUSTER_TAPE_STRING_*
+    uint8_t pad[2];
 };
+
+// What clang's unevaluated strings (a _Static_assert's message, an attribute's string argument) refuse or warn of in a
+// literal (#3820): a numeric escape (\x or octal, its error; \e and other escapes the front doesn't take leave anyway),
+// and a u8 prefix (-Winvalid-unevaluated-string, as `prefix` is for the others).
+#define BUSTER_TAPE_STRING_NUMERIC 1u
+#define BUSTER_TAPE_STRING_U8 2u
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The tape: a window of final tokens. kinds[0 .. count) and data[0 .. count) are the tokens; kinds[count] is TAPE_END,

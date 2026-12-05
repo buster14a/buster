@@ -3193,6 +3193,13 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             {
                 tape_cc_sizeof_pointer(cc, v);
             }
+            // __alignof__ of a name or a member is its declaration's alignment in clang (an aligned attribute's, even
+            // below the type's, a packed record's member's 1): the path keeps no declaration's, and leaves for any object
+            // once the unit declared an alignment; before, every name's and member's is its type's.
+            if (__builtin_expect(op.token == TAPE_KW_ALIGNOF && (cc->declared_alignment & (BUSTER_TAPE_KINDS_MEMORY >> v->kind)) != 0, 0))
+            {
+                tape_cc_bail(cc, "__alignof__ of an object, whose declaration clang reads");
+            }
             if (cls == TAPE_CLASS_BITFIELD || cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, v->type)))
             {
                 tape_cc_bail(cc, "sizeof of a value whose type has no size");

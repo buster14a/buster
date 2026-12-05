@@ -1173,6 +1173,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
     const uint8_t* result = NULL;
     const char* untaken = NULL;
     uint8_t prefix = 0;    // 'L', 'u' or 'U' for a wide or UTF literal
+    uint8_t string_flags = 0;    // BUSTER_TAPE_STRING_*
     bool ok = true;
     if (q > cursor->start && (F->classes[q[-1]] & BUSTER_FRONT_CODE_LETTER) != 0)
     {
@@ -1200,6 +1201,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             front_sink_retract(F, sink);
             token_start = w;
             prefix = wide ? w[0] : 0;
+            string_flags = (uint8_t)(utf8 * BUSTER_TAPE_STRING_U8);
             if ((quote == '\'' && (utf8 || prefix == 'u')))
             {
                 // A character constant of a type the tape's numbers don't have (char8_t, char16_t).
@@ -1291,6 +1293,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                 else
                 {
                     bool unit = false;
+                    string_flags |= (uint8_t)(*body == '\\' && (body[1] == 'x' || (uint8_t)(body[1] - '0') < 8u));
                     const int64_t value = front_wide_character(&body, close, &unit);
                     decoded = value >= 0 && (width == 4u || value <= 0xffff || (!unit && value <= 0x10ffff));
                     if (decoded && width == 2u && value > 0xffff)
@@ -1318,6 +1321,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                 memset(out + length, 0, 4);
                 F->tape->strings[data].length = length;
                 F->tape->strings[data].prefix = prefix;
+                F->tape->strings[data].flags = string_flags;
                 F->tape->string_bytes_used = F->tape->strings[data].offset + length + 4u;
             }
         }
@@ -1365,7 +1369,8 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
         kind = TAPE_STRING;
         data = front_string_add(F, escapes ? NULL : q + 1, span);
         ok = !F->bailed;
-        if (ok && escapes)
+        // (A u8 literal is decoded too, for its flag.)
+        if (ok && (escapes | (string_flags != 0)))
         {
             uint8_t* const out = F->tape->string_bytes + F->tape->strings[data].offset;
             uint32_t length = 0;
@@ -1413,6 +1418,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                 else if (*body == '\\')
                 {
                     body += 1;
+                    string_flags |= (uint8_t)(*body == 'x' || (uint8_t)(*body - '0') < 8u);
                     const int32_t value = front_escape(&body, close);
                     decoded = value >= 0;
                     out[length] = (uint8_t)value;
@@ -1434,6 +1440,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                 // The decoded bytes are fewer than the span reserved: the table keeps the shorter string.
                 out[length] = 0;
                 F->tape->strings[data].length = length;
+                F->tape->strings[data].flags = string_flags;
                 F->tape->string_bytes_used = F->tape->strings[data].offset + length + 1u;
             }
         }
@@ -2697,6 +2704,13 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                         else if (byte == '\\' && front_splice_apart(q))
                         {
                             front_bail(F, "a backslash and its newline apart");
+                        }
+                        else if (byte == '\\' && ((q[1] | 0x20u) == 'u' || q[1] == 'N'))
+                        {
+                            // A universal character name outside a literal: clang reads it where it stands, a #define's
+                            // body's too, and refuses one that names a basic or a control character (#3820; wider:
+                            // any, which the path would only take as an identifier's).
+                            front_bail(F, "a universal character name outside a literal");
                         }
                         else if (byte > ' ' && byte < 0x7fu)
                         {
@@ -4145,11 +4159,14 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
         const uint8_t* body = spelled + 1;
         const uint8_t* const close = spelled + n - 1u;
         uint32_t length = 0;
+        uint8_t numeric = 0;
         while (ok && body < close)
         {
             if (*body == '\\')
             {
                 body += 1;
+                // (A stray backslash spelled as it stood can make one: #define S(x) #x, S(\x61).)
+                numeric |= (uint8_t)(*body == 'x' || (uint8_t)(*body - '0') < 8u);
                 const int32_t value = body < close ? front_escape(&body, close) : -1;
                 ok = value >= 0;
                 out[length] = (uint8_t)value;
@@ -4166,6 +4183,7 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
         {
             out[length] = 0;
             F->tape->strings[index].length = length;
+            F->tape->strings[index].flags = numeric;
             F->tape->string_bytes_used = F->tape->strings[index].offset + length + 1u;
             *tok = (FrontTok){ .data = index, .spell = (uint32_t)(spelled - F->text), .kind = TAPE_STRING, .flags = flags };
         }
@@ -6415,6 +6433,33 @@ static bool front_skip_plain_at(const FrontCursor* cursor, const uint8_t* at)
     return opens;
 }
 
+// A `\u`, `\U` or `\N` in a skipped group, outside the comments (#3820). Where no literal and no line comment holds it,
+// clang reads it as it lexes the group's lines, and refuses a universal character name below U+00A0 (a basic
+// character's, `$`, `@` and a control character's too) or a surrogate's; one past U+10FFFF and one with too few
+// digits it passes. A named one (`\N{`) and one a splice breaks leave (wider).
+static __attribute__((noinline, cold)) void front_skip_name(TapeFront* F, const FrontCursor* cursor, const uint8_t* at)
+{
+    if (front_skip_plain_at(cursor, at))
+    {
+        const uint32_t digits = at[1] == 'u' ? 4u : 8u;
+        uint32_t point = 0;
+        uint32_t read = 0;
+        bool spliced = false;
+        while (read < digits && !spliced)
+        {
+            const uint8_t h = at[2u + read];
+            const uint32_t d = front_is_digit(h) ? (uint32_t)(h - '0') : (uint8_t)((h | 0x20u) - 'a') < 6u ? (uint32_t)((h | 0x20u) - 'a') + 10u : 16u;
+            spliced = h == '\\';
+            point = d < 16u ? point * 16u + d : point;
+            read = d < 16u ? read + 1u : digits + 1u;
+        }
+        if (at[1] == 'N' ? at[2] == '{' : spliced || (read == digits && (point < 0xa0u || (point >= 0xd800u && point <= 0xdfffu))))
+        {
+            front_bail(F, "a universal character name clang refuses, in a skipped group");
+        }
+    }
+}
+
 static void front_conditional_push(TapeFront* F, uint8_t else_seen)
 {
     if (F->conditional_count >= BUSTER_FRONT_CONDITIONALS)
@@ -6441,8 +6486,9 @@ struct FrontSkipCarry
 };
 
 // The first mark of a skipped group at or after `q`, 64 bytes a step: a `#`, which a directive starts with; a `%:`,
-// the digraph for one; with raw strings, an `R"` that may start one (after a word's letter it starts none, as in
-// "INTEGER"; L, u, U and u8's 8 are a raw string's prefixes). At `end` or past it: there is none.
+// the digraph for one; a `\u`, `\U` or `\N`, which may start a universal character name clang refuses (#3820); with
+// raw strings, an `R"` that may start one (after a word's letter it starts none, as in "INTEGER"; L, u, U and u8's 8
+// are a raw string's prefixes). At `end` or past it: there is none.
 static inline __attribute__((always_inline)) const uint8_t* front_skip_mark(const TapeFront* F, const FrontCursor* cursor, const uint8_t* q, const bool raw_strings)
 {
     const __m512i byte_hash = _mm512_set1_epi8('#');
@@ -6450,6 +6496,10 @@ static inline __attribute__((always_inline)) const uint8_t* front_skip_mark(cons
     const __m512i byte_colon = _mm512_set1_epi8(':');
     const __m512i byte_r = _mm512_set1_epi8('R');
     const __m512i byte_double = _mm512_set1_epi8('"');
+    const __m512i byte_backslash = _mm512_set1_epi8('\\');
+    const __m512i byte_case = _mm512_set1_epi8(0x20);
+    const __m512i byte_u = _mm512_set1_epi8('u');
+    const __m512i byte_n = _mm512_set1_epi8('N');
     const uint8_t* const end = cursor->end;
     const uint8_t* mark = NULL;
     while (mark == NULL)
@@ -6462,7 +6512,9 @@ static inline __attribute__((always_inline)) const uint8_t* front_skip_mark(cons
         {
             const __m512i v = _mm512_loadu_si512(q);
             const __m512i v1 = _mm512_loadu_si512(q + 1);
-            const __mmask64 lines = _kor_mask64(_mm512_cmpeq_epi8_mask(v, byte_hash), _mm512_mask_cmpeq_epi8_mask(_mm512_cmpeq_epi8_mask(v, byte_percent), v1, byte_colon));
+            const __mmask64 backslashes = _mm512_cmpeq_epi8_mask(v, byte_backslash);
+            const __mmask64 names = _kor_mask64(_mm512_mask_cmpeq_epi8_mask(backslashes, _mm512_or_si512(v1, byte_case), byte_u), _mm512_mask_cmpeq_epi8_mask(backslashes, v1, byte_n));
+            const __mmask64 lines = _kor_mask64(_kor_mask64(_mm512_cmpeq_epi8_mask(v, byte_hash), _mm512_mask_cmpeq_epi8_mask(_mm512_cmpeq_epi8_mask(v, byte_percent), v1, byte_colon)), names);
             const __mmask64 raws = raw_strings ? _mm512_mask_cmpeq_epi8_mask(_mm512_cmpeq_epi8_mask(v, byte_r), v1, byte_double) : 0;
             if (_kortestz_mask64_u8(lines, raws))
             {
@@ -6651,6 +6703,9 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
     const __m512i byte_single = _mm512_set1_epi8('\'');
     const __m512i byte_percent = _mm512_set1_epi8('%');
     const __m512i byte_r = _mm512_set1_epi8('R');
+    const __m512i byte_case = _mm512_set1_epi8(0x20);
+    const __m512i byte_u = _mm512_set1_epi8('u');
+    const __m512i byte_n = _mm512_set1_epi8('N');
     const bool raw_strings = F->request->raw_strings != 0;
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_SKIP);
     const uint8_t* q = cursor->cur;
@@ -6758,7 +6813,9 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
                 const uint64_t next_blank = (_mm512_cmpeq_epi8_mask(v1, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v1, byte_tab), byte_five)) & ~_mm512_cmpeq_epi8_mask(v1, byte_newline);
                 // (A `/` or `*` that was the last block's last byte is before this block's first.)
                 const uint64_t joint = (uint64_t)(q > cursor->start && (q[-1] == '/' || q[-1] == '*'));
-                const uint64_t odd = irregular | (opens & ~before & held) | (backslash & next_blank) | (splices & (((slash | star) << 1) | joint)) | (spliced_stars & comment) |
+                // (A `\u`, `\U` or `\N` outside the comments: a universal character name, front_skip_name.)
+                const uint64_t names = backslash & (_mm512_cmpeq_epi8_mask(_mm512_or_si512(v1, byte_case), byte_u) | _mm512_cmpeq_epi8_mask(v1, byte_n));
+                const uint64_t odd = irregular | (opens & ~before & held) | (backslash & next_blank) | (splices & (((slash | star) << 1) | joint)) | (spliced_stars & comment) | names |
                                      (_mm512_cmpeq_epi8_mask(v, byte_percent) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':')) & fresh & ~transparent) |
                                      (raws & ~comment);
                 const uint32_t limit = odd != 0 ? (uint32_t)_tzcnt_u64(odd) : 64u;
@@ -6912,6 +6969,10 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
                             carry.fresh = fresh_here;
                             q = close;
                         }
+                    }
+                    else if (at[0] == '\\' && ((at[1] | 0x20u) == 'u' || at[1] == 'N'))
+                    {
+                        front_skip_name(F, cursor, at);
                     }
                     else if (at[0] == '\\')
                     {
