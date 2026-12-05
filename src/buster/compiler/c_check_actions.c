@@ -3127,12 +3127,94 @@ static inline __attribute__((always_inline)) void check_action_cast(TypeTable* t
     }
 }
 
+// The tag of the record that declares member `member`, which the lookup of `name` in `record` found: the record's own, or
+// that of the anonymous member it holds the member through, at any depth (clang's FieldDecl::getParent); UINT32_MAX for
+// none. Each step goes into a record defined before the one that holds it, so there are never more steps than tags.
+static uint32_t check_action_member_parent(const TypeTable* table, TypeId record, uint32_t member, uint32_t name)
+{
+    TypeId current = type_strip_aligned(table, record);
+    uint32_t result = UINT32_MAX;
+    bool searching = true;
+    for (uint32_t depth = 0; searching && depth < table->tags.count; depth += 1)
+    {
+        const uint32_t tag = table->types.index[type_index(current)];
+        const uint32_t first = table->tags.member_begin[tag];
+        const uint32_t count = table->tags.member_count[tag];
+        TypeId next = 0;
+        result = member >= first && member - first < count ? tag : UINT32_MAX;
+        for (uint32_t i = 0; result == UINT32_MAX && next == 0 && i < count; i += 1)
+        {
+            const uint32_t candidate = first + i;
+            const TypeId child = type_strip_aligned(table, table->members.type[candidate]);
+            const uint8_t kind = type_kind(table, child);
+            uint64_t offset = 0;
+            uint32_t qualifiers = 0;
+            const bool anonymous = table->members.name[candidate] == 0 && (table->members.flags[candidate] & BUSTER_TYPE_MEMBER_BIT_FIELD) == 0 &&
+                                   (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION);
+            next = anonymous && type_lookup_member(table, child, name, &offset, &qualifiers) == member ? child : 0;
+        }
+        searching = result == UINT32_MAX && next != 0;
+        current = next;
+    }
+    return result;
+}
+
+// clang's alignment of the member `name` of the record `base` is, or points to, for alignof of a member access
+// (ASTContext::getDeclAlign of its field, #4134): in a packed record, or for a packed member, its aligned attribute's
+// alone, 1 without one; otherwise the larger of its attribute's and its type's, but no more than the alignment of the
+// record that declares it (an anonymous member's own) and the lowest set bit of its offset there. As log2 + 1; 0 where
+// the access names no such member (a bit-field, whose alignof is an error, an extended vector's lane, an incomplete or
+// erroneous record's).
+static uint32_t check_action_member_alignment(const TypeTable* table, TypeId base, uint32_t name)
+{
+    TypeId record = type_strip_aligned(table, base);
+    uint8_t kind = type_kind(table, record);
+    // An arrow's base points to the record, or is an array of records that decays to such a pointer.
+    record = kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind) ? type_strip_aligned(table, type_element(table, record)) : record;
+    kind = type_kind(table, record);
+    record = kind == BUSTER_TYPE_KIND_ATOMIC ? type_strip_aligned(table, type_element(table, record)) : record;
+    kind = type_kind(table, record);
+    uint32_t result = 0;
+    if ((kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && type_is_complete(table, record) && name != 0)
+    {
+        uint64_t offset = 0;
+        uint32_t qualifiers = 0;
+        const uint32_t member = type_lookup_member(table, record, name, &offset, &qualifiers);
+        const bool found = member != 0 && member != BUSTER_TYPE_MEMBER_UNKNOWN && (table->members.flags[member] & BUSTER_TYPE_MEMBER_BIT_FIELD) == 0;
+        const uint32_t parent = found ? check_action_member_parent(table, record, member, name) : UINT32_MAX;
+        if (parent != UINT32_MAX)
+        {
+            const uint32_t attribute = table->members.alignment_log2[member];
+            const bool packed = (table->members.flags[member] & BUSTER_TYPE_MEMBER_PACKED) != 0 || table->tags.packed[parent] != 0;
+            // A flexible array member's type alignment is its element's, as check_action_query takes an array of no bound's.
+            const TypeId type = table->members.type[member];
+            const bool unbounded = type_kind(table, type) != BUSTER_TYPE_KIND_ALIGNED &&
+                                   type_kind(table, type_strip_aligned(table, type)) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY;
+            const uint32_t natural = type_alignment_log2(table, unbounded ? type_element(table, type_strip_aligned(table, type)) : type);
+            const uint32_t wanted = attribute != 0 && attribute - 1 > natural ? attribute - 1 : natural;
+            // The member's place in its own record, in bits: a member that is no bit-field starts on a byte.
+            const uint64_t place = table->members.offset[member];
+            const uint32_t record_log2 = type_alignment_log2(table, table->tags.type[parent]);
+            const uint32_t low = place != 0 && (uint32_t)__builtin_ctzll(place) >= 3 ? (uint32_t)__builtin_ctzll(place) - 3 : record_log2;
+            const uint32_t field = low < record_log2 ? low : record_log2;
+            result = packed ? (attribute != 0 ? attribute : 1) : (wanted < field ? wanted : field) + 1;
+        }
+    }
+    return result;
+}
+
 static void check_action_query(TypeTable* table, const CheckAction* action, CheckActionResult* result)
 {
     const TypeId queried = action->type != 0 ? action->type : action->operands[0].type;
     // An array's alignment is its element's (C11 6.5.3.4p3), which clang takes of an array of unknown size too (#1447).
     const bool element = action->op == CHECK_OP_ALIGNOF && queried != 0 && type_kind(table, type_strip_aligned(table, queried)) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY;
     const TypeId target = element ? type_element(table, type_strip_aligned(table, queried)) : queried;
+    // But an aligned type's is its own: an aligned typedef's of such an array, or a declaration's (#4134).
+    const bool wrapped = element && type_kind(table, queried) == BUSTER_TYPE_KIND_ALIGNED;
+    // alignof of a member access: its field's alignment, which the action's builder asks for by the access's base, as
+    // operand 1, and member (check_graph_alignof_access).
+    const uint32_t declared = action->op == CHECK_OP_ALIGNOF && action->type == 0 && action->member != 0 ?
+                              check_action_member_alignment(table, action->operands[1].type, action->member) : 0;
     const uint8_t kind = check_action_kind(table, target);
     const bool bit_field = action->type == 0 && action->operands[0].category == CHECK_LVALUE && (action->operands[0].flags & BUSTER_CHECK_BIT_FIELD) != 0;
     const bool gnu = kind == BUSTER_TYPE_KIND_FUNCTION || kind == BUSTER_TYPE_KIND_VOID;
@@ -3150,7 +3232,7 @@ static void check_action_query(TypeTable* table, const CheckAction* action, Chec
         result->value.category = CHECK_RVALUE;
         result->value.flags = BUSTER_CHECK_ICE;
         result->value.constant_kind = CHECK_CONSTANT_INTEGER;
-        const uint64_t alignment = type_alignment(table, target);
+        const uint64_t alignment = declared != 0 ? 1ull << (declared - 1) : type_alignment(table, wrapped ? queried : target);
         const uint64_t gnu_alignment = kind == BUSTER_TYPE_KIND_FUNCTION ? 4 : 1;
         result->value.integer = action->op == CHECK_OP_SIZEOF ? (gnu ? 1 : type_size(table, target)) : gnu && alignment < gnu_alignment ? gnu_alignment : alignment;
     }
