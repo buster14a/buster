@@ -6,28 +6,45 @@ permissions:
   actions: read
 
 env:
-  PILOT_RUN: '47517611864'
-  PILOT_HEAD: ad001bd16cfff0976cab4606b27a4a2a14103324
+  PILOT_RUN: '47526497246'
+  GATE_RUN: '47517611864'
+  GATE_HEAD: ad001bd16cfff0976cab4606b27a4a2a14103324
+  PILOT_HEAD: fde23e8499a2380dad4c977232e5ed3e1a4440ab
 
 jobs:
   qualified:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      - name: Check out the exact producer revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ env.PILOT_HEAD }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify that the compiler, build inputs and executable correctness inventory are unchanged
+        run: |
+          git diff --exit-code "$GATE_HEAD" "$PILOT_HEAD" -- src cmake tools/codegen build.sh CMakeLists.txt CMakePresets.json \
+            tools/ci/build-benchmarks.sh tools/preprocessor_pragma_oracle.cpp tests examples ':(exclude)tests/ci'
+          diff -u <(git show "$GATE_HEAD:tools/ci/correctness.tests" | sed '/^#/d') \
+            <(git show "$PILOT_HEAD:tools/ci/correctness.tests" | sed '/^#/d')
       - name: Verify the prior workflow's exact source, full hosted gate and immutable artifact
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PILOT_RUN" | jq -e --arg sha "$PILOT_HEAD" '
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GATE_RUN" | jq -e --arg sha "$GATE_HEAD" '
             .head_sha == $sha and .run_attempt == 1 and .event == "workflow_dispatch" and
             .path == ".github/workflows/9700x.yml" and .status == "completed" and .head_repository.id == 1421805693'
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$PILOT_RUN/attempts/1/jobs?per_page=100" |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GATE_RUN/attempts/1/jobs?per_page=100" |
             jq -se '[.[].jobs[] | select(.name | contains("Vector row verdict"))] as $rows |
               ($rows | length) == 4 and all($rows[]; .conclusion == "success") and
               any($rows[]; .name | contains("sqlite-full")) and any($rows[]; .name | contains("(fuzz)"))'
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15932750014" | jq -e --arg sha "$PILOT_HEAD" --arg run "$PILOT_RUN" '
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PILOT_RUN" | jq -e --arg sha "$PILOT_HEAD" '
+            .head_sha == $sha and .run_attempt == 1 and .event == "workflow_dispatch" and
+            .path == ".github/workflows/zen5-bundle.yml" and .conclusion == "success" and .head_repository.id == 1421805693'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15935484284" | jq -e --arg sha "$PILOT_HEAD" --arg run "$PILOT_RUN" '
             .name == ("zen5-bundle-" + $run + "-1") and .expired == false and .workflow_run.head_sha == $sha and
-            (.workflow_run.id | tostring) == $run and .digest == "sha256:b7bd8a3578cb6f552d2c5747551c89f6efd8fbcf4dce3928c5a255e2b58dfd57"'
+            (.workflow_run.id | tostring) == $run and .digest == "sha256:3efe6d82a097a49e4a3b6d1c484e1c03dfff1aa092b7b2c81e77572786a32101"'
 
   benchmark-prepare:
     name: Repeat native bundle preparation on Benchpress (Ryzen 7 9700X)
@@ -40,7 +57,7 @@ jobs:
       run:
         shell: bash
     env:
-      BUSTER_CAMPAIGN_REQUEST: '2035-hook-pilot-bundle-retry'
+      BUSTER_CAMPAIGN_REQUEST: '2035-hook-pilot-bundle-ownership'
       BUSTER_CAMPAIGN_PURPOSE: full
       BUSTER_CAMPAIGN_NATIVE_MODE: full
       BUSTER_CAMPAIGN_BUNDLE: 'yes'
@@ -183,13 +200,6 @@ jobs:
           ref: ${{ env.PILOT_HEAD }}
           persist-credentials: false
 
-      - name: Check out the fixed installer
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
-        with:
-          ref: 7b3b32b0f21a84df1378b9f8b965301028cd1d5f
-          path: .rollout-consumer
-          persist-credentials: false
-
       - name: Open or resume the immutable campaign preparation
         id: campaign_tree
         env:
@@ -206,18 +216,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           env GITHUB_RUN_ID="$PILOT_RUN" GITHUB_SHA="$PILOT_HEAD" \
-            bash .rollout-consumer/tools/ci/zen5-bundle.sh download "zen5-bundle-$PILOT_RUN-1" "$RUNNER_TEMP/zen5-download"
+            bash tools/ci/zen5-bundle.sh download "zen5-bundle-$PILOT_RUN-1" "$RUNNER_TEMP/zen5-download"
 
       - name: Verify the bundle before executing any of its programs
         env:
           BUSTER_BUNDLE_ATTEMPT: '1'
           BUSTER_BUNDLE_BASE: ${{ env.PAIRED_BASE }}
           BUSTER_BUNDLE_CHECKER: 'true'
-          DIGEST: 07b67bedc2be4aba0b1818ccc76fecd1f6fe22f83d31b8ce806d6473cf82bfe3
-          IDENTITY_DIGEST: eea4654bdbc60a72e3e91a610e2e79001c2a341ebf1aac3e2f5512517ea55af2
+          DIGEST: d0d9abbe7d14d947b78c9eda2a67b5c4fbdb50fadaf0796a8913bfd8dffa5382
+          IDENTITY_DIGEST: 17b639f903d1268691959ddfb68f8ca4f78badf56eadb175e7105298cf438ff9
         run: |
           env GITHUB_RUN_ID="$PILOT_RUN" GITHUB_SHA="$PILOT_HEAD" \
-            bash .rollout-consumer/tools/ci/zen5-bundle.sh install-runtime \
+            bash tools/ci/zen5-bundle.sh install-runtime \
               "$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/zen5-installed" \
               "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime"
 
@@ -250,6 +260,9 @@ jobs:
           printf 'native=started\n' >> "$GITHUB_OUTPUT"
           suite=tools/ci/correctness.tests
           if [ "$NATIVE_MODE" = smoke ]; then suite=tools/ci/znver5-smoke.tests; fi
+          if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then
+              export BUSTER_PRODUCT="$BUSTER_BENCHMARK_BUILDS"
+          fi
           printf 'Native correctness inventory: %s\n' "$suite"
           taskset -c 0-7 "$BUSTER_COMPILER" parallel --github --jobs 8 --timeout 600 < "$suite"
           printf 'native=passed\n' >> "$GITHUB_OUTPUT"
