@@ -195,6 +195,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    static const long gap = &&second - &&first;\nfirst:\n    x += 1;\nsecond:\n    return x + gap;\n}\n",
     },
     {
+        .name = "a named label reached without entering an over-aligned local's initializer",
+        .source = "long run(long x)\n{\n    if (x != 0) goto after;\n    _Alignas(64) long n = 7;\n    return n;\nafter:\n    n = 1;\n    return n;\n}\n",
+        .reason = "a label that can bypass an initialized over-aligned local",
+    },
+    {
         .name = "a computed goto of an integer",
         .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
     },
@@ -632,6 +637,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wswitch-bool",
     },
     {
+        .name = "two case labels with the same folded value and destination",
+        .source = "long run(long x) { switch (x) { case 'a': case 96 + 1: return 1; default: return 0; } }\n",
+        .reason = "duplicate case value",
+    },
+    {
+        .name = "two case values equal only in the switch's promoted type",
+        .source = "long run(long x) { switch ((unsigned)x) { case -1: return 1; case 0xffffffffu: return 2; default: return 0; } }\n",
+        .reason = "duplicate case value",
+    },
+    {
+        .name = "a duplicate 64-bit case in a large sparse switch",
+        .source = "long run(long x) { switch (x) {\n"
+                  "    case 0: case 100: case 0x100000001L: case -1000: case 1000: return 1;\n"
+                  "    case 70000: case -9: case 900000: case 0x100000001L: return 2;\n"
+                  "    default: return 0;\n"
+                  "} }\n",
+        .reason = "duplicate case value",
+    },
+    {
+        .name = "two default labels in one switch",
+        .source = "long run(long x) { switch (x) { default: return 1; case 5: return 5; default: return 2; } }\n",
+        .reason = "multiple default labels",
+    },
+    {
         .name = "a nonnull index past the parameters",
         .source = "long first(long* p) __attribute__((nonnull(2)));\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "nonnull",
@@ -640,6 +669,41 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a pointer minus-assigned a pointer",
         .source = "long run(long x)\n{\n    long a[2] = { x, x };\n    long* p = a + 1;\n    long* q = a;\n    p -= q;\n    return *p;\n}\n",
         .reason = "compound assignment to a pointer",
+    },
+    {
+        .name = "a discarded increment of a pointer to an incomplete struct",
+        .source = "struct S;\nvoid f(struct S* p) { p++; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a used increment of a pointer to an incomplete struct",
+        .source = "struct S;\nstruct S* f(struct S* p) { return p++; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a decrement of a pointer to an incomplete union",
+        .source = "union U;\nvoid f(union U* p) { --p; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a pointer to an incomplete struct plus-assigned an integer",
+        .source = "struct S;\nvoid f(struct S* p, long n) { p += n; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a pointer to an incomplete array minus-assigned an integer",
+        .source = "void f(int (*p)[]) { p -= 1; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a difference of pointers to an incomplete struct",
+        .source = "struct S;\nlong f(struct S* p, struct S* q) { return p - q; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "an assignment of an incomplete struct",
+        .source = "struct S;\nvoid f(struct S* p, struct S* q) { *p = *q; }\n",
+        .reason = "an assignment of an incomplete record",
     },
     {
         .name = "a parameter list's ... without a comma before it",
@@ -655,6 +719,51 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "an array of arrays without their size",
         .source = "long run(long x)\n{\n    extern long table[2][];\n    return x;\n}\n",
         .reason = "incomplete",
+    },
+    {
+        .name = "a file-scope register object",
+        .source = "register int x;\n",
+        .reason = "register storage at file scope",
+    },
+    {
+        .name = "a file-scope auto object",
+        .source = "auto int x;\n",
+        .reason = "auto or register storage at file scope",
+    },
+    {
+        .name = "a function defined with register storage",
+        .source = "register int f(void) { return 0; }\n",
+        .reason = "register storage at file scope",
+    },
+    {
+        .name = "a block-scope function declared with auto storage",
+        .source = "void f(void) { auto int g(void); }\n",
+        .reason = "auto or register storage on a function",
+    },
+    {
+        .name = "a file-scope inline object",
+        .source = "inline int x;\n",
+        .reason = "a function specifier outside a function declaration",
+    },
+    {
+        .name = "a file-scope _Noreturn object",
+        .source = "_Noreturn int x;\n",
+        .reason = "a function specifier outside a function declaration",
+    },
+    {
+        .name = "a local inline object",
+        .source = "void f(void) { inline int x = 0; (void)x; }\n",
+        .reason = "a function specifier outside a function declaration",
+    },
+    {
+        .name = "a local _Noreturn object",
+        .source = "void f(void) { _Noreturn int x; }\n",
+        .reason = "a function specifier outside a function declaration",
+    },
+    {
+        .name = "a typedef with a function specifier",
+        .source = "typedef inline int T;\n",
+        .reason = "a function specifier outside a function declaration",
     },
     {
         .name = "a function declared in a block with another type than the file's declaration",
@@ -1519,6 +1628,42 @@ static __attribute__((no_sanitize("function"))) bool tape_test_call(const uint8_
         }
     }
     tape_test_unload(&program);
+    return ok;
+}
+
+// Read the full low 32 bits of each argument register, as an optimized Clang callee may do.
+static __attribute__((naked, noinline)) long tape_test_narrow_callee(signed char a __attribute__((unused)), unsigned char b __attribute__((unused)), short c __attribute__((unused)), unsigned short d __attribute__((unused)), ...)
+{
+    __asm__("xor %eax, %eax\n"
+            "cmp $-127, %edi\n"
+            "jne 1f\n"
+            "cmp $129, %esi\n"
+            "jne 1f\n"
+            "cmp $-32514, %edx\n"
+            "jne 1f\n"
+            "cmp $65282, %ecx\n"
+            "sete %al\n"
+            "1: ret\n");
+}
+
+static bool tape_test_narrow_call(const TapeTestPaths* paths)
+{
+    static const char name[] = "narrow call arguments extended to 32 bits";
+    static const char source[] = "typedef long (*Check)(signed char, unsigned char, short, unsigned short, ...);\n"
+                                 "long run(long address)\n"
+                                 "{\n"
+                                 "    Check check = (Check)address;\n"
+                                 "    int a = 0x12348781;\n"
+                                 "    unsigned b = 0xdeadbe81U;\n"
+                                 "    long c = 0x7777abcd000080feL;\n"
+                                 "    unsigned long d = 0x7777abcdef01ff02UL;\n"
+                                 "    long local = check(a, b, c, d);\n"
+                                 "    return local + 2 * check(a + 256, b + 256, c + 65536, d + 65536, 1.0);\n"
+                                 "}\n";
+    uint64_t size = 0;
+    uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, name, &size) : NULL;
+    const bool ok = object != NULL && tape_test_call(object, size, name, (int64_t)(uintptr_t)tape_test_narrow_callee, 3);
+    free(object);
     return ok;
 }
 
@@ -2627,6 +2772,10 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     }
     uint32_t ran = 0;
     const bool started = ok;
+    if (started)
+    {
+        ok = tape_test_narrow_call(&paths);
+    }
     for (uint32_t i = 0; i < sizeof(tape_test_cases) / sizeof(tape_test_cases[0]) && started; i += 1)
     {
         const TapeTestCase* const test = &tape_test_cases[i];
