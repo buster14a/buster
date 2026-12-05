@@ -3374,6 +3374,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_REQUEST: ${{ inputs.campaign_request }}\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_NIGHTLY_REQUEST: ${{ inputs.request }}\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n") != NULL;
+    valid = valid && strstr(preparation, "          if [ -n \"${BUSTER_BUNDLE_RUNTIME_DIGEST:-}\" ]; then\n              export BUSTER_PRODUCT=\"$BUSTER_BENCHMARK_BUILDS\"\n          fi\n") != NULL;
     valid = valid && strstr(execution, "    needs: [changes, evidence, benchmark-prepare]\n") != NULL;
     valid = valid && strstr(execution, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n") != NULL;
     valid = valid && strstr(execution, "      max-parallel: 1\n") != NULL && strstr(execution, "      fail-fast: false\n") != NULL;
@@ -3497,6 +3498,7 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         const char* after;
     } mutants[] = {
         { "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n", "      BUSTER_CAMPAIGN_NATIVE_MODE: smoke\n" },
+        { "          if [ -n \"${BUSTER_BUNDLE_RUNTIME_DIGEST:-}\" ]; then\n              export BUSTER_PRODUCT=", "          if true; then\n              export BUSTER_PRODUCT=" },
         { "      max-parallel: 1\n", "      max-parallel: 10\n" },
         { "      fail-fast: false\n", "      fail-fast: true\n" },
         { "    timeout-minutes: ${{ matrix.minutes }}\n", "    timeout-minutes: 25\n" },

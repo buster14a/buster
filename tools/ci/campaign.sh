@@ -359,6 +359,7 @@ save)
         "$directory/environment.json" "$job_temp/campaign-prepare/"
     if [ -d "$directory/bundle-runtime/evidence" ]; then
         cp -a -- "$directory/bundle-runtime/evidence" "$job_temp/campaign-prepare/bundle"
+        cp -- "$directory/bundle-runtime/provenance/ownership" "$job_temp/campaign-prepare/bundle/head-ownership"
     fi
     ;;
 begin)

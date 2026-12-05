@@ -72,4 +72,9 @@ jobs:
           BUSTER_BUNDLE_BASE: ${{ github.event_name == 'pull_request' && github.sha || inputs.base || 'none' }}
         run: bash tools/ci/zen5-bundle.sh install "$RUNNER_TEMP/download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/installed"
       - name: Report hosted preparation and offline verification separately
-        run: cat "$RUNNER_TEMP/installed/records/preparation.tsv" "$RUNNER_TEMP/installed.verification.tsv" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          test "$(head -n 1 "$RUNNER_TEMP/installed/records/head-ownership")" = passed
+          if [ -d "$RUNNER_TEMP/installed/base" ]; then
+              test "$(head -n 1 "$RUNNER_TEMP/installed/records/base-ownership")" = passed
+          fi
+          cat "$RUNNER_TEMP/installed/records/preparation.tsv" "$RUNNER_TEMP/installed.verification.tsv" >> "$GITHUB_STEP_SUMMARY"

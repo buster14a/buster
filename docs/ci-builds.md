@@ -77,8 +77,11 @@ The isolated oracle loader must resolve all named dependencies inside the
 verified bundle. The installed binaries and resources have a separate digest
 for the native campaign to verify when blocks start and finish. The requested
 worker installs once and shares that exact head/base pair across its blocks.
-The nightly campaign runs its existing full inventory or vector smoke against
-the measured binary. Missing or changed inputs fail the selected bundle path.
+The producer checks unity fixture ownership against each revision's live
+Ninja graph with a generic tool and seals the passing records. The nightly
+campaign reads the head's record for that inventory item and runs the
+remaining full inventory or vector smoke against the measured binary.
+Missing or changed inputs fail the selected bundle path.
 
 Native preparation evidence records the hosted build, archive verification,
 activation and baking costs. Use the actual acquisition and release lines

@@ -891,6 +891,9 @@ jobs:
           printf 'native=started\n' >> "$GITHUB_OUTPUT"
           suite=tools/ci/correctness.tests
           if [ "$NATIVE_MODE" = smoke ]; then suite=tools/ci/znver5-smoke.tests; fi
+          if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then
+              export BUSTER_PRODUCT="$BUSTER_BENCHMARK_BUILDS"
+          fi
           printf 'Native correctness inventory: %s\n' "$suite"
           taskset -c 0-7 "$BUSTER_COMPILER" parallel --github --jobs 8 --timeout 600 < "$suite"
           printf 'native=passed\n' >> "$GITHUB_OUTPUT"

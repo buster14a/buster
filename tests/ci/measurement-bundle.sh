@@ -376,6 +376,7 @@ reject 'replacement runtime manifest' bash "$root/tools/ci/zen5-bundle.sh" verif
     touch "$bundle/inputs/raddebugger/src/raddbg/raddbg_main.c" "$bundle/harness/program-quality/docs/measurements/generated-programs-2039-2026-12-02/capture.c"
     printf '%s\n' "$head" > "$bundle/inputs/raddebugger.REVISION"
     printf 'hosted_preparation_seconds\t1\n' > "$bundle/records/preparation.tsv"
+    for side in head base; do printf 'passed\n' > "$bundle/records/$side-ownership"; done
     export GITHUB_SHA=$head BUSTER_BUNDLE_BASE=$base GITHUB_OUTPUT="$work/shallow-output"
     bash "$root/tools/ci/zen5-bundle.sh" pack "$bundle" "$work/expected.tsv" "$work/shallow-product"
     archive=$(sed -n 's/^digest=//p' "$GITHUB_OUTPUT")

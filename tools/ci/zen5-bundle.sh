@@ -177,6 +177,16 @@ snapshot_revision()
     test -z "$(find "$destination/$side" ! -type f ! -type d -print -quit)" || die "source archive has non-regular resources"
     binary=$(cd "$source" && ./build.sh print-output --config Release)
     tree=$(dirname -- "$(dirname -- "$binary")")
+    # This inventory item reads Ninja's live dependency graph. Run the existing check on the producer's
+    # intact build tree with a generic tool, before relocation. It inspects the target binary's path without running it.
+    run cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic \
+        "$source/tools/ci/build_regression.c" -o "$work/ownership-$side"
+    run bash -c 'cd -- "$1" && exec "$2" --ownership-only "$3"' bash \
+        "$source" "$work/ownership-$side" "$binary" > "$work/ownership-$side.log" 2>&1 || {
+        cat -- "$work/ownership-$side.log" >&2
+        die "$side unity fixture ownership check failed"
+    }
+    { printf 'passed\n'; cat -- "$work/ownership-$side.log"; } > "$destination/records/$side-ownership"
     cp -- "$binary" "$destination/$side/build/compiler"
     chmod 0755 "$destination/$side/build/compiler"
     cp -- "$tree/build.sh.configuration" "$destination/records/$side-configuration"
@@ -460,6 +470,13 @@ activate_verified()
     local base placements
     base=$(field "$bundle/identity.tsv" base)
     placements=$(field "$bundle/identity.tsv" placements)
+    local ownership
+    ownership=$(head -n 1 "$bundle/records/head-ownership")
+    [ "$ownership" = passed ] || die 'head build-tree ownership did not pass'
+    if [ "$base" != none ]; then
+        ownership=$(head -n 1 "$bundle/records/base-ownership")
+        [ "$ownership" = passed ] || die 'base build-tree ownership did not pass'
+    fi
     test -f "$bundle/inputs/raddebugger/src/raddbg/raddbg_main.c" && test -f "$bundle/inputs/raddebugger.REVISION" ||
         die 'missing prepared RAD Debugger resources'
     test -f "$bundle/harness/program-quality/docs/measurements/generated-programs-2039-2026-12-02/capture.c" ||
@@ -486,8 +503,10 @@ activate_verified()
             die 'runtime checkout differs from the verified base'
         git -C "$builds/base" diff --quiet HEAD -- || die 'runtime base resources differ from the verified checkout'
     fi
-    mkdir "$builds/evidence"
+    mkdir "$builds/evidence" "$builds/provenance"
     cp -- "$bundle/identity.tsv" "$bundle/records/preparation.tsv" "$bundle.verification.tsv" "$builds/evidence/"
+    cp -- "$bundle/records/head-ownership" "$builds/provenance/ownership"
+    if [ "$base" != none ]; then cp -- "$bundle/records/base-ownership" "$builds/evidence/base-ownership"; fi
     cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic "$root/tools/ci/zen5-capabilities.c" -o "$work/capabilities"
     "$work/capabilities" > "$builds/evidence/capabilities.tsv"
     cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic "$root/tools/ci/build-budget.c" -o "$work/build-budget"
