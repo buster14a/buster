@@ -2117,7 +2117,7 @@ rows and validate the shape before emitting unwind information.
 
 The producer compiles synchronous Swift prototypes with integer values up to
 64 bits, pointers, `float`, `double` and `void` results
-(`check_lower_swift_scalar_signature`). These values use the ordinary System V
+(`check_lower_swift_signature`). These values use the ordinary System V
 locations on x86-64, including a `swift_indirect_result` pointer. Definitions,
 direct calls and calls through pointers share that location plan. The producer
 places `swift_context` in r13 and `swift_async_context` in r14 independently
@@ -2131,6 +2131,14 @@ updated value into r12. The caller copies that value back through the
 original pointer before restoring live registers. An explicitly over-aligned
 error parameter still needs its own parameter object layout.
 
+For both Swift conventions, a flat struct up to 16 bytes can pass directly
+when each occupied eightbyte supplies a single component at its start.
+Integer fields within an eightbyte coalesce. A single aligned float or double
+uses an SSE register. Fixed-size arrays of those scalar fields follow the
+same rule. The components take general registers, SSE registers, or individual
+eight-byte stack slots in declaration order. A two-component argument may
+straddle the register and stack boundary.
+
 The interpreter's native bridge places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar
 Swift asynchronous calls.
@@ -2143,7 +2151,7 @@ r13 and r14, which an asynchronous callee may overwrite. A `musttail` call
 with the asynchronous convention still needs the return-address relocation
 for a callee-popped frame. A `musttail` call with a fixed Swift parameter
 needs its own teardown and argument transport. `check_lower_convention`
-refuses Swift aggregates, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
+refuses other Swift aggregate layouts, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
 
 `intel_ocl_bicc` uses clang's System V type classifier on x86-64 Linux.
 LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,
