@@ -134,6 +134,28 @@
           "}\n",
     },
     {
+        .name = "builtin floating constants and hints with valid arguments",
+        .argument = 21,
+        .expected = INT64_C(56),
+        .source =
+          "static double infinity = __builtin_inf();\n"
+          "static float quiet_nan = __builtin_nanf(\"\");\n"
+          "static int from_pointer(const char* s) { return __builtin_isnan(__builtin_nan(s)); }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    int values[2] = { 1, 2 };\n"
+          "    char empty[1] = { 0 };\n"
+          "    __builtin_prefetch(values, 0, 3);\n"
+          "    __builtin_prefetch(0);\n"
+          "    __sync_synchronize();\n"
+          "    if (x < 0) __builtin_trap();\n"
+          "    return __builtin_clz((unsigned int)x) + __builtin_popcount((unsigned int)x)\n"
+          "         + (__builtin_bswap32((unsigned int)x) >> 24)\n"
+          "         + (infinity > 1e100) + __builtin_isnan(quiet_nan)\n"
+          "         + __builtin_isnan(__builtin_nan(\"\")) + __builtin_isnan(__builtin_nanl(\"\")) + from_pointer(empty);\n"
+          "}\n",
+    },
+    {
         .name = "an array parameter's element size, a pointer's size apart from memory functions",
         .argument = 5,
         .expected = INT64_C(21),
@@ -343,6 +365,88 @@
           "    return TYPE(s.u3) * 1000000000L + TYPE(s.i5) * 100000000L + TYPE(p->us4) * 10000000L +\n"
           "           TYPE(s.uc2) * 1000000L + TYPE(s.ul40) * 100000L + TYPE(s.ul20) * 10000L +\n"
           "           TYPE(s.b) * 1000L + TYPE(s.u32) * 100L + TYPE(s.u3 + 0) * 10L + x;\n"
+          "}\n",
+    },
+    {
+        .name = "_Generic keeps const and volatile within a pointer type",
+        .argument = 5,
+        .expected = INT64_C(255),
+        .source =
+          "typedef int* Pointer;\n"
+          "typedef int Pair[2];\n"
+          "static int read(int* const p) { return *p; }\n"
+          "long run(long n)\n"
+          "{\n"
+          "    int x = (int)n;\n"
+          "    volatile int y = 6;\n"
+          "    int* p = &x;\n"
+          "    Pointer const fixed = p;\n"
+          "    Pointer volatile varying = p;\n"
+          "    volatile int* v = &y;\n"
+          "    int* const* nested = &fixed;\n"
+          "    int** plain = &p;\n"
+          "    int (*call)(int*) = read;\n"
+          "    volatile Pair a = { 1, 2 };\n"
+          "    return _Generic(v, volatile int*: 1, int*: 0) +\n"
+          "           _Generic(nested, int* const*: 2, int**: 0) +\n"
+          "           _Generic(plain, int* const*: 0, int**: 4) +\n"
+          "           _Generic(*nested, int*: 8, default: 0) +\n"
+          "           _Generic(&varying, int* volatile*: 16, int**: 0) +\n"
+          "           _Generic(n ? v : (const int*)p, const volatile int*: 32, default: 0) +\n"
+          "           64 * (call(*nested) == n && *v == 6) +\n"
+          "           _Generic(&a, volatile int (*)[2]: 128, int (*)[2]: 0);\n"
+          "}\n",
+    },
+    {
+        .name = "arithmetic, shifts, unary operators and conditionals keep long long rank",
+        .argument = 5,
+        .expected = 0,
+        .source =
+          "#define WRONG(e, T, n) _Generic((e), T: 0L, default: 1L << (n))\n"
+          "enum Wide { WIDE = 1UL << 42 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned u = (unsigned)x;\n"
+          "    int i = (int)x;\n"
+          "    unsigned long ul = (unsigned long)x + 1;\n"
+          "    long l = x + 2;\n"
+          "    const unsigned long long ull = (unsigned long long)x + 3;\n"
+          "    const long long ll = x + 4;\n"
+          "    enum Wide en = WIDE;\n"
+          "    return WRONG(u + 0ULL, unsigned long long, 0) | WRONG(0ULL + u, unsigned long long, 1) |\n"
+          "           WRONG(i + ll, long long, 2) | WRONG(l + ll, long long, 3) | WRONG(ul + ll, unsigned long long, 4) |\n"
+          "           WRONG(l + ull, unsigned long long, 5) | WRONG(ul - ull, unsigned long long, 6) |\n"
+          "           WRONG(ll * 2, long long, 7) | WRONG(ll / 2, long long, 8) | WRONG(ull % 2, unsigned long long, 9) |\n"
+          "           WRONG(ll & 3L, long long, 10) | WRONG(ull << 1, unsigned long long, 11) | WRONG(l >> 1ULL, long, 12) |\n"
+          "           WRONG(-ll, long long, 13) | WRONG(~ull, unsigned long long, 14) | WRONG(+ll, long long, 15) |\n"
+          "           WRONG(i ? ll : ull, unsigned long long, 16) | WRONG(i ? ul : ll, unsigned long long, 17) |\n"
+          "           WRONG(1 ? l : ll, long long, 18) | WRONG(0 ? ull : ul, unsigned long long, 19) |\n"
+          "           WRONG(1LL + 2L, long long, 20) | WRONG(1ULL + 2UL, unsigned long long, 21) |\n"
+          "           WRONG(1LL << 1, long long, 22) | WRONG(1UL << 1ULL, unsigned long, 23) |\n"
+          "           WRONG(u + 0UL, unsigned long, 24) | WRONG(i ? en : ull, unsigned long long, 25);\n"
+          "}\n",
+    },
+    {
+        .name = "printf length modifiers see the rank of the expression and receive its value",
+        .argument = 5,
+        .expected = 21,
+        .source =
+          "static long check(const char* fmt, ...) __attribute__((format(printf, 1, 2)));\n"
+          "static long check(const char* fmt, ...)\n"
+          "{\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, fmt);\n"
+          "    long first = (long)__builtin_va_arg(ap, unsigned long long);\n"
+          "    long second = (long)__builtin_va_arg(ap, long long);\n"
+          "    long third = (long)__builtin_va_arg(ap, unsigned long);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return first + second + third + (fmt[0] == '%');\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned u = (unsigned)x;\n"
+          "    long long ll = x + 5;\n"
+          "    return check(\"%llx %lld %lx\", u + 0ULL, x ? ll : x, u + 0UL);\n"
           "}\n",
     },
     {
@@ -1509,6 +1613,32 @@
           "}\n",
     },
     {
+        .name = "qualified pointer subtraction and a record's aligned typedef",
+        .argument = 6,
+        .expected = INT64_C(688),
+        .source =
+          "struct S { long a, b; };\n"
+          "typedef struct S A __attribute__((aligned(16)));\n"
+          "static struct S pass(A x) { return x; }\n"
+          "long run(long n)\n"
+          "{\n"
+          "    struct S row[2] = { {n, n + 1}, {n * 2, n * 3} };\n"
+          "    A x = row[0];\n"
+          "    struct S z = pass(x);\n"
+          "    long call = z.a + z.b;\n"
+          "    const struct S saved = row[1];\n"
+          "    z = n ? x : saved;\n"
+          "    const struct S* high = &row[1];\n"
+          "    struct S* low = row;\n"
+          "    void* bytes = low;\n"
+          "    void* later = bytes + 2;\n"
+          "    unsigned long repr = (unsigned long)bytes;\n"
+          "    void* back = (void*)repr;\n"
+          "    _Bool present = back;\n"
+          "    return z.a * 100 + z.b * 10 + (high - low) + present * 2 + (later - bytes) + call;\n"
+          "}\n",
+    },
+    {
         .name = "negative operands",
         .argument = -37,
         .expected = INT64_C(76389),
@@ -2302,6 +2432,31 @@
           "}\n",
     },
     {
+        .name = "compatible redeclarations, inherited internal linkage and an extern hiding an outer local",
+        .argument = 7,
+        .expected = 24,
+        .source =
+          "static long state = 5;\n"
+          "extern long state;\n"
+          "extern long table[];\n"
+          "long table[2] = { 2, 3 };\n"
+          "static long read_value(const long* p);\n"
+          "long read_value(const long* p) { return *p; }\n"
+          "struct Pair { long x, y; };\n"
+          "typedef struct Pair AlignedPair __attribute__((aligned(16)));\n"
+          "extern AlignedPair pair;\n"
+          "struct Pair pair = { 4, 5 };\n"
+          "static long read_pair(AlignedPair p);\n"
+          "long read_pair(struct Pair p) { return p.x + p.y; }\n"
+          "long run(long n)\n"
+          "{\n"
+          "    long table = n;\n"
+          "    long r = table;\n"
+          "    { extern long table[]; r += table[1]; }\n"
+          "    return r + read_value(&state) + read_pair(pair);\n"
+          "}\n",
+    },
+    {
         .name = "va_arg of records passed in general and vector registers",
         .argument = 11,
         .expected = INT64_C(43125),
@@ -2382,6 +2537,51 @@
           "    r += d.type + d.vis * 2 + d.act * 3 + d.count * 5 + d.sv * 7 + d.et * 11 + d.last * 13 + o.a + o.b * 3 + o.c * 5 + u.enc + u.reg.t * 7 + u.reg.r;\n"
           "    r += late.data * 17 + t.l * 19 + (long)((char*)&t.s - (char*)&t) + (long)((char*)&late.data - (char*)&late) * 23;\n"
           "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "packed bit-fields occupy both ABI eightbytes",
+        .argument = 7,
+        .expected = 7,
+        .source =
+          "struct __attribute__((packed)) A { unsigned long a : 52; int b : 31; };\n"
+          "#pragma pack(push, 1)\n"
+          "struct B { int a : 20; int b : 32; int c : 31; };\n"
+          "#pragma pack(pop)\n"
+          "__attribute__((noinline)) static long get(struct A s) { return s.b; }\n"
+          "__attribute__((noinline)) static struct A make(int n) { struct A s = { 1, n }; return s; }\n"
+          "__attribute__((noinline)) static long tail(struct B s) { return s.c; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct A a = { 1, -(int)x }; struct B b = { 1, 2, (int)x << 22 };\n"
+          "    return sizeof(a) == 11 && sizeof(b) == 11 && get(a) == -x && make(-(int)x - 2).b == -x - 2\n"
+          "        && tail(b) == (x << 22) ? x : -1;\n"
+          "}\n",
+    },
+    {
+        .name = "packed and aligned enum layout and calls",
+        .argument = 0,
+        .expected = 409,
+        .source =
+          "enum __attribute__((packed)) Signed { Minus = -128, Plus = 127 };\n"
+          "enum Unsigned { Low = 0, High = 255 } __attribute__((packed));\n"
+          "enum __attribute__((packed)) Mixed { Below = -128, Above = 255 };\n"
+          "enum __attribute__((aligned(8))) Raised { RaisedValue = 11 };\n"
+          "enum __attribute__((aligned(1))) Lowered { LoweredValue = 13 };\n"
+          "enum __attribute__((packed, aligned(4))) Forward;\n"
+          "enum Forward { ForwardValue = 17 };\n"
+          "enum __attribute__((packed)) Wide { WideHi = 0xffffffffu, WideLo = -1 };\n"
+          "struct Row { char start; enum Signed s; enum Unsigned u; enum Mixed m; enum Raised a; enum Lowered b; char end; };\n"
+          "static struct Row rows[2] = { { 1, Minus, High, Above, RaisedValue, LoweredValue, 2 }, { 3, Plus, Low, Below, RaisedValue, LoweredValue, 5 } };\n"
+          "__attribute__((noinline)) static long get(enum Signed s, enum Unsigned u, enum Mixed m) { return s + u + m; }\n"
+          "long run(long i)\n"
+          "{\n"
+          "    const struct Row *r = &rows[i & 1];\n"
+          "    if (sizeof(enum Signed) != 1 || sizeof(enum Unsigned) != 1 || sizeof(enum Mixed) != 2 || sizeof(enum Wide) != 8) return -1;\n"
+          "    if (sizeof(enum Raised) != 4 || _Alignof(enum Raised) != 8 || sizeof(enum Lowered) != 4 || _Alignof(enum Lowered) != 1) return -2;\n"
+          "    if (sizeof(enum Forward) != 1 || _Alignof(enum Forward) != 4) return -3;\n"
+          "    if (sizeof(struct Row) != 24 || _Alignof(struct Row) != 8 || __builtin_offsetof(struct Row, m) != 4 || __builtin_offsetof(struct Row, end) != 16) return -4;\n"
+          "    return get(r->s, r->u, r->m) + r->start + r->a + r->b + r->end;\n"
           "}\n",
     },
     {
@@ -2944,6 +3144,19 @@
           "        result += (long)magnitude(i - x);\n"
           "    }\n"
           "    return result;\n"
+          "}\n",
+    },
+    {
+        .name = "a record's __float128 member keeps its known layout",
+        .argument = 7,
+        .expected = 7,
+        .source =
+          "struct Q { char first; __float128 value; char last; };\n"
+          "static const struct Q rows[2] = { { .first = 11, .last = 23 }, { .first = 37, .last = 41 } };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return sizeof(struct Q) == 48 && _Alignof(struct Q) == 16 && __builtin_offsetof(struct Q, value) == 16\n"
+          "        && __builtin_offsetof(struct Q, last) == 32 && rows[x & 1].first + rows[x & 1].last == 78 ? x : -1;\n"
           "}\n",
     },
     {

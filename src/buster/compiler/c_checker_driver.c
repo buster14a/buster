@@ -9441,19 +9441,10 @@ static uint32_t check_driver_statement_expression_fate(const Parser* parser, con
     Scratch scratch = scratch_begin(0);
     uint8_t* dropped = terminator < count ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)count + 1) : NULL;
     const bool classified = dropped != NULL && check_driver_dropped_statements(parser, input, dropped, scratch.arena) && dropped[terminator] != 0;
-    // A member of a statement expression's block, past its labels.
-    uint32_t block = classified ? parser->tree.parents[terminator] : count;
-    for (uint32_t steps = 0; block < count && (parser->tree.roles[block] == PARSE_ROLE_LABEL || parser->tree.roles[block] == PARSE_ROLE_CLOSE_CASE) &&
-         steps < count; steps += 1)
-    {
-        block = parser->tree.parents[block];
-    }
-    const bool member = block < count && parser->tree.roles[block] == PARSE_ROLE_CLOSE_BLOCK && block + 1 < count &&
-                        parser->tree.parents[block] == block + 1 && parser->tree.roles[block + 1] == PARSE_ROLE_CLOSE_GROUP;
     bool void_value = false;
-    const bool kept = member && check_driver_statement_expression_kept(parser, dropped, terminator, &void_value);
+    const bool kept = classified && check_driver_statement_expression_kept(parser, dropped, terminator, &void_value);
     scratch_end(scratch);
-    return !member ? 0u : kept && void_value ? 1u : kept ? 2u : 3u;
+    return !classified ? 0u : kept && void_value ? 1u : kept ? 2u : 3u;
 }
 
 // Leave out the part of the statement ending at `terminator` that holds `token`: a for clause; a statement expression's
@@ -9513,7 +9504,9 @@ static bool check_driver_edit_statement(CheckDriverEditor* editor, uint32_t term
     // leaves the expression void is left out (`({ undeclared; })`), and the statement around it read on with that value,
     // as clang reads it ("returning 'void'"; check_driver_rejected_trusted takes that statement's new errors); one that
     // makes it invalid leaves out the statement around it (`({ x++; undeclared; })`, `({ undeclared; ; })`).
-    const uint32_t fate = valid && !declares && !clause ? check_driver_statement_expression_fate(parser, editor->input, terminator) : 0;
+    const bool member = block < count && parser->tree.roles[block] == PARSE_ROLE_CLOSE_BLOCK && block + 1 < count &&
+                        parser->tree.parents[block] == block + 1 && parser->tree.roles[block + 1] == PARSE_ROLE_CLOSE_GROUP;
+    const uint32_t fate = valid && !declares && !clause && member ? check_driver_statement_expression_fate(parser, editor->input, terminator) : 0;
     uint32_t expression = block;
     while (fate == 3 && expression < count && parser->tree.roles[expression] != PARSE_ROLE_CLOSE_BLOCK)
     {
