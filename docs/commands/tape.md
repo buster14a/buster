@@ -63,6 +63,15 @@ pipeline unless `--tape` asks for this path (#3817's step 2), which writes DWARF
 llvm-dwarfdump --verify file.o
 ```
 
+`-S` of one C file goes to the path too (#3817's step 2), which prints the object it made as assembly
+(`c_tape_assembly.c`, [the driver's guide](driver.md#-s-on-the-tape-path-3817)): clang assembles the text into
+the object `-c` writes. With `-g --tape` the text has the debug sections.
+
+```sh
+./build/compiler -S file.c -o file.s
+./build/compiler -S -g --tape file.c -o - | less
+```
+
 The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
 `.debug_line` and `.debug_addr` added (`llvm-objcopy --strip-debug` of it is
 that file). A unit the path leaves with `-g` goes to the full pipeline.
@@ -658,6 +667,22 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
+- **-S's text** (`test-tape --assembly`, #3817's step 2, `c_paths_differential.c` and `c_tape_assembly_test.c`)
+  compiles the same files with a plain `-c` and with `-S`, both by default, and, where the path writes the `-c`
+  object, assembles the `-S` text with clang (`--assembler PATH`) in the worker: its object must be the `-c` one
+  (sections' bytes, relocations and symbols: [the driver's guide](driver.md#-s-on-the-tape-path-3817)).
+  `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
+  `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
+  file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
+  path's -S text to its -c object") holds `tests/` at 0, 512 and 1 (an inline definition beside an external
+  reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
+  and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
+  two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
+  frozen corpus doesn't have them.
+
+  ```sh
+  ./build/compiler test-tape --assembly --tape-ceiling 0 --tape-floor 512 --leave-ceiling 1 --list texts.txt tests -- "${H[@]}"
+  ```
 - **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
   instrumented count of `-c sqlite3.c`, the tape path's since #3820, judged against the change's base; a change that
   moves it states its move in a file of its own in `tools/ci/compile-count/` (`tools/ci/compile-count/tape/` holds

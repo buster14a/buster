@@ -231,6 +231,26 @@ corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --t
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
 "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 513 tests -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
+== Hold the tape path's -S text to its -c object [4 CPUs]
+# #3817's step 2: -S of one C file prints the object the tape path made of it (c_tape_assembly.c) where the path takes
+# the unit. Every C file under tests/, c-testsuite's programs (with -g --tape too), musl's src/ and SQLite's two files
+# (shell.c leaves the path) compiled with a plain -c and with -S, the differential's options (SQLite's added) or
+# musl's build's after --: where the path writes the -c object, clang's object of the -S text must be that object,
+# its sections' bytes, relocations and symbols (--tape-ceiling 0), for at least --tape-floor units; -S may leave to
+# the full pipeline at most --leave-ceiling of the units -c's path writes, tests/'s one (an inline definition beside
+# an external reference of its own name: two symbols of one name). docs/commands/tape.md has the row.
+test -f build/c-testsuite/tests/single-exec/00001.c
+corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
+    -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 512 --leave-ceiling 1 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
+musl="$BUSTER_CORPUS/libc/musl"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1116 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+  -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
+  -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1 "$BUSTER_CORPUS/sqlite" -- "${corpus[@]}" -DSQLITE_OMIT_LOAD_EXTENSION \
+  -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE -I "$BUSTER_CORPUS/sqlite"
 == Test the lanes [8 CPUs]
 "$BUSTER_COMPILER" test-lanes
 == Test the per-file jobs on the repository's sources, flat [8 CPUs]

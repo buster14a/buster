@@ -284,7 +284,8 @@ The path is opt-in because of these, each a place to extend it:
   needs clang's order.
 - **Output.** `-O0`-style code only; `-MD` and its kin it takes since #3820, writing the full pipeline's rule. A unit
   compiled with any `-W` option but `-w` goes to the full pipeline without trying this one
-  (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743).
+  (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743). `-S`
+  of one C file it takes since #3817's step 2, printing its object: [-S](#-s-3817s-step-2).
 - **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
   type too (`long f(int)`), which an assertion's message shows.
 - **Tests in CI.** `test-tape` runs in the correctness inventory, and the tape path is a build of
@@ -1571,6 +1572,42 @@ clang's `-O0`); an entry for a function the unit only declares; a function's own
 are the unit's children; clang's are the function's); a typedef's name on what `__typeof__(expression)`
 declares; split DWARF, type units and compressed sections. A unit the path leaves with `-g` is the full
 pipeline's (the direct path writes no debug information), so it is compiled twice.
+
+## -S (#3817's step 2)
+
+`-S` of one C file goes to the path as `-c` does, and its text is the object the path made, printed back
+(`c_tape_assembly.c`). The path writes bytes and relocations as it goes and keeps nothing a printer could start from:
+no records, no symbolic view, which the full pipeline's sink (`assembly_output.c`) prints from. So the driver takes
+the finished ELF file in place of writing it (`CTapeRequest.object_sink`, its pieces the image's iovecs), and the
+writer reads it back: the sections, the symbols sorted by section and offset, each section's relocations, and the
+code through the disassembler, each record encoded again (`x86_encode`) and spelled by the sink's own printer
+(`assembly_instruction`) where it gives back its bytes. Whatever an assembler would encode otherwise is printed as
+its bytes under a comment that spells it, so the text holds its own check: clang's object of it is the `-c` object,
+which `test-tape --assembly` checks for every unit the path writes in `tests/`, c-testsuite, musl, SQLite and Lua
+([the driver's guide](commands/driver.md#-s-on-the-tape-path-3817) has the form).
+
+Three things in the path's code are not what a disassembler expects:
+
+- **Switch tables in `.text`.** A dense switch's dispatch (`lea rcx, [rip + 9]; movsxd rax, [rcx + rax * 4]; add rax,
+  rcx; jmp rax`) is followed by its table of offsets from itself, so the decoder read the table as instructions and
+  came out of step with the code after it: in `sqlite3.c` 709 branches then reached no record's start and were
+  printed as bytes. The writer finds the dispatch's sixteen bytes (four byte compares of 64 places a step, then
+  `memcmp`), decodes up to each, takes the table's length from the `cmp rax, range` before its `ja`, and prints the
+  table as `.long` of each case's label less the table's: 36 tables in `sqlite3.c`, and every branch spelled.
+- **Moves between registers in the load direction** (`8B /r`), which the path writes and an assembler doesn't
+  choose: GNU as takes `{load}` for them, clang doesn't. They are bytes, under `# {load} mov %rax, %rcx`: 2,487 of
+  `sqlite3.c`'s records (2,387 `mov`, 71 `movq`, 29 `movaps`).
+- **`81 /r` with an immediate that fits a byte**, which the path writes where GNU as would write `83 /r` (each
+  function's `sub $N, %rsp`, its frame's size patched in later): the sink's escaped forms, bytes under `# sub (GNU as
+  would encode it otherwise)`, 3,512 records in `sqlite3.c` (2,440 of them `sub`).
+
+Of `sqlite3.c`'s 216,031 records 210,032 are spelled and 5,999 (2.8%) are bytes under their comment; its text is
+6.4 MB.
+
+`xchg` between two registers is bytes too: clang puts its AT&T first operand in ModRM.rm where GNU as puts it in
+ModRM.reg, so one spelling assembles two ways. A unit whose object has a local and an undefined symbol of one name
+(an inline definition beside an external reference of its own name, C99's inline rules) can't be printed, since an
+assembler names a symbol by its name alone; that unit leaves to the full pipeline.
 
 ## Where the cycles go
 
