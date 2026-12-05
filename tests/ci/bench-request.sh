@@ -709,7 +709,7 @@ workflow_policy()
     [[ -n "$native" && -n "$probe" && -n "$request" && -n "$report" ]] || return 1
     [[ "$native" == *"needs.claim.outputs.admitted == 'true'"* ]] || return 1
     [[ "$native" == *'needs: [resolve, claim, install-zen5]'* ]] || return 1
-    [[ "$native" == *"(needs.resolve.outputs.bundle == 'false' || needs.install-zen5.result == 'success')"* ]] || return 1
+    [[ "$native" == *"(needs.resolve.outputs.bundle != 'true' || needs.install-zen5.result == 'success')"* ]] || return 1
     [[ "$prepare" == *"if: needs.claim.outputs.admitted == 'true' && needs.resolve.outputs.bundle == 'true'"* ]] || return 1
     [[ "$prepare" == *'uses: ./.github/workflows/prepare-zen5-bundle.yml'* ]] || return 1
     [[ "$install" == *"if: needs.prepare-zen5.result == 'success'"* ]] || return 1

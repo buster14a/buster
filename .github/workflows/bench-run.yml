@@ -165,7 +165,8 @@ jobs:
 
   native:
     needs: [resolve, claim, install-zen5]
-    if: ${{ !cancelled() && needs.claim.outputs.admitted == 'true' && (needs.resolve.outputs.bundle == 'false' || needs.install-zen5.result == 'success') }}
+    # Controllers pinned before the bundle rollout do not emit a bundle choice.
+    if: ${{ !cancelled() && needs.claim.outputs.admitted == 'true' && (needs.resolve.outputs.bundle != 'true' || needs.install-zen5.result == 'success') }}
     name: Requested block ${{ matrix.group }}
     runs-on:
       group: buster-9700x-service-dispatch
