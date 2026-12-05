@@ -2740,19 +2740,21 @@ static const uint8_t runtime_packet_columns[BUSTER_RUNTIME_PIECE_COLUMNS] = {
     RUNTIME_PIECE_ATOM_CLASS, RUNTIME_PIECE_ATOM_ALIGNMENT, RUNTIME_PIECE_SYMBOL_FLAGS, RUNTIME_PIECE_SYMBOL_SOURCE, RUNTIME_PIECE_FIXUP_KIND,
 };
 
+// Cumulative width of the packed columns at this mark. Every count is 32 bits and their
+// weighted sum fits in 64 bits, even for an invalid on-disk mark.
+static inline uint64_t runtime_mark_column_bytes(const ImportMark* mark)
+{
+    return 20ull * mark->names + 30ull * ((uint64_t)mark->atoms + mark->symbols) +
+           13ull * mark->fixups + 8ull * mark->wide_addends + 6ull * mark->priorities;
+}
+
 // The same layout's minimum bytes without materializing its 24 offsets. Loading validates every directory entry;
 // only pieces a link joins need their complete views. Widths are fixed by RuntimePieceColumn and checked by tests.
 static __attribute__((unused)) uint64_t runtime_piece_prefix_bytes(const RuntimePiece* piece, bool first)
 {
     const ImportMark begin = runtime_piece_first(piece, first);
     const ImportMark end = piece->end;
-    const uint64_t names = (uint64_t)end.names - begin.names;
-    const uint64_t atoms = (uint64_t)end.atoms - begin.atoms;
-    const uint64_t symbols = (uint64_t)end.symbols - begin.symbols;
-    const uint64_t fixups = (uint64_t)end.fixups - begin.fixups;
-    const uint64_t wide = (uint64_t)end.wide_addends - begin.wide_addends;
-    const uint64_t priorities = (uint64_t)end.priorities - begin.priorities;
-    const uint64_t columns = 20 * names + 30 * atoms + 30 * symbols + 13 * fixups + 8 * wide + 6 * priorities;
+    const uint64_t columns = runtime_mark_column_bytes(&end) - runtime_mark_column_bytes(&begin);
     return ((columns + 7) & ~7ull) + end.name_bytes - begin.name_bytes;
 }
 

@@ -1608,8 +1608,8 @@ static bool snapshot_valid_header(const SnapshotHeader* header, uint64_t bytes, 
 // closed form, so loading does not build every piece's 24 column pointers. Since each previous packet contains every
 // previous column's records, biasing a view by its first id stays within the mapping rather than before its start.
 _Static_assert(offsetof(ImportMark, names) == 0 && offsetof(ImportMark, atoms) == 4 && offsetof(ImportMark, symbols) == 8 &&
-               offsetof(ImportMark, fixups) == 12 && offsetof(ImportMark, wide_addends) == 16 && offsetof(ImportMark, priorities) == 20,
-               "a piece's six record counts are contiguous 32-bit lanes");
+               offsetof(ImportMark, fixups) == 12 && offsetof(ImportMark, wide_addends) == 16 && offsetof(ImportMark, priorities) == 20 && offsetof(ImportMark, name_bytes) == 24,
+               "the six record counts and the name-byte limit fill the first 32 bytes");
 
 static bool snapshot_valid_packets(const SnapshotHeader* header)
 {
@@ -1621,7 +1621,11 @@ static bool snapshot_valid_packets(const SnapshotHeader* header)
     const __m256i limits = _mm256_setr_epi32((int)counts->names, (int)counts->atoms, (int)counts->symbols, (int)counts->fixups, (int)counts->wide_addends, (int)counts->priorities, 0, 0);
     const __m256i objects = _mm256_setr_epi32((int)counts->object_names, (int)counts->object_atoms, (int)counts->object_symbols, (int)counts->object_fixups,
                                             (int)counts->object_wide_addends, (int)counts->object_priorities, 0, 0);
-    __m256i previous = _mm256_set1_epi32(1);
+    // The logical intervals start at record one (the first packet also stores the sentinels).
+    // If they are contiguous, monotone and end at the declared counts, every intermediate
+    // endpoint is in bounds. No table is indexed by a mark during this pass.
+    __m256i previous = _mm256_setr_epi32(1, 1, 1, 1, 1, 1, 0, 0);
+    uint64_t previous_columns = 0;
     uint64_t previous_names = 0;
     const RuntimeBatch* batches = (const RuntimeBatch*)(file + header->regions[SNAPSHOT_REGION_BATCHES].offset);
     uint64_t hot = offsets[RUNTIME_OBJECTS];
@@ -1635,25 +1639,24 @@ static bool snapshot_valid_packets(const SnapshotHeader* header)
     for (uint32_t p = 0; result && p < counts->pieces; p += 1)
     {
         const RuntimePiece* piece = &pieces[p];
-        const __m256i begin = _mm256_maskz_loadu_epi32(0x3f, &piece->begin);
-        const __m256i end = _mm256_maskz_loadu_epi32(0x3f, &piece->end);
-        result = _mm256_mask_cmpeq_epi32_mask(0x3f, begin, previous) == 0x3f &&
-                 _mm256_mask_cmple_epu32_mask(0x3f, begin, end) == 0x3f && _mm256_mask_cmple_epu32_mask(0x3f, end, limits) == 0x3f &&
-                 piece->begin.name_bytes == previous_names && piece->end.name_bytes >= previous_names && piece->end.name_bytes <= counts->names_run_bytes &&
-                 offsets[p] % BUSTER_SNAPSHOT_PIECE_ALIGNMENT == 0 && offsets[p] <= offsets[p + 1] && offsets[p + 1] <= data_bytes;
+        const __m256i begin = _mm256_loadu_si256((const __m256i*)&piece->begin);
+        const __m256i end = _mm256_loadu_si256((const __m256i*)&piece->end);
+        const uint64_t columns = runtime_mark_column_bytes(&piece->end);
+        const uint64_t bytes = ((columns - previous_columns + 7) & ~7ull) + piece->end.name_bytes - previous_names;
         const uint64_t length = offsets[p + 1] - offsets[p];
-        if (result)
-        {
-            result = runtime_piece_prefix_bytes(piece, p == 0) <= length;
-        }
-        if (result && header->cold_offset != 0 && p >= RUNTIME_OBJECTS)
+        result = _mm256_cmpeq_epi64_mask(begin, previous) == 15 && _mm256_mask_cmple_epu32_mask(0x3f, begin, end) == 0x3f &&
+                 piece->end.name_bytes >= previous_names && offsets[p] % BUSTER_SNAPSHOT_PIECE_ALIGNMENT == 0 &&
+                 offsets[p + 1] >= offsets[p] && bytes <= length;
+        if (header->cold_offset != 0 && p >= RUNTIME_OBJECTS)
         {
             const uint32_t m = p - RUNTIME_OBJECTS;
             const RuntimeBatch* batch = &batches[m / 64];
-            uint64_t* next = (batch->startup >> (m % 64) & 1) != 0 ? &hot : &cold;
-            result = (m % 64 != 0 || hot == batch->original_offset) && piece->packet_offset == *next && *next <= data_bytes && length <= data_bytes - *next &&
-                     (prefix_fits || snapshot_packet_prefix(piece->begin, data_offset + *next));
-            *next += length;
+            const bool startup = (batch->startup >> (m % 64) & 1) != 0;
+            const uint64_t physical = startup ? hot : cold;
+            result = result && (m % 64 != 0 || hot == batch->original_offset) && piece->packet_offset == physical &&
+                     physical <= data_bytes && length <= data_bytes - physical && (prefix_fits || snapshot_packet_prefix(piece->begin, data_offset + physical));
+            hot += startup ? length : 0;
+            cold += startup ? 0 : length;
             if (m % 64 == 63 || m + 1 == counts->members)
             {
                 result = result && hot >= batch->original_offset && batch->original_bytes == hot - batch->original_offset;
@@ -1668,6 +1671,7 @@ static bool snapshot_valid_packets(const SnapshotHeader* header)
             result = result && _mm256_mask_cmpeq_epi32_mask(0x3f, end, objects) == 0x3f && piece->end.name_bytes == counts->object_name_bytes;
         }
         previous = end;
+        previous_columns = columns;
         previous_names = piece->end.name_bytes;
     }
     result = result && _mm256_mask_cmpeq_epi32_mask(0x3f, previous, limits) == 0x3f && previous_names == counts->names_run_bytes;
