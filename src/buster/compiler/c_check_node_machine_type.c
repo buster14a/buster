@@ -1910,7 +1910,8 @@ static __attribute__((noinline)) bool node_machine_null_compare(NodeMachine* mac
 
 // T's sizeof or _Alignof at record `r` (node `node`), of a type name or of record `a` (UINT32_MAX for a type name's), by
 // check_action_query's steps for a type complete at the node that is no function, void or variably modified type, and
-// an operand no bit-field: whether it typed the node.
+// an operand no bit-field nor member access, whose field's alignment the action gives (node_machine_action): whether it
+// typed the node.
 static __attribute__((noinline)) bool node_machine_query(NodeMachine* machine, uint32_t r, uint32_t node, CheckOp op, uint32_t a)
 {
     NodeMachineColumns* columns = machine->columns;
@@ -1918,16 +1919,20 @@ static __attribute__((noinline)) bool node_machine_query(NodeMachine* machine, u
     const TypeId named = machine->graph->types != NULL ? machine->graph->types[node] : 0;
     const bool operand = named == 0;
     bool taken = operand ? a < r && (columns->standings[a] & BUSTER_NODE_MACHINE_WIDE) == 0 &&
-                           !(node_machine_record_category(machine, a) == CHECK_LVALUE && (columns->value_flags[a] & BUSTER_CHECK_BIT_FIELD) != 0) :
+                           !(node_machine_record_category(machine, a) == CHECK_LVALUE && (columns->value_flags[a] & BUSTER_CHECK_BIT_FIELD) != 0) &&
+                           check_graph_alignof_access(machine->graph, node) == BUSTER_CHECK_NONE :
                            a == UINT32_MAX && type_is_valid(types, named);
     const TypeId queried = taken ? (operand ? columns->value_types[a] : named) : 0;
     const TypeId plain = taken ? type_strip_aligned(types, queried) : 0;
-    const TypeId target = taken && op == CHECK_OP_ALIGNOF && type_kind(types, plain) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY ? type_element(types, plain) : queried;
+    const bool element = taken && op == CHECK_OP_ALIGNOF && type_kind(types, plain) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY;
+    const TypeId target = element ? type_element(types, plain) : queried;
+    // An aligned type's own alignment, as check_action_query's.
+    const TypeId aligned = element && type_kind(types, queried) == BUSTER_TYPE_KIND_ALIGNED ? queried : target;
     const uint8_t kind = taken ? check_action_kind(types, target) : BUSTER_TYPE_KIND_NONE;
     taken = taken && kind != BUSTER_TYPE_KIND_FUNCTION && kind != BUSTER_TYPE_KIND_VOID && node_machine_complete(machine, target, node) && !check_action_runtime_size(types, target);
     if (taken)
     {
-        const uint64_t answer = op == CHECK_OP_SIZEOF ? type_size(types, target) : type_alignment(types, target);
+        const uint64_t answer = op == CHECK_OP_SIZEOF ? type_size(types, target) : type_alignment(types, aligned);
         node_machine_record(machine, r, BUSTER_TYPE_ULONG, CHECK_RVALUE, BUSTER_CHECK_ICE, CHECK_CONSTANT_INTEGER, 0, answer);
         const CheckConversion first = { .type = operand ? columns->value_types[a] : 0 };
         const CheckConversion none = { 0 };
@@ -2111,6 +2116,15 @@ static void node_machine_action(const NodeMachine* machine, uint32_t r, CheckOp 
         {
             node_machine_record_value(machine, operand, &action.operands[k]);
         }
+    }
+    // An alignof of a member access asks for its field's alignment by the access's base and member, as
+    // check_graph_alignof_member does; the access and its base are records of the expression, below this one.
+    const uint32_t access = op == CHECK_OP_ALIGNOF ? check_graph_alignof_access(graph, node) : BUSTER_CHECK_NONE;
+    const uint32_t base = access != BUSTER_CHECK_NONE ? graph->operand0[access] - machine->first : UINT32_MAX;
+    if (access != BUSTER_CHECK_NONE && graph->operand0[access] >= machine->first && base < r)
+    {
+        node_machine_record_value(machine, base, &action.operands[1]);
+        action.member = graph->members[access];
     }
     if (op == CHECK_OP_CALL)
     {
