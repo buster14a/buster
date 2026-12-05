@@ -124,8 +124,7 @@ static inline __attribute__((always_inline)) bool check_lower_plain(CheckLowerWr
         else
         {
             const TypeId type = stream->conversions[node].operands[0].type;
-            check_lower_truth(writer, type, op == CHECK_OP_NOT);
-            check_lower_operand(writer, node, 0, false, type);
+            check_lower_truth_operand(writer, node, type, op == CHECK_OP_NOT);
         }
     }
     return plain;
