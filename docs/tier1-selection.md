@@ -43,6 +43,11 @@ patterns are:
   more moves, and #1386's 9700X loops ran as fast. Flags are dead between IR
   nodes. Folded frame operands have their final base and object offset before
   this decision; any other displacement form or an `rsp` base keeps `lea`.
+- A 32-bit or 64-bit OR or XOR of complementary constant left and logical-right
+  shifts becomes one immediate rotate when both shifts have one use in the
+  block. Choose the shorter direction for a count of one. The shifts may read
+  the same SSA value or two ordinary loads of the same address with no memory
+  barrier between them.
 - Explicit `IR_ADDRESS` base + index × scale + signed disp32, loads and stores,
   and folding those addresses into memory operands. Byte/word loads zero-extend
   into registers, while stores write exactly one/two bytes. An address whose
@@ -192,15 +197,17 @@ patterns are:
   between the comparison and its test. `if (a < b)` had been
   `cmp; setl; movzx; test; setne; movzx; test; jne`.
 - Division and remainder by a power of two 2^k: unsigned, a shift right by k or
-  a mask of k bits (a mask fitting an imm32); signed, for 1 ≤ k ≤ bits − 2,
-  `TIER1_RULE_DIVIDE_POWER`'s sequence, rounded toward zero as C's: the bias
-  2^k − 1 where the dividend is negative, from its sign in the scratch register
-  (`mov`, `sar`, `shr`), added by a `lea`, then an arithmetic shift, or for the
-  remainder a mask and the bias subtracted. A divisor of 1 is a copy (a zero
-  remainder).
+  a mask of k bits (a mask fitting an imm32). For a signed divisor of magnitude
+  2^k with k ≥ 1, `TIER1_RULE_DIVIDE_POWER` adds a bias of 2^k − 1 to negative
+  dividends to round toward zero. It shifts the sum arithmetically to get the
+  quotient and negates it for a negative divisor. The remainder takes the low
+  k bits of the sum and subtracts the bias for either divisor sign. A 32-bit
+  write keeps exactly 32 bits and two shifts isolate a wider field. A divisor
+  of 1 is a copy (a zero remainder).
 - Division and remainder by any other constant but those `div` and `idiv` keep
   (zero, and for a signed one −1, which raise C's undefined division by zero and
-  `INT_MIN / -1` as the hardware does, and −2^k and the sign bit): a
+  `INT_MIN / -1` as the hardware does, and unsigned power-of-two remainders
+  whose masks exceed a sign-extended imm32): a
   multiplication by the divisor's reciprocal and shifts
   (`TIER1_RULE_DIVIDE_RECIPROCAL`), after Granlund and Montgomery's "Division by
   Invariant Integers using Multiplication" (PLDI 1994), whose CHOOSE_MULTIPLIER
@@ -1234,8 +1241,8 @@ block. Its logical lengths are the returned counts, not the reserved capacity.
 Every record a rule's expansion writes goes through `tier1_select_append`, which
 checks it against the node's room (`BUSTER_TIER1_SELECT_RECORDS_PER_NODE`): a
 sequence longer than the room writes nothing past it and marks the node's records
-overflowed, which the three consumers refuse as an invalid function. The
-signed power-of-two remainder's six records are the longest, the room's whole.
+overflowed, which the three consumers refuse as an invalid function. A signed
+power-of-two remainder with a mask wider than 32 bits takes seven records.
 The tests take a node's sequence to its room and past it with no-ops before its
 records (`Tier1SelectPattern.nops`, which the selector never sets):
 `test-tier1-select` through the selector's emitter and `test-tier1-emit` through

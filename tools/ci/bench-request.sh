@@ -34,6 +34,11 @@ summary() { cat "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
 api() { timeout --kill-after=5s 45s "$gh" api "$@"; }
 fail() { printf 'bench-request: %s\n' "$*" >&2; exit 1; }
 
+revision_digest()
+{
+    awk -F '\t' '$1 ~ /^(head|head_tree|head_repository_id|base|base_tree|base_ref|base_repository_id)$/ {print}' "$1" | hash
+}
+
 # The only shell-executable inputs are pinned main files. Hash their Git objects
 # (including external harness pins) rather than mutable working-tree contents.
 recipe()
@@ -199,13 +204,13 @@ window()
 }
 
 # Untrusted comments must not take GitHub's replaceable per-PR pending slot.
-# This hosted probe has no concurrency group. It authorizes no measurement;
-# the serialized request job repeats all checks and freezes the real selection.
+# This hosted probe has no concurrency group. It pins the first observed
+# revision; the serialized request job repeats all checks and freezes the selection.
 probe()
 {
     [ "$#" -eq 0 ] && [ "${GITHUB_EVENT_NAME:?}" = issue_comment ] || fail 'probe requires a comment event'
     [ "${GITHUB_RUN_ATTEMPT:?}" = 1 ] || fail 'reruns are not new requests'
-    local event=${GITHUB_EVENT_PATH:?} pr comment epoch mode selector reason
+    local event=${GITHUB_EVENT_PATH:?} pr comment epoch mode selector reason observed_at
     jq -e '.action == "created" and .repository.id == 1421805693 and
         .issue.pull_request != null and .comment.user.type == "User"' "$event" > /dev/null
     pr=$(jq -er '.issue.number' "$event")
@@ -231,6 +236,7 @@ probe()
     epoch=$(jq -er '.comment.created_at | fromdateiso8601' "$event")
     mode=$(out_value "$work/command.outputs" mode)
     selector=$(out_value "$work/command.outputs" selector)
+    observed_at=$(now)
     snapshot "$pr" "$comment" "$epoch" "$work/probe.tsv"
     jq -jr '.body' "$work/command.json" > "$work/current-body.txt"
     cmp "$work/body.txt" "$work/current-body.txt" || fail 'command changed before probe'
@@ -242,6 +248,7 @@ probe()
     "$tool" admit --facts "$work/probe.tsv" --reviews "$work/reviews.tsv" --history "$work/empty-history.tsv" \
         --now "$(now)" --output "$work/decision.outputs"
     if [ "$(out_value "$work/decision.outputs" admitted)" = true ] && window; then
+        output revision_pin "$observed_at:$(revision_digest "$work/probe.tsv")"
         output eligible true
     else
         reason=$(out_value "$work/decision.outputs" reason)
@@ -263,7 +270,8 @@ request()
     [ "$#" -eq 0 ] || fail 'request has unexpected arguments'
     [ "${GITHUB_EVENT_NAME:?}" = issue_comment ] || fail 'not an issue comment'
     [ "${GITHUB_RUN_ATTEMPT:?}" = 1 ] || fail 'reruns do not authorize another measurement'
-    local event=${GITHUB_EVENT_PATH:?} pr comment controller epoch mode selector key receipt
+    local event=${GITHUB_EVENT_PATH:?} pr comment controller epoch mode selector key receipt observed_at pinned_revision
+    local revision_pin=${BENCH_PROBE_PIN:-}
     jq -e '.action == "created" and .repository.id == 1421805693 and
         .issue.pull_request != null and .comment.user.type == "User"' "$event" > /dev/null
     pr=$(jq -er '.issue.number' "$event")
@@ -288,9 +296,18 @@ request()
     epoch=$(jq -er '.comment.created_at | fromdateiso8601' "$event")
     controller=${GITHUB_SHA:?}
     sha "$controller" && [ "$(git -C "$root" rev-parse HEAD)" = "$controller" ] || fail 'unmatched controller checkout'
+    observed_at=${revision_pin%%:*}
+    pinned_revision=${revision_pin#*:}
+    number "$observed_at" && digest "$pinned_revision" || fail 'missing or malformed probe revision'
     snapshot "$pr" "$comment" "$epoch" "$work/facts.tsv"
     jq -jr '.body' "$work/command.json" > "$work/current-body.txt"
     cmp "$work/body.txt" "$work/current-body.txt" || fail 'comment changed before resolution'
+    if [ "$pinned_revision" != "$(revision_digest "$work/facts.tsv")" ]; then
+        printf 'Benchmark request became stale before admission. The PR head or base changed after the command was checked. Review the current head and post a fresh command.\n' > "$work/rejected.md"
+        post_body "$pr" "$work/rejected.md" "$work/rejected-comment.json"
+        summary "$work/rejected.md"
+        exit 0
+    fi
     # Do no Git/object or path-selection work for unauthorized requests.
     case "$(kv "$work/facts.tsv" requester_permission)" in
         write|maintain|admin) ;;
@@ -355,7 +372,7 @@ request()
         printf '### Requested PR benchmarks\n\nAccepted %s for head %s (tree %s), against base %s (tree %s).\n\n' \
             "$mode" "$head" "$(kv "$work/facts.tsv" head_tree)" "$base" "$(kv "$work/facts.tsv" base_tree)"
         printf 'The measured candidate is the PR head, not a prospective merge. The request was resolved at %s UTC; later pushes do not replace these revisions.\n\n' \
-            "$(date -u -d "@$(now)" '+%Y-%m-%d %H:%M:%S')"
+            "$(date -u -d "@$observed_at" '+%Y-%m-%d %H:%M:%S')"
         printf '[Request run](https://github.com/%s/actions/runs/%s). Waiting for independent native admission; no performance verdict yet.\n' "$repository" "$GITHUB_RUN_ID"
         footer "$work/facts.tsv"
         printf '\n<!-- buster-bench-v1\t%s -->\n' "$(history_row "$work/facts.tsv" pending)"
@@ -364,7 +381,7 @@ request()
     receipt=$(jq -er '.id' "$work/receipt.json")
     number "$receipt" || fail 'no result comment identity'
     {
-        printf 'version\t1\ndispatcher_run\t%s\ndispatcher_attempt\t1\nreceipt\t%s\nresolved_at\t%s\n' "$GITHUB_RUN_ID" "$receipt" "$(now)"
+        printf 'version\t1\ndispatcher_run\t%s\ndispatcher_attempt\t1\nreceipt\t%s\nresolved_at\t%s\n' "$GITHUB_RUN_ID" "$receipt" "$observed_at"
         printf 'request_sha256\t%s\nfiles_sha256\t%s\n' "$(hash < "$work/request/request.tsv")" "$(hash < "$work/request/files.txt")"
     } > "$work/request/origin.tsv"
     output accepted true

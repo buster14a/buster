@@ -1,4 +1,14 @@
     {
+        .name = "runtime expressions with precedence warnings suppressed",
+        .argument = 5,
+        .expected = INT64_C(41),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    return (x << 1 + 2) + (x & x - 3 == 2) + (!x == x - 3);\n"
+          "}\n",
+    },
+    {
         .name = "operands that aren't evaluated",
         .argument = 5,
         .expected = INT64_C(29),
@@ -1004,6 +1014,28 @@
           "}\n",
     },
     {
+        .name = "pooled string operands and separate char arrays",
+        .argument = 31,
+        .expected = INT64_C(582),
+        .source =
+          "#define FIRST \"abcdefghijklmnopqrstuvwxyz012345\" \"\\0left\"\n"
+          "#define OTHER \"abcdefghijklmnopqrstuvwxyz012345\" \"\\0best\"\n"
+          "static const char *const before = FIRST;\n"
+          "static char writable[] = FIRST;\n"
+          "static const char *const other = OTHER;\n"
+          "static const char *const again = \"abcdefghijklmnopqrstuvwxyz012345\\0left\";\n"
+          "static const char *const empty = \"\";\n"
+          "static const char *const tail = &(FIRST)[33];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    char local[] = FIRST;\n"
+          "    local[33] = 'L';\n"
+          "    writable[34] = 'E';\n"
+          "    return before[x] + before[32] + other[33] + again[33] + local[33] + writable[34]\n"
+          "        + tail[2] + empty[0] + (long)sizeof(local) + (long)sizeof(writable);\n"
+          "}\n",
+    },
+    {
         .name = "static locals",
         .argument = 5,
         .expected = INT64_C(209368732),
@@ -1514,6 +1546,26 @@
           "}\n",
     },
     {
+        .name = "integer array runs across row boundaries, designators and scalar tails",
+        .argument = 0,
+        .expected = INT64_C(77318486653),
+        .source =
+          "#define ROW 0,1,2,3,4,5,6,7,128,255,256,512,1024,4096,16000,32767,\n"
+          "static const unsigned short u[][18] = { { ROW 65535, 7 }, 13, ROW 9 };\n"
+          "static const short s[] = { -3, ROW 1 + 6, [22] = 9 };\n"
+          "static const int i[] = { 2147483647, ROW -2 };\n"
+          "static const unsigned int j[] = { ROW 2147483647 };\n"
+          "static const long l[] = { 2147483647, ROW -3 };\n"
+          "static const unsigned long w[] = { ROW 2147483647 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    for (unsigned k = 0; k < 18; ++k) x += (long)(k + 1) * (u[0][k] + 3 * u[1][k]);\n"
+          "    for (unsigned k = 0; k < 23; ++k) x += (long)(k + 1) * s[k];\n"
+          "    for (unsigned k = 0; k < 17; ++k) x += (long)(k + 1) * (i[k] + (long)j[k] + l[k] + (long)w[k]);\n"
+          "    return x + i[17] + l[17] + (long)sizeof(u);\n"
+          "}\n",
+    },
+    {
         .name = "a kept expansion and a later definition",
         .argument = 3,
         .expected = INT64_C(1007324),
@@ -2002,6 +2054,34 @@
           "}\n",
     },
     {
+        .name = "unaligned vector members at three widths with a global and an indexed local",
+        .argument = 1,
+        .expected = 149,
+        .source =
+          "typedef unsigned long long V __attribute__((vector_size(64), aligned(1)));\n"
+          "typedef unsigned long long H __attribute__((vector_size(32), aligned(1)));\n"
+          "typedef unsigned long long Q __attribute__((vector_size(16), aligned(1)));\n"
+          "static V seed;\n"
+          "struct __attribute__((packed)) Box { unsigned char prefix[65]; V v; H h; Q q; };\n"
+          "static unsigned long long mix(struct Box *p, unsigned i)\n"
+          "{\n"
+          "    V v = p[i].v ^ seed;\n"
+          "    H h = p[i].h + p[0].h;\n"
+          "    Q q = p[i].q ^ p[0].q;\n"
+          "    return v[i] + h[i] + q[i];\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Box b[2];\n"
+          "    for (unsigned i=0; i<8; ++i) {\n"
+          "        seed[i]=100+i; b[1].v[i]=37*i+3;\n"
+          "        if (i<4) { b[0].h[i]=7*i+1; b[1].h[i]=11*i+9; }\n"
+          "        if (i<2) { b[0].q[i]=23*i+5; b[1].q[i]=31*i+17; }\n"
+          "    }\n"
+          "    return (long)mix(b,(unsigned)x);\n"
+          "}\n",
+    },
+    {
         .name = "vectors: GNU vector operators, casts, elements, shufflevector and ia32 builtins of 16, 32 and 64 bytes, through nodebug functions set aside",
         .argument = 7,
         .expected = INT64_C(480750046790),
@@ -2052,6 +2132,49 @@
           "    unsigned long long k = __builtin_ia32_ucmpb512_mask((v64qi)z2, (v64qi)z, 6, -1);\n"
           "    r += __builtin_popcountll(k);\n"
           "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "four-word vector shuffles from either operand, interleaves and unselected side effects",
+        .argument = 17,
+        .expected = INT64_C(2138508284),
+        .source =
+          "typedef unsigned Words __attribute__((vector_size(16)));\n"
+          "static inline Words __attribute__((__always_inline__, __nodebug__)) reverse(Words a, Words b)\n"
+          "{\n"
+          "    return __builtin_shufflevector(a, b, 3, 2, 1, 0);\n"
+          "}\n"
+          "static Words seen(Words a, int *calls)\n"
+          "{\n"
+          "    *calls += 1;\n"
+          "    return a;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Words a = { (unsigned)x, 0x80000000u, 0x7f807755u, 13u };\n"
+          "    Words b = { 0xffc02345u, 23u, 0u, 31u };\n"
+          "    int calls = 0;\n"
+          "    Words rows[11];\n"
+          "    rows[0] = reverse(a, b);\n"
+          "    rows[1] = __builtin_shufflevector(seen(a, &calls), b, 4, 5, 6, 7);\n"
+          "    rows[2] = __builtin_shufflevector(a, b, 3, 1, 6, 4);\n"
+          "    rows[3] = __builtin_shufflevector(a, b, 5, 7, 1, 1);\n"
+          "    rows[4] = __builtin_shufflevector(a, b, 0, 4, 1, 5);\n"
+          "    rows[5] = __builtin_shufflevector(a, b, 6, 2, 7, 3);\n"
+          "    rows[6] = __builtin_shufflevector(a, b, 0, 5, 3, 6);\n"
+          "    rows[7] = __builtin_shufflevector(a, b, 5, 5, 4, 7);\n"
+          "    rows[8] = __builtin_shufflevector(a, b, -1, 5, 0, 7);\n"
+          "    rows[9] = __builtin_shufflevector(a, b, 7, 2, 1, 3);\n"
+          "    rows[10] = __builtin_shufflevector(a, b, 4, 3, 7, 5);\n"
+          "    unsigned hash = (unsigned)calls;\n"
+          "    for (int i = 0; i < 11; i++)\n"
+          "    {\n"
+          "        for (int j = i == 8; j < 4; j++)\n"
+          "        {\n"
+          "            hash = hash * 31u + rows[i][j];\n"
+          "        }\n"
+          "    }\n"
+          "    return hash;\n"
           "}\n",
     },
     {
@@ -2300,7 +2423,8 @@
           "/* A computed goto's operand is the whole expression after its `*`: a conditional, a sum, a comma, an assignment. */\n"
           "static int whole(int n)\n"
           "{\n"
-          "    void* t[2] = { &&even, &&odd };\n"
+          "    /* Reuse interpret's op_add after even takes its old label index. */\n"
+          "    void* t[2] = { &&even, &&op_add };\n"
           "    void* p = t[n & 1];\n"
           "    int r = 0;\n"
           "    int k = 0;\n"
@@ -2308,8 +2432,8 @@
           "even:\n"
           "    r += 2;\n"
           "    k += 1;\n"
-          "    goto *k < 3 ? t[0] : &&odd;\n"
-          "odd:\n"
+          "    goto *k < 3 ? t[0] : &&op_add;\n"
+          "op_add:\n"
           "    r += 3;\n"
           "    k += 1;\n"
           "    goto *k < 5 ? t[1] + 0 : &&last;\n"

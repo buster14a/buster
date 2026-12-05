@@ -1179,6 +1179,25 @@ static void interpreter_test_native_callbacks(InterpreterTestTally* tally, Arena
             }
         }
     }
+
+    target = 3;
+    values[1] = 4;
+    functions[0].kinds = kinds + 1;
+    functions[0].classes = classes + 1;
+    functions[0].values = values + 1;
+    functions[0].count = BUSTER_ARRAY_LENGTH(kinds) - 1;
+    calls = 0;
+    InterpreterResult result;
+    const bool ordinary = interpreter_typed_run(&program, 1, 0, 0, scratch, 0, &result);
+    interpreter_test_expect(tally, ordinary && result.status == INTERPRETER_OK && result.value.low == (uintptr_t)&calls && calls == 1,
+                            "typed interpreter still enters an ordinary foreign callee");
+    const uint32_t ocl_call = 1;
+    functions[0].call_avx512_ocl = &ocl_call;
+    functions[0].call_avx512_ocl_count = 1;
+    calls = 0;
+    const bool ocl = interpreter_typed_run(&program, 1, 0, 0, scratch, 0, &result);
+    interpreter_test_expect(tally, !ocl && result.status == INTERPRETER_NATIVE && calls == 0,
+                            "typed interpreter refuses AVX-512 OpenCL before entering the foreign callee");
 }
 
 static void interpreter_test_native(InterpreterTestTally* tally, Arena* scratch)

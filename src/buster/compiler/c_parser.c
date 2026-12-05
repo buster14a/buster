@@ -349,14 +349,20 @@ static const char* const parse_predeclared_typedefs[] =
 // On a recovered call's opener and its retained argument delimiters, this marks where a later error can
 // resume. On a placeholder operand or member name, it tells the checker to cut the invalid expression.
 #define BUSTER_PARSE_RECOVERY_ARGUMENT BUSTER_PARSE_RECOVERED_TYPE
+// On an enum keyword in a recovery view, the suffix attributes precede a rejected body.
+#define BUSTER_PARSE_RECOVERED_ENUM_SUFFIX BUSTER_PARSE_RECOVERED_TYPE
 _Static_assert(BUSTER_PARSE_RECOVERED_TYPE == BUSTER_PP_NAME_LINE, "private parser flag cleared during preprocessing-token conversion");
-// Private recovery views mark a repaired argument ')' when clang dropped the attribute. The retained tokens
-// still produce their own diagnostics. The parser does not need the preprocessor printer's NAME_SPACE/NAME_LINE
+// Private recovery views mark a repaired argument ')' when clang dropped the attribute. An erased GNU argument
+// also marks the kept list delimiter. The parser does not need the preprocessor printer's NAME_SPACE/NAME_LINE
 // flags, so conversion clears those two bits first.
 #define BUSTER_PARSE_DROPPED_ATTRIBUTE 0x20u
+// On a private placeholder operand, its declaration's initializer was absent at the delimiter.
+#define BUSTER_PARSE_OMITTED_INITIALIZER BUSTER_PARSE_DROPPED_ATTRIBUTE
 // On an opening bracket a diagnostic view reads a nameless member's array bound. On a ']' or ';' it
 // retained the preceding member operand up to a malformed tail. The original delimiters keep their sources.
 #define BUSTER_PARSE_MEMBER_RECOVERY BUSTER_PARSE_DROPPED_ATTRIBUTE
+// The synthetic semicolon that ends a record's rejected enum member.
+#define BUSTER_PARSE_RECOVERED_ENUM_MEMBER (BUSTER_PARSE_DROPPED_DECLARATOR | BUSTER_PARSE_MEMBER_RECOVERY)
 #define BUSTER_PARSE_PP_FLAGS ((uint8_t)~(BUSTER_PP_NAME_SPACE | BUSTER_PP_NAME_LINE))
 _Static_assert(BUSTER_PARSE_DROPPED_ATTRIBUTE == BUSTER_PP_NAME_SPACE, "private parser flag cleared during preprocessing-token conversion");
 // An argument can synchronize at a comma or at the end of a call, group or subscript.
@@ -867,6 +873,8 @@ struct ParseDiagnostic
     uint8_t place;
     // An error, or a warning (only errors fail the parse).
     bool error;
+    // The parser synchronized after a whole discarded file-scope item. Later items can be resumed in the same round.
+    bool resume_discarded_item;
     // The opener clang's "to match this '('" note is at, of an expected closer's error (#147), or BUSTER_PARSE_NONE.
     uint32_t note;
     // The token where the parser knew it, where that is after `token` (a counted_by family's second error, at its
@@ -894,6 +902,8 @@ struct ParseDiagnostic
     bool consequent;
     // A balanced malformed type-name tail is removed without inserting a declaration terminator.
     bool resume_delete;
+    // The deletion removes a GNU attribute's item. Its original operand error precedes the surviving handlers.
+    bool resume_attribute_operand;
     // A rejected call retains its callee, parentheses and arguments before/after the unread one in the diagnostic
     // view. The original parse error stays; the callee is invalid before expression checking.
     bool resume_call;
@@ -912,16 +922,19 @@ struct ParseDiagnostic
     // A malformed argument stopped at a semicolon before the call's closer. The diagnostic-only view keeps its
     // callee and the other arguments, appends a synthetic ')', and resumes at the original semicolon.
     bool resume_call_semi;
-    // Insert a diagnostic-only missing operand before a delimiter in a retained argument (#3372).
+    // Insert a diagnostic-only missing operand before a delimiter in a retained argument or initializer.
     bool resume_operand;
-    // A GNU attribute parser diagnostic that inserts a closing parenthesis at its location.
-    bool fixit_gnu_attribute_closer;
+    // An empty initializer's error belongs to the enclosing declaration scope in the repaired view.
+    bool omitted_initializer;
+    // An attribute parser diagnostic that inserts its expected closer at an editable location.
+    bool fixit_attribute_closer;
     // A K&R parameter declaration's missing semicolon skips its malformed tail through the next semicolon, or up
     // to the mandatory body brace. Its recovery view replaces [token, resume_end) with one semicolon; zero means
     // the ordinary insertion before token. This is diagnostic-only metadata, never acceptance of the input.
     uint32_t resume_end;
     // A later declarator of an unknown type is never declared by clang. Its failed initializer discards the list
     // from its first comma, before the diagnostic's token. Zero keeps the ordinary [token, resume_end) range.
+    // BUSTER_PARSE_NONE starts the deletion at the unit's first token.
     uint32_t resume_begin;
     // A suppress argument's diagnostic can precede the missing delimiter repaired at this token. Zero uses token.
     uint32_t resume_at;

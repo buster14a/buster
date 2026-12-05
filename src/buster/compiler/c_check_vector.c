@@ -285,7 +285,7 @@ static TypeId check_vector_common(const TypeTable* table, const CheckValue* left
     {
         common = right->type;
     }
-    if (common == 0)
+    if (common == 0 && result != NULL)
     {
         check_action_diagnose(result, CHECK_DIAG_INCOMPATIBLE, rv ? 0 : 1);
     }
@@ -304,6 +304,8 @@ static void check_vector_binary(TypeTable* table, const CheckAction* action, Che
     const bool integer = shift || action->op == CHECK_OP_REMAINDER || action->op == CHECK_OP_BIT_AND || action->op == CHECK_OP_BIT_OR || action->op == CHECK_OP_BIT_XOR;
     const bool compare = action->op >= CHECK_OP_LESS && action->op <= CHECK_OP_NOT_EQUAL;
     const bool logical = action->op == CHECK_OP_LOGICAL_AND || action->op == CHECK_OP_LOGICAL_OR;
+    const bool gnu_logical = logical && check_action_kind(table, left.type) != BUSTER_TYPE_KIND_EXT_VECTOR &&
+                             check_action_kind(table, right.type) != BUSTER_TYPE_KIND_EXT_VECTOR;
     const bool boolean = (lv && le == BUSTER_TYPE_BOOL) || (rv && re == BUSTER_TYPE_BOOL);
     const bool bool_allowed = compare || action->op == CHECK_OP_BIT_AND || action->op == CHECK_OP_BIT_OR || action->op == CHECK_OP_BIT_XOR;
     if (integer && (!check_action_is_integer(table, le) || !check_action_is_integer(table, re)))
@@ -312,11 +314,7 @@ static void check_vector_binary(TypeTable* table, const CheckAction* action, Che
     }
     else if (boolean && !bool_allowed)
     {
-        check_action_diagnose(result, CHECK_DIAG_ARITHMETIC_REQUIRED, 0);
-    }
-    else if (logical && check_action_kind(table, left.type) != BUSTER_TYPE_KIND_EXT_VECTOR && check_action_kind(table, right.type) != BUSTER_TYPE_KIND_EXT_VECTOR)
-    {
-        check_action_diagnose(result, CHECK_DIAG_SCALAR_REQUIRED, 0);
+        check_action_diagnose(result, logical ? CHECK_DIAG_INVALID_BINARY_OPERANDS : CHECK_DIAG_ARITHMETIC_REQUIRED, 0);
     }
     else if (result->diagnostic == CHECK_DIAG_NONE)
     {
@@ -346,8 +344,17 @@ static void check_vector_binary(TypeTable* table, const CheckAction* action, Che
         }
         else
         {
-            common = check_vector_common(table, &left, &right, result);
-            if (common != 0)
+            common = check_vector_common(table, &left, &right, gnu_logical ? NULL : result);
+            if (gnu_logical && common == 0)
+            {
+                check_action_diagnose(result, CHECK_DIAG_SCALAR_REQUIRED, 0);
+            }
+            // The common vector type determines whether C accepts a binary logical operator.
+            else if (logical && common != 0 && check_action_kind(table, common) != BUSTER_TYPE_KIND_EXT_VECTOR)
+            {
+                check_action_diagnose(result, CHECK_DIAG_VECTOR_LOGICAL, 0);
+            }
+            else if (common != 0)
             {
                 check_vector_conversion(&left, common, left.type == common ? 0 : BUSTER_CHECK_CONVERT_ARITHMETIC, &result->conversions[0]);
                 check_vector_conversion(&right, common, right.type == common ? 0 : BUSTER_CHECK_CONVERT_ARITHMETIC, &result->conversions[1]);
@@ -604,7 +611,24 @@ static void check_vector_conditional(TypeTable* table, const CheckAction* action
     }
     else if (lv || rv)
     {
-        common = check_vector_common(table, &left, &right, result);
+        // Clang's scalar-predicate conditional excludes extended Boolean vector arms before trying a common type.
+        // A vector predicate can select Boolean vector arms, subject to its ordinary result-shape rule.
+        const bool boolean = !vc &&
+                             ((lv && check_vector_element(table, left.type) == BUSTER_TYPE_BOOL && check_action_kind(table, left.type) == BUSTER_TYPE_KIND_EXT_VECTOR) ||
+                              (rv && check_vector_element(table, right.type) == BUSTER_TYPE_BOOL && check_action_kind(table, right.type) == BUSTER_TYPE_KIND_EXT_VECTOR));
+        if (boolean)
+        {
+            check_action_diagnose(result, CHECK_DIAG_INVALID_BINARY_OPERANDS, 1);
+        }
+        else
+        {
+            const bool compatible = result->diagnostic == CHECK_DIAG_NONE;
+            common = check_vector_common(table, &left, &right, result);
+            if (common == 0 && compatible && lv != rv && check_vector_real(table, lv ? right.type : left.type))
+            {
+                result->diagnostic = CHECK_DIAG_VECTOR_CONDITIONAL_SPLAT;
+            }
+        }
     }
     else if (vc && check_vector_real(table, left.type) && check_vector_real(table, right.type))
     {
@@ -623,7 +647,7 @@ static void check_vector_conditional(TypeTable* table, const CheckAction* action
         (check_vector_count(table, condition.type) != check_vector_count(table, common) ||
          (check_vector_element(table, condition.type) != BUSTER_TYPE_BOOL && type_size(table, check_vector_element(table, condition.type)) != type_size(table, check_vector_element(table, common)))))
     {
-        check_action_diagnose(result, CHECK_DIAG_INCOMPATIBLE, 0);
+        check_action_diagnose(result, CHECK_DIAG_VECTOR_CONDITIONAL_RESULT, common);
     }
     if (result->diagnostic == CHECK_DIAG_NONE)
     {

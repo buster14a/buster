@@ -27,3 +27,23 @@ extern unsigned long multiline(int)
 
 void *valid_alloc(int) __attribute__((alloc_align(1)));
 void *valid_assume(void) __attribute__((assume_aligned(8)));
+
+#define UNUSED __attribute__((unused))
+#define LONG_PREFIX UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED \
+                    UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED UNUSED
+
+LONG_PREFIX int long_prefix(int) __attribute__((alloc_align(1)));
+LONG_PREFIX unsigned long int shared_first(int), shared_second(int) __attribute__((alloc_align(1))),
+    shared_third(void) __attribute__((assume_aligned(8)));
+LONG_PREFIX _Atomic(int) long_atomic(int) __attribute__((alloc_align(1)));
+LONG_PREFIX long long_size_only(int) __attribute__((alloc_size(1)));
+LONG_PREFIX void *long_pointer(int) __attribute__((alloc_align(1)));
+
+void grouped_scopes(void)
+{
+    LONG_PREFIX int value = ({
+        LONG_PREFIX long nested_first(void), nested_second(void) __attribute__((assume_aligned(8)));
+        1;
+    }), later(int) __attribute__((alloc_align(1)));
+    (void)value;
+}

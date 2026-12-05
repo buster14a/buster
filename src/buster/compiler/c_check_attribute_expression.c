@@ -15,6 +15,7 @@ struct CheckConstantError
     CheckAttributeArgumentError error;
     uint32_t token;
     uint32_t operand_end;
+    uint32_t call_open;
     uint32_t number;
     TypeId type;
     uint64_t value;
@@ -93,13 +94,25 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
     // A member's name follows its operator, where clang reports a missing member and `->` of no pointer.
     const bool named = result.error == CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME || result.error == CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER;
     result.token = named && token + 1 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_IDENTIFIER ? token + 1 : token;
+    const uint32_t open = !call ? count : failure->call_open != 0 ? failure->call_open - 1 :
+                          token < count && check_input_attribute_call_open(parser, token) ? token : count;
+    const uint32_t call_close = open < count ? parser->tree.parents[open] : count;
+    result.call_open = call_close > open && call_close < count ? open + 1 : 0;
+    if (failure->actual < failure->expected && result.call_open != 0)
+    {
+        result.token = call_close;
+    }
     const uint32_t operand = grouped ? parser->tree.parents[token + 1] : 0;
+    result.spelling = operand > token && operand < count ? operand : 0;
     if (array_operand)
     {
         result.token = token + 1;
-        result.operand_end = operand > token && operand < count ? operand + 1 : token + 2;
+        result.operand_end = result.spelling != 0 ? result.spelling + 1 : token + 2;
     }
-    result.spelling = operand > token && operand < count ? operand : 0;
+    else if (type_operand && result.spelling != 0)
+    {
+        result.operand_end = result.spelling + 1;
+    }
     if ((size && (record || kind == BUSTER_TYPE_KIND_ENUM)) || arithmetic)
     {
         result.note_token = check_constant_failure_tag(reader, arithmetic ? pointee : type);
@@ -108,13 +121,13 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
     else if (call && failure->callee < count)
     {
         const uint32_t declaration = reader->output->declarations[failure->callee];
-        result.note_token = declaration < count ? declaration : BUSTER_CHECK_NONE;
+        result.note_token = declaration < count && reader->declaration_kinds[declaration] == C_BINDING_FUNCTION ? declaration : BUSTER_CHECK_NONE;
         result.note_kind = CHECK_INPUT_NOTE_FUNCTION_DECLARATION;
         // A declaration that names its only parameter: clang's single-argument words (check_driver_call_count's), the
         // parameter's token (plus 1) above the value's count and variadic bit.
         uint32_t parameter = BUSTER_CHECK_NONE;
         const uint32_t list = declaration + 1;
-        const bool listed = failure->expected == 1 && declaration < count && list < count && parser->tokens.kinds[list] == PARSE_KIND_L_PAREN &&
+        const bool listed = failure->expected == 1 && result.note_token < count && list < count && parser->tokens.kinds[list] == PARSE_KIND_L_PAREN &&
                             parser->tree.parents[list] > list && parser->tree.parents[list] < count;
         for (uint32_t at = list + 1; listed && at < parser->tree.parents[list] && parser->tokens.kinds[at] != PARSE_KIND_COMMA; at += 1)
         {
@@ -124,14 +137,14 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
         }
         result.value |= parameter < count && parameter < (UINT32_MAX >> 1) ? (uint64_t)(parameter + 1) << 33 : 0;
         // Too many arguments is clang's error at the first one past the parameters.
-        const uint32_t open = failure->callee + 1;
-        const bool opened = open < count && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN && parser->tree.parents[open] > open &&
-                            parser->tree.parents[open] < count;
-        const uint32_t close = opened ? parser->tree.parents[open] : open;
+        const uint32_t arguments = result.call_open != 0 ? open : failure->callee + 1;
+        const bool opened = arguments < count && parser->tokens.kinds[arguments] == PARSE_KIND_L_PAREN && parser->tree.parents[arguments] > arguments &&
+                            parser->tree.parents[arguments] < count;
+        const uint32_t close = opened ? parser->tree.parents[arguments] : arguments;
         uint32_t commas = 0;
         // With no parameters, the first argument is the first extra one (review on #1900).
-        result.token = opened && failure->expected == 0 && failure->actual > 0 && open + 1 < close ? open + 1 : result.token;
-        for (uint32_t at = open + 1; opened && failure->actual > failure->expected && at < close && commas < failure->expected; at += 1)
+        result.token = opened && failure->expected == 0 && failure->actual > 0 && arguments + 1 < close ? arguments + 1 : result.token;
+        for (uint32_t at = arguments + 1; opened && failure->actual > failure->expected && at < close && commas < failure->expected; at += 1)
         {
             const uint8_t kind_at = parser->tokens.kinds[at];
             const bool nested = (kind_at == PARSE_KIND_L_PAREN || kind_at == PARSE_KIND_L_SQUARE || kind_at == PARSE_KIND_L_BRACE) &&
@@ -172,9 +185,9 @@ static void check_input_constant_failure_report(CheckInputReader* reader, const 
         report->attribute = mapped.token;
         report->type = mapped.type;
         report->value = mapped.value;
-        report->subject = mapped.operand_end;
+        report->subject = mapped.call_open != 0 ? mapped.call_open : mapped.operand_end;
         report->type_spelling = check_input_typedef_spelling(reader->output, parser, mapped.spelling != 0 ? mapped.spelling : first);
-        if (mapped.operand_end != 0)
+        if (mapped.operand_end != 0 && mapped.token != failure->token)
         {
             uint32_t operand = mapped.token;
             uint32_t end = mapped.operand_end;
@@ -187,6 +200,14 @@ static void check_input_constant_failure_report(CheckInputReader* reader, const 
         }
         report->note_token = mapped.note_token;
         report->note_kind = mapped.note_kind;
+        if (mapped.error == CHECK_ARGUMENT_EXPRESSION_BINARY && failure->operands[0].end == failure->token &&
+            failure->operands[0].first < failure->token && failure->operands[1].first > failure->token &&
+            failure->operands[1].first < failure->operands[1].end)
+        {
+            report->binary_left_first = failure->operands[0].first;
+            report->binary_right_first = failure->operands[1].first;
+            report->binary_right_end = failure->operands[1].end;
+        }
     }
 }
 
@@ -230,8 +251,17 @@ static bool check_input_attribute_comma(const Parser* parser, uint32_t token)
         at = parser->tree.parents[at];
     }
     const uint32_t parent = parser->tree.parents[at];
-    return parser->tokens.kinds[token] == PARSE_KIND_COMMA &&
-           (parser->tree.roles[token] == PARSE_ROLE_COMMA || (parser->tree.roles[at] == PARSE_ROLE_SEPARATOR && parent != at && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_GROUP));
+    bool group = parser->tree.roles[at] == PARSE_ROLE_SEPARATOR && parent != at && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_GROUP;
+    const uint32_t depth = group ? parser->tree.depths[parent] : 0;
+    for (uint32_t open = token; group && open > 0 && parser->tree.depths[open] > depth;)
+    {
+        open -= 1;
+        if (parser->tree.parents[open] == parent && parser->tree.roles[open] == PARSE_ROLE_OPEN_GROUP)
+        {
+            group = !check_input_attribute_call_open(parser, open);
+        }
+    }
+    return parser->tokens.kinds[token] == PARSE_KIND_COMMA && (parser->tree.roles[token] == PARSE_ROLE_COMMA || group);
 }
 
 // Whether `node` within [first, end) is, through parentheses, the integer literal 0.
@@ -253,6 +283,21 @@ static bool check_input_attribute_literal_zero(CheckInputReader* reader, uint32_
 }
 
 #define BUSTER_CHECK_ATTRIBUTE_UNUSED_PENDING 64
+
+// A discarded reference to a volatile object still performs a read. Consult its established
+// binding so typedef qualifiers count and array decay does not look like a volatile read.
+static bool check_input_attribute_volatile_reference(const CheckInputReader* reader, uint32_t token)
+{
+    const CheckInput* input = reader->output;
+    const uint32_t bound = input->declarations != NULL && token < input->token_count ? input->declarations[token] : BUSTER_CHECK_NONE;
+    const bool resolved = bound != 0 && bound < input->token_count;
+    const uint32_t handle = resolved ? 0 : c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, reader->parser->tokens.names[token]);
+    const uint32_t declaration = resolved ? bound : handle != 0 ? reader->bindings.declaration[handle - 1] : BUSTER_CHECK_NONE;
+    const bool object = declaration < input->token_count && input->declaration_kinds != NULL && input->declared_types != NULL &&
+                        input->declaration_kinds[declaration] == C_BINDING_OBJECT;
+    const TypeId type = object ? type_strip_aligned(reader->types, input->declared_types[declaration]) : 0;
+    return type != 0 && (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) != 0 && !type_kind_is_array(type_kind(reader->types, type));
+}
 
 // One step of check_input_attribute_unused_of at `node`: the operand its warning is (a group's, a comma's right
 // operand's, a conditional's else arm's), or BUSTER_CHECK_NONE with `*leaf` its own; the operands that must warn as well
@@ -291,6 +336,10 @@ static uint32_t check_input_attribute_unused_step(CheckInputReader* reader, uint
         pending[*fits ? *pending_count : 0] = operands[0];
         pending[*fits ? *pending_count + 1 : 1] = operands[1];
         *pending_count += *fits ? 2u : 0u;
+    }
+    else if (role == PARSE_ROLE_OPERAND && kind == PARSE_KIND_IDENTIFIER && count == 0 && check_input_attribute_volatile_reference(reader, node))
+    {
+        leaf->token = BUSTER_CHECK_NONE;
     }
     else if (role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_ASSIGN || kind == PARSE_KIND_PLUSPLUS || kind == PARSE_KIND_MINUSMINUS)
     {
@@ -556,14 +605,18 @@ static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInp
         check_input_attribute_argument_error(reader, attributes, attribute, attribute->argument_end, CHECK_ARGUMENT_EXPECTED_EXPRESSION, 0);
         valid = false;
     }
-    if (!valid && call_failure && attribute->count_check != BUSTER_CHECK_COUNT_NONE)
+    const bool forbidden = attribute->count_check == BUSTER_CHECK_COUNT_FORBIDDEN;
+    if ((forbidden && valid) || (!valid && call_failure && attribute->count_check != BUSTER_CHECK_COUNT_NONE))
     {
         const uint32_t before = reader->output->report_count;
-        check_input_report_argument(reader, attribute->first, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, attribute->count_check | attribute->count_bound << 8);
+        const uint32_t at = forbidden ? attribute->name_token + 1 : attribute->first;
+        check_input_report_argument(reader, at, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, attribute->count_check | attribute->count_bound << 8);
         if (reader->output->report_count > before)
         {
-            reader->output->reports[before].sort = attribute->argument_end + 1;
-            reader->output->reports[before].completion = attribute->argument_end + 1;
+            CheckInputReport* report = reader->output->reports + before;
+            report->sort = attribute->argument_end + 1;
+            report->completion = attribute->argument_end + 1;
+            report->attribute = forbidden ? attribute->name_token : report->attribute;
         }
     }
     return valid;

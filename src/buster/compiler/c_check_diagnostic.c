@@ -197,6 +197,7 @@ static const CheckWarningDescription check_warning_descriptions[] =
     [CHECK_WARNING_ID_ALIGNMENT_ALWAYS_TRUE] = { "-Wtautological-compare", NULL, "the result of checking whether a value is aligned to 1 byte is always true" },
     [CHECK_WARNING_ID_NONSCALAR_SAME_CAST] = { "-Wpedantic", NULL, "C99 forbids casting nonscalar type to the same type" },
     [CHECK_WARNING_ID_ENUM_FORWARD_REFERENCE] = { "-Wpedantic", NULL, "ISO C forbids forward references to 'enum' types" },
+    [CHECK_WARNING_ID_ASSUME_ALIGNED_LIMIT] = { "-Wbuiltin-assume-aligned-alignment", NULL, "requested alignment must be 4294967296 bytes or smaller; maximum alignment assumed" },
     [CHECK_WARNING_ID_C23_ATTRIBUTES] = { "-Wc23-extensions", "-Wc2x-extensions", "[[]] attributes are a C23 extension" },
     [CHECK_WARNING_ID_ELABORATED_ENUM_BASE] = { "-Welaborated-enum-base", NULL,
                                                 "non-defining declaration of enumeration with a fixed underlying type is only permitted as a standalone "
@@ -850,6 +851,10 @@ static uint32_t check_diagnostic_custom_attribute_name(const Parser* parser, uin
 static uint32_t check_diagnostic_input_report_source(const CheckInput* input, const Parser* parser, const CheckInputReport* report)
 {
     uint32_t source = check_input_report_source(parser, report);
+    if (report->message == CHECK_INPUT_REDECLARATION && report->detail == CHECK_REDECLARATION_VISIBILITY && report->attribute < parser->tokens.count)
+    {
+        source = parse_source_index(&parser->tokens, report->attribute);
+    }
     const uint32_t custom = report->pragma == 0 && report->token < parser->tokens.count ? check_diagnostic_custom_attribute_name(parser, report->token) : BUSTER_CHECK_NONE;
     source = custom != BUSTER_CHECK_NONE ? parse_source_index(&parser->tokens, custom) : source;
     if (input->naked_diagnostic != NULL && report->pragma == 0 && report->token == input->naked_diagnostic->position)

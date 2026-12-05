@@ -3253,9 +3253,19 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
         uint8_t* merges = ready ? arena_push(scratch, blocks, 1) : 0;
         uint32_t* entering = ready ? arena_push_array(scratch, blocks, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         ready = ready && merges != 0 && entering != 0;
+        // A block that a multiway branch laid out after it enters, a dispatch loop's handler, doesn't merge (#3893, found by
+        // #3824): it takes the dispatch's places, its siblings' convention. Continuing its layout predecessor's exit, another
+        // handler's tail, made every dispatch into it move the loop's values there: one of sqlite3VdbeExec's handlers moved
+        // two values, stored two and reloaded three on each of its 1.03 M runs. Without such merges sqlite3VdbeExec's edge
+        // traffic falls by 11.0 M on speedtest1. Only a block that would merge reads its predecessors' successor counts.
         for (uint32_t b = 0; ready && b < blocks; b += 1)
         {
             merges[b] = b != 0 && input->phi_offsets[b] == input->phi_offsets[b + 1] && live.continues[b] != 0;
+            for (uint32_t p = merges[b] ? input->predecessor_offsets[b] : 0; merges[b] && p < input->predecessor_offsets[b + 1]; p += 1)
+            {
+                const uint32_t q = input->predecessors[p];
+                merges[b] = q <= b || input->successor_offsets[q + 1] - input->successor_offsets[q] < BUSTER_TIER1_CFG_MULTIWAY;
+            }
             entering[b] = input->phi_offsets[b + 1] - input->phi_offsets[b] + live.in_offsets[b + 1] - live.in_offsets[b];
         }
         // Each block's first successor in layout; and, for a block no earlier block reaches (a dispatch loop's handler,

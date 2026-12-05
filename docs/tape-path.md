@@ -204,7 +204,8 @@ places: one fault and one TLB entry where base pages were 256 of each), the code
 come before the span's first write: a 2 MB range that already has base pages under it stays so, which a census of
 the first build showed for the identifier table on the 9700X. With these the table's 256 faults and the code's
 235 became two, a compile has about 920 page faults, and the kernel's share is 5.1 M cycles where the direct path's
-is 7.2 M.
+is 7.2 M. (The table's first slots are now in the front's heap, and a grown table of a huge page or more takes huge
+pages in a small unit too: [a unit's fixed memory](#a-units-fixed-memory-3743).)
 
 **When there is no huge page to give.** A span that asks for huge pages (`MADV_HUGEPAGE`) makes its fault wait
 while the kernel tries to free one, and on a machine whose memory is in pieces that fails after the wait. The 9700X
@@ -1357,6 +1358,76 @@ On the 9700X over eight placements against #3958's tree, every object the same b
 
 (the last column is its own sweep against the same tree.) The instructions are 0.2 to 0.6% more.
 
+### Line comments in runs of plain blocks (#3743)
+
+After the fetch's round the general block loop was 18 to 35% of `front_lex_text`'s samples (35% in `metagen_main.c`),
+and most of its blocks in the RAD Debugger's own code held a `//` or started inside one: its code has a comment line
+every few lines (`//-` notes, `////` rules). `front_lex_plain` now takes those blocks too. It masks a block's line
+comments as the general loop does (from each line's first `//` to its newline, and from the block's start where one is
+open) and takes their bytes out of the words, the punctuators and the events; a comment open at a block's end goes to
+the next, and the call takes and gives back the general loop's. A `/*`, a `*/` outside the comments, a splice (a
+backslash with only white space before its newline, or one the block's end may hide) and the text's end, whose zeros a
+comment would hide, stay the general loop's. The general loop calls it for a block with no event before its first `/`,
+and not for one with a `/*`: a call that returns at once costs some 250 instructions, and before that test `sqlite3.c`'s
+10,500 comment openings cost it 1.3%. In `metagen_main.c` the runs now take 81% of the blocks (47% before), 20,140 of
+them with a comment; in `raddbg_main.c` 91% (83%).
+
+On the 9700X over eight placements, ten rounds each, against #3958's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-comments-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 43.47 M | 42.81 M | -1.52% | -1.86% |
+| `raddbg_server_main.c` | 49.33 M | 48.66 M | -1.36% | -1.77% |
+| `radbin_main.c` | 77.55 M | 76.71 M | -1.08% | -1.38% |
+| `lnk.c` | 95.10 M | 94.19 M | -0.96% | -1.25% |
+| `raddbg_main.c` | 265.79 M | 265.26 M | -0.20% | -0.26% |
+| the five | 604.03 M | 601.09 M | -0.49% | |
+| Zydis alone | 72.80 M | 73.46 M | +0.91% | +0.38% |
+| `sqlite3.c` | 66.46 M | 66.33 M | -0.20% | +0.25% |
+
+Zydis's tables, 182,145 plain blocks with no comment, pay some 7 instructions a block for the comments' masks. Two
+forms that spared them measured worse on the five: a comment's bytes given zero codes, so that the masks after them
+needed nothing (-0.22% against #3958's tree: the codes then waited on the comment's mask), and the comment-free blocks
+in the old loop with the commented ones in a second function (-0.37%, `sqlite3.c` +0.51%; Zydis still +0.40%, with
+fewer instructions than before, so part of its cost is not the loop's). test-tape's line comments now run a second
+time with a function after them, so that their blocks are the runs' and not the text end's, and a line comment that
+the general loop opens is carried into a run; a fuzzer of line comments (their events, splices, CR LF, comments at the
+text's end, `//` after any token, division in every spacing) found none of 6,000 units different from #3958's build
+(nor of 18,000 with the other forms), nor did the lexer's two fuzzers of 3,000.
+
+### The files with #pragma once listed, and the names hashed first (#3743)
+
+An `#include`, once some file of the unit has had `#pragma once`, asks whether the file it found is one of them by
+another path: the same device and inode. It looked through all the unit's files for that, at every `#include`, a loop
+of 7% of `front_segment`'s cycles in `raddbg_main.c`; the files with `#pragma once` are now listed (by their infos'
+indices, as the pragma is met), and only they are looked through. test-tape includes a header with `#pragma once` by its
+name and by a symbolic link's, which no test did; a fault that left the list empty fails it (a record defined twice).
+
+The lexer's name lookups made each name's hash eight names before its lookup, in the same loop, and fetched its pair of
+slots then; now a pass of its own makes every hash of the call's names (some 800 a segment) and fetches their pairs, and
+the lookups follow it. The units run 0.9 to 1.4% fewer instructions. Neither fetching earlier in the loop (16 names
+ahead) nor later (4) did better, and the pass gains little more in cycles: the table's lines, at hashed places in 2 to
+4 MB, are what the lookups wait on.
+
+On the 9700X over eight placements, ten rounds each, against #3980's tree, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-once-3743-2026-12-02)):
+
+| user cycles | before | after | | instructions |
+| --- | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 43.38 M | 43.35 M | -0.07% | -1.08% |
+| `raddbg_server_main.c` | 49.54 M | 49.49 M | -0.10% | -1.15% |
+| `radbin_main.c` | 77.24 M | 77.26 M | +0.03% | -1.24% |
+| `lnk.c` | 95.62 M | 95.46 M | -0.17% | -1.40% |
+| `raddbg_main.c` | 266.31 M | 265.42 M | -0.33% | -1.17% |
+| the five | 605.65 M | 604.32 M | -0.22% | |
+| Zydis alone | 73.55 M | 73.34 M | -0.29% | -1.03% |
+| `sqlite3.c` | 66.48 M | 66.46 M | -0.03% | -0.93% |
+
+A third change measured nothing and is not here: a lazy `#define`'s name hashed and its pair fetched before the line's
+scan (the lookup's first load waited on the table, 12% of `front_segment`'s cycles in `metagen_main.c`; the scan is too
+short to hide it).
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
@@ -2095,6 +2166,63 @@ nor an operand's reload lands in it. What checks it:
 - The corpus's objects, musl's, Lua's, SQLite's (with its assertions too) and the RAD Debugger's are byte for byte
   the ones before: none had the shapes. Lua's suite passes in both modes, and the 516 statement-expression shapes
   agree with clang.
+
+### A unit's fixed memory (#3743)
+
+An empty unit with musl's options cost the 9700X 0.31 M user cycles and 0.78 M of the kernel's, where a static
+program that does nothing costs 0.06 M and 0.12 M. A musl unit is a few times the empty one, so what every unit
+pays before its first token is much of what it costs. A build that counts each span's resident pages after a
+compile ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-small-memory-3743-2026-12-03)
+has it and its counts for 375 units) found three costs of the layout:
+
+- **The identifier table's first slots**, 8,192 of 32 bytes in a span of their own: 64 base pages that every unit
+  populated in one call, some 60 K of the kernel's cycles. The front's heap, whose first huge page the front's state
+  takes at its first write, held 1.3 to 2.1 MB in musl's units, under 1.4 MB in half of them.
+- **The tape's first room**: four windows, which `front_reserve` makes 98,304 tokens (5 bytes each, 11 with `-g`),
+  the heap's largest block and mostly unwritten. The most any of the 375 units held was 46,958 (`raddbg_main.c`),
+  then 40,203 (Lua's `lvm.c`); `sqlite3.c` held 19,137.
+- **A grown table in a unit of a small main file**, whose spans are of base pages: a RAD Debugger unit's 65,536
+  slots (2 MB) were 512 base pages to populate, 100 to 140 µs where a huge page takes 20, and `raddbg_main.c`'s
+  131,072 were 1,024 more.
+
+The changes (`tape_idents_init`, `tape_idents_grow`, `tape_front_open`):
+
+- The table's first slots are the heap's block after the state, in the huge page already mapped. Its first growth
+  takes one of its two spans and the second the other; after that they alternate as before. Alone, this pushed 21
+  of Lua's 34 heaps past their first huge page, and `lapi.c` took more faults and cycles than before, hence the
+  next change.
+- The tape's first room is two windows' (49,152 tokens). A unit that holds more grows it (`front_tape_grow`).
+- A grown table of a huge page or more, where the spans are of base pages, takes its pages the way the compile's
+  huge spans do (`tape_huge_span`): mapped afresh where the system gives every mapping huge pages (which also clears
+  what an earlier table wrote there), asked for elsewhere, and none on a busy host. If the kernel refuses the
+  mapping, the table takes no more names than leave two of its slots empty, so that every probe still ends.
+
+Two sweeps of eight placements on the 9700X, cycles a compile (runs A B B A at each placement, every object the
+same bytes). In the first the host gave huge pages; in the second it gave none (`thp_fault_fallback` rose by one a
+compile and `thp_fault_alloc` by none), so the heap's first page was of base pages too and the first two changes
+had nothing to save:
+
+| | user, before | the kernel's, before | user, after | the kernel's, after | user and kernel | with no huge pages |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| an empty unit (musl's options) | 265 K | 757 K | 267 K | 669 K | -8.4% (-9.3% to -6.4%) | -2.0% |
+| musl, a unit in four (334) | 1.85 M | 1.42 M | 1.85 M | 1.33 M | -2.75% (-3.2% to -2.3%) | -0.4% |
+| Lua's 34 units | 4.43 M | 1.80 M | 4.43 M | 1.72 M | -1.2% (-1.9% to -0.8%) | -0.3% |
+| the RAD Debugger's five | 104.3 M | 16.3 M | 103.7 M | 14.9 M | -1.65% (-2.3% to -1.2%) | +0.05% |
+| `sqlite3.c` | 63.8 M | 5.1 M | 63.9 M | 5.1 M | +0.19% (+0.01% to +0.51%) | -0.05% |
+
+The gain is the kernel's. Without huge pages the empty unit's kernel cycles were 696 K before and 681 K after: a
+huge page for the heap cost more than the 41 base pages the empty unit wrote in it, and pays now that the table's
+64 pages are in it too. `sqlite3.c`, whose spans were of huge pages already, read 0.21% fewer user cycles than
+before in a third sweep, so its first row is the placements' noise. Every object of Lua's, the RAD Debugger's,
+`sqlite3.c`'s and `shell.c`'s, plain and with `-g`, of musl's 1,337 units (a quarter of them with `-g` too) and of
+the 5,199 C files under `tests/` is the same bytes, and the differentials' verdicts are main's. `test-tape` grows the identifier table three times and the tape once,
+in units of small main files, with each way of huge pages and none (the guide's "Tables that grow").
+
+What is left of the empty unit, 0.27 M user cycles and 0.67 M of the kernel's: of the 90 page faults it took
+before, 44 were the executable's own text, read-only data, data and relocations, 23 the arena's and 12 the stack's;
+the generator's start interns some 200 builtin and attribute names and takes 22 spans; the system's huge-page mode
+is read twice (`lane.c`'s policy and `tape_huge_way`), and the input's size is taken twice (`c_tape_compile`'s
+`stat` and the front's `fstat`).
 
 ## What is left to take out
 

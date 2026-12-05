@@ -3,6 +3,14 @@ builtin-casts-gnu17	builtin-casts.c	1	17	0	-	-	resolved void casts retain builti
 builtin-casts-gnu23	builtin-casts.c	1	17	0	-	-std=gnu23	resolved void casts retain builtin recovery subjects while other casts discard them
 call-children-gnu17	call-children.c	2	6	0	-	-	recovery calls retain valid sibling arguments and discard invalid whole arguments
 call-children-gnu23	call-children.c	2	6	0	-	-std=gnu23	recovery calls retain valid sibling arguments and discard invalid whole arguments
+call-scopes-gnu17	call-scopes.c	3	6	0	-	-	recovered calls use each statement attribute's own evaluated subject
+call-scopes-gnu23	call-scopes.c	3	6	0	-	-std=gnu23	recovered calls use each statement attribute's own evaluated subject
+discarded-address-comma-gnu17	discarded-address-comma.c	11	13	1	-	-	a failed right address conversion retains its comma left operand diagnostics
+discarded-address-comma-gnu23	discarded-address-comma.c	11	13	1	-	-std=gnu23	a failed right address conversion retains its comma left operand diagnostics
+discarded-compound-nested-gnu17	discarded-compound-nested.c	8	13	0	-	-	retained scopes keep warnings through discarded nested controls and statement expressions
+discarded-compound-nested-gnu23	discarded-compound-nested.c	8	13	0	-	-std=gnu23	retained scopes keep warnings through discarded nested controls and statement expressions
+discarded-compound-warnings-gnu17	discarded-compound-warnings.c	7	12	0	-	-	surviving statements in a rejected enclosing expression keep their warnings
+discarded-compound-warnings-gnu23	discarded-compound-warnings.c	7	12	0	-	-std=gnu23	surviving statements in a rejected enclosing expression keep their warnings
 dropped-controls-gnu17	dropped-controls.c	0	7	0	-	-	dropped conditional and loop bodies discard their statement attributes
 dropped-controls-gnu23	dropped-controls.c	0	7	0	-	-std=gnu23	dropped conditional and loop bodies discard their statement attributes
 dropped-values-gnu17	dropped-values.c	1	5	0	-	-	expression failures drop attributes while implicit function recovery keeps its attribute
@@ -23,6 +31,8 @@ surviving-calls-gnu17	surviving-calls.c	6	9	0	-	-	known callees retain recovered
 surviving-calls-gnu23	surviving-calls.c	6	9	0	-	-std=gnu23	known callees retain recovered arguments and statement attribute diagnostics
 typo-recovery-gnu17	typo-recovery.c	2	4	3	-	-	corrected names retain source notes and following statement attributes
 typo-recovery-gnu23	typo-recovery.c	2	4	3	-	-std=gnu23	corrected names retain source notes and following statement attributes
+typed-call-recovery-gnu17	typed-call-recovery.c	5	13	1	-	-	typed call recovery controls attribute diagnostics and checks an independent subscript index
+typed-call-recovery-gnu23	typed-call-recovery.c	5	13	1	-	-std=gnu23	typed call recovery controls attribute diagnostics and checks an independent subscript index
 valid-controls-gnu17	valid-controls.c	0	0	0	-	-	valid nomerge call statements retain clean diagnostics and object output
 valid-controls-gnu23	valid-controls.c	0	0	0	-	-std=gnu23	valid nomerge call statements retain clean diagnostics and object output
 warning-order-gnu17	warning-order.c	16	8	1	-	-	sibling attributes follow surviving subjects in source handler order

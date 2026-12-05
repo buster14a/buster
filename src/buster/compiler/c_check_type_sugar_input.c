@@ -27,8 +27,7 @@
 // The deepest declarator this keeps sugar for: more chunks keep none.
 #define BUSTER_CHECK_SUGAR_PARTS 64
 
-// A convention attribute's sugar, or TYPE_SUGAR_ATTRIBUTE_COUNT for none (no_caller_saved_registers, a declaration
-// attribute of clang's; x86-32's ignored ones).
+// A written calling convention's AttributedType, where it has one.
 static uint32_t check_input_sugar_attribute(CheckInputReader* reader, const CheckInputAttribute* attribute)
 {
     uint32_t result = TYPE_SUGAR_ATTRIBUTE_COUNT;
@@ -73,16 +72,17 @@ static uint32_t check_input_sugar_list_token(const Parser* parser, const CheckIn
     return result;
 }
 
-// Whether a list writes no_caller_saved_registers, with which clang rebuilds the declaration's function type
-// (adjustFunctionType), which then keeps none of its conventions' AttributedTypes.
-static bool check_input_sugar_rebuilt(const CheckInputAttributes* attributes)
+// Record chunk placement while reading the declarator. The merged list preserves each chunk's attribute order.
+static void check_input_sugar_mark_chunk(CheckInputAttributes* attributes, uint32_t first, uint32_t chunk)
 {
-    bool result = false;
-    for (uint32_t a = 0; attributes != NULL && a < attributes->count; a += 1)
+    for (uint32_t a = first; a < attributes->count; a += 1)
     {
-        result |= attributes->records[a].kind == CHECK_ATTRIBUTE_CALLING_CONVENTION && attributes->records[a].value == CHECK_CALL_NO_CALLER_SAVED;
+        CheckInputAttribute* attribute = attributes->records + a;
+        if (attribute->kind == CHECK_ATTRIBUTE_CALLING_CONVENTION)
+        {
+            attribute->convention_chunk = chunk;
+        }
     }
-    return result;
 }
 
 // An ATTRIBUTED node over `inner` (canonical `canonical`, its modified type `modified`), under its list's MACRO.
@@ -94,35 +94,116 @@ static uint32_t check_input_sugar_attributed(CheckInputReader* reader, uint32_t 
     return macro != 0 ? macro : attributed;
 }
 
-// Whether `attribute` is among the attribute lists at the start of the group whose `(` is `open`, before its first `*`.
-static bool check_input_sugar_leading(const Parser* parser, uint32_t open, uint32_t first)
+static __attribute__((noinline, cold)) uint32_t check_input_sugar_retype(CheckInputReader* reader, uint32_t sugar, TypeId type);
+
+// Remove attributed and macro-qualified nodes while retaining a function's structural wrappers.
+static uint32_t check_input_sugar_discard_conventions(CheckInputReader* reader, uint32_t current)
 {
-    const uint32_t close = parser->tree.parents[open];
-    uint32_t t = open + 1;
-    while (t < close && t < first && check_input_attribute_starts(parser, t, close))
+    TypeSugarTable* sugar = &reader->output->sugar;
+    uint32_t wrappers[BUSTER_TYPE_SUGAR_LEVELS];
+    uint32_t count = 0;
+    for (uint32_t steps = 0; current != 0 && steps < BUSTER_TYPE_SUGAR_LEVELS; steps += 1)
     {
-        t = check_input_skip_attributes(parser, t, close);
+        const uint8_t kind = sugar->kind[current];
+        if (kind == BUSTER_TYPE_SUGAR_POINTER || kind == BUSTER_TYPE_SUGAR_ARRAY || kind == BUSTER_TYPE_SUGAR_PAREN)
+        {
+            wrappers[count++] = current;
+        }
+        current = sugar->inner[current];
     }
-    return first < t;
+    uint32_t result = 0;
+    for (uint32_t w = count; current == 0 && w != 0; w -= 1)
+    {
+        const uint32_t wrapper = wrappers[w - 1];
+        const uint8_t kind = sugar->kind[wrapper];
+        if (result != 0 || kind == BUSTER_TYPE_SUGAR_PAREN)
+        {
+            result = type_sugar_make(sugar, reader->arena, kind, 0, result, sugar->canonical[wrapper], 0);
+        }
+    }
+    return result;
 }
 
-// The groups around `token` in the declarator, outermost first in `groups` (at most `capacity`), and how many: each
-// innermost `(` of the next (check_input_attribute_group_open), back to the declarator's start.
-static uint32_t check_input_sugar_groups(const Parser* parser, uint32_t token, uint32_t start, uint32_t* groups, uint32_t capacity)
+typedef struct CheckSugarState
 {
-    uint32_t inner[8];
+    uint32_t current;
+    bool rebuilt;
+    bool attributed;
+} CheckSugarState;
+
+// Apply one chunk or the attributes moved from the specifiers or declarator. Clang appends the transferred attributes
+// to the function chunk's own list. Rebuilding the function for its register-preservation bit strips earlier conventions'
+// AttributedType and MacroQualifiedType nodes, and setting the same bit again leaves the spelling alone.
+static void check_input_sugar_apply(CheckInputReader* reader, CheckSugarState* state, const CheckInputAttributes* list, uint32_t chunk,
+                                    uint32_t first, bool standard, TypeId canonical, TypeId modified)
+{
+    for (uint32_t a = 0; list != NULL && a < list->count; a += 1)
+    {
+        const CheckInputAttribute* attribute = list->records + a;
+        if (attribute->kind != CHECK_ATTRIBUTE_CALLING_CONVENTION || attribute->ignored || attribute->specifier_ignored ||
+            attribute->convention_chunk != chunk || attribute->first < first || (chunk == 0 && attribute->standard != standard))
+        {
+            continue;
+        }
+        if (attribute->value == CHECK_CALL_NO_CALLER_SAVED)
+        {
+            if (!state->rebuilt)
+            {
+                state->current = check_input_sugar_discard_conventions(reader, state->current);
+                state->rebuilt = true;
+                state->attributed = false;
+            }
+        }
+        else
+        {
+            const uint32_t sugar = check_input_sugar_attribute(reader, attribute);
+            if (sugar < TYPE_SUGAR_ATTRIBUTE_COUNT)
+            {
+                // A pointer, group or leading C23 attribute wraps the type as it stood before that convention.
+                // Its modified type still carries a register-preservation bit applied on an earlier chunk.
+                TypeId written = modified;
+                if (state->rebuilt && modified != canonical && !state->attributed)
+                {
+                    CheckInputAttributes keeps = { .calling_convention = CHECK_CALL_NO_CALLER_SAVED };
+                    written = check_input_attribute_abi_with_override(reader, &keeps, modified, false);
+                    if (state->current != 0 && written != 0)
+                    {
+                        state->current = check_input_sugar_retype(reader, state->current, written);
+                    }
+                }
+                state->attributed = true;
+                state->current = check_input_sugar_attributed(reader, state->current, sugar, check_input_sugar_list_token(reader->parser, attribute), canonical, written);
+            }
+        }
+    }
+}
+
+// The groups in the declarator, in source order. Skip suffixes' parameter lists and bounds, and attributes' arguments,
+// using their closing tokens. The declarator has a single chain of groups around its name.
+static uint32_t check_input_sugar_groups(const Parser* parser, uint32_t first, uint32_t end, uint32_t* groups, uint32_t capacity)
+{
     uint32_t count = 0;
-    for (uint32_t open = check_input_attribute_group_open(parser, token); open != UINT32_MAX && open >= start && count < 8;
-         open = check_input_attribute_group_open(parser, open))
+    for (uint32_t t = first; t < end && count <= capacity; t += 1)
     {
-        inner[count] = open;
-        count += 1;
+        const uint8_t token = parser->tokens.kinds[t];
+        if (token == PARSE_KIND_L_PAREN || token == PARSE_KIND_L_SQUARE)
+        {
+            const uint32_t close = parser->tree.parents[t];
+            if (parser->tree.roles[t] == PARSE_ROLE_OPEN_GROUP)
+            {
+                if (count < capacity)
+                {
+                    groups[count] = t;
+                }
+                count += 1;
+            }
+            else if (close > t && close < end)
+            {
+                t = close;
+            }
+        }
     }
-    for (uint32_t i = 0; i < count && i < capacity; i += 1)
-    {
-        groups[i] = inner[count - 1 - i];
-    }
-    return count < capacity ? count : capacity;
+    return count;
 }
 
 // Sets the sugar of the declaration at `token` (CheckInput.sugar_tokens), the map grown from the output arena past half
@@ -175,7 +256,7 @@ static void check_input_set_sugar(CheckInputReader* reader, uint32_t token, uint
 }
 
 static __attribute__((noinline, cold)) uint32_t check_input_declarator_sugar(CheckInputReader* reader, const CheckDeclaratorFrame* frame, const CheckInputAttributes* common,
-                                             const CheckDeclaratorPart* parts, uint32_t order, TypeId type, bool attributes)
+                                             const CheckDeclaratorPart* parts, uint32_t order, uint32_t end, TypeId type, bool attributes)
 {
     const Parser* parser = reader->parser;
     const TypeTable* types = reader->types;
@@ -183,13 +264,17 @@ static __attribute__((noinline, cold)) uint32_t check_input_declarator_sugar(Che
     // Without `attributes`, a declarator's groups over arrays alone (#1842's 1b), and none of its conventions.
     const CheckInputAttributes* own = attributes ? frame->attributes : NULL;
     common = attributes ? common : NULL;
+    const uint32_t common_call = common != NULL ? common->calling_convention : CHECK_CALL_DEFAULT;
+    const uint32_t own_call = own != NULL ? own->calling_convention : CHECK_CALL_DEFAULT;
+    const bool written_convention = check_input_convention_base(common_call) != CHECK_CALL_DEFAULT ||
+                                    check_input_convention_base(own_call) != CHECK_CALL_DEFAULT;
     uint32_t result = 0;
     check_input_lane_refuse(reader, reader->lane, "a declarator's type sugar is the source order's");
     // The parts in the order they apply, from the base out, and the type each makes in the final type.
     uint32_t chain[BUSTER_CHECK_SUGAR_PARTS];
     TypeId levels[BUSTER_CHECK_SUGAR_PARTS];
     uint32_t count = 0;
-    bool valid = !reader->lane && frame->name != BUSTER_CHECK_NONE && type != 0 && !check_input_sugar_rebuilt(common) && !check_input_sugar_rebuilt(own);
+    bool valid = !reader->lane && frame->name != BUSTER_CHECK_NONE && type != 0 && (written_convention || reader->padding_sugar);
     for (uint32_t p = order; valid && p != BUSTER_CHECK_NONE; p = parts[p].next)
     {
         valid = count < BUSTER_CHECK_SUGAR_PARTS && !parts[p].atomic;
@@ -217,90 +302,66 @@ static __attribute__((noinline, cold)) uint32_t check_input_declarator_sugar(Che
         valid = type_sugar_initialize(&output->sugar, reader->arena, 64);
         output->resource |= !valid;
     }
-    uint32_t current = 0;
+    const bool may_rebuild = written_convention && (check_input_convention_keeps(common_call) || check_input_convention_keeps(own_call));
+    CheckSugarState state = { 0 };
+    uint32_t groups[BUSTER_CHECK_SUGAR_PARTS];
+    const uint32_t group_count = valid ? check_input_sugar_groups(parser, frame->start, end, groups, BUSTER_CHECK_SUGAR_PARTS) : 0;
+    valid &= group_count <= BUSTER_CHECK_SUGAR_PARTS;
     uint32_t depth = 0;
     for (uint32_t i = 0; valid && i < count; i += 1)
     {
         const CheckDeclaratorPart* part = &parts[chain[i]];
         const TypeId below = i > 0 ? levels[i - 1] : base;
         const TypeId written = i > 0 ? parts[chain[i - 1]].type : frame->base;
-        // The groups this part is inside that the last wasn't: each a ParenType around the type so far, outermost first,
-        // then its leading attributes.
-        uint32_t groups[8];
-        const uint32_t group_count = check_input_sugar_groups(parser, part->token, frame->start, groups, 8);
-        // A group around an array is sugar of its own, in a unit that clears padding (#1842's 1b: clang's PaddingClearer
-        // doesn't look through a ParenType): a PAREN over the canonical array, where it has none beneath.
-        const bool array_group = reader->padding_sugar && type_kind_is_array(type_kind(types, type_strip_aligned(types, below)));
-        for (uint32_t g = depth; g < group_count; g += 1)
+        // Enter the groups this part is inside that the last wasn't, each with its leading attributes.
+        while (depth != 0 && !(groups[depth - 1] < part->token && part->token < parser->tree.parents[groups[depth - 1]]))
         {
-            current = current != 0 || array_group ? type_sugar_make(&output->sugar, reader->arena, BUSTER_TYPE_SUGAR_PAREN, 0, current, below, 0) : 0;
-            for (uint32_t a = 0; own != NULL && a < own->count; a += 1)
-            {
-                const CheckInputAttribute* attribute = own->records + a;
-                const uint32_t sugar = check_input_sugar_attribute(reader, attribute);
-                if (sugar < TYPE_SUGAR_ATTRIBUTE_COUNT && attribute->first < frame->name && check_input_attribute_group_open(parser, attribute->first) == groups[g] &&
-                    check_input_sugar_leading(parser, groups[g], attribute->first))
-                {
-                    current = check_input_sugar_attributed(reader, current, sugar, check_input_sugar_list_token(parser, attribute), below, written);
-                }
-            }
+            depth -= 1;
         }
-        depth = group_count;
+        // A group around an array is sugar of its own in a unit that clears padding (#1842's 1b).
+        const bool array_group = reader->padding_sugar && type_kind_is_array(type_kind(types, type_strip_aligned(types, below)));
+        while (depth < group_count && groups[depth] < part->token && part->token < parser->tree.parents[groups[depth]])
+        {
+            state.current = state.current != 0 || array_group || may_rebuild ?
+                            type_sugar_make(&output->sugar, reader->arena, BUSTER_TYPE_SUGAR_PAREN, 0, state.current, below, 0) : 0;
+            check_input_sugar_apply(reader, &state, own, groups[depth++] + 1, 0, false, below, written);
+        }
         if (part->kind == BUSTER_TYPE_KIND_POINTER)
         {
-            current = current != 0 ? type_sugar_make(&output->sugar, reader->arena, BUSTER_TYPE_SUGAR_POINTER, 0, current, levels[i], 0) : 0;
-            // Its own attributes: after its `*`, before the next part's token in its group.
-            const uint32_t group = check_input_attribute_group_open(parser, part->token);
-            for (uint32_t a = 0; own != NULL && a < own->count; a += 1)
-            {
-                const CheckInputAttribute* attribute = own->records + a;
-                const uint32_t sugar = check_input_sugar_attribute(reader, attribute);
-                bool mine = sugar < TYPE_SUGAR_ATTRIBUTE_COUNT && attribute->first > part->token && attribute->first < frame->name &&
-                            check_input_attribute_group_open(parser, attribute->first) == group;
-                for (uint32_t j = 0; mine && j < count; j += 1)
-                {
-                    const uint32_t star = parts[chain[j]].token;
-                    mine = !(parts[chain[j]].kind == BUSTER_TYPE_KIND_POINTER && star > part->token && star < attribute->first);
-                }
-                current = mine ? check_input_sugar_attributed(reader, current, sugar, check_input_sugar_list_token(parser, attribute), levels[i], part->type) : current;
-            }
+            state.current = state.current != 0 ? type_sugar_make(&output->sugar, reader->arena, BUSTER_TYPE_SUGAR_POINTER, 0, state.current, levels[i], 0) : 0;
+            check_input_sugar_apply(reader, &state, own, part->token + 1, 0, false, levels[i], part->type);
         }
         else if (part->kind == BUSTER_TYPE_KIND_FUNCTION)
         {
             // A function level keeps none of its return type's sugar yet.
-            current = 0;
-            for (uint32_t pass = 0; i == function && pass < 2; pass += 1)
+            state = (CheckSugarState){ 0 };
+            if (i == function)
             {
-                // The specifiers' conventions, then the trailing ones, distributed to the function nearest the name.
-                const CheckInputAttributes* list = pass == 0 ? common : own;
-                for (uint32_t a = 0; list != NULL && (pass == 0 || list != common) && a < list->count; a += 1)
+                check_input_sugar_apply(reader, &state, own, part->token + 1, 0, true, levels[i], levels[i]);
+                check_input_sugar_apply(reader, &state, common, 0, 0, false, levels[i], levels[i]);
+                if (own != common)
                 {
-                    const CheckInputAttribute* attribute = list->records + a;
-                    const uint32_t sugar = check_input_sugar_attribute(reader, attribute);
-                    if (sugar < TYPE_SUGAR_ATTRIBUTE_COUNT && (pass == 0 ? !attribute->standard : attribute->first > frame->name))
-                    {
-                        current = check_input_sugar_attributed(reader, current, sugar, check_input_sugar_list_token(parser, attribute), levels[i], levels[i]);
-                    }
+                    check_input_sugar_apply(reader, &state, own, 0, frame->name + 1, false, levels[i], levels[i]);
+                    check_input_sugar_apply(reader, &state, own, 0, frame->name + 1, true, levels[i], levels[i]);
                 }
             }
         }
         else
         {
-            current = current != 0 ? type_sugar_make(&output->sugar, reader->arena, BUSTER_TYPE_SUGAR_ARRAY, 0, current, levels[i], 0) : 0;
+            state.current = state.current != 0 ? type_sugar_make(&output->sugar, reader->arena, BUSTER_TYPE_SUGAR_ARRAY, 0, state.current, levels[i], 0) : 0;
         }
     }
-    // A C23 list before the declaration's specifiers appertains to its whole type (an ATTRIBUTED over it, as clang's
-    // `[[gnu::ms_abi]] void (*p)(void)` has it), its modified type the declarator's own.
-    for (uint32_t a = 0; valid && count != 0 && common != NULL && a < common->count; a += 1)
+    // A C23 list before the declaration's specifiers appertains to its whole type.
+    if (valid && count != 0)
     {
-        const CheckInputAttribute* attribute = common->records + a;
-        const uint32_t sugar = check_input_sugar_attribute(reader, attribute);
-        if (sugar < TYPE_SUGAR_ATTRIBUTE_COUNT && attribute->standard)
-        {
-            current = check_input_sugar_attributed(reader, current, sugar, 0, type, parts[chain[count - 1]].type);
-        }
+        check_input_sugar_apply(reader, &state, common, 0, 0, true, type, parts[chain[count - 1]].type);
     }
-    result = valid && current != 0 && output->sugar.canonical[current] == type ? current : 0;
+    // Record a completed rebuild even when no convention's written spelling survives it.
+    if (valid && state.rebuilt && state.current == 0)
+    {
+        state.current = type_sugar_make(&output->sugar, reader->arena, BUSTER_TYPE_SUGAR_CANONICAL, 0, 0, type, 0);
+    }
+    result = valid && state.current != 0 && output->sugar.canonical[state.current] == type ? state.current : 0;
     if (frame->name != BUSTER_CHECK_NONE && (result != 0 || output->sugar_entries != 0))
     {
         check_input_set_sugar(reader, frame->name, result);

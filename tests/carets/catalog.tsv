@@ -6,6 +6,19 @@ buster-fixtures v1 carets
 directives	directives.c	-	-fsyntax-only	preprocessor and checker diagnostics at a line's start, middle and end, with a note
 directives-preprocessed	directives.c	-	-E -o /dev/null	the same diagnostics under -E
 directives-compiled	directives.c	-	-c -o /dev/null	the same diagnostics under -c
+visibility-redeclaration	visibility-redeclaration.c	-	-std=gnu17 -fsyntax-only	inherited visibility conflict points to the latest explicit spelling
+visibility-redeclaration-c23	visibility-redeclaration.c	-	-std=gnu23 -fsyntax-only -DSTANDARD_ATTRIBUTES	visibility conflicts at C23 attribute scopes
+visibility-redeclaration-macro	visibility-redeclaration.c	-	-std=gnu23 -c -o /dev/null -DMACRO_ATTRIBUTES	visibility conflict and note keep their macro expansion notes in object mode
+visibility-redeclaration-pragma	visibility-redeclaration.c	-	-std=gnu23 -fsyntax-only -DPRAGMA_VISIBILITY	previous visibility note points to the enclosing active pragma after a nested pop
+visibility-redeclaration-pragma-macro	visibility-redeclaration.c	-	-std=gnu23 -fsyntax-only -DMACRO_PRAGMA	previous visibility note includes the pragma macro and scratch-space expansion
+visibility-redeclaration-order	visibility-redeclaration.c	-	-std=gnu23 -fsyntax-only -DATTRIBUTE_ORDER	attribute parsing warns before declaration merging diagnoses the visibility conflict
+visibility-redeclaration-valid	visibility-redeclaration.c	-	-std=gnu23 -c -o /dev/null -DCOMPATIBLE_VISIBILITY	compatible visibility spellings preserve accepted linked declarations
+attribute-assume-aligned-subject	attribute-assume-aligned-subject.c	-	-std=gnu23 -fsyntax-only	assume_aligned checks the subject before the result and handles both orders of comma declarators
+attribute-assume-aligned-subject-object	attribute-assume-aligned-subject.c	-	-std=gnu17 -c -o /dev/null	assume_aligned subject and result diagnostics through macro expansions in object mode
+attribute-assume-aligned-width	attribute-assume-aligned-width.c	-	-std=gnu23 -fsyntax-only	assume_aligned checks the full width before its limit warning and offset error
+attribute-assume-aligned-width-promoted	attribute-assume-aligned-width.c	-	-std=gnu17 -c -o /dev/null -Werror=builtin-assume-aligned-alignment	assume_aligned limit warning promotion and macro highlighting in object mode
+attribute-assume-aligned-width-suppressed	attribute-assume-aligned-width.c	-	-std=gnu23 -fsyntax-only -Wno-builtin-assume-aligned-alignment	assume_aligned limit suppression keeps independent operand and subject diagnostics
+attribute-assume-aligned-width-valid	attribute-assume-aligned-width.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	assume_aligned accepts the inclusive limit signed minima and wide constant offsets
 tabs	tabs.c	-	-fsyntax-only	tabs expanded to stops 8 columns apart, counted in bytes since the previous tab
 tabs-preprocessed	tabs.c	-	-E -o /dev/null -fno-diagnostics-show-line-numbers	tabs under -E, without the gutter
 utf8	utf8.c	-	-fsyntax-only	wide and combining characters, and escaped controls, zero-width spaces and malformed bytes
@@ -36,32 +49,134 @@ target-inline	target-inline.c	-	-c -o /dev/null	an always_inline function's targ
 target-flatten	target-flatten.c	-	-c -o /dev/null	a flatten function's callee's target feature
 target-builtin	target-builtin.c	-	-c -o /dev/null	a builtin's target feature
 target-abi	target-abi.c	-	-c -o /dev/null	AVX vectors' ABI warnings
+preserve-convention-spelling	preserve-convention-spelling.c	-	-std=gnu23 -fsyntax-only	later preserve conventions keep their attributed spelling after a register-saving type rebuild
+preserve-convention-spelling-object	preserve-convention-spelling.c	-	-std=gnu17 -c -o /dev/null	complete function pointer conversion diagnostics with register-saving conventions in object mode
+preserve-convention-spelling-valid	preserve-convention-spelling.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	compatible convention and register-saving type aliases keep accepting the same function
+convention-rebuild-chunks	convention-rebuild-chunks.c	-	-std=gnu23 -DUSE_C23 -fsyntax-only -ferror-limit=0	convention spelling follows the function, group and pointer application order
+convention-rebuild-chunks-object	convention-rebuild-chunks.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	register-saving convention spelling and macro provenance in object mode
+convention-rebuild-chunks-valid	convention-rebuild-chunks.c	-	-std=gnu23 -DUSE_C23 -DVALID_ONLY -c -o /dev/null	register-saving convention placements still accept compatible function pointers
+convention-rebuild-chunks-macro	convention-rebuild-chunks.c	-	-std=gnu23 -DMACROS_ONLY -fsyntax-only -ferror-limit=0	a lost convention macro stays absent when it is the unit's sole spelling
 # Highlighted ranges (#2376's second piece): each diagnostic's, through macros (the invocation a range maps to, and in
 # each "expanded from" note the range in the macro's body), over several lines and within the line limit.
 ranges-names	ranges-names.c	-	-fsyntax-only	a name that names nothing, directly and through macros' bodies and arguments
 ranges-expressions	ranges-expressions.c	-	-fsyntax-only	operands, counts and divisors, with parentheses, through a macro and over lines
 ranges-expressions-lines	ranges-expressions.c	-	-fsyntax-only -fcaret-diagnostics-max-lines=2	a range's lines cut to the line limit
+ranges-vector-logical	ranges-vector-logical.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	GNU vector logical-operator operand types, ranges and macro notes
+ranges-vector-logical-no-carets	ranges-vector-logical.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector logical diagnostics with carets disabled
+ranges-vector-logical-object	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector logical diagnostics and later errors in object mode
+ranges-vector-logical-valid	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible extended vectors and scalar logical operands
 ranges-literals	ranges-literals.c	-	-fsyntax-only	an escape sequence's characters in a literal
+rejected-array-element-types	rejected-array-element-types.c	-	-std=gnu23 -fsyntax-only	an incompatible element leaves an array incomplete for later queries and redeclarations
+rejected-array-element-types-object	rejected-array-element-types.c	-	-std=gnu17 -c -o /dev/null	incompatible array element ranges and subsequent diagnostics in object mode
+rejected-array-element-types-valid	rejected-array-element-types.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	valid record and scalar arrays keep their deduced extents
 attribute-allocation-result	attribute-allocation-result.c	-	-std=gnu23 -fsyntax-only	alignment contracts highlight their attribute and written function result
 attribute-allocation-result-object	attribute-allocation-result.c	-	-std=gnu17 -c -o /dev/null	alignment diagnostic ranges and macro expansion notes in object mode
+overflowing-escape-ranges	overflowing-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete out-of-range spellings in evaluated and unevaluated strings
+overflowing-escape-ranges-object	overflowing-escape-ranges.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	out-of-range escape spellings through object emission
 unevaluated-escape-ranges	unevaluated-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete numeric escape ranges in unevaluated strings
 unevaluated-escape-ranges-object	unevaluated-escape-ranges.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	unevaluated escape ranges through object emission
+attribute-alignment-operand	attribute-alignment-operand.c	-	-std=gnu23 -fsyntax-only	invalid alignments underline their operand without including the offset
+attribute-alignment-operand-object	attribute-alignment-operand.c	-	-std=gnu23 -c -o /dev/null	alignment operand ranges and recovery through object emission
+attribute-alignment-operand-valid	attribute-alignment-operand.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	valid alignment expressions and offsets produce no diagnostics
+attribute-diagnose-as-builtin-fortify	attribute-diagnose-as-builtin-fortify.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fortify warnings at wrapper calls use mapped arguments and the selected declaration
+attribute-diagnose-as-builtin-fortify-object	attribute-diagnose-as-builtin-fortify.c	-	-std=gnu17 -c -o /dev/null -DNO_LIBRARY -fno-builtin -Werror=fortify-source	explicit builtin annotations still warn after implicit builtins are disabled
+attribute-diagnose-as-builtin-fortify-valid	attribute-diagnose-as-builtin-fortify.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fortify annotation leaves safe and indirect calls quiet
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found
 ranges-include-angled	ranges-include-angled.c	-	-E -o /dev/null	an angled header name not found, under -E
+unavailable-before-parse-error	unavailable-before-parse-error.c	-	-std=gnu23 -fsyntax-only	an ordinary unavailable use and its declaration note precede a later parser error
+unavailable-before-parse-error-object	unavailable-before-parse-error.c	-	-std=gnu17 -c -o /dev/null	an unavailable use survives a rejected prefix in object mode
+unavailable-before-parse-error-independent	unavailable-before-parse-error.c	-	-std=gnu23 -DINDEPENDENT_ERROR -fsyntax-only	availability and later independent errors in the retained prefix
+unavailable-before-parse-error-context	unavailable-before-parse-error.c	-	-std=gnu23 -DUNAVAILABLE_CONTEXT -fsyntax-only	a caller marked unavailable can use another unavailable declaration
+unavailable-before-parse-error-valid	unavailable-before-parse-error.c	-	-std=gnu23 -DUNAVAILABLE_CONTEXT -DVALID_PARSE -c -o /dev/null	an unavailable caller stays valid in a complete translation unit
 ranges-assignments	ranges-assignments.c	-	-fsyntax-only	the expression assigned to, a register variable's operand, a conversion's source
+ranges-vector-logical-nonreal	ranges-vector-logical-nonreal.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	paired logical vector conversion and operand errors
+ranges-vector-logical-nonreal-no-carets	ranges-vector-logical-nonreal.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	paired logical errors with written and converted operand types
+ranges-vector-logical-nonreal-object	ranges-vector-logical-nonreal.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	paired logical errors followed by later recovery in object mode
+ranges-vector-logical-nonreal-limit	ranges-vector-logical-nonreal.c	-	-std=gnu23 -fsyntax-only -ferror-limit=1	paired logical errors with an error limit inside the pair
+ranges-vector-logical-nonreal-valid	ranges-vector-logical-nonreal.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	ordinary scalar and extended vector logical operands
+ranges-vector-logical-real	ranges-vector-logical-real.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	logical vector size and real splat conversion errors
+ranges-vector-logical-real-no-carets	ranges-vector-logical-real.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	GNU truncation operand order in paired logical errors
+ranges-vector-logical-real-object	ranges-vector-logical-real.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	size and splat errors followed by later recovery in object mode
+ranges-vector-logical-real-limit	ranges-vector-logical-real.c	-	-std=gnu23 -fsyntax-only -ferror-limit=1	size errors with an error limit inside the pair
+ranges-vector-logical-real-valid	ranges-vector-logical-real.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	valid real splats and compatible vector widths
+ranges-vector-conditional	ranges-vector-conditional.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	vector conditions, result shapes and truncating scalar splats
+ranges-vector-conditional-no-carets	ranges-vector-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional types with carets disabled
+ranges-vector-conditional-object	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional diagnostics and later errors in object mode
+ranges-vector-conditional-valid	ranges-vector-conditional.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible mask, vector and scalar conditions
+ranges-vector-conditional-typedefs	ranges-vector-conditional-typedefs.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	nearest shared vector typedef and scalar splat spellings
+ranges-vector-conditional-typedefs-no-carets	ranges-vector-conditional-typedefs.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	vector conditional typedef spellings without source excerpts
+ranges-vector-conditional-typedefs-object	ranges-vector-conditional-typedefs.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector conditional typedef diagnostics in object mode
+ranges-vector-conditional-typedefs-valid	ranges-vector-conditional-typedefs.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible vector aliases with nested scalar and vector arms
+ranges-boolean-conditional	ranges-boolean-conditional.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	Boolean vector arms with scalar predicates, both written operand ranges
+ranges-boolean-conditional-no-carets	ranges-boolean-conditional.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	Boolean vector conditional operand types without source excerpts
+ranges-boolean-conditional-object	ranges-boolean-conditional.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	Boolean vector conditional diagnostics and later errors in object mode
+ranges-boolean-conditional-valid	ranges-boolean-conditional.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	Boolean vector predicates and scalar predicates with integer vector arms
 ranges-members	ranges-members.c	-	-fsyntax-only	an unknown attribute's name with its scope, a member access's base and name
 ranges-members-c23	ranges-members.c	-	-fsyntax-only -std=gnu23	the same in C23, whose '::' is one token
+# Named CPU attribute validation and declaration recovery (#1447).
+cpu-invalid-version-recovery	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=0	drop an unknown CPU attribute while retaining its declaration and later diagnostics
+cpu-invalid-version-recovery-object	cpu-invalid-version-recovery.c	-	-std=gnu17 -Wall -c -o /dev/null -ferror-limit=0	unknown CPU diagnostics retain macro notes and reject object emission
+cpu-invalid-version-recovery-limit	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=2	recovered CPU attributes respect the diagnostic limit
+cpu-valid-version-control	cpu-invalid-version-recovery.c	-	-std=gnu23 -Wall -c -o /dev/null -DVALID_CPU_VERSIONS	a valid version and dispatcher still produce an object
+cpu-shared-prefix	cpu-shared-prefix.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=0	shared CPU option diagnostics and subject checks run for each declarator
+cpu-shared-prefix-object	cpu-shared-prefix.c	-	-std=gnu17 -Wall -c -o /dev/null -ferror-limit=0	shared CPU diagnostics retain macro notes and declaration recovery in object mode
+cpu-shared-prefix-limit	cpu-shared-prefix.c	-	-std=gnu23 -Wall -fsyntax-only -ferror-limit=2	repeated shared CPU diagnostics count toward the error limit
+cpu-shared-prefix-control	cpu-shared-prefix.c	-	-std=gnu23 -Wall -c -o /dev/null -DVALID_CPU_PREFIX	a shared valid dispatcher still emits an object
 # Fix-it insertions, replacements and removals, including independent hints on attached notes.
 fixits-conditions	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality	assignment and comparison suggestions with two boundary inserts
 fixits-conditions-quiet	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -w	suppressed warnings leave no hints
 fixits-conditions-no-carets	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -fno-caret-diagnostics	fix-it metadata leaves diagnostics without carets unchanged
 fixits-conditions-carets-again	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -fno-caret-diagnostics -fcaret-diagnostics	reenabling carets restores fix-it lines
+# Condition diagnostics (#1447).
+diagnose-if-disabled-calls	diagnose-if-disabled-calls.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	independent conditions, disabled candidate error and dependent conditions follow call construction order
+diagnose-if-disabled-calls-object	diagnose-if-disabled-calls.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0 -Werror=user-defined-warnings	promoted condition warnings and notes retain order in object mode
+diagnose-if-disabled-calls-suppressed	diagnose-if-disabled-calls.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -Wno-user-defined-warnings	disabled warning group still gives condition errors and keeps independent errors
+diagnose-if-disabled-calls-valid	diagnose-if-disabled-calls.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	an enabled call with an inactive diagnosis emits an object
+condition-type-queries	condition-type-queries.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	call conditions in direct and nested type queries and their ordinary graph controls
+condition-type-queries-object	condition-type-queries.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0 -Werror=user-defined-warnings	type-query conditions keep their notes and later diagnostics in object mode
+condition-type-queries-valid	condition-type-queries.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	an accepted call supplies its queried object type
+diagnose-if-condition-note	diagnose-if-condition-note.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	diagnose_if warning and error notes underline the condition's spelling
+diagnose-if-condition-note-object	diagnose-if-condition-note.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	diagnose_if note ranges survive inheritance and macro expansion in object mode
+enable-if-object-size	enable-if-object-size.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	object-size conditions use direct bounds and inherited unknown-mode defaults
+enable-if-object-size-object	enable-if-object-size.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	disabled object-size conditions retain full candidate diagnostics in object output mode
+enable-if-object-size-valid	enable-if-object-size.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	known object sizes and minimum-mode fallbacks admit calls
+diagnose-if-condition-note-promoted	diagnose-if-condition-note.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -Werror	promoted warnings retain the same condition notes
+diagnose-if-condition-note-quiet	diagnose-if-condition-note.c	-	-std=gnu23 -c -o /dev/null -DQUIET_CONDITIONS	an inactive condition permits object emission
+enable-if-candidate-range	enable-if-candidate-range.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	disabled ordinary calls highlight their candidate declarations and conditions
+enable-if-candidate-range-object	enable-if-candidate-range.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	ranges survive inherited conditions, comma declarators, macros and definitions
+enable-if-candidate-range-no-carets	enable-if-candidate-range.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics -ferror-limit=0	range metadata preserves the messages and their order when carets are disabled
+enable-if-candidate-range-limit	enable-if-candidate-range.c	-	-std=gnu23 -fsyntax-only -ferror-limit=2	candidate errors and notes retain their places under an error limit
+enable-if-candidate-range-permitted	enable-if-candidate-range.c	-	-std=gnu23 -c -o /dev/null -DPERMITTED_ONLY	a satisfied condition still permits object emission
 fixits-c23-attribute-operands	fixits-c23-attribute-operands.c	-	-std=gnu23 -fsyntax-only	C23 declaration operand boundaries and attribute-list recovery
 fixits-c23-attribute-operands-object	fixits-c23-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	C23 attribute delimiter locations and expansion notes in object mode
+c23-tag-suffix	c23-tag-suffix.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	misplaced record attributes highlight and move the list while enum type errors precede the ignored attributes
+c23-tag-suffix-object	c23-tag-suffix.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	recovered record attributes retain deprecation notes through macros and later lookups
+c23-tag-suffix-extensions	c23-tag-suffix.c	-	-std=gnu17 -Wc23-extensions -fsyntax-only -ferror-limit=0	extension warnings for each list precede the suffix placement checks
+c23-tag-suffix-limit	c23-tag-suffix.c	-	-std=gnu23 -fsyntax-only -ferror-limit=2	type placement diagnostics retain order under an error limit
+c23-tag-suffix-control	c23-tag-suffix.c	-	-std=gnu23 -c -o /dev/null -DCORRECT_PLACEMENT	properly placed tag attributes still produce the declared alignment and an object
+order-c23-attribute-phases	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only	parser errors and type warnings precede declaration handlers
+order-c23-attribute-phases-object	order-c23-attribute-phases.c	-	-std=gnu17 -c -o /dev/null	C23 attribute warnings and errors in object mode
+order-c23-attribute-phases-promoted	order-c23-attribute-phases.c	-	-std=gnu23 -fsyntax-only -Werror=unknown-attributes	type warning promotion retains diagnostic order
+pedantic-c23-attributes	pedantic-c23-attributes.c	-	-std=gnu17 -fsyntax-only -Wpedantic	pedantic attribute extensions and pragma overrides before C23
+pedantic-c23-attributes-promoted	pedantic-c23-attributes.c	-	-std=gnu17 -c -o /dev/null -Werror=pedantic	pedantic promotion leaves other C23 extension warnings alone
+pedantic-c23-attributes-standard	pedantic-c23-attributes.c	-	-std=gnu23 -c -o /dev/null -Werror=pedantic	standard attributes and unnamed parameters in C23
 fixits-typos	fixits-typos.c	-	-fsyntax-only	typo replacements belong to the correct primary or declaration note
 fixits-qualified-attribute-type	fixits-qualified-attribute-type.c	-	-std=gnu23 -fsyntax-only	unknown qualified attribute types preserve the spelling fix, note, and declaration recovery
 order-mixed-attribute-operands	order-mixed-attribute-operands.c	-	-std=gnu23 -fsyntax-only	operand lookup and spelling fixes precede attribute handlers
 order-mixed-attribute-operands-object	order-mixed-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	ordered operand and handler diagnostics in object mode
+attribute-volatile-comma	attribute-volatile-comma.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	volatile object reads in discarded attribute operands
+attribute-volatile-comma-no-carets	attribute-volatile-comma.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	volatile attribute reads and genuine unused values without source excerpts
+attribute-volatile-comma-object	attribute-volatile-comma.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	attribute constant-expression errors and retained comma warnings in object mode
+attribute-volatile-comma-valid	attribute-volatile-comma.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	valid parameter-dependent attribute condition
+order-adjacent-gnu-attributes	order-adjacent-gnu-attributes.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	adjacent GNU lists complete operand lookup before handlers
+order-adjacent-gnu-attributes-object	order-adjacent-gnu-attributes.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	GNU groups preserve parsing and handler order in object mode
+attribute-independent-volatile-condition	attribute-independent-volatile-condition.c	-	-std=gnu23 -fsyntax-only -Wno-unused-value -ferror-limit=0	independent attribute conditions reject evaluated volatile reads
+attribute-independent-volatile-condition-no-carets	attribute-independent-volatile-condition.c	-	-std=gnu17 -fsyntax-only -Wno-unused-value -ferror-limit=0 -fno-caret-diagnostics	independent attribute constant-expression errors without source excerpts
+attribute-independent-volatile-condition-object	attribute-independent-volatile-condition.c	-	-std=gnu23 -c -o /dev/null -Wno-unused-value -ferror-limit=0	volatile attribute conditions reject object emission
+attribute-independent-volatile-condition-valid	attribute-independent-volatile-condition.c	-	-std=gnu23 -c -o /dev/null -Wno-unused-value -DVALID_ONLY	unevaluated and unselected volatile operands permit constant conditions
+order-gnu-attribute-handlers	order-gnu-attribute-handlers.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	GNU mode identifier checks follow preceding handlers and the subject
+order-gnu-attribute-handlers-object	order-gnu-attribute-handlers.c	-	-std=gnu17 -c -o /dev/null -DREVERSE_WEAK -Werror=deprecated-attributes -ferror-limit=0	GNU handler order and warning promotion in object mode
+order-gnu-attribute-handlers-valid	order-gnu-attribute-handlers.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	accepted GNU modes and subsequent attributes still affect declarations
 fixits-semicolon	fixits-semicolon.c	-	-fsyntax-only	parser insertions and extraneous-token removal
 fixits-sizeof	fixits-sizeof.c	-	-std=gnu17 -fsyntax-only	missing type parentheses retain the complete declarator boundary
 fixits-multiline	fixits-multiline.c	-	-fsyntax-only -Wparentheses-equality	fix-it endpoints on different lines widen the snippet
@@ -75,12 +190,32 @@ fixits-pcs-identifier-object	fixits-pcs-identifier.c	-	-std=gnu17 -c -o /dev/nul
 fixits-macros	fixits-macros.c	-	-fsyntax-only	caller spellings and complete macro boundaries are editable
 fixits-gnu-attribute-list	fixits-gnu-attribute-list.c	-	-std=gnu23 -fsyntax-only	GNU attribute list closers preserve insertions and macro notes
 fixits-gnu-attribute-list-object	fixits-gnu-attribute-list.c	-	-std=gnu17 -c -o /dev/null	GNU attribute list recovery also diagnoses later declarations in object mode
+gnu-erased-attribute-operands	gnu-erased-attribute-operands.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	erased GNU operand errors precede declaration handlers
+gnu-erased-attribute-operands-object	gnu-erased-attribute-operands.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	GNU operand recovery retains source context and later errors in object mode
+attribute-cast-bound-recovery	attribute-cast-bound-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid cast array bounds consume the rejected operand and recover at the enclosing delimiter
+attribute-cast-bound-recovery-no-carets	attribute-cast-bound-recovery.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	cast bound name lookup and recovery without source excerpts
+attribute-cast-bound-recovery-object	attribute-cast-bound-recovery.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	cast bound and resumed diagnostics in object mode
+attribute-cast-bound-recovery-valid	attribute-cast-bound-recovery.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	valid machine-mode typedef has the selected width
+attribute-nested-type-effects	attribute-nested-type-effects.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	known nested type effects finish after their casts and type queries
+attribute-nested-type-effects-valid	attribute-nested-type-effects-valid.c	-	-std=gnu23 -c -o /dev/null	valid nested address spaces and vector widths preserve declaration types
 fixits-clang-attribute-macro	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only	editable direct C23 declaration scopes, grouped names, and macro notes
 fixits-clang-attribute-macro-object	fixits-clang-attribute-macro.c	-	-std=gnu23 -c -o /dev/null	C23 declaration scope fix-its and later errors in object mode
 fixits-clang-attribute-macro-no-carets	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics	C23 declaration scope diagnostics without caret rendering
+fixits-rejected-c23-attribute-macro	fixits-rejected-c23-attribute-macro.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	closing bracket insertion for rejected C23 attribute-name macros
+fixits-rejected-c23-attribute-macro-object	fixits-rejected-c23-attribute-macro.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	C23 declaration-list insertions and macro notes in object mode
+c23-prefix-mode-functions	c23-prefix-mode-functions.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	mode follows each declarator's function or object subject
+c23-prefix-mode-functions-object	c23-prefix-mode-functions.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	prefix mode keeps the rejected function's return type in object mode
+fixits-rejected-c23-attribute-macro-no-carets	fixits-rejected-c23-attribute-macro.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics -ferror-limit=0	C23 declaration-list diagnostics without caret rendering
+rejected-c23-attribute-continuation	rejected-c23-attribute-continuation.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	file-scope rejected attribute lists preserve later scope warnings and invalid name lookup
+rejected-c23-attribute-continuation-object	rejected-c23-attribute-continuation.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	rejected lists preserve macro expansion notes and later diagnostics in object mode
+rejected-c23-attribute-continuation-suppressed	rejected-c23-attribute-continuation.c	-	-std=gnu23 -fsyntax-only -Wno-ignored-attributes -ferror-limit=0	scope warning suppression preserves later unknown-attribute warnings
+rejected-c23-attribute-continuation-valid	rejected-c23-attribute-continuation.c	-	-std=gnu23 -fsyntax-only -DVALID_ONLY	valid lists keep ordinary declaration bindings and scope diagnostics
 fixits-initializers	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	initializer suggestions follow type and declaration-visible macros
 fixits-initializers-eager	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized -H	eager history preserves the same initializer macro visibility
 fixits-initializers-header	fixits-initializers-header.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	included macro definitions choose pointer and Boolean initializers
+empty-initializer-recovery	empty-initializer-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=0	empty block initializers preserve bindings, scoped warnings, and later diagnostics
+empty-initializer-recovery-object	empty-initializer-recovery.c	-	-std=gnu17 -c -o /dev/null -Wall -ferror-limit=0	empty block initializer recovery and diagnostic order in object mode
+empty-initializer-recovery-limit	empty-initializer-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=2	empty initializer errors count toward the diagnostic limit
 fixits-initializers-prelude	fixits-initializers-prelude.c	-	-std=gnu17 -fsyntax-only -Wuninitialized -DNULL=0 -Dfalse=0	prelude macro state and push-pop restoration survive deferred replay
 fixits-ignored	fixits-ignored.c	-	-fsyntax-only	ignored warnings do not attach their hints to later diagnostics
 fixits-includes	fixits-includes.c	-	-fsyntax-only -I .	header corrections retain editable delimiters and caller arguments
@@ -92,7 +227,19 @@ fixits-directives-c90	fixits-directives.c	-	-std=c90 -E -o /dev/null	strict C90 
 fixits-directives-gnu90	fixits-directives.c	-	-std=gnu90 -E -o /dev/null	GNU C90 permits line-comment repairs
 fixits-unicode-names	fixits-unicode-names.c	-	-std=gnu23 -E -o /dev/null	named escape corrections own canonical note text and editable argument ranges
 fixits-unicode-offsets	fixits-unicode-offsets.c	-	-std=gnu23 -fsyntax-only	unevaluated strings retain named escape note ranges and repairs
+invalid-member-bound-syntax	invalid-member-bound.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	uninitialized array bounds retain member base ranges and later diagnostics
+invalid-member-bound-object	invalid-member-bound.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	array declarations and inline tag recovery through the object driver
+invalid-member-bound-valid	invalid-member-bound.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	known fields still produce the ordinary variable array type
+dependent-array-typedef-syntax	dependent-array-typedef.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid array typedefs preserve aliases and independent diagnostics
+dependent-array-typedef-object	dependent-array-typedef.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid array typedef recovery through the object driver
+dependent-array-typedef-valid	dependent-array-typedef.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	valid incomplete and variable arrays retain their ordinary types
+initialized-member-bound-syntax	initialized-member-bound.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	missing-field bounds retain unconverted initializers and independent static and extern diagnostics
+initialized-member-bound-object	initialized-member-bound.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid array objects retain siblings and initializer operands through the object driver
+initialized-member-bound-valid	initialized-member-bound.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	an ordinary complete array still converts a braced initializer and emits an object
 ranges-extra-warnings	ranges-extra-warnings.c	-	-fsyntax-only	unused operands, array bounds and returned local ranges
+discarded-array-bounds	discarded-array-bounds.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	discarded declarators retain array bound diagnostics in source order
+discarded-array-bounds-object	discarded-array-bounds.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	discarded array bounds retain diagnostic locations and macro expansion notes
+discarded-array-bounds-valid	discarded-array-bounds.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	well-formed comma declarators keep their array types and bindings
 # Generated spellings and macro expansion notes.
 scratch-pastes	scratch-pastes.c	scratch-lines	-fsyntax-only	pasted tokens and their operand ranges through nested and forwarded expansions
 attribute-paste-notes	attribute-paste-notes.c	scratch-lines	-std=gnu23 -fsyntax-only	attribute recovery and scratch-space order after synthesized macro spellings
@@ -104,13 +251,54 @@ scratch-pragma-diagnostics	scratch-pragma-diagnostics.c	-	-fsyntax-only	malforme
 scratch-pragma-diagnostics-preprocessed	scratch-pragma-diagnostics.c	-	-E -o /dev/null	pragma operand excerpts under preprocessing alone
 scratch-generated	scratch-generated.c	-	-fsyntax-only	stringification and builtin generated spellings
 fixits-conversions	fixits-conversions.c	-	-fsyntax-only	address and dereference repairs preserve expression grouping
+file-empty-initializer-recovery	file-empty-initializer-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=0	empty file-scope initializers keep bindings, type diagnostics and the following functions
+file-empty-initializer-recovery-object	file-empty-initializer-recovery.c	-	-std=gnu17 -c -o /dev/null -Wall -ferror-limit=0	file-scope initializer recovery preserves complete object-mode diagnostics
+file-empty-initializer-recovery-limit	file-empty-initializer-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=2	file-scope missing expressions and later function errors respect the diagnostic limit
 ranges-const-notes	ranges-const-notes.c	-	-fsyntax-only	const declaration notes and lvalue-cast operands have independent ranges
 fixits-warning-events	fixits-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -Wmissing-variable-declarations	retained logical, absolute-value and linkage suggestions
 ranges-warning-events	ranges-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -Wextra -Wpedantic -Wmissing-variable-declarations	retained warning operand ranges
 attribute-tag-operands	attribute-tag-operands.c	-	-std=gnu23 -fsyntax-only -Wpedantic	attribute operand tag lookup, incomplete query ranges and kind fix-its
 attribute-tag-operands-valid	attribute-tag-operands-valid.c	-	-std=gnu23 -c -o /dev/null	valid named tag queries as allocation attribute indices
 attribute-tag-arrays	attribute-tag-arrays.c	-	-std=gnu23 -fsyntax-only -Wpedantic -ferror-limit=0	array type and bound diagnostics complete before later attribute names
+attribute-semantic-array-bounds	attribute-semantic-array-bounds.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	semantic array sizes precede a declaration attribute handler once its operand resolves
+attribute-semantic-array-bounds-object	attribute-semantic-array-bounds.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	semantic array bounds and cast type ranges in object mode
+attribute-semantic-array-bounds-valid	attribute-semantic-array-bounds.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	an ordinary mode identifier still changes the declared type
+constant-type-query	constant-type-query-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	a type operand range precedes the later array bound lookup error
+constant-type-query-alias	constant-type-query-ranges.c	-	-std=gnu17 -c -o /dev/null -DQUERY_ALIAS	the range includes the written typedef spelling
+constant-type-query-alignment	constant-type-query-ranges.c	-	-std=gnu23 -fsyntax-only -DQUERY_ALIGNMENT	alignment type operands share the query range
+constant-type-query-expression	constant-type-query-ranges.c	-	-std=gnu23 -fsyntax-only -DQUERY_EXPRESSION	an incomplete array expression keeps its operand caret
+constant-type-query-macro	constant-type-query-ranges.c	-	-std=gnu23 -fsyntax-only -DQUERY_MACRO	query ranges retain macro expansion locations
+constant-type-query-valid	constant-type-query-ranges.c	-	-std=gnu23 -fsyntax-only -DQUERY_VALID_ONLY	complete type queries remain quiet
+attribute-tag-definitions	attribute-tag-definitions.c	-	-std=gnu23 -fsyntax-only	inline tag definitions retain layout and scope in declaration attribute operands
+attribute-tag-definitions-object	attribute-tag-definitions.c	-	-std=gnu17 -c -o /dev/null	inline tag and argument diagnostics in object mode
+attribute-tag-definitions-valid	attribute-tag-definitions-valid.c	-	-std=gnu23 -c -o /dev/null	GNU and C23 alignment expressions use their inline record layouts
+attribute-tag-ordered-bindings	attribute-tag-ordered-bindings.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	earlier attribute bindings survive later inline enum shadowing and operand errors
+attribute-tag-ordered-bindings-object	attribute-tag-ordered-bindings.c	-	-std=gnu17 -DBUSTER_TEST_VALID_TAG_BINDINGS -c -o /dev/null	ordered attribute lookups keep both computed alignment and later enum visibility
+attribute-enum-vector-mode	attribute-enum-vector-mode.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	enum mode warnings occur once with complete ranges and later name recovery
+attribute-enum-vector-mode-object	attribute-enum-vector-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	enum mode deprecation promotion and later errors in object mode
+attribute-enum-vector-mode-suppressed	attribute-enum-vector-mode.c	-	-std=gnu23 -fsyntax-only -Wno-deprecated-attributes -ferror-limit=0	enum vector mode errors remain after warning suppression
+attribute-enum-vector-mode-valid	attribute-enum-vector-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	accepted modes retain enum layouts and object deprecation
+attribute-fixed-enum-head-mode	attribute-fixed-enum-head-mode.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fixed enum header modes affect base layout before enumerators and recover rejected modes
+attribute-fixed-enum-head-mode-object	attribute-fixed-enum-head-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	fixed enum vector mode follows Clang warning and error order
+attribute-fixed-enum-head-mode-valid	attribute-fixed-enum-head-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fixed enum modes preserve signedness and publish the base of a forward declaration
+attribute-fixed-enum-tail-mode	attribute-fixed-enum-tail-mode.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	fixed enum modes after the list affect layout and diagnostic recovery
+attribute-fixed-enum-tail-mode-object	attribute-fixed-enum-tail-mode.c	-	-std=gnu17 -c -o /dev/null -Werror=deprecated-attributes -ferror-limit=0	fixed enum mode warnings are emitted once and later declarations survive
+attribute-fixed-enum-tail-mode-valid	attribute-fixed-enum-tail-mode.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	fixed enum mode distinguishes enumerator conversions and cached layouts
+attribute-fixed-enum-aggregate-layout	attribute-fixed-enum-aggregate-layout.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	actual aggregate layout queries preserve fixed enum layout through nested fields
+attribute-fixed-enum-aggregate-layout-object	attribute-fixed-enum-aggregate-layout.c	-	-std=gnu17 -DVALID_ONLY -c -o /dev/null	forward record fields pointer controls and unevaluated query controls
+attribute-fixed-enum-constant-layout	attribute-fixed-enum-constant-layout.c	-	-std=gnu23 -Wenum-enum-conversion -fsyntax-only -ferror-limit=0	enumerator layout views preserve tag identity and publish later errors
+attribute-fixed-enum-constant-layout-object	attribute-fixed-enum-constant-layout.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	enumerator layout through typeof and derived types in object mode
+attribute-fixed-enum-constant-layout-gnu17	attribute-fixed-enum-constant-layout.c	-	-std=gnu17 -DVALID_ONLY -c -o /dev/null	GNU17 enumerator integer layout control
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
+c23-enum-suffix-recovery	c23-enum-suffix-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	enum suffix type-placement errors precede the rejected body and retain independent lookups
+c23-enum-suffix-recovery-object	c23-enum-suffix-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	recovery handles scoped attributes, macro provenance, fixed base introducers and a missing terminator
+c23-enum-suffix-recovery-extensions	c23-enum-suffix-recovery.c	-	-std=gnu17 -Wc23-extensions -fsyntax-only -ferror-limit=0	suffix list extension warnings precede type-placement and parser diagnostics
+c23-enum-suffix-recovery-limit	c23-enum-suffix-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=2	type placement and parser diagnostics respect the error limit
+c23-enum-suffix-recovery-control	c23-enum-suffix-recovery.c	-	-std=gnu23 -c -o /dev/null -DCORRECT_ENUMS	properly placed enum attributes preserve enumerator binding and object output
+c23-enum-member-recovery	c23-enum-member-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	rejected enum members diagnose type and syntax in order and preserve later members
+c23-enum-member-recovery-object	c23-enum-member-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	rejected enum members keep invalid record layouts and macro notes in object mode
+c23-enum-member-recovery-limit	c23-enum-member-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=3	incomplete-member errors and their notes follow the parser's first error at the brace
+c23-enum-member-recovery-control	c23-enum-member-recovery.c	-	-std=gnu23 -c -o /dev/null -DCORRECT_MEMBERS	a valid enum definition in a record still emits an object
 ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditional, subscript and call operands
 increment-operands-gnu17	ranges-increment-operands.c	-	-std=gnu17 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges including macro notes
 increment-operands-gnu23	ranges-increment-operands.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid increment and decrement operand ranges under GNU23
@@ -135,3 +323,19 @@ identifier-ucns-splices-preprocessed	identifier-ucns-splices.c	-	-std=gnu23 -E -
 identifier-ucns-paste	identifier-ucns-paste.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid identifier UCN recovery, complete diagnostics and source ranges
 identifier-ucns-paste-no-carets	identifier-ucns-paste.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	invalid identifier UCN recovery without caret rendering
 identifier-ucns-paste-preprocessed	identifier-ucns-paste.c	-	-std=gnu23 -E -o /dev/null	preprocessing retains raw UCN boundaries and diagnostics
+typeof-typedef-recovery	typeof-typedef-recovery.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	file-scope typedefs keep their stand-in types and discard comma siblings after failed typeof lookup
+typeof-call-count-recovery	typeof-call-count-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=0	an invalid typeof binding keeps independent call errors and warnings in the original expression
+typeof-call-count-recovery-object	typeof-call-count-recovery.c	-	-std=gnu17 -c -o /dev/null -Wall -ferror-limit=0	failed typeof calls retain their diagnosed declarations and prevent object emission
+typeof-call-count-recovery-limit	typeof-call-count-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=2	failed typeof call and independent later call use the original diagnostic order under the error limit
+typeof-call-count-recovery-warning	typeof-call-count-recovery.c	-	-std=gnu23 -fsyntax-only -Wall -ferror-limit=0 -fno-caret-diagnostics -DARITY_WARNING_CONTROL	format diagnostics still check an independent operand after a failed typeof
+vla-bound-format	vla-bound-format.c	-	-std=gnu23 -fsyntax-only -Wall -fno-caret-diagnostics	format checking respects variable-length array bounds and nested sizeof contexts
+vla-bound-format-object	vla-bound-format.c	-	-std=gnu17 -c -o /dev/null -Wall -Werror=format -fno-caret-diagnostics	format warning promotion in array subscripts and separate evaluation contexts
+vla-bound-format-quiet	vla-bound-format.c	-	-std=gnu23 -c -o /dev/null -Wall -Werror -DQUIET	direct format calls in variable-length array bounds remain quiet
+vla-bound-format-policies	vla-bound-format.c	-	-std=gnu23 -fsyntax-only -Wformat=2 -DQUIET -DBOUND_POLICIES	bound format arguments retain nonliteral and security warning policy with ranges
+vla-bound-format-recovered	vla-bound-format.c	-	-std=gnu23 -fsyntax-only -Wall -DQUIET -DREJECTED	a recovered variable array bound keeps the later independent lookup errors
+typeof-typedef-recovery-object	typeof-typedef-recovery.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	failed typeof typedefs keep first bindings and independent diagnostics in object mode
+dropped-typedef-use	dropped-typedef-use.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	file-scope users of discarded typedefs keep later diagnostics and type corrections
+dropped-typedef-use-object	dropped-typedef-use.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid stand-ins and valid redeclarations in object mode
+dependent-compound-typeof	dependent-compound-typeof.c	-	-std=gnu23 -fsyntax-only	an invalid compound literal type query retains its initializer spelling and later diagnostics
+dependent-compound-typeof-object	dependent-compound-typeof.c	-	-std=gnu17 -c -o /dev/null	invalid compound type queries retain binary operand ranges and independent block errors in object mode
+dependent-compound-typeof-valid	dependent-compound-typeof.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	a valid compound literal type query keeps its array type and emits an object

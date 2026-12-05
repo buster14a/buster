@@ -39,9 +39,9 @@ fi
 "$BUSTER_COMPILER" test-foreign --cross-check
 == Check the no-recursion rule on the call graph [8 CPUs]
 # Captures the translation units' LLVM IR in the build's tree (its call-graph-ir target) and fails on any cycle not in
-# the allowlist; the check runs BUSTER_COMPILER.
+# the allowlist; use the runner's full CPU grant for the captures. The check runs BUSTER_COMPILER.
 "$BUSTER_COMPILER" test-call-graph
-./build.sh check-call-graph --config Release
+./build.sh check-call-graph --config Release --jobs "$BUSTER_PARALLEL_CPUS"
 == Test the calling convention [8 CPUs]
 # --cross-check also links random signatures between our side, encoded and written as objects, and C that
 # clang and GCC compile, at 16-, 32- and 64-byte vectors, and checks every argument, result and va_arg both
@@ -168,8 +168,10 @@ grep -q "^test-sqlite-testfixture: --tape's testfixture: the tape path wrote 1 o
 grep -q "^test-sqlite-testfixture: --tape's testfixture: built, but the tape path left sqlite3.c (FAILED)$" "$directory/left.txt"
 if grep -q "run: ended" "$directory/left.txt"; then exit 1; fi
 tcl=$(bash tools/ci/tcl-config.sh) || exit $?
+# SQLite's dbstatus.test includes the database path in its pager allocation checks. Use a short fixture path even
+# in a native campaign checkout, whose path contains the campaign request digest.
 "$BUSTER_COMPILER" test-sqlite-testfixture --clang clang --tree build/sqlite --tcl "$tcl" --amalgamation "$BUSTER_CORPUS/sqlite/sqlite3.c" \
-    --subset tests/sqlite/testfixture-subset.txt --jobs "${CORES:-4}" --directory build
+    --subset tests/sqlite/testfixture-subset.txt --jobs "${CORES:-4}" --directory /tmp
 == Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 # #3880: build the pinned RAD Debugger's five Linux unity units with clang -O0, Tier 0, --tier1 and --tape, using
 # build.sh's options and clang's linker. Check each tape object's .comment (#3743) and compare eight runs with

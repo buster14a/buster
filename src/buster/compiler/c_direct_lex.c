@@ -249,8 +249,10 @@ struct FastLitSlice
 {
     uint32_t offset;
     uint32_t length;
-    uint32_t escaped;   // a string literal's text had an escape: its value doesn't spell it (#3577)
+    uint32_t escaped;   // nonzero when a string literal's spelling has an escape (#3577)
 };
+
+#define BUSTER_FLIT_GNU_ESCAPE 2u
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Lightweight bump allocator for c_direct (uses mmap with MADV_HUGEPAGE; zero libc malloc overhead)
@@ -2381,6 +2383,7 @@ static FastLexed fast_lex_string(FastPP* pp, const uint8_t* p, const uint8_t* en
             const uint8_t* q = start;
             const uint8_t* const q_end = start + raw_len;
             bool ok = true;
+            bool gnu_escape = false;
             while (q < q_end && ok)
             {
                 if (*q == '\\')
@@ -2392,8 +2395,10 @@ static FastLexed fast_lex_string(FastPP* pp, const uint8_t* p, const uint8_t* en
                     }
                     else
                     {
-                        // A numeric escape (a backslash and x, an octal digit, u or U) is one clang refuses in an attribute.
-                        coded = coded || (q < q_end && (*q == 'x' || (*q >= '0' && *q <= '7') || *q == 'u' || *q == 'U'));
+                        // Unevaluated strings need the spelling of numeric and GNU escapes.
+                        const uint8_t escape = q < q_end ? *q : 0;
+                        coded = coded || escape == 'x' || (escape >= '0' && escape <= '7') || escape == 'u' || escape == 'U';
+                        gnu_escape |= escape == 'e';
                         const uint32_t ch = fast_decode_escape(&q, q_end, &ok);
                         dst[out_len++] = (char)(ch & 0xffu);
                     }
@@ -2410,7 +2415,11 @@ static FastLexed fast_lex_string(FastPP* pp, const uint8_t* p, const uint8_t* en
             dst[out_len] = '\0';
             pp->lit_bytes_used += out_len + 1u;
             const uint32_t idx = pp->lit_count++;
-            pp->lit_slices[idx] = (FastLitSlice){ .offset = off, .length = out_len, .escaped = 1u };
+            pp->lit_slices[idx] = (FastLitSlice){
+                .offset = off,
+                .length = out_len,
+                .escaped = 1u | ((uint32_t)gnu_escape * BUSTER_FLIT_GNU_ESCAPE),
+            };
             tok_data = idx;
         }
         else

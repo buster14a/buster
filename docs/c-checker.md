@@ -116,8 +116,10 @@ Still unlike clang:
 
 - Code reaches an undefined object hidden only by a visibility attribute through its GOT (`R_X86_64_REX_GOTPCRELX`),
   with or without `-fPIC`, where clang's reaches it directly (`R_X86_64_PC32`).
-- Conflicting visibility attributes on different declarations still have
-  the generic redeclaration diagnostic. Clang points to the attributes.
+
+A conflicting explicit visibility on a linked redeclaration is diagnosed at
+its attribute. The note points to the earlier visibility's written attribute
+or pragma. Compatible explicit redeclarations supply the latest note location.
 
 Units with `__private_extern__` leave the direct path, which doesn't know the
 keyword. The visibility driver fixtures (`c_check_visibility_driver_test.c`,
@@ -4310,7 +4312,8 @@ What the lowering covers past scalars (#145's programs):
     attribute requires an identifier" at the attribute; two names of one
     mangling character (`atom, bonnell`, or two of none) are
     -Wfunction-multiversion's "CPU list contains duplicate entries; attribute
-    ignored" (warning ID 99). Each drops the attribute.
+    ignored" (warning ID 99). Each drops the attribute from its declarator.
+    A shared prefix is checked again for each declarator in the group.
   - *Declarations.* A declaration with either attribute is a version
     (`cpu_specific`) or its function's dispatcher (`cpu_dispatch`). One of the
     same kind and CPU list (the names in order) redeclares that version, whose
@@ -5418,10 +5421,10 @@ take clang's words and places:
   "invalid application of 'sizeof' to an incomplete type 'struct T'" with
   the tag's note ('alignof' for `_Alignof` and `alignof`, '__alignof' for
   GNU's, as clang names the keyword of a type's operand in parentheses,
-  #1447; an expression's, which clang reports at the operand, keeps 'sizeof'
-  at the keyword), a call's "too many arguments" (at the first extra
-  argument) or "too few", with the function's note, and "invalid operands to
-  binary expression". Other failures keep the generic error. A bound's
+  #1447). A type-name query places the error at the keyword and highlights
+  the parenthesized operand using the parser's matching closer. A call's "too many arguments" (at the first extra
+  argument) or "too few" includes the function's note. A binary operand
+  mismatch is "invalid operands to binary expression". Other failures keep the generic error. A bound's
   failure before its first undeclared name is reported with it, in source
   order.
 - **Statement checks in clang's words** (#2406): a `case` or a `default`
@@ -5501,8 +5504,10 @@ parameter's and a K&R definition's are below):
 
 - **A typedef's.** Clang marks the typedef invalid but keeps its stand-in
   type, whose uses are checked as any other's: `typedef int U[-1]; U u = "x";`
-  gives "initializing 'U' (aka 'int')". So the typedef isn't marked invalid,
-  only its error recovered.
+  gives "initializing 'U' (aka 'int')". A file-scope typedef whose `typeof`
+  operand fails lookup keeps the type formed from the specifier's stand-in
+  `int`, including qualifiers and derived types. An earlier same-scope binding
+  stays visible, and a later same-scope typedef keeps this first binding.
 - **A parameter's.** Its error recovers in any parameter list, nested ones too
   (`int f(void (*cb)(int n[-1]))`), and the parameter is a stand-in `int`,
   marked invalid, so that its uses in a definition's body are quiet. The
@@ -5514,10 +5519,12 @@ parameter's and a K&R definition's are below):
   (not a void variable's, nor one whose only error is its own parameter's),
   clang's parser declares none of the group's later declarators: `int a[-1],
   b;` leaves `b` undeclared, and `typedef int U[-1], V; V v;` is "unknown type
-  name 'V'" (which still stops the reader). The reader skips them to the
-  `;`. A later declarator with an initializer, which is clang's parse error
-  "expected ';' after top level declarator", still stops the reader without
-  it.
+  name 'V'". The reader skips the group's discarded declarators to the `;`.
+  A named file-scope declaration using the discarded typedef tries type typo
+  correction first. Without a correction it keeps an invalid stand-in type,
+  checks initializer operands without converting to that type, and continues
+  into later declarations. A discarded declarator with an initializer
+  can require clang's "expected ';' after top level declarator" diagnostic.
 
 A member's declarator error, and one in a type name (`sizeof(C[4])`, but for
 a negative bound's), still stop the reader (#1893's too), where clang marks the member (and
@@ -5591,6 +5598,15 @@ at their declarator's last token (`CheckInputReader.recovered_pending`): after
 the parser's errors in the declarator, before a missing `;`'s at the next
 token, which is clang's order.
 
+When parser recovery erases a GNU attribute item with an invalid expression,
+it marks the retained comma or list closer. The reader uses that marker to
+place identifier requirements after the retained operand error.
+
+Adjacent GNU attribute lists share one parser boundary. An identifier
+requirement diagnosed while reading a list waits for the whole run's operands,
+then takes its place among the declaration handlers. A missing semicolon
+after the run still follows those diagnostics.
+
 clang runs a declaration's handlers in the list's order, so a handler's
 warning in `check_input_attribute_function` after such a waiting error of an
 earlier attribute of the same declarator waits with it
@@ -5616,6 +5632,10 @@ list. Parser diagnostics and type construction errors, such as `regparm(9)`,
 complete first. A shared specifier's alignment error is replayed before the
 later declarator's handlers. A parameter's unknown GNU-scoped standard
 attributes warn after its type is built and before the declaration handlers.
+GNU `mode` keeps an invalid identifier argument for the subject's handler.
+When the type builder installs a machine mode, its recovered diagnostics join
+the same publication boundary. An inserted semicolon leaves that boundary at
+the preceding token, before the missing-semicolon error.
 When a parameter diagnoses an
 attribute, its enclosing declarator's handlers complete after the parameter
 list, including handlers for attributes written before the declarator. This
@@ -6667,14 +6687,22 @@ Left as they were:
   or width does. In a `typeof` operand, an array's bound, a `_BitInt` width
   or a designator's index, a correction is taken too (`typeof(countr)` has
   counter's type, `int v[countr]` is a VLA), and each name with none is
-  clang's error at it, in the expression's order. A declaration's last
-  declarator whose bound or `typeof` holds such names, uninitialized and not
-  a typedef, is an invalid declaration (below), as clang's, and the reader
-  goes on (`check_input_declarator_recover_names`, and the specifiers'
-  `typeof` with a stand-in `int`). Another still stops the reader there: a
-  typedef's, a type name's, a designator's, an initialized one's, and a
-  declarator before another, whose rest clang's parser skips (`int a[zzz],
-  b;` declares no `b`, whose uses are then clang's undeclared errors). A `_BitInt` whose width had one is no
+  clang's error at it, in the expression's order. A file-scope declarator
+  whose array bound fails lookup drops that dimension. The group's first
+  declarator keeps an invalid binding (`check_input_declarator_recover_names`).
+  A typedef use sees the remaining type, and an object's initializer operands
+  are checked without converting to the invalid type. The parser drops the
+  group's subsequent declarators (`int a[zzz], b;` declares no `b`), with a
+  missing-semicolon error at a discarded initializer. Array bounds in that
+  tail still resolve names after the previous declarator and its initializer.
+  Prototype parameters retain their local scope, and tag definitions retain
+  their ordinary scope. The reader skips construction of the discarded
+  declaration's type. It also drops the failed declarator itself when it
+  follows a comma. Diagnostic rereading keeps the
+  original invalid binding. The last uninitialized object declarator in a block also keeps
+  an invalid binding, as does one whose specifiers' `typeof` fails lookup
+  with a stand-in `int`. Type names and designators still stop the reader.
+  A `_BitInt` whose width had one is no
   type specifier, as clang drops it, and its parser's error follows: a
   declaration's "type specifier missing" (C23's "a type specifier is
   required") at its first declarator's name, a C23 parameter's "unknown type
@@ -6838,12 +6866,8 @@ for it. Each error recovers, so the declaration stays valid, with only the
 alignments that stand.
 
 `c_check_type_attribute_recovery_driver_test.c` compares its fixtures as above.
-These differences remain:
-
-- An enum's `XC`, `TC` or `HC` mode leaves it the layout of an enum with no
-  mode.
-- An enum's vector mode after its body gives its deprecation warning twice (on
-  main too).
+An enum's `XC`, `TC` or `HC` mode still leaves it the layout of an enum with no
+mode.
 
 Three of clang's words and places are followed (#1447):
 
@@ -6879,9 +6903,16 @@ The later phases are left:
   and in phase 2.)
 - **Errors no view part leaves out.** A body's error in a part that holds a
   `case` label or a tag's definition whose names are used outside it, or in a
-  typedef's declaration, still leaves its body out, and its warnings with it. A reader's
-  error that ends its walk in a declarator (`int a[s.b];`, still "invalid or
-  unsupported declaration") leaves its declarator out, but the first reading
+  typedef's declaration, can still leave its body out, and its warnings with it.
+  An array object's declarator whose bound names a missing field
+  of a complete record keeps its binding, its group's other declarations, and
+  any inline tag definition. The failed dimension has an internal stand-in and
+  uses of the invalid object stay quiet. An initializer keeps its checked
+  expression, including the static storage and block extern constraints that
+  are independent of conversion to the object. An array typedef's dependent
+  type needs separate recovery.
+  The report highlights the member's base using its indexed expression span.
+  A reader's other walk-ending error leaves its declarator out, but the first reading
   never saw the body's later errors, so a second reading that meets one isn't
   valid. The warnings clang gives of what a left-out part builds before its
   error aren't given, but for a folded shift's, which comes at the unit's end,
@@ -6916,9 +6947,9 @@ The later phases are left:
   suppressed. Synthetic wrapper tokens have no diagnostics of their own;
   original tokens keep their source locations and existing macro notes. Query context
   is memoized over the original tree, retaining the existing distinction for
-  evaluated variable-array bounds. Retained variable-array declarations also
-  retain the checker's existing warning behavior: format calls in their bounds
-  can still give a warning Clang suppresses, including in otherwise valid input.
+  evaluated variable-array bounds. A format argument directly in a bound
+  is treated as nonliteral for the warning policy. A nested query has its own
+  evaluation context and can still check a format literal and its arguments.
   A rejected `__builtin_choose_expr` argument
   keeps the completed earlier statements of its failed statement expression,
   in its lexical block, whether that argument is selected or unselected.
@@ -6988,6 +7019,9 @@ The later phases are left:
   initializer operand has no binding or possible typo correction. A
   subsequent redeclaration can supply its bound, and an enumerator's
   `sizeof` sees the incomplete type, diagnoses its operand and continues.
+  The same extent walk leaves the array incomplete when a known record value
+  cannot initialize the non-record subobject it selects. The checked walk
+  reports the incompatible conversion with the operand's source range.
   An earlier complete bound, a successfully corrected name or the valid
   final value of a statement expression keeps the completed type. An
   initializer that is no list, which the reader
@@ -7006,19 +7040,20 @@ The later phases are left:
   (`check_driver_rejected_trusted`, #2120): the statement that holds it (its
   nearest terminator, condition or `for` header) is kept whole, with no cast
   of the view's and no known error, names no declaration the view changed,
-  and the view leaves out no tag's definition or label. So a body's errors
-  after a declaration constant's (`typeof(k()) u;`, whose uses the view
-  leaves out with it) are given, round after round, while a statement
-  expression whose last statement the view leaves out, its value void, gives
-  no error of the view's. Another error of such a reading isn't taken (its
+  and the view leaves out no tag's definition or label. A statement expression
+  whose last statement the view leaves out has a void value in that view.
+  The view's own error for the changed value stays quiet. Another error of such a reading isn't taken (its
   body is left out whole instead), so a body with two walk-ending errors
   (`struct T1 t; struct U1 v;`) loses the second, and its warnings with it.
   An array bound with a diagnosed argument-count error recovers during its
   declaration's original read. In `struct S { int m; } s[sizeof(k())];`,
   the reader keeps `struct S` complete and `s` bound but invalid, then reads
-  the rest of the declaration group and the translation unit. A later error
-  in a statement the view edits (`int v = u + h(1, 2);`), or after a tag
-  definition or label that the view still leaves out, is lost.
+  the rest of the declaration group and the translation unit. A variable whose
+  `typeof` operand has a call with the wrong argument count is bound invalid
+  during the original read as well. In `typeof(k()) u; int v = u + h(1, 2);`,
+  the graph still checks the independent call to `h`. A later error in a
+  statement the view must still edit, or after a tag definition or label it
+  leaves out, can be lost.
 
 #### A designator that names no member (#1842)
 
@@ -10039,13 +10074,12 @@ as clang's comparison of its declarators stops there
 completes at the declaration's `;`, in the declaration phase, after every
 declarator's initializer warnings (`PP_DIAGNOSTIC_DECLARATION`). The later
 declarator is invalid, its uses quiet (`check_input_invalid_declare`), and
-the reader goes on past the error. A rejected unit's view leaves out that
-declarator alone, not the declaration its keyword starts
-(`check_driver_deduced_declarator`), so the other declarators' initializers
-give their warnings there too; the mismatched declarator's own initializer's
-are lost in a view (#1844). A nullability specifier on `__auto_type` checks the
-deduced base before the declaration applies its own qualifiers. If that base
-isn't a pointer, the diagnostic names its type and points to the specifier.
+the reader goes on past the error. A rejected unit's view keeps the invalid
+binding and rereads its initializer, so every declarator's initializer warnings
+still precede the mismatch error (#1844). A nullability specifier on
+`__auto_type` checks the deduced base before the declaration applies its own
+qualifiers. If that base isn't a pointer, the diagnostic names its type and
+points to the specifier.
 A qualifier written next to `*` applies to that pointer level. The reader
 recovers the invalid declaration and continues with the next declarator.
 A variably modified deduced
@@ -10466,10 +10500,10 @@ change, it refused such a declaration by name.
   and takes that statement's new errors where clang reads it on
   (`check_driver_rejected_trusted`'s excused statements: "returning
   'void'", #1844). The first reading's cut steps over the null statements
-  too (`check_input_diagnostic_recover`). The statements of such a void
-  expression lose their unused-value warnings where the statement around it
-  has an error (`({ undeclared; x; ; })`'s `x`), as the view leaves that
-  statement out.
+  too (`check_input_diagnostic_recover`). If the enclosing statement is
+  rejected, the diagnostic view retains the statement expression’s compound
+  so that valid statements within it still produce unused-value warnings.
+  For example, `return ({ undeclared; x; ; });` still warns about `x`.
   Corrected typos retain their statements and source notes. These rules
   apply to known unscoped attributes with arguments too, such as
   `[[deprecated("x")]]`, and to musttail's recovered handler errors.
@@ -10539,7 +10573,10 @@ change, it refused such a declaration by name.
   counting as a call: its valid argument children still count, while an
   argument that could not be parsed disappears as a whole (#1844). The
   shared rejected-unit reduction records these ignored call/argument paths
-  in an optional map; accepted units do not allocate or build it. These
+  in an optional map. Typed argument errors also exclude a recovered call
+  from statement-attribute call detection. If the result of a call with an
+  unresolved argument is subscripted, the index retains its independent
+  type check. Accepted units skip the map. These
   rare statement attributes use the source-order fallback when a deferred
   body lane cannot publish their handler queue.
   MSVC's `forceinline` and `forceinline_calls` are ignored off its ABI with
@@ -10557,8 +10594,8 @@ change, it refused such a declaration by name.
   The call-finder recovery map handles discarded statements and call
   arguments; a failed non-argument operand that discards a call while its
   enclosing statement survives (`x = (work() + missing)`, or a failed
-  condition) can still count that call. Typed call-conversion failures are
-  also outside that map's name/builtin failure inputs. Musttail's
+  condition) can still count that call. A subscript whose base call fails a
+  typed argument conversion can still lose the index’s diagnostic. Musttail's
   subject/count precedence covers parsed arguments; an undeclared name in
   its argument (`musttail(missing)`) still needs the parser's name diagnostic.
 - **Tests.** `test-checker`'s attribute fixtures check the vocabulary's
@@ -10848,8 +10885,8 @@ arguments against the function. The checker now gives these as clang does.
 - **Before C23** (#2409), each list gives clang's parser's extension
   warning "[[]] attributes are a C23 extension" at its first `[`, under
   `-Wc23-extensions` (`-Wc2x-extensions`), off by default and given by
-  `-pedantic` (`CHECK_WARNING_ID_C23_ATTRIBUTES`): once, from the reader that
-  reads the list (`check_input_attributes`, `CHECK_WARNING_EVENT_C23_ATTRIBUTES`).
+  `-pedantic` and `-Wpedantic` (`CHECK_WARNING_ID_C23_ATTRIBUTES`): once, from
+  the reader that reads the list (`check_input_attributes`, `CHECK_WARNING_EVENT_C23_ATTRIBUTES`).
   Clang's `-Wpre-c23-compat` warning of a list in C23 isn't given.
 - **Lists before a declarator's suffixes.** C23's direct-declarator takes a
   list after the name and after each suffix, before the next one:
@@ -11067,11 +11104,11 @@ arguments against the function. The checker now gives these as clang does.
   A unit a parse error rejects runs the pass over the view its checking
   reads (a prefix, a repair, a whole resumed parse; #2202), so the uses
   before the error keep their warnings, which publish as the view's other
-  warnings do. An unavailable use's error, and a member's use (which the
-  graph reads), stay a complete unit's (`CheckInputDeprecatedPass.errors`):
-  the view's reports select no error of its own. Differences left: a use
-  after the parse error that the view doesn't hold, and an unavailable use
-  before it, get nothing.
+  warnings do. A resolved view also diagnoses an unavailable ordinary
+  identifier operand it retained and cuts only the expressions that depend
+  on it (`CheckInputDeprecatedPass.operand_errors`). The complete unit also
+  checks unavailable types and member uses. A use outside the retained view
+  remains unreachable.
 - **Deprecated and unavailable members** (`check_input_member_uses`). A
   struct's or union's member that such an attribute marks is recorded when
   its record is completed, by its index in the type table's members
@@ -11628,8 +11665,8 @@ arguments against the function. The checker now gives these as clang does.
     (`check_input_generic_undeclared`). Refused by name is an index of 0, on
     which clang 23 crashes. A definition's identifier list compares its parameters by
     their declarations' types, the promoted prototype's standing aside, as
-    clang's ParmVarDecl types do. The attribute does not forward the named builtin’s `-Wfortify-source` checks
-    to calls of the annotated function.
+    clang's ParmVarDecl types do. Direct calls use the validated argument mapping
+    for the named builtin's destination-size checks in `c_check_call_warnings.c`.
 
   clang's NEON vectors (#1447), `neon_vector_type(N)` and
   `neon_polyvector_type(N)`, are vectors on x86-64 too: GNU vectors of a kind
@@ -12172,11 +12209,21 @@ arguments against the function. The checker now gives these as clang does.
   (`check_input_attribute_expression_form`,
   `check_input_attribute_unbound_name`). An undeclared name in a list's
   arguments, `annotate`'s later ones too, drops its attribute alone, the
-  declaration read on (`CheckInputReport.attribute_name`). A list of a shape
-  the reader can't tell (a call, `(f(1))`, or a conditional without its `:`)
-  keeps the count's error or the later parse's, and the GNU spelling's syntax errors
-  stay its parser's, which stop the unit where clang's parser skips to the
-  list's `)` and reads on.
+  declaration read on (`CheckInputReport.attribute_name`). The checker reads
+  balanced call operands before reporting a forbidden argument list. A call
+  recovered around an invalid argument can produce the argument diagnostic
+  followed by the list diagnostic. Unrecognized syntax such as a conditional
+  without its `:` keeps the count or parse error. The GNU spelling's syntax
+  errors are its parser's: an expression argument that stops where an
+  operand is due, or holds nothing, through its parentheses too
+  (`cold(1+)`, `aligned((1+))`, `cold(1,)`), is "expected expression", and
+  clang's parser skips to the attribute's `)` and reads the list on without
+  it, as the parser's view does (`parse_scalar_recover`'s deletion of the
+  attribute, as for a first argument that starts with a type). A malformed
+  GNU string argument such as `section("a" +)` reports the missing closers
+  and continues after the rejected declaration. A GNU prefix before a bound
+  block-item name retains earlier argument diagnostics before the parser’s
+  declarator error and resumes at the next item.
   A scoped one's count is Sema's, after its subject: `fallthrough` off a
   statement, a label's and each declarator's, a parameter's too, is "'X'
   attribute cannot be applied to a declaration"
@@ -12240,12 +12287,19 @@ arguments against the function. The checker now gives these as clang does.
     anonymous members. Type-query operands and nested enum
     bodies hide the containing record's fields. A struct or union tag rejects
     `mode` before the handler checks whether its argument is an identifier.
+    A bounded declaration attribute can complete an inline tag in a type
+    query. Before completing its body, the declaration reader records earlier
+    ordinary uses from queries of complete types and earlier enumerator
+    operands. The expression reader reuses those bindings, so an inline enum
+    may hide a name for later operands and statements while the earlier query
+    still denotes the original declaration. Prefixes that query an incomplete
+    type or need more expression checking still require an ordered semantic read.
     The reading gives up,
     keeping main's error, at what it doesn't follow, one example each:
     - in a GNU prefix or C23 list, an identifier slot with a trailing operator:
       `mode(y + 1)` (clang's "expected ')'");
-    - an inline tag definition, a brace, `_Generic` or `_Atomic`, as in
-      `mode(sizeof(struct S { int field; } *) + y)`;
+    - an inline tag definition outside the bounded declaration scan, other
+      braces, `_Generic` or `_Atomic`;
     - a call's or a function declarator's parentheses, or nested
       grouping in an abstract declarator;
     - a declarator's name or a label's address: `mode(&&lab + y)`;
@@ -12343,6 +12397,10 @@ arguments against the function. The checker now gives these as clang does.
     not a string type", format_arg's function's result "function does not
     return string type", and a strftime format's third argument other than 0
     "strftime format attribute requires 3rd parameter to be 0".
+  - A C23 declaration-prefix `mode` takes each completed declarator's type
+    (`check_input_attribute_prefix_modes`). A function reaches the subject
+    error with its declared return type, and the next declarator checks the
+    same attribute against its own type.
   - `mode` is clang's `AddModeAttr` (`check_input_attribute_mode`): the name
     without a keyword's underscores; a vector mode (V, a power of two, a
     mode) with -Wdeprecated-attributes' warning, for each declarator; the
@@ -12376,9 +12434,10 @@ arguments against the function. The checker now gives these as clang does.
   visibility clang doesn't know, at the string; a format kind it doesn't
   know, at the attribute: its ignored `gcc_diag` kinds are silent), "'X'
   attribute only applies to return values that are pointers" (alloc_size and malloc)
-  and "... pointers or references" (alloc_align, and assume_aligned's before
-  its arguments' errors, with ranges for the attribute and a written function
-  result), "'visibility' attribute
+  and "... pointers or references" (alloc_align, and assume_aligned's after
+  checking the function subject and before its arguments' errors, with ranges
+  for the attribute and a written function result. A long specifier prefix uses its parsed boundary, and comma
+  declarators share its result spelling), "'visibility' attribute
   ignored" on a typedef, target's strings clang's `checkTargetAttr` doesn't
   take ("unsupported 'F' in the 'target' attribute string; 'target'
   attribute ignored", its unknown CPU and tune CPU, a duplicate `arch=` or
@@ -12662,22 +12721,16 @@ arguments against the function. The checker now gives these as clang does.
     declarator alone, and a TCB function's call clang declares implicitly
     with an error (C99 and later) has no `-Wtcb-enforcement` warning after
     it.
-    Calls through `diagnose_as_builtin` still lack the annotated builtin’s
-    `-Wfortify-source` checks.
   - A bare tag declaration's C23 lists after its name (#1447,
     `check_input_tag_attributes`): a struct's or a union's, right after the
     name, are clang's parser's "an attribute list cannot appear here" at the
-    first, then its Sema's of each attribute as the tag's own list's
-    (`CheckInputReader.tag_name_list`): a type attribute's count error or
-    "cannot be applied to a declaration", an unknown one's warning. The
-    declaration goes on, its errors recovered. An enum's, or lists after a
-    GNU list, are ignored with `-Wignored-attributes`' "attribute
-    'clang::neon_vector_type' is ignored, place it after "enum" ...", its
-    scope named. Not yet clang's: the tag doesn't take such a list's other
-    attributes (a later use of `struct V [[deprecated]];`'s tag isn't
-    deprecated); an enum's list's, or a list's after a GNU list, declaration
-    attributes (`deprecated`) are clang's "cannot be applied to types" error,
-    not the warning. A rejected unit's readings keep such a declaration, its
+    first, with a fix-it moving the list before the tag name. The tag takes
+    these attributes as if written there (`CheckInputReader.tag_name_list`),
+    and their subject and argument diagnostics still apply. An enum's lists
+    and a suffix that includes a GNU list place C23 attributes on the type.
+    Declaration attributes in that position give "cannot be applied to types"
+    before the bare declaration warns that its suffix attributes are ignored.
+    A rejected unit's readings keep such a declaration, its
     misplaced list's report one that leaves it valid
     (`check_driver_report_keeps_valid`, #2468), so that a later constant that
     reads the tag (`_Alignof(struct V)`) keeps the unit's later warnings
@@ -12686,14 +12739,21 @@ arguments against the function. The checker now gives these as clang does.
     body (#2268, `check_input_tag`): the parser reads on past them
     (`parse_scalar_tag`, whose tree the vector path's rules build too), and
     the checker gives clang's parser's "an attribute list cannot appear here"
-    at the first, recovered, then reads them on as the tag's own, with the
+    with the same move fix-it, then reads them on as the tag's own, with the
     ones before its name (`CheckMisplacedCXX11Attribute`): their Sema's
     errors, as a bare declaration's, and the layout takes them
-    (`[[gnu::packed]]`, `[[gnu::aligned(16)]]`). An enum's list there, which
-    clang applies to the type with "cannot be applied to types" before the
-    parser's "expected identifier or '('" at its `{`, is still the parser's
-    error alone. As a bare declaration's, its list's report leaves the
-    declaration valid for a rejected unit's readings (#2468).
+    (`[[gnu::packed]]`, `[[gnu::aligned(16)]]`). In an ordinary file- or
+    block-scope enum declaration, a C23 list there belongs to the elaborated
+    type. The parser retains the list and resumes after the rejected body.
+    The checker gives "cannot be applied to types" for declaration
+    attributes before the parser's "expected identifier or '('" error.
+    The rejected body's names never enter scope. As with a bare declaration,
+    the recovered list leaves the declaration available for diagnostic-only
+    readings (#2468). For a rejected enum body on a record member, type checks
+    precede "expected member name or ';' after declaration specifiers". An
+    incomplete field adds its forward declaration note, then the parser
+    proposes a semicolon. Later members stay available for lookup and the
+    invalid record takes Clang's recovery size and alignment of one.
 - **Tests.** `test-checker` checks the facts table's order and bounds, its
   counts and five rows, and conflicting conventions on a function and on
   another type (`c_check_attribute_test.c`). `test-checker-driver` compares
@@ -12863,9 +12923,11 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   of function 'f' because parameter N has pass_object_size attribute", N its
   first such parameter. `check_input_condition_uses` finds the uses once the
   unit's names are bound: the vector path gathers 16 tokens' declarations'
-  marks at a time, the scalar path its twin. (Where the error's expression
-  is a comma's operand, clang still gives the comma's `-Wunused-value`, which
-  the cut checks don't.)
+  marks at a time, the scalar path its twin. A failed implicit function-to-
+  pointer conversion in a comma expression still allows unused-value warnings
+  from the left operand. The diagnostic view preserves comma context for
+  those warnings, while an explicit address with the same error follows its
+  ordinary diagnostic path.
 - **Calls.** After checking, each call whose callee names a function with a
   list (`c_check_condition_graph.c`, in the warning graph's pass over calls)
   binds each argument whose checked value is a constant (an integer, a
@@ -12889,9 +12951,13 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   `__builtin_object_size` of the parameter) still decides nothing. A diagnose_if reads the arguments, inherited or
   not, as clang binds them to the declaration that wrote it. The first
   enable_if that doesn't admit the call, in source order, is "no matching
-  function for call to 'f'" at the callee, its note "candidate disabled: M"
-  at the declaration the call found; otherwise the diagnose_if conditions
-  that hold are given at the call's `)`.
+  function for call to 'f'" at the callee, highlighting the declaration the
+  call found. The note "candidate disabled: M" points to that declaration's
+  name and underlines the condition where it was written. Independent
+  diagnose_if conditions are given at lookup. The call checks enable_if once
+  it has read the arguments, then gives the dependent diagnose_if conditions
+  that hold at its `)` even when enable_if rejected it. The declaration
+  evaluator uses the same checks for calls in unevaluated type queries.
 - **Overloadable functions** (`c_check_overload.c`). An overloadable
   function's conditions take part in its overload resolution, as clang's do:
   - *Viability.* After a candidate's argument count and conversions, its
@@ -13405,8 +13471,10 @@ which can disable it (`<= 8`, `!= (size_t)-1`).
   Each list a macro writes prints by that macro, per declaration
   (`MacroQualifiedType`, `check_driver_sugar_type`). There is no a.k.a.,
   since clang's `desugarForDiagnostic` doesn't look through these nodes.
-  `no_caller_saved_registers` beside a convention keeps none, since clang
-  rebuilds the type there.
+  The first `no_caller_saved_registers` that sets the bit rebuilds the type and
+  drops the earlier applied convention's written spelling. Conventions
+  applied afterward keep their spelling. A function chunk's own C23 attributes
+  apply before GNU attributes distributed from the specifiers or the declarator.
   A target address space that one macro writes throughout the unit prints by
   that macro, as clang's `MacroQualifiedType` does (`check_driver_space_macros`):
   `'AS1 int const *'`, `'ASN(3) int *'`, and the outermost of nested macros.

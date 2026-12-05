@@ -30,14 +30,14 @@
 // In an undeclared name's report's detail beside its keyword's index + 1 (check_typo_suggestion): the name starts a
 // statement, whose suggestion clang's parser takes and reads the statement again with (check_driver_typo_edits).
 #define CHECK_TYPO_STATEMENT 0x100u
-// Beside it instead: the name is a parameter's unknown type name (check_typo_parameter), which the parser read as `int`
-// and clang's corrects to a type, its error "unknown type name" (check_driver_typo_errors).
+// An unknown type name that recovery read as `int` and clang corrects to a type (check_driver_typo_errors).
 #define CHECK_TYPO_PARAMETER 0x200u
 // A suggestion without a source declaration (#2250): subject is a predeclared typedef's index + 1, or a builtin's
 // first use token + 1. The driver reads the corrected name again; neither manufactures a binding event.
 #define CHECK_TYPO_PREDEFINED 0x400u
 #define CHECK_TYPO_BUILTIN 0x800u
-#define CHECK_TYPO_ATTRIBUTE_TYPE 0x1000u
+// Render the corrected type spelling as a source replacement.
+#define CHECK_TYPO_TYPE_FIXIT 0x1000u
 
 typedef enum CheckTypoMode
 {
@@ -1129,12 +1129,12 @@ static bool check_typo_initializer_may_correct(CheckInputReader* reader, uint32_
     return possible;
 }
 
-// A parameter's type at `token` that a recovery view reads as `int` (check_prefix_make), whose spelling `name` named no
-// type (#1447): clang's parser corrects it to a typedef's name or a type's keyword visible there (ParseImplicitInt's
-// DiagnoseUnknownTypeName) and reads the parameter with it. The walk's scope is the declarations so far, as for a
+// A type specifier at `token` that a recovery view reads as `int`, whose spelling `name` named no type (#1447). Clang
+// corrects it to a typedef name or type keyword visible there (DiagnoseUnknownTypeName) and reads the declaration
+// with it. The walk's scope is the declarations so far, as for a
 // declarator's constant, and the search counts toward the limit with the walk's values. A suggestion is listed in
 // CheckInput.parameter_typo_tokens, in the search's own room.
-static void check_typo_parameter(CheckInputReader* reader, uint32_t token, uint32_t name, bool attribute)
+static void check_typo_parameter(CheckInputReader* reader, uint32_t token, uint32_t name, bool fixit)
 {
     if (!reader->typo_disabled && check_typo_ready(reader) &&
         reader->typo->walk_searches + check_typo_prior_searches(reader->parser, token) < BUSTER_CHECK_TYPO_LIMIT &&
@@ -1155,7 +1155,7 @@ static void check_typo_parameter(CheckInputReader* reader, uint32_t token, uint3
             typo->parameter_tokens[at] = token;
             check_typo_suggestion(reader, token, &typo->parameter_details[at], &typo->parameter_types[at]);
             typo->parameter_details[at] = (typo->parameter_details[at] & ~CHECK_TYPO_STATEMENT) | CHECK_TYPO_PARAMETER;
-            typo->parameter_details[at] |= attribute ? CHECK_TYPO_ATTRIBUTE_TYPE : 0;
+            typo->parameter_details[at] |= fixit ? CHECK_TYPO_TYPE_FIXIT : 0;
             input->parameter_typo_count = at + 1;
         }
     }

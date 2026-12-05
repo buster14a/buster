@@ -5455,6 +5455,13 @@ static int c_direct_test_flags_unsigned(unsigned long value, int last)
     return 0;
 }
 
+static int c_direct_test_flags_wide(__int128 value, int last)
+{
+    const long low = (long)value;
+    c_direct_test_flags_seen = (CDirectTestFlagsSeen){ .bits = (uint64_t)low, .last = value == (__int128)low ? last : -1 };
+    return 0;
+}
+
 static int c_direct_test_flags_double(double value, int last)
 {
     uint64_t bits = 0;
@@ -5478,7 +5485,7 @@ typedef int (*CDirectTestFlags)(uintptr_t callee, long x, double d, int a, int b
 // parameters' types (#3659). Every conversion that sets the flags materializes it first: an integer's, a 128-bit
 // integer's and a floating value's to _Bool, an unsigned long's to double and a double's to unsigned long, and a
 // bit-field's extraction; the comparison of two ints or of two doubles, the last of eight arguments on the stack.
-// A conversion to __int128 does too, but the direct path passes an __int128 argument wrongly, and isn't run here.
+// The conversion of a signed long to a two-register __int128 argument preserves the flags and the high half.
 static bool c_direct_test_flags_arguments(const char* obj_path)
 {
     static const char source[] =
@@ -5495,6 +5502,7 @@ static bool c_direct_test_flags_arguments(const char* obj_path)
         "int t_bits(int (*f)(long, int), long x, double d, int a, int b) { struct Bits s = { 0, 0 }; s.v = (int)x; return f(s.v, a < b); }\n"
         "int t_bits_bool(int (*f)(_Bool, int), long x, double d, int a, int b) { struct Bits s = { 0, 0 }; s.u = (unsigned)x; return f(s.u, a != b); }\n"
         "int t_double_cmp(int (*f)(_Bool, int), long x, double d, int a, int b) { int i = (int)x; return f(i, d < a); }\n"
+        "int t_wide_arg(int (*f)(__int128, int), long x, double d, int a, int b) { return f(x, a < b); }\n"
         "int t_stack(int (*f)(_Bool, _Bool, _Bool, _Bool, _Bool, _Bool, _Bool, int), long x, double d, int a, int b)\n"
         "{\n"
         "    int i = (int)x;\n"
@@ -5504,7 +5512,7 @@ static bool c_direct_test_flags_arguments(const char* obj_path)
 #if !__has_feature(memory_sanitizer)
     static const char* const names[] = {
         "t_int", "t_not", "t_long", "t_char", "t_i128", "t_double", "t_float", "t_to_double", "t_to_unsigned", "t_bits", "t_bits_bool",
-        "t_double_cmp", "t_stack",
+        "t_double_cmp", "t_stack", "t_wide_arg",
     };
     enum { count = sizeof(names) / sizeof(names[0]) };
     void* mappings[count] = { 0 };
@@ -5549,6 +5557,7 @@ static bool c_direct_test_flags_arguments(const char* obj_path)
             { (uintptr_t)c_direct_test_flags_bool, bits.u != 0, a != b },
             { (uintptr_t)c_direct_test_flags_bool, i != 0, d < a },
             { (uintptr_t)c_direct_test_flags_stack, (uint64_t)(i != 0) * 0x79u | (uint64_t)(i + 1 != 0) << 1 | (uint64_t)(i - 1 != 0) << 2, a < b },
+            { (uintptr_t)c_direct_test_flags_wide, (uint64_t)x, a < b },
         };
         for (uint32_t f = 0; ok && f < (uint32_t)count; f += 1)
         {
@@ -6735,14 +6744,14 @@ static bool c_direct_test_strictness(const char* obj_path)
     }
     uint32_t accepted[2] = { 0, 0 };
     uint32_t refused[2] = { 0, 0 };
-    bool qualified = false;
+    uint32_t executed = 0;
     for (uint32_t i = 0; i < count; i += 1)
     {
         const char* name = strrchr(files[i], '/');
         name = name != NULL ? name + 1 : files[i];
         const bool refuse = strncmp(name, "refuse-", 7) == 0;
         const bool valid = strcmp(name, "valid.c") == 0 || strncmp(name, "valid-", 6) == 0;
-        const bool execute = strcmp(name, "valid-qualified-members.c") == 0;
+        const bool execute = strcmp(name, "valid-qualified-members.c") == 0 || strcmp(name, "valid-wide-comparisons.c") == 0;
         const uint32_t suite = (uint32_t)(strncmp(files[i], roots[0], strlen(roots[0])) != 0);
         uint64_t length = 0;
         char* source = c_direct_differential_read(files[i], &length);
@@ -6769,7 +6778,7 @@ static bool c_direct_test_strictness(const char* obj_path)
 #endif
         accepted[suite] += (uint32_t)(matched && valid);
         refused[suite] += (uint32_t)(matched && refuse);
-        qualified |= matched && execute;
+        executed += (uint32_t)(matched && execute);
         if (!matched)
         {
             fprintf(stderr, "test-direct: strictness fixture %s\n", files[i]);
@@ -6780,7 +6789,7 @@ static bool c_direct_test_strictness(const char* obj_path)
         free(files[i]);
     }
     free(files);
-    return ok && accepted[0] != 0 && accepted[1] != 0 && refused[0] != 0 && refused[1] != 0 && qualified;
+    return ok && accepted[0] != 0 && accepted[1] != 0 && refused[0] != 0 && refused[1] != 0 && executed == 2u;
 }
 
 // A #line's or a line marker's text, and the __LINE__ values its constants take, or none where the unit leaves.

@@ -321,6 +321,7 @@ enum
     CHECK_WARNING_ID_MISSING_VARIABLE_DECLARATIONS,
     CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES,
     CHECK_WARNING_ID_ENUM_FORWARD_REFERENCE,
+    CHECK_WARNING_ID_ASSUME_ALIGNED_LIMIT,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -715,6 +716,7 @@ typedef enum CheckWarningEventKind
     CHECK_WARNING_EVENT_INITIALIZER_POINTER,
     CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES,
     CHECK_WARNING_EVENT_ENUM_FORWARD_REFERENCE,
+    CHECK_WARNING_EVENT_ASSUME_ALIGNED_LIMIT,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 
@@ -803,7 +805,7 @@ typedef enum CheckWarningNoteKind
     CHECK_WARNING_NOTE_DECLARED_HERE,
     // "declared here", without an entity name, for an array parameter's original declaration (#1394).
     CHECK_WARNING_NOTE_PARAMETER_DECLARED_HERE,
-    // "from 'diagnose_if' attribute on 'f':" (#1447), payload.name the function's name.
+    // "from 'diagnose_if' attribute on 'f':" (#1447), payload.name the function and payload.token/data the condition's half-open range.
     CHECK_WARNING_NOTE_DIAGNOSE_IF,
     // "attribute 'packed' here" (#1447, CHECK_WARNING_EVENT_ODR_ATTRIBUTE's), payload.name the attribute's name.
     CHECK_WARNING_NOTE_ATTRIBUTE_HERE,

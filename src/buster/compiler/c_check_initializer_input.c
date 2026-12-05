@@ -292,6 +292,8 @@ struct CheckInitDiagnostic
     uint32_t failed_declaration;
     uint32_t token;
     uint32_t completion;
+    uint32_t expression_begin;
+    uint32_t expression_end;
     uint32_t warning_count;
     uint32_t warning_token;
 };
@@ -307,8 +309,65 @@ static bool check_init_diagnostic_append(CheckInitDiagnostic* result, CheckInitF
     {
         result->status = CHECK_INIT_RESOURCE;
         result->token = failure->token;
+        result->expression_begin = 0;
+        result->expression_end = 0;
     }
     return room;
+}
+
+// A raw brace list is not a constant. Clang's culprit is the list itself, or its sole child when that
+// child is another list or a designated expression. The children span disjoint token ranges.
+static CheckInputTokenRange check_init_raw_list_range(const Parser* parser, uint32_t begin, uint32_t end)
+{
+    CheckInputTokenRange range = { .first = begin, .end = end };
+    bool descending = true;
+    while (descending && range.first + 2 < range.end)
+    {
+        const uint32_t child = range.first + 1;
+        const uint32_t last = range.end - 1;
+        const uint8_t kind = parser->tokens.kinds[child];
+        const bool list = kind == PARSE_KIND_L_BRACE;
+        const bool designated = kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_PERIOD ||
+                                check_init_old_style_designator(parser, child, last);
+        const uint32_t after = list ? parser->tree.parents[child] + 1 :
+                               designated ? check_init_expression_end(parser, child, last) : child;
+        const bool sole = after > child && after <= last &&
+                          (after == last || (after + 1 == last && parser->tokens.kinds[after] == PARSE_KIND_COMMA));
+        if (sole && (list || designated))
+        {
+            range = (CheckInputTokenRange){ .first = child, .end = after };
+        }
+        descending = sole && list;
+    }
+    return range;
+}
+
+// The last postorder node in an unconverted scalar initializer is its value.
+static uint32_t check_init_raw_value_node(const CheckInput* input, uint32_t begin, uint32_t end, uint32_t count)
+{
+    __m512i largest = _mm512_setzero_si512();
+    const __m512i limit = _mm512_set1_epi32((int)count);
+    for (uint32_t first = begin; first < end; first += 16)
+    {
+        const __mmask16 live = (__mmask16)_bzhi_u32(UINT16_MAX, end - first);
+        const __m512i nodes = _mm512_maskz_loadu_epi32(live, input->token_nodes + first);
+        const __mmask16 present = _mm512_mask_cmplt_epu32_mask(live, nodes, limit);
+        const __m512i numbered = _mm512_add_epi32(nodes, _mm512_set1_epi32(1));
+        largest = _mm512_mask_max_epu32(largest, present, largest, numbered);
+    }
+    return _mm512_reduce_max_epu32(largest) - 1;
+}
+
+// Parentheses around the expression are transparent to the constant-initializer constraint.
+static CheckInputTokenRange check_init_raw_value_range(const Parser* parser, uint32_t begin, uint32_t end)
+{
+    while (begin + 2 < end && parser->tree.roles[begin] == PARSE_ROLE_OPEN_GROUP && parser->tree.parents[begin] == end - 1 &&
+           parser->tokens.kinds[begin + 1] != PARSE_KIND_L_BRACE)
+    {
+        begin += 1;
+        end -= 1;
+    }
+    return (CheckInputTokenRange){ .first = begin, .end = end };
 }
 
 // A compound literal must be diagnosed before an enclosing initializer can decide whether its source exists.
@@ -838,6 +897,8 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
         const uint32_t initialize = check_sparse_get(input->initializer_nodes, declaration);
         const bool placed = begin < end && end <= cutoff && end <= check_input_diagnostic_limit(input, begin) && type_is_valid(types, input->declared_types[declaration]);
         const bool static_storage = placed && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) != 0;
+        const bool member_bound = placed && input->invalid_declarations != NULL &&
+                                  (input->invalid_declarations[declaration] & BUSTER_CHECK_INVALID_MEMBER_INITIALIZER) != 0;
         bool eligible = placed && (initialize >= stream->count || complete[initialize]);
         bool empty_compound = false;
         bool poisoned = false;
@@ -924,6 +985,8 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
                 result->failed_declaration = declaration;
                 result->token = begin;
                 result->completion = end;
+                result->expression_begin = 0;
+                result->expression_end = 0;
             }
         }
         if (valid && placed && !eligible && !poisoned && initialize < stream->count && stream->diagnostics[initialize] == CHECK_DIAG_INCOMPATIBLE &&
@@ -934,6 +997,8 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
             result->recovered_type = 0;
             result->token = begin;
             result->completion = end;
+            result->expression_begin = 0;
+            result->expression_end = 0;
         }
         if (valid && placed && !eligible && !poisoned && initialize < stream->count && stream->diagnostics[initialize] == CHECK_DIAG_INCOMPATIBLE &&
             check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) != 0 &&
@@ -957,7 +1022,48 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
                              check_init_recoverable_conversion(types, stream, input->declared_types[declaration], input->graph.operand0[initialize]);
         bool invalid_variable = variable && (!placed || poisoned || (!eligible && !relaxed));
         bool initialized = false;
-        if (eligible)
+        if (eligible && member_bound)
+        {
+            const bool block_extern = (input->invalid_declarations[declaration] & BUSTER_CHECK_INVALID_MEMBER_INITIALIZER_EXTERN) ==
+                                      BUSTER_CHECK_INVALID_MEMBER_INITIALIZER_EXTERN;
+            const bool braced = parser->tokens.kinds[begin] == PARSE_KIND_L_BRACE;
+            const bool scalar_value = static_storage && !braced && !block_extern;
+            const CheckInputTokenRange source = scalar_value ? check_init_raw_value_range(parser, begin, end) : (CheckInputTokenRange){ 0 };
+            const uint32_t raw_value = scalar_value ? check_init_raw_value_node(input, source.first, source.end, stream->count) : BUSTER_CHECK_NONE;
+            const CheckValue value = raw_value < stream->count ? check_stream_value(stream, raw_value) : (CheckValue){ 0 };
+            const uint8_t kind = check_action_kind(types, type_conversion_operand(types, value.type));
+            const bool read = value.category == CHECK_LVALUE && !type_kind_is_array(kind) && kind != BUSTER_TYPE_KIND_FUNCTION;
+            const bool nonconstant = braced || (raw_value < stream->count && (read || !check_value_static_initializer(&value, false)));
+            if (block_extern || (static_storage && nonconstant))
+            {
+                const CheckInputTokenRange range = braced && !block_extern ? check_init_raw_list_range(parser, begin, end) : source;
+                const uint32_t token = block_extern ? declaration : braced ? range.first :
+                                       check_init_culprit_at(&input->graph, stream, types, parser, raw_value, source.first, 0);
+                const CheckInitFailure failure = {
+                    .status = block_extern ? CHECK_INIT_BLOCK_EXTERN : CHECK_INIT_NON_CONSTANT,
+                    .failed_declaration = declaration,
+                    .token = token,
+                    .completion = end,
+                    .expression_begin = range.first,
+                    .expression_end = range.end,
+                };
+                valid = check_init_diagnostic_append(result, failures, failure_capacity, &failure);
+                if (valid && token < result->token)
+                {
+                    result->status = failure.status;
+                    result->failed_type = 0;
+                    result->recovered_type = 0;
+                    result->failed_source = 0;
+                    result->failed_offset = 0;
+                    result->failed_declaration = declaration;
+                    result->token = token;
+                    result->completion = end;
+                    result->expression_begin = range.first;
+                    result->expression_end = range.end;
+                }
+            }
+        }
+        else if (eligible)
         {
             CheckInitializer plan = { 0 };
             const uint32_t failure_start = result->failure_count;
@@ -1007,6 +1113,8 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
                 result->failed_declaration = first->failed_declaration;
                 result->token = first->token;
                 result->completion = first->completion;
+                result->expression_begin = first->expression_begin;
+                result->expression_end = first->expression_end;
             }
             const bool retained = !accepted || check_init_object_retain(&objects, input, stream, parser, types, declaration, &plan, true, output, scratch);
             if (plan.warning_count != 0)
@@ -1019,6 +1127,8 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
                 valid = false;
                 result->status = CHECK_INIT_RESOURCE;
                 result->token = retained ? plan.failed_token : begin;
+                result->expression_begin = 0;
+                result->expression_end = 0;
             }
             else if (!accepted && plan.status != CHECK_INIT_CHECK_FAILED && plan.failed_token < result->token)
             {
@@ -1030,6 +1140,8 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
                 result->failed_declaration = declaration;
                 result->token = plan.failed_token;
                 result->completion = end;
+                result->expression_begin = 0;
+                result->expression_end = 0;
             }
             const bool conversion_kept = plan.failed_source != 0 && plan.failed_token < input->token_count && failed_tokens[plan.failed_token] != 0;
             if (valid && !accepted && plan.status != CHECK_INIT_CHECK_FAILED && !conversion_kept)

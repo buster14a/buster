@@ -397,6 +397,7 @@ struct TapeFront
     FrontSink paste;
     uint32_t* name_places;     // a lexer call's names: each one's start and end in the text, a pair
     uint32_t* number_places;   // and its numbers'
+    uint32_t* name_hashes;     // the names' hashes, in the same order (front_lex_core)
     uint32_t* word_tokens;     // the tokens of the names, in order,
     uint32_t* number_tokens;   // and of the numbers
     uint32_t word_capacity;    // the tokens a call may add that the lists have room for
@@ -505,6 +506,9 @@ struct TapeFront
     uint32_t directory_count;
     uint32_t angled_first;
     bool any_once;             // some file has #pragma once: a new file is identified by its device and inode
+    uint32_t* once_infos;      // the files with #pragma once, by their infos' indices
+    uint32_t once_count;
+    uint32_t once_capacity;
 
     FrontConditional conditionals[BUSTER_FRONT_CONDITIONALS];
     uint32_t conditional_count;
@@ -538,6 +542,8 @@ struct TapeFront
     uint32_t source_last_line;
     uint16_t source_last_file;
     uint16_t source_segment_file; // the file the raw segment's tokens came from
+    uint16_t* source_file_slots;  // newest file index plus one by exact name, once #line needs a larger table
+    uint32_t source_slot_count;
 #endif
 };
 
@@ -1677,9 +1683,6 @@ static inline bool front_ident_rest_same(const uint8_t* q, uint32_t length, cons
     return length <= BUSTER_FRONT_IDENT_INLINE && _mm512_mask_cmpneq_epi8_mask(rest, _mm512_maskz_loadu_epi8(rest, q + 16), _mm512_maskz_loadu_epi8(rest, slot_text + 16)) == 0;
 }
 
-// How many names before its lookup a name's hash is made and its pair of slots fetched (front_lex_core).
-#define BUSTER_FRONT_NAMES_AHEAD 8u
-
 // The hash of the lexer's `k`th name, as tape_intern_slot makes it.
 static inline uint32_t front_name_hash(const uint8_t* text, const uint32_t* names, uint32_t k)
 {
@@ -2038,8 +2041,9 @@ static bool front_words_reserve(TapeFront* F, uint32_t tokens)
         F->name_places = (uint32_t*)front_heap(F, (capacity * 2u + 128u) * 4u, 64);
         F->number_places = (uint32_t*)front_heap(F, (capacity * 2u + 128u) * 4u, 64);
         F->word_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
+        F->name_hashes = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
         F->number_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
-        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
+        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->name_hashes != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
         F->word_capacity = ok ? (uint32_t)capacity : 0;
     }
     return ok;
@@ -2116,15 +2120,18 @@ struct FrontRun
     uint32_t record_count;
     uint32_t name_count;    // places in F->name_places
     uint32_t number_count;  // places in F->number_places
+    uint64_t line_comment;  // FrontCarry's: a line comment is open at the block's start
+    uint32_t end;           // the text's end, which a plain block doesn't reach
 };
 
-// Plain blocks from `run->at`, as many as follow each other until the sink has `budget` tokens: no comment open at the
-// block's start (the caller's to know), no `/`, no event, no digraph, no number that is more than its word, no pairs of
-// punctuators that overlap. Such a block is words, punctuators and white space alone, as most of the RAD Debugger's are
-// (its embedded files, Zydis's tables), and it takes far fewer steps than the general loop's: there the state of the
-// comments and the events went to the stack and back at every block, 334 instructions a block, 95 of them the stack's
-// (#3743). A function of its own, so that its loop has the registers. It stops at the first block that isn't plain,
-// which the caller takes the general way; the tokens and places it writes are the general loop's for the same blocks.
+// Plain blocks from `run->at`, as many as follow each other until the sink has `budget` tokens: no block comment open
+// at the block's start (the caller's to know) or in it, no event outside line comments, no digraph, no number that is
+// more than its word, no pairs of punctuators that overlap. Such a block is words, punctuators, white space and line
+// comments alone, as most of the RAD Debugger's are (its embedded files, Zydis's tables, code with `//` comments), and it
+// takes far fewer steps than the general loop's: there the state of the comments and the events went to the stack and
+// back at every block, 334 instructions a block, 95 of them the stack's (#3743). A function of its own, so that its loop
+// has the registers. It stops at the first block that isn't plain, which the caller takes the general way; the tokens
+// and places it writes are the general loop's for the same blocks.
 static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontSink* sink, FrontRun* run, uint32_t budget)
 {
     const uint8_t* const text = F->text;
@@ -2144,6 +2151,8 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     uint64_t letter_carry = run->letter;
     uint64_t fresh = run->fresh;
     uint32_t cover = run->cover;
+    uint64_t line_carry = run->line_comment;
+    const uint32_t end = run->end;
     bool plain = true;
     while (plain && count < budget)
     {
@@ -2152,14 +2161,40 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
         // use of its bytes waited on its line: 18% of the function's cycles in raddbg_main.c.)
         _mm_prefetch((const char*)(p + 1024), _MM_HINT_T0);
         const __m512i v = _mm512_loadu_si512(p);
+        const __m512i v1 = _mm512_loadu_si512(p + 1);
         const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
-        // (An event's code has bit 7, as a byte past ASCII has.)
-        plain = ((uint64_t)_mm512_movepi8_mask(_mm512_or_si512(code, v)) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'))) == 0;
+        // Line comments, as the general loop masks them: from each line's first `//` to its newline, and from the
+        // block's start where one is open. A `/*` or a `*/` outside them, a `/*` in one, a splice (a backslash with
+        // only white space before its newline, or one the block's end may hide) are the general loop's, and so is
+        // the text's end.
+        const uint64_t slash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
+        uint64_t line_comment = 0;
+        bool comments_plain = true;
+        if ((slash | line_carry) != 0)
+        {
+            const uint64_t next_slash = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('/'));
+            const uint64_t newlines = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+            const uint64_t line_starts = (slash & next_slash) | line_carry;
+            const uint64_t line_events = line_starts | newlines;
+            const uint64_t line_firsts = line_events & ~(line_events - ((newlines << 1) | 1u)) & line_starts;
+            line_comment = (newlines - line_firsts) & ~newlines;
+            const uint64_t blanks = _mm512_testn_epi8_mask(code, code) & ~newlines;
+            const uint64_t backslashes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) & line_comment;
+            unsigned long long landings = 0;
+            const unsigned char run_out = _addcarry_u64(0, backslashes << 1, blanks, &landings);
+            const uint64_t splices = (uint64_t)landings & ~blanks & newlines;
+            const uint64_t opens = slash & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('*'));
+            const uint64_t closes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')) & next_slash & ~line_comment;
+            // (Past the text's end are zeros, events that stop the loop, but a line comment would hide them.)
+            comments_plain = (opens | closes | splices | (backslashes >> 63) | run_out) == 0 && end - at > 64u;
+        }
+        // (An event's code has bit 7, as a byte past ASCII has; in a comment it is none.)
+        plain = comments_plain && ((uint64_t)_mm512_movepi8_mask(_mm512_or_si512(code, v)) & ~line_comment) == 0;
         if (plain)
         {
             // The words and the numbers' places first, written where they go now and taken back below if the block
             // isn't plain after all (the general way writes them again): the masks they need are done with early.
-            const uint64_t ident_all = _mm512_test_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER));
+            const uint64_t ident_all = _mm512_test_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER)) & ~line_comment;
             const uint64_t digit = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_DIGIT));
             const uint64_t before_ident = (ident_all << 1) | word;
             const uint64_t word_starts = ident_all & ~before_ident;
@@ -2171,8 +2206,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
             const uint32_t names_new = front_places_append32(name_out, (word_starts & ~digit) | (word_ends & ~number_ends), at);
             const uint32_t numbers_new = front_places_append32(number_out, number_starts | number_ends, at);
             // The punctuators: a byte's code is its kind alone; the tables give its kind with '=' after it and doubled.
-            const uint64_t punct_all = ~(ident_all | _mm512_testn_epi8_mask(code, code));
-            const __m512i v1 = _mm512_loadu_si512(p + 1);
+            const uint64_t punct_all = ~(ident_all | _mm512_testn_epi8_mask(code, code) | line_comment);
             const __m512i v2 = _mm512_loadu_si512(p + 2);
             const __m512i kind_assign = _mm512_permutexvar_epi8(code, table_assign);
             const __m512i kind_doubled = _mm512_permutexvar_epi8(code, table_doubled);
@@ -2201,7 +2235,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
             // after it, or a point before its first digit), pairs that overlap, a digraph (front_digraph's test at a
             // ':' or a '%': a '<' before it, a '>' after it, a ':' after a '%'; with no call, which would put every
             // vector register on the stack).
-            const uint64_t letter = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER));
+            const uint64_t letter = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER)) & ~line_comment;
             const uint64_t sign = punct_all & (minus | _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PLUS)));
             const uint64_t next_digit = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v1, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
             const uint64_t number_more = (number_ends & (dot | (sign & ((letter << 1) | letter_carry)))) | (dot & next_digit);
@@ -2229,12 +2263,13 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                 // is here, but the next block's may be its line's first token).
                 const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
                 unsigned long long fresh_sum = 0;
-                const uint64_t fresh_out = _addcarry_u64((unsigned char)fresh, _mm512_testn_epi8_mask(code, code) & ~line_ends, line_ends << 1, &fresh_sum);
+                const uint64_t fresh_out = _addcarry_u64((unsigned char)fresh, (_mm512_testn_epi8_mask(code, code) | line_comment) & ~line_ends, line_ends << 1, &fresh_sum);
                 word = ident_all >> 63;
                 number = number_carry;
                 letter_carry = letter >> 63;
                 cover = (uint32_t)((pairs >> 63) | ((triples >> 62) & 1u)) + (uint32_t)(triples >> 63);
                 fresh = fresh_out | (line_ends >> 63);
+                line_carry = line_comment >> 63;
                 at += 64;
             }
         }
@@ -2249,6 +2284,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     run->letter = letter_carry;
     run->fresh = fresh;
     run->cover = cover;
+    run->line_comment = line_carry;
 }
 
 #define BUSTER_FRONT_MARK_NAME BUSTER_FRONT_CODE_LETTER   // a name's token before its lookup
@@ -2298,12 +2334,16 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     BUSTER_FRONT_COUNT(line_mode ? 16 : 15, 1);
     while (running)
     {
-        if (!line_mode && count < budget && !F->bailed && (carry.in_comment | carry.comment_off | carry.comment_edge | carry.line_comment) == 0)
+        if (!line_mode && count < budget && !F->bailed && (carry.in_comment | carry.comment_off | carry.comment_edge) == 0)
         {
-            // A run of plain blocks from here, if this one is (the test front_lex_plain starts with, as cheap as a call).
+            // A run of plain blocks from here, if this one may be: no event before its first `/`, which may start a
+            // line comment, and no `/*` (front_lex_plain's own test is the whole one; a call it returns from at once
+            // costs some 250 instructions: one for each `/*` of sqlite3.c's comments, 10,500, cost it 1.3%).
             const __m512i v = _mm512_loadu_si512(p);
             const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
-            if (((uint64_t)_mm512_movepi8_mask(_mm512_or_si512(code, v)) | _mm512_cmpeq_epi8_mask(v, byte_slash)) == 0)
+            const uint64_t events = (uint64_t)_mm512_movepi8_mask(_mm512_or_si512(code, v));
+            const uint64_t slashes = _mm512_cmpeq_epi8_mask(v, byte_slash);
+            if ((events & _blsmsk_u64(slashes)) == 0 && (slashes == 0 || _mm512_mask_cmpeq_epi8_mask(slashes, _mm512_loadu_si512(p + 1), byte_star) == 0))
             {
                 FrontRun run = {
                     .word = carry.word,
@@ -2316,6 +2356,8 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                     .record_count = record_count,
                     .name_count = name_count,
                     .number_count = number_count,
+                    .line_comment = carry.line_comment,
+                    .end = (uint32_t)(end - text),
                 };
                 front_lex_plain(F, sink, &run, budget);
                 if (run.at != (uint32_t)(p - text))
@@ -2332,6 +2374,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                 carry.letter = run.letter;
                 carry.fresh = run.fresh;
                 carry.cover = run.cover;
+                carry.line_comment = run.line_comment;
             }
         }
         if (count >= budget || F->bailed)
@@ -2695,16 +2738,17 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         const TapeSlot* slots = idents->slots;
         const uint8_t* const name_bytes = idents->bytes;
         uint32_t slot_mask = idents->mask;
-        // Each name's hash is made BUSTER_FRONT_NAMES_AHEAD names before its lookup, and its pair of slots fetched
-        // then: a unit of headers has a table past the second-level cache (2 MB and 4 MB in the RAD Debugger's), and a
-        // lookup's line, at a hashed place, waited on the third-level cache (#3743). A hash is kept whole: the table may
-        // grow in the loop, and the lookup masks it with the mask it has then.
-        uint32_t ahead[BUSTER_FRONT_NAMES_AHEAD];
-        const uint32_t primed = name_tokens < BUSTER_FRONT_NAMES_AHEAD ? name_tokens : BUSTER_FRONT_NAMES_AHEAD;
-        for (uint32_t k = 0; k < primed; k += 1)
+        // Every name's hash first, and its pair of slots fetched, for all the call's names (some 800), then the
+        // lookups: a unit of headers has a table past the second-level cache (2 MB and 4 MB in the RAD Debugger's),
+        // and a lookup's line, at a hashed place, waited on the third-level cache or the memory (#3743). A pass of
+        // fetches alone keeps as many of them in flight as the core takes. A hash is kept whole: the table may grow in
+        // the loop, and the lookup masks it with the mask it has then.
+        uint32_t* const hashes = F->name_hashes;
+        for (uint32_t k = 0; k < name_tokens; k += 1)
         {
-            ahead[k] = front_name_hash(text, names, k);
-            _mm_prefetch((const char*)(slots + (ahead[k] & slot_mask & ~1u)), _MM_HINT_T0);
+            const uint32_t hash = front_name_hash(text, names, k);
+            hashes[k] = hash;
+            _mm_prefetch((const char*)(slots + (hash & slot_mask & ~1u)), _MM_HINT_T0);
         }
         for (uint32_t k = 0; k < name_tokens; k += 1)
         {
@@ -2712,13 +2756,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
             const uint32_t index = word_tokens[k];
             const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
-            const uint32_t hash = ahead[k % BUSTER_FRONT_NAMES_AHEAD];
-            if (k + BUSTER_FRONT_NAMES_AHEAD < name_tokens)
-            {
-                const uint32_t later = front_name_hash(text, names, k + BUSTER_FRONT_NAMES_AHEAD);
-                ahead[k % BUSTER_FRONT_NAMES_AHEAD] = later;
-                _mm_prefetch((const char*)(slots + (later & slot_mask & ~1u)), _MM_HINT_T0);
-            }
+            const uint32_t hash = hashes[k];
             // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
@@ -7001,6 +7039,11 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     const bool push = strcmp(first, "push_macro") == 0;
     if (strcmp(first, "once") == 0 && n == 1)
     {
+        if (F->infos[file->info].once == 0 && front_reserve(F, &F->once_infos, &F->once_capacity, F->once_count, (uint64_t)F->once_count + 1u, sizeof(uint32_t), 0))
+        {
+            F->once_infos[F->once_count] = file->info;
+            F->once_count += 1;
+        }
         F->infos[file->info].once = 1;
         F->any_once = true;
     }
@@ -8031,10 +8074,13 @@ static bool front_once_seen(TapeFront* F, uint32_t info_index)
                 info->identified = 1;
             }
         }
-        for (uint32_t i = 0; info->identified != 0 && i < F->info_count && !seen; i += 1)
+        // (The files with #pragma once alone: all the unit's files at each #include were a loop of 7% of
+        // front_segment's cycles in raddbg_main.c, #3743.)
+        for (uint32_t j = 0; info->identified != 0 && j < F->once_count && !seen; j += 1)
         {
+            const uint32_t i = F->once_infos[j];
             FrontFileInfo* const other = F->infos + i;
-            if (other->once != 0 && i != info_index)
+            if (i != info_index)
             {
                 if (other->identified == 0)
                 {
@@ -8217,34 +8263,71 @@ static void front_file_end(TapeFront* F)
 // one compress. A segment's resolution then copies the lines of the tokens it copies and gives an expansion's tokens
 // the line of the name that was expanded.
 
-// A name's place among the tape's files, made where it is new. A #line's name is met again and again (a generated
-// parser names its grammar and itself in turn), so it is looked for first, from the newest; a file's own is new.
+// The newest file of this name, or an empty slot. A physical file always gets a new row, even when #line already
+// named it; keeping the latest index reproduces the backward search when a later #line names that file again.
+static uint16_t* front_source_slot(const Tape* tape, uint16_t* slots, uint32_t count, const uint8_t* name, uint32_t length)
+{
+    uint32_t at = front_path_hash(name, length) & (count - 1u);
+    while (slots[at] != 0)
+    {
+        const TapeSourceFile* const file = tape->files + (slots[at] - 1u);
+        if (file->length == length && memcmp(tape->file_names + file->name, name, length) == 0) { break; }
+        at = (at + 1u) & (count - 1u);
+    }
+    return slots + at;
+}
+
+// A debug build with enough files to need an index. The slots stay at most half full. Replaying the rows in
+// insertion order also handles a physical and a presumed file with the same spelling.
+static bool front_source_grow_slots(TapeFront* F)
+{
+    Tape* const tape = F->tape;
+    const uint32_t count = 1u << (32u - (uint32_t)__builtin_clz(2u * tape->file_count + 1u));
+    uint16_t* const slots = (uint16_t*)front_heap(F, (uint64_t)count * sizeof(*slots), 64);
+    if (slots == NULL) { return false; }
+    for (uint32_t i = 0; i < tape->file_count; i += 1)
+    {
+        const TapeSourceFile* const file = tape->files + i;
+        *front_source_slot(tape, slots, count, tape->file_names + file->name, file->length) = (uint16_t)(i + 1u);
+    }
+    F->source_file_slots = slots;
+    F->source_slot_count = count;
+    return true;
+}
+
+// A name's place among the tape's files. A small generated parser often alternates just its own name and its
+// grammar's; the backward search also leaves units without named #line directives free of any index upkeep.
 static uint32_t front_source_file(TapeFront* F, const uint8_t* name, uint32_t length, bool system, bool search)
 {
     Tape* const tape = F->tape;
-    uint32_t index = UINT32_MAX;
-    for (uint32_t i = search ? tape->file_count : 0; i != 0 && index == UINT32_MAX; i -= 1)
+    uint16_t* slot = NULL;
+    if (F->source_file_slots != NULL || (search && tape->file_count >= 16u))
     {
-        const TapeSourceFile* const file = tape->files + (i - 1u);
-        index = file->length == length && memcmp(tape->file_names + file->name, name, length) == 0 ? i - 1u : index;
+        if ((tape->file_count + 1u) * 2u > F->source_slot_count && !front_source_grow_slots(F)) { return 0; }
+        slot = front_source_slot(tape, F->source_file_slots, F->source_slot_count, name, length);
+        if (search && *slot != 0) { return *slot - 1u; }
     }
-    if (index == UINT32_MAX)
+    else if (search)
     {
-        if (tape->file_count + 1u >= tape->file_capacity || (uint64_t)tape->file_names_used + length + 1u > tape->file_names_capacity || length == 0)
+        for (uint32_t i = tape->file_count; i != 0; i -= 1)
         {
-            front_bail(F, "more source files than the debug information's tables hold, or one without a name");
-            index = 0;
-        }
-        else
-        {
-            index = tape->file_count;
-            tape->files[index] = (TapeSourceFile){ .name = tape->file_names_used, .length = length, .system = (uint8_t)system };
-            memcpy(tape->file_names + tape->file_names_used, name, length);
-            tape->file_names[tape->file_names_used + length] = 0;
-            tape->file_names_used += length + 1u;
-            tape->file_count = index + 1u;
+            const TapeSourceFile* const file = tape->files + (i - 1u);
+            if (file->length == length && memcmp(tape->file_names + file->name, name, length) == 0) { return i - 1u; }
         }
     }
+    if (tape->file_count + 1u >= tape->file_capacity || (uint64_t)tape->file_names_used + length + 1u > tape->file_names_capacity || length == 0)
+    {
+        front_bail(F, "more source files than the debug information's tables hold, or one without a name");
+        return 0;
+    }
+    const uint32_t index = tape->file_count;
+    tape->files[index] = (TapeSourceFile){ .name = tape->file_names_used, .length = length, .system = (uint8_t)system };
+    memcpy(tape->file_names + tape->file_names_used, name, length);
+    tape->file_names[tape->file_names_used + length] = 0;
+    tape->file_names_used += length + 1u;
+    tape->file_count = index + 1u;
+    _Static_assert(BUSTER_TAPE_SOURCE_FILES_MAX <= UINT16_MAX + 1u, "every file row plus one fits a debug name slot");
+    if (slot != NULL) { *slot = (uint16_t)(index + 1u); }
     return index;
 }
 
@@ -9880,7 +9963,6 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
     {
         slots *= 2u;
     }
-    ok = ok && tape_idents_init(&tape->idents, arena, slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
     uint8_t* span = ok ? (uint8_t*)tape_arena_span(arena, BUSTER_FRONT_SPAN_BYTES + BUSTER_FRONT_HUGE) : NULL;
     ok = ok && span != NULL;
     TapeFront* F = NULL;
@@ -9913,6 +9995,11 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
     {
         (void)close(main_fd);
     }
+    // The identifier table's first slots are the heap's block after the state, in the huge page the state's first
+    // write took (tape_idents_init).
+    const uint32_t first_capacity = slots < BUSTER_TAPE_IDENT_SLOTS_MAX ? slots : BUSTER_TAPE_IDENT_SLOTS_MAX;
+    TapeSlot* const first_slots = ok ? (TapeSlot*)front_heap(F, (uint64_t)first_capacity * sizeof(TapeSlot), BUSTER_TAPE_PAGE) : NULL;
+    ok = ok && first_slots != NULL && tape_idents_init(&tape->idents, arena, first_capacity, first_slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
     if (ok)
     {
         front_tables(F);
@@ -9924,9 +10011,13 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
         F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
         F->names_used = 1;
         // The tables' first sizes, by the main file's: a unit of sqlite3.c's size fills them once, without a move.
+        // The tape's are two windows' (room for 49,152 tokens): the most it held was 46,958 in raddbg_main.c, 40,203
+        // in Lua's lvm.c and 19,137 in sqlite3.c, and room for four took 240 KB more of the heap's first huge page,
+        // which most of Lua's units filled to within 0.25 MB of its end before the identifier table's first slots
+        // came into it (#3743). A unit that holds more grows the tape (front_tape_grow).
         const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
         ok = F->includes != NULL && F->info_paths != NULL && front_sink_init(F, &F->raw, BUSTER_FRONT_SEGMENT_TOKENS * 2u, true) && front_sink_init(F, &F->line, 1024, false) && front_sink_init(F, &F->paste, 64, false) &&
-             front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 4u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
+             front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 2u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
              front_reserve(F, &F->macros, &F->macro_capacity, 0, scale + 512u, sizeof(FrontMacro), 0) && front_body_reserve(F, scale * 8u + 4096u) &&
              front_reserve(F, &F->macro_of, &F->macro_of_capacity, 0, slots, 4, 0) && front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, 4096, sizeof(FrontTok), 0) &&
              front_reserve(F, &F->obuf, &F->obuf_capacity, 0, 4096, sizeof(FrontTok), 0) && front_reserve(F, &F->contexts, &F->context_capacity, 0, 64, sizeof(FrontContext), 0) &&

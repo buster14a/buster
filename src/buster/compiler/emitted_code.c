@@ -138,6 +138,7 @@ struct EmittedCode
     // A Tier 0 body whose frame is the fixed shape alone (emitted_tier0_frame_direct): it has no frame events, and its
     // unwind descriptor is made from its Tier0Code at its final offsets (unwind_tier0_frame_tails), once it is encoded.
     bool frame_direct;
+    bool swift_error_return;
     // The producer's failure (Tier 0's Tier0Error, which the emission reports; 0 for none) and its node.
     uint32_t error;
     uint32_t node;
@@ -208,6 +209,54 @@ typedef enum EmittedSame
 static __attribute__((unused)) EmittedSame emitted_unwind_same(const UnwindFunction* a, const UnwindFunction* b, Arena* scratch);
 static __attribute__((unused)) EmittedVerdict emitted_verify_frames(const EmittedCode* code, Arena* scratch);
 
+// Expand the verified pointer frame's rows over the two Swift frame slots. The ordinary save of rbp stays valid
+// until the canonical copy is pushed. Move the row to that copy before the old slot is tagged. Each teardown leaves
+// the CFA 16 bytes higher than an ordinary one until the two slots are discarded. Expand backward in one pass so
+// even a function with many tail returns moves each row only once.
+static uint32_t emitted_tier0_swift_rows(const Tier0Code* code, EmissionFrameRow* rows, uint32_t count, bool error_code)
+{
+    const int32_t bytes = BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
+    const uint16_t rbp = emission_x86_registers[X86_REGISTER_RBP];
+    const int32_t initial_cfa = error_code ? 16 : 8;
+    const uint32_t total = count + 4 + code->tail_count;
+    uint32_t at = total;
+    for (uint32_t r = count; r != 0; r -= 1)
+    {
+        EmissionFrameRow row = rows[r - 1];
+        if (r >= 2 && row.kind == EMISSION_FRAME_RESTORE && row.reg == rbp)
+        {
+            const EmissionFrameRow previous = rows[r - 2];
+            if (previous.kind == EMISSION_FRAME_CFA && previous.reg == BUSTER_EMISSION_X86_RSP && previous.offset == row.offset)
+            {
+                rows[--at] = (EmissionFrameRow){ .offset = row.offset + 1, .value = initial_cfa, .kind = EMISSION_FRAME_CFA_OFFSET };
+            }
+        }
+        if (row.kind == EMISSION_FRAME_CFA && row.reg == BUSTER_EMISSION_X86_RSP)
+        {
+            row.value += bytes;
+        }
+        else if (row.kind == EMISSION_FRAME_OFFSET && row.offset > 3)
+        {
+            row.value -= bytes;
+        }
+        rows[--at] = row;
+    }
+    if (at != 3)
+    {
+        return UINT32_MAX;
+    }
+    uint32_t first = 0;
+    while (first + at < total && rows[first + at].offset <= 1)
+    {
+        rows[first] = rows[first + at];
+        first += 1;
+    }
+    rows[first] = (EmissionFrameRow){ .offset = 2, .value = initial_cfa + 16, .kind = EMISSION_FRAME_CFA_OFFSET };
+    rows[first + 1] = (EmissionFrameRow){ .offset = 3, .value = initial_cfa + 24, .kind = EMISSION_FRAME_CFA_OFFSET };
+    rows[first + 2] = (EmissionFrameRow){ .offset = 3, .value = -initial_cfa - 24, .reg = rbp, .kind = EMISSION_FRAME_OFFSET };
+    return total;
+}
+
 // How many registers a preserving function keeps for its caller past the callee-saved ones (#147): its general ones, and
 // the vector and mask ones of its preserve block, each with three rows (emitted_tier0_preserve_rows).
 static uint32_t emitted_tier0_preserved(const Tier0Code* code)
@@ -223,7 +272,7 @@ static uint32_t emitted_tier0_preserved(const Tier0Code* code)
 static uint64_t emitted_tier0_frame_room(const Tier0Code* code)
 {
     return 31 + 18 * (uint64_t)code->tail_count + (code->frame_eh_return ? 4 + 2 * (uint64_t)code->tail_count : 0) + 2 +
-           3 * (uint64_t)emitted_tier0_preserved(code) + (code->frame_interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 2 : 0);
+           3 * (uint64_t)emitted_tier0_preserved(code) + (code->frame_interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 2 : 0) + code->ocl_cfa_count;
 }
 
 // An interrupt service routine's frame with an error code (#147, Tier0Code.frame_interrupt), its `count` rows (room for
@@ -277,7 +326,7 @@ static uint32_t emitted_tier0_eh_rows(const Tier0Code* code, EmissionFrameRow* r
     const uint32_t pushes = (uint32_t)__builtin_popcount(code->frame_saved);
     const uint32_t prologue = 3 + pushes;
     // Record boundaries (emitted_from_tier0's rows are before branch sizing): rbp's push and mov, the pushes, rdx's and rax's.
-    const uint32_t boundary = 2 + pushes + 2;
+    const uint32_t boundary = (code->frame_swift_async ? 5 : 2) + pushes + 2;
     const int32_t rdx = -(int32_t)(16 + 8 * (pushes + 1));
     for (uint32_t r = count; r > prologue; r -= 1)
     {
@@ -288,7 +337,7 @@ static uint32_t emitted_tier0_eh_rows(const Tier0Code* code, EmissionFrameRow* r
     rows[prologue + 1] = (EmissionFrameRow){ .offset = boundary, .value = rdx - 8, .reg = 0, .kind = EMISSION_FRAME_OFFSET };
     count += 2;
     // The epilogue's release, its first record: its pops, rbp's and the ret follow.
-    const uint32_t released = code->count - (pushes + 1 + 1);
+    const uint32_t released = code->count - (pushes + 1 + 1 + code->frame_swift_async);
     count = emitted_insert_row(rows, count, (EmissionFrameRow){ .offset = released, .reg = 1, .kind = EMISSION_FRAME_RESTORE });
     count = emitted_insert_row(rows, count, (EmissionFrameRow){ .offset = released, .reg = 0, .kind = EMISSION_FRAME_RESTORE });
     for (uint32_t t = 0; t < code->tail_count; t += 1)
@@ -297,7 +346,7 @@ static uint32_t emitted_tier0_eh_rows(const Tier0Code* code, EmissionFrameRow* r
         if (emitted_handed(code->records, jump))
         {
             // rax's pop's end and rdx's: the jump less the mov, rbp's pop, the other pops and rdx's pop, then one more.
-            const uint32_t rdx_popped = jump - 1 - 1 - pushes;
+            const uint32_t rdx_popped = jump - 1 - 1 - pushes - code->frame_swift_async;
             count = emitted_insert_row(rows, count, (EmissionFrameRow){ .offset = rdx_popped - 1, .reg = 0, .kind = EMISSION_FRAME_RESTORE });
             count = emitted_insert_row(rows, count, (EmissionFrameRow){ .offset = rdx_popped, .reg = 1, .kind = EMISSION_FRAME_RESTORE });
         }
@@ -305,7 +354,7 @@ static uint32_t emitted_tier0_eh_rows(const Tier0Code* code, EmissionFrameRow* r
         {
             // A musttail call's (#148), whose release steps over their slots as the epilogue's does: its end, the jump
             // less rbp's pop and the other pops.
-            const uint32_t release_end = jump - 1 - pushes;
+            const uint32_t release_end = jump - 1 - pushes - code->frame_swift_async;
             count = emitted_insert_row(rows, count, (EmissionFrameRow){ .offset = release_end, .reg = 1, .kind = EMISSION_FRAME_RESTORE });
             count = emitted_insert_row(rows, count, (EmissionFrameRow){ .offset = release_end, .reg = 0, .kind = EMISSION_FRAME_RESTORE });
         }
@@ -337,7 +386,8 @@ static uint32_t emitted_tier0_preserve_rows(const Tier0Code* code, EmissionFrame
     // Record boundaries (emitted_from_tier0's rows are before branch sizing). The epilogue: the block's loads, the release,
     // the kept registers' pops, the callee-saved ones', rbp's and the ret (an interrupt service routine's iretq, after its
     // add over the error code where it has one).
-    const uint32_t release = code->count - 3 - pushes - kept - (code->frame_interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 1u : 0u);
+    const uint32_t pointer_records = code->frame_swift_async ? 5 : 2;
+    const uint32_t release = code->count - 3 - pushes - kept - code->frame_swift_async - (code->frame_interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 1u : 0u);
     // unwind_tier0_frame_tails accepted a closed pointer frame without tails. Its fixed prologue has rbp's three
     // rules and one per callee-saved push, all after entry and before the first preserved save. Its remaining rules
     // follow the last preserved restore. Move these two runs back to front, keeping ties within each in order.
@@ -351,7 +401,7 @@ static uint32_t emitted_tier0_preserve_rows(const Tier0Code* code, EmissionFrame
     for (uint32_t bits = preserved; bits != 0; bits &= bits - 1)
     {
         const uint16_t reg = emission_x86_registers[__builtin_ctz(bits)];
-        const uint32_t saved = 2 + pushes + pushed + 1;
+        const uint32_t saved = pointer_records + pushes + pushed + 1;
         const uint32_t popped = release + 1 + kept - pushed;
         const int32_t offset = -(int32_t)(16 + 8 * (pushes + pushed + 1));
         rows[pushed] = (EmissionFrameRow){ .reg = reg, .kind = EMISSION_FRAME_SAME_VALUE };
@@ -377,7 +427,7 @@ static uint32_t emitted_tier0_preserve_rows(const Tier0Code* code, EmissionFrame
         {
             reg = (uint16_t)(118 + k - vector_count);
         }
-        const uint32_t stored = 2 + pushes + kept + 1 + k + 1;
+        const uint32_t stored = pointer_records + pushes + kept + 1 + k + 1;
         const uint32_t loaded = release - moves + k + 1;
         rows[kept + k] = (EmissionFrameRow){ .reg = reg, .kind = EMISSION_FRAME_SAME_VALUE };
         saves[kept + k] = (EmissionFrameRow){ .offset = stored, .value = slot, .reg = reg, .kind = EMISSION_FRAME_OFFSET };
@@ -425,6 +475,34 @@ static uint32_t emitted_tier0_probe_rows(const Tier0Code* code, EmissionFrameRow
     return loop && count + 2 > room ? UINT32_MAX : result;
 }
 
+// Merge the CFA changes around AVX-512 OpenCL calls with the fixed and optional frame rows. Both streams are in
+// instruction order, including for functions with tail calls, so each row is moved at most once.
+static uint32_t emitted_tier0_ocl_rows(const Tier0Code* code, EmissionFrameRow* rows, uint32_t count, bool error_code)
+{
+    uint32_t ocl = code->ocl_cfa_count;
+    const uint32_t total = count + ocl;
+    for (uint32_t at = total; ocl != 0; at -= 1)
+    {
+        const uint32_t boundary = code->ocl_cfa_boundaries[ocl - 1];
+        if (count != 0 && rows[count - 1].offset > boundary)
+        {
+            rows[at - 1] = rows[--count];
+        }
+        else
+        {
+            ocl -= 1;
+            const uint8_t reg = (ocl & 1) != 0 ? X86_REGISTER_RBP : code->ocl_cfa_register;
+            rows[at - 1] = (EmissionFrameRow){
+                .offset = boundary,
+                .value = error_code ? 24 : 16,
+                .reg = emission_x86_registers[reg],
+                .kind = EMISSION_FRAME_CFA,
+            };
+        }
+    }
+    return total;
+}
+
 // Whether a Tier 0 body's unwind descriptor can be its frame's fixed shape at its final offsets, with no frame events
 // (EmittedCode.frame_direct): pushes, a reservation, a frame pointer and a realignment, each transition the end of its
 // prologue's or epilogue's record (unwind_tier0_frame_tails), and none of what emitted_from_tier0 adds rows to that
@@ -433,7 +511,7 @@ static uint32_t emitted_tier0_probe_rows(const Tier0Code* code, EmissionFrameRow
 // 0's frames are never open (Tier 1's are).
 static __attribute__((unused)) bool emitted_tier0_frame_direct(const Tier0Code* code)
 {
-    return !emitted_tier0_probe_loop(code) && emitted_tier0_preserved(code) == 0 && code->tail_count == 0;
+    return !emitted_tier0_probe_loop(code) && emitted_tier0_preserved(code) == 0 && code->tail_count == 0 && code->ocl_cfa_count == 0;
 }
 
 // Tier 0's code as the emission takes it: its records, columns, references and labels as they are; with `sources` its
@@ -445,6 +523,7 @@ static __attribute__((unused)) bool emitted_tier0_frame_direct(const Tier0Code* 
 static EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool sources, bool assembly, Arena* arena)
 {
     EmittedCode result = {
+        .swift_error_return = code->swift_error_return,
         .records = code->records,
         .count = code->count,
         .branches = code->branches,
@@ -473,7 +552,8 @@ static EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool s
     }
     if (code->error == TIER0_OK && frames)
     {
-        const uint64_t room = emitted_tier0_frame_room(code);
+        const uint64_t swift_rows = code->frame_swift_async ? 4 + (uint64_t)code->tail_count : 0;
+        const uint64_t room = emitted_tier0_frame_room(code) + swift_rows;
         EmissionFrameEvent* events = BUSTER_ARENA_PUSH_ARRAY(arena, EmissionFrameEvent, room);
         const uint64_t mark = arena->length;
         const uint64_t tail_room = code->tail_count != 0 ? unwind_tier0_tail_room(code) : 0;
@@ -500,11 +580,21 @@ static EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool s
         const uint32_t kept = emitted_tier0_preserved(code);
         result.frame_status = kept == 0 || count + 3 * (uint64_t)kept <= room ? result.frame_status : EMITTED_FRAME_UNDESCRIBED;
         count = kept != 0 && result.frame_status == EMITTED_FRAME_DESCRIBED ? emitted_tier0_preserve_rows(code, rows, count) : count;
-        // An interrupt service routine's with an error code (#147), whose CFA is 8 bytes further up, last.
+        // An interrupt service routine's with an error code (#147), whose CFA is 8 bytes further up.
         const bool error_code = code->frame_interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE;
         result.frame_status = !error_code || count + 2 <= room ? result.frame_status : EMITTED_FRAME_UNDESCRIBED;
         count = error_code && result.frame_status == EMITTED_FRAME_DESCRIBED ? emitted_tier0_interrupt_rows(code, rows, count) : count;
+        result.frame_status = count + (uint64_t)code->ocl_cfa_count <= room ? result.frame_status : EMITTED_FRAME_UNDESCRIBED;
+        if (code->ocl_cfa_count != 0 && result.frame_status == EMITTED_FRAME_DESCRIBED)
+        {
+            count = emitted_tier0_ocl_rows(code, rows, count, error_code);
+        }
         result.entry_error_code = error_code;
+        if (code->frame_swift_async && result.frame_status == EMITTED_FRAME_DESCRIBED)
+        {
+            count = emitted_tier0_swift_rows(code, rows, count, error_code);
+            result.frame_status = count <= room ? EMITTED_FRAME_DESCRIBED : EMITTED_FRAME_UNDESCRIBED;
+        }
         for (uint32_t i = 0; result.frame_status == EMITTED_FRAME_DESCRIBED && i < count; i += 1)
         {
             events[i] = (EmissionFrameEvent){
@@ -768,7 +858,7 @@ static bool emitted_jump(uint32_t form)
 static bool emitted_exit(const X86Instruction* record, bool branch)
 {
     const uint32_t form = record->form;
-    return form == X86_FORM_RET || form == X86_FORM_IRETQ || form == X86_FORM_UD2 || form == X86_FORM_INT3 ||
+    return form == X86_FORM_RET || form == X86_FORM_RET_IMM16 || form == X86_FORM_IRETQ || form == X86_FORM_UD2 || form == X86_FORM_INT3 ||
            (!branch && form == (X86_FORM_JMP_REL32 | BUSTER_X86_FORM_FIXUP)) ||
            (form == X86_FORM_JMP_RM64 && emitted_direct(record) && record->rm == X86_REGISTER_R11);
 }
@@ -1287,6 +1377,10 @@ static EmittedVerdict emitted_verify_frames(const EmittedCode* code, Arena* scra
     }
     // The check: the records in order, the rules as the events give them, each reached record's state against them.
     EmittedRules rules = emitted_initial_rules();
+    if (code->swift_error_return)
+    {
+        rules.kinds[emission_x86_registers[X86_REGISTER_R12]] = EMITTED_RULE_UNCHECKED;
+    }
     EmittedRules remembered[BUSTER_EMITTED_STATES];
     uint32_t depth = 0;
     bool deep = false;

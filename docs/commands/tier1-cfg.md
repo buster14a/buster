@@ -52,6 +52,11 @@ requirements. [Command index](README.md).
   instructions by callgrind, the same cycles on the 9700X, and sqlite3.c's `--tier1` compile 0.10% more instructions in
   the same executable (the allocation guide's "A loop's unread values, evicted inside it";
   [record](https://github.com/buster14a/buster-performance/tree/40ae8813a/docs/measurements/tier1-loop-rests-3893-2026-12-01)).
+  A block that a multiway branch laid out after it enters, a dispatch loop's handler, doesn't continue its layout
+  predecessor's ranges (another handler's tail) but takes the dispatch's places, as its siblings do (#3893):
+  `sqlite3VdbeExec`'s edge moves fall from 11.13 M to 5.16 M on speedtest1, its cycles on the 9700X are unchanged, and
+  sqlite3.c's `--tier1` compile runs 0.10% more instructions (same section of the allocation guide;
+  [record](https://github.com/buster14a/buster-performance/tree/eea0549d5/docs/measurements/tier1-handler-places-3893-2026-12-02)).
   `tier1_cfg_verify` is its independent checker, which simulates each block and edge, and checks
   each piece of a range cut at a split where its split's moves leave it. Its
   classes, and `tier1_allocate.c`'s, are general, vector and AVX-512's opmask
@@ -85,7 +90,7 @@ requirements. [Command index](README.md).
   register through them, no dispatch edge moving it, and its control, a fifth register, where nothing rests; #3893's
   loop whose latch evicts a value the loop never reads for one its header left in its slot, where the two change places
   so that the loop evicts, reloads and moves nothing, and its control, a third register, where the first keeps its
-  register; every
+  register; #3893's dispatch loop whose second handler would continue the first's ranges and opens its own; every
   allocation's continuations (#2774) are checked against a twin that recomputes them from the intervals
   alone; `test-tier1-cfg-source` adapts every function `-c`
   compiles of real C, lowered and promoted, through a machine model

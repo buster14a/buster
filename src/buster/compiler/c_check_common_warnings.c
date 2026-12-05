@@ -3420,7 +3420,7 @@ static __attribute__((noinline)) void check_common_enum_cast(const Parser* parse
         const uint32_t leaf = op == CHECK_OP_COMMA && node == root && !arm ? check_common_enum_cast_unselected(graph, graph->operand1[node]) : node;
         const TypeId coerced = leaf < graph->count ? check_common_enum_coerced(input, stream, leaf) : 0;
         const TypeId leaf_enum = coerced != 0 ? type_unqualified(type_strip_aligned(types, coerced)) : 0;
-        const bool converts = leaf_enum != 0 && type_kind(types, leaf_enum) == BUSTER_TYPE_KIND_ENUM && leaf_enum != target_enum &&
+        const bool converts = leaf_enum != 0 && type_kind(types, leaf_enum) == BUSTER_TYPE_KIND_ENUM && !type_enum_same_tag(types, leaf_enum, target_enum) &&
                               check_common_enum_cast_reached(stream, types, leaf, target_enum);
         if (converts && !rendered)
         {
@@ -7441,8 +7441,7 @@ static void check_common_enum_mix(const Parser* parser, Preprocessor* pp, const 
     const bool right_enum = check_action_kind(types, right_type) == BUSTER_TYPE_KIND_ENUM;
     const bool floating = (!compound && left_enum && check_common_floating_kind(types, right_type)) ||
                           (right_enum && check_common_floating_kind(types, left_type));
-    const bool mixed = !floating && !compound && left_enum && right_enum &&
-                       type_unqualified(type_strip_aligned(types, left_type)) != type_unqualified(type_strip_aligned(types, right_type));
+    const bool mixed = !floating && !compound && left_enum && right_enum && !type_enum_same_tag(types, left_type, right_type);
     if (floating || mixed)
     {
         if (pp->fatal || question >= parser->tokens.count)
@@ -11171,6 +11170,70 @@ static bool check_common_format_data_position(const Parser* parser, Preprocessor
     return result;
 }
 
+// The argument table omits grouping parentheses that add no graph node.
+static uint32_t check_common_format_bound_start(const Parser* parser, uint32_t token)
+{
+    while (token != 0 && token < parser->tokens.count && parser->tree.roles[token - 1] == PARSE_ROLE_OPEN_GROUP)
+    {
+        token -= 1;
+    }
+    return token;
+}
+
+// The caret uses the written argument. The range ignores parentheses and casts around the whole argument.
+static CheckInputTokenRange check_common_format_bound_range(const Parser* parser, uint32_t begin, uint32_t end)
+{
+    while (begin + 1 < end)
+    {
+        const uint8_t role = parser->tree.roles[begin];
+        const uint32_t close = parser->tree.parents[begin];
+        if (role == PARSE_ROLE_OPEN_GROUP && close == end - 1)
+        {
+            begin += 1;
+            end -= 1;
+        }
+        else if (role == PARSE_ROLE_OPEN_CAST && close > begin && close < end - 1 &&
+                 (parser->tree.parents[close] < begin || parser->tree.parents[close] >= end))
+        {
+            begin = close + 1;
+        }
+        else
+        {
+            break;
+        }
+    }
+    return (CheckInputTokenRange){ begin, end };
+}
+
+// Clang does not classify a format argument as a literal in a ConstantEvaluated array bound.
+static void check_common_format_bound(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t token, uint32_t end,
+                                      uint32_t closing, bool security, Arena* scratch)
+{
+    const uint32_t id = security ? CHECK_WARNING_ID_FORMAT_SECURITY : CHECK_WARNING_ID_FORMAT_NONLITERAL;
+    const uint32_t count = parser->tokens.count;
+    if (token >= count || closing >= count || pp->fatal)
+    {
+        return;
+    }
+    const CheckWarningSeverity severity = check_common_severity(pp, parser, input, token, id, !security);
+    if (severity != CHECK_WARNING_IGNORE)
+    {
+        const uint32_t source = parse_source_index(&parser->tokens, token);
+        const CheckInputTokenRange range = check_common_format_bound_range(parser, token, end > token && end <= closing ? end : token + 1);
+        pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, range.first), parse_source_index(&parser->tokens, range.end - 1));
+        const CheckCommonNote note = {
+            .token = token,
+            .message = "treat the string as an argument to avoid this",
+            .fixits = { { .range = { .begin = source, .end = source, .pending = PP_RANGE_INSERT_BEFORE }, .text = "\"%s\", " } },
+            .fixit_count = 1,
+        };
+        check_common_publish(parser, pp, token, parse_source_index(&parser->tokens, closing), PP_DIAGNOSTIC_SEMANTIC, id, severity,
+                             security ? "format string is not a string literal (potentially insecure)" : "format string is not a string literal",
+                             security ? &note : NULL, security, scratch);
+        pp_diagnostic_ranges_clear(pp);
+    }
+}
+
 static void check_common_format_missing_width(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t format_token,
                                               uint32_t use_token,
                                               uint64_t offset, bool precision, uint32_t* order, Arena* scratch)
@@ -11436,6 +11499,16 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
         if (format_index != UINT32_MAX && format_index < count && (first_argument == UINT32_MAX || first_argument <= count) &&
             offset <= graph->argument_count && count <= graph->argument_count - offset)
         {
+            const uint32_t closing = graph->tokens[node];
+            if (input->vla_count != 0 && check_common_bound(parser, pp, input, closing, scratch))
+            {
+                const uint32_t token = check_common_format_bound_start(parser, graph->argument_tokens[offset + format_index]);
+                const uint32_t next = format_index + 1 < count ?
+                                      check_common_format_bound_start(parser, graph->argument_tokens[offset + format_index + 1]) : closing;
+                const uint32_t end = next < closing && next != 0 && parser->tokens.kinds[next - 1] == PARSE_KIND_COMMA ? next - 1 : next;
+                check_common_format_bound(parser, pp, input, token, end, closing, expected_match == NULL && count == first_argument, scratch);
+                continue;
+            }
             const uint32_t format_node = graph->argument_nodes[offset + format_index];
             // The format expression's literal spine, walked depth-first in arm order the way clang's
             // checkFormatStringExpr recurses: casts, conversions and unary plus pass operand0 through,
@@ -12447,7 +12520,7 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
         uint32_t enum_close = BUSTER_CHECK_NONE;
         for (uint32_t i = 0; input->enum_definitions != NULL && i < input->enum_definition_count; i += 1)
         {
-            if (type_unqualified(input->enum_definitions[i].type) == enum_type)
+            if (type_enum_same_tag(types, input->enum_definitions[i].type, enum_type))
             {
                 enum_open = input->enum_definitions[i].open;
                 enum_close = input->enum_definitions[i].close;

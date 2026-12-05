@@ -441,6 +441,10 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
     },
     {
+        .name = "a narrowing value inside a group of unsigned short initializers",
+        .source = "unsigned short words[] = { 0,1,2,3,4,5,6,7,65536,9,10,11,12,13,14,15, };\n",
+    },
+    {
         .name = "a byte after a full array of sixteen elements",
         .source = "unsigned char bytes[16] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };\n",
     },
@@ -763,6 +767,34 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "isn't called",
     },
     {
+        .name = "a bitwise operator applied to a comparison",
+        .source = "long f(long x, long y, long z) { return x & y == z; }\n",
+        .reason = "precedence",
+        .loud = true,
+    },
+    {
+        .name = "a shift by an unparenthesized sum",
+        .source = "long f(long x, long y, long z) { return x << y + z; }\n",
+        .reason = "precedence",
+        .loud = true,
+    },
+    {
+        .name = "a logical negation compared with an integer",
+        .source = "long f(long x, long y, long z) { return !x == y; }\n",
+        .reason = "precedence",
+        .loud = true,
+    },
+    {
+        .name = "a shift by a floating sum with warnings disabled",
+        .source = "long f(long x, long y, double z) { return x << y + z; }\n",
+        .reason = "floating operands",
+    },
+    {
+        .name = "chained relational comparisons with warnings disabled",
+        .source = "long f(long x, long y, long z) { return x < y <= z; }\n",
+        .reason = "precedence",
+    },
+    {
         .name = "a comparison inside & in an enumerator's value (-Wparentheses)",
         .source = "enum E\n{\n    A = 1 < 2 & 3\n};\nlong run(long x)\n{\n    return x + A;\n}\n",
         .reason = "precedence",
@@ -970,6 +1002,40 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a switch on an enum without one of its enumerators and without a default, without -w (-Wswitch)",
         .source = "enum A { A1, A2 };\nenum B { B1, B2 };\nlong run(long x)\n{\n    enum A a = (enum A)x;\n    switch (a)\n    {\n        case A1: return 1;\n    }\n    return 0;\n}\n",
+        .reason = "-Wswitch",
+        .loud = true,
+    },
+    {
+        .name = "a missing enumerator after sixteen cases, with an alias",
+        .source =
+          "enum A { A0 = -8, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, Alias = A0, Tail = 15 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch ((enum A)x)\n"
+          "    {\n"
+          "        case A15: case A0: case A1: case A2: case A3: case A4: case A5: case A6:\n"
+          "        case A7: case A8: case A9: case A10: case A11: case A12: case A13: case A14: return 1;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n",
+        .reason = "-Wswitch",
+        .loud = true,
+    },
+    {
+        .name = "a case in a hole of a large enum switch even with a default",
+        .source =
+          "enum A { A0 = -8, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, Alias = A0, Tail = 15 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch ((enum A)x)\n"
+          "    {\n"
+          "        case A15: case A0: case A1: case A2: case A3: case A4: case A5: case A6:\n"
+          "        case A7: case A8: case A9: case A10: case A11: case A12: case A13: case A14: return 1;\n"
+          "        case 10: return 2;\n"
+          "        default: return 3;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n",
         .reason = "-Wswitch",
         .loud = true,
     },
@@ -1346,6 +1412,9 @@ static bool tape_test_trigraphs;
 // Whether the compiles are -w's, as they are but for a refusal that says otherwise (TapeTestRefusal.loud).
 static bool tape_test_quiet = true;
 
+// Whether the compiles take no huge pages, as a busy host's do (CDirectRequest.avoid_huge_pages).
+static bool tape_test_avoid_huge_pages;
+
 // The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests,
 // and which of them are system directories (NULL: none).
 static const char* const* tape_test_directories;
@@ -1369,6 +1438,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .release = true,
         .raw_strings = 1,
         .trigraphs = tape_test_trigraphs,
+        .avoid_huge_pages = tape_test_avoid_huge_pages,
         .out_bail_reason = bail,
     };
     *bail = NULL;
@@ -2621,11 +2691,15 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     // block of 64 bytes, then one of 37 bytes from each of 64 places; what a comment's bytes may hold keeps the way of
     // the events: a splice carries it on to the next line, a `/*` in it opens nothing, a `*/` in it closes nothing, a
     // carriage return ends no line, the text's end ends it; a backslash with a space before its newline is clang's
-    // splice, which the path leaves. In a directive's line too.
-    for (uint32_t step = 0; step < 140u + 64u && started && ok; step += 1)
+    // splice, which the path leaves. In a directive's line too. The comments of 0 to 69 bytes and the 64 places once
+    // more have a function after them, so that the text's end, an event, is in no block of theirs: their blocks are
+    // the runs of plain blocks' (front_lex_plain), the others the general loop's.
+    static const char padding[] = "long pad(long y)\n{\n    return y * 3 + y * 5 + y * 7 + y * 11 + y * 13 + y * 17 + y * 19 + y * 23 + y * 29 + y * 31;\n}\n";
+    for (uint32_t step = 0; step < 140u + 128u && started && ok; step += 1)
     {
         const uint32_t k = step < 140u ? step : 37u;
-        const int indent = step < 140u ? 0 : (int)(step - 140u);
+        const int indent = step < 140u ? 0 : (int)((step - 140u) % 64u);
+        const char* const after = step < 70u || step >= 140u + 64u ? padding : "";
         // (A Doxygen command, quotes, a `#`, a slash, bytes past ASCII: none of them is an event inside a comment.)
         static const char pad_bytes[] = "\\brief a 'quoted\" #x @`$ x/y \xc3\xa9 ";
         static const struct
@@ -2674,12 +2748,12 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             const char* reason = NULL;
             if (s < shape_count)
             {
-                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; %s%s%s\n%s    return y;\n}\n", indent, "", shapes[s].opening, pad, shapes[s].closing, shapes[s].after);
+                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; %s%s%s\n%s    return y;\n}\n%s", indent, "", shapes[s].opening, pad, shapes[s].closing, shapes[s].after, after);
                 expected = 5 + shapes[s].added;
             }
             else if (s < shape_count + directive_count)
             {
-                length = snprintf(text, sizeof(text), "%*s#define ADD 1 //%s%s\n%slong run(long x)\n{\n    return x + ADD;\n}\n", indent, "", pad, directives[s - shape_count].closing, directives[s - shape_count].after);
+                length = snprintf(text, sizeof(text), "%*s#define ADD 1 //%s%s\n%slong run(long x)\n{\n    return x + ADD;\n}\n%s", indent, "", pad, directives[s - shape_count].closing, directives[s - shape_count].after, after);
             }
             else if (s == shape_count + directive_count)
             {
@@ -2688,7 +2762,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             }
             else
             {
-                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; //%s \\ \n    y += 1;\n    return y;\n}\n", indent, "", pad);
+                length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; //%s \\ \n    y += 1;\n    return y;\n}\n%s", indent, "", pad, after);
                 reason = "a backslash and its newline apart";
             }
             const char* bail = NULL;
@@ -2709,18 +2783,67 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             const bool passed = reason != NULL ? status == 1 && bail != NULL && strcmp(bail, reason) == 0 : object != NULL && tape_test_call(object, size, "a line comment", 5, expected);
             if (!passed)
             {
-                fprintf(stderr, "test-tape: a line comment of %u bytes %d into its line, its shape %u: the path answered %d (%s)\n", k, indent, s, status, bail != NULL ? bail : "no reason");
+                fprintf(stderr, "test-tape: a line comment of %u bytes %d into its line, its shape %u%s: the path answered %d (%s)\n", k, indent, s, after[0] != 0 ? ", a function after it" : "", status, bail != NULL ? bail : "no reason");
             }
             free(object);
             ok = ok && passed;
         }
+    }
+    // A header with #pragma once included by two names, its own and a symbolic link's: the second is the same file by
+    // its device and inode, among the files with #pragma once (#3743), and is not read again (its struct and function
+    // twice would be the unit's error).
+    if (started && ok)
+    {
+        char header[600];
+        char link[600];
+        const int source_length = (int)strlen(paths.source) - 2;
+        const int header_length = snprintf(header, sizeof(header), "%.*s_once.h", source_length, paths.source);
+        const int link_length = snprintf(link, sizeof(link), "%.*s_link.h", source_length, paths.source);
+        static const char header_text[] = "#pragma once\nstruct once_pair { long a; long b; };\nstatic long once_twice(long x) { return x * 2; }\n";
+        const char* const slash = strrchr(header, '/');
+        const char* const name = slash != NULL ? slash + 1 : header;
+        const char* const link_slash = strrchr(link, '/');
+        const char* const link_name = link_slash != NULL ? link_slash + 1 : link;
+        char text[1600];
+        const int length = snprintf(text, sizeof(text), "#include \"%s\"\n#include \"%s\"\nlong run(long x)\n{\n    struct once_pair p = { x, 1 };\n    return once_twice(p.a) + p.b;\n}\n", name, link_name);
+        (void)unlink(link);
+        bool passed = header_length > 0 && (size_t)header_length < sizeof(header) && link_length > 0 && (size_t)link_length < sizeof(link) && length > 0 && (size_t)length < sizeof(text) &&
+                      tape_test_write(header, header_text, sizeof(header_text) - 1u) && symlink(header, link) == 0 && tape_test_write(paths.source, text, (uint64_t)length);
+        uint64_t size = 0;
+        uint8_t* const object = passed ? tape_test_objects(&paths, "a header with #pragma once by two names", &size) : NULL;
+        passed = object != NULL && tape_test_call(object, size, "a header with #pragma once by two names", 5, 11);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: a header with #pragma once included by its name and a symbolic link's: the path failed\n");
+        }
+        free(object);
+        (void)unlink(link);
+        (void)unlink(header);
+        ok = ok && passed;
+    }
+    // A line comment the general loop opens (a block comment before it in its block is the general loop's) and the
+    // runs of plain blocks go on with, from the block after (#3743): its rest, letters, must be no name. After 0 to 69
+    // bytes of indentation, so that the comment crosses a block's end at every place; a function after it.
+    for (uint32_t k = 0; k < 70u && started && ok; k += 1)
+    {
+        static const char letters[] = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        char text[512];
+        const int length = snprintf(text, sizeof(text), "long run(long x)\n{\n%*slong y = x; /* a */ // %s\n    y += 1;\n    return y;\n}\n%s", (int)k, "", letters, padding);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, text, (uint64_t)length) ? tape_test_objects(&paths, "a line comment the plain blocks go on with", &size) : NULL;
+        const bool passed = object != NULL && tape_test_call(object, size, "a line comment the plain blocks go on with", 5, 6);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: a line comment the general loop opens, after %u bytes of indentation, a run of plain blocks going on with it: the path failed\n", k);
+        }
+        free(object);
+        ok = ok && passed;
     }
     // Digraphs, which the lexer's runs of plain blocks find as front_digraph does (#3743): each of `<:`, `:>`, `<%`,
     // `%>` and `%:` after 0 to 69 bytes of indentation, so that it falls at every place of a block of 64 bytes and
     // across a block's end, is refused; a ':' and a '%' that start none (`?:`, a remainder, a '<' before a space) at
     // the same places are compiled. A function follows, so that the text's end, an event, is in no block of theirs:
     // the general way would find the digraph there.
-    static const char padding[] = "long pad(long y)\n{\n    return y * 3 + y * 5 + y * 7 + y * 11 + y * 13 + y * 17 + y * 19 + y * 23 + y * 29 + y * 31;\n}\n";
     for (uint32_t k = 0; k < 70u && started && ok; k += 1)
     {
         static const char* const digraphs[] = { "<:", ":>", "<%", "%>", "%:" };
@@ -2790,6 +2913,97 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             ok = false;
         }
         free(text);
+    }
+    // The tables that grow, in units of small main files: their spans are of base pages, and a grown table of a huge
+    // page or more takes huge pages the way the compile does (#3743). The identifier table grows three times, from its
+    // block in the front's heap to 65,536 slots in one span, 131,072 in the other and 262,144 in the first again, for
+    // the 111,110 names that macros paste. The tape grows past its first room of 49,152 tokens: the generator holds a
+    // local array's initializer of 40,000 elements, about 80,000 tokens, to count it. Each unit is compiled at the
+    // path's windows and at others, each way of huge pages and none: every object the same. (No windows of one token:
+    // each refill would scan the held tokens again.)
+    uint32_t grew = 0;
+    if (ok)
+    {
+        static const struct
+        {
+            const char* name;
+            const char* source;
+            int64_t argument;
+            int64_t expected;
+        } units[] = {
+            {
+                .name = "an identifier table grown three times",
+                .source = "#define L0(p) p##0, p##1, p##2, p##3, p##4, p##5, p##6, p##7, p##8, p##9,\n"
+                          "#define L1(p) L0(p##0) L0(p##1) L0(p##2) L0(p##3) L0(p##4) L0(p##5) L0(p##6) L0(p##7) L0(p##8) L0(p##9)\n"
+                          "#define L2(p) L1(p##0) L1(p##1) L1(p##2) L1(p##3) L1(p##4) L1(p##5) L1(p##6) L1(p##7) L1(p##8) L1(p##9)\n"
+                          "#define L3(p) L2(p##0) L2(p##1) L2(p##2) L2(p##3) L2(p##4) L2(p##5) L2(p##6) L2(p##7) L2(p##8) L2(p##9)\n"
+                          "#define L4(p) L3(p##0) L3(p##1) L3(p##2) L3(p##3) L3(p##4) L3(p##5) L3(p##6) L3(p##7) L3(p##8) L3(p##9)\n"
+                          "enum names { L4(n) names_count };\n"
+                          "long run(long x)\n"
+                          "{\n"
+                          "    return x + names_count + n31415;\n"
+                          "}\n",
+                .argument = 5,
+                .expected = INT64_C(131420),
+            },
+            {
+                .name = "a tape grown past its first room",
+                .source = "#define D(a) a##0, a##1, a##2, a##3, a##4, a##5, a##6, a##7, a##8, a##9,\n"
+                          "#define C(a) D(a##0) D(a##1) D(a##2) D(a##3) D(a##4) D(a##5) D(a##6) D(a##7) D(a##8) D(a##9)\n"
+                          "#define B(a) C(a##0) C(a##1) C(a##2) C(a##3) C(a##4) C(a##5) C(a##6) C(a##7) C(a##8) C(a##9)\n"
+                          "#define A(a) B(a##0) B(a##1) B(a##2) B(a##3) B(a##4) B(a##5) B(a##6) B(a##7) B(a##8) B(a##9)\n"
+                          "long run(long x)\n"
+                          "{\n"
+                          "    int t[] = { A(1) A(2) A(3) A(4) };\n"
+                          "    return t[x] + (long)(sizeof(t) / sizeof(t[0]));\n"
+                          "}\n",
+                .argument = 12345,
+                .expected = INT64_C(62345),
+            },
+        };
+        // {the way of huge pages, new tokens a refill, raw tokens a segment}: the last takes none, as a busy host's
+        // compile does.
+        static const uint32_t runs[][3] = {
+            { BUSTER_TAPE_HUGE_ASK, 0, 0 },
+            { BUSTER_TAPE_HUGE_PLAIN, 333, 47 },
+            { BUSTER_TAPE_HUGE_NONE, 64, 5 },
+        };
+        for (uint32_t u = 0; u < sizeof(units) / sizeof(units[0]); u += 1)
+        {
+            const char* bail = NULL;
+            uint64_t size = 0;
+            uint8_t* object = NULL;
+            if (tape_test_write(paths.source, units[u].source, strlen(units[u].source)) && tape_test_compile(&paths, 0, 0, &bail) == 0)
+            {
+                object = tape_test_read(paths.object, &size);
+            }
+            bool same = object != NULL;
+            if (!same)
+            {
+                fprintf(stderr, "test-tape: %s: %s\n", units[u].name, bail != NULL ? bail : "it did not compile");
+            }
+            for (uint32_t r = 0; r < sizeof(runs) / sizeof(runs[0]) && same; r += 1)
+            {
+                tape_huge_way_forced = (uint8_t)runs[r][0];
+                tape_test_avoid_huge_pages = runs[r][0] == BUSTER_TAPE_HUGE_NONE;
+                uint64_t other_size = 0;
+                uint8_t* const other = tape_test_compile(&paths, runs[r][1], runs[r][2], &bail) == 0 ? tape_test_read(paths.object, &other_size) : NULL;
+                tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
+                tape_test_avoid_huge_pages = false;
+                same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
+                if (!same)
+                {
+                    fprintf(stderr, "test-tape: %s: with windows of %u tokens and segments of %u, %s, the path answered %s and its object differs\n", units[u].name, runs[r][1], runs[r][2],
+                            runs[r][0] == BUSTER_TAPE_HUGE_ASK ? "spans that ask for huge pages" : runs[r][0] == BUSTER_TAPE_HUGE_PLAIN ? "spans mapped afresh" : "no huge pages",
+                            bail != NULL ? bail : "no reason");
+                }
+                free(other);
+            }
+            const bool passed = same && tape_test_call(object, size, units[u].name, units[u].argument, units[u].expected);
+            free(object);
+            ok = ok && passed;
+            grew += passed;
+        }
     }
     // The driver's order (c_checker_driver.c). A unit the path reads and leaves goes to the full pipeline without the
     // direct path's attempt; without --tape the direct path tries it; and where a dependency rule is wanted, which this
@@ -2876,8 +3090,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     (void)unlink(paths.object);
     if (ok)
     {
-        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran%s\n",
-               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS,
+        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, %u units grew their tables%s\n",
+               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, grew,
                driver ? ", the driver sent what the path left where it should" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,
                cross_check ? " (and llvm-dwarfdump --verify agrees)" : "", (uint32_t)(sizeof(tape_debug_cases) / sizeof(tape_debug_cases[0])));

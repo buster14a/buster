@@ -3251,6 +3251,21 @@ static void check_test_source(CheckTest* test, const CheckSourceFixture* fixture
                     const uint32_t token = streams[p].reports[0].token;
                     const uint32_t source = token < parsers[p].tokens.count ? parse_source_index(&parsers[p].tokens, token) : BUSTER_CHECK_NONE;
                     first = source < first ? source : first;
+                    // A checked initializer can have failed earlier than the graph's first error. The diagnostic
+                    // planner can still read its complete operands, as it does on the driver path.
+                    const uint32_t cutoff = token < parsers[p].tokens.count ? token : parsers[p].tokens.count;
+                    if (check_sparse_next(input[p].initializer_begins, 0, parsers[p].tokens.count) < cutoff)
+                    {
+                        CheckInitDiagnostic initializer;
+                        const bool diagnosed = check_initializers_diagnose(&initializer, &input[p], &streams[p], &parsers[p], &types[p].table,
+                                                                             cutoff, &output_storage[p], &scratch[p]);
+                        check_test_expect(test, diagnosed && initializer.status != CHECK_INIT_RESOURCE, "source initializer diagnostic scan completes");
+                        if (diagnosed && initializer.status != CHECK_INIT_OK && initializer.token < parsers[p].tokens.count)
+                        {
+                            const uint32_t earlier = parse_source_index(&parsers[p].tokens, initializer.token);
+                            first = earlier < first ? earlier : first;
+                        }
+                    }
                 }
                 if (checked[p] && streams[p].report_count == 0)
                 {

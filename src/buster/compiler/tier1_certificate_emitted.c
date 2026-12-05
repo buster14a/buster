@@ -798,6 +798,7 @@ struct Tier1CertEmittedKernel
     uint32_t outgoing;
     // A call's: every register the ABI lets its callee change is killed after its arguments are read.
     bool call;
+    bool asynchronous_call;
     // An asm body's (#1839, TIER1_RULE_ASM): its records of forms x86 semantics doesn't cover write only memory, and every
     // register it touches (IrAsmBody.touched, .masks) is killed after it, as the front end's account of its template.
     const IrAsmBody* body;
@@ -1448,6 +1449,7 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
     const uint32_t vector_count = abi != 0 ? abi->call.vector_registers : vectors;
     kernel->outgoing = tier1_select_call_stack_bytes(function, call);
     kernel->call = true;
+    kernel->asynchronous_call = abi != 0 && abi->call.result.callee_pop_slots != 0;
     if (valid && call->variadic)
     {
         kernel->records[kernel->count++] = vector_count == 0 ? (X86Instruction){ .form = X86_FORM_XOR_R32_RM32, .reg = X86_REGISTER_RAX, .rm = X86_REGISTER_RAX }
@@ -1473,6 +1475,12 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
         };
         kernel->referenced = kernel->count;
         kernel->records[kernel->count++] = (X86Instruction){ .form = X86_FORM_CALL_REL32 | BUSTER_X86_FORM_FIXUP };
+    }
+    if (valid && kernel->asynchronous_call)
+    {
+        const uint32_t popped = (uint32_t)abi->call.result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES;
+        const uint32_t form = tier0_immediate_form(X86_FORM_SUB_RM64_IMM8, X86_FORM_SUB_RM64_IMM32, popped);
+        kernel->records[kernel->count++] = (X86Instruction){ .form = (uint16_t)form, .rm = X86_REGISTER_RSP, .immediate = (int32_t)popped };
     }
     // The result, by its type: a floating one from xmm0, a narrow one zero-extended from al or ax, any other moved where it
     // isn't in rax. An I32 in rax has no move: its bits past its 32 are unspecified in Tier 1 (#1116), as above.
@@ -1923,10 +1931,14 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
                 mask_holds[record.reg] = mask_copied;
             }
         }
-        // No record writes the frame base register but the prologue and the epilogues, nor rsp but a call's and a ret's
-        // own push and pop.
+        // The only body effects on rsp are a call's or a return's stack effects, including the verified immediate
+        // restoration after a Swift asynchronous callee pops its argument area.
         const bool control = (written & (BUSTER_X86_RESOURCE_CALL | BUSTER_X86_RESOURCE_CONTROL)) != 0;
-        valid = ((written & BUSTER_X86_RESOURCE_GPR(build->base)) == 0 || (build->base == X86_REGISTER_RSP && control)) && ((written & BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RSP)) == 0 || control);
+        const uint32_t previous = kernel->asynchronous_call && r > first_record ? build->emitted->code.records[r - 1].form & ~BUSTER_X86_FORM_FIXUP : 0;
+        const bool restored = (previous == X86_FORM_CALL_REL32 || previous == X86_FORM_CALL_RM64) &&
+                              (record.form == X86_FORM_SUB_RM64_IMM8 || record.form == X86_FORM_SUB_RM64_IMM32) && record.rm == X86_REGISTER_RSP;
+        valid = ((written & BUSTER_X86_RESOURCE_GPR(build->base)) == 0 || (build->base == X86_REGISTER_RSP && (control || restored))) &&
+                ((written & BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RSP)) == 0 || control || restored);
         valid = valid && (build->frame_pointer == INT64_MIN || (written & BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RBP)) == 0);
         valid = valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, UINT32_MAX);
         // A store into the frame kills the bytes it writes that are the frame's storage, but one that leaves them as they
@@ -1960,6 +1972,7 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
         writes |= BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RAX) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RCX) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RDX) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RSI) |
                   BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RDI) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R8) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R9) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R10) |
                   BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R11) | BUSTER_X86_RESOURCE_VECTORS;
+        writes |= kernel->asynchronous_call ? BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R13) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R14) : 0;
         masks |= 0xff00;
         // And the stack below rsp: the call's push of its return address, and the callee's frame, over the red zone's
         // staging slots (#789).
@@ -2280,12 +2293,15 @@ static bool tier1_cert_emitted_walk(Tier1CertEmittedBuild* build, uint32_t b, ui
         }
         else if (valid && !arrived && kind == TIER1_ORIGIN_CONTROL)
         {
-            const uint16_t form = emitted->code.records[pc].form;
+            const X86Instruction record = emitted->code.records[pc];
+            const uint16_t form = record.form;
             const uint32_t branch = build->branch_of[pc];
             const bool jump = form == X86_FORM_JMP_REL8 || form == X86_FORM_JMP_REL32;
             const bool conditional = condition != X86_FORM_NONE && (form == condition || form == inverse);
             const bool branches = jump || (form == condition && outcome) || (form == inverse && !outcome);
-            valid = branch != UINT32_MAX && (jump || (conditional && flags));
+            const bool padding = b == 0 && condition == X86_FORM_NONE && branch == UINT32_MAX &&
+                                 tier1_cert_emitted_exactly(record, (X86Instruction){ .form = X86_FORM_NOP });
+            valid = padding || (branch != UINT32_MAX && (jump || (conditional && flags)));
             pc = valid ? (branches ? emitted->code.targets[branch] : pc + 1) : pc;
         }
         else if (valid && !arrived)
@@ -2367,6 +2383,20 @@ static bool tier1_cert_emitted_prologue(Tier1CertEmittedBuild* build, uint32_t* 
         build->saves[reg] = INT64_MIN;
     }
     uint32_t r = 0;
+    const bool swift = emitted->frame.frame_pointer && tier1_select_swift_async_context(build->plan->function);
+    valid = swift == emitted->frame.swift_async || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, 0);
+    if (swift)
+    {
+        for (; valid && r < BUSTER_TIER1_SWIFT_FRAME_RECORDS; r += 1)
+        {
+            const bool match = r < emitted->code.count && emitted->origins[r] == prologue &&
+                               tier1_cert_emitted_exactly(emitted->code.records[r], tier1_frame_emit_swift_record(r));
+            valid = match || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r);
+        }
+        sp = -8 - BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
+        build->saves[X86_REGISTER_RBP] = sp;
+        build->frame_pointer = -8;
+    }
     while (valid && r < emitted->code.count && emitted->origins[r] == prologue)
     {
         const X86Instruction record = emitted->code.records[r];
@@ -2423,12 +2453,13 @@ static bool tier1_cert_emitted_prologue(Tier1CertEmittedBuild* build, uint32_t* 
         pushed |= build->saves[reg] != INT64_MIN ? 1u << reg : 0;
     }
     const uint32_t expected = frame->saved_registers | (frame->frame_pointer ? 1u << X86_REGISTER_RBP : 0);
-    valid = valid && ((pushed == expected && (build->frame_pointer != INT64_MIN) == frame->frame_pointer && sp == -8 * (int64_t)__builtin_popcount(expected) - (int64_t)frame->stack_adjust_bytes) ||
+    const int32_t swift_bytes = swift ? BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES : 0;
+    valid = valid && ((pushed == expected && (build->frame_pointer != INT64_MIN) == frame->frame_pointer && sp == -8 * (int64_t)__builtin_popcount(expected) - (int64_t)frame->stack_adjust_bytes - swift_bytes) ||
                       tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r));
     // A frame pointer is the ABI's frame record: rbp pushed first and set right after, so that the caller's rbp is at it
     // and the return address above it, which the layout's offsets from rbp (tier1_emit_cfg_incoming's) and an unwinder
     // by frame pointers take.
-    valid = valid && (build->frame_pointer == INT64_MIN || (build->frame_pointer == -8 && build->saves[X86_REGISTER_RBP] == -8) || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r));
+    valid = valid && (build->frame_pointer == INT64_MIN || (build->frame_pointer == -8 && build->saves[X86_REGISTER_RBP] == -8 - swift_bytes) || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r));
     // A realigned frame's rsp is a multiple of its alignment, of 16 among them.
     const bool calls = emitted->prepared.call_count != 0;
     valid = valid && (!calls || realigned || ((sp % 16) + 16) % 16 == 8 || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r));
@@ -2442,7 +2473,17 @@ static bool tier1_cert_emitted_prologue_record(Tier1CertEmittedBuild* build, uin
 {
     const X86Instruction record = build->emitted->code.records[r];
     bool valid = build->code_count < build->code_capacity && tier1_cert_emitted_take_reference(build, r, 0);
-    if (valid && record.form == X86_FORM_PUSH_R64)
+    const bool swift = build->emitted->frame.swift_async;
+    if (valid && swift && r < 2)
+    {
+        // The exact prologue check established both extra words. They are outside the saving and object columns.
+        build->sp -= 8;
+    }
+    else if (valid && swift && r == 3)
+    {
+        // This byte write tags the first word only. The canonical saved rbp is in the third word.
+    }
+    else if (valid && record.form == X86_FORM_PUSH_R64)
     {
         build->sp -= 8;
         const uint32_t slot = tier1_cert_emitted_entry_frame(build, build->sp, 8);
@@ -2454,7 +2495,7 @@ static bool tier1_cert_emitted_prologue_record(Tier1CertEmittedBuild* build, uin
         };
         build->code_count += valid;
     }
-    else if (valid && record.form == X86_FORM_MOV_RM64_R64)
+    else if (valid && (record.form == X86_FORM_MOV_RM64_R64 || (swift && r == BUSTER_TIER1_SWIFT_FRAME_RECORDS - 1)))
     {
         Tier1CertSource* source = 0;
         Tier1CertInstruction* instruction = 0;
@@ -3315,6 +3356,11 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
     // A call's by-value aggregates' steps before it, all decoded (#789, #1284).
     bool valid = !calls || (tier1_cert_emitted_steps_begin(build, node) && (build->step_next == build->step_before || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r)));
     valid = valid && (tier1_cert_emitted_kernel(build, node, &kernel) || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r));
+    if (valid && returns && function->result_abi.callee_pop_slots != 0 && kernel.count != 0)
+    {
+        kernel.records[kernel.count - 1].form = X86_FORM_RET_IMM16;
+        kernel.records[kernel.count - 1].immediate = (int32_t)((uint32_t)function->result_abi.callee_pop_slots * BUSTER_ABI_SLOT_BYTES);
+    }
     build->step_next = calls ? build->step_before : build->step_next;
     uint32_t found_count = 0;
     uint32_t at = r;

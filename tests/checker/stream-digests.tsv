@@ -451,7 +451,7 @@ sources/a struct element in nested parentheses@2c5dce91	879302f9a2c2706b
 sources/a struct element in nested parentheses@506bea66	fd6d5379e7772c18
 sources/a struct element in nested parentheses@8c76afda	a92b0e9b3ad7665c
 sources/a struct element in nested parentheses@f21001a3	126b42080e6a74f3
-sources/a struct where an inferred array's member goes refused@d7c256e9	e6398ce1be891174
+sources/a struct where an inferred array's member goes refused@d7c256e9	49b88e4d8b0f150c
 sources/a typedef of an unsigned _BitInt keeps it unsigned@0aa78dff	c468bc56438511b7
 sources/a vector condition's ?: in an inferred array@2ea4bfa7	ea58cd9b94475c35
 sources/a whole aggregate replacement makes an earlier aggregate call dead@84d7de0c	fb5905f4833a38a1
@@ -1690,7 +1690,7 @@ sources/original vector source fixture 68@2fa11834	2996d6d03d158e48
 sources/original vector source fixture 69@1f9002f9	31f8faefcd9cedd7
 sources/original vector source fixture 6@ac14cb1e	0a9595360708b63a
 sources/original vector source fixture 70@a4496caa	d6868607851e0416
-sources/original vector source fixture 71@d9e8e93d	fe47828cc07e2848
+sources/original vector source fixture 71@d9e8e93d	74fae2e52e1ea168
 sources/original vector source fixture 72@fc8e17e5	3654ec1cf9cc6f32
 sources/original vector source fixture 73@f87418bd	f619c8e8be24f867
 sources/original vector source fixture 74@9c59fbc6	8796f5b67a7225e3
@@ -1714,9 +1714,9 @@ sources/original vector source fixture 8@65317f45	aa144b6d193dca9a
 sources/original vector source fixture 90@fd53682a	011f1c4f80c2fd6a
 sources/original vector source fixture 91@278aef60	4f8fbfcd7a7734a8
 sources/original vector source fixture 92@08938819	6627bf949bcd3cce
-sources/original vector source fixture 93@53abaa65	455114166309b047
-sources/original vector source fixture 94@6e21fc10	4f8fbfcd7a7734a8
-sources/original vector source fixture 95@8bb59540	4f8fbfcd7a7734a8
+sources/original vector source fixture 93@53abaa65	818c2bd91ad59337
+sources/original vector source fixture 94@6e21fc10	c9c89f2c8f1b7fa8
+sources/original vector source fixture 95@8bb59540	c9c89f2c8f1b7fa8
 sources/original vector source fixture 96@ba860185	697485ee3d0fb4a6
 sources/original vector source fixture 97@93b92304	86f7e2be77218167
 sources/original vector source fixture 98@99044ded	a5d35008cf5f36cf

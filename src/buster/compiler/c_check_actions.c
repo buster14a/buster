@@ -322,7 +322,12 @@ typedef enum CheckDiagnostic
     // attributed type ...", at the member's expression, or at an assignment to it "cannot assign to 'B::p' ...", worded
     // with its two notes by c_check_semantic_diagnostic.c (check_graph_counted_uses).
     CHECK_DIAG_COUNTED_INCOMPLETE,
+    // The vector result disagrees with the condition's shape. The diagnostic operand carries the result type.
+    CHECK_DIAG_VECTOR_CONDITIONAL_RESULT,
+    CHECK_DIAG_VECTOR_CONDITIONAL_SPLAT,
     CHECK_DIAG_RECOVERED_MEMBER,
+    CHECK_DIAG_VECTOR_LOGICAL,
+    CHECK_DIAG_INVALID_BINARY_OPERANDS,
 } CheckDiagnostic;
 
 #define BUSTER_CHECK_CONVERT_LVALUE 0x01u
@@ -3281,6 +3286,8 @@ static void check_action_call(TypeTable* table, const CheckAction* action, Check
             CheckActionResult converted = { 0 };
             if (!type_is_valid(table, action->arguments[i].type))
             {
+                // A failed argument is absent from clang's recovered call; the ordinary call warnings did not run.
+                result->warnings &= ~CHECK_WARNING_KR_CALLS;
                 check_action_diagnose(result, CHECK_DIAG_INVALID_TYPE, i + 1);
                 action->argument_conversions[i] = (CheckConversion){ 0 };
             }

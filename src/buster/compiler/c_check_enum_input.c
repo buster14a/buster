@@ -431,7 +431,7 @@ static bool check_input_enum_read(CheckInputReader* reader, CheckTagFrame* frame
     const bool resumed = frame->enum_job != 0;
     if (!resumed)
     {
-        valid = valid && check_input_read_attributes(reader, &i, frame->close, &attributes);
+        valid = valid && check_input_read_attributes_for_subject(reader, &i, frame->close, &attributes, false);
         // An enumerator's subject as clang's attributes name it (#147).
         reader->attribute_declaration = name + 1;
         valid = valid && check_input_attribute_subjects(reader, attributes, BUSTER_CHECK_SUBJECT_ENUMERATOR, 0, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
@@ -491,6 +491,7 @@ static bool check_input_enum_read(CheckInputReader* reader, CheckTagFrame* frame
             value_first = job->first;
             if (*nested_tag == BUSTER_CHECK_NONE)
             {
+                missing |= valid && type_has_error(reader->types, value.type);
                 valid = !missing && valid && check_input_const_rvalue(reader, i, &value);
                 const bool array_query = failure.diagnostic == CHECK_DIAG_INCOMPLETE &&
                                          (failure.op == CHECK_OP_SIZEOF || failure.op == CHECK_OP_ALIGNOF) &&
@@ -758,7 +759,9 @@ static bool check_input_enum_complete(CheckInputReader* reader, CheckTagFrame* f
     const CheckInputAttributeRecovery late_recovery = late_mode != NULL ? check_input_attribute_recovery(reader, frame->attributes, (CheckInputAttribute*)late_mode) :
                                                       (CheckInputAttributeRecovery){ 0 };
     TypeId late_installed = 0;
-    const TypeId late_checked = late_mode != NULL ? check_input_attribute_mode(reader, frame->attributes, late_mode, frame->type, &late_installed) : 0;
+    // The subject pass already published the late mode's vector deprecation.
+    const TypeId late_checked = late_mode != NULL ?
+                                check_input_attribute_mode_with_warning(reader, frame->attributes, late_mode, frame->type, 0, &late_installed, NULL, false) : 0;
     uint8_t late_alignment = 0;
     const TypeId late_stand_in = late_mode != NULL && late_checked == 0 && late_installed != frame->type ?
                                  check_input_mode_enum_integer(reader->types, late_installed, &late_alignment) : 0;
@@ -775,7 +778,19 @@ static bool check_input_enum_complete(CheckInputReader* reader, CheckTagFrame* f
         // (one before its name was applied there) is clang's too where nothing asked the enum's layout first
         // (check_input_enum_late_alignment). After the list, its enumerators are of its own type in C23 and keep the
         // base's before it, as clang 23 types them (Sema::ActOnEnumBody, C23 6.7.3.3p16).
-        if (valid && alignment != 0 && alignment != reader->types->tags.alignment_log2[tag])
+        const uint32_t index = type_index(frame->type);
+        const TypeId original = reader->types->types.base[index];
+        TypeId base = original;
+        uint8_t mode_alignment = alignment != 0 ? alignment : reader->types->tags.alignment_log2[tag];
+        valid = valid && check_input_fixed_enum_modes(reader, frame->attributes, frame->type, &base, &mode_alignment, frame->close);
+        const bool changed = base != original;
+        if (valid && changed)
+        {
+            const uint32_t query = reader->enum_layout_query != NULL ? reader->enum_layout_query[tag] : 0;
+            const bool queried = query > frame->token + 1 && query <= frame->close;
+            type_enum_remode(reader->types, frame->type, base, mode_alignment, queried);
+        }
+        if (valid && !changed && alignment != 0 && alignment != reader->types->tags.alignment_log2[tag])
         {
             const uint32_t late = check_input_enum_late_alignment(reader, frame, tag);
             valid = late == BUSTER_CHECK_LATE_ALIGNMENT_KEEP || (late == BUSTER_CHECK_LATE_ALIGNMENT_APPLY && type_enum_realign(reader->types, frame->type, alignment));
@@ -784,9 +799,24 @@ static bool check_input_enum_complete(CheckInputReader* reader, CheckTagFrame* f
                 check_input_report(reader, frame->close, CHECK_INPUT_UNSUPPORTED);
             }
         }
-        for (uint32_t member = frame->first; valid && reader->parser->language.standard >= 2023 && member != BUSTER_CHECK_NONE; member = members[member].next)
+        const bool c23 = reader->parser->language.standard >= 2023;
+        const TypeId constants = c23 && changed && valid && frame->first != BUSTER_CHECK_NONE ?
+                                 check_input_type_result(reader, type_enum_layout_view(reader->types, frame->type, mode_alignment)) : frame->type;
+        valid &= constants != 0;
+        for (uint32_t member = frame->first; valid && (c23 || changed) && member != BUSTER_CHECK_NONE; member = members[member].next)
         {
-            reader->declared_types[members[member].member.name] = frame->type;
+            const uint32_t token = members[member].member.name;
+            if (changed)
+            {
+                CheckValue value = {
+                    .type = members[member].member.type,
+                    .integer = reader->enum_values[token],
+                    .constant_kind = CHECK_CONSTANT_INTEGER,
+                };
+                check_action_convert_plain(reader->types, &value, base, token);
+                reader->enum_values[token] = value.integer;
+            }
+            reader->declared_types[token] = c23 ? constants : base;
         }
         reader->enum_fixed[tag] = BUSTER_CHECK_ENUM_LISTED;
     }

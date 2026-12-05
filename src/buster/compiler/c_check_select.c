@@ -166,7 +166,8 @@ static bool check_input_selection_prepare(CheckInputReader* reader, uint32_t key
     return valid;
 }
 
-static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint32_t* cursor, uint32_t end, uint32_t* name, uint32_t* names);
+static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint32_t* cursor, uint32_t end, uint32_t* name, uint32_t* names,
+                                   bool complete_prefix_modes, bool is_typedef);
 
 // An association's type name [first, end), read as a cast's is (#1447): by the declaration's specifiers and declarator,
 // so that its attributes' type warnings are given (objc_gc's, objc_ownership's, noderef's), and its qualifiers kept. Zero
@@ -177,12 +178,12 @@ static TypeId check_input_selection_type_name(CheckInputReader* reader, uint32_t
     bool is_typedef = false;
     bool is_inline = false;
     uint32_t storage = 0;
-    TypeId type = check_input_specifiers(reader, &cursor, end, &is_typedef, &storage, &is_inline, false);
+    TypeId type = check_input_specifiers(reader, &cursor, end, &is_typedef, &storage, &is_inline, false, false);
     uint32_t name = BUSTER_CHECK_NONE;
     uint32_t parameters = BUSTER_CHECK_NONE;
     reader->declarator_common = reader->specifier_attributes;
     reader->declarator_placeholder = reader->specifier_placeholder;
-    type = type != 0 ? check_input_declarator(reader, type, &cursor, end, &name, &parameters) : 0;
+    type = type != 0 ? check_input_declarator(reader, type, &cursor, end, &name, &parameters, false, false) : 0;
     return cursor == end && name == BUSTER_CHECK_NONE && !is_typedef && storage == 0 && !is_inline ? type : 0;
 }
 

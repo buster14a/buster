@@ -704,10 +704,13 @@ has the logs and the plans. The run order and the 29 November collect are in
   costs the row's median per CPU times its CPUs (`#: unmeasured`).
 - **Shard 1's once-only steps.** `#: first-shard SECONDS` is how much longer a
   row's shard 1 runs than its other shards besides their commands: the median
-  of shard 1's jobs' time outside the test step, less the others' median, each
-  scaled to the slowest CPU as samples are. Only jobs whose commands all passed
-  count (a failure skips the later steps), and not the vector row's draws, which
-  also wait for their collector; without both kinds of job the line is left out.
+  of shard 1's time outside the test step, less the others' median, each scaled
+  to the slowest CPU as samples are. For drawn jobs the interval starts at the
+  vector-kernel check, after the compiler is built or installed, and ends at
+  the successful suite record, after the once-only steps. This excludes the
+  collector and the product build or wait. Older undrawn jobs use their whole
+  job's duration. Only jobs whose commands all passed or skipped count, and
+  the line requires a sample from shard 1 and from another shard.
 - **Peak memory (#2031).** `#: peak MIB TITLE` is a command's largest peak
   memory over the row's samples, failed ones included (a command that ran out of
   memory peaked where it failed), from the runner's `, N MiB peak`. `#:
@@ -1047,6 +1050,35 @@ Read [the metric definitions, configuration and replay recipe](../ci.md#ci-laten
 before interpreting results. Run `bash tests/ci/timings.sh` for the network-free
 regressions. Store raw live evidence in `buster-performance`, not this
 repository's retired `docs/measurements` path.
+
+## End-to-end compiler portfolio
+
+[Portfolio v1](https://github.com/buster14a/buster-performance/tree/83cdd8b8c57a6988ca360dd1608cdfa196319325/docs/measurements/compiler-portfolio-2038)
+defines 12 frozen Linux/x86-64 cases. It covers compiler invocation,
+preprocessing and semantic checking, default and strict Tier 1 objects,
+DWARF, and linking. The scaling cases use 1, 2, 4 and 8 physical cores
+with fixed work counts. Before measuring, the harness runs independent
+output checks and verifies that the requested lane count reproduces the
+one-core output of the same compiler.
+
+The [Benchpress pilot](https://github.com/buster14a/buster-performance/tree/83cdd8b8c57a6988ca360dd1608cdfa196319325/docs/measurements/compiler-portfolio-2038/benchpress-pilot-2026-11-30)
+completed 38 separately bounded acquisitions. The proposed 25-block nightly
+profile took 55.288 seconds in the measurement commands under the lock and
+1,052.822 seconds including lock waits and wrapper overhead. The report
+records each case's cost and identifies the targeted link and cold-runtime
+rows and the instruction and aggregate-memory diagnostics. Its single
+compiler build supplies descriptive results and observed spread.
+
+SQLite debug objects matched the one-core reference within each block.
+The one-core references from different block directories have different
+digests. The archival evidence establishes equivalence within each block.
+
+Use the portfolio guide to run a specific case and CPU set on Benchpress
+through the existing host lock. On changes to the consumer workflow or its
+check, the hosted policy job regenerates the fixtures and verifies the pilot
+receipts at the exact pinned commit. Automated portfolio coverage still needs
+a bounded producer for nightly and `/bench` requests, with a calibrated
+paired plan that measures settled process-tree latency and CPU time.
 
 ## Requested and nightly paired checker reports
 

@@ -759,6 +759,41 @@ static void emitted_test_tier0_interrupt(EmittedTest* test)
     }
 }
 
+static void emitted_test_swift_frame(EmittedTest* test)
+{
+    const int32_t bytes = BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
+    X86Instruction records[BUSTER_TIER1_SWIFT_FRAME_RECORDS + 4];
+    for (uint32_t r = 0; r < BUSTER_TIER1_SWIFT_FRAME_RECORDS; r += 1)
+    {
+        records[r] = tier1_frame_emit_swift_record(r);
+    }
+    records[5] = tier0_instruction(X86_FORM_LEA_R64_M, X86_REGISTER_RSP, X86_REGISTER_RBP, BUSTER_X86_MEMORY_BASE, -bytes, 0);
+    records[6] = tier0_instruction(X86_FORM_POP_R64, 0, X86_REGISTER_RBP, 0, 0, 0);
+    records[7] = tier0_instruction(X86_FORM_ADD_RM64_IMM8, 0, X86_REGISTER_RSP, 0, 0, bytes);
+    records[8] = tier0_instruction(X86_FORM_RET, 0, 0, 0, 0, 0);
+    const Tier0Code code = { .records = records, .count = BUSTER_ARRAY_LENGTH(records), .frame_pointer = true, .frame_swift_async = true };
+    const uint64_t mark = test->arena.length;
+    const EmittedCode valid = emitted_from_tier0(&code, true, false, false, &test->arena);
+    const EmittedVerdict verdict = emitted_verify_frames(&valid, &test->arena);
+    emitted_test_expect(test, valid.frame_status == EMITTED_FRAME_DESCRIBED && verdict.error == EMITTED_VERIFY_OK,
+                        "a tagged Swift frame unwinds through its canonical saved rbp at every instruction", 0);
+    arena_pop_to(&test->arena, mark);
+    const uint32_t positions[] = { 1, 3, 5, 7 };
+    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(positions); k += 1)
+    {
+        X86Instruction* record = &records[positions[k]];
+        const X86Instruction original = *record;
+        record->rm = k == 0 ? X86_REGISTER_R13 : record->rm;
+        record->immediate = k == 1 || k == 3 ? record->immediate / 2 : record->immediate;
+        record->displacement = k == 2 ? record->displacement + 8 : record->displacement;
+        const EmittedCode mutant = emitted_from_tier0(&code, true, false, false, &test->arena);
+        emitted_test_expect(test, mutant.frame_status == EMITTED_FRAME_UNDESCRIBED,
+                            "the frame reader rejects a changed Swift context, tag, frame reset or stack release", k);
+        *record = original;
+        arena_pop_to(&test->arena, mark);
+    }
+}
+
 static void emitted_test_tier0(EmittedTest* test, uint64_t seed, uint32_t rounds)
 {
     static const Tier0ProgramOptions options[] = {
@@ -1450,6 +1485,7 @@ static int emitted_test_run(bool cross, bool keep, uint64_t seed, uint32_t round
     {
         emitted_test_rows(&test);
         emitted_test_tier0(&test, seed, rounds);
+        emitted_test_swift_frame(&test);
         emitted_test_tier1(&test);
         emitted_test_limits(&test);
         emitted_test_counterexamples(&test);

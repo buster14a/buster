@@ -2678,6 +2678,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash tools/ci/build-scenarios.sh qualify
 
+      - name: Qualify the pinned compiler portfolio and native pilot
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        timeout-minutes: 2
+        env:
+          COMPILER_PORTFOLIO_PIN: 83cdd8b8c57a6988ca360dd1608cdfa196319325
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- .github/workflows/9700x.yml tools/ci/compiler-portfolio.sh; then
+            exit 0
+          fi
+          bash tools/ci/compiler-portfolio.sh "$COMPILER_PORTFOLIO_PIN"
+
       # The guide budget, in the required contexts, so that no separate required check is needed.
       - name: Keep automatically loaded instructions bounded
         if: ${{ !cancelled() }}

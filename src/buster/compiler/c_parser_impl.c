@@ -3744,6 +3744,13 @@ static bool parse_attribute_common(const InternTable* table, IdentId name)
     return known;
 }
 
+static const ParseAttributeArguments* parse_attribute_string_slots(const InternTable* table, IdentId name)
+{
+    const ParseAttributeArguments* row = parse_attribute_arguments(table, name);
+    // Variadic/strict identifier lists and type arguments use their own grammar.
+    return row != NULL && row->strings != 0 && (row->flags & 0xeu) == 0 && parse_attribute_common(table, name) ? row : NULL;
+}
+
 // An expression parse failure inside a GNU attribute can follow an earlier malformed string slot. Clang's
 // ParseAttributeArgsCommon diagnoses that slot before parsing expressions (section(1,), for example).
 static bool parse_scalar_attribute_string_error(ParseScalar* parser, uint32_t token, const ParseFrame* frame)
@@ -3755,10 +3762,8 @@ static bool parse_scalar_attribute_string_error(ParseScalar* parser, uint32_t to
     }
     const uint32_t name_token = arguments > parser->frames ? arguments->opener - 1 : BUSTER_PARSE_NONE;
     const IdentId name = name_token != BUSTER_PARSE_NONE ? parser->names[name_token] : 0;
-    const ParseAttributeArguments* row = parse_attribute_arguments(parser->table, name);
-    // Variadic/strict identifier lists and type arguments use their own grammar.
-    const bool known = row != NULL && row->strings != 0 && (row->flags & 0xeu) == 0 && parse_attribute_common(parser->table, name);
-    uint32_t first = known ? arguments->opener + 1 : token + 1;
+    const ParseAttributeArguments* row = parse_attribute_string_slots(parser->table, name);
+    uint32_t first = row != NULL ? arguments->opener + 1 : token + 1;
     bool reported = false;
     for (uint32_t index = 0; !reported && first <= token; index += 1)
     {
@@ -4114,6 +4119,32 @@ static bool parse_scalar_attribute_identifier_tail(const ParseScalar* parser, ui
     return name != 0 && parse_attribute_identifier_slot(parser->table, name, first);
 }
 
+// An unevaluated string argument ends after its last adjacent literal. A token other than a delimiter
+// starts the same GNU attribute-list recovery as a token after an identifier argument.
+static bool parse_scalar_attribute_string_tail(const ParseScalar* parser, uint32_t i, const ParseFrame* frame)
+{
+    bool result = false;
+    if (parse_scalar_gnu_attribute_group(parser, frame))
+    {
+        uint32_t first = i - 1;
+        while (first > frame->opener + 1 && parser->kinds[first - 1] == PARSE_KIND_STRING)
+        {
+            first -= 1;
+        }
+        if (first == frame->opener + 1 || parser->roles[first - 1] == PARSE_ROLE_SEPARATOR)
+        {
+            const ParseAttributeArguments* row = parse_attribute_string_slots(parser->table, parser->names[frame->opener - 1]);
+            uint32_t index = 0;
+            for (uint32_t t = first - 1; row != NULL && t > frame->opener && index < 32; t -= 1)
+            {
+                index += parser->roles[t] == PARSE_ROLE_SEPARATOR && parser->depths[t] == parser->frame_count - 1;
+            }
+            result = row != NULL && index < 32 && ((row->strings >> index) & 1u) != 0;
+        }
+    }
+    return result;
+}
+
 static void parse_scalar_operator(ParseScalar* parser, uint32_t i, ParseFrame* frame, ParseStep* step)
 {
     const uint8_t kind = parser->kinds[i];
@@ -4172,6 +4203,11 @@ static void parse_scalar_operator(ParseScalar* parser, uint32_t i, ParseFrame* f
     }
     else if (group == PARSE_ROLE_OPEN_CALL && kind != PARSE_KIND_COMMA && kind != PARSE_KIND_R_PAREN &&
              parser->kinds[(int64_t)i - 1] == PARSE_KIND_IDENTIFIER && parse_scalar_attribute_identifier_tail(parser, i, frame))
+    {
+        parse_scalar_error(parser, i, PARSE_MESSAGE_EXPECTED_R_PAREN, BUSTER_PARSE_AFTER_PREVIOUS);
+    }
+    else if (group == PARSE_ROLE_OPEN_CALL && kind != PARSE_KIND_COMMA && kind != PARSE_KIND_R_PAREN && kind != PARSE_KIND_STRING &&
+             parser->kinds[(int64_t)i - 1] == PARSE_KIND_STRING && parse_scalar_attribute_string_tail(parser, i, frame))
     {
         parse_scalar_error(parser, i, PARSE_MESSAGE_EXPECTED_R_PAREN, BUSTER_PARSE_AFTER_PREVIOUS);
     }
@@ -4661,6 +4697,23 @@ static void parse_scalar_token(ParseScalar* parser, uint32_t i)
                     {
                         parse_scalar_open(parser, i, PARSE_ROLE_OPEN_INITIALIZER, PARSE_MODE_ITEM, PARSE_MODE_OPERATOR, false, &step);
                     }
+                    else if (__builtin_expect((kind == PARSE_KIND_SEMI || kind == PARSE_KIND_COMMA) &&
+                                              (frame->flags & BUSTER_PARSE_FRAME_DECLARATION) != 0 &&
+                                              (frame->role == PARSE_ROLE_NONE || parse_frame_is_block(frame) || frame->role == PARSE_ROLE_OPEN_FOR), 0))
+                    {
+                        // The declarator has bound its name. Keep the original delimiter and read the rest of the
+                        // declaration and body. One private reparse supplies placeholders for all missing operands.
+                        const uint32_t diagnostic = parser->diagnostic_count;
+                        parse_scalar_note(parser, i, PARSE_MESSAGE_EXPECTED_EXPRESSION, BUSTER_PARSE_NONE, true);
+                        if (diagnostic < parser->diagnostic_count)
+                        {
+                            parser->diagnostics[diagnostic].resumed = true;
+                            parser->diagnostics[diagnostic].resume_operand = true;
+                            parser->diagnostics[diagnostic].omitted_initializer = true;
+                        }
+                        frame->mode = PARSE_MODE_OPERATOR;
+                        step.again = true;
+                    }
                     else
                     {
                         parse_scalar_begin_expression(frame, false, false, &step);
@@ -5067,7 +5120,7 @@ static void parse_scalar_token(ParseScalar* parser, uint32_t i)
 // The last token of the top-level declaration an error stopped at `token`: its `;` at file scope, or for an error in a
 // function body the `}` that closes the body, with the brackets the frames hold open counted, and a closer that closes
 // nothing open skipped (or the last token, if the input ends first). `stack` has room for a bracket per token and frame.
-static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uint8_t* stack)
+static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uint8_t* stack, bool* plain_declaration_end)
 {
     uint32_t depth = 0;
     for (uint32_t f = 1; f < parser->frame_count; f += 1)
@@ -5082,6 +5135,7 @@ static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uin
     const bool body = parser->frame_count > 1 && parser->frames[1].role == PARSE_ROLE_OPEN_BODY;
     uint32_t result = parser->count != 0 ? parser->count - 1 : 0;
     bool done = false;
+    bool braced = false;
     for (uint32_t i = token; !done && i < parser->count; i += 1)
     {
         const uint8_t kind = parser->kinds[i];
@@ -5090,6 +5144,7 @@ static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uin
         {
             stack[depth] = kind;
             depth += 1;
+            braced |= kind == PARSE_KIND_L_BRACE;
         }
         else if (parse_kind_is_closer(kind) && depth != 0 && stack[depth - 1] == opener)
         {
@@ -5107,20 +5162,16 @@ static uint32_t parse_scalar_skip(const ParseScalar* parser, uint32_t token, uin
         }
         result = done ? i : result;
     }
+    *plain_declaration_end = done && !braced && parser->kinds[result] == PARSE_KIND_SEMI;
     return result;
 }
 
 // When a file-scope C23 attribute name is missing, clang's failed first `]` expectation skips through one `]` and
-// leaves the second one for the declaration parser. Report that bracket too, without publishing any of the damaged
-// declaration's tree or bindings. Balanced argument tokens in the skipped list cannot supply its closing bracket.
-static void parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token, uint32_t end)
+// leaves the second one for the declaration parser. Balanced argument tokens in the skipped list cannot supply it.
+static uint32_t parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token, uint32_t end)
 {
-    const bool prefix = parser->frame_count == 3 && parser->frames[1].role == PARSE_ROLE_OPEN_ATTRIBUTE_SPECIFIER &&
-                        (parser->frames[1].continuation == PARSE_MODE_SPECIFIERS || parser->frames[1].continuation == PARSE_MODE_DECLARATOR);
-    const bool missing = prefix && parser->frames[2].role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST &&
-                         parser->frames[2].mode == PARSE_MODE_STANDARD_ATTRIBUTE_NAME && parser->error_message == PARSE_MESSAGE_EXPECTED_R_SQUARE;
     uint32_t depth = 0;
-    bool done = !missing;
+    bool done = false;
     for (uint32_t i = token; !done && i < end && i < parser->count; i += 1)
     {
         const uint8_t kind = parser->kinds[i];
@@ -5140,7 +5191,7 @@ static void parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token, uin
             {
                 if (depth == 0 && kind == PARSE_KIND_R_SQUARE && parser->kinds[i + 1] == PARSE_KIND_R_SQUARE)
                 {
-                    parse_scalar_note(parser, i + 1, PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN, BUSTER_PARSE_NONE, true);
+                    return i + 1;
                 }
                 done = true;
             }
@@ -5150,6 +5201,25 @@ static void parse_scalar_attribute_tail(ParseScalar* parser, uint32_t token, uin
             done = depth == 0 && kind == PARSE_KIND_SEMI;
         }
     }
+    return BUSTER_PARSE_NONE;
+}
+
+static void parse_scalar_clear_error(ParseScalar* parser)
+{
+    parser->error_token = BUSTER_PARSE_NONE;
+    parser->error_follow_token = BUSTER_PARSE_NONE;
+    parser->error_follow_paren = BUSTER_PARSE_NONE;
+    parser->error_resumed = false;
+    parser->error_resume_delete = false;
+    parser->error_resume_end = 0;
+    parser->error_resume_begin = 0;
+    parser->error_resume_at = 0;
+    parser->error_resume_closers = 0;
+    parser->error_resume_follow = 0;
+    parser->error_resume_attribute = false;
+    parser->error_resume_statement = false;
+    parser->error_resume_colon = false;
+    parser->error_probe = false;
 }
 
 // Back to file scope, between top-level declarations.
@@ -5190,20 +5260,7 @@ static void parse_scalar_reset(ParseScalar* parser)
     parser->kr_declaration = BUSTER_PARSE_NONE;
     parser->typeless_function = 0;
     parser->kept_count = 0;
-    parser->error_token = BUSTER_PARSE_NONE;
-    parser->error_follow_token = BUSTER_PARSE_NONE;
-    parser->error_follow_paren = BUSTER_PARSE_NONE;
-    parser->error_resumed = false;
-    parser->error_resume_delete = false;
-    parser->error_resume_end = 0;
-    parser->error_resume_begin = 0;
-    parser->error_resume_at = 0;
-    parser->error_resume_closers = 0;
-    parser->error_resume_follow = 0;
-    parser->error_resume_attribute = false;
-    parser->error_resume_statement = false;
-    parser->error_resume_colon = false;
-    parser->error_probe = false;
+    parse_scalar_clear_error(parser);
 }
 
 // A suppress argument group in a GNU or clang-scoped C23 list. Unmatched groups reach this only after a parse error;
@@ -5491,8 +5548,13 @@ static void parse_scalar_resume_block_item(ParseScalar* parser)
                        parser->roles[at - 1] == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER &&
                        (parser->kinds[at] == PARSE_KIND_R_PAREN || parser->kinds[at] == PARSE_KIND_R_SQUARE || parse_scalar_standard_attribute(parser, at));
     const bool unknown = declarator && (frame->flags & BUSTER_PARSE_FRAME_UNKNOWN_TYPE) != 0;
-    const bool attribute_declarator = declarator && begin == at && at != 0 && parser->kinds[at - 1] == PARSE_KIND_R_SQUARE &&
-                                      parser->roles[at - 1] == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER;
+    // Before C23, the driver's attributed-call repair classifies the callee and keeps its source metadata.
+    const bool attributed_call = block && parser->language.standard < 2023 && parser->kinds[at + 1] == PARSE_KIND_L_PAREN;
+    const bool bound_declarator = block && frame->mode == PARSE_MODE_BLOCK_ATTRIBUTE && parser->error_message == PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN &&
+                                  parser->kinds[at] == PARSE_KIND_IDENTIFIER && !attributed_call &&
+                                  parser->meanings[parser->names[at]] != PARSE_MEANING_ORDINARY;
+    const bool attribute_declarator = begin == at && at != 0 && parser->roles[at - 1] == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER &&
+                                      (bound_declarator || (declarator && parser->kinds[at - 1] == PARSE_KIND_R_SQUARE));
     const uint32_t prefix = extra || unknown || attribute_declarator ? parse_scalar_leading_list(parser, begin) : begin;
     const uint8_t before = prefix != 0 && prefix <= parser->count ? parser->kinds[prefix - 1] : PARSE_KIND_END;
     const bool boundary = block && (prefix == frame->opener + 1 || before == PARSE_KIND_SEMI ||
@@ -5561,6 +5623,50 @@ static uint32_t parse_scalar_recovery_delimiter(const ParseScalar* parser, uint3
         }
     }
     return balanced ? end : parser->count;
+}
+
+// A C23 list after an enum's name belongs to an elaborated type. Retain the list for the checker, but resume after the
+// rejected body with none of its enumerators bound. In a record, Clang also discards the member's declarators.
+static bool parse_scalar_resume_enum_suffix(ParseScalar* parser, const ParseFrame* frame)
+{
+    const uint32_t at = parser->error_token;
+    const bool member = frame != NULL && frame->role == PARSE_ROLE_OPEN_STRUCT;
+    if (!parser->error_resumed && frame != NULL && (member || frame->role == PARSE_ROLE_NONE || parse_frame_is_block(frame)) &&
+        frame->tag_kind == PARSE_KIND_ENUM && frame->tag_token < at && at < parser->count &&
+        parser->error_message == (member ? PARSE_MESSAGE_EXPECTED_MEMBER_NAME : PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN) &&
+        (parser->kinds[at] == PARSE_KIND_L_BRACE || parser->kinds[at] == PARSE_KIND_COLON) &&
+        parser->roles[at - 1] == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER)
+    {
+        const uint32_t first = parse_scalar_leading_list(parser, at);
+        if (first > frame->tag_token && first < at && parser->roles[first - 1] == PARSE_ROLE_TAG)
+        {
+            bool balanced = true;
+            bool standard = false;
+            uint32_t list = first;
+            while (balanced && !standard && list < at)
+            {
+                standard = parse_scalar_standard_attribute(parser, list);
+                balanced = standard || parser->kinds[list] == PARSE_KIND_ATTRIBUTE;
+                list = balanced && !standard ? parse_scalar_attribute_skip_group(parser, list + 1, &balanced, false) : at;
+            }
+            const uint32_t body = standard && balanced && parser->kinds[at] == PARSE_KIND_COLON && parse_scalar_starts_type(parser, at + 1) ?
+                                  parse_scalar_recovery_delimiter(parser, at + 1, PARSE_KIND_L_BRACE) : at;
+            balanced = balanced && standard && body < parser->count && parser->kinds[body] == PARSE_KIND_L_BRACE;
+            const uint32_t after_body = balanced ? parse_scalar_attribute_skip_group(parser, body, &balanced, false) : 0;
+            const uint32_t separator = member && balanced && after_body < parser->count && parser->kinds[after_body] != PARSE_KIND_R_BRACE ?
+                                       parse_scalar_recovery_delimiter(parser, after_body, PARSE_KIND_SEMI) : after_body;
+            if (balanced && after_body > body && (!member || separator < parser->count))
+            {
+                parser->error_argument = frame->tag_token;
+                parser->error_resumed = true;
+                const bool semicolon = separator < parser->count && parser->kinds[separator] == PARSE_KIND_SEMI;
+                parser->error_resume_delete = !member && semicolon;
+                parser->error_resume_end = separator + (member && semicolon);
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 // An adjacent statement start or orphan ')' after a complete expression (#1249, #2406). Keep the expression
@@ -5726,23 +5832,35 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
                                 caller->statement == PARSE_ITEM_EXPRESSION && (caller->flags & BUSTER_PARSE_FRAME_DECLARATION) == 0;
     const uint32_t at = parser->error_token;
     // A GNU attribute whose first expression starts with a type is dropped as a whole. Keep the
-    // following attributes and declarator, and leave the original error at the rejected argument.
-    if (call != NULL && call->role == PARSE_ROLE_OPEN_CALL && parse_scalar_gnu_attribute_group(parser, call) &&
-        parser->error_message == PARSE_MESSAGE_EXPECTED_EXPRESSION && at == call->opener + 1 && at < parser->count &&
-        parse_scalar_starts_type(parser, at) && !parser->error_resumed)
+    // following attributes and declarator, and leave the original error at the rejected argument. So is one whose
+    // expression argument stops where an operand is due (#1844, `cold(1+)`, `aligned(-)`, `cold(1,)`): clang's
+    // ParseAttributeArgsCommon fails it, and ParseGNUAttributeArgs skips to its `)` and reads the list on. (Not a counted_by
+    // family's group: its own recovery.)
+    // (Its argument's parentheses too: `aligned((1+))`.)
+    const ParseFrame* argued = call;
+    while (argued != NULL && argued > parser->frames && argued->role == PARSE_ROLE_OPEN_GROUP)
+    {
+        argued -= 1;
+    }
+    bool resume_attribute_operand = false;
+    if (argued != NULL && argued->role == PARSE_ROLE_OPEN_CALL && parse_scalar_gnu_attribute_group(parser, argued) &&
+        parser->error_message == PARSE_MESSAGE_EXPECTED_EXPRESSION && at > argued->opener && at < parser->count &&
+        ((at == argued->opener + 1 && parse_scalar_starts_type(parser, at)) || parse_scalar_counted_attribute(parser, argued) == 0) &&
+        !parser->error_resumed)
     {
         bool balanced = true;
-        const uint32_t end = parse_scalar_attribute_skip_group(parser, call->opener, &balanced, true);
+        const uint32_t end = parse_scalar_attribute_skip_group(parser, argued->opener, &balanced, true);
         if (balanced)
         {
             parser->error_resumed = true;
             parser->error_resume_delete = true;
-            parser->error_resume_begin = call->opener - 1;
+            parser->error_resume_begin = argued->opener - 1;
             parser->error_resume_end = end;
+            resume_attribute_operand = end < parser->count && (parser->kinds[end] == PARSE_KIND_COMMA || parser->kinds[end] == PARSE_KIND_R_PAREN);
         }
     }
-    // A GNU attribute's expression argument a stray token follows (#2914, `aligned(8 8)`), clang's ParseGNUAttributeArgs then
-    // ParseGNUAttributes: "expected ')'" twice at the argument's end, a third at the end of the attribute's `)` where more of
+    // A stray token after a GNU attribute's argument (`aligned(8 8)`, #2914, or `section("a" +)`, #1844), clang's
+    // ParseGNUAttributeArgs then ParseGNUAttributes: "expected ')'" twice at its end, a third after the attribute's `)` where more of
     // the list follows it, the list skipped through its `)`; the specifier's last `)` is left over, the declaration's error
     // at it: after a declarator "extraneous ')' before ';'" where its `;` follows, else clang's ParseDeclGroup's (a
     // function's body, the top level's `;`, a block's, a member's), or before one "expected identifier or '('". The view
@@ -5779,14 +5897,27 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     const uint32_t stray_end = stray_balanced ? parse_scalar_attribute_skip_group(parser, specifier->opener, &stray_balanced, false) : 0;
     // (The specifier's last `)`, which clang leaves over; and the end of the declaration, its `;`.)
     const uint32_t leftover = stray_balanced && stray_end > 0 ? stray_end - 1 : BUSTER_PARSE_NONE;
+    const bool after_declarator = specifier != NULL && specifier->role == PARSE_ROLE_OPEN_ATTRIBUTE;
+    const bool member = outer != NULL && outer->role == PARSE_ROLE_OPEN_STRUCT;
+    const bool block = outer != NULL && parse_frame_is_block(outer);
+    const bool string_tail = stray_balanced && parser->kinds[at - 1] == PARSE_KIND_STRING && parse_scalar_attribute_string_tail(parser, at, call);
+    const bool string_prefix = string_tail && !after_declarator;
+    const ParseStatement* top = string_prefix && block ? parse_statement_top(parser) : NULL;
+    const bool statement_prefix = top != NULL && top->state == PARSE_STATEMENT_WAITING && top->kind != PARSE_KIND_CASE;
     uint32_t semicolon = leftover;
     bool stray_ended = leftover != BUSTER_PARSE_NONE;
-    while (stray_ended && semicolon < parser->count && parser->kinds[semicolon] != PARSE_KIND_SEMI)
+    bool implicit_end = false;
+    while (stray_ended && !implicit_end && semicolon < parser->count && parser->kinds[semicolon] != PARSE_KIND_SEMI)
     {
         const uint8_t kind = parser->kinds[semicolon];
         if (semicolon != leftover && (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE))
         {
+            implicit_end = string_prefix && block && !statement_prefix && semicolon == leftover + 1 && kind == PARSE_KIND_L_BRACE;
             semicolon = parse_scalar_attribute_skip_group(parser, semicolon, &stray_ended, false);
+        }
+        else if (string_prefix && block && kind == PARSE_KIND_R_BRACE)
+        {
+            implicit_end = true;
         }
         else
         {
@@ -5795,18 +5926,15 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
         }
     }
     // (Or the unit's end, where clang's skip stops without one.)
-    stray_ended = stray_ended && (semicolon == parser->count || (semicolon < parser->count && parser->kinds[semicolon] == PARSE_KIND_SEMI));
-    const bool after_declarator = specifier != NULL && specifier->role == PARSE_ROLE_OPEN_ATTRIBUTE;
-    const bool member = outer != NULL && outer->role == PARSE_ROLE_OPEN_STRUCT;
-    const bool block = outer != NULL && parse_frame_is_block(outer);
+    stray_ended = stray_ended && (implicit_end || semicolon == parser->count || (semicolon < parser->count && parser->kinds[semicolon] == PARSE_KIND_SEMI));
     const uint32_t keyword = specifier != NULL && specifier->opener > 0 ? specifier->opener - 1 : BUSTER_PARSE_NONE;
     // (A function's body is due by the declarator's derivation, as after its other attributes: not a function pointer's.)
     const bool function = after_declarator && !member && !block && keyword != BUSTER_PARSE_NONE && parse_scalar_body_due(parser, keyword, outer, specifier->continuation);
     const bool extraneous = after_declarator && !member && !function && leftover != BUSTER_PARSE_NONE && leftover + 1 < parser->count &&
                             parser->kinds[leftover + 1] == PARSE_KIND_SEMI;
-    // (An attribute among the specifiers is dropped alone too: its declaration may begin the unit, where a deletion from
-    // its keyword, token 0, would be none. Its declarator then stays declared, where clang's skip leaves it unread.)
-    const bool drop_attribute = extraneous || !after_declarator;
+    // The existing expression-argument view among specifiers drops only the attribute. A string's failed prefix also
+    // abandons the declarator after the orphan closer, so it leaves no binding.
+    const bool drop_attribute = extraneous || (!after_declarator && !string_prefix);
     const bool stray_resumed = stray_ended && (drop_attribute || keyword != BUSTER_PARSE_NONE);
     // (The list's entries before the attribute stay where its tail goes, from the `,` before it, the list closed again.)
     const bool earlier = stray_resumed && !drop_attribute && call->opener >= 2 && call->opener - 2 > list->opener && parser->kinds[call->opener - 2] == PARSE_KIND_COMMA;
@@ -5817,8 +5945,23 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
         parser->error_resume_begin = drop_attribute ? call->opener - 1 : earlier ? call->opener - 2 : keyword;
         parser->error_resume_end = drop_attribute ? stray_list_end - 1 : semicolon;
         parser->error_resume_closers = earlier ? 2 : 0;
+        if (string_prefix)
+        {
+            // The orphan closer makes this declaration or statement unread. Retain the attributes parsed before the
+            // failed one, close their list, and leave the original declarator unbound.
+            parser->error_resume_begin = call->opener - 1;
+            parser->error_resume_closers = 2;
+            parser->error_resume_statement = true;
+        }
+        else if (string_tail && function)
+        {
+            // The failed definition binds no function. Its semicolon synchronization has already skipped the body.
+            parser->error_resume_begin = parser->item_begin != 0 ? parser->item_begin : BUSTER_PARSE_NONE;
+            parser->error_resume_closers = 0;
+        }
     }
-    const uint8_t stray_message = !after_declarator ? PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN : member ? PARSE_MESSAGE_EXPECTED_SEMI_AT_END_OF_DECLARATION_LIST :
+    const uint8_t stray_message = statement_prefix ? PARSE_MESSAGE_EXPECTED_EXPRESSION : !after_declarator ? PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN :
+                                  member ? PARSE_MESSAGE_EXPECTED_SEMI_AT_END_OF_DECLARATION_LIST :
                                   function ? PARSE_MESSAGE_EXPECTED_FUNCTION_BODY : extraneous ? PARSE_MESSAGE_EXTRANEOUS_BEFORE_SEMI :
                                   block ? PARSE_MESSAGE_EXPECTED_SEMI_AT_END_OF_DECLARATION : PARSE_MESSAGE_EXPECTED_SEMI_AFTER_TOP_LEVEL_DECLARATOR;
     const uint8_t stray_place = stray_message == PARSE_MESSAGE_EXPECTED_SEMI_AT_END_OF_DECLARATION_LIST || stray_message == PARSE_MESSAGE_EXPECTED_SEMI_AT_END_OF_DECLARATION ||
@@ -5835,9 +5978,21 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     uint32_t publication = 0;
     const uint32_t member_begin = parse_scalar_resume_member(parser, call, &publication);
     const uint32_t expression_begin = member_begin != 0 ? member_begin : parse_scalar_resume_expression_statement(parser, &publication);
+    const bool enum_suffix = parse_scalar_resume_enum_suffix(parser, call != NULL ? call : parser->frames);
+    const bool file_enum_suffix = enum_suffix && call == NULL;
+    const bool member_enum_suffix = enum_suffix && call != NULL && call->role == PARSE_ROLE_OPEN_STRUCT;
     parse_scalar_resume_block_item(parser);
     const bool resumed = parser->error_resumed && parser->error_resume_end == 0 && parser->frame_count == 1 &&
                          stopped == parser->error_token && stopped > parser->item_begin;
+    const bool missing_attribute_name = parser->frame_count == 3 && caller->role == PARSE_ROLE_OPEN_ATTRIBUTE_SPECIFIER &&
+                                        (caller->continuation == PARSE_MODE_SPECIFIERS || caller->continuation == PARSE_MODE_DECLARATOR) &&
+                                        call->role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST && call->mode == PARSE_MODE_STANDARD_ATTRIBUTE_NAME &&
+                                        parser->error_message == PARSE_MESSAGE_EXPECTED_R_SQUARE;
+    // Direct __clang__ was normalized before parsing. A macro-made number still in this slot failed the attribute-name read.
+    const bool rejected_macro_name = missing_attribute_name && at < parser->count && parser->kinds[at] == PARSE_KIND_NUMBER &&
+                                     (parser->flags[at] & BUSTER_PP_FROM_MACRO) != 0;
+    const bool gnu_closer = stray_resumed || (call != NULL && call->role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST &&
+                                              parser->error_message == PARSE_MESSAGE_EXPECTED_R_PAREN);
     const uint32_t diagnostic_index = parser->diagnostic_count;
     if (parser->diagnostic_count < parser->diagnostic_capacity)
     {
@@ -5848,10 +6003,11 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .place = parser->error_place,
             .error = true,
             .note = parser->error_note,
-            .fixit_gnu_attribute_closer = call != NULL && call->role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST &&
-                                          parser->error_message == PARSE_MESSAGE_EXPECTED_R_PAREN && parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS,
+            .fixit_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS && (gnu_closer || rejected_macro_name),
             .resumed = parser->error_resumed,
+            .resume_discarded_item = file_enum_suffix || member_enum_suffix,
             .resume_delete = parser->error_resume_delete,
+            .resume_attribute_operand = resume_attribute_operand,
             .resume_end = parser->error_resume_end,
             .resume_begin = parser->error_resume_begin,
             .resume_at = parser->error_resume_at,
@@ -5861,24 +6017,31 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .attribute_operand_end = attribute_operand_end,
             .resume_statement = parser->error_resume_statement,
             .resume_colon = parser->error_resume_colon,
-            .resume_terminate = stray_resumed && !drop_attribute && semicolon == parser->count,
+            .resume_terminate = stray_resumed && !drop_attribute && (implicit_end || semicolon == parser->count),
             .probe = parser->error_probe,
             .call_statement = call_statement,
-            .publication = publication,
+            .publication = member_enum_suffix ? at : publication,
             .recovery_expression_begin = expression_begin,
         };
-        parser->diagnostics[parser->diagnostic_count].fixit_gnu_attribute_closer |=
-            stray_resumed && parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS;
         parser->diagnostic_count += 1;
     }
     parser->errors += 1;
+    if (member_enum_suffix && parser->diagnostic_count < parser->diagnostic_capacity)
+    {
+        parser->diagnostics[parser->diagnostic_count++] = (ParseDiagnostic){
+            .token = at, .argument = BUSTER_PARSE_NONE, .note = BUSTER_PARSE_NONE,
+            .message = PARSE_MESSAGE_EXPECTED_SEMI_AT_END_OF_DECLARATION_LIST,
+            .place = BUSTER_PARSE_AFTER_PREVIOUS, .error = true, .consequent = true,
+        };
+        parser->errors += 1;
+    }
     // A stray attribute argument's further errors (#2914): its second "expected ')'", the attribute's, and the declaration's.
     const ParseDiagnostic stray_diagnostics[3] =
     {
         { .token = parser->error_token, .argument = BUSTER_PARSE_NONE, .message = PARSE_MESSAGE_EXPECTED_R_PAREN, .place = parser->error_place, .error = true,
-          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_gnu_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS },
+          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS },
         { .token = stray_third, .argument = BUSTER_PARSE_NONE, .message = PARSE_MESSAGE_EXPECTED_R_PAREN, .place = BUSTER_PARSE_AFTER_PREVIOUS, .error = true,
-          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_gnu_attribute_closer = true },
+          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_attribute_closer = true },
         { .token = leftover, .argument = extraneous ? leftover : BUSTER_PARSE_NONE, .message = stray_message, .place = stray_place, .error = true,
           .note = BUSTER_PARSE_NONE, .publication = extraneous ? leftover + 1 : 0, .consequent = true },
     };
@@ -5918,8 +6081,32 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
         parser->diagnostic_count += 1;
         parser->errors += 1;
     }
-    const uint32_t end = resumed ? stopped - 1 : parse_scalar_skip(parser, stopped, parser->brackets);
-    parse_scalar_attribute_tail(parser, stopped, end);
+    bool plain_declaration_end = false;
+    const uint32_t end = file_enum_suffix || member_enum_suffix ? parser->error_resume_end - 1 :
+                         resumed ? stopped - 1 : parse_scalar_skip(parser, stopped, parser->brackets, &plain_declaration_end);
+    if (missing_attribute_name)
+    {
+        const uint32_t closer = parse_scalar_attribute_tail(parser, stopped, end);
+        if (closer != BUSTER_PARSE_NONE)
+        {
+            const uint32_t next = parser->diagnostic_count;
+            parse_scalar_note(parser, closer, PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN, BUSTER_PARSE_NONE, true);
+            // Clang abandons the declaration at the orphan bracket. With the first name of a leading list rejected,
+            // no attribute or declarator was parsed. A plain semicolon boundary leaves later items independent.
+            const bool discard = rejected_macro_name && plain_declaration_end && at == call->opener + 1 &&
+                                 caller->opener == parser->item_begin && diagnostic_index < next && next < parser->diagnostic_count;
+            if (discard)
+            {
+                ParseDiagnostic* diagnostic = parser->diagnostics + diagnostic_index;
+                diagnostic->resumed = true;
+                diagnostic->resume_delete = true;
+                diagnostic->resume_discarded_item = true;
+                diagnostic->resume_begin = parser->item_begin != 0 ? parser->item_begin : BUSTER_PARSE_NONE;
+                diagnostic->resume_end = end + 1;
+                parser->diagnostics[next].consequent = true;
+            }
+        }
+    }
     if (diagnostic_index < parser->diagnostic_count)
     {
         ParseDiagnostic* diagnostic = parser->diagnostics + diagnostic_index;
@@ -5928,14 +6115,30 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             diagnostic->fixit_type_end = parse_scalar_missing_type_end(parser, diagnostic->token, end);
         }
     }
-    for (uint32_t t = parser->item_begin; t <= end && t < parser->count; t += 1)
+    for (uint32_t t = member_enum_suffix ? at : parser->item_begin; t <= end && t < parser->count; t += 1)
     {
         parser->roles[t] = PARSE_ROLE_ERROR;
         parser->depths[t] = 0;
         parser->parents[t] = BUSTER_PARSE_ROOT;
     }
-    parse_scalar_restore(parser, parser->item_log);
-    parse_scalar_reset(parser);
+    if (member_enum_suffix)
+    {
+        // The rejected tail ends before the next member or this record's closer. Keep this frame and let the
+        // checker repair all independent tails together, even within one record.
+        ParseFrame* record = parser->frames + parser->frame_count - 1;
+        ParseStep step = { .depth = parser->frame_count - 1 };
+        parse_scalar_terminator(parser, end, record, &step);
+        if (parser->kinds[end] == PARSE_KIND_SEMI)
+        {
+            parse_scalar_emit(parser, end, step.role, step.depth);
+        }
+        parse_scalar_clear_error(parser);
+    }
+    else
+    {
+        parse_scalar_restore(parser, parser->item_log);
+        parse_scalar_reset(parser);
+    }
     return end;
 }
 
@@ -11800,9 +12003,9 @@ static void parse_flag_custom_attributes(ParseKernels* kernels, const ParseInput
     }
 }
 
-// Flag the invalid continuation of a GNU identifier argument. Test the shape in vectors, then consult the
-// attribute's row only when bracket ownership proves this is a top-level attribute argument.
-static void parse_flag_attribute_identifier_tails(ParseKernels* kernels, const ParseInput* input, uint32_t block)
+// Flag invalid continuations of GNU identifier and string arguments. Test the shapes in vectors, then
+// consult the attribute's row only where the bracket owners prove the argument is in a GNU list.
+static void parse_flag_attribute_argument_tails(ParseKernels* kernels, const ParseInput* input, uint32_t block)
 {
     const InternTable* table = input->meanings != NULL ? input->meanings->table : NULL;
     if (table != NULL && input->count - block > 2)
@@ -11831,6 +12034,31 @@ static void parse_flag_attribute_identifier_tails(ParseKernels* kernels, const P
                 parse_attribute_identifier_slot(table, input->names[argument - 1], first))
             {
                 kernels->flags[token + 2] = 1;
+            }
+        }
+        candidates = live & parse_equal8(names, PARSE_KIND_STRING) & ~parse_equal8(tails, PARSE_KIND_STRING) & ~end;
+        while (candidates != 0)
+        {
+            const uint32_t literal = block + (uint32_t)__builtin_ctzll(candidates) + 1;
+            candidates &= candidates - 1;
+            const uint32_t argument = kernels->enclosing[literal];
+            const uint32_t list = argument < input->count && kernels->roles[argument] == PARSE_ROLE_OPEN_CALL ? kernels->enclosing[argument] : BUSTER_PARSE_NONE;
+            const bool gnu = list < input->count && kinds[list] == PARSE_KIND_L_PAREN && kernels->roles[list] == PARSE_ROLE_OPEN_ATTRIBUTE_LIST;
+            if (gnu && argument > 0)
+            {
+                uint32_t first = literal;
+                while (first > argument + 1 && kinds[first - 1] == PARSE_KIND_STRING)
+                {
+                    first -= 1;
+                }
+                const bool starts = first == argument + 1 || (kernels->roles[first - 1] == PARSE_ROLE_SEPARATOR && kernels->enclosing[first - 1] == argument);
+                const ParseAttributeArguments* row = starts ? parse_attribute_string_slots(table, input->names[argument - 1]) : NULL;
+                uint32_t index = 0;
+                for (uint32_t t = first - 1; row != NULL && t > argument && index < 32; t -= 1)
+                {
+                    index += kernels->roles[t] == PARSE_ROLE_SEPARATOR && kernels->enclosing[t] == argument;
+                }
+                kernels->flags[literal + 1] |= row != NULL && index < 32 && ((row->strings >> index) & 1u) != 0;
             }
         }
     }
@@ -11875,7 +12103,7 @@ static ParseKernelResult parse_vector_run(ParseKernels* kernels, const ParseInpu
         {
             if (attributes)
             {
-                parse_flag_attribute_identifier_tails(kernels, input, block);
+                parse_flag_attribute_argument_tails(kernels, input, block);
             }
             const __mmask64 live = count - block < 64 ? (((__mmask64)1 << (count - block)) - 1) : ~(__mmask64)0;
             const __m512i flags = _mm512_maskz_loadu_epi8(live, kernels->flags + block);
@@ -13057,11 +13285,11 @@ BUSTER_PARSER_ENTRY void parse_print_diagnostics(const Parser* parser, Preproces
                 .message = opener_kind == PARSE_KIND_L_SQUARE ? "to match this '['" : opener_kind == PARSE_KIND_L_BRACE ? "to match this '{'" : "to match this '('",
             };
             const uint32_t location = parse_diagnostic_location(parser, pp, diagnostic);
-            if (diagnostic->fixit_gnu_attribute_closer)
+            if (diagnostic->fixit_attribute_closer)
             {
                 // Between expansions, the insertion is after the preceding token or invocation. Inside one expansion
                 // the token-based diagnostic above carries the macro notes.
-                pp_diagnostic_fixit_characters(pp, location, 0, ")");
+                pp_diagnostic_fixit_characters(pp, location, 0, diagnostic->message == PARSE_MESSAGE_EXPECTED_R_SQUARE ? "]" : ")");
             }
             // This path publishes a byte location through the lexical entry point. Its token edits still belong to
             // the parser's output, whose history was ensured above; resolve them before that entry keeps only places.
@@ -13071,7 +13299,7 @@ BUSTER_PARSER_ENTRY void parse_print_diagnostics(const Parser* parser, Preproces
         }
         if (diagnostic->message == PARSE_MESSAGE_EXPECTED_MEMBER_NAME && diagnostic->publication != 0)
         {
-            // Diagnosed after the bound expression and before the completed array type's size constraints.
+            // Before the recovered member's type checks, after any retained bound expression.
             pp_diagnostic_phase(pp, previous_record, PP_DIAGNOSTIC_TYPE);
         }
         else if (diagnostic->consequent && diagnostic->message != PARSE_MESSAGE_EXPECTED_R_PAREN)
