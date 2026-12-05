@@ -94,6 +94,8 @@ case "$method $endpoint" in
         run=${endpoint#repos/buster14a/buster/actions/runs/}; fixture="$FIXTURES/jobs-${run%%/*}.json"; empty='{"total_count":0,"jobs":[]}' ;;
     "GET repos/buster14a/buster/actions/runs/"*/artifacts*)
         run=${endpoint#repos/buster14a/buster/actions/runs/}; fixture="$FIXTURES/artifacts-${run%%/*}.json"; empty='{"artifacts":[]}' ;;
+    "GET repos/buster14a/buster/actions/runs/"[0-9]*)
+        run=${endpoint##*/}; fixture="$FIXTURES/run-$run.json" ;;
     "GET repos/buster14a/buster/actions/artifacts/"*/zip)
         id=${endpoint#repos/buster14a/buster/actions/artifacts/}; fixture="$FIXTURES/artifact-${id%%/*}.zip" ;;
     "GET repos/buster14a/buster/commits/"*/pulls)
@@ -1176,7 +1178,49 @@ GITHUB_RUN_ID=9500 NIGHTLY_NOW=$(madrid '2026-11-04 04:20') NIGHTLY_ITERATIONS=3
 expect_match "$work/coordinate.log" 'the runs could not be listed; nothing is planned' 'a failed listing is reported'
 expect_no_match "$fixtures/calls.log" 'hardware=admit' 'and no second hardware run is dispatched beside the one in flight'
 test "$(grep -c 'actions/workflows/9700x.yml/runs?event=workflow_dispatch' "$fixtures/calls.log")" -eq 3 || fail 'the coordinator tries again after a failed listing'
-rm -f "$fixtures/runs-workflow_dispatch.json.2.fail" "$fixtures/runs-push.json" "$fixtures"/count-*
+rm -f "$fixtures/runs-workflow_dispatch.json.2.fail"
+
+# A point lookup of the single admitted run can only bring the next complete plan forward. Record sleeping without
+# delaying the fixture or moving the planner's clock.
+mkdir -p "$work/sleeping"
+printf '#!/bin/sh\necho "sleep $*" >> "$FIXTURES/calls.log"\n' > "$work/sleeping/sleep"
+chmod +x "$work/sleeping/sleep"
+run_wakeup()
+{
+    local iterations=${2:-2}
+    rm -f "$fixtures"/count-*
+    : > "$fixtures/calls.log"
+    PATH="$work/sleeping:$PATH" GITHUB_RUN_ID=9500 NIGHTLY_NOW=$(madrid '2026-11-04 04:20') \
+        NIGHTLY_ITERATIONS=$iterations NIGHTLY_SLEEP=90 NIGHTLY_SNAPSHOT=$head NIGHTLY_PENDING=$none_pending \
+        run_coordinator "$work/$1" window run
+    expect_no_match "$fixtures/calls.log" 'hardware=admit' 'a point lookup cannot bypass the full listing still showing an active run'
+    test "$(grep -c 'actions/workflows/9700x.yml/runs?event=workflow_dispatch' "$fixtures/calls.log")" -eq "$iterations" || fail 'waking still requires another full listing'
+}
+printf '%s\n' '{"id":950,"event":"workflow_dispatch","path":".github/workflows/9700x.yml","status":"completed","conclusion":"success"}' > "$fixtures/run-950.json"
+run_wakeup early-wakeup
+expect_line "$fixtures/calls.log" 'api repos/buster14a/buster/actions/runs/950' 'looks up only the admitted run'
+expect_line "$fixtures/calls.log" 'sleep 30' 'checks the known run after 30 seconds'
+test "$(grep -c '^sleep ' "$fixtures/calls.log")" -eq 1 || fail 'a terminal point response wakes the full plan immediately'
+run_wakeup stale-after-wakeup 3
+test "$(cat "$fixtures/count-run-950.json")" -eq 1 || fail 'the same run cannot trigger repeated early plans'
+expect_line "$fixtures/calls.log" 'sleep 90' 'a stale listing after the early wake falls back to the full pause'
+
+# A different run, a truncated success body, and a response without a final conclusion cannot wake a full plan early.
+sed 's/"id":950/"id":949/' "$fixtures/run-950.json" > "$fixtures/run-950.json.1"
+sed 's/"success"/null/' "$fixtures/run-950.json" > "$fixtures/run-950.json.2"
+run_wakeup inconclusive-wakeup
+test "$(cat "$fixtures/count-run-950.json")" -eq 2 || fail 'the normal pause allows only two point checks'
+test "$(grep -c '^sleep ' "$fixtures/calls.log")" -eq 3 || fail 'unmatched or incomplete point evidence keeps the full pause'
+rm -f "$fixtures/run-950.json.1" "$fixtures/run-950.json.2"
+printf '{"id":950,"event":\n' > "$fixtures/run-950.json.1"
+run_wakeup malformed-wakeup
+test "$(cat "$fixtures/count-run-950.json")" -eq 2 || fail 'a malformed point response does not trigger an early full listing'
+rm -f "$fixtures/run-950.json.1"
+: > "$fixtures/run-950.json.partial"
+run_wakeup failed-wakeup
+test "$(cat "$fixtures/count-run-950.json")" -eq 1 || fail 'an unsuccessful point lookup stops point checks in that pause'
+test "$(grep -c '^sleep ' "$fixtures/calls.log")" -eq 2 || fail 'even a matching body cannot wake on a failed point lookup'
+rm -f "$fixtures/run-950.json" "$fixtures/run-950.json.partial" "$fixtures/runs-push.json" "$fixtures"/count-*
 
 # Before the window, a waiting prepare job refills its hosted preparations as they complete.
 cat > "$fixtures/runs-workflow_dispatch.json" <<JSON
@@ -1194,10 +1238,7 @@ expect_line "$GITHUB_OUTPUT" 'window=reachable' 'and the job still waits for the
 rm -f "$fixtures/runs-workflow_dispatch.json.2" "$fixtures"/count-*
 # A branch the workflow token may not create (GitHub refused those of merges whose pull request's head lacked main's
 # workflow changes): it warns, dispatches nothing for that state, and the job plans again at once, without the wait
-# (a `sleep` on PATH logs any), giving the slot to the next state.
-mkdir -p "$work/sleeping"
-printf '#!/bin/sh\necho "sleep $*" >> "$FIXTURES/calls.log"\n' > "$work/sleeping/sleep"
-chmod +x "$work/sleeping/sleep"
+# giving the slot to the next state.
 : > "$fixtures/refuse-$epoch"
 : > "$fixtures/calls.log"
 PATH="$work/sleeping:$PATH" GITHUB_RUN_ID=9650 NIGHTLY_NOW=$(madrid '2026-11-03 22:10') NIGHTLY_ITERATIONS=2 NIGHTLY_SLEEP=300 NIGHTLY_PREPARATIONS=1 run_coordinator "$work/refused-branch" prepare run
