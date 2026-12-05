@@ -2852,7 +2852,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         uint32_t type = declarator.type;
         // A pointer const itself, by its declarator or by its specifiers' typedef (`const IP p`), says so on its
         // binding, whose handle can't (#3820).
-        const uint8_t own_const = (uint8_t)((uint32_t)(declarator.own_const | (uint8_t)(spec.own_const != 0 && type == spec.type)) * BUSTER_TAPE_VALUE_OWN_CONST);
+        const uint8_t own_const = (uint8_t)(((uint32_t)(declarator.own_const != 0) | ((uint32_t)(spec.own_const != 0) & (uint32_t)(type == spec.type))) * BUSTER_TAPE_VALUE_OWN_CONST);
         uint32_t cls = tape_cc_class(cc, type);
         const uint32_t wanted_align = declarator.attributes.aligned > spec.attributes.aligned ? declarator.attributes.aligned : spec.attributes.aligned;
         const uint32_t mode = declarator.attributes.mode != 0 ? declarator.attributes.mode : spec.attributes.mode;
@@ -3018,17 +3018,15 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
             const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
             const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
-            if (__builtin_expect(!initialized, 0) && (((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) | (own_const != 0) | (cls == TAPE_CLASS_ARRAY && tape_cc_const_base(cc, type))))
+            // A const automatic object without an initializer is left uninitialized (-Wdefault-const-init-var-unsafe,
+            // #3820), and so is a struct's const field, a union's in it too (-Wdefault-const-init-field-unsafe): one
+            // test of both, without a branch.
+            const TapeType* const entry = &cc->types[type >> BUSTER_TAPE_TYPE_SHIFT];
+            const uint32_t const_field = (uint32_t)(cls == TAPE_CLASS_RECORD) & (uint32_t)(entry->kind == TAPE_TYPE_STRUCT) & (uint32_t)((entry->qualified & BUSTER_TAPE_RECORD_CONST_INIT) != 0);
+            if (__builtin_expect(!initialized, 0) && (((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) | (own_const != 0) | const_field | (cls == TAPE_CLASS_ARRAY && tape_cc_const_base(cc, type))))
             {
-                // A const automatic object without an initializer is left uninitialized (-Wdefault-const-init-var-unsafe,
-                // #3820).
-                tape_cc_bail(cc, "a const automatic object without an initializer (-Wdefault-const-init-var-unsafe)");
-            }
-            else if (__builtin_expect(!initialized, 0) && cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_STRUCT &&
-                     (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].qualified & BUSTER_TAPE_RECORD_CONST_INIT) != 0)
-            {
-                // ... and so is a struct's const field, a union's in it too (-Wdefault-const-init-field-unsafe).
-                tape_cc_bail(cc, "an automatic struct with a const field without an initializer (-Wdefault-const-init-field-unsafe)");
+                tape_cc_bail(cc, const_field != 0 ? "an automatic struct with a const field without an initializer (-Wdefault-const-init-field-unsafe)" :
+                                                    "a const automatic object without an initializer (-Wdefault-const-init-var-unsafe)");
             }
             if (flexible && initialized)
             {

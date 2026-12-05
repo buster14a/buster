@@ -330,6 +330,12 @@ typedef enum TapeValueKind
 // object is: a load sets the flags anew.
 #define BUSTER_TAPE_VALUE_OWN_CONST 0x80u
 
+// A value in memory that is no object (#3820): a record a call, a conditional or an assignment gave, a comma's value,
+// a cast's and a unary +'s (tape_cc_not_object). Its assignment, ++, -- and address are clang's errors; a member keeps
+// the mark, and an array's decay drops it (its elements are objects). The bit is BUSTER_TAPE_VALUE_WIDE_SIGNED's, which is read of a
+// 128-bit integer in a register or a constant alone, and no arm's, so no conversion check reads it; a load clears it.
+#define BUSTER_TAPE_VALUE_TEMPORARY 0x02u
+
 // The kinds that hold a general register, and the ones that are an object in memory.
 #define BUSTER_TAPE_KINDS_GP (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
 #define BUSTER_TAPE_KINDS_MEMORY (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND_SLOT))

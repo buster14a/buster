@@ -292,12 +292,14 @@ static uint32_t tape_cc_load_copy(TapeCC* cc, TapeValue* place, TapeValue* out)
 // An assignment, ++ or -- of a const object: clang's error (#3820). The handle's const bit is the object's own where
 // it isn't a pointer (a const record's members and a const array's elements have it too); a pointer's own is the
 // place's flag (BUSTER_TAPE_VALUE_OWN_CONST: only an object has it, and a value that isn't one can't be assigned).
+// A record that is no object (BUSTER_TAPE_VALUE_TEMPORARY) is found by the same test.
 static inline void tape_cc_const_place_check(TapeCC* cc, const TapeValue* place)
 {
-    const uint32_t own = (uint32_t)place->flags >> 7;
-    if (__builtin_expect((uint32_t)((place->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) | own, 0))
+    const uint32_t marked = (uint32_t)((place->flags & (BUSTER_TAPE_VALUE_OWN_CONST | BUSTER_TAPE_VALUE_TEMPORARY)) != 0);
+    if (__builtin_expect((uint32_t)((place->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) | marked, 0))
     {
-        tape_cc_bail(cc, "an assignment, ++ or -- of a const object");
+        const bool temporary = (place->flags & BUSTER_TAPE_VALUE_TEMPORARY) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) != 0;
+        tape_cc_bail(cc, temporary ? "an assignment to something that isn't an object" : "an assignment, ++ or -- of a const object");
     }
 }
 
@@ -426,6 +428,8 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
             }
         }
         tape_cc_store_classes(cc, place, value, to, from);
+        // (A record's assignment's value is no object, #3820.)
+        place->flags |= (uint8_t)((uint32_t)(to == TAPE_CLASS_RECORD) * BUSTER_TAPE_VALUE_TEMPORARY);
         if (constant)
         {
             // The assignment's value is the constant, as the object's type holds it: no reading back.
@@ -1698,6 +1702,8 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         callee->kind = TAPE_VALUE_LOCAL;
         callee->reg = TAPE_RBP;
         callee->disp = result_slot;
+        // (A record that is no object, #3820; a vector's value is its own.)
+        callee->flags = cc->types[result_type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR ? 0u : BUSTER_TAPE_VALUE_TEMPORARY;
         if (__builtin_expect(cc->types[result_type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR, 0))
         {
             if (cc->bail == NULL)
@@ -2830,10 +2836,18 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     // pointer const itself is a pointer to one, which the handle can't say: it stays as the operand of
                     // a cast (`(void *)&p`, musl's, Lua's and SQLite's every use), which says the type, or of sizeof;
                     // elsewhere it leaves.
+                    // A record that is no object has none (BUSTER_TAPE_VALUE_TEMPORARY): one test finds both.
                     const TapeValue* const v = cc->vtop;
-                    if (__builtin_expect((v->flags & BUSTER_TAPE_VALUE_OWN_CONST) != 0, 0) && cc->otop->kind != TAPE_OP_CAST && cc->otop->kind != TAPE_OP_SIZEOF)
+                    if (__builtin_expect((v->flags & (BUSTER_TAPE_VALUE_OWN_CONST | BUSTER_TAPE_VALUE_TEMPORARY)) != 0, 0) && ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
                     {
-                        tape_cc_bail(cc, "the address of a pointer that is const itself, but a cast's operand");
+                        if ((v->flags & BUSTER_TAPE_VALUE_TEMPORARY) != 0)
+                        {
+                            tape_cc_bail(cc, "the address of something that isn't an object");
+                        }
+                        else if (cc->otop->kind != TAPE_OP_CAST && cc->otop->kind != TAPE_OP_SIZEOF)
+                        {
+                            tape_cc_bail(cc, "the address of a pointer that is const itself, but a cast's operand");
+                        }
                     }
                     const bool element = v->kind == TAPE_VALUE_IND && v->index != 0;
                     const bool symbol = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT || (v->kind == TAPE_VALUE_IND && v->sym != 0);
@@ -2858,6 +2872,9 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                         tape_cc_bail(cc, "an array or a function as a truth (-Wpointer-bool-conversion)");
                     }
                     tape_cc_unary(cc, op.token, cc->vtop);
+                    // (`+x` of a value whose type it keeps leaves it in memory, no object, #3820: marked without a
+                    // branch, as no other operator leaves a value there.)
+                    cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
                     // (A comma's parenthesis around it takes the sign bits' mark away: tape_expr_close_paren.)
                     cc->last = (uint32_t)((op.token == TAPE_MINUS) | (op.token == TAPE_TILDE)) * BUSTER_TAPE_LAST_SIGN_BITS |
                                bang * (BUSTER_TAPE_LAST_TRUTH | (truth ^ 1u) * BUSTER_TAPE_LAST_NOT) | (op.token == TAPE_PLUS) * truth * BUSTER_TAPE_LAST_TRUTH;
@@ -2898,6 +2915,9 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 else if (to != TAPE_CLASS_RECORD || !tape_cc_vector_cast(cc, v, op.a))
                 {
                     tape_cc_convert(cc, v, from, op.a);
+                    // A cast to the type a value has already leaves it in memory, but no object (`&(int)i`,
+                    // `(int)i = 1`, #3820): marked without a branch.
+                    v->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
                 }
                 cc->last = BUSTER_TAPE_LAST_CAST;
             }
@@ -3044,7 +3064,8 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     tape_cc_load_into(cc, y, TAPE_CLASS_PTR, TAPE_CLASS_PTR, xr);
                     cc->gp_free &= ~(1u << xr);
                     tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
-                    *x = (TapeValue){ .type = x_type, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr };
+                    // (A record that is no object, #3820.)
+                    *x = (TapeValue){ .type = x_type, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr, .flags = BUSTER_TAPE_VALUE_TEMPORARY };
                 }
                 else if (tape_class_in(cx, BUSTER_TAPE_CLASSES_GP) && tape_class_in(cy, BUSTER_TAPE_CLASSES_GP))
                 {
@@ -3201,6 +3222,17 @@ typedef enum TapeExprState
     TAPE_EXPR_SPECIAL_CLOSE    // or a _Generic's parenthesis
 } TapeExprState;
 
+// A comma's value, in its parentheses (#3820): no object, and an array there a pointer, which sizeof's operand made so
+// is -Wsizeof-array-decay's (wider: any operand that isn't evaluated).
+static __attribute__((noinline, cold)) void tape_cc_comma_value(TapeCC* cc, TapeValue* v)
+{
+    if (cc->unevaluated != 0 && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)
+    {
+        tape_cc_bail_warning(cc, "an array a comma made a pointer, in an operand that isn't evaluated (-Wsizeof-array-decay)");
+    }
+    tape_cc_not_object(cc, v);
+}
+
 // `)`: a parenthesis or a call closes (the token is the caller's to take), or the expression ends before it.
 static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren(TapeCC* cc)
 {
@@ -3229,6 +3261,11 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
                 const uint32_t flags = cc->otop->flags;
                 const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
                 cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~((flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS)) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
+            }
+            // A comma at their level makes the value no object (#3820).
+            if (__builtin_expect((cc->otop->flags & BUSTER_TAPE_OP_COMMA) != 0, 0))
+            {
+                tape_cc_comma_value(cc, cc->vtop);
             }
             cc->otop -= 1;
             state = TAPE_EXPR_OPERATOR;

@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 125 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 126 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -717,7 +717,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`BUSTER_TAPE_RECORD_CONST_INIT`, `-Wdefault-const-init-field-unsafe`, as an automatic pointer const itself does).
   Still misses: const between stars (`char *const *argv`, whose pointee is a pointer const itself: musl's exec
   family has it), an array's elements that are pointers const themselves, and a non-const record's member that is
-  one, reached by `.` or `->`; and `volatile`. A transparent union's parameter takes any member's type.
+  one, reached by `.` or `->`; and `volatile`. A transparent union's parameter takes any member's type. A value in
+  memory that is no object (`BUSTER_TAPE_VALUE_TEMPORARY`, `tape_cc_not_object`, cold): a record a call, a conditional
+  or an assignment gave, a comma's value, a cast's and a unary `+`'s, can't be assigned, incremented or addressed
+  (clang's errors); a member keeps the mark, an array's decay drops it (its elements are objects), and a load clears it.
+  An array a comma made a pointer in sizeof's operand is `-Wsizeof-array-decay`'s. The marks are stores of a flag,
+  branch-free where they ride the hot reductions, and the parameter list's end tests a trailing comma, names alike
+  (a conflict over the first 16) and a longer list in one branch to a cold check: the step's count moves -0.017%.
 - **Formats** (`tape_cc_format_check`, cold): a call of a printf or a scanf, the library's (the driver's builtin
   metadata marks them, with the format's index) or a `format` attribute's, rides its callee's marks
   (`BUSTER_TAPE_CALL_FORMAT`). A literal format's conversions are read against the data arguments by clang's rules

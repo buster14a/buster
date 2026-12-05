@@ -76,6 +76,34 @@
           "}\n",
     },
     {
+        .name = "values that are no objects read: a comma's, a cast's to its own type, a unary +'s, a call's record's and a conditional's members, an assignment's record, a long double cast",
+        .argument = 5,
+        .expected = INT64_C(321841),
+        .source =
+          "struct S { long m; long a[2]; };\n"
+          "static struct S make(long v)\n"
+          "{\n"
+          "    struct S s = { v, { v + 1, v + 2 } };\n"
+          "    return s;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long y = 0;\n"
+          "    long r = (y++, x) * 10 + ((void)0, x);\n"
+          "    r += +x;\n"
+          "    r += (long)x;\n"
+          "    r += make(x).m + make(x).a[1];\n"
+          "    make(x).a[0] = 3;\n"
+          "    struct S s = make(1);\n"
+          "    struct S t = make(2);\n"
+          "    r += (x > 3 ? s : t).m * 100 + (x > 3 ? s : t).a[1] * 10000;\n"
+          "    r += (s = t).m * 1000;\n"
+          "    long double ld = 2.5L;\n"
+          "    r += (long)((long double)ld * 2) + (long)+ld;\n"
+          "    return r * 10 + y;\n"
+          "}\n",
+    },
+    {
         .name = "runtime expressions with precedence warnings suppressed",
         .argument = 5,
         .expected = INT64_C(41),

@@ -3407,6 +3407,22 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v, bool unary)
     }
 }
 
+// A value that is no object, though it may sit in memory (#3820): a comma's, a cast's, a unary +'s. An array or a
+// function decays; anything else in memory is marked (BUSTER_TAPE_VALUE_TEMPORARY), not loaded, so that an assignment,
+// ++, -- or & of it leaves as clang's error and its use as an operand costs nothing more.
+static __attribute__((noinline, cold)) void tape_cc_not_object(TapeCC* cc, TapeValue* v)
+{
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    if (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION)
+    {
+        tape_cc_decay(cc, v);
+    }
+    else if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
+    {
+        v->flags |= BUSTER_TAPE_VALUE_TEMPORARY;
+    }
+}
+
 // &x: an object's address.
 static void tape_cc_address(TapeCC* cc, TapeValue* v)
 {
@@ -3470,6 +3486,8 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
             v->type = member->type | (pointer ? 0u : BUSTER_TAPE_TYPE_CONST);
             v->flags |= (uint8_t)(pointer ? BUSTER_TAPE_VALUE_OWN_CONST : 0u);
         }
+        // (A member of a record that is no object is none either: the mark stays, and an array member's decay drops
+        // it, as its elements are objects all the same.)
     }
 }
 

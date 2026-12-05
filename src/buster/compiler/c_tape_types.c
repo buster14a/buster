@@ -1780,7 +1780,7 @@ static inline bool tape_cc_specifiers_end(TapeCC* cc, TapeSpec* spec)
         spec->type |= BUSTER_TAPE_TYPE_CONST;
     }
     // (const on a pointer's typedef: the pointer is const itself, which its handle can't say, #3820.)
-    spec->own_const |= (uint8_t)((spec->flags & BUSTER_TAPE_SPEC_CONST) != 0 && (spec->type & BUSTER_TAPE_TYPE_DEPTH) != 0);
+    spec->own_const |= (uint8_t)((uint32_t)((spec->flags & BUSTER_TAPE_SPEC_CONST) != 0) & (uint32_t)((spec->type & BUSTER_TAPE_TYPE_DEPTH) != 0));
 #if BUSTER_TAPE_DWARF
     spec->dtype = tape_dwarf_spec(cc, spec->type, spec->sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec->flags));
 #endif
@@ -2834,7 +2834,7 @@ static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t*
             tape_cc_restrict_check(cc, base, stars);
         }
         // (A const after the last star is the pointer's own, #3820.)
-        own = (own & (uint32_t)(kind != TAPE_STAR)) | (uint32_t)(kind == TAPE_KW_CONST && stars != 0);
+        own = (own & (uint32_t)(kind != TAPE_STAR)) | ((uint32_t)(kind == TAPE_KW_CONST) & (uint32_t)(stars != 0));
         stars += kind == TAPE_STAR;
         ahead += 1;
         kind = tape_cc_peek(cc, ahead);
@@ -2888,23 +2888,15 @@ static __attribute__((noinline, cold)) bool tape_cc_long_list_named_twice(const 
     return twice;
 }
 
-// A parameter list's names (0 for an unnamed parameter): one that two parameters have is clang's redefinition
-// (#3820). AVX-512's conflict detection compares each of up to 16 names with those before it at once; a longer list
-// is compared a pair at a time.
-static inline void tape_cc_params_named_twice(TapeCC* cc, const uint32_t* names, uint32_t count)
+// A parameter list's end that its one test found worth a look (tape_cc_declarator, #3820): a comma before its `)`, a
+// name two of the first 16 parameters have, or more than 16, whose names are compared a pair at a time.
+static __attribute__((noinline, cold)) void tape_cc_param_list_check(TapeCC* cc, bool comma, bool twice, const uint32_t* names, uint32_t count)
 {
-    bool twice = false;
-    if (__builtin_expect(count <= 16u, 1))
+    if (comma)
     {
-        const __m512i block = _mm512_maskz_loadu_epi32((__mmask16)((1u << count) - 1u), names);
-        const __m512i conflicts = _mm512_maskz_conflict_epi32(_mm512_test_epi32_mask(block, block), block);
-        twice = _mm512_test_epi32_mask(conflicts, conflicts) != 0;
+        tape_cc_bail(cc, "a parameter list with a comma before its )");
     }
-    else
-    {
-        twice = tape_cc_long_list_named_twice(names, count);
-    }
-    if (__builtin_expect(twice, 0))
+    else if (twice || tape_cc_long_list_named_twice(names, count))
     {
         tape_cc_bail(cc, "a parameter list that names two parameters alike (clang's redefinition)");
     }
@@ -2958,18 +2950,21 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
             // Between parameters of an open list: a parameter starts, or the list ends.
             if (kind == TAPE_RPAREN)
             {
-                // (A comma before it, `f(int,)`, is clang's error; so is a name two parameters have, which
-                // tape_cc_params_named_twice finds 16 names at a time, #3820.)
-                if (__builtin_expect(cc->pos != 0 && cc->kinds[cc->pos - 1u] == TAPE_COMMA, 0))
+                // (A comma before it, `f(int,)`, is clang's error (at the window's first token the `)` itself is
+                // read, no comma); so is a name two parameters have (0, an unnamed one's, aside), which AVX-512 CD's
+                // conflict detection finds comparing each of the first 16 names with those before it at once, #3820.
+                // Neither has a branch but the one test that a longer list takes too.)
+                const uint32_t count = staged - f->param_base;
+                const uint32_t listed = count - (uint32_t)(count > 16u) * (count - 16u);
+                const __m512i names = _mm512_maskz_loadu_epi32((__mmask16)((1u << listed) - 1u), staged_names + f->param_base);
+                const __m512i conflicts = _mm512_maskz_conflict_epi32(_mm512_test_epi32_mask(names, names), names);
+                const bool comma = cc->kinds[cc->pos - (uint32_t)(cc->pos != 0)] == TAPE_COMMA;
+                const bool twice = _mm512_test_epi32_mask(conflicts, conflicts) != 0;
+                if (__builtin_expect((uint32_t)comma | (uint32_t)twice | (uint32_t)(count > 16u), 0))
                 {
-                    tape_cc_bail(cc, "a parameter list with a comma before its )");
+                    tape_cc_param_list_check(cc, comma, twice, staged_names + f->param_base, count);
                 }
                 cc->pos += 1;
-                const uint32_t count = staged - f->param_base;
-                if (count >= 2u)
-                {
-                    tape_cc_params_named_twice(cc, staged_names + f->param_base, count);
-                }
                 uint32_t first = cc->param_count;
                 if (cc->param_count + count > cc->param_capacity || suffix_count >= BUSTER_TAPE_DECLARATOR_SUFFIXES)
                 {
@@ -3047,8 +3042,9 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                 {
                     // (A definition's own parameter that is a pointer const itself is marked for its binding, #3820.)
                     const uint32_t own_index = staged - f->param_base;
-                    own_const |= (uint8_t)(spec.own_const != 0 && staged_types[staged] == spec.type);
-                    cc->const_params |= f->names_wanted != 0 && depth == 0 && own_index < 32u ? (uint32_t)own_const << own_index : 0u;
+                    // (Without a branch: every parameter passes here.)
+                    own_const |= (uint8_t)((uint32_t)(spec.own_const != 0) & (uint32_t)(staged_types[staged] == spec.type));
+                    cc->const_params |= ((uint32_t)own_const & (uint32_t)(f->names_wanted != 0) & (uint32_t)(depth == 0) & (uint32_t)(own_index < 32u)) << (own_index & 31u);
                     // A plain parameter (an array's or a function's type from a typedef still becomes a pointer).
                     const uint32_t cls = tape_cc_class(cc, staged_types[staged]);
 #if BUSTER_TAPE_DWARF
@@ -3111,7 +3107,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
 #if BUSTER_TAPE_DWARF
                 f->qualifiers[f->level] |= tape_cc_star_qualifier(kind, f->stars[f->level]);
 #endif
-                f->star_const[f->level] |= (uint8_t)(kind == TAPE_KW_CONST && f->stars[f->level] != 0);
+                f->star_const[f->level] |= (uint8_t)((uint32_t)(kind == TAPE_KW_CONST) & (uint32_t)(f->stars[f->level] != 0));
                 if (kind == TAPE_KW_RESTRICT)
                 {
                     // Inside parentheses the pointee waits for the suffixes after them: a restrict there leaves.
@@ -3301,8 +3297,14 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
 #if BUSTER_TAPE_DWARF
             uint32_t dtype = f->dbase;
 #endif
+            // The object's outermost derivation is the innermost level's that has one: its suffixes, else its stars,
+            // a pointer const itself where its last star has const after it (#3820). Kept without a branch, level by
+            // level.
+            uint32_t own = 0;
             for (uint32_t level = 0; level < f->level_count && cc->bail == NULL; level += 1)
             {
+                const uint32_t derived = (uint32_t)((f->stars[level] | f->suffix_counts[level]) != 0);
+                own = (own & (derived ^ 1u)) | (derived & f->star_const[level] & (uint32_t)(f->suffix_counts[level] == 0));
                 for (uint32_t s = 0; s < f->stars[level]; s += 1)
                 {
                     type = tape_cc_pointer_to(cc, type);
@@ -3334,17 +3336,6 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                 }
             }
             suffix_count = f->suffix_base;
-            // The object's outermost derivation is the innermost level's suffixes, else its stars, else the level's
-            // around it: a pointer from its stars is const itself where its last star has const after it (#3820).
-            uint32_t own = 0;
-            for (uint32_t level = f->level_count; level != 0; level -= 1)
-            {
-                if (f->suffix_counts[level - 1u] != 0 || f->stars[level - 1u] != 0)
-                {
-                    own = f->suffix_counts[level - 1u] == 0 ? f->star_const[level - 1u] : 0u;
-                    break;
-                }
-            }
             if (depth == 0)
             {
                 out->type = type;
@@ -3376,7 +3367,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                 {
                     type = tape_cc_pointer_to(cc, type);
                 }
-                cc->const_params |= frames[depth - 1u].names_wanted != 0 && depth == 1u && index < 32u ? own << index : 0u;
+                cc->const_params |= (own & (uint32_t)(frames[depth - 1u].names_wanted != 0) & (uint32_t)(depth == 1u) & (uint32_t)(index < 32u)) << (index & 31u);
                 if (staged >= BUSTER_TAPE_DECLARATOR_PARAMS)
                 {
                     tape_cc_bail(cc, "a parameter list too long for the path");
@@ -4302,7 +4293,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 const uint32_t unqualified = tape_cc_spec_type(cc, &spec);
                 const uint32_t member_base = unqualified | ((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0 && (unqualified & BUSTER_TAPE_TYPE_DEPTH) == 0 ? BUSTER_TAPE_TYPE_CONST : 0u);
                 // (const on a pointer's typedef, or a typedef of a pointer const itself: the member is a pointer const itself.)
-                const bool spec_own_const = spec.own_const != 0 || ((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0 && (unqualified & BUSTER_TAPE_TYPE_DEPTH) != 0);
+                const uint32_t spec_own_const = (uint32_t)(spec.own_const != 0) | ((uint32_t)((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0) & (uint32_t)((unqualified & BUSTER_TAPE_TYPE_DEPTH) != 0));
 #if BUSTER_TAPE_DWARF
                 // (Its type as spelled has every qualifier.)
                 spec.dtype = tape_dwarf_spec(cc, unqualified, spec.sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
@@ -4468,7 +4459,17 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     }
                     else if (declarator.name != 0 || tape_cc_class(cc, type) == TAPE_CLASS_RECORD)
                     {
-                        f->qualified |= (uint8_t)tape_cc_member_qualified(cc, type, declarator.own_const != 0 || (spec_own_const && declarator.type == member_base));
+                        // A scalar's or a pointer's mark is its own const, without a branch; an array's, a record's and
+                        // a bit-field's are looked for.
+                        const uint32_t own = (uint32_t)(declarator.own_const != 0) | (spec_own_const & (uint32_t)(declarator.type == member_base));
+                        const uint32_t base_class = cc->type_classes[type >> BUSTER_TAPE_TYPE_SHIFT];
+                        const uint32_t walked = (uint32_t)((type & BUSTER_TAPE_TYPE_DEPTH) == 0) &
+                                                (uint32_t)((BUSTER_TAPE_CLASS_BIT(base_class) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_RECORD) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITFIELD))) != 0);
+                        f->qualified |= (uint8_t)((own | (uint32_t)((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST)) * (BUSTER_TAPE_RECORD_CONST_ASSIGN | BUSTER_TAPE_RECORD_CONST_INIT));
+                        if (__builtin_expect(walked, 0))
+                        {
+                            f->qualified |= (uint8_t)tape_cc_member_qualified(cc, type, own != 0);
+                        }
                         stage[staged] = (TapeMember){ .name = declarator.name, .type = type, .offset = offset };
 #if BUSTER_TAPE_DWARF
                         // The member's type as spelled, where that says more than its handle (a bit-field's: than the
@@ -4501,7 +4502,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
     {
         spec.type |= BUSTER_TAPE_TYPE_CONST;
     }
-    spec.own_const |= (uint8_t)((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0 && (spec.type & BUSTER_TAPE_TYPE_DEPTH) != 0);
+    spec.own_const |= (uint8_t)((uint32_t)((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0) & (uint32_t)((spec.type & BUSTER_TAPE_TYPE_DEPTH) != 0));
 #if BUSTER_TAPE_DWARF
     spec.dtype = tape_dwarf_spec(cc, spec.type, spec.sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
 #endif

@@ -936,6 +936,82 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an assignment of a record with a const field",
     },
     {
+        .name = "a record whose member is const on a pointer's typedef, assigned (clang's error)",
+        .source = "typedef long* LP;\nstruct A\n{\n    const LP p;\n};\nlong run(long x)\n{\n    struct A a = { &x };\n    struct A b = { 0 };\n    a = b;\n    return x;\n}\n",
+        .reason = "an assignment of a record with a const field",
+    },
+    {
+        .name = "a record whose member's typedef is a pointer const itself, assigned (clang's error)",
+        .source = "typedef long* const CLP;\nstruct A\n{\n    CLP p;\n};\nlong run(long x)\n{\n    struct A a = { &x };\n    struct A b = { 0 };\n    a = b;\n    return x;\n}\n",
+        .reason = "an assignment of a record with a const field",
+    },
+    {
+        .name = "the address of a comma's value (clang's error)",
+        .source = "long run(long x)\n{\n    long* p = &((void)0, x);\n    return *p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "the address of a comma's function (clang's error)",
+        .source = "static long one(void)\n{\n    return 1;\n}\nlong run(long x)\n{\n    return (&((void)0, one))() + x;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "a member of a comma's record assigned (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    ((void)0, s).m = 1;\n    return s.m;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "the address of a cast to a value's own type (clang's error)",
+        .source = "long run(long x)\n{\n    long* p = &(long)x;\n    return *p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "a unary +'s value assigned (clang's error)",
+        .source = "long run(long x)\n{\n    +x = 1;\n    return x;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a member of a call's record assigned (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nstatic struct S make(long v)\n{\n    struct S s = { v };\n    return s;\n}\nlong run(long x)\n{\n    make(x).m = 1;\n    return x;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "the address of a call's record's array (clang's error)",
+        .source = "struct S\n{\n    long a[2];\n};\nstatic struct S make(long v)\n{\n    struct S s = { { v, v } };\n    return s;\n}\nlong run(long x)\n{\n    long (*p)[2] = &make(x).a;\n    return (*p)[0];\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "the address of a call's record (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nstatic struct S make(long v)\n{\n    struct S s = { v };\n    return s;\n}\nlong run(long x)\n{\n    struct S* p = &make(x);\n    return p->m;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "the address of a conditional's record's member (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    struct S t = { 2 };\n    long* p = &(x > 3 ? s : t).m;\n    return *p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "a conditional's record assigned (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    struct S t = { 2 };\n    (x > 3 ? s : t) = s;\n    return s.m;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a member of an assignment's record assigned (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    struct S t = { 2 };\n    (s = t).m = 1;\n    return s.m;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "the address of a long double cast (clang's error)",
+        .source = "long run(long x)\n{\n    long double d = x;\n    long double* p = &(long double)d;\n    return (long)*p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "sizeof of an array a comma made a pointer (-Wsizeof-array-decay)",
+        .source = "long run(long x)\n{\n    long a[4] = { x, x, x, x };\n    return (long)sizeof(((void)0, a)) + a[0];\n}\n",
+        .reason = "an array a comma made a pointer, in an operand that isn't evaluated (-Wsizeof-array-decay)",
+        .loud = true,
+    },
+    {
         .name = "a record with a const array field, assigned (clang's error)",
         .source = "struct A\n{\n    const long a[2];\n};\nlong run(long x)\n{\n    struct A a = { { x, x } };\n    struct A b = { { 1, 2 } };\n    a = b;\n    return a.a[0];\n}\n",
         .reason = "an assignment of a record with a const field",
