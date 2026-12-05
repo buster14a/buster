@@ -1464,8 +1464,10 @@ static uint32_t check_lower_swift_region(uint32_t offset, uint32_t bytes, uint32
 
 // Classify a record in scalar or vector units. An unaligned scalar contributes integer bytes.
 // A union preserves a floating component only when its overlapping members agree on its type.
-static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, TypeId type, bool vector_parts)
+static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, TypeId type, uint32_t unit_bytes)
 {
+    const bool vector_parts = unit_bytes == 8;
+    const bool half_parts = unit_bytes == 2;
     const TypeId base = type_unqualified(type_strip_aligned(types, type));
     const uint32_t kind = type_kind(types, base);
     const uint64_t size = type_size(types, base);
@@ -1484,6 +1486,7 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
     uint32_t doubles = 0;
     uint32_t visits = 0;
     bool has_vector = false;
+    uint32_t half_integer_slots = 0;
     while (left != 0)
     {
         if (++visits > 1024)
@@ -1505,7 +1508,7 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
             const uint32_t tag = types->types.index[type_index(field)];
             const uint32_t first = types->tags.member_begin[tag];
             const uint32_t count = types->tags.member_count[tag];
-            if (count > BUSTER_ARRAY_LENGTH(pending) - left || (vector_parts && field_kind == BUSTER_TYPE_KIND_UNION && count > 1))
+            if (count > BUSTER_ARRAY_LENGTH(pending) - left || (unit_bytes != 4 && field_kind == BUSTER_TYPE_KIND_UNION && count > 1))
             {
                 return layout;
             }
@@ -1515,7 +1518,7 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
                 if (types->members.flags[m] == BUSTER_TYPE_MEMBER_BIT_FIELD)
                 {
                     const uint32_t width = types->members.bit_width[m];
-                    if (vector_parts || bits > bytes * 8 || width > bytes * 8 - bits)
+                    if (unit_bytes != 4 || bits > bytes * 8 || width > bytes * 8 - bits)
                     {
                         return layout;
                     }
@@ -1560,6 +1563,37 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
             const bool half = field == BUSTER_TYPE_FLOAT16 || field == BUSTER_TYPE_HALF || field == BUSTER_TYPE_BF16;
             const bool scalar = check_lower_swift_scalar(types, field);
             const bool ordinary = scalar && (bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8);
+            if (half_parts)
+            {
+                // In a sixteen-byte record each bit denotes two bytes. Each half remains
+                // independent, as does a naturally aligned float or an isolated integer.
+                const uint32_t bit = 1u << (offset / 2);
+                const uint32_t slot = 1u << (offset / 8);
+                if (offset % bytes != 0)
+                {
+                    return layout;
+                }
+                if (half)
+                {
+                    singles |= bit;
+                    halves |= bit;
+                }
+                else if (field == BUSTER_TYPE_FLOAT)
+                {
+                    doubles |= bit;
+                }
+                else if (ordinary && (bytes == 2 || bytes == 4) && (half_integer_slots & slot) == 0)
+                {
+                    integers |= bytes == 4 ? bit | (bit << 1) : bit;
+                    integer_starts |= bit;
+                    half_integer_slots |= slot;
+                }
+                else
+                {
+                    return layout;
+                }
+                continue;
+            }
             // In a record containing a full vector, a scalar can occupy the low bytes of a whole
             // eightbyte. Requiring every scalar to start at that boundary keeps its padding separate.
             const bool fits = vector_parts ? (vector || ordinary || half) && offset % (vector ? 16u : 8u) == 0 : ordinary;
@@ -1590,11 +1624,11 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
             }
         }
     }
-    if (vector_parts && (!has_vector || upper > 16))
+    if ((vector_parts && (!has_vector || upper > 16)) || (half_parts && halves == 0))
     {
         return layout;
     }
-    layout.vector_parts = vector_parts;
+    layout.unit_bytes = (uint8_t)unit_bytes;
     layout.upper_shift = upper == 0 ? 0 : (uint8_t)(__builtin_ctz(upper) - 4);
     uint32_t count = 0;
     for (uint32_t k = 0; k < 8; k += 1)
@@ -1606,7 +1640,7 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
         }
         const bool floating = ((singles | doubles) & bit) != 0;
         const bool wide = (doubles & bit) != 0 || (!vector_parts && !floating && (k & 1u) == 0 && (integers & (bit << 1)) != 0);
-        if ((!floating && (integer_starts & bit) == 0) || (abi_swift_lane_offset(k, layout.upper_shift) + (wide ? 8u : 4u)) * (vector_parts ? 2u : 1u) > size)
+        if ((!floating && (integer_starts & bit) == 0) || (abi_swift_lane_offset(k, layout.upper_shift) / 4u + (wide ? 2u : 1u)) * unit_bytes > size)
         {
             return (AbiSwiftLayout){ 0 };
         }
@@ -1618,13 +1652,13 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
         count += 1;
         k += wide;
     }
-    return vector_parts && count < 2 ? (AbiSwiftLayout){ 0 } : layout;
+    return unit_bytes != 4 && count < 2 ? (AbiSwiftLayout){ 0 } : layout;
 }
 
 static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId type)
 {
-    const AbiSwiftLayout ordinary = check_lower_swift_layout_units(types, type, false);
-    return ordinary.starts == 0 && type_size(types, type) > 16 ? check_lower_swift_layout_units(types, type, true) : ordinary;
+    const AbiSwiftLayout ordinary = check_lower_swift_layout_units(types, type, 4);
+    return ordinary.starts != 0 ? ordinary : check_lower_swift_layout_units(types, type, type_size(types, type) <= 16 ? 2 : 8);
 }
 
 static AbiSwiftLayout check_lower_swift_direct_layout(const TypeTable* types, TypeId type)
@@ -1636,7 +1670,9 @@ static AbiSwiftLayout check_lower_swift_direct_layout(const TypeTable* types, Ty
 static AbiReturn check_lower_swift_mixed_result(AbiSwiftLayout layout)
 {
     const uint32_t count = (uint32_t)__builtin_popcount(layout.starts);
-    AbiReturn result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = (uint8_t)((layout.vector_parts ? BUSTER_ABI_RESULT_SWIFT_VECTOR : BUSTER_ABI_RESULT_SWIFT_MIXED + (layout.upper_shift << 4)) | layout.wide), .part_bytes = layout.starts };
+    const uint32_t format = layout.unit_bytes == 2 ? BUSTER_ABI_RESULT_SWIFT_HALF : layout.unit_bytes == 8 ? BUSTER_ABI_RESULT_SWIFT_VECTOR :
+                            BUSTER_ABI_RESULT_SWIFT_MIXED + (layout.upper_shift << 4);
+    AbiReturn result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = (uint8_t)(format | layout.wide), .part_bytes = layout.starts };
     uint32_t general = 0;
     uint32_t vector = 0;
     for (uint32_t k = 0; k < BUSTER_ABI_RESULT_PARTS; k += 1)
@@ -1959,7 +1995,9 @@ static void check_lower_place_swift_records(const TypeTable* types, const CheckL
             const AbiSwiftLayout layout = record ? check_lower_swift_direct_layout(types, type) : (AbiSwiftLayout){ 0 };
             if (layout.starts != 0)
             {
-                const AbiLocation location = { .kind = (uint8_t)(layout.vector_parts ? BUSTER_ABI_LOCATION_SWIFT_VECTOR : BUSTER_ABI_LOCATION_SWIFT_MIXED + layout.upper_shift), .flags = layout.starts, .stack_offset = call->stack_bytes,
+                const uint8_t kind = layout.unit_bytes == 2 ? BUSTER_ABI_LOCATION_SWIFT_HALF : layout.unit_bytes == 8 ? BUSTER_ABI_LOCATION_SWIFT_VECTOR :
+                                     (uint8_t)(BUSTER_ABI_LOCATION_SWIFT_MIXED + layout.upper_shift);
+                const AbiLocation location = { .kind = kind, .flags = layout.starts, .stack_offset = call->stack_bytes,
                     .registers = { (uint8_t)((call->vector_registers << 4) | call->integer_registers), (uint8_t)((layout.wide << 4) | layout.floating) } };
                 const uint32_t count = abi_swift_part_count(location);
                 for (uint32_t k = 0; k < count; k += 1)

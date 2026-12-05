@@ -5118,6 +5118,12 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
             {
                 const uint8_t reg = abi_swift_component_register(location, k);
                 arrivals |= reg == BUSTER_ABI_REGISTER_NONE ? 0 : 1u << tier0_abi_register(reg);
+                // Saving a half from xmm uses r11 for the exact two-byte store.
+                if (location.kind == BUSTER_ABI_LOCATION_SWIFT_HALF && reg != BUSTER_ABI_REGISTER_NONE &&
+                    (reg & BUSTER_ABI_REGISTER_VECTOR) != 0 && abi_swift_part_bytes(location, k) == 2)
+                {
+                    arrivals |= 1u << X86_REGISTER_R11;
+                }
             }
         }
         const bool parts = tier0_is_object(function, p) && (location.kind == BUSTER_ABI_LOCATION_REGISTERS || location.kind == BUSTER_ABI_LOCATION_SPLIT);
@@ -6059,6 +6065,7 @@ static void tier0_load_part(Tier0Writer* writer, Tier0Part part, uint8_t base, u
                                      : part.bytes == 32 ? X86_FORM_VMOVDQU_Y_YM256
                                      : part.bytes == 16 ? X86_FORM_MOVUPS_X_XM
                                      : part.bytes == 8  ? X86_FORM_MOVSD_X_XM64
+                                     : part.bytes == 2  ? X86_FORM_PINSRW_X_RM32_IMM8
                                                         : X86_FORM_MOVSS_X_XM32)
                                   : part.bytes == 8 ? X86_FORM_MOV_R64_RM64 : part.bytes == 4 ? X86_FORM_MOV_R32_RM32 : part.bytes == 2 ? X86_FORM_MOVZX_R32_RM16 : X86_FORM_MOVZX_R32_RM8;
         tier0_put(writer, tier0_instruction(form, reg, base, BUSTER_X86_MEMORY_BASE, part.offset, 0));
@@ -6078,6 +6085,16 @@ static uint32_t tier0_part_records(Tier0Part part)
 // register's value (tier0_payload_store).
 static void tier0_store_part(Tier0Writer* writer, uint8_t reg, uint32_t bytes, Tier0Home home, uint32_t offset, bool narrow)
 {
+    if (narrow && bytes == 2)
+    {
+        if (reg >= 16)
+        {
+            tier0_put(writer, tier0_instruction(X86_FORM_MOVQ_RM64_X, (uint8_t)(reg & 15), X86_REGISTER_R11, BUSTER_X86_REGISTER_DIRECT, 0, 0));
+            reg = X86_REGISTER_R11;
+        }
+        tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM16_R16, reg, home.reg, home.mode, home.displacement + (int32_t)offset, 0));
+        return;
+    }
     const uint32_t vector = bytes == 64   ? X86_FORM_VMOVDQU64_ZM512_Z
                             : bytes == 32 ? X86_FORM_VMOVDQU_YM256_Y
                             : bytes == 16 ? X86_FORM_MOVUPS_XM_X
@@ -6097,10 +6114,10 @@ static void tier0_store_part(Tier0Writer* writer, uint8_t reg, uint32_t bytes, T
 }
 
 // How many records tier0_store_part writes: a payload's pieces (#2113), 2 to 4.
-static uint32_t tier0_store_records(uint8_t reg, uint32_t bytes)
+static uint32_t tier0_store_records(uint8_t reg, uint32_t bytes, bool half)
 {
     const bool payload = reg >= 16 && tier0_vector_payload(bytes);
-    return !payload ? 1 : bytes == 48 ? 2 : bytes == 56 ? 4 : 3;
+    return half && reg >= 16 && bytes == 2 ? 2 : !payload ? 1 : bytes == 48 ? 2 : bytes == 56 ? 4 : 3;
 }
 
 // The depths each stack reaches, as selection takes them.
@@ -6249,7 +6266,7 @@ static uint32_t tier0_result_object_records(AbiReturn returned)
     {
         const uint8_t reg = returned.registers[k];
         const bool x87 = (reg & BUSTER_ABI_REGISTER_X87) != 0;
-        stores += reg == BUSTER_ABI_REGISTER_NONE ? 0u : x87 ? 1u : tier0_store_records(tier0_abi_register(reg), tier0_result_part_bytes(returned, k));
+        stores += reg == BUSTER_ABI_REGISTER_NONE ? 0u : x87 ? 1u : tier0_store_records(tier0_abi_register(reg), tier0_result_part_bytes(returned, k), abi_swift_direct_result(returned));
     }
     return returned.kind == BUSTER_ABI_RESULT_MEMORY ? 1 : returned.kind == BUSTER_ABI_RESULT_REGISTERS ? stores : 0;
 }
@@ -6278,7 +6295,7 @@ static __attribute__((noinline)) void tier0_store_result(Tier0Writer* writer, Ab
         {
             const uint32_t bytes = tier0_result_part_bytes(returned, k);
             const uint32_t offset = abi_swift_direct_result(returned) ? abi_swift_result_offset(returned, k) : high ? 8 : k * bytes;
-            tier0_store_part(writer, tier0_abi_register(returned.registers[k]), bytes, home, offset, returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_result(returned) && bytes == 4));
+            tier0_store_part(writer, tier0_abi_register(returned.registers[k]), bytes, home, offset, returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_result(returned) && bytes <= 4));
         }
     }
 }
@@ -10906,7 +10923,7 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
                     const bool vector = abi_swift_direct_location(location) && parts[k].bytes == 16;
                     const uint8_t reg = vector ? 15 : X86_REGISTER_RAX;
                     const uint32_t load = vector ? X86_FORM_MOVUPS_X_XM : packed ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64;
-                    const uint32_t store = vector ? X86_FORM_MOVUPS_XM_X : packed ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
+                    const uint32_t store = abi_swift_direct_location(location) && parts[k].bytes == 2 ? X86_FORM_MOV_RM16_R16 : vector ? X86_FORM_MOVUPS_XM_X : packed ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
                     tier0_put(writer, tier0_instruction(load, reg, base, BUSTER_X86_MEMORY_BASE, incoming + parts[k].stack, 0));
                     tier0_put(writer, tier0_instruction(store, reg, homes[p].reg, homes[p].mode,
                                                        homes[p].displacement + parts[k].offset, 0));
@@ -10931,7 +10948,7 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
             {
                 if (parts[k].reg != BUSTER_TIER0_PART_STACK)
                 {
-                    tier0_store_part(writer, parts[k].reg, parts[k].bytes, homes[p], parts[k].offset, abi_location_flags(location) == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_location(location) && parts[k].bytes == 4));
+                    tier0_store_part(writer, parts[k].reg, parts[k].bytes, homes[p], parts[k].offset, abi_location_flags(location) == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_location(location) && parts[k].bytes <= 4));
                 }
             }
         }
@@ -10990,7 +11007,7 @@ static uint32_t tier0_count_prologue(const Tier0Function* function, const Tier0F
             const uint32_t part_count = tier0_location_parts(location, function->local_sizes[p], parts);
             for (uint32_t k = 0; k < part_count; k += 1)
             {
-                count += parts[k].reg == BUSTER_TIER0_PART_STACK ? 2 : tier0_store_records(parts[k].reg, parts[k].bytes);
+                count += parts[k].reg == BUSTER_TIER0_PART_STACK ? 2 : tier0_store_records(parts[k].reg, parts[k].bytes, abi_swift_direct_location(location));
             }
             count += tier0_aggregate_whole(location) && !tier0_parameter_in_place(function, p) ? tier0_copy_records(tier0_whole_bytes(location, function->local_sizes[p]), false) : 0;
         }
