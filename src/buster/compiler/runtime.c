@@ -224,12 +224,23 @@ struct RuntimePiece
     uint64_t atom_room;
 };
 
+// Directory-only upper bound for the CRT roots and their complete reference closure.
+// This includes members that symbol interposition may later remove from the actual binding.
+struct RuntimeCapacity
+{
+    LinkCapacity records;
+    uint64_t name_bytes;
+    uint64_t atom_bytes;
+};
+typedef struct RuntimeCapacity RuntimeCapacity;
+
 // A partial link of the startup members in one 64-member archive window. IDs in its
 // columns are local to the packet. Its names and atoms still refer to the original bytes.
 typedef struct RuntimeBatch RuntimeBatch;
 struct RuntimeBatch
 {
     uint64_t startup;
+    uint64_t capacity_members;
     uint64_t offset;
     uint64_t bytes;
     RuntimePiece records;
@@ -375,6 +386,7 @@ struct Runtime
     // global name has the TLS classes its relocations require (bit zero ordinary, bit one thread-local).
     const uint8_t* target_classes;
     const RuntimeBatch* batches;
+    RuntimeCapacity startup_capacity;
     const uint8_t* batch_data;
     // When it failed: the file that didn't import or couldn't be read, or the name that wasn't found, the importer's
     // result and errno.
@@ -423,7 +435,7 @@ typedef enum RuntimePieceColumn
     BUSTER_RUNTIME_PIECE_COLUMNS,
 } RuntimePieceColumn;
 
-// Packet offsets follow only the directory's marks, never an unchecked packet's fields. Columns and each packet
+// Packet offsets follow only the directory's marks, never an unchecked packet's fields. Columns have natural alignment and packets
 // begin at multiples of 8 bytes; names and atom bytes need no stronger alignment. The packet hash includes all gaps.
 typedef struct RuntimePieceLayout RuntimePieceLayout;
 struct RuntimePieceLayout
@@ -2704,6 +2716,17 @@ static const uint8_t runtime_piece_widths[BUSTER_RUNTIME_PIECE_COLUMNS] = {
     [RUNTIME_PIECE_SYMBOL_NAMES] = 4,
 };
 
+// Place wider columns first so every column is naturally aligned without inter-column padding.
+static const uint8_t runtime_packet_columns[BUSTER_RUNTIME_PIECE_COLUMNS] = {
+    RUNTIME_PIECE_NAME_BYTES, RUNTIME_PIECE_NAME_HASH, RUNTIME_PIECE_ATOM_SIZE, RUNTIME_PIECE_ATOM_BYTES,
+    RUNTIME_PIECE_SYMBOL_VALUE, RUNTIME_PIECE_SYMBOL_SIZE, RUNTIME_PIECE_WIDE_ADDENDS,
+    RUNTIME_PIECE_NAME_LENGTH, RUNTIME_PIECE_ATOM_UNIT, RUNTIME_PIECE_ATOM_FIXUP_BEGIN, RUNTIME_PIECE_ATOM_FIXUP_COUNT,
+    RUNTIME_PIECE_SYMBOL_NAME, RUNTIME_PIECE_SYMBOL_ATOM, RUNTIME_PIECE_SYMBOL_NAMES,
+    RUNTIME_PIECE_FIXUP_OFFSET, RUNTIME_PIECE_FIXUP_TARGET, RUNTIME_PIECE_FIXUP_ADDEND, RUNTIME_PIECE_PRIORITY_ATOM,
+    RUNTIME_PIECE_PRIORITY_VALUE,
+    RUNTIME_PIECE_ATOM_CLASS, RUNTIME_PIECE_ATOM_ALIGNMENT, RUNTIME_PIECE_SYMBOL_FLAGS, RUNTIME_PIECE_SYMBOL_SOURCE, RUNTIME_PIECE_FIXUP_KIND,
+};
+
 // The same layout's minimum bytes without materializing its 24 offsets. Loading validates every directory entry;
 // only pieces a link joins need their complete views. Widths are fixed by RuntimePieceColumn and checked by tests.
 static __attribute__((unused)) uint64_t runtime_piece_prefix_bytes(const RuntimePiece* piece, bool first)
@@ -2716,12 +2739,8 @@ static __attribute__((unused)) uint64_t runtime_piece_prefix_bytes(const Runtime
     const uint64_t fixups = (uint64_t)end.fixups - begin.fixups;
     const uint64_t wide = (uint64_t)end.wide_addends - begin.wide_addends;
     const uint64_t priorities = (uint64_t)end.priorities - begin.priorities;
-    const uint64_t name_columns = 16 * names + ((4 * names + 7) & ~7ull);
-    const uint64_t atom_columns = 16 * atoms + 2 * ((atoms + 7) & ~7ull) + 3 * ((4 * atoms + 7) & ~7ull);
-    const uint64_t symbol_columns = 16 * symbols + 2 * ((symbols + 7) & ~7ull) + 3 * ((4 * symbols + 7) & ~7ull);
-    const uint64_t fixup_columns = 3 * ((4 * fixups + 7) & ~7ull) + ((fixups + 7) & ~7ull) + 8 * wide;
-    const uint64_t priority_columns = ((4 * priorities + 7) & ~7ull) + ((2 * priorities + 7) & ~7ull);
-    return name_columns + atom_columns + symbol_columns + fixup_columns + priority_columns + end.name_bytes - begin.name_bytes;
+    const uint64_t columns = 20 * names + 30 * atoms + 30 * symbols + 13 * fixups + 8 * wide + 6 * priorities;
+    return ((columns + 7) & ~7ull) + end.name_bytes - begin.name_bytes;
 }
 
 // Only the checked directory determines this layout. Packet columns have their original ids, with their original
@@ -2733,10 +2752,10 @@ static RuntimePieceLayout runtime_piece_layout(const RuntimePiece* piece, bool f
     RuntimePieceLayout result;
     uint64_t at = 0;
 #pragma clang loop unroll(full)
-    for (uint32_t c = 0; c < BUSTER_RUNTIME_PIECE_COLUMNS; c += 1)
+    for (uint32_t i = 0; i < BUSTER_RUNTIME_PIECE_COLUMNS; i += 1)
     {
+        const uint32_t c = runtime_packet_columns[i];
         const uint64_t count = (uint64_t)runtime_piece_records(end, c) - runtime_piece_records(begin, c);
-        at = (at + 7) & ~7ull;
         result.offsets[c] = at;
         at += count * runtime_piece_widths[c];
     }

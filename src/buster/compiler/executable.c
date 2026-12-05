@@ -731,7 +731,7 @@ static const uint64_t executable_hash_constants[48] __attribute__((aligned(64)))
     0xcc06c31652ebf438ull, 0xecee65630a691e37ull, 0x3e84ecb1763e79adull, 0x690ed476743aae49ull,
 };
 
-static void executable_hash_begin(ExecutableHash* hash)
+static inline void executable_hash_begin(ExecutableHash* hash)
 {
     for (uint32_t i = 0; i < BUSTER_EXECUTABLE_HASH_LANES; i += 1)
     {
@@ -796,7 +796,7 @@ static void executable_hash_block(ExecutableHash* hash, const uint8_t* bytes, ui
 }
 
 // The next `length` bytes of the stream. Every load is within the bytes, or within the carry.
-static void executable_hash_bytes(ExecutableHash* hash, const uint8_t* bytes, uint64_t length)
+static inline void executable_hash_bytes(ExecutableHash* hash, const uint8_t* bytes, uint64_t length)
 {
     uint64_t used = 0;
     const uint64_t carried = hash->length % BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
@@ -832,7 +832,7 @@ static void executable_hash_bytes(ExecutableHash* hash, const uint8_t* bytes, ui
     hash->length += length;
 }
 
-static void executable_hash_end(ExecutableHash* hash, uint8_t* output)
+static inline void executable_hash_end(ExecutableHash* hash, uint8_t* output)
 {
     const uint64_t carried = hash->length % BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
     if (carried != 0)

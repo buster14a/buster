@@ -725,6 +725,37 @@ static bool snapshot_test_links(const ExecutableTestDirectory* directory, const 
             linked += 1;
         }
     }
+    if (status == SNAPSHOT_STATUS_LOADED && runtime_kind_is_static(imported->kind))
+    {
+        // A single application unit exercises the driver's checked ranges. Its own relocations
+        // must still be checked even when the runtime immediately before and after it is certified.
+        LinkProgramOptions one = options[5];
+        one.units = 1;
+        BindTestProgram single;
+        const bool bound = snapshot_test_borrowed_program(&single, &loaded, one);
+        Link* link = &single.program.link;
+        const bool checked = bound && single.bind.checked_count != 0 && bind_check_link(&single.bind, link) == LINK_ERROR_NONE;
+        snapshot_test_expect(&tally, checked, "single-unit runtime ranges checked", 0);
+        bool compared = false;
+        for (AtomId atom = 1; checked && !compared && atom < link->atoms.count; atom += 1)
+        {
+            if (link->atoms.unit[atom] == 0 && link->atoms.fixup_count[atom] != 0)
+            {
+                const uint32_t fixup = link->atoms.fixup_begin[atom];
+                const SymbolId saved = link->fixups.target[fixup];
+                link->fixups.target[fixup] = link->symbols.count;
+                const LinkError complete = link_check(link);
+                link->error = LINK_ERROR_NONE;
+                const LinkError ranged = bind_check_link(&single.bind, link);
+                link->fixups.target[fixup] = saved;
+                link->error = LINK_ERROR_NONE;
+                compared = complete != LINK_ERROR_NONE && ranged == complete;
+                break;
+            }
+        }
+        snapshot_test_expect(&tally, compared, "the application fixup diagnosed through the runtime ranges", 0);
+        bind_test_release(&single);
+    }
     if (status == SNAPSHOT_STATUS_LOADED && imported->kind == RUNTIME_KIND_DYNAMIC)
     {
         snapshot_test_loader_case(&tally, directory, imported, &loaded);

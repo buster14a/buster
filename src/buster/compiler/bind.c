@@ -755,14 +755,15 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     if (bind->checked_ranges != NULL && atom_count != 0)
     {
         LinkCheckedRange* last = bind->checked_count == 0 ? NULL : &bind->checked_ranges[bind->checked_count - 1];
-        if (last != NULL && last->atom_end == atom_first && last->fixup_end == fixup_first)
+        if (last != NULL && last->atom_end == atom_first && last->fixup_end == fixup_first && last->symbol_end == symbol_first)
         {
             last->atom_end = link->atoms.count;
             last->fixup_end = link->fixups.count;
+            last->symbol_end = link->symbols.count;
         }
         else if (bind->checked_count < bind->checked_room)
         {
-            bind->checked_ranges[bind->checked_count++] = (LinkCheckedRange){ atom_first, link->atoms.count, fixup_first, link->fixups.count };
+            bind->checked_ranges[bind->checked_count++] = (LinkCheckedRange){ atom_first, link->atoms.count, fixup_first, link->fixups.count, symbol_first, link->symbols.count };
         }
     }
     scratch_end(scratch);
@@ -2088,6 +2089,9 @@ static __attribute__((unused)) LinkError bind_check_link(const Bind* bind, Link*
     return valid ? link_check_with_ranges(link, bind->checked_ranges, bind->checked_count) : link_check(link);
 }
 
+// Linux madvise ABI, including when built with headers predating Linux 5.14.
+#define BUSTER_BIND_MADV_POPULATE_READ 22
+
 // A static runtime's members: the closure, then each needed member joined in archive order.
 static void bind_static_members(Bind* bind, Link* link)
 {
@@ -2105,11 +2109,11 @@ static void bind_static_members(Bind* bind, Link* link)
         {
             // Install read PTEs for the two contiguous startup spans while the snapshot is still read-only.
             // Failure only leaves the kernel to fault in the pages on first access.
-            const uintptr_t mask = 4095;
+            const uintptr_t mask = BUSTER_ARENA_PAGE_BYTES - 1;
             const uintptr_t data = (uintptr_t)runtime->snapshot_data;
             const uintptr_t batch = (uintptr_t)runtime->batch_data;
-            madvise((void*)(data & ~mask), (data & mask) + runtime->startup_bytes, MADV_POPULATE_READ);
-            madvise((void*)(batch & ~mask), (batch & mask) + runtime->batch_bytes, MADV_POPULATE_READ);
+            madvise((void*)(data & ~mask), (data & mask) + runtime->startup_bytes, BUSTER_BIND_MADV_POPULATE_READ);
+            madvise((void*)(batch & ~mask), (batch & mask) + runtime->batch_bytes, BUSTER_BIND_MADV_POPULATE_READ);
         }
     }
     for (uint32_t w = 0; bind->error == BIND_ERROR_NONE && w < words; w += 1)
@@ -2161,12 +2165,13 @@ static void bind_capacity_piece(const Runtime* runtime, uint32_t piece, LinkCapa
     *atom_bytes += runtime->pieces[piece].atom_room;
 }
 
-static LinkCapacity bind_capacity_needed(const Runtime* runtime, const String8* names, uint32_t count, Arena* scratch, uint64_t* name_bytes, uint64_t* atom_bytes)
+static LinkCapacity bind_capacity_closure(const Runtime* runtime, const String8* names, uint32_t count, Arena* scratch, uint64_t* name_bytes, uint64_t* atom_bytes, RuntimeBatch* save)
 {
     const RuntimeNames* global_names = &runtime->global_names;
     const uint32_t member_count = runtime->member_count;
     const uint64_t length = scratch->length;
-    uint8_t* marked = arena_push(scratch, (uint64_t)member_count + 1, 1);
+    const uint32_t words = (member_count + 63) / 64;
+    uint8_t* marked = arena_push(scratch, (uint64_t)words * 64 + 1, 1);
     uint32_t* queue = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)member_count + 1);
     LinkCapacity result = { 0 };
     *name_bytes = 0;
@@ -2178,7 +2183,21 @@ static LinkCapacity bind_capacity_needed(const Runtime* runtime, const String8* 
     }
     else
     {
-        memset(marked, 0, member_count);
+        const bool seeded = runtime->startup_capacity.records.names != 0;
+        if (seeded)
+        {
+            result = runtime->startup_capacity.records;
+            *name_bytes = runtime->startup_capacity.name_bytes;
+            *atom_bytes = runtime->startup_capacity.atom_bytes;
+            for (uint32_t w = 0; w < words; w += 1)
+            {
+                _mm512_storeu_si512(marked + w * 64, _mm512_movm_epi8(runtime->batches[w].capacity_members));
+            }
+        }
+        else
+        {
+            memset(marked, 0, (uint64_t)words * 64);
+        }
         uint32_t queued = 0;
         for (uint32_t i = 0; i < count; i += 1)
         {
@@ -2192,7 +2211,7 @@ static LinkCapacity bind_capacity_needed(const Runtime* runtime, const String8* 
             }
         }
         // The crt objects' references, then each queued member's, which may queue more.
-        for (uint32_t step = 0; step < RUNTIME_OBJECTS + queued; step += 1)
+        for (uint32_t step = seeded ? RUNTIME_OBJECTS : 0; step < RUNTIME_OBJECTS + queued; step += 1)
         {
             const uint32_t piece = step < RUNTIME_OBJECTS ? step : RUNTIME_OBJECTS + queue[step - RUNTIME_OBJECTS];
             for (uint32_t r = runtime->reference_begin[piece]; r < runtime->reference_begin[piece + 1]; r += 1)
@@ -2206,9 +2225,19 @@ static LinkCapacity bind_capacity_needed(const Runtime* runtime, const String8* 
             }
             bind_capacity_piece(runtime, piece, &result, name_bytes, atom_bytes);
         }
+        for (uint32_t w = 0; save != NULL && w < words; w += 1)
+        {
+            const __m512i selected = _mm512_loadu_si512(marked + w * 64);
+            save[w].capacity_members = _mm512_test_epi8_mask(selected, selected);
+        }
     }
     arena_pop_to(scratch, length);
     return result;
+}
+
+static LinkCapacity bind_capacity_needed(const Runtime* runtime, const String8* names, uint32_t count, Arena* scratch, uint64_t* name_bytes, uint64_t* atom_bytes)
+{
+    return bind_capacity_closure(runtime, names, count, scratch, name_bytes, atom_bytes, NULL);
 }
 
 // bind_begin and bind_begin_borrowed.
