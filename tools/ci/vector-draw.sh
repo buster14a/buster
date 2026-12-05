@@ -824,7 +824,7 @@ product()
             die "No candidate holds item $builder, which builds $configuration's product: its last draw assigned it to none. No test failed: re-run all jobs to draw again."
         fi
         [ $((SECONDS - start)) -lt "$product_limit" ] || die "no product of $configuration in $product_limit s (its builder: item $builder, ${holder:-not yet assigned})"
-        sleep "$((pause > product_poll ? pause : product_poll))"
+        sleep "$product_poll"
     done
 }
 
