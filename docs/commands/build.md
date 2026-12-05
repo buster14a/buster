@@ -401,8 +401,9 @@ them again or reset them. A new table those initializers write goes there too: t
 the build when they write anything outside it, including when its own
 tracking arrays fill. A TSan or MSan PIE runs the prospective executable at a
 different load address. That process checks the loaded table bytes against the
-file, rebuilds them twice and verifies the build ID before publication. A
-repeated load address selects the cold executable. Fuzzing builds and
+file, rebuilds them twice and verifies the build ID before publication. The build starts the verifier independently of the baker.
+When their load addresses coincide, it tries up to eight independent starts in total, then uses the cold
+executable. A mismatched table, incomplete initialization or stale build ID fails immediately. Fuzzing builds and
 `BUSTER_BAKE=0` also initialize their tables at startup. `test-baked-tables`
 checks either kind and fails when the section is missing (the compile-time guide's "Baked
 tables"). The stack-protector policy is pinned (#916): `-fno-stack-protector`,

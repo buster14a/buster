@@ -3740,6 +3740,75 @@ static void driver_function(FILE* file, const Text* script, const char* name)
     }
 }
 
+// Model the independent instrumented starts at the real post-link entry point. Identical mappings (77) alone
+// may retry or fall back. A damaged candidate or an incomplete handoff must leave no output.
+static void check_post_link_pie(void)
+{
+    char directory[PATH_MAX];
+    snprintf(directory, sizeof(directory), "%s/post-link-pie", work);
+    if (mkdir(directory, 0755) != 0 || chdir(directory) != 0)
+    {
+        fail("can't make the PIE post-link fixture");
+    }
+    const char* linked =
+        "#!/bin/sh\nset -eu\n"
+        "case $1 in\n"
+        "bake-tables)\n"
+        "    test \"$3\" = --stage-pie\n"
+        "    cp \"$0\" \"$2\"\n"
+        "    echo '# staged' >> \"$2\"\n"
+        "    echo \"$ADDRESS\"\n"
+        "    exit \"$BAKER\" ;;\n"
+        "test-baked-tables)\n"
+        "    test \"$2 $3\" = '--verify-pie 0x1234'\n"
+        "    printf x >> starts\n"
+        "    count=$(wc -c < starts)\n"
+        "    test \"$count\" -gt \"$EQUAL\" || exit 77\n"
+        "    exit \"$VERIFIER\" ;;\n"
+        "*) exit 1 ;;\nesac\n";
+    write_file("linked", linked, 0755);
+    char staged[1024];
+    snprintf(staged, sizeof(staged), "%s# staged\n", linked);
+    write_file("staged", staged, 0755);
+    char input[PATH_MAX + 32], output[PATH_MAX + 32], script[PATH_MAX];
+    snprintf(input, sizeof(input), "-DINPUT=%s/linked", directory);
+    snprintf(output, sizeof(output), "-DOUTPUT=%s/product", directory);
+    snprintf(script, sizeof(script), "%s/cmake/BusterPostLink.cmake", root);
+    char* command[] = { "cmake", input, output, "-DBAKE=1", "-DNM=true", "-P", script, 0 };
+    static const struct
+    {
+        const char* environment[5];
+        size_t starts;
+        const char* product;
+    } cases[] = {
+        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=2", "VERIFIER=0", 0 }, 3, "staged" },
+        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=8", "VERIFIER=0", 0 }, 8, "linked" },
+        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=1", "VERIFIER=1", 0 }, 2, 0 },
+        { { "BAKER=78", "ADDRESS=bad", "EQUAL=0", "VERIFIER=0", 0 }, 0, 0 },
+        { { "BAKER=77", "ADDRESS=", "EQUAL=0", "VERIFIER=0", 0 }, 0, "linked" },
+        { { "BAKER=0", "ADDRESS=", "EQUAL=0", "VERIFIER=0", 0 }, 0, "staged" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        write_file("starts", "", 0644);
+        write_file("product", "old executable\n", 0755);
+        const int status = run("post-link.log", cases[i].environment, command);
+        const bool published = access("product", F_OK) == 0;
+        if ((status == 0) != (cases[i].product != 0) || published != (status == 0) || access("product.partial", F_OK) == 0 ||
+            (size_t)status_of("starts").st_size != cases[i].starts ||
+            (published && (access("product", X_OK) != 0 || !same_bytes(cases[i].product, "product"))))
+        {
+            fputs(read_file("post-link.log").data, stderr);
+            fail("PIE post-link fixture %zu returned %d or published the wrong output", i, status);
+        }
+    }
+    if (chdir(root) != 0)
+    {
+        fail("can't return to %s", root);
+    }
+    pass("PIE post-link verification retries equal mappings and refuses invalid images before publication");
+}
+
 // Real publication in disposable trees, with only cp/ln wrapped to count work and inject partial staging failures.
 // Final mtimes alone would miss a no-op that copied and then deleted the unchanged database on every invocation.
 static void check_driver(void)
@@ -4831,6 +4900,7 @@ int main(int argc, char** argv)
     if (argc == 1 || driver_only)
     {
         check_driver();
+        check_post_link_pie();
         check_toolchain();
     }
     if (ownership_only)

@@ -9,8 +9,8 @@
 # INPUT writes itself with the backend's tables built (bake-tables, src/buster/compiler/baked.c, #590), so that a
 # compile starts with them rather than building them: about 2 ms of a small file's compile on a Xeon VM whose kernel
 # only madvises huge pages. TSan and MSan PIEs verify their tables in a second process at a different load address.
-# Status 77 keeps a cold executable, including fuzzing builds and hosts with a fixed PIE address. Any other failure,
-# fails the step.
+# Status 77 keeps a cold executable, including fuzzing builds and hosts with a fixed PIE address. A verification
+# failure stops the build before publication.
 #
 # The executable must not reference the stack canary's runtime (#916): -fno-stack-protector pins the policy, and this
 # checks that the toolchain's configured default didn't add it back, in the compiler's objects (-DOBJECTS=LIST), or
@@ -44,10 +44,32 @@ endfunction()
 
 set(baked FALSE)
 if(BAKE)
-    execute_process(COMMAND "${INPUT}" bake-tables "${partial}" RESULT_VARIABLE status)
-    if(status EQUAL 0)
+    execute_process(COMMAND "${INPUT}" bake-tables "${partial}" --stage-pie RESULT_VARIABLE status
+        OUTPUT_VARIABLE bake_output OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(status STREQUAL "78")
+        if(NOT bake_output MATCHES "^0x[0-9a-f]+$")
+            post_link_fail("the PIE baker did not report its table address")
+        endif()
+        # Sanitizers can relaunch with a fixed mapping. Independent starts from the build driver avoid inheriting
+        # that choice from the baker. Only an equal mapping is retryable. Every accepted image rebuilds its tables.
+        foreach(attempt RANGE 1 8)
+            execute_process(COMMAND "${partial}" test-baked-tables --verify-pie "${bake_output}" RESULT_VARIABLE status)
+            if(status STREQUAL "0")
+                message(STATUS "verified PIE tables on independent start ${attempt}")
+            endif()
+            if(NOT status STREQUAL "77")
+                break()
+            endif()
+        endforeach()
+        if(status STREQUAL "77")
+            message(STATUS "PIE verifier used the baker's mapping on all eight starts; using cold tables")
+        endif()
+    elseif(NOT bake_output STREQUAL "")
+        message("${bake_output}")
+    endif()
+    if(status STREQUAL "0")
         set(baked TRUE)
-    elseif(NOT status EQUAL 77)
+    elseif(NOT status STREQUAL "77")
         post_link_fail("${INPUT} couldn't bake its tables")
     endif()
 endif()
