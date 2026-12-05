@@ -2148,7 +2148,9 @@ that lower bound. The caller copies each by-value argument to a separate
 object. A pointer to that copy occupies an ordinary argument location.
 For an indirect result, the caller supplies the destination in rax, leaving
 rdi available for the first ordinary argument. Both native tiers and the
-interpreter's native bridge use this register assignment.
+interpreter's native bridge use this register assignment. A `musttail` call
+requiring a private argument copy is diagnosed because the copy belongs to
+the departing frame.
 
 The interpreter's native bridge places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar

@@ -515,6 +515,14 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
         const char* source;
         const char* feature;
     } swift_refusals[] = {
+        { "struct words { long x[5]; };\n"
+          "__attribute__((swiftcall)) long f(struct words);\n"
+          "__attribute__((swiftcall)) long g(struct words v) { __attribute__((musttail)) return f(v); }\n",
+          "unsupported: a Swift musttail argument requiring a private indirect copy" },
+        { "struct words { long x[5]; };\n"
+          "__attribute__((swiftasynccall)) struct words f(struct words);\n"
+          "__attribute__((swiftasynccall)) struct words g(struct words v) { __attribute__((musttail)) return f(v); }\n",
+          "unsupported: a Swift musttail argument requiring a private indirect copy" },
         { "struct pair { float x, y, z; };\n__attribute__((swiftcall)) struct pair f(float x) { return (struct pair){ x, x + 1, x + 2 }; }\n",
           "unsupported: functions of the swiftcall calling convention" },
         { "struct pair { float x, y, z; };\n__attribute__((swiftcall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
@@ -541,8 +549,9 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
         for (uint32_t p = 0; written && p < 2; p += 1)
         {
             char* arguments[] = { (char*)executable, "-std=gnu17", "-Wall", "-c", path, "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+            unlink(object);
             const int status = check_test_driver_spawn(arguments, &text);
-            check_test_expect(test, status == 1 && text != NULL && strstr(text, swift_refusals[c].feature) != NULL,
+            check_test_expect(test, status == 1 && text != NULL && strstr(text, swift_refusals[c].feature) != NULL && access(object, F_OK) != 0,
                               "a Swift signature needing different ABI locations is refused by name");
             free(text);
         }

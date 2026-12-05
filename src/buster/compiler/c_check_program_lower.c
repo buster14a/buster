@@ -7817,6 +7817,13 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     const bool swift = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && check_lower_swift_type(types, type);
     const bool contexts = !builtin && type_function_has_parameter_abis(types, type);
     const bool asynchronous = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && type_function_convention(types, type) == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
+    for (uint32_t p = 0; swift && tail && passed == NULL && p < parameters; p += 1)
+    {
+        if (check_lower_swift_indirect(types, parameter_types[p]))
+        {
+            passed = "a Swift musttail argument requiring a private indirect copy";
+        }
+    }
     if (passed == NULL && swift && tail && check_lower_swift_indirect(types, type_return(types, type)))
     {
         passed = "a Swift musttail indirect result";
@@ -7980,10 +7987,6 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
                 transparent = true;
             }
             const bool indirect = swift && aggregate && check_lower_swift_indirect(types, passed_type);
-            if (indirect && tail)
-            {
-                check_lower_unsupported(writer, "a Swift musttail argument requiring a private indirect copy");
-            }
             abi->arguments[abi->argument_count++] = indirect ? BUSTER_TYPE_ULONG : check_lower_transparent_abi(writer, passed_type, ordinary_union);
             writer->argument_sizes[writer->argument_count] = indirect ? 0 : aggregate ? (uint32_t)type_size(types, passed_type) : vector != 0 ? vector : wide ? 16 : 0;
             writer->aggregates |= aggregate || wide || vector != 0;
