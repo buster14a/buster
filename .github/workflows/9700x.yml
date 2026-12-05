@@ -108,7 +108,7 @@ jobs:
         if: inputs.campaign_request == 'latest' || inputs.campaign_request == 'lock-wait'
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
-          ref: 77bc6f788392121aa9e2c5897efac5fe63a22150
+          ref: 3349c86c2acc22526c2e66d1eba9a9f84281c864
           path: verifier
           persist-credentials: false
       - name: Replay the native receipts and a failed preparation
@@ -143,3 +143,11 @@ jobs:
           fi
           jq -e '.status == "incomplete" and .preparation_result == "failure" and (.complete | not)' \
             "$RUNNER_TEMP/failed-preparation/campaign-report/report.json"
+          mkdir -p "$RUNNER_TEMP/partial-preparation" "$RUNNER_TEMP/partial-evidence/campaign-prepare-$original_attempt"
+          cp "$RUNNER_TEMP/replay/campaign-report/prepared.json" "$RUNNER_TEMP/partial-evidence/campaign-prepare-$original_attempt/"
+          if RUNNER_TEMP="$RUNNER_TEMP/partial-preparation" BUSTER_CAMPAIGN_PREPARE_RESULT=success \
+              bash verifier/tools/ci/campaign.sh collect "$RUNNER_TEMP/partial-evidence"; then
+            exit 1
+          fi
+          jq -e '.status == "incomplete" and .reason == "unverifiable preparation artifact" and (.complete | not)' \
+            "$RUNNER_TEMP/partial-preparation/campaign-report/report.json"
