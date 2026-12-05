@@ -467,8 +467,21 @@ fi
 clang_version="$("$clang" --version)"
 toolchain="clang $clang ($(realpath "$clang")): ${clang_version%%$'\n'*}"
 tools="$(command -v nm llvm-nm llvm-split llvm-objcopy readelf llvm-readelf wild mold ld.lld ld.bfd | tr '\n' ' ' || true)"
+# The linkers' files, which CMake tells apart by their --version to choose their flags (cmake/BusterSettings.cmake's
+# buster_settings_linker: lld's -O0 and the start's order, a static link but with wild): a path whose symlink now names
+# another file, or a file replaced in place, configures again (#4212). PATH's linkers and an absolute BUSTER_LINKER, by
+# the file each resolves to and its device, inode, size and modification time; none of them runs.
+linker_files=()
+while IFS= read -r linker_file; do
+    linker_files+=("$linker_file")
+done < <(command -v wild mold ld.lld ld.bfd || true)
+[[ "${BUSTER_LINKER-}" != /* ]] || linker_files+=("$BUSTER_LINKER")
+linkers=""
+for linker_file in "${linker_files[@]}"; do
+    linkers+="$linker_file: $(realpath -e -- "$linker_file" 2>/dev/null || true) $(stat -L -c '%d:%i:%s:%Y' -- "$linker_file" 2>/dev/null || true); "
+done
 stamp="$tree/build.sh.configuration"
-wanted="$(printf '%s\n' "$toolchain" "cmake $cmake $cmake_version" "ninja $ninja $ninja_version" "tools $tools" "${configure_arguments[@]}")"
+wanted="$(printf '%s\n' "$toolchain" "cmake $cmake $cmake_version" "ninja $ninja $ninja_version" "tools $tools" "linkers $linkers" "${configure_arguments[@]}")"
 
 recorded=""
 if [ -d "$tree" ]; then

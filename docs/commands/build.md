@@ -227,9 +227,12 @@ so each has its objects apart and switching between them rebuilds nothing.
 
 It passes every setting to CMake explicitly, so unsetting an environment
 variable restores the default rather than leaving a tree's cached value, and
-configures only when the arguments, the tools and linkers `PATH` finds for it
-or the toolchain changed since it last did (`build.sh.configuration` in the
-tree). A different `clang` (its path, its file or its version) starts the tree
+configures only when the arguments, the tools and linkers `PATH` finds for it,
+the files those linkers and an absolute `BUSTER_LINKER` resolve to (by path,
+device, inode, size and modification time, since CMake chooses a linker's
+flags by its `--version`: a symlink retargeted from lld to GNU ld must not keep
+lld's, #4212) or the toolchain changed since it last did
+(`build.sh.configuration` in the tree). A different `clang` (its path, its file or its version) starts the tree
 afresh, since its objects and CMake's cache can't be reused; any other change
 reconfigures in place, and Ninja reruns exactly the steps whose commands
 changed: `BUSTER_BUILD_DEFINES` recompiles every unit, `BUSTER_LINKER` relinks

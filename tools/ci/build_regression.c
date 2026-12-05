@@ -42,7 +42,8 @@
 //   - BUSTER_SELF_BUILT=tests compiles Develop's test units by the Release executable without changing it, writes the
 //     objects Release's writes, runs their tests, recompiles a unit whose file changed and every one for a new
 //     previous stage, and refuses the Develop executable as its own previous stage;
-//   - BUSTER_BAKE reruns the post-link step alone, both ways, and BUSTER_LINKER the link;
+//   - BUSTER_BAKE reruns the post-link step alone, both ways, and BUSTER_LINKER the link, as does a BUSTER_LINKER
+//     symlink that names another linker afterwards (#4212);
 //   - a failed post-link step, a failed compile, an interrupt of the build's process group and a termination of
 //     build.sh alone publish nothing and leave nothing running, a clean of the tree during its build waits for the
 //     build, which publishes, and an invalid setting configures nothing;
@@ -2644,6 +2645,60 @@ static void check_configurations(void)
         }
         BUILD("build", "--config", "Release");
         pass("BUSTER_LINKER relinks alone, and joins the parts again where it changes whether the link merges constants");
+        // An absolute BUSTER_LINKER whose symlink named lld and then GNU ld (#4212): CMake chose lld's flags (-O0, the
+        // start's order) by the file's --version, which GNU ld refuses, so the retarget configures and relinks, as the
+        // stamp's linker identities make it, rather than relinking a touched object with the stale flags.
+        char* which_lld[] = { "sh", "-c", "command -v ld.lld", 0 };
+        char lld[PATH_MAX] = "";
+        char gnu[PATH_MAX] = "";
+        if (run("/dev/null", 0, which_lld) == 0)
+        {
+            capture_line(which_lld, lld, sizeof(lld));
+            capture_line(bfd, gnu, sizeof(gnu));
+        }
+        char* lld_version[] = { lld, "--version", 0 };
+        Text version = lld[0] != 0 ? capture(lld_version) : (Text){ 0 };
+        const bool recognized = version.data != 0 && strncmp(version.data, "LLD ", 4) == 0;
+        free(version.data);
+        if (recognized)
+        {
+            char directory[PATH_MAX];
+            char alias[PATH_MAX + 16];
+            char assignment[PATH_MAX + 32];
+            snprintf(directory, sizeof(directory), "%s/linker-alias", work);
+            snprintf(alias, sizeof(alias), "%s/ld.lld", directory);
+            snprintf(assignment, sizeof(assignment), "BUSTER_LINKER=%s", alias);
+            mkdir(directory, 0700);
+            unlink(alias);
+            if (symlink(lld, alias) != 0)
+            {
+                fail("can't link %s to %s", alias, lld);
+            }
+            const char* const aliased[] = { assignment, 0 };
+            BUILD_ENV(aliased, "build", "--config", "Release");
+            unlink(alias);
+            if (symlink(gnu, alias) != 0)
+            {
+                fail("can't link %s to %s", alias, gnu);
+            }
+            char object[PATH_MAX + 96];
+            snprintf(object, sizeof(object), "%s/CMakeFiles/buster_main.dir/Release/src/buster/compiler/main.c.o", tree);
+            if (access(object, F_OK) == 0 && utimensat(AT_FDCWD, object, 0, 0) != 0)
+            {
+                fail("can't touch %s", object);
+            }
+            snapshot(&before);
+            BUILD_ENV(aliased, "build", "--config", "Release");
+            ran_since(&before, names, sizeof(names));
+            if (strstr(compiler_outputs(names), "compiler.link ") == 0)
+            {
+                fail("a BUSTER_LINKER symlink retargeted from lld to GNU ld ran %s", names);
+            }
+            unlink(alias);
+            rmdir(directory);
+            BUILD("build", "--config", "Release");
+            pass("a BUSTER_LINKER symlink retargeted from lld to GNU ld configures and relinks with GNU ld's flags");
+        }
     }
     // A static link never by wild (#652): wild 0.10.0's static executables fault at their first TLS access, so wild by
     // any name, ld.wild through a symlink among them, links dynamically, and its units compile without
