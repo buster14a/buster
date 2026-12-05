@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 143 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 144 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -428,7 +428,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 347 units the path must leave (a syntax error, an
+- **Refusals.** 349 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -855,10 +855,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   expression statement's, a condition's, a return's, a switch's, a local initializer's) compares the count at its end
   with its start, without a branch or a call where nothing can warn: one modification that is the expression's own
   value (`x = x + 1`, `i++`) never warns. Others are looked at again from the tokens, which the window keeps from the
-  full expression's first one (`TapeCC.seq_start`, `tape_cc_refill`): first 64 tokens a step for a name modified and
-  mentioned again, then, for those, a small tree walked as clang's SequenceChecker walks it. On `sqlite3.c` 1,057 full
-  expressions reach the first look and 159 the tree. Wider: a constant first operand of `&&`, `||` or `?:`, a GNU
-  conditional, `_Generic`'s associations, unreachable code, anything the tree's parser doesn't take.
+  full expression's first one (`TapeCC.seq_start`, `tape_cc_refill`). First 64 tokens a step: the names modified, the
+  names mentioned again (`vpconflictd` over their identifiers), and each token's depth in the brackets (a prefix sum);
+  two accesses to a modified name are ordered where, at their common depth between them, there is a comma at depth 0
+  or in grouping parentheses, or else no assignment and a `&&`, `||`, `?` or `:`, or where the second reads in the
+  right operand of the first's assignment. The rest go to a small tree walked as clang's SequenceChecker walks it. On
+  `sqlite3.c` 1,057 full expressions reach the first look, 229 pairs are looked at and none reaches the tree (+5.2 K
+  instrumented counts, 0.02%). Wider: a constant first operand of `&&`, `||` or `?:`, a GNU conditional, `_Generic`'s
+  associations, unreachable code, anything the tree's parser doesn't take.
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.

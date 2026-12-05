@@ -1431,6 +1431,34 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a modification and a read of the object more than 64 tokens apart (-Wunsequenced)",
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = x;\n"
+          "    long b = 2;\n"
+          "    long c = 3;\n"
+          "    x = (a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c) * x++;\n"
+          "    return x;\n"
+          "}\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a read and a post-increment of the object among more than 16 names (-Wunsequenced)",
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = x;\n"
+          "    long b = 2;\n"
+          "    long c = 3;\n"
+          "    long y = a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + (b++);\n"
+          "    return y;\n"
+          "}\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
         .name = "a 0 a cast made, the last argument of nine, passed for a pointer parameter (-Wnon-literal-null-conversion)",
         .source = "long take(long a, long b, long c, long d, long e, long f, long g, long h, long *p);\nlong run(long x)\n{\n    return x > 100 ? take(x, 0, 0, 0, 0, 0, 0, 0, (long)0) : x;\n}\n",
         .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",

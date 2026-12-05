@@ -13,17 +13,18 @@
 // nothing else modifies. Anything else is looked at again here, from the tokens, which the window keeps from the
 // expression's first one while it is compiled (TapeCC.seq_start, tape_cc_refill).
 //
-// First all at once, 64 tokens a step (tape_seq_possible): the names an assignment or an increment modifies, and how
-// often each is mentioned. A name mentioned once is one access, which settles most (`*p++ = c`, `if ((rc = f()) != 0)`,
-// `int c = *s++`). Then, for the rest, the expression is parsed into a small tree (TapeSeqParse) and walked as clang
-// walks it (TapeSeqCheck): sequencing regions in a tree whose sequenced parts merge back into their parent, and for
-// each modified name its last use, its last modification as a value and its last one as a side effect. C's rules, as
-// clang has them: an assignment's operands aren't sequenced with each other, only before its store; a call's side
+// First all at once, 64 tokens a step (tape_cc_sequence_check): the names an assignment or an increment modifies, the
+// names mentioned again (a conflict detection over their identifiers), and for each two accesses to a modified name,
+// whether C orders them, from what lies between them at their common depth in the brackets (TapeSeqLook). That settles
+// all of sqlite3.c's 1,057. Where it can't, the expression is parsed into a small tree (TapeSeqParse) and walked as
+// clang walks it (TapeSeqCheck): sequencing regions in a tree whose sequenced parts merge back into their parent, and
+// for each modified name its last use, its last modification as a value and its last one as a side effect. C's rules,
+// as clang has them: an assignment's operands aren't sequenced with each other, only before its store; a call's side
 // effects are complete when it is (they count as values after it); a comma's, a && or || 's and a conditional's first
 // operand are sequenced before the rest; a conditional's arms not with each other's; sizeof, _Alignof, typeof and
 // _Generic's controlling expression aren't evaluated; a brace list is one full expression with its elements
-// unsequenced, a range designator's value counted once per element. A statement expression is opaque to the
-// expression around it, and each full expression of its own statements is checked alone.
+// unsequenced, a range designator's value counted once per element. A statement expression is opaque to the expression
+// around it, and each full expression of its own statements is checked alone.
 //
 // What it does wider than clang, so that the unit leaves where clang may stay silent: a constant first operand of &&,
 // || or ?: (clang skips the operand it doesn't evaluate), a GNU conditional's first operand (which clang doesn't
@@ -97,96 +98,163 @@ static void* tape_seq_alloc(TapeCC* cc, uint64_t bytes)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The first look, data-parallel: the names modified, and whether any is mentioned again.
+// The first look, data-parallel: which names are modified, whether any of them is mentioned again, and whether C
+// orders each such pair of accesses.
+//
+// Each token's depth in the expression's brackets (a bracket's own depth is the one outside it) is a prefix sum of the
+// brackets, 64 tokens a step. Two accesses to one name are ordered where, among the tokens between them at the smallest
+// depth the two span (the innermost group that holds both, whose top level those tokens are), there is
+//   - a comma, at depth 0 or in parentheses that group (not a call's, a keyword's or a brace list's): the comma
+//     operator, the lowest of all, so the two are its operands;
+//   - else an assignment: ordered only where the first access is its target and the second, which modifies nothing,
+//     is in its right operand, which is read before the store (`p = p->next`, `n = f(p, n)`);
+//   - else a &&, a ||, a ? or a :, the lowest operator between them as no assignment or comma is there: && and ||
+//     order their operands, a conditional its condition before its arms, and only one of its arms is evaluated (clang
+//     says nothing of two accesses in its two arms).
+// Anything else, and what the look doesn't place (a range designator, a statement expression, a modification of a
+// name in double parentheses, an expression of more than 512 tokens), goes to the second look. On sqlite3.c the
+// count sends 1,057 full expressions here, 229 pairs of accesses are looked at, and none goes on.
 
-// Whether the tokens from `start` to `end` could be clang's -Wunsequenced: a name an assignment, ++ or -- modifies that
-// is mentioned twice or more (not as a member), a modification of something in parentheses, `++(` (what is modified
-// isn't a plain name here), or a range designator (its value counts once per element). The kinds are read 64 at a time
-// (masked to the expression), the names' data 16 at a time.
-static bool tape_seq_possible(TapeCC* cc, const uint8_t* kinds, const uint32_t* data, uint32_t start, uint32_t end)
+#define BUSTER_TAPE_SEQ_LOOK_BLOCKS 8u
+
+// The first look's masks, a word for each 64 tokens.
+typedef struct TapeSeqLook TapeSeqLook;
+struct TapeSeqLook
 {
-    const uint32_t count = end - start;
-    const uint32_t blocks = (count + 63u) / 64u;
-    uint64_t* const masks = (uint64_t*)tape_seq_alloc(cc, (uint64_t)blocks * 16u);
-    bool possible = masks == NULL;
-    if (masks != NULL)
+    __m512i depth[BUSTER_TAPE_SEQ_LOOK_BLOCKS]; // each token's depth in the brackets, a signed byte
+    uint64_t modified[BUSTER_TAPE_SEQ_LOOK_BLOCKS]; // names an assignment, ++ or -- modifies
+    uint64_t opens[BUSTER_TAPE_SEQ_LOOK_BLOCKS];
+    uint64_t commas[BUSTER_TAPE_SEQ_LOOK_BLOCKS];
+    uint64_t colons[BUSTER_TAPE_SEQ_LOOK_BLOCKS];
+    uint64_t assigns[BUSTER_TAPE_SEQ_LOOK_BLOCKS]; // = and the compound assignments (a designator's = too)
+    uint64_t orders[BUSTER_TAPE_SEQ_LOOK_BLOCKS];  // && || ? :
+};
+
+static const uint8_t tape_seq_iota[64] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+};
+
+// Block b's tokens from offset lo to hi (offsets in the expression; b between their blocks).
+#define BUSTER_TAPE_SEQ_SPAN(b, lo, hi)                                                                     \
+    ((~UINT64_C(0) << (((lo) & 63u) & (0u - (uint32_t)((b) == ((lo) >> 6))))) &                            \
+     _bzhi_u64(~UINT64_C(0), (((hi) & 63u) + 1u) | (64u & (0u - (uint32_t)((b) != ((hi) >> 6))))))
+// Block b's bit for offset x, or none.
+#define BUSTER_TAPE_SEQ_BIT(b, x) ((uint64_t)((b) == ((x) >> 6)) << ((x) & 63u))
+
+// One step of a prefix sum of bytes: each lane adds the one `s` lanes below it.
+#define BUSTER_TAPE_SEQ_SCAN(v, iota, s) \
+    _mm512_add_epi8((v), _mm512_maskz_permutexvar_epi8(~UINT64_C(0) << (s), _mm512_sub_epi8((iota), _mm512_set1_epi8((char)(s))), (v)))
+
+// The names among 16 tokens (lanes `q`): their identifiers and offsets added after the `count` packed so far. (An
+// expression, not a statement: a do-while's body is counted too.)
+#define BUSTER_TAPE_SEQ_LANES(name, q) ((__mmask16)((name) >> ((q) * 16u)))
+#define BUSTER_TAPE_SEQ_PACK(ids, places, count, name, data, offsets, q)                                                   \
+    (_mm512_storeu_si512((ids) + (count), _mm512_maskz_compress_epi32(BUSTER_TAPE_SEQ_LANES(name, q),                      \
+                                                                       _mm512_maskz_loadu_epi32(BUSTER_TAPE_SEQ_LANES(name, q), (data) + (q) * 16u))), \
+     _mm512_storeu_si512((places) + (count), _mm512_maskz_compress_epi32(BUSTER_TAPE_SEQ_LANES(name, q),                   \
+                                                                          _mm512_add_epi32((offsets), _mm512_set1_epi32((int32_t)((q) * 16u))))), \
+     (count) += (uint32_t)__builtin_popcount(BUSTER_TAPE_SEQ_LANES(name, q)))
+
+// The offset of the last opening bracket before `below` at `depth`, or UINT32_MAX.
+static uint32_t tape_seq_last_open(const TapeSeqLook* look, uint32_t below, int32_t depth)
+{
+    const __m512i level = _mm512_set1_epi8((char)depth);
+    uint32_t found = UINT32_MAX;
+    for (uint32_t step = 0; (step <= below >> 6) & (found == UINT32_MAX); step += 1)
     {
-        uint64_t* const names = masks;
-        uint64_t* const modified = masks + blocks;
-        const __m512i ident = _mm512_set1_epi8((char)TAPE_IDENT);
-        const __m512i inc = _mm512_set1_epi8((char)TAPE_INC);
-        const __m512i dec = _mm512_set1_epi8((char)TAPE_DEC);
-        const __m512i dot = _mm512_set1_epi8((char)TAPE_DOT);
-        const __m512i arrow = _mm512_set1_epi8((char)TAPE_ARROW);
-        const __m512i lparen = _mm512_set1_epi8((char)TAPE_LPAREN);
-        const __m512i rparen = _mm512_set1_epi8((char)TAPE_RPAREN);
-        const __m512i ellipsis = _mm512_set1_epi8((char)TAPE_ELLIPSIS);
-        const __m512i assign_first = _mm512_set1_epi8((char)TAPE_ASSIGN);
-        const __m512i assign_span = _mm512_set1_epi8((char)(TAPE_PIPE_ASSIGN - TAPE_ASSIGN));
-        uint64_t carry_member = 0;
-        uint64_t carry_incdec = 0;
-        uint64_t carry_rparen = 0;
-        uint64_t odd = 0;
-        for (uint32_t b = 0; b < blocks; b += 1)
+        const uint32_t b = (below >> 6) - step;
+        const uint64_t under = _bzhi_u64(~UINT64_C(0), (below & 63u) | (64u & (0u - (uint32_t)(b != (below >> 6)))));
+        const uint64_t at = look->opens[b] & _mm512_cmpeq_epi8_mask(look->depth[b], level) & under;
+        if (at != 0)
         {
-            const uint32_t at = start + b * 64u;
-            const uint32_t left = count - b * 64u;
-            const uint64_t live = _bzhi_u64(~UINT64_C(0), left < 64u ? left : 64u);
-            // The block's kinds and, a token on, the kinds after each (the window's pad follows its last token).
-            const __m512i k = _mm512_maskz_loadu_epi8(live, kinds + at);
-            const __m512i next = _mm512_maskz_loadu_epi8(live, kinds + at + 1u);
-            const uint64_t incdec = _mm512_cmpeq_epi8_mask(k, inc) | _mm512_cmpeq_epi8_mask(k, dec);
-            const uint64_t member = _mm512_cmpeq_epi8_mask(k, dot) | _mm512_cmpeq_epi8_mask(k, arrow);
-            const uint64_t closes = _mm512_cmpeq_epi8_mask(k, rparen);
-            const uint64_t modifies = incdec | _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, assign_first), assign_span);
-            const uint64_t modifies_next = _mm512_cmpeq_epi8_mask(next, inc) | _mm512_cmpeq_epi8_mask(next, dec) |
-                                           _mm512_cmple_epu8_mask(_mm512_sub_epi8(next, assign_first), assign_span);
-            const uint64_t opens_next = _mm512_cmpeq_epi8_mask(next, lparen);
-            const uint64_t after_member = (member << 1) | carry_member;
-            const uint64_t after_incdec = (incdec << 1) | carry_incdec;
-            const uint64_t after_close = (closes << 1) | carry_rparen;
-            const uint64_t name = _mm512_cmpeq_epi8_mask(k, ident) & ~after_member & live;
-            names[b] = name;
-            modified[b] = name & (modifies_next | after_incdec);
-            odd |= ((modifies & after_close) | (incdec & opens_next) | _mm512_cmpeq_epi8_mask(k, ellipsis)) & live;
-            carry_member = member >> 63;
-            carry_incdec = incdec >> 63;
-            carry_rparen = closes >> 63;
+            found = b * 64u + 63u - (uint32_t)__builtin_clzll(at);
         }
-        possible = odd != 0;
-        // Each modified name's mentions, until one has two.
-        for (uint32_t b = 0; b < blocks && !possible; b += 1)
+    }
+    return found;
+}
+
+// Whether the group at `depth` that holds offset `lo` is parentheses that group: the comma there is the operator.
+// Not a call's (after a name, a `)` or a `]`), a keyword's (sizeof, _Generic) or brackets other than parentheses; but
+// after a cast's `)`, whose type name starts with a type's keyword or a typedef's name.
+static bool tape_seq_grouping(const TapeSeqLook* look, TapeCC* cc, const uint8_t* kinds, const uint32_t* data, uint32_t start, int32_t depth, uint32_t lo)
+{
+    const uint32_t open = tape_seq_last_open(look, lo, depth - 1);
+    bool grouping = false;
+    if (open != UINT32_MAX && kinds[start + open] == TAPE_LPAREN)
+    {
+        const uint32_t before = open != 0 ? kinds[start + open - 1u] : (uint32_t)TAPE_SEMI;
+        grouping = before != TAPE_IDENT && before != TAPE_RPAREN && before != TAPE_RBRACKET && before < TAPE_KW_FIRST;
+        if (before == TAPE_RPAREN)
         {
-            uint64_t pending = modified[b];
-            while (pending != 0 && !possible)
+            const uint32_t cast = tape_seq_last_open(look, open - 1u, depth - 1);
+            if (cast != UINT32_MAX && kinds[start + cast] == TAPE_LPAREN)
             {
-                const __m512i id = _mm512_set1_epi32((int32_t)data[start + b * 64u + (uint32_t)__builtin_ctzll(pending)]);
-                uint32_t mentions = 0;
-                for (uint32_t c = 0; c < blocks && mentions < 2u; c += 1)
-                {
-                    const uint32_t at = start + c * 64u;
-                    const uint64_t name = names[c];
-                    uint64_t same = 0;
-                    for (uint32_t q = 0; q < 4u; q += 1)
-                    {
-                        const __mmask16 lanes = (__mmask16)(name >> (q * 16u));
-                        same |= (uint64_t)_mm512_mask_cmpeq_epi32_mask(lanes, _mm512_maskz_loadu_epi32(lanes, data + at + q * 16u), id) << (q * 16u);
-                    }
-                    mentions += (uint32_t)__builtin_popcountll(same);
-                }
-                possible = mentions >= 2u;
-                pending &= pending - 1u;
+                const uint32_t first = kinds[start + cast + 1u];
+                grouping = first - TAPE_KW_VOID <= TAPE_KW_ATOMIC - TAPE_KW_VOID ||
+                           (first == TAPE_IDENT && cc->bindings[data[start + cast + 1u]].kind == TAPE_VALUE_TYPEDEF);
             }
         }
     }
-    return possible;
+    return grouping;
+}
+
+// Whether the accesses to one name at offsets lo < hi are ordered (the rules above).
+static __attribute__((noinline)) bool tape_seq_ordered(const TapeSeqLook* look, TapeCC* cc, const uint8_t* kinds, const uint32_t* data, uint32_t start, uint32_t lo, uint32_t hi)
+{
+    // The smallest depth from lo to hi.
+    __m512i low = _mm512_set1_epi8(127);
+    for (uint32_t b = lo >> 6; b <= hi >> 6; b += 1)
+    {
+        low = _mm512_mask_min_epi8(low, BUSTER_TAPE_SEQ_SPAN(b, lo, hi), low, look->depth[b]);
+    }
+    low = _mm512_min_epi8(low, _mm512_shuffle_i64x2(low, low, 0x4e));
+    low = _mm512_min_epi8(low, _mm512_shuffle_i64x2(low, low, 0xb1));
+    low = _mm512_min_epi8(low, _mm512_alignr_epi8(low, low, 8));
+    low = _mm512_min_epi8(low, _mm512_alignr_epi8(low, low, 4));
+    low = _mm512_min_epi8(low, _mm512_alignr_epi8(low, low, 2));
+    low = _mm512_min_epi8(low, _mm512_alignr_epi8(low, low, 1));
+    const int32_t depth = (int8_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(low));
+    // What is between them at that depth.
+    const __m512i level = _mm512_set1_epi8((char)depth);
+    uint64_t commas = 0;
+    uint64_t assigns = 0;
+    uint64_t orders = 0;
+    for (uint32_t b = lo >> 6; b <= hi >> 6; b += 1)
+    {
+        const uint64_t between = BUSTER_TAPE_SEQ_SPAN(b, lo, hi) & ~BUSTER_TAPE_SEQ_BIT(b, lo) & ~BUSTER_TAPE_SEQ_BIT(b, hi) &
+                                 _mm512_cmpeq_epi8_mask(look->depth[b], level);
+        commas |= between & look->commas[b];
+        assigns |= between & look->assigns[b];
+        orders |= between & look->orders[b];
+    }
+    bool ordered = orders != 0;
+    if (commas != 0)
+    {
+        ordered = depth == 0 || tape_seq_grouping(look, cc, kinds, data, start, depth, lo);
+    }
+    else if (assigns != 0)
+    {
+        // The first is the target of the assignment after it, the second reads in its right operand: the tokens after
+        // the operator to the second are deeper, or as deep and no comma or colon (where the right operand ends).
+        const uint32_t op = kinds[start + lo + 1u];
+        ordered = op - TAPE_ASSIGN <= TAPE_PIPE_ASSIGN - TAPE_ASSIGN && ((look->modified[lo >> 6] >> (lo & 63u)) & 1u) != 0 &&
+                  ((look->modified[hi >> 6] >> (hi & 63u)) & 1u) == 0;
+        const __m512i right = _mm512_set1_epi8((char)((const int8_t*)&look->depth[(lo + 1u) >> 6])[(lo + 1u) & 63u]);
+        for (uint32_t b = (lo + 1u) >> 6; (b <= hi >> 6) & ordered; b += 1)
+        {
+            const uint64_t ends = _mm512_cmplt_epi8_mask(look->depth[b], right) | (_mm512_cmpeq_epi8_mask(look->depth[b], right) & (look->commas[b] | look->colons[b]));
+            ordered = (ends & BUSTER_TAPE_SEQ_SPAN(b, lo + 2u, hi)) == 0;
+        }
+    }
+    return ordered;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The second look: a full expression's tree.
 //
-// Scalar, token by token: it runs only where the first look found a name modified and mentioned again, 159 of
-// sqlite3.c's full expressions (of the 1,057 its count sends to the first look), each of a few dozen tokens.
+// Scalar, token by token: it runs only where the first look can't order two accesses (none of sqlite3.c's full
+// expressions; in the tests, those of a statement expression or a range designator, and the ones that warn).
 
 #define BUSTER_TAPE_SEQ_NONE UINT32_MAX
 #define BUSTER_TAPE_SEQ_DEPTH 192u     // the parser's nesting; deeper, the unit leaves
@@ -1154,50 +1222,193 @@ static void tape_seq_full(TapeSeqParse* outer, uint32_t start, uint32_t end)
     }
 }
 
-// The full expression from `start` to `end` (the window's tokens) where its count of modifications says it may be
-// -Wunsequenced's (BUSTER_TAPE_SEQ_END).
-static __attribute__((noinline, cold)) void tape_cc_sequence_check(TapeCC* cc, uint32_t start, uint32_t end)
+// The second look at the tokens from `start` to `end`, which the first found may be -Wunsequenced's.
+static __attribute__((noinline, cold)) void tape_seq_tree(TapeCC* cc, uint32_t start, uint32_t end)
 {
-    if (cc->bail == NULL && end > start)
+    cc->seq_scratch_used = 0;
+    const uint8_t* const kinds = cc->kinds;
+    const uint32_t* const data = cc->data;
+    // The brackets' partners, by a stack of the open ones.
+    const uint32_t count = end - start;
+    uint32_t* const match = (uint32_t*)tape_seq_alloc(cc, (uint64_t)count * 4u);
+    uint32_t* const open = (uint32_t*)tape_seq_alloc(cc, (uint64_t)count * 4u);
+    bool failed = match == NULL || open == NULL;
+    uint32_t depth = 0;
+    for (uint32_t i = start; i < end && !failed; i += 1)
     {
-        cc->seq_scratch_used = 0;
-        const uint8_t* const kinds = cc->kinds;
-        const uint32_t* const data = cc->data;
-        if (tape_seq_possible(cc, kinds, data, start, end))
+        const uint32_t kind = kinds[i];
+        if (kind == TAPE_LPAREN || kind == TAPE_LBRACKET || kind == TAPE_LBRACE)
         {
-            // The brackets' partners, by a stack of the open ones.
-            const uint32_t count = end - start;
-            uint32_t* const match = (uint32_t*)tape_seq_alloc(cc, (uint64_t)count * 4u);
-            uint32_t* const open = (uint32_t*)tape_seq_alloc(cc, (uint64_t)count * 4u);
-            bool failed = match == NULL || open == NULL;
-            uint32_t depth = 0;
-            for (uint32_t i = start; i < end && !failed; i += 1)
+            open[depth] = i;
+            depth += 1;
+        }
+        else if (kind == TAPE_RPAREN || kind == TAPE_RBRACKET || kind == TAPE_RBRACE)
+        {
+            failed = depth == 0 || kinds[open[depth - 1u]] + 1u != kind;
+            if (!failed)
             {
-                const uint32_t kind = kinds[i];
-                if (kind == TAPE_LPAREN || kind == TAPE_LBRACKET || kind == TAPE_LBRACE)
-                {
-                    open[depth] = i;
-                    depth += 1;
-                }
-                else if (kind == TAPE_RPAREN || kind == TAPE_RBRACKET || kind == TAPE_RBRACE)
-                {
-                    failed = depth == 0 || kinds[open[depth - 1u]] + 1u != kind;
-                    if (!failed)
-                    {
-                        depth -= 1;
-                        match[open[depth] - start] = i;
-                        match[i - start] = open[depth];
-                    }
-                }
-            }
-            TapeSeqParse top = { .cc = cc, .kinds = kinds, .data = data, .match = match, .base = start, .failed = failed || depth != 0 };
-            tape_seq_full(&top, start, end);
-            if (top.failed)
-            {
-                // Something the parser doesn't take: the full pipeline decides.
-                tape_cc_bail_warning(cc, BUSTER_TAPE_SEQ_REASON);
+                depth -= 1;
+                match[open[depth] - start] = i;
+                match[i - start] = open[depth];
             }
         }
+    }
+    TapeSeqParse top = { .cc = cc, .kinds = kinds, .data = data, .match = match, .base = start, .failed = failed || depth != 0 };
+    tape_seq_full(&top, start, end);
+    if (top.failed)
+    {
+        // Something the parser doesn't take: the full pipeline decides.
+        tape_cc_bail_warning(cc, BUSTER_TAPE_SEQ_REASON);
+    }
+}
+
+// The full expression from `start` to `end` (the window's tokens) where its count of modifications says it may be
+// -Wunsequenced's (BUSTER_TAPE_SEQ_END): the first look, and where it can't order every two accesses, the second.
+static __attribute__((noinline, cold)) void tape_cc_sequence_check(TapeCC* cc, uint32_t start, uint32_t end)
+{
+    const uint8_t* const kinds = cc->kinds;
+    const uint32_t* const data = cc->data;
+    const uint32_t count = end - start;
+    const uint32_t blocks = BUSTER_TAPE_SEQ_MIN((count + 63u) / 64u, BUSTER_TAPE_SEQ_LOOK_BLOCKS);
+    TapeSeqLook look;
+    uint32_t ids[BUSTER_TAPE_SEQ_LOOK_BLOCKS * 64u + 16u];    // the names' identifiers, in order
+    uint32_t places[BUSTER_TAPE_SEQ_LOOK_BLOCKS * 64u + 16u]; // and their offsets
+    uint32_t names = 0;
+    uint64_t named_modified = 0;                              // which of the first 64 names are modified
+    uint64_t odd = (uint64_t)(count > BUSTER_TAPE_SEQ_LOOK_BLOCKS * 64u);
+    const __m512i iota = _mm512_loadu_si512(tape_seq_iota);
+    const __m512i one = _mm512_set1_epi8(1);
+    const __m512i assign_first = _mm512_set1_epi8((char)TAPE_ASSIGN);
+    const __m512i assign_span = _mm512_set1_epi8((char)(TAPE_PIPE_ASSIGN - TAPE_ASSIGN));
+    uint64_t carry_member = 0;
+    uint64_t carry_incdec = 0;
+    uint64_t carry_star = 0;
+    uint64_t carry_lparen = 0;
+    uint64_t carry_open = 0;
+    int32_t carry_depth = 0;
+    for (uint32_t b = 0; b < blocks; b += 1)
+    {
+        const uint32_t at = start + b * 64u;
+        const uint64_t live = _bzhi_u64(~UINT64_C(0), BUSTER_TAPE_SEQ_MIN(count - b * 64u, 64u));
+        // The block's kinds, and those one and two tokens on (the window's pad follows its last token).
+        const __m512i k = _mm512_maskz_loadu_epi8(live, kinds + at);
+        const __m512i next = _mm512_maskz_loadu_epi8(live, kinds + at + 1u);
+        const __m512i next2 = _mm512_maskz_loadu_epi8(live, kinds + at + 2u);
+        const uint64_t incdec = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_INC)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_DEC));
+        const uint64_t member = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_DOT)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_ARROW));
+        const uint64_t lparen = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_LPAREN));
+        const uint64_t rparen = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_RPAREN));
+        const uint64_t opens = (lparen | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_LBRACKET)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_LBRACE))) & live;
+        const uint64_t closes = (rparen | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_RBRACKET)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_RBRACE))) & live;
+        const uint64_t star = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_STAR));
+        const uint64_t next_assign = _mm512_cmple_epu8_mask(_mm512_sub_epi8(next, assign_first), assign_span);
+        const uint64_t next_incdec = _mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)TAPE_INC)) | _mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)TAPE_DEC));
+        const uint64_t next_rparen = _mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)TAPE_RPAREN));
+        const uint64_t next_inner = _mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)TAPE_DOT)) | _mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)TAPE_ARROW)) |
+                                    _mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)TAPE_LBRACKET));
+        const uint64_t next2_modifies = _mm512_cmple_epu8_mask(_mm512_sub_epi8(next2, assign_first), assign_span) |
+                                        _mm512_cmpeq_epi8_mask(next2, _mm512_set1_epi8((char)TAPE_INC)) | _mm512_cmpeq_epi8_mask(next2, _mm512_set1_epi8((char)TAPE_DEC));
+        const uint64_t after_member = (member << 1) | carry_member;
+        const uint64_t after_incdec = (incdec << 1) | (carry_incdec >> 1);
+        const uint64_t after_incdec2 = (incdec << 2) | carry_incdec;
+        const uint64_t after_star = (star << 1) | carry_star;
+        const uint64_t after_lparen = (lparen << 1) | carry_lparen;
+        // A name: an identifier that isn't a member's. Modified: `x =`, `x++`, `++x` (not `++x->m`, `++x[i]`), `(x) =`,
+        // `(x)++` and `++(x)` (`*x =` modifies *x). A `(T)++y` cast reads as `(T)` modified, which no other `T` mentions.
+        const uint64_t name = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_IDENT)) & ~after_member & live;
+        const uint64_t modified = name & ((next_assign & ~after_star) | next_incdec | (after_incdec & ~next_inner) |
+                                          (after_lparen & next_rparen & (next2_modifies | after_incdec2)));
+        odd |= (_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_ELLIPSIS)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_SEMI)) |
+                (rparen & next_rparen & next2_modifies) | (lparen & after_lparen & after_incdec2)) & live;
+        // The depths: each token adds the bracket before it that opens and takes away its own that closes.
+        __m512i depth = _mm512_sub_epi8(_mm512_maskz_mov_epi8(((opens << 1) | carry_open) & live, one), _mm512_maskz_mov_epi8(closes, one));
+        depth = BUSTER_TAPE_SEQ_SCAN(depth, iota, 1u);
+        depth = BUSTER_TAPE_SEQ_SCAN(depth, iota, 2u);
+        depth = BUSTER_TAPE_SEQ_SCAN(depth, iota, 4u);
+        depth = BUSTER_TAPE_SEQ_SCAN(depth, iota, 8u);
+        depth = BUSTER_TAPE_SEQ_SCAN(depth, iota, 16u);
+        depth = BUSTER_TAPE_SEQ_SCAN(depth, iota, 32u);
+        depth = _mm512_add_epi8(depth, _mm512_set1_epi8((char)carry_depth));
+        look.depth[b] = depth;
+        look.modified[b] = modified;
+        look.opens[b] = opens;
+        look.commas[b] = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_COMMA)) & live;
+        look.colons[b] = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_COLON)) & live;
+        look.assigns[b] = _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, assign_first), assign_span) & live;
+        look.orders[b] = (_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_AMPAMP)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_PIPEPIPE)) |
+                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_QUESTION)) | look.colons[b]) & live;
+        // The names' identifiers and offsets, packed in order, 16 lanes at a time.
+        named_modified |= (uint64_t)(names < 64u) * (_pext_u64(modified, name) << (names & 63u));
+        // (Written out four times: a loop's steps are counted, tools/ci/compile-count.sh.)
+        const __m512i offsets = _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(iota)), _mm512_set1_epi32((int32_t)(b * 64u)));
+        BUSTER_TAPE_SEQ_PACK(ids, places, names, name, data + at, offsets, 0u);
+        BUSTER_TAPE_SEQ_PACK(ids, places, names, name, data + at, offsets, 1u);
+        BUSTER_TAPE_SEQ_PACK(ids, places, names, name, data + at, offsets, 2u);
+        BUSTER_TAPE_SEQ_PACK(ids, places, names, name, data + at, offsets, 3u);
+        carry_member = member >> 63;
+        carry_incdec = incdec >> 62;
+        carry_star = star >> 63;
+        carry_lparen = lparen >> 63;
+        carry_open = opens >> 63;
+        carry_depth = (int8_t)_mm_extract_epi8(_mm512_extracti32x4_epi32(depth, 3), 15);
+        odd |= (uint64_t)(carry_depth > 100);
+    }
+    bool possible = odd != 0;
+    // The names mentioned more than once, where one of the mentions modifies: up to 16 names, one conflict detection
+    // finds them (each lane: the earlier lanes of its identifier); more, each modified name is compared with all.
+    if (names > 16u)
+    {
+        for (uint32_t b = 0; (b < blocks) & !possible; b += 1)
+        {
+            uint64_t pending = look.modified[b];
+            while ((pending != 0) & !possible)
+            {
+                const uint32_t m = b * 64u + (uint32_t)__builtin_ctzll(pending);
+                const __m512i id = _mm512_set1_epi32((int32_t)data[start + m]);
+                for (uint32_t n = 0; (n < names) & !possible; n += 16u)
+                {
+                    const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffffu, BUSTER_TAPE_SEQ_MIN(names - n, 16u));
+                    uint32_t same = (uint32_t)_mm512_mask_cmpeq_epi32_mask(lanes, _mm512_loadu_si512(ids + n), id);
+                    while ((same != 0) & !possible)
+                    {
+                        const uint32_t a = places[n + (uint32_t)__builtin_ctz(same)];
+                        const uint32_t lo = BUSTER_TAPE_SEQ_MIN(a, m);
+                        const uint32_t hi = a ^ m ^ lo;
+                        possible = a != m && !tape_seq_ordered(&look, cc, kinds, data, start, lo, hi);
+                        same &= same - 1u;
+                    }
+                }
+                pending &= pending - 1u;
+            }
+        }
+    }
+    else
+    {
+        const __mmask16 present = (__mmask16)_bzhi_u32(0xffffu, names);
+        const __m512i conflicts = _mm512_conflict_epi32(_mm512_maskz_loadu_epi32(present, ids));
+        const uint32_t modified16 = (uint32_t)named_modified & 0xffffu;
+        uint32_t hits = (uint32_t)((_mm512_test_epi32_mask(conflicts, _mm512_set1_epi32((int32_t)modified16)) |
+                                    (_mm512_test_epi32_mask(conflicts, conflicts) & (__mmask16)modified16)) & present);
+        if (__builtin_expect(hits != 0, 0))
+        {
+            uint32_t earlier[16];
+            _mm512_storeu_si512(earlier, conflicts);
+            while ((hits != 0) & !possible)
+            {
+                const uint32_t j = (uint32_t)__builtin_ctz(hits);
+                uint32_t pairs = earlier[j] & (modified16 | (0u - ((modified16 >> j) & 1u)));
+                while ((pairs != 0) & !possible)
+                {
+                    possible = !tape_seq_ordered(&look, cc, kinds, data, start, places[__builtin_ctz(pairs)], places[j]);
+                    pairs &= pairs - 1u;
+                }
+                hits &= hits - 1u;
+            }
+        }
+    }
+    if (possible & (cc->bail == NULL))
+    {
+        tape_seq_tree(cc, start, end);
     }
 }
 

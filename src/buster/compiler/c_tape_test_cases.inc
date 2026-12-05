@@ -4684,3 +4684,29 @@
           "}\n",
         .loud = true,
     },
+    {
+        .name = "accesses C orders in expressions of more than 64 tokens and 16 names, a cast's comma, a conditional's arms, a parenthesized name modified",
+        .argument = 5,
+        .expected = INT64_C(8493),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = x;\n"
+          "    long b = 2;\n"
+          "    long c = 3;\n"
+          "    long d = 4;\n"
+          "    long e = 5;\n"
+          "    long f = 6;\n"
+          "    long g = 7;\n"
+          "    long h = 8;\n"
+          "    long y = 0;\n"
+          "    long z = 0;\n"
+          "    z = (a + b + c + d + e + f + g + h + a + b + c + d + e + f + g + h + a) > 0 && (y = a + b + c + d + e + f + g + h + a + b + c + d + e + f + g + h + y) > 0, z += y;\n"
+          "    y = (long)((z = a + 1), z + 1);\n"
+          "    y += x > 3 ? (z = 1) : z + 2;\n"
+          "    (z) = z + 1, a++;\n"
+          "    a = (c + d + e + f + g + c + d + e + f + g + c + d + e + f + g + c + d + e + f + g + c + d + e + f + g + c + d + e) * 2 + (h = a, h + 1) + (b++, b);\n"
+          "    return y * 1000 + z * 100 + a + h + b;\n"
+          "}\n",
+        .loud = true,
+    },
