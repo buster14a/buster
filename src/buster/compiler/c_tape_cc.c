@@ -66,8 +66,13 @@ typedef enum TapeControlKind
 #define BUSTER_TAPE_CENSUS_SPECIAL 0x800u
 #define BUSTER_TAPE_CENSUS_SERIAL_SHIFT 12u
 #define BUSTER_TAPE_CENSUS_SERIALS (UINT32_C(1) << 20)
-#define BUSTER_TAPE_CENSUS_TOKENS 32768u
+// A body longer than this has no census. Lua's interpreter loop, luaV_execute, is 43 K tokens: 32 K left it without homes
+// (#3820). The census's name lists are reserved for it and written only as far as a body's names go.
+#define BUSTER_TAPE_CENSUS_TOKENS 262144u
 #define BUSTER_TAPE_CENSUS_STEP 59u
+// A step marks at most 121 names (62 lanes, and a typedef's object again in 59 of them): 128 words a step, the last
+// step's store 16 past them.
+#define BUSTER_TAPE_CENSUS_MARKS ((BUSTER_TAPE_CENSUS_TOKENS / BUSTER_TAPE_CENSUS_STEP + 2u) * 128u)
 #define BUSTER_TAPE_HOME_USES 3u
 _Static_assert(BUSTER_TAPE_IDENT_SLOTS_MAX <= (UINT32_C(1) << 21) && BUSTER_TAPE_CENSUS_COUNT < (UINT32_C(1) << 10), "a key is the count above the name's 21 bits");
 
@@ -75,6 +80,24 @@ _Static_assert(BUSTER_TAPE_IDENT_SLOTS_MAX <= (UINT32_C(1) << 21) && BUSTER_TAPE
 static const char* const tape_census_special[] = {
     "setjmp", "_setjmp", "__setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "__vfork", "getcontext", "qsetjmp", "setjmp_syscall", "__builtin_setjmp",
 };
+
+// The names of setjmp's family marked in the census (BUSTER_TAPE_CENSUS_SPECIAL): where a unit has a function, before
+// its census, so that an empty unit interns none (12 names, and two fresh pages of an empty unit's compile, #3820).
+// False when the identifier table is full.
+static __attribute__((noinline, cold)) bool tape_cc_census_specials(TapeCC* cc)
+{
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(tape_census_special) / sizeof(tape_census_special[0]) && ok; i += 1)
+    {
+        const uint32_t id = tape_intern(cc->tape->names, tape_census_special[i], (uint32_t)strlen(tape_census_special[i]));
+        ok = id != 0 && id < cc->ident_capacity;
+        if (ok)
+        {
+            cc->census[id] = BUSTER_TAPE_CENSUS_SPECIAL;
+        }
+    }
+    return ok;
+}
 
 static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled)
 {
@@ -123,7 +146,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     // Homes' census (#3820): a word a name, and a body's names in the order it names them (a step's 59 past the last).
     cc->census = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
     cc->census_names = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_CENSUS_TOKENS + 128u) * 4u);
-    cc->census_marked = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_CENSUS_TOKENS + 128u) * 4u);
+    cc->census_marked = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_CENSUS_MARKS * 4u);
     bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_indices != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
               cc->f80_values != NULL && cc->sym_targets != NULL && cc->census != NULL && cc->census_names != NULL && cc->census_marked != NULL;
@@ -220,15 +243,6 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
                 cc->bindings[id] = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .imm = tape_builtin_names[i].builtin };
             }
         }
-        for (uint32_t i = 0; i < sizeof(tape_census_special) / sizeof(tape_census_special[0]) && ok; i += 1)
-        {
-            const uint32_t id = tape_intern(idents, tape_census_special[i], (uint32_t)strlen(tape_census_special[i]));
-            ok = id != 0 && id < cc->ident_capacity;
-            if (ok)
-            {
-                cc->census[id] = BUSTER_TAPE_CENSUS_SPECIAL;
-            }
-        }
         for (uint32_t i = 0; i < BUSTER_TAPE_ATTRIBUTE_NAMES && ok; i += 1)
         {
             char wrapped[64];
@@ -258,12 +272,13 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
             ok = cc->mode_ids[i * 2u] != 0 && cc->mode_ids[i * 2u + 1u] != 0;
         }
         // A piped compile's front interns on its own thread from the first refill on (c_tape_pipe.c), so the names
-        // the generator would intern later, the vector builtins', are interned now: their ids alone. They are bound
-        // where a one-thread compile binds them (tape_cc_vector_builtins_bind), so the two compile alike.
+        // the generator would intern later, the vector builtins' and setjmp's family's, are interned now: the vector
+        // builtins' ids alone, bound where a one-thread compile binds them (tape_cc_vector_builtins_bind), so the two
+        // compile alike.
         if (ok && tape->pipe != NULL)
         {
             cc->vector_ids = (uint32_t*)tape_arena_span(arena, (uint64_t)TAPE_VB_COUNT * sizeof(uint32_t));
-            ok = cc->vector_ids != NULL;
+            ok = cc->vector_ids != NULL && tape_cc_census_specials(cc);
             for (uint32_t i = 0; i < TAPE_VB_COUNT && ok; i += 1)
             {
                 cc->vector_ids[i] = tape_intern(idents, tape_vector_builtin_names[i], (uint32_t)strlen(tape_vector_builtin_names[i]));
@@ -4945,8 +4960,8 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
 // each name is named and marks those that can't be homes: a name whose address is taken, an object of a record, an
 // array or a type no register holds (as the declarations spell them), a label. The five names named most often (at
 // least BUSTER_TAPE_HOME_USES times) that nothing else binds are the function's homes where their declarations let
-// them be (BUSTER_TAPE_HOME_TAKE). A body with asm, a call of setjmp's family, an address the pass can't follow
-// (`&((x))`), or more tokens than BUSTER_TAPE_CENSUS_TOKENS has none.
+// them be (BUSTER_TAPE_HOME_TAKE). A body with asm, a call of setjmp's family, an & before more parentheses than a step
+// holds, or more tokens than BUSTER_TAPE_CENSUS_TOKENS has none.
 
 // The kinds' classes the census reads.
 #define BUSTER_TAPE_CENSUS_OPERAND 0x01u   // an operand ends with it: an & after it is binary
@@ -5055,6 +5070,11 @@ static __attribute__((noinline, cold)) __m512i tape_cc_census_greatest(const Tap
 
 static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType* function)
 {
+    // A one-thread compile's first census marks setjmp's family (a piped one's init did, before the front's thread).
+    if (__builtin_expect(cc->census_serial == 0, 0) && cc->tape->pipe == NULL && !tape_cc_census_specials(cc))
+    {
+        tape_cc_bail(cc, "the identifier table is full");
+    }
     uint32_t serial = cc->census_serial + 1u;
     if (__builtin_expect(serial == BUSTER_TAPE_CENSUS_SERIALS, 0))
     {
@@ -5119,19 +5139,29 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
         const uint64_t lparen = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_LPAREN));
         const uint64_t lbracket = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_LBRACKET));
         const uint64_t no_object = _mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_NO_OBJECT));
-        // An & with no operand before it takes an address: of the name after it, or after one parenthesis (two the
-        // census doesn't follow), but for a pointer's member or element.
+        // An & with no operand before it takes an address: of the name after it, but for a pointer's member or element
+        // (`&p->m`, `&a[i]`); of the name after a run of parentheses where a `)` follows the name (`&((x))`, not Lua's
+        // `&((base + i)->val)`: anything else after it is a pointer's or a record's, or no lvalue). The run's first
+        // parenthesis added to the parentheses' mask carries through the run, to the name. A name to three past the
+        // step's tokens is read here; one in the window's last lane, its next token unseen, is marked where the next
+        // step can't see its & (four parentheses or more before it), and a run out of the window whose & the next step
+        // can't see halts. An address the census missed sends the unit off the path (tape_cc_address).
         const uint64_t unary = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_AMP)) & ~(operand << 1);
-        halt |= (uint32_t)((((unary & (lparen >> 1) & (lparen >> 2)) | _mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_HALT))) & active) != 0);
+        const uint64_t opens = (unary << 1) & lparen;
+        uint64_t carried;
+        const uint32_t beyond = (uint32_t)__builtin_add_overflow(lparen, opens, &carried);
+        const uint64_t deep = (uint64_t)(((lparen >> 59) & 15u) == 15u) << 63;
+        halt |= (beyond & (uint32_t)((lparen >> 59) == 31u) & (uint32_t)(active >> 58) & 1u) | (uint32_t)((_mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_HALT)) & active) != 0);
         const uint64_t member = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_ARROW)) | lbracket) >> 1;
-        const uint64_t address = ((unary << 1) | ((lparen << 1) & (unary << 2))) & ~member;
+        const uint64_t closed = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_RPAREN)) >> 1) | deep;
+        const uint64_t address = (((unary << 1) & ~member & active) | (carried & ~lparen & closed)) & (active | (active << 3));
         const uint64_t label = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_COLON)) >> 1) & (_mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_STATEMENT)) << 1);
         // A record's object: `s.m`, `struct s x`. An object of a type no home has: `double x`. An array: `int a[`.
         const uint64_t record = ((_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_DOT)) >> 1) & ~(no_object << 1)) |
                                 ((ident << 1) & (_mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_RECORD)) << 2));
         const uint64_t typed = _mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_NOT_HOME)) << 1;
         const uint64_t array = (lbracket >> 1) & ((_mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_SPECIFIER)) | ident) << 1);
-        const uint64_t marks = ident & (address | label | record | typed | array) & active;
+        const uint64_t marks = ident & (address | ((label | record | typed | array) & active));
         const uint64_t counted = ident & ~(no_object << 1) & ~label & active;
         BUSTER_TAPE_CENSUS_TAKE(cc->census_names, names, counted, data, 0u);
         BUSTER_TAPE_CENSUS_TAKE(cc->census_names, names, counted, data, 1u);

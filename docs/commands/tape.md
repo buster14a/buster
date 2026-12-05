@@ -425,6 +425,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
+- **The census's unit** (#3820): 384 functions that take a local's address
+  through one to five parentheses (`&(((v)))`) or read an element through
+  them (`&((base + 2))[0]`, as Lua's `&((base + i)->val)` does), each after 0
+  to 63 empty statements, so that the `&` and its name fall at every lane of
+  the homes' census's steps of 59 tokens and across their edges. A name the
+  census missed would be a home whose address is taken, which leaves the
+  path; the test computes `run`'s result.
 - **Tables that grow** (#3743), in units of small main files, whose spans are
   of base pages: 111,110 names that macros paste grow the identifier table
   three times, from its block in the front's heap through both of its spans
