@@ -2991,11 +2991,18 @@ static void check_self_built(void)
     BUILD("clean", "--config", "Develop");
     BUILD_ENV(tests, "--config", "Develop");
     const uint32_t built = occurrences(build_log, " with the previous stage");
-    if (built == 0 || built != self_built_objects() || occurrences(build_log, "Writing clang's predefined macros for the previous stage's units") != 1 ||
-        occurrences(build_log, "main_unit_backend's part") != 0 || occurrences(build_log, "main_unit_checker's part") == 0)
+    const uint32_t objects = self_built_objects();
+    if (built == 0 || built != objects || occurrences(build_log, "Writing clang's predefined macros for the previous stage's units") != 1)
     {
-        fail("BUSTER_SELF_BUILT=tests compiled %u units with the previous stage, for %u objects, or the backend's unit in parts, or not the checker's", built,
-             self_built_objects());
+        fail("BUSTER_SELF_BUILT=tests compiled %u units with the previous stage for %u objects, or did not generate their predefines once", built, objects);
+    }
+    const uint32_t backend_parts = occurrences(build_log, "Optimizing main_unit_backend's source piece") +
+                                   occurrences(build_log, "Optimizing and generating main_unit_backend's part");
+    const uint32_t checker_parts = occurrences(build_log, "Optimizing main_unit_checker's source piece") +
+                                   occurrences(build_log, "Optimizing and generating main_unit_checker's part");
+    if (backend_parts != 0 || checker_parts == 0)
+    {
+        fail("BUSTER_SELF_BUILT=tests optimized %u backend parts and %u checker parts, expected only checker parts", backend_parts, checker_parts);
     }
     if (!same_file("build/compiler", develop) || !same_time(status_of(release), release_status))
     {
@@ -3056,7 +3063,7 @@ static void check_self_built(void)
         fail("can't restore differential.c's time");
     }
     if (occurrences(build_log, "Building src/buster/compiler/main_unit_backend.c with the previous stage") != 1 ||
-        occurrences(build_log, " with the previous stage") != 1 || occurrences(build_log, "Optimizing and generating") != 0)
+        occurrences(build_log, " with the previous stage") != 1 || occurrences(build_log, "Optimizing ") != 0)
     {
         fail("differential.c's time didn't recompile the backend's unit alone by the previous stage");
     }
@@ -3066,7 +3073,7 @@ static void check_self_built(void)
         fail("can't update the Release executable's time");
     }
     BUILD_ENV(tests, "--config", "Develop");
-    if (occurrences(build_log, " with the previous stage") != built || occurrences(build_log, "Optimizing and generating") != 0)
+    if (occurrences(build_log, " with the previous stage") != built || occurrences(build_log, "Optimizing ") != 0)
     {
         fail("a new previous stage compiled %u units again, not %u", occurrences(build_log, " with the previous stage"), built);
     }
