@@ -182,9 +182,8 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   the units (AVX-512 intrinsics at AVX-512F without AVX512VL; GNU's 16-byte
   compare-exchange in `lnk.c`; `offsetof` with a runtime index in
   `linux_demon.c`). #3880's fixes make Tier 0 and `--tier1` compile all five,
-  and their builds agree with clang's in every run. CI still runs `tape`
-  alone: `raddbg_main.c` (6.3 million tokens) takes `--tier1` longer than clang
-  -O0 and 4 GiB, which a row can't hold yet.
+  and their builds agree with clang's in every run. CI requests all three
+  explicitly with `--builds tier0,tier1,tape`.
 - The tape path's build must be that path's: each unit's object's `.comment`
   must say "buster tape". A unit the path leaves is another path's, and its
   line says why: `--tape's lnk.c: the tape path left it (FAILED: REASON; the
@@ -237,19 +236,18 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   fails the row, to be pinned again. Elsewhere it prints what it found, and a
   host without them skips the heading. The 9700X: Arch's `libx11 libxext
   libxfixes libxrandr libglvnd freetype2`, which the owner installs.
-- **Every row:** `correctness.tests`' "Test the RAD Debugger's programs by the
-  tape path against clang's". It first runs the command on a stand-in tree
-  whose `lnk.c` the tape path leaves (a case range, which clang and the path's
+- Every correctness row first runs the tape build on a stand-in tree whose
+  `lnk.c` the tape path leaves (a case range, which clang and the path's
   fallback compile): it must fail at the tape path's build, on that unit's own
-  line, with clang's build built and no run started. Then the real tree: five
-  units the path's, eight runs clang's. In a 4-CPU cloud container (Xeon with
-  AVX-512) both take 12.3 s: clang's compiles 7 s of it, `raddbg_main.c` alone
-  at `-O0 -g`; the tape path's 0.25 s; the runs 2 s a build.
+  line, with clang's build built and no run started. The real tree must build
+  all five units at each tier, write five objects with the tape marker, and
+  match clang's on all eight runs in each mode.
   [The record](https://github.com/buster14a/buster-performance/tree/853e1edf849e72bf8b8d1dd241aaeccfff500259/docs/measurements/raddebugger-ci-3880-2026-12-01)
   has the runs, the stand-in's and the planted faults' logs, and `radlink`'s race.
 
 ```sh
 bash tools/ci/fetch-raddebugger.sh build/raddebugger
 bash tools/ci/raddebugger-packages.sh
-./build/compiler test-raddebugger --clang clang --tree build/raddebugger --directory build
+BUSTER_CLANG_RESOURCE_DIR="$(clang -print-resource-dir)" \
+  ./build/compiler test-raddebugger --clang clang --builds tier0,tier1,tape --tree build/raddebugger --directory build
 ```
