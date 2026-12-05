@@ -10,6 +10,7 @@
 //   c_tape_types.c     types, bindings, declaration specifiers and declarators
 //   c_tape_values.c    loads, conversions, stores, operators
 //   c_tape_expr.c      expressions and calls
+//   c_tape_sequence.c  -Wunsequenced: a full expression's modifications counted, and looked at again where they may be
 // and here:
 //   tape_cc_init                               the tables and the names the generator knows
 //   tape_cc_constant, tape_cc_initializer      constant expressions and initializers
@@ -25,6 +26,7 @@
 #define BUSTER_C_TAPE_CC_C
 
 #include "buster/compiler/c_tape_expr.c"
+#include "buster/compiler/c_tape_sequence.c"
 #include "buster/compiler/c_tape_vector.c"
 #include "buster/compiler/c_tape_asm.c"
 
@@ -112,6 +114,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
         tape_cc_window(cc);
         cc->pos = 0;
         cc->hold = UINT32_MAX;
+        cc->seq_start = UINT32_MAX;
         cc->text = compiled->sections[TAPE_SECTION_TEXT].bytes;
         cc->cp = cc->text;
         cc->text_limit = cc->text + compiled->sections[TAPE_SECTION_TEXT].capacity - BUSTER_TAPE_TEXT_MARGIN;
@@ -3398,7 +3401,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                                     cc->aligned_init_undo = cc->undo_count;
                                 }
                                 TapeInitTarget target = { .indirect = true, .base = (int32_t)cc->bindings[name].sym };
+                                TapeSeq seq;
+                                BUSTER_TAPE_SEQ_BEGIN(cc, seq);
                                 tape_cc_initializer(cc, &target, type, NULL);
+                                BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc) & (uint32_t)(cc->kinds[cc->seq_start + seq.offset] != TAPE_LBRACE));
                             }
                         }
                         align = 0;
@@ -3443,7 +3449,11 @@ static bool tape_cc_declaration(TapeCC* cc)
                         TapeInitTarget target = { .is_static = false, .base = at };
                         cc->init_zero = 0;
                         cc->init_runtime = 0;
+                        // One full expression, a brace list's elements unsequenced with each other whatever its value.
+                        TapeSeq seq;
+                        BUSTER_TAPE_SEQ_BEGIN(cc, seq);
                         tape_cc_initializer(cc, &target, type, NULL);
+                        BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc) & (uint32_t)(cc->kinds[cc->seq_start + seq.offset] != TAPE_LBRACE));
                         // A const object clang folds to zero, as a divisor (tape_cc_const_zero): a scalar the constant 0
                         // initialized, an aggregate (an array's elements const) constants initialized; not a pointer
                         // const itself.
@@ -3545,7 +3555,10 @@ static bool tape_cc_declaration(TapeCC* cc)
 static uint32_t tape_cc_condition(TapeCC* cc)
 {
     tape_cc_expect(cc, TAPE_LPAREN, "expected ( before a condition");
+    TapeSeq seq;
+    BUSTER_TAPE_SEQ_BEGIN(cc, seq);
     tape_cc_expr(cc, 0);
+    BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
     if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
     {
         tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
@@ -3651,8 +3664,11 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_loop(TapeCC* cc)
 
 static void tape_cc_expression_statement(TapeCC* cc)
 {
+    TapeSeq seq;
+    BUSTER_TAPE_SEQ_BEGIN(cc, seq);
     cc->last = 0;
     tape_cc_expr(cc, BUSTER_TAPE_EXPR_DISCARD);
+    BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
     if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
     {
         tape_cc_bail_warning(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
@@ -3949,6 +3965,7 @@ static void tape_cc_replay(TapeCC* cc, uint32_t first)
     const uint8_t* const pairs = cc->pairs;
     const uint32_t pos = cc->pos;
     const uint32_t hold = cc->hold;
+    const uint32_t seq_start = cc->seq_start;
 #if BUSTER_TAPE_DWARF
     const uint32_t* const lines = cc->lines;
     const uint16_t* const line_files = cc->line_files;
@@ -3960,6 +3977,7 @@ static void tape_cc_replay(TapeCC* cc, uint32_t first)
     cc->pairs = cc->replay_pairs + first;
     cc->pos = 0;
     cc->hold = UINT32_MAX;
+    cc->seq_start = UINT32_MAX;
 #if BUSTER_TAPE_DWARF
     // The expression's code is made here, after the body's: its row is where it was written, in the statement's head.
     tape_dwarf_row_here(cc);
@@ -3974,6 +3992,7 @@ static void tape_cc_replay(TapeCC* cc, uint32_t first)
     cc->pairs = pairs;
     cc->pos = pos;
     cc->hold = hold;
+    cc->seq_start = seq_start;
 #if BUSTER_TAPE_DWARF
     cc->lines = lines;
     cc->line_files = line_files;
@@ -4049,7 +4068,10 @@ static void tape_cc_statement_end(TapeCC* cc)
                 tape_cc_expect(cc, TAPE_KW_WHILE, "expected while after a do statement's body");
                 tape_cc_patch_chain(cc, control->continue_list, tape_cc_here(cc));
                 tape_cc_expect(cc, TAPE_LPAREN, "expected ( before a condition");
+                TapeSeq seq;
+                BUSTER_TAPE_SEQ_BEGIN(cc, seq);
                 tape_cc_expr(cc, 0);
+                BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
                 if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
                 {
                     tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
@@ -4194,7 +4216,10 @@ static void tape_cc_return_value(TapeCC* cc)
     }
     if (tape_cc_peek(cc, 0) != TAPE_SEMI)
     {
+        TapeSeq seq;
+        BUSTER_TAPE_SEQ_BEGIN(cc, seq);
         tape_cc_expr(cc, 0);
+        BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
         TapeValue* const v = cc->vtop;
         uint32_t from = tape_cc_decay(cc, v);
         if (__builtin_expect(result_class == TAPE_CLASS_VOID && from != TAPE_CLASS_VOID, 0))
@@ -4357,7 +4382,10 @@ static void tape_cc_for_head(TapeCC* cc)
     cc->condition = BUSTER_TAPE_CONDITION_TRUE;
     if (tape_cc_peek(cc, 0) != TAPE_SEMI)
     {
+        TapeSeq seq;
+        BUSTER_TAPE_SEQ_BEGIN(cc, seq);
         tape_cc_expr(cc, 0);
+        BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
         if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
         {
             tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
@@ -4809,7 +4837,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 #endif
                 cc->pos += 1;
                 tape_cc_expect(cc, TAPE_LPAREN, "expected ( after switch");
+                TapeSeq seq;
+                BUSTER_TAPE_SEQ_BEGIN(cc, seq);
                 tape_cc_expr(cc, 0);
+                BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
                 TapeValue* const v = cc->vtop;
                 const uint32_t cls = tape_cc_decay(cc, v);
                 // A value known to be 0 or 1 (a _Bool, a comparison's, a logical operator's): clang's
@@ -4974,7 +5005,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     // A computed goto (GNU): the address in a register, and a jump through it.
                     cc->pos += 1;
                     cc->computed_gotos = true;
+                    TapeSeq seq;
+                    BUSTER_TAPE_SEQ_BEGIN(cc, seq);
                     tape_cc_expr(cc, 0);
+                    BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
                     if (cc->bail == NULL)
                     {
                         if (tape_cc_class(cc, cc->vtop->type) != TAPE_CLASS_PTR)
@@ -5204,11 +5238,13 @@ static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
     const uint8_t* const window_pairs = cc->pairs;
     const uint32_t pos = cc->pos;
     const uint32_t hold = cc->hold;
+    const uint32_t seq_start = cc->seq_start;
     cc->kinds = kinds;
     cc->data = data;
     cc->pairs = cc->deferred_body_pairs;
     cc->pos = 0;
     cc->hold = UINT32_MAX;
+    cc->seq_start = UINT32_MAX;
 #if BUSTER_TAPE_DWARF
     // The body is a nodebug function's (clang's intrinsic headers'): no rows and no entries, as clang writes none,
     // and its tokens have no places.
@@ -5232,6 +5268,7 @@ static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
     cc->pairs = window_pairs;
     cc->pos = pos;
     cc->hold = hold;
+    cc->seq_start = seq_start;
 #if BUSTER_TAPE_DWARF
     cc->lines = window_lines;
     cc->line_files = window_files;

@@ -80,6 +80,11 @@ static inline bool tape_cc_diagnosed(const TapeCC* cc)
 // clang's -Wliteral-range where the constant isn't exact in the cast's operand's type (tape_cc_float_cast_compare).
 #define BUSTER_TAPE_LAST_FROM_FLOAT 0x10000u
 #define BUSTER_TAPE_LAST_FROM_DOUBLE 0x20000u
+// An assignment, ++ or -- made the value (through parentheses): where it is a full expression's value and the
+// expression's only modification, nothing in it can be -Wunsequenced's (BUSTER_TAPE_SEQ_END, c_tape_sequence.c).
+#define BUSTER_TAPE_LAST_MODIFIED 0x40000u
+#define BUSTER_TAPE_LAST_MODIFIED_SHIFT 18u
+_Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIFT, "the shift finds the bit");
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
@@ -88,7 +93,7 @@ static inline bool tape_cc_diagnosed(const TapeCC* cc)
 // What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), the truth.
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
                                          BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
-                                         BUSTER_TAPE_LAST_FROM_DOUBLE)
+                                         BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves

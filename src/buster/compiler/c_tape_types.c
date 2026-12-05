@@ -52,17 +52,23 @@ static void tape_cc_window(TapeCC* cc)
     }
 }
 
-// More tokens where cc->pos is at the window's end. Tokens from cc->hold on (or from pos) stay.
+// More tokens where cc->pos is at the window's end. Tokens from cc->hold on (or from pos) stay, and those of the full
+// expression being compiled (cc->seq_start, c_tape_sequence.c).
 static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
 {
     Tape* const tape = cc->tape;
-    const uint32_t keep = cc->hold < cc->pos ? cc->hold : cc->pos;
+    const uint32_t held = cc->hold < cc->pos ? cc->hold : cc->pos;
+    const uint32_t keep = cc->seq_start < held ? cc->seq_start : held;
     (void)tape_refill(tape, keep);
     tape_cc_window(cc);
     cc->pos -= keep;
     if (cc->hold != UINT32_MAX)
     {
         cc->hold -= keep;
+    }
+    if (cc->seq_start != UINT32_MAX)
+    {
+        cc->seq_start -= keep;
     }
     if (tape->bail != NULL)
     {

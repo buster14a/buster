@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 142 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 143 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -428,7 +428,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 337 units the path must leave (a syntax error, an
+- **Refusals.** 347 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -850,6 +850,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
   warning off (`tape_cc_type_name_attributes`). Wider: a declarator's parameters' lists.
 - **`target("arch=...")`**: an always_inline function's `arch=` other than the `-march` processor is clang's error;
   the path doesn't compare processors, and any `arch=` leaves (wider).
+- **Unsequenced modifications** (`-Wunsequenced`, `c_tape_sequence.c`): each assignment, `++` and `--` adds one to
+  `TapeCC.seq_mods`, and the shape bit `BUSTER_TAPE_LAST_MODIFIED` marks a value that is one. A full expression (an
+  expression statement's, a condition's, a return's, a switch's, a local initializer's) compares the count at its end
+  with its start, without a branch or a call where nothing can warn: one modification that is the expression's own
+  value (`x = x + 1`, `i++`) never warns. Others are looked at again from the tokens, which the window keeps from the
+  full expression's first one (`TapeCC.seq_start`, `tape_cc_refill`): first 64 tokens a step for a name modified and
+  mentioned again, then, for those, a small tree walked as clang's SequenceChecker walks it. On `sqlite3.c` 1,057 full
+  expressions reach the first look and 159 the tree. Wider: a constant first operand of `&&`, `||` or `?:`, a GNU
+  conditional, `_Generic`'s associations, unreachable code, anything the tree's parser doesn't take.
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.

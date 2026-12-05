@@ -571,6 +571,12 @@ struct TapeCC
     const uint8_t* pairs;      // beside kinds: each token's case as an operand with the token after it (tape_cc_pairs_of)
     uint32_t pos;
     uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
+    uint32_t seq_start;        // UINT32_MAX, or the first token of the full expression being compiled, kept across
+                               // refills for -Wunsequenced's second look (c_tape_sequence.c)
+    uint32_t seq_mods;         // the assignments, ++ and -- compiled so far (BUSTER_TAPE_SEQ_END)
+    uint8_t* seq_scratch;      // c_tape_sequence.c's tables: its masks, a full expression's tree, its regions
+    uint64_t seq_scratch_capacity;
+    uint64_t seq_scratch_used;
     uint8_t* window_pairs;     // the tape's window's pairs, made at each refill
     uint8_t* replay_pairs;     // the set-aside tokens' pairs
 

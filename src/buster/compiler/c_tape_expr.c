@@ -384,13 +384,17 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
 
 // place = value. The place is vtop[-1], the value vtop[0]; the result replaces the place. An effect, unless a
 // declaration initializes its object (#3820). `before` is what made the value (TapeCC.last), for its conversion's check.
+// A modification for -Wunsequenced's count unless a declaration's (c_tape_sequence.c).
 static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t declaration)
 {
     if (declaration == 0)
     {
         tape_cc_effect_check(cc);
     }
-    cc->last = BUSTER_TAPE_LAST_EFFECT | (uint32_t)(token == TAPE_ASSIGN) * (BUSTER_TAPE_LAST_ASSIGN | (before & BUSTER_TAPE_LAST_TRUTH));
+    const uint32_t modified = (uint32_t)(declaration == 0);
+    cc->seq_mods += modified;
+    cc->last = BUSTER_TAPE_LAST_EFFECT | (uint32_t)(token == TAPE_ASSIGN) * (BUSTER_TAPE_LAST_ASSIGN | (before & BUSTER_TAPE_LAST_TRUTH)) |
+               modified * BUSTER_TAPE_LAST_MODIFIED;
     if (token != TAPE_ASSIGN)
     {
         tape_cc_compound(cc, token - TAPE_STAR_ASSIGN + TAPE_STAR);
@@ -464,12 +468,14 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
     }
 }
 
-// ++ or -- of the object on top. `postfix` with `used`: the value is the old one, kept in a register. An effect (#3820).
+// ++ or -- of the object on top. `postfix` with `used`: the value is the old one, kept in a register. An effect (#3820),
+// and a modification for -Wunsequenced's count (c_tape_sequence.c).
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
     tape_cc_effect_check(cc);
     tape_cc_const_place_check(cc, cc->vtop);
-    cc->last = BUSTER_TAPE_LAST_EFFECT;
+    cc->seq_mods += 1;
+    cc->last = BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MODIFIED;
     TapeValue* const place = cc->vtop;
     const uint32_t cls = tape_cc_class(cc, place->type);
     tape_cc_ready(cc, place);
