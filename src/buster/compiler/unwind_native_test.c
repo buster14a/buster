@@ -297,7 +297,9 @@ static bool unwind_test_consumer(bool keep, uint32_t frame, const TestTool* perf
             char path[512];
             snprintf(path, sizeof(path), "%s/code%u", directory, function);
             valid &= debug_test_write_file(path, native[function].bytes, native[function].size);
-            fprintf(source, ".balign 16\n.type %s,@function\n%s:\n.incbin \"%s\"\n.size %s,.-%s\n", names[function], names[function], path, names[function], names[function]);
+            fprintf(source, ".balign 16\n.type %s,@function\n%s:\n", names[function], names[function]);
+            link_test_print_bytes(source, native[function].bytes, 0, native[function].size);
+            fprintf(source, ".size %s,.-%s\n", names[function], names[function]);
             for (uint32_t ref = 0; ref < native[function].code.reference_count; ref += 1)
             {
                 const LinkReference* reference = &native[function].code.references[ref];
@@ -309,7 +311,8 @@ static bool unwind_test_consumer(bool keep, uint32_t frame, const TestTool* perf
         char path[512];
         snprintf(path, sizeof(path), "%s/frames", directory);
         valid &= debug_test_write_file(path, frame_bytes, frames.size);
-        fprintf(source, ".section .eh_frame,\"a\",@progbits\n.balign 8\n.Lnative_frames:\n.incbin \"%s\"\n", path);
+        fputs(".section .eh_frame,\"a\",@progbits\n.balign 8\n.Lnative_frames:\n", source);
+        link_test_print_bytes(source, frame_bytes, 0, frames.size);
         for (uint32_t function = 0; function < 2; function += 1)
         {
             fprintf(source, ".reloc .Lnative_frames+%u,R_X86_64_PC32,%s\n", locations[function], names[function]);
