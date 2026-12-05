@@ -2524,7 +2524,7 @@ static Tier1EmitError tier1_emit_cfg_aggregate_result(const IrFunction* function
     error = error == TIER1_EMIT_OK && !tier1_select_result_staged(parts, part_count) ? TIER1_EMIT_UNSUPPORTED : error;
     for (uint32_t k = x87_parts; error == TIER1_EMIT_OK && k-- > 0;)
     {
-        const X86Instruction load = { .form = X86_FORM_FLD_M80, .rm = source, .mode = BUSTER_X86_MEMORY_BASE, .displacement = (int32_t)(16 * k) };
+        const X86Instruction load = { .form = X86_FORM_FLD_M80, .rm = source, .mode = BUSTER_X86_MEMORY_BASE, .displacement = abi_x87_result_offset(result, k) };
         error = tier1_emit_append(buffer, load) ? error : TIER1_EMIT_MEMORY;
     }
     // Each staged part from its slot on, after the staged parts before it (tier1_select_result_slot), a vector register's
