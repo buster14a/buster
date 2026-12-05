@@ -107,7 +107,8 @@ static void* tape_seq_alloc(TapeCC* cc, uint64_t bytes)
 //   - a comma, at depth 0 or in parentheses that group (not a call's, a keyword's or a brace list's): the comma
 //     operator, the lowest of all, so the two are its operands;
 //   - else an assignment: ordered only where the first access is its target and the second, which modifies nothing,
-//     is in its right operand, which is read before the store (`p = p->next`, `n = f(p, n)`);
+//     is in its right operand, which is read before the store (`p = p->next`, `n = f(p, n)`; not `a[x = 1] = x`,
+//     where a token between is shallower than the operator);
 //   - else a &&, a ||, a ? or a :, the lowest operator between them as no assignment or comma is there: && and ||
 //     order their operands, a conditional its condition before its arms, and only one of its arms is evaluated (clang
 //     says nothing of two accesses in its two arms).
@@ -125,7 +126,6 @@ struct TapeSeqLook
     uint64_t modified[BUSTER_TAPE_SEQ_LOOK_BLOCKS]; // names an assignment, ++ or -- modifies
     uint64_t opens[BUSTER_TAPE_SEQ_LOOK_BLOCKS];
     uint64_t commas[BUSTER_TAPE_SEQ_LOOK_BLOCKS];
-    uint64_t colons[BUSTER_TAPE_SEQ_LOOK_BLOCKS];
     uint64_t assigns[BUSTER_TAPE_SEQ_LOOK_BLOCKS]; // = and the compound assignments (a designator's = too)
     uint64_t orders[BUSTER_TAPE_SEQ_LOOK_BLOCKS];  // && || ? :
 };
@@ -235,16 +235,16 @@ static __attribute__((noinline)) bool tape_seq_ordered(const TapeSeqLook* look, 
     }
     else if (assigns != 0)
     {
-        // The first is the target of the assignment after it, the second reads in its right operand: the tokens after
-        // the operator to the second are deeper, or as deep and no comma or colon (where the right operand ends).
+        // The first is the target of the assignment after it, the second reads in its right operand: no token after the
+        // operator to the second is shallower (a[x = 1] = x). A comma at the operator's depth went to the rule above; a
+        // colon there closes a conditional in the right operand, or one whose other arm holds the second (no warning).
         const uint32_t op = kinds[start + lo + 1u];
         ordered = op - TAPE_ASSIGN <= TAPE_PIPE_ASSIGN - TAPE_ASSIGN && ((look->modified[lo >> 6] >> (lo & 63u)) & 1u) != 0 &&
                   ((look->modified[hi >> 6] >> (hi & 63u)) & 1u) == 0;
         const __m512i right = _mm512_set1_epi8((char)((const int8_t*)&look->depth[(lo + 1u) >> 6])[(lo + 1u) & 63u]);
         for (uint32_t b = (lo + 1u) >> 6; (b <= hi >> 6) & ordered; b += 1)
         {
-            const uint64_t ends = _mm512_cmplt_epi8_mask(look->depth[b], right) | (_mm512_cmpeq_epi8_mask(look->depth[b], right) & (look->commas[b] | look->colons[b]));
-            ordered = (ends & BUSTER_TAPE_SEQ_SPAN(b, lo + 2u, hi)) == 0;
+            ordered = (_mm512_cmplt_epi8_mask(look->depth[b], right) & BUSTER_TAPE_SEQ_SPAN(b, lo + 2u, hi)) == 0;
         }
     }
     return ordered;
@@ -1333,10 +1333,9 @@ static __attribute__((noinline, cold)) void tape_cc_sequence_check(TapeCC* cc, u
         look.modified[b] = modified;
         look.opens[b] = opens;
         look.commas[b] = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_COMMA)) & live;
-        look.colons[b] = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_COLON)) & live;
         look.assigns[b] = _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, assign_first), assign_span) & live;
         look.orders[b] = (_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_AMPAMP)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_PIPEPIPE)) |
-                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_QUESTION)) | look.colons[b]) & live;
+                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_QUESTION)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)TAPE_COLON))) & live;
         // The names' identifiers and offsets, packed in order, 16 lanes at a time.
         named_modified |= (uint64_t)(names < 64u) * (_pext_u64(modified, name) << (names & 63u));
         // (Written out four times: a loop's steps are counted, tools/ci/compile-count.sh.)

@@ -1483,6 +1483,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "an assignment in the subscript of another's target, and a read of the object in that one's value (-Wunsequenced)",
+        .source =
+          "long a[4];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    a[x = 1] = x;\n"
+          "    return a[1];\n"
+          "}\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
         .name = "a 0 a cast made, the last argument of nine, passed for a pointer parameter (-Wnon-literal-null-conversion)",
         .source = "long take(long a, long b, long c, long d, long e, long f, long g, long h, long *p);\nlong run(long x)\n{\n    return x > 100 ? take(x, 0, 0, 0, 0, 0, 0, 0, (long)0) : x;\n}\n",
         .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
