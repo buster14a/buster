@@ -4513,6 +4513,10 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                  parser->tokens.kinds[token] == PARSE_KIND_RETURN && check_action_kind(types, graph->types[node]) == BUSTER_TYPE_KIND_VOID)
         {
             const String8 name = check_semantic_name(parser, pp, check_semantic_function(parser, input, token));
+            if (operand < count)
+            {
+                check_semantic_range(parser, pp, graph->tokens[operand], true);
+            }
             if (name.length != 0)
             {
                 result = check_warning_text(scratch, "void function '%.*s' should not return a value [-Wreturn-mismatch]", (int)name.length, name.pointer);
