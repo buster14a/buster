@@ -610,6 +610,8 @@ struct TapeCC
     uint8_t* cp;               // the next byte of code
     uint8_t* text;             // .text's first byte
     uint8_t* text_limit;       // past it a function gives up
+    uintptr_t statement_limit; // a statement that starts with cp past it goes to tape_cc_statement_rare first: text_limit,
+                               // or 0 while a cleanup is in scope (c_tape_cleanup.c)
     uint32_t dead;             // nesting of code that isn't kept; cp is in the scratch span while it isn't 0
     uint8_t* live_cp;          // cp where the kept code stopped,
     uint32_t live_gp;          // and the registers free there
@@ -861,6 +863,7 @@ struct TapeCC
     uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
+    struct TapeCleanups* cleanups; // the cleanup attribute's state, from a unit's first one (c_tape_cleanup.c)
 #if BUSTER_TAPE_DWARF
     // -g's (c_tape_dwarf.c). Beside kinds and data: each token's line and file, the window's or a set-aside run's.
     const uint32_t* lines;

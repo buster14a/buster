@@ -2412,6 +2412,105 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "__builtin_isnan of two arguments",
         .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isnan(d, d);\n}\n",
+    },    {
+        .name = "a goto out of a cleanup variable's scope (#3817)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    {\n        long a __attribute__((cleanup(f))) = x;\n        if (x)\n            goto out;\n    }\nout:\n    return x;\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
+        .name = "a label in a cleanup variable's scope",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\nagain:\n    if (x-- > 0)\n        goto again;\n    return a;\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
+        .name = "a case past a cleanup variable of the switch's body, clang's jump into its scope",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    switch (x)\n    {\n        case 0:;\n            long a __attribute__((cleanup(f))) = x;\n            break;\n        case 1:\n            break;\n    }\n    return x;\n}\n",
+        .reason = "a case label in a cleanup variable's scope",
+    },
+    {
+        .name = "two cleanup attributes on a variable (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f), cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "two cleanup attributes",
+    },
+    {
+        .name = "a specifiers' and a declarator's cleanup on a variable (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    __attribute__((cleanup(f))) long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "two cleanup attributes",
+    },
+    {
+        .name = "a cleanup on a parameter, which clang ignores (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x __attribute__((cleanup(f))))\n{\n    return x;\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a cleanup on a file-scope object (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong g __attribute__((cleanup(f)));\nlong run(long x)\n{\n    return x + g;\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a cleanup on a static local (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    static long s __attribute__((cleanup(f)));\n    return x + s;\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a specifiers' cleanup on a block's function declaration and a variable (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    __attribute__((cleanup(f))) long a = x, h(void);\n    return a;\n}\n",
+        .reason = "a block's function or extern declaration",
+    },
+    {
+        .name = "a cleanup on a statement expression's variable",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    return ({ long a __attribute__((cleanup(f))) = x; a; });\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a cleanup in a for statement's first clause",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long r = 0;\n    for (long i __attribute__((cleanup(f))) = 0; i < x; i += 1)\n        r += i;\n    return r;\n}\n",
+        .reason = "a for statement's first clause",
+    },
+    {
+        .name = "a record returned past a cleanup (clang's named result sees the cleanup's writes)",
+        .source = "struct S\n{\n    long a[4];\n};\nstatic void g(struct S** p)\n{\n    (*p)->a[0] += 1;\n}\nstruct S h(long x)\n{\n    struct S s = { { x } };\n    struct S* p __attribute__((cleanup(g))) = &s;\n    return s;\n}\nlong run(long x)\n{\n    return h(x).a[0];\n}\n",
+        .reason = "a return of a record",
+    },
+    {
+        .name = "a cleanup whose parameter is a pointer to another type (clang's error)",
+        .source = "static void f(int* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "doesn't take the variable's address",
+    },
+    {
+        .name = "a cleanup whose parameter's pointee has other qualifiers below its own (clang's error)",
+        .source = "static void f(char** p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    const char* a __attribute__((cleanup(f))) = \"x\";\n    return x + a[0];\n}\n",
+        .reason = "doesn't take the variable's address",
+    },
+    {
+        .name = "a cleanup naming a variable (clang's error)",
+        .source = "long run(long x)\n{\n    long g = x;\n    long a __attribute__((cleanup(g))) = x;\n    return a;\n}\n",
+        .reason = "isn't a declared function",
+    },
+    {
+        .name = "a cleanup naming an undeclared function (clang's error)",
+        .source = "long run(long x)\n{\n    long a __attribute__((cleanup(nowhere))) = x;\n    return a;\n}\n",
+        .reason = "isn't a declared function",
+    },
+    {
+        .name = "a cleanup function of two parameters (clang's error)",
+        .source = "static void f(long* p, long q)\n{\n    (void)p;\n    (void)q;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "doesn't take one parameter",
+    },
+    {
+        .name = "a cleanup function without a prototype (clang's error)",
+        .source = "static void f();\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\n    return a;\n}\nstatic void f(long* p)\n{\n    (void)p;\n}\n",
+        .reason = "doesn't take one parameter",
+    },
+    {
+        .name = "a cleanup of a string (clang's error)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(\"f\"))) = x;\n    return a;\n}\n",
+        .reason = "whose argument isn't a name",
+    },
+    {
+        .name = "a cleanup on an over-aligned variable",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    _Alignas(64) long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "over-aligned variable",
     },
 };
 
