@@ -2004,7 +2004,9 @@ static void fast_cc_const_apply(FastCCState* cc, uint16_t op, FastConstVal* vals
         const uint32_t rclass = fast_expr_operand_class[b.op & 127u];
         const uint32_t conflict = (((lclass | rclass) & fast_expr_conflicts_any[op & 127u]) | (lclass & fast_expr_conflicts_left[op & 127u])) != 0;
         const uint32_t logical_constant = ((uint32_t)(op == FTOK_LAND) | (uint32_t)(op == FTOK_LOR)) & (uint32_t)(b.v > 1u);
-        if ((binary & (conflict | logical_constant)) != 0)
+        const bool written = !cc->quiet && ((op == FTOK_CARET && (a.v == 10 || (a.v == 2 && b.v <= 64))) ||
+                                           (op == FTOK_SLASH && a.op == FTOK_KW_SIZEOF && b.op == FTOK_KW_SIZEOF));
+        if ((binary & (conflict | logical_constant | (uint32_t)written)) != 0)
         {
             fast_cc_bail(cc, "constant expression the full pipeline questions");
             return;
@@ -2054,7 +2056,7 @@ static void fast_cc_const_apply(FastCCState* cc, uint16_t op, FastConstVal* vals
 // Level 2: Pure leaf iterative integer constant expression evaluator (for array bounds, enums, bitfields, case labels,
 // aligned(N), _Static_assert, etc.) — NEVER calls runtime expression compiler or struct definition parser! #3577: where
 // out_unsigned isn't NULL, whether the value's type is unsigned (a value past INT64_MAX returns negative).
-static int64_t fast_cc_const_int_expr_full(FastCCState* cc, bool stop_at_comma, bool* out_unsigned)
+static int64_t fast_cc_const_int_expr_full(FastCCState* cc, bool stop_at_comma, bool* out_unsigned, uint32_t* out_width)
 {
     FastConstVal vals[64];
     uint16_t ops[64];
@@ -2161,7 +2163,7 @@ static int64_t fast_cc_const_int_expr_full(FastCCState* cc, bool stop_at_comma, 
                     // #3577: an incomplete type's is the full pipeline's error.
                     if (BUSTER_FAST_TYPE_INCOMPLETE(cc, st) != 0) { fast_cc_bail(cc, "sizeof an incomplete type"); break; }
                     const uint64_t res = is_align ? ftype_align(cc, st) : ftype_size(cc, st);
-                    if (vsp < 64u) { vals[vsp++] = (FastConstVal){ .v = res, .u = true, .w64 = true }; }
+                    if (vsp < 64u) { vals[vsp++] = (FastConstVal){ .v = res, .u = true, .w64 = true, .op = is_align ? 0 : FTOK_KW_SIZEOF }; }
                     expect = false;
                 }
                 else
@@ -2241,7 +2243,7 @@ static int64_t fast_cc_const_int_expr_full(FastCCState* cc, bool stop_at_comma, 
                         if (fast_cc_peek(cc) != FTOK_RPAREN) { fast_cc_bail(cc, "sizeof missing )"); break; }
                         cc->pos += 1u;
                     }
-                    if (vsp < 64u) { vals[vsp++] = (FastConstVal){ .v = res, .u = true, .w64 = true }; }
+                    if (vsp < 64u) { vals[vsp++] = (FastConstVal){ .v = res, .u = true, .w64 = true, .op = is_align ? 0 : FTOK_KW_SIZEOF }; }
                     expect = false;
                 }
             }
@@ -2360,12 +2362,16 @@ static int64_t fast_cc_const_int_expr_full(FastCCState* cc, bool stop_at_comma, 
     {
         *out_unsigned = valued && vals[0].u;
     }
+    if (out_width != NULL)
+    {
+        *out_width = valued && vals[0].w64 ? 64 : 32;
+    }
     return valued ? (int64_t)vals[0].v : 0;
 }
 
 static int64_t fast_cc_const_int_expr(FastCCState* cc, bool stop_at_comma)
 {
-    return fast_cc_const_int_expr_full(cc, stop_at_comma, NULL);
+    return fast_cc_const_int_expr_full(cc, stop_at_comma, NULL, NULL);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2531,7 +2537,7 @@ static FastType fast_cc_parse_enum(FastCCState* cc)
             {
                 cc->pos += 1u;
                 bool value_unsigned = false;
-                next_val = fast_cc_const_int_expr_full(cc, true, &value_unsigned);
+                next_val = fast_cc_const_int_expr_full(cc, true, &value_unsigned, NULL);
                 if (value_unsigned && next_val < 0) { fast_cc_bail(cc, "an enumerator past INT64_MAX"); break; }
             }
             else if (implicit_past)

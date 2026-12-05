@@ -961,6 +961,12 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const args = callee + 1;
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
+    if (argc == 3 && args[2].kind == TAPE_VALUE_IMM && args[2].imm == 0 &&
+        callee->kind == TAPE_VALUE_GLOBAL &&
+        cc->compiled->syms[callee->sym].ident == cc->id_memset)
+    {
+        tape_cc_bail_warning(cc, "a memset call with a zero size");
+    }
     if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS)) != 0, 0))
     {
         tape_cc_format_check(cc, callee->sym, args, argc);
@@ -2800,6 +2806,21 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
         // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
         tape_cc_bail_warning(cc, "a comparison of an object with itself (-Wtautological-compare)");
     }
+    if ((token == TAPE_EQ || token == TAPE_NE) && ((left | right) & BUSTER_TAPE_LAST_NULL_CHAR) != 0)
+    {
+        const TapeValue* other = (left & BUSTER_TAPE_LAST_NULL_CHAR) != 0 ? b : a;
+        const uint32_t cls = tape_cc_class(cc, other->type);
+        if (cls == TAPE_CLASS_PTR || cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION)
+        {
+            tape_cc_bail_warning(cc, "comparing a pointer with a null character constant");
+        }
+    }
+    else if (token >= TAPE_LT && token <= TAPE_GE &&
+             ((a->kind == TAPE_VALUE_IMM && ((right & BUSTER_TAPE_LAST_TRUTH) != 0 || tape_cc_class(cc, b->type) == TAPE_CLASS_BOOL)) ||
+              (b->kind == TAPE_VALUE_IMM && ((left & BUSTER_TAPE_LAST_TRUTH) != 0 || tape_cc_class(cc, a->type) == TAPE_CLASS_BOOL))))
+    {
+        tape_cc_bail_warning(cc, "a relational comparison of a boolean value and a constant");
+    }
     return shape | (token == TAPE_EQ ? tape_cc_eq_object(cc, left) : 0u);
 }
 
@@ -2854,6 +2875,25 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
     }
 }
 
+// A bare sizeof of a named array can be divided by another sizeof of the same element size.
+// Only the pointer rule compares types. The denominator's value already supplies its size.
+static __attribute__((noinline, cold)) void tape_cc_sizeof_division(TapeCC* cc, uint32_t object, uint32_t divisor, uint64_t size)
+{
+    const uint32_t element = tape_cc_pointee(cc, object);
+    if (tape_cc_class(cc, object) == TAPE_CLASS_ARRAY)
+    {
+        const uint64_t element_size = tape_cc_size(cc, element);
+        if (element_size > 1u && element_size != size)
+        {
+            tape_cc_bail_warning(cc, "a sizeof division using the wrong array element size (-Wsizeof-array-div)");
+        }
+    }
+    else if (tape_cc_types_compatible(cc, tape_cc_unqualified(element), tape_cc_unqualified(divisor)))
+    {
+        tape_cc_bail_warning(cc, "a pointer size divided by its pointee's size (-Wsizeof-pointer-div)");
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 {
     const TapeOp op = *cc->otop;
@@ -2877,6 +2917,17 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             if (((BUSTER_TAPE_BINARY_OPERANDS >> at) & 1u) != 0)
             {
                 shape |= tape_cc_operands_check(cc, op.token, op.a, before);
+            }
+            const TapeValue* a = cc->vtop - 1;
+            const TapeValue* b = cc->vtop;
+            if (op.token == TAPE_SLASH && op.b != 0 && (before & BUSTER_TAPE_LAST_SIZEOF) != 0)
+            {
+                tape_cc_sizeof_division(cc, op.b, cc->last_sizeof_type, (uint64_t)b->imm);
+            }
+            else if (op.token == TAPE_CARET && a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM &&
+                     (a->imm == 10 || (a->imm == 2 && (uint64_t)b->imm <= 64)))
+            {
+                tape_cc_bail_warning(cc, "literal XOR the full pipeline checks (-Wxor-used-as-pow)");
             }
             tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
             cc->vtop -= 1;
@@ -3245,9 +3296,13 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             {
                 value = op.token == TAPE_KW_SIZEOF ? tape_cc_size(cc, v->type) : tape_cc_align(cc, v->type);
             }
+            cc->last_sizeof_type = v->type;
+            const bool object = (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_PTR) &&
+                                (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT || v->kind == TAPE_VALUE_TLS);
             tape_cc_discard(cc, v);
             tape_cc_dead_leave(cc);
             cc->unevaluated -= 1;
+            cc->last = op.token == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF | (uint32_t)object * BUSTER_TAPE_LAST_SIZEOF_OBJECT : 0;
             *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
             break;
         }
@@ -3425,8 +3480,9 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         {
             tape_cc_flags_to_reg(cc, cc->vtop);
         }
-        // (The left operand's shape waits in the operator for its right one's, #3820.)
-        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_BINARY, .prec = (uint8_t)prec, .token = (uint8_t)token, .a = cc->last });
+        // The left operand's shape, and a sizeof numerator's queried type, wait for the right operand.
+        const uint32_t sized = token == TAPE_SLASH && (cc->last & BUSTER_TAPE_LAST_SIZEOF_OBJECT) != 0 ? cc->last_sizeof_type : 0;
+        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_BINARY, .prec = (uint8_t)prec, .token = (uint8_t)token, .a = cc->last, .b = sized });
     }
 }
 
@@ -3977,10 +4033,14 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
     switch (kind)
     {
         case TAPE_NUMBER:
-            *v = tape_cc_number_operand(cc, cc->tape->numbers + cc->data[cc->pos]);
+        {
+            const TapeNumber* number = cc->tape->numbers + cc->data[cc->pos];
+            *v = tape_cc_number_operand(cc, number);
+            cc->last = number->text == BUSTER_TAPE_NUMBER_NULL_CHAR ? BUSTER_TAPE_LAST_NULL_CHAR : 0;
             cc->vtop = v;
             cc->pos += 1;
             break;
+        }
         case TAPE_STRING:
             tape_cc_string_operand(cc, v, true);
             cc->vtop = v;
@@ -4010,6 +4070,8 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
                 {
                     value = kind == TAPE_KW_SIZEOF ? tape_cc_size(cc, type) : tape_cc_align(cc, type);
                 }
+                cc->last_sizeof_type = type;
+                cc->last = kind == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF : 0;
                 *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
                 cc->vtop = v;
             }

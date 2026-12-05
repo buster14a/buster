@@ -602,7 +602,7 @@ clang -std=c17 -O2 -Wall -Wextra -Werror "${sanitizer_flags[@]}" tests/different
 # --part deals the checks (sections, and check_test_programs' programs) in turn to 8 parts of one CPU each; part 1
 # also runs the sections that share the type table. Whole, the command took 141 s on a hosted runner with 2 CPUs,
 # of which it kept 1.03 busy.
-"$BUSTER_COMPILER" test-checker --seed 133 --part 1/8
+"$BUSTER_COMPILER" test-checker --seed 133 --part 1/8 ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}}
 == Lower c-testsuite's programs and the frozen SQLite source with node templates as the tasks do
 # #1048: each file's selected program lowered by the task loop and with c_check_program_templates.c's templates forced,
 # on any host, every function's entries, locals, calls and arguments the same. sqlite3.c with test-ir-source's options.
@@ -702,19 +702,19 @@ printf 'SKIP: main.c -c compiles (the TSan/MSan rows run them alone after the su
 exit 77
 fi
 == Test typed postorder checking and source fixtures (part 2 of 8)
-"$BUSTER_COMPILER" test-checker --seed 133 --part 2/8
+"$BUSTER_COMPILER" test-checker --seed 133 --part 2/8 ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}}
 == Test typed postorder checking and source fixtures (part 3 of 8)
-"$BUSTER_COMPILER" test-checker --seed 133 --part 3/8
+"$BUSTER_COMPILER" test-checker --seed 133 --part 3/8 ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}}
 == Test typed postorder checking and source fixtures (part 4 of 8)
-"$BUSTER_COMPILER" test-checker --seed 133 --part 4/8
+"$BUSTER_COMPILER" test-checker --seed 133 --part 4/8 ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}}
 == Test typed postorder checking and source fixtures (part 5 of 8)
-"$BUSTER_COMPILER" test-checker --seed 133 --part 5/8
+"$BUSTER_COMPILER" test-checker --seed 133 --part 5/8 ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}}
 == Test typed postorder checking and source fixtures (part 6 of 8)
-"$BUSTER_COMPILER" test-checker --seed 133 --part 6/8
+"$BUSTER_COMPILER" test-checker --seed 133 --part 6/8 ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}}
 == Test typed postorder checking and source fixtures (part 7 of 8)
-"$BUSTER_COMPILER" test-checker --seed 133 --part 7/8
+"$BUSTER_COMPILER" test-checker --seed 133 --part 7/8 ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}}
 == Test typed postorder checking and source fixtures (part 8 of 8)
-"$BUSTER_COMPILER" test-checker --seed 133 --part 8/8
+"$BUSTER_COMPILER" test-checker --seed 133 --part 8/8 ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}}
 == Test the semantic driver's diagnostics and emission against clang, with lazy system headers
 # Only the checks that run the driver with -flazy-system-headers; the parts above run the others, which are the
 # same either way.

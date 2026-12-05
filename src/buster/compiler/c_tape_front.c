@@ -1257,6 +1257,12 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
         {
             untaken = "a character constant the front doesn't take";
         }
+        else if (value == 0)
+        {
+            kind = TAPE_NUMBER;
+            data = front_number_add(F, 0, prefix == 'L' ? TAPE_NUMBER_INT : TAPE_NUMBER_UINT, BUSTER_TAPE_NUMBER_NULL_CHAR);
+            ok = !F->bailed;
+        }
         else if (prefix == 'L' && (uint32_t)value <= 0x7fffffffu)
         {
             data = (uint32_t)value;
@@ -1347,7 +1353,13 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
         {
             // Plain char is signed unless the request says otherwise.
             const int32_t as_char = F->request->unsigned_char ? value : (int32_t)(int8_t)value;
-            if (as_char >= 0)
+            if (as_char == 0)
+            {
+                kind = TAPE_NUMBER;
+                data = front_number_add(F, 0, TAPE_NUMBER_INT, BUSTER_TAPE_NUMBER_NULL_CHAR);
+                ok = !F->bailed;
+            }
+            else if (as_char > 0)
             {
                 data = (uint32_t)as_char;
             }

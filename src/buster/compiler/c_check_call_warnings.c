@@ -498,15 +498,45 @@ static void check_common_call_memaccess(const Parser* parser, Preprocessor* pp, 
     }
 }
 
+// A parenthesized zero or an expression folded to zero is outside this spelling-based check.
+static bool check_common_memset_bare_zero(const Parser* parser, const CheckGraph* graph, const CheckStream* stream, uint32_t node)
+{
+    const uint32_t token = node < graph->count ? graph->tokens[node] : BUSTER_CHECK_NONE;
+    const uint32_t parent = check_common_parent(parser, token);
+    const CheckValue value = check_stream_value(stream, node);
+    const bool result = token < parser->tokens.count && graph->ops[node] == CHECK_OP_VALUE &&
+                        (parser->tokens.kinds[token] == PARSE_KIND_NUMBER || parser->tokens.kinds[token] == PARSE_KIND_CHARACTER) &&
+                        (parent >= parser->tokens.count || parser->tree.roles[parent] != PARSE_ROLE_CLOSE_GROUP) &&
+                        value.constant_kind == CHECK_CONSTANT_INTEGER && value.integer == 0;
+    return result;
+}
+
+static void check_common_memset_transposed(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
+                                          const CheckCommonCall* call, Arena* scratch)
+{
+    const CheckGraph* graph = &input->graph;
+    const uint32_t size = check_common_call_unconverted(graph, graph->argument_nodes[call->offset + 2]);
+    const uint32_t fill = check_common_call_unconverted(graph, graph->argument_nodes[call->offset + 1]);
+    if (check_common_memset_bare_zero(parser, graph, stream, size) && !check_common_memset_bare_zero(parser, graph, stream, fill))
+    {
+        const uint32_t token = graph->tokens[size];
+        CheckCommonNote note = { .token = token, .message = "parenthesize the third argument to silence" };
+        check_common_note_parentheses_range(&note, check_semantic_token_range(parser, token, false));
+        check_common_report_at(parser, pp, input, token, call->closing + 1, CHECK_WARNING_ID_MEMSET_TRANSPOSED_ARGS, false,
+                               check_warning_descriptions[CHECK_WARNING_ID_MEMSET_TRANSPOSED_ARGS].message, &note, 1, scratch);
+    }
+}
+
 static void check_common_call_warnings(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
                                        TypeTable* types, CheckWarningSpelling* spell, const uint8_t* evaluated, const CheckCommonCandidates* candidates, Arena* scratch)
 {
     const bool nonnull = check_common_enabled(pp, input, CHECK_WARNING_ID_NONNULL, false);
     const bool fortify = check_common_enabled(pp, input, CHECK_WARNING_ID_FORTIFY_SOURCE, false);
     const bool memaccess = check_common_enabled(pp, input, CHECK_WARNING_ID_SIZEOF_POINTER_MEMACCESS, false);
+    const bool transposed = check_common_enabled(pp, input, CHECK_WARNING_ID_MEMSET_TRANSPOSED_ARGS, false);
     const CheckGraph* graph = &input->graph;
     CheckCommonScan scan = { 0 };
-    for (uint32_t node = nonnull || fortify || memaccess ? check_common_next_candidate(candidates, CHECK_COMMON_CANDIDATE_CALL, &scan) : graph->count;
+    for (uint32_t node = nonnull || fortify || memaccess || transposed ? check_common_next_candidate(candidates, CHECK_COMMON_CANDIDATE_CALL, &scan) : graph->count;
          node < graph->count && !pp->fatal; node = check_common_next_candidate(candidates, CHECK_COMMON_CANDIDATE_CALL, &scan))
     {
         if (stream->diagnostics[node] != CHECK_DIAG_NONE)
@@ -518,6 +548,11 @@ static void check_common_call_warnings(const Parser* parser, Preprocessor* pp, c
         if (call.token >= parser->tokens.count || !arguments)
         {
             continue;
+        }
+        if (transposed && call.count == 3 && (call.function || call.explicit_builtin) && call.plain.length == 6 &&
+            memcmp(call.plain.pointer, "memset", 6) == 0)
+        {
+            check_common_memset_transposed(parser, pp, input, stream, &call, scratch);
         }
         const bool live = evaluated != NULL && evaluated[node] != 0;
         if (nonnull && live)
