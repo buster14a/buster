@@ -2166,6 +2166,17 @@ eightbytes can return up to four components directly. When the fourth SSE
 component is a half, pinned Clang returns the record through a pointer in rax
 while its arguments retain their register and stack assignments. A spilled 128-bit component
 starts at a sixteen-byte boundary, including after an eight-byte scalar spill.
+Swift splits 32-byte and wider vectors of ordinary integer or floating lanes
+into 16-byte SSE components, independently of the caller's AVX setting.
+A 32-byte vector of 128-bit integers instead contributes two integer pairs.
+A record requiring more than four components uses private argument and result
+storage. When LLVM demotes an otherwise direct result, the hidden pointer
+can address a smaller coercion object. For example, a double, a 32-byte
+vector and a half occupy C offsets 0, 32 and 64. The hidden return stores
+the double at 0, the two vector parts at 16 and 32, and the half at 48.
+Buster packs the fields on return and restores their C offsets at the call.
+[Vector chunk fixture](../tests/calling-convention/swift-vector-chunks.c)
+
 An aligned 128-bit integer inside a record consumes two consecutive general
 registers together. With a single register left it spills to a sixteen-byte
 stack boundary, leaving the register available for a later scalar. Its result
@@ -2186,6 +2197,15 @@ eightbyte. Argument and result copies access each half at its
 two-byte offset. In a larger or sparsely aligned record, a half can occupy its
 own four-byte lane alongside the other scalar components. A fourth half in the SSE result sequence uses the hidden
 result pointer described above.
+
+When narrow fields and sixteen-byte fields cross the lane windows, their
+natural alignments can give each component's exact offset instead. This
+covers adjacent halves next to two extended-precision fields, byte integers
+separated by half fields, and a pair of floats between extended values.
+The callee stores each narrow field at its own width, including after a spill.
+A rounded integer component can also cover a neighboring half field. The
+integer and SSE registers both carry the overlapping bytes in source field
+order. The same offsets and widths apply to the interpreter's native bridge.
 
 Dense packed records up to sixteen bytes with integer or unaligned floating-point fields
 use integer argument and result registers. Each integer eightbyte can spill independently.

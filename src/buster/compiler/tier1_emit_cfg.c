@@ -1960,7 +1960,7 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
         {
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
             const bool payload = slot && parts[k].bytes > 8;
-            const bool half = copied && abi_swift_direct_location(record->location) && parts[k].bytes == 2;
+            const bool small = copied && abi_swift_direct_location(record->location) && parts[k].bytes <= 2;
             const bool narrow = copied && (abi_location_flags(record->location) == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_location(record->location) && parts[k].bytes == 4));
             const bool vector = payload || (!slot && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR);
             const uint8_t data = payload ? (uint8_t)BUSTER_TIER1_SELECT_FLOAT_SCRATCH : (uint8_t)BUSTER_TIER1_SELECT_SCRATCH;
@@ -1969,17 +1969,17 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
             error = !slot || tier1_emit_cfg_incoming(emitted, tier1_select_part_stack(record->location, k), &base, &incoming) ? error : TIER1_EMIT_FRAME;
             const X86Instruction load = { .displacement = incoming, .reg = data, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = payload ? tier1_select_part_form(parts[k].bytes, true) : narrow ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64 };
             error = error != TIER1_EMIT_OK || !slot || tier1_emit_append(buffer, load) ? error : TIER1_EMIT_MEMORY;
-            if (error == TIER1_EMIT_OK && half && vector)
+            if (error == TIER1_EMIT_OK && small && vector)
             {
                 const X86Instruction extract = { .form = X86_FORM_MOVQ_RM64_X, .reg = (uint8_t)(parts[k].reg & 0x1f), .rm = data, .mode = BUSTER_X86_REGISTER_DIRECT };
                 error = tier1_emit_append(buffer, extract) ? error : TIER1_EMIT_MEMORY;
             }
             const X86Instruction store = {
                 .displacement = offset + parts[k].offset,
-                .reg = slot || (half && vector) ? data : (uint8_t)(parts[k].reg & 0x1f),
+                .reg = slot || (small && vector) ? data : (uint8_t)(parts[k].reg & 0x1f),
                 .rm = (uint8_t)emitted->frame.base_register,
                 .mode = BUSTER_X86_MEMORY_BASE,
-                .form = half ? X86_FORM_MOV_RM16_R16 : narrow ? (vector ? X86_FORM_MOVSS_XM32_X : X86_FORM_MOV_RM32_R32) : vector ? tier1_select_part_form(parts[k].bytes, false) : X86_FORM_MOV_RM64_R64,
+                .form = small ? (parts[k].bytes == 1 ? X86_FORM_MOV_RM8_R8 : X86_FORM_MOV_RM16_R16) : narrow ? (vector ? X86_FORM_MOVSS_XM32_X : X86_FORM_MOV_RM32_R32) : vector ? tier1_select_part_form(parts[k].bytes, false) : X86_FORM_MOV_RM64_R64,
             };
             error = error != TIER1_EMIT_OK || tier1_emit_append(buffer, store) ? error : TIER1_EMIT_MEMORY;
         }
