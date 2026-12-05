@@ -103,8 +103,9 @@ The consumer receives the successful producer's artifact name and both
 digests through job dependencies. Benchpress uses bounded parallel GitHub
 artifact ranges and verifies the reassembled ZIP against GitHub's published
 digest before reading its two expected entries. Staging checks free space on the
-volumes it uses. Assembly retires each byte range after appending it, and
-installation removes the uncompressed tar after extraction. `zen5-bundle.sh install` checks the
+volumes it uses. Assembly retires each byte range after appending it. The installer
+validates the compressed archive in one pass and extracts it in a second pass,
+so neither pass writes an unpacked tar to disk. `zen5-bundle.sh install` checks the
 admitted repository/run/producer-attempt/head/base identity. It verifies the
 archive digest, rejects unsafe ustar entries before extraction, and checks
 every file and required resource before an atomic installation. Symlinks,

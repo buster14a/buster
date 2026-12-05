@@ -483,12 +483,16 @@ install_bundle()
     }
     [[ "$tar_bytes" =~ ^[1-9][0-9]{0,13}$ ]] || die 'bundle has no bounded decompressed size'
     mkdir -p -- "$(dirname -- "$output")"
-    check_staging_space "$work" "$tar_bytes" "$(dirname -- "$output")" "$tar_bytes"
-    run zstd -q -d "$download/bundle.tar.zst" -o "$work/bundle.tar"
-    helper archive "$work/bundle.tar"
+    check_space "$(dirname -- "$output")" "$tar_bytes"
+    # Validate the whole archive before writing anything from it. Both passes read
+    # the already verified compressed file and never spool an unpacked tar to disk.
+    run bash -euo pipefail -c '
+        zstd -q -dc -- "$1" | "$2" archive - "$3"
+    ' zen5-verify "$download/bundle.tar.zst" "$work/measurement-bundle" "$tar_bytes"
     publication=$(mktemp -d "$(dirname -- "$output")/.zen5-installation.XXXXXXXX")
-    run tar -xf "$work/bundle.tar" -C "$publication" --no-same-owner --same-permissions
-    rm -- "$work/bundle.tar"
+    run bash -euo pipefail -c '
+        zstd -q -dc -- "$1" | tar -xf - -C "$2" --ignore-zeros --no-same-owner --same-permissions
+    ' zen5-extract "$download/bundle.tar.zst" "$publication"
     helper verify "$publication/bundle" "$download/identity.tsv"
     mv -T -- "$publication/bundle" "$output"
     rm -rf -- "$publication"

@@ -260,6 +260,16 @@ reject 'extra placement' "$reader" seal "$bundle" "$work/expected.tsv"
 fresh
 tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --blocking-factor=1 -C "$work/stage" -cf "$work/plain.tar" bundle
 accept 'regular-file ustar archive' "$reader" archive "$work/plain.tar"
+stream_archive()
+{
+    cat -- "$1" | "$reader" archive - "$2"
+}
+tar_bytes=$(stat -c %s -- "$work/plain.tar")
+accept 'regular-file ustar archive through a pipe' stream_archive "$work/plain.tar" "$tar_bytes"
+reject 'short stream' stream_archive "$work/plain.tar" "$((tar_bytes + 512))"
+cp -- "$work/plain.tar" "$work/long.tar"
+printf extra >> "$work/long.tar"
+reject 'data beyond declared archive size' stream_archive "$work/long.tar" "$tar_bytes"
 mkfifo "$work/archive-fifo"
 reject 'FIFO instead of an archive' timeout 5s "$reader" archive "$work/archive-fifo"
 ln -s "$work/plain.tar" "$work/archive-link"
@@ -273,6 +283,7 @@ tar --format=ustar -C "$work/stage" -cf "$work/outside.tar" bundle outside
 reject 'outside archive root' "$reader" archive "$work/outside.tar"
 tar --format=ustar --transform='s|^bundle/head|bundle/../head|' -C "$work/stage" -cf "$work/traversal.tar" bundle
 reject 'archive parent traversal' "$reader" archive "$work/traversal.tar"
+reject 'archive parent traversal through a pipe' stream_archive "$work/traversal.tar" "$(stat -c %s -- "$work/traversal.tar")"
 tar --format=ustar --transform='s|^bundle|/bundle|' -C "$work/stage" -cf "$work/absolute.tar" bundle
 reject 'absolute archive path' "$reader" archive "$work/absolute.tar"
 ln -s head/build/compiler "$bundle/link"
@@ -306,6 +317,7 @@ printf a > "$work/tiny/bundle/file"
 tar --format=ustar --blocking-factor=1 -C "$work/tiny" -cf "$work/padding.tar" bundle
 printf X | dd of="$work/padding.tar" bs=1 seek=1025 conv=notrunc status=none
 reject 'nonzero file padding' "$reader" archive "$work/padding.tar"
+reject 'nonzero file padding through a pipe' stream_archive "$work/padding.tar" "$(stat -c %s -- "$work/padding.tar")"
 
 # Public shell contract: immutable publication, independent run identity, closed
 # extraction and no execution of an incoming compiler/oracle on a hosted CPU.
