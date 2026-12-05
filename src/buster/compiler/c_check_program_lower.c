@@ -1663,14 +1663,25 @@ static uint32_t check_lower_swift_weight(const TypeTable* types, TypeId type)
             const uint32_t m = row->next++;
             type = types->members.type[m];
             const uint64_t bits = types->members.offset[m];
+            if (types->members.flags[m] == BUSTER_TYPE_MEMBER_BIT_FIELD)
+            {
+                const uint32_t width = types->members.bit_width[m];
+                if (bits > (uint64_t)row->size * 8 || width > (uint64_t)row->size * 8 - bits)
+                {
+                    return 0;
+                }
+                // Count whole bytes only. Adjacent bit-fields may share the same partial byte.
+                weight = width / 8;
+                continue;
+            }
             const uint32_t align = type_alignment_log2(types, type_strip_aligned(types, type));
-            if (types->members.flags[m] != 0 || align > row->alignment || align >= 32 ||
-                (bits & ((8ull << align) - 1)) != 0 || bits / 8 > row->size || type_size(types, type) > row->size - bits / 8)
+            if (types->members.flags[m] != 0 || (bits & 7) != 0 || align >= 32 ||
+                bits / 8 > row->size || type_size(types, type) > row->size - bits / 8)
             {
                 return 0;
             }
             factor = 1;
-            overlay = row->overlay;
+            overlay = row->overlay || align > row->alignment || (bits & ((8ull << align) - 1)) != 0;
             break;
         }
         if (depth == 0)

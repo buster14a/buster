@@ -10,6 +10,8 @@ ASYNC struct Wrap vector_stack(double, double, double, double, double, double, d
 struct __attribute__((packed)) Packed8 { char first; int value; char tail[3]; };
 struct __attribute__((packed)) Packed16 { char first; double value; char tail[7]; };
 ASYNC struct Packed16 packed(long, long, long, long, long, struct Packed16, struct Packed8);
+struct __attribute__((packed)) BigPacked { unsigned int flags:8; long data[5]; };
+SYNC struct BigPacked packed_copy(struct BigPacked, const long *);
 struct Integer { unsigned __int128 h; };
 struct Extended { long double v; };
 struct Quad { __float128 v; };
@@ -31,6 +33,13 @@ int main(void)
     {
         return 3;
     }
+    struct BigPacked original = { 3, {2, 5, 7, 11, 13} };
+    const long delta = 17;
+    struct BigPacked copied = packed_copy(original, &delta);
+    if (copied.flags != 16 || copied.data[0] != 19 || copied.data[4] != 13 || original.data[0] != 2)
+    {
+        return 4;
+    }
     struct Integer h = { ((unsigned __int128)13 << 66) + 35 };
     struct Integer m = integer(1, 2, 3, 4, 5, h, 19);
     struct Extended e = { 1.125L };
@@ -45,6 +54,13 @@ int main(void)
            s.a[0].v[0] != 23 || s.a[0].v[1] != 11 || s.a[0].v[2] != 13 || s.a[0].v[3] != 17;
 }
 #else
+SYNC struct BigPacked packed_copy(struct BigPacked v, const long *delta)
+{
+    v.flags += (unsigned)v.data[4];
+    v.data[0] += *delta;
+    return v;
+}
+
 ASYNC struct Packed16 packed(long a, long b, long c, long d, long e, struct Packed16 x, struct Packed8 y)
 {
     x.first += y.first;

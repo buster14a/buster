@@ -2163,8 +2163,9 @@ A dense packed record of eight or sixteen bytes can use integer registers when
 its fields are integers or unaligned floating-point values. Each integer eightbyte
 can spill independently.
 
-A naturally aligned struct or union passes indirectly when its occupied scalar
-storage requires more than four components. The lower bound accounts for
+A struct or union passes indirectly when its occupied scalar storage proves
+that more than four components are needed. Unaligned fields and whole bytes
+of bit-field storage contribute to the integer byte count. The lower bound accounts for
 nested records, repeated array elements, and overlapping union members.
 The caller copies each by-value argument to a separate object. A pointer to that copy occupies an ordinary argument location.
 For an indirect result, the caller supplies the destination in rax, leaving
