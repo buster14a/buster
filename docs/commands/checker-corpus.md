@@ -6,11 +6,15 @@ requirements. [Command index](README.md).
 
 ## Checker corpus and semantic mutations
 
-`./build/compiler test-checker-corpus [--clang PATH] [--report NEW.tsv]
+`./build/compiler test-checker-corpus [--clang PATH] [--clang-server PATH [--differential]] [--report NEW.tsv]
 [--files-from LIST --root DIR] [--semantic-mutations N [--minimize N]]
 [--symbols] [--symbols-minimum N] [--seed N] [--deferred N [--deferred-bindings
 batch|direct]] [--id-order N] [--keep] [preprocessor options]
 file-or-directory...`
+
+`--clang-server PATH` sends eligible diagnostic queries to the configured Clang server. With
+`--differential`, the checker compares each served query's exit status, stdout and stderr with
+a standalone Clang run. Clang invocations that produce object files use the standalone executable.
 checks each file as the driver does and compares it with
 `clang -fsyntax-only` on the same options: acceptance, the first error's
 presumed file and line, and the scalar and vector paths, column by column.
