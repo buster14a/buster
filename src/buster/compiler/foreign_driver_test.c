@@ -315,6 +315,9 @@ struct ForeignDriverTestFiles
     ForeignTestPath needed;
     ForeignTestPath unused;
     ForeignTestPath choice_library;
+    // Two libraries by one soname, libfdriver_clash.so, each in a directory of its own (#4194): the first exports
+    // driver_unused, the second driver_pick.
+    ForeignTestPath clash[2];
     // An object of _start and twice BUSTER_FOREIGN_DRIVER_LANE_BYTES of data, whose bytes pay for lanes by default (#594).
     ForeignTestPath large;
 };
@@ -398,6 +401,39 @@ static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* dir
         };
         ready = object_test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, ready, "link original driver DSO", library);
+    }
+    for (uint32_t k = 0; ready && k < 2; k += 1)
+    {
+        ForeignTestPath library_directory;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(library_directory, sizeof(library_directory), "%s/fdriver_clash_%c", directory, k == 0 ? 'a' : 'b');
+        snprintf(files->clash[k], sizeof(files->clash[k]), "%s/libfdriver_clash.so", library_directory);
+        snprintf(output, sizeof(output), "%s/fdriver_clash_%u.out", directory, k);
+        snprintf(errors, sizeof(errors), "%s/fdriver_clash_%u.err", directory, k);
+        char* arguments[] = {
+            (char*)"cc",
+            (char*)"-shared",
+            (char*)"-nostdlib",
+            (char*)"-Wl,-soname,libfdriver_clash.so",
+            files->objects[k == 0 ? FOREIGN_DRIVER_TEST_UNUSED : FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"-o",
+            files->clash[k],
+            0,
+        };
+        ready = (mkdir(library_directory, 0755) == 0 || errno == EEXIST) && object_test_run(arguments, output, errors) == 0;
+        foreign_test_expect(tally, ready, "link a driver DSO by another's soname", files->clash[k]);
+    }
+    // A script that names libfdriver_pick.so by a link whose name has spaces, in double quotes (#4199).
+    if (ready)
+    {
+        ForeignTestPath spaced;
+        ForeignTestPath script;
+        static const char text[] = "/* the name is one word */ INPUT ( \"libfdriver pick spaced.so\" )\n";
+        snprintf(spaced, sizeof(spaced), "%s/libfdriver pick spaced.so", directory);
+        snprintf(script, sizeof(script), "%s/libfdriver_quoted.so", directory);
+        ready = (symlink("libfdriver_pick.so", spaced) == 0 || errno == EEXIST) && foreign_test_write(script, text, sizeof(text) - 1);
+        foreign_test_expect(tally, ready, "write a script that quotes a name with spaces", script);
     }
     return ready;
 }
@@ -1578,6 +1614,53 @@ static void foreign_driver_test_dynamic(ForeignTestTally* tally, const char* dir
         const char* needed[2] = { 0 };
         foreign_test_expect(tally, image.valid && dynamic_test_needed(&image, needed, BUSTER_ARRAY_LENGTH(needed)) == 0,
                             "nested state restores static library selection and as-needed", 0);
+    }
+    // Two files by one soname (#4194): the loader gets one file for the name, so the link binds to the first needed one
+    // alone, and refuses driver_pick when only the second exports it, as GNU ld and lld refuse it; but a first one
+    // under --as-needed that nothing needs leaves the name to the second, as GNU ld leaves it; and one file given before
+    // and after its reference, under --as-needed, serves it once.
+    for (uint32_t order = 0; order < 4; order += 1)
+    {
+        static const char* const names[] = { "clash_first_needed", "clash_second_first", "clash_first_unneeded", "clash_around_reference" };
+        char* arguments[16];
+        uint32_t count = 0;
+        arguments[count++] = (char*)"-pie";
+        arguments[count++] = (char*)"--dynamic-linker";
+        arguments[count++] = interpreter.pointer;
+        arguments[count++] = (char*)"-rpath";
+        arguments[count++] = (char*)"$ORIGIN/fdriver_clash_b";
+        if (order >= 2)
+        {
+            arguments[count++] = (char*)"--as-needed";
+        }
+        if (order == 3)
+        {
+            arguments[count++] = files->clash[1];
+        }
+        arguments[count++] = files->objects[FOREIGN_DRIVER_TEST_CALL];
+        arguments[count++] = files->clash[order == 1 ? 1 : order == 3 ? 1 : 0];
+        if (order != 3)
+        {
+            arguments[count++] = files->clash[order == 1 ? 0 : 1];
+        }
+        const bool links = order != 0;
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, names[order], "-o", arguments, count, links, 42, arena);
+        const DynamicTestImage image = dynamic_test_image(bytes);
+        const char* needed[3] = { 0 };
+        const uint32_t found = links ? dynamic_test_needed(&image, needed, BUSTER_ARRAY_LENGTH(needed)) : 0;
+        foreign_test_expect(tally, !links || (image.valid && found == 1 && needed[0] != 0 && strcmp(needed[0], "libfdriver_clash.so") == 0),
+                            "libraries by one soname are one DT_NEEDED entry", names[order]);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie", (char*)"--dynamic-linker", interpreter.pointer, files->objects[FOREIGN_DRIVER_TEST_CALL], (char*)"-L", (char*)directory, (char*)"-lfdriver_quoted",
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "quoted_script_name", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const DynamicTestImage image = dynamic_test_image(bytes);
+        const char* needed[2] = { 0 };
+        const uint32_t found = dynamic_test_needed(&image, needed, BUSTER_ARRAY_LENGTH(needed));
+        foreign_test_expect(tally, image.valid && found == 1 && needed[0] != 0 && strcmp(needed[0], "libfdriver_pick.so") == 0,
+                            "a script's quoted name with spaces is one file", "quoted_script_name");
     }
     ForeignTestPath no_archive;
     snprintf(no_archive, sizeof(no_archive), "%s/libfdriver_unused.a", directory);

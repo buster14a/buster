@@ -58,7 +58,9 @@
 // and the exact one when the vector path gives up; the tests compare the two on every input they have.
 //
 // Linker scripts (import_script): OUTPUT_FORMAT, GROUP and INPUT, whose inputs are paths or -l names, each of which
-// AS_NEEDED can mark, and comments. Any other command is an error.
+// AS_NEEDED can mark, and comments. A name in double quotes is one word, spaces and all, without its quotes and with no
+// escapes inside them, as GNU ld and lld read it (#4199); quoted, it is a path, never a -l name or AS_NEEDED, as GNU ld
+// takes it. Any other command is an error.
 //
 // main.c includes this file after link.c, whose representation it fills, lane.c, whose arenas it uses, and
 // object_writer.c, whose relocation types it reads the other way. import_object takes BUSTER_LINKER_ENTRY rather than
@@ -3567,12 +3569,15 @@ struct ImportLexer
 {
     String8 bytes;
     uint64_t position;
-    // The last token's text and offset.
+    // The last token's text and offset, and whether the word was in double quotes (its text without them, its offset
+    // the opening one's).
     String8 word;
     uint64_t start;
+    bool quoted;
 };
 
-// The next token, after whitespace and comments; an unterminated comment is an error, at the comment's start.
+// The next token, after whitespace and comments; an unterminated comment is an error, at the comment's start, and so is
+// an unterminated quote, at the quote. A bare word ends where a quote starts, as in GNU ld and lld.
 static ImportToken import_next_token(ImportLexer* lexer)
 {
     const String8 bytes = lexer->bytes;
@@ -3608,6 +3613,7 @@ static ImportToken import_next_token(ImportLexer* lexer)
         }
     }
     lexer->start = result == IMPORT_TOKEN_ERROR ? comment_start : lexer->position;
+    lexer->quoted = false;
     if (result != IMPORT_TOKEN_ERROR && lexer->position < bytes.length)
     {
         const char c = bytes.pointer[lexer->position];
@@ -3616,6 +3622,17 @@ static ImportToken import_next_token(ImportLexer* lexer)
             result = c == '(' ? IMPORT_TOKEN_OPEN : c == ')' ? IMPORT_TOKEN_CLOSE : IMPORT_TOKEN_COMMA;
             lexer->position += 1;
         }
+        else if (c == '"')
+        {
+            const uint64_t open = lexer->position;
+            const char* close = memchr(bytes.pointer + open + 1, '"', bytes.length - open - 1);
+            const uint64_t end = close != 0 ? (uint64_t)(close - bytes.pointer) : bytes.length;
+            lexer->word.pointer = bytes.pointer + open + 1;
+            lexer->word.length = close != 0 ? end - open - 1 : 0;
+            lexer->quoted = close != 0;
+            lexer->position = close != 0 ? end + 1 : bytes.length;
+            result = close != 0 ? IMPORT_TOKEN_WORD : IMPORT_TOKEN_ERROR;
+        }
         else
         {
             uint64_t end = lexer->position;
@@ -3623,7 +3640,7 @@ static ImportToken import_next_token(ImportLexer* lexer)
             while (word && end < bytes.length)
             {
                 const char d = bytes.pointer[end];
-                word = !(d == ' ' || d == '\t' || d == '\n' || d == '\r' || d == '\f' || d == '\v' || d == '(' || d == ')' || d == ',');
+                word = !(d == ' ' || d == '\t' || d == '\n' || d == '\r' || d == '\f' || d == '\v' || d == '(' || d == ')' || d == ',' || d == '"');
                 end += word ? 1 : 0;
             }
             lexer->word.pointer = bytes.pointer + lexer->position;
@@ -3654,7 +3671,7 @@ static ImportResult import_script(ImportScript* script, String8 bytes, Arena* ar
         ImportToken token = import_next_token(&lexer);
         while (result.error == IMPORT_ERROR_NONE && token != IMPORT_TOKEN_END)
         {
-            const bool command = token == IMPORT_TOKEN_WORD;
+            const bool command = token == IMPORT_TOKEN_WORD && !lexer.quoted;
             const String8 name = lexer.word;
             const uint64_t command_start = lexer.start;
             const bool format = command && import_equal(name, "OUTPUT_FORMAT");
@@ -3670,7 +3687,7 @@ static ImportResult import_script(ImportScript* script, String8 bytes, Arena* ar
             while (result.error == IMPORT_ERROR_NONE && !closed)
             {
                 token = import_next_token(&lexer);
-                const bool needed_group = inputs && token == IMPORT_TOKEN_WORD && import_equal(lexer.word, "AS_NEEDED");
+                const bool needed_group = inputs && token == IMPORT_TOKEN_WORD && !lexer.quoted && import_equal(lexer.word, "AS_NEEDED");
                 if (token == IMPORT_TOKEN_CLOSE)
                 {
                     closed = !as_needed;
@@ -3691,7 +3708,7 @@ static ImportResult import_script(ImportScript* script, String8 bytes, Arena* ar
                 }
                 else if (token == IMPORT_TOKEN_WORD && inputs)
                 {
-                    const bool library = import_starts_with(lexer.word, "-l") && lexer.word.length > 2;
+                    const bool library = !lexer.quoted && import_starts_with(lexer.word, "-l") && lexer.word.length > 2;
                     if (pass == 1)
                     {
                         script->inputs[script->input_count] = (ImportScriptInput){

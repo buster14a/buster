@@ -72,6 +72,8 @@
 //   - Opening: foreign_kind, foreign_find, foreign_map, foreign_open_input, foreign_expand_scripts and foreign_open.
 //   - Archives' and libraries' indices: foreign_list_inputs, foreign_read_archive, foreign_read_library and
 //     foreign_read_indices.
+//   - Libraries' names (#4194, #4211): foreign_library_name, foreign_library_named, foreign_name_libraries and
+//     foreign_shadow_named.
 //   - The first round: foreign_first_round.
 //   - The parse: foreign_thin_member, foreign_member_bytes, foreign_check_tables, foreign_headers_exact,
 //     foreign_headers_vector, foreign_object_headers, foreign_class, foreign_symbol_exact, foreign_symbols_vector,
@@ -81,10 +83,11 @@
 //     foreign_exchange.
 //   - Resolution and archive members: the tables (foreign_entry, foreign_group_entry), foreign_touch, foreign_fold,
 //     foreign_resolve_records, foreign_probe_archives, foreign_probe_libraries, foreign_member_defines_data,
-//     foreign_needed_library, foreign_common_member, foreign_decide, foreign_resolve and foreign_load.
+//     foreign_needed_library, foreign_common_member, foreign_shared_position, foreign_bound_library, foreign_decide,
+//     foreign_resolve and foreign_load.
 //   - Shared libraries' references and versions (#1590, #2910): foreign_library_exports_at, foreign_library_export_at,
-//     foreign_library_name, foreign_library_named, foreign_library_lists, foreign_retain_providers,
-//     foreign_retain_unversioned, foreign_keep_libraries and foreign_check_versions.
+//     foreign_library_lists, foreign_retain_providers, foreign_retain_unversioned, foreign_keep_libraries and
+//     foreign_check_versions.
 //   - COMDAT groups and the winners: foreign_groups, foreign_win and foreign_winners.
 //   - Running: foreign_lane_main, foreign_run, foreign_release and the accessors.
 
@@ -299,6 +302,13 @@ struct ForeignLibrary
     // A root of library retention: without --as-needed, or kept for a regular object's reference. Provider-only
     // retention is rebuilt from these roots after the executable's final definitions are known.
     bool root;
+    // Libraries that give one DT_NEEDED name (foreign_library_name) are one library to the loader, and so to the link
+    // (#4194, foreign_name_libraries): whether an earlier one of its name is needed, which the loader gets for the
+    // name instead, as GNU ld skips a library whose name a needed one has. A shadowed library is never needed, and
+    // its exports bind nothing.
+    bool shadowed;
+    // The next library on the line by its name, plus 1, or 0.
+    uint32_t next_named;
     // With ForeignCommand.library_versions: whether its strong references' providers have been found, and its
     // versioned references followed (foreign_retain_providers).
     bool followed;
@@ -602,6 +612,9 @@ struct Foreign
     uint32_t archive_count;
     ForeignLibrary* libraries;
     uint32_t library_count;
+    // The libraries indexed by their names' hashes (link_hash of foreign_library_name): a bucket's places are in link
+    // order (foreign_name_libraries, foreign_library_named).
+    ImportNameIndex library_names;
     // The libraries under --as-needed that aren't needed yet, which the decisions look for.
     uint32_t as_needed_waiting;
     // The positions of the first archive's first member and of the first library (BUSTER_FOREIGN_NO_POSITION without
@@ -997,12 +1010,14 @@ static bool foreign_exists(const char* path)
     return stat(path, &status) == 0 && S_ISREG(status.st_mode);
 }
 
-// `directory`/`name` (or `name` alone without a directory) into `path`, NUL-terminated: false if it doesn't fit.
+// `directory`/`name` (or `name` alone without a directory) into `path`, NUL-terminated: false if it doesn't fit. A
+// directory that ends in '/' (the root, or a -L/ given so) takes no second one.
 static bool foreign_join(char* path, String8 directory, const char* prefix, String8 name, const char* suffix)
 {
     const uint64_t prefix_length = strlen(prefix);
     const uint64_t suffix_length = strlen(suffix);
-    const uint64_t length = directory.length + (directory.length != 0 ? 1 : 0) + prefix_length + name.length + suffix_length;
+    const uint64_t separator = directory.length != 0 && directory.pointer[directory.length - 1] != '/' ? 1 : 0;
+    const uint64_t length = directory.length + separator + prefix_length + name.length + suffix_length;
     const bool result = length < BUSTER_FOREIGN_PATH_BYTES;
     if (result)
     {
@@ -1011,8 +1026,12 @@ static bool foreign_join(char* path, String8 directory, const char* prefix, Stri
         if (directory.length != 0)
         {
             memcpy(path, directory.pointer, directory.length);
-            path[directory.length] = '/';
-            at = directory.length + 1;
+            at = directory.length;
+        }
+        if (separator != 0)
+        {
+            path[at] = '/';
+            at += 1;
         }
         memcpy(path + at, prefix, prefix_length);
         at += prefix_length;
@@ -1024,7 +1043,8 @@ static bool foreign_join(char* path, String8 directory, const char* prefix, Stri
     return result;
 }
 
-// The directory part of a path, without its last '/' (empty for a path without one).
+// The directory part of a path, without its last '/' (empty for a path without one), but "/" for a file in the root
+// (#4201): an empty directory would send a thin archive's members and a script's inputs to the working directory.
 static String8 foreign_directory(String8 path)
 {
     String8 result = {
@@ -1033,7 +1053,7 @@ static String8 foreign_directory(String8 path)
     };
     for (uint64_t i = 0; i < path.length; i += 1)
     {
-        result.length = path.pointer[i] == '/' ? i : result.length;
+        result.length = path.pointer[i] == '/' ? (i != 0 ? i : 1) : result.length;
     }
     return result;
 }
@@ -1512,6 +1532,105 @@ static void foreign_read_indices(Foreign* foreign, ForeignLane* lane)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Libraries' names
+//
+// The loader gets one file for each DT_NEEDED name, so libraries that give one name are one library (#4194), as GNU ld
+// and lld take them: a library whose name an earlier needed one has is skipped by GNU ld, and lld keeps the first of a
+// soname. Once the libraries are read, lane 0 indexes them by their names' hashes and links each to the next of its
+// name (foreign_name_libraries); a library that becomes needed shadows the later ones of its name
+// (foreign_shadow_named), which then bind nothing, are never needed and are skipped where the decisions look for
+// exports, and a later one needed already (a reference between the two needed it first) isn't any more, as GNU ld keeps
+// the earlier one. So at most one library of a name is needed, and the output lists each needed one (foreign_link.c)
+// with no search for an earlier one of its name (#4211). A shadowed library's references that joined the resolution
+// before it was shadowed stay in it: the same file's are the earlier library's too.
+
+// The name a DT_NEEDED entry gives `library` by, the output's (foreign_link_libraries) and another library's: its
+// soname, or without one the basename of a -l search's path and the full path of a positional input, as GNU ld and lld
+// name it. A searched library must remain relocatable through the loader's search directories.
+static String8 foreign_library_name(const Foreign* foreign, const ForeignLibrary* library)
+{
+    const ForeignInput* input = &foreign->inputs[library->input];
+    String8 name = library->library.soname.length != 0 ? library->library.soname : input->path;
+    if (library->library.soname.length == 0 && (input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0)
+    {
+        for (uint64_t i = name.length; i != 0; i -= 1)
+        {
+            if (name.pointer[i - 1] == '/')
+            {
+                name.pointer += i;
+                name.length -= i;
+                break;
+            }
+        }
+    }
+    return name;
+}
+
+// The first library on the line by the name `name` (foreign_library_name), or UINT32_MAX: the index's bucket for the
+// name's hash, whose places are in link order, about one library each.
+static uint32_t foreign_library_named(const Foreign* foreign, String8 name)
+{
+    const ImportNameIndex* index = &foreign->library_names;
+    const uint64_t hash = link_hash((const uint8_t*)name.pointer, name.length);
+    uint32_t begin = 0;
+    uint32_t end = 0;
+    import_index_bucket(index, hash, &begin, &end);
+    uint32_t result = UINT32_MAX;
+    for (uint32_t place = begin; result == UINT32_MAX && place < end; place += 1)
+    {
+        const uint32_t m = index->order[place];
+        const String8 other = index->hash[place] == hash ? foreign_library_name(foreign, &foreign->libraries[m]) : (String8){ 0 };
+        result = index->hash[place] == hash && other.length == name.length && memcmp(other.pointer, name.pointer, name.length) == 0 ? m : UINT32_MAX;
+    }
+    return result;
+}
+
+// Lane 0, once the libraries are read: the libraries indexed by their names, and each linked to the next by its name
+// (ForeignLibrary.next_named). False, with the failure, without the memory.
+static bool foreign_name_libraries(Foreign* foreign, ForeignLane* lane)
+{
+    const uint32_t count = foreign->library_count;
+    Arena* arena = &foreign->arena;
+    uint64_t* hashes = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)count + 1);
+    // The last library so far by each first library's name, plus 1.
+    uint32_t* last = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 1);
+    bool result = hashes != 0 && last != 0;
+    for (uint32_t l = 0; result && l < count; l += 1)
+    {
+        const String8 name = foreign_library_name(foreign, &foreign->libraries[l]);
+        hashes[l] = link_hash((const uint8_t*)name.pointer, name.length);
+    }
+    result = result && (count == 0 || import_index_build(&foreign->library_names, hashes, count, arena));
+    for (uint32_t l = 0; result && l < count; l += 1)
+    {
+        const uint32_t first = foreign_library_named(foreign, foreign_library_name(foreign, &foreign->libraries[l]));
+        if (first != l)
+        {
+            foreign->libraries[last[first] - 1].next_named = l + 1;
+        }
+        last[first] = l + 1;
+    }
+    if (!result)
+    {
+        foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
+    }
+    return result;
+}
+
+// Lane 0: library `l` is needed, and the later libraries by its name are shadowed.
+static void foreign_shadow_named(Foreign* foreign, uint32_t l)
+{
+    for (uint32_t next = foreign->libraries[l].next_named; next != 0; next = foreign->libraries[next - 1].next_named)
+    {
+        ForeignLibrary* later = &foreign->libraries[next - 1];
+        foreign->as_needed_waiting -= later->as_needed && !later->needed && !later->shadowed ? 1 : 0;
+        later->shadowed = true;
+        later->needed = false;
+        later->root = false;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The first round
 //
 // Round 0 loads object 0 (the command line's references, -u), every command-line object and every member of an archive
@@ -1538,6 +1657,7 @@ static bool foreign_first_round(Foreign* foreign, ForeignLane* lane)
     {
         foreign_fail(lane, foreign_failure(FOREIGN_ERROR_UNSUPPORTED, 0, 0, 0));
     }
+    result = result && foreign_name_libraries(foreign, lane);
     Arena* arena = &foreign->arena;
     if (result)
     {
@@ -1587,12 +1707,14 @@ static bool foreign_first_round(Foreign* foreign, ForeignLane* lane)
                 };
                 foreign->object_count += 1;
             }
-            // A library without --as-needed is needed from the start: its references are round 0's, where it is.
+            // A library without --as-needed is needed from the start, unless an earlier one by its name is: its
+            // references are round 0's, where it is.
             ForeignLibrary* library = input->kind == FOREIGN_KIND_LIBRARY ? &foreign->libraries[input->item] : 0;
-            if (library != 0 && !library->as_needed)
+            if (library != 0 && !library->as_needed && !library->shadowed)
             {
                 library->needed = true;
                 library->root = true;
+                foreign_shadow_named(foreign, input->item);
             }
             if (library != 0 && library->needed && library->library.references.count != 0)
             {
@@ -3082,8 +3204,8 @@ __attribute__((cold, noinline)) static void foreign_probe_archives(const Foreign
     entry->flags |= BUSTER_FOREIGN_ENTRY_ARCHIVES_PROBED;
 }
 
-// Looks a name up in the shared libraries' exports, in link order, those before `bound`: the first that exports it is
-// the first of all, which the entry keeps. Once one does, or every library has been looked in, what the entry knows is
+// Looks a name up in the shared libraries' exports, in link order, those before `bound` but the shadowed ones: the
+// first that exports it is the first of all, which the entry keeps. Once one does, or every library has been looked in, what the entry knows is
 // final; a lookup stopped at the bound tells only that no library before it exports the name.
 __attribute__((cold, noinline)) static void foreign_probe_libraries(const Foreign* foreign, ForeignEntry* entry, uint64_t bound)
 {
@@ -3094,7 +3216,7 @@ __attribute__((cold, noinline)) static void foreign_probe_libraries(const Foreig
     {
         const ForeignLibrary* library = &foreign->libraries[l];
         within = foreign_position(library->input, 0) < bound;
-        const uint32_t export = within ? import_library_find(&library->library, entry->name, entry->length, entry->hash) : 0;
+        const uint32_t export = within && !library->shadowed ? import_library_find(&library->library, entry->name, entry->length, entry->hash) : 0;
         found = export != 0;
         entry->shared_library = found ? l + 1 : 0;
         entry->shared_export = found ? export - 1 : 0;
@@ -3188,14 +3310,35 @@ static uint64_t foreign_shared_position(const Foreign* foreign, const ForeignEnt
     return bindable ? foreign_position(foreign->libraries[entry->shared_library - 1].input, 0) : BUSTER_FOREIGN_NO_POSITION;
 }
 
+// The library, plus 1, that a name with no definition of the executable's binds to when the first library that exports
+// it (ForeignEntry.shared_library) isn't needed: the first needed library that exports it, as GNU ld drops a library
+// under --as-needed that nothing needed when it came, and its exports with it (a later library by its name may be the
+// needed one, #4194); else that first one, unless a library by its name has shadowed it since; else 0. *export gets
+// the export's index. The winners' rare case, out of their loop.
+__attribute__((cold, noinline)) static uint32_t foreign_bound_library(const Foreign* foreign, const ForeignEntry* entry, uint32_t* export)
+{
+    uint32_t result = 0;
+    for (uint32_t l = 0; result == 0 && l < foreign->library_count; l += 1)
+    {
+        const ForeignLibrary* library = &foreign->libraries[l];
+        const uint32_t found = library->needed ? import_library_find(&library->library, entry->name, entry->length, entry->hash) : 0;
+        result = found != 0 ? l + 1 : 0;
+        *export = found != 0 ? found - 1 : *export;
+    }
+    const bool first = result == 0 && !foreign->libraries[entry->shared_library - 1].shadowed;
+    *export = first ? entry->shared_export : *export;
+    result = first ? entry->shared_library : result;
+    return result;
+}
+
 // A need of a library's rather than an archive member's (ForeignLane.needs: the library's index below it).
 #define BUSTER_FOREIGN_LIBRARY_NEED UINT32_MAX
 
 // The library under --as-needed, not needed yet, that a name's strong reference makes needed, as GNU ld decides it left
 // to right: the first library after the reference and before `bound` (the name's earliest definition, or the member
 // that loads for it) that exports the name, unless a library before the reference that is needed exports it already,
-// which the reference binds to (GNU ld has dropped one under --as-needed that wasn't needed when it came). UINT32_MAX
-// for none. lld counts a library's references whether or not it is needed, and loads members for those of one that
+// which the reference binds to (GNU ld has dropped one under --as-needed that wasn't needed when it came). A shadowed
+// library counts for nothing. UINT32_MAX for none. lld counts a library's references whether or not it is needed, and loads members for those of one that
 // isn't (documented in the tests).
 __attribute__((cold, noinline)) static uint32_t foreign_needed_library(const Foreign* foreign, const ForeignEntry* entry, uint64_t bound)
 {
@@ -3205,7 +3348,7 @@ __attribute__((cold, noinline)) static uint32_t foreign_needed_library(const For
     {
         const ForeignLibrary* library = &foreign->libraries[l];
         const bool needed = library->needed;
-        const bool counted = needed || foreign_position(library->input, 0) > entry->reference;
+        const bool counted = !library->shadowed && (needed || foreign_position(library->input, 0) > entry->reference);
         binds = counted && import_library_find(&library->library, entry->name, entry->length, entry->hash) != 0;
         result = binds && !needed ? l : result;
     }
@@ -3397,48 +3540,16 @@ static bool foreign_library_exports_at(const ForeignLibrary* library, const uint
     return exported;
 }
 
-// The first library on the line that exports the name at `version` (foreign_library_exports_at), or UINT32_MAX.
+// The first library on the line, but the shadowed ones, that exports the name at `version` (foreign_library_exports_at),
+// or UINT32_MAX.
 static uint32_t foreign_library_export_at(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash, String8 version)
 {
     uint32_t result = UINT32_MAX;
     const uint32_t count = foreign->library_count;
     for (uint32_t m = 0; result == UINT32_MAX && m < count; m += 1)
     {
-        result = foreign_library_exports_at(&foreign->libraries[m], name, length, hash, version) ? m : UINT32_MAX;
-    }
-    return result;
-}
-
-// The name a DT_NEEDED entry gives `library` by, the output's (foreign_link_libraries) and another library's: its
-// soname, or without one the basename of a -l search's path and the full path of a positional input, as GNU ld and lld
-// name it. A searched library must remain relocatable through the loader's search directories.
-static String8 foreign_library_name(const Foreign* foreign, const ForeignLibrary* library)
-{
-    const ForeignInput* input = &foreign->inputs[library->input];
-    String8 name = library->library.soname.length != 0 ? library->library.soname : input->path;
-    if (library->library.soname.length == 0 && (input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0)
-    {
-        for (uint64_t i = name.length; i != 0; i -= 1)
-        {
-            if (name.pointer[i - 1] == '/')
-            {
-                name.pointer += i;
-                name.length -= i;
-                break;
-            }
-        }
-    }
-    return name;
-}
-
-// The first library on the line by the name `name` (foreign_library_name), or UINT32_MAX.
-static uint32_t foreign_library_named(const Foreign* foreign, String8 name)
-{
-    uint32_t result = UINT32_MAX;
-    for (uint32_t m = 0; result == UINT32_MAX && m < foreign->library_count; m += 1)
-    {
-        const String8 other = foreign_library_name(foreign, &foreign->libraries[m]);
-        result = other.length == name.length && memcmp(other.pointer, name.pointer, name.length) == 0 ? m : UINT32_MAX;
+        const ForeignLibrary* library = &foreign->libraries[m];
+        result = !library->shadowed && foreign_library_exports_at(library, name, length, hash, version) ? m : UINT32_MAX;
     }
     return result;
 }
@@ -3516,13 +3627,19 @@ static bool foreign_library_satisfied(const Foreign* foreign, const ForeignLibra
     return defined && (visibility == STV_DEFAULT || visibility == STV_PROTECTED);
 }
 
-// Lane 0: retain a previously unneeded library and append its reference object, if any, to the next frontier.
+// Lane 0: retain a previously unneeded library and append its reference object, if any, to the next frontier; but not a
+// library that an earlier one of its name shadows, needed in the same round, say.
 static uint32_t foreign_load_library(Foreign* foreign, uint32_t index)
 {
     ForeignLibrary* library = &foreign->libraries[index];
-    library->needed = true;
-    foreign->as_needed_waiting -= 1;
-    const uint32_t added = library->library.references.count != 0 ? 1 : 0;
+    const bool loads = !library->shadowed;
+    library->needed = loads;
+    foreign->as_needed_waiting -= loads ? 1 : 0;
+    if (loads)
+    {
+        foreign_shadow_named(foreign, index);
+    }
+    const uint32_t added = loads && library->library.references.count != 0 ? 1 : 0;
     if (added != 0)
     {
         const uint32_t id = foreign->object_count;
@@ -3613,7 +3730,7 @@ static void foreign_keep_libraries(Foreign* foreign, ForeignLane* lane)
                 for (uint32_t r = 0; r < reference_count; r += 1)
                 {
                     const uint32_t m = library->providers[r];
-                    if (m != UINT32_MAX && needed[m] == 0 && !foreign_library_satisfied(foreign, library, r) &&
+                    if (m != UINT32_MAX && needed[m] == 0 && !foreign->libraries[m].shadowed && !foreign_library_satisfied(foreign, library, r) &&
                         !foreign_library_lists(library, foreign_library_name(foreign, &foreign->libraries[m])))
                     {
                         needed[m] = 1;
@@ -3625,8 +3742,9 @@ static void foreign_keep_libraries(Foreign* foreign, ForeignLane* lane)
         for (uint32_t l = 0; needed != 0 && l < count; l += 1)
         {
             ForeignLibrary* library = &foreign->libraries[l];
-            foreign->as_needed_waiting += library->needed && needed[l] == 0 ? 1 : 0;
-            library->needed = needed[l] != 0;
+            const bool kept = needed[l] != 0 && !library->shadowed;
+            foreign->as_needed_waiting += library->needed && !kept ? 1 : 0;
+            library->needed = kept;
         }
         scratch_end(scratch);
     }
@@ -3744,8 +3862,9 @@ static uint32_t foreign_load(Foreign* foreign, uint32_t index, ForeignLane* lane
                 const uint32_t m = (uint32_t)other->needs[n];
                 if (a == BUSTER_FOREIGN_LIBRARY_NEED)
                 {
-                    needed[m] = foreign->libraries[m].needed ? 0 : 1;
-                    foreign->libraries[m].root = true;
+                    ForeignLibrary* library = &foreign->libraries[m];
+                    needed[m] = library->needed || library->shadowed ? 0 : 1;
+                    library->root = library->root || !library->shadowed;
                 }
                 else if (!foreign_member_loaded(&foreign->archives[a], m))
                 {
@@ -4066,10 +4185,16 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                     {
                         foreign_probe_libraries(foreign, entry, BUSTER_FOREIGN_NO_POSITION);
                     }
-                    const bool shared = foreign_shared_position(foreign, entry) != BUSTER_FOREIGN_NO_POSITION;
+                    uint32_t bound = foreign_shared_position(foreign, entry) != BUSTER_FOREIGN_NO_POSITION ? entry->shared_library : 0;
+                    uint32_t export = entry->shared_export;
+                    if (bound != 0 && !foreign->libraries[bound - 1].needed)
+                    {
+                        bound = foreign_bound_library(foreign, entry, &export);
+                    }
+                    const bool shared = bound != 0;
                     resolution = shared ? FOREIGN_RESOLUTION_SHARED : (winner->flags & BUSTER_FOREIGN_NAME_REFERENCED) != 0 ? FOREIGN_RESOLUTION_UNDEFINED : FOREIGN_RESOLUTION_WEAK_UNDEFINED;
-                    symbol = shared ? entry->shared_export : 0;
-                    library = shared ? entry->shared_library - 1 : 0;
+                    symbol = shared ? export : 0;
+                    library = shared ? bound - 1 : 0;
                 }
                 names->bytes[id] = entry->name;
                 names->length[id] = entry->length;

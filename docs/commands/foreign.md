@@ -67,8 +67,13 @@ and every COMDAT group's fate.
   it too, weakly (the member loads and its definition wins) and strongly (a
   duplicate); a shared library that refers to a name an archive after it
   defines, needed and under `--as-needed` (the member loads), and under
-  `--as-needed` with nothing needing it (nothing loads); and a thin archive
-  that holds another archive's member (GNU ar's `/N:M`);
+  `--as-needed` with nothing needing it (nothing loads); a thin archive
+  that holds another archive's member (GNU ar's `/N:M`); and two libraries
+  that give one soname (#4194), the loader's one `DT_NEEDED` name: needed
+  both, the later one's export is undefined, as GNU ld and lld refuse it; as
+  needed after a needed one, skipped; as needed and unneeded before a later
+  one, the later one binds it, as GNU ld (lld keeps the first, a counted
+  difference); and one library on both sides of its reference;
 - versioned library references (#2911): a needed library's `foo@V1` leaves
   an archive's unversioned `foo` unloaded, including when `--as-needed`
   retains the library in a later round. Regular references still extract,
@@ -103,7 +108,9 @@ and every COMDAT group's fate.
   only once it loads), a thin archive's missing member, a member that isn't an
   object, a script that doesn't parse, a `-l` name no directory has, a missing
   file, a FIFO (refused, not waited on), an input of four bytes (the ELF
-  magic alone) and an unknown option. Each malformed object and each file
+  magic alone) and an unknown option; and the paths of a thin archive's members
+  and a script's inputs beside it, the root's for a file in the root (#4201),
+  without a second slash after a directory that ends in one. Each malformed object and each file
   that fails is resolved again on 2 and 3 lanes, each lane in turn pausing
   2 ms at every decision to go on (`ForeignCommand.slow_lane`), so that the
   others go on to the next phase and fail there while it decides: the

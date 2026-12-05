@@ -1543,6 +1543,9 @@ static const ForeignTestSource foreign_test_sources[] = {
     { "ver_weak.c", "-fPIC", "extern int ver_foo(void) __attribute__((weak)); int ver_weak_call(void) { return ver_foo ? ver_foo() : 0; }\n" },
     { "ver_base.c", "-fPIC", "int ver_foo(void) { return 11; }\n" },
     { "ver_b.c", "-fPIC", "int ver_impl(void) { return 11; }\n__asm__(\".symver ver_impl,ver_foo@VER_1\");\n" },
+    { "clash_main.c", "", "extern int clash_payload(void); int main(void) { return clash_payload(); }\n" },
+    { "clash_a.c", "-fPIC", "int clash_first(void) { return 11; }\n" },
+    { "clash_b.c", "-fPIC", "int clash_payload(void) { return 37; }\n" },
 };
 
 static const char foreign_test_header_text[] =
@@ -1661,6 +1664,11 @@ static const ForeignTestCase foreign_test_cases[] = {
     { "an executable definition beside a versioned library reference", { "ver_main.o", "ver_member.o", "libverA.so", "libverfoo.a", "libverB.so" }, true, true, false },
     { "a versioned reference cannot predate a later ordinary reference", { "ver_main.o", "libverA.so", "libverfoo.a", "ver_member.o", "ver_reference.o", "libverB.so" }, true, true, false },
     { "a thin archive of another archive's member", { "ar_main.o", "libnest.a", "libsecond.a", "liblate.a" }, true, false, false },
+    // Two files by one soname (#4194): the loader gets one of them for it, the first needed one.
+    { "two libraries by one soname", { "clash_main.o", "libclash_a.so", "libclash_b.so" }, true, true, false },
+    { "an as-needed library by an earlier needed one's soname", { "clash_main.o", "libclash_a.so", "--as-needed", "libclash_b.so", "--no-as-needed" }, true, true, false },
+    { "an unneeded as-needed library and a later one by its soname", { "clash_main.o", "--as-needed", "libclash_a.so", "libclash_b.so", "--no-as-needed" }, true, false, false },
+    { "one as-needed library before and after its reference", { "--as-needed", "libclash_b.so", "clash_main.o", "libclash_b.so", "--no-as-needed" }, true, true, false },
 };
 
 // What a compiled case's resolution must be, whatever the linkers say: names, each with its resolution and where its
@@ -1898,6 +1906,38 @@ static const ForeignTestOutcome foreign_test_outcomes[] = {
         0,
     },
     {
+        "two libraries by one soname",
+        {
+            { "clash_payload", FOREIGN_RESOLUTION_UNDEFINED, "", 0, 0, 0 },
+        },
+        { 0 },
+        0,
+    },
+    {
+        "an as-needed library by an earlier needed one's soname",
+        {
+            { "clash_payload", FOREIGN_RESOLUTION_UNDEFINED, "", 0, 0, 0 },
+        },
+        { 0 },
+        0,
+    },
+    {
+        "an unneeded as-needed library and a later one by its soname",
+        {
+            { "clash_payload", FOREIGN_RESOLUTION_SHARED, "libclash_b.so", 0, 0, 0 },
+        },
+        { 0 },
+        0,
+    },
+    {
+        "one as-needed library before and after its reference",
+        {
+            { "clash_payload", FOREIGN_RESOLUTION_SHARED, "libclash_b.so", 0, 0, 0 },
+        },
+        { 0 },
+        0,
+    },
+    {
         "a versioned library reference skips an unversioned member",
         {
             { "ver_call", FOREIGN_RESOLUTION_SHARED, "libverA.so", 0, 0, 0 },
@@ -2118,6 +2158,27 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         { "libverA.so", "ver_a.o", "-Wl,-soname,libverA.so" },
         { "libverWeak.so", "ver_weak.o", "-Wl,-soname,libverWeak.so" },
     };
+    // Two libraries by one soname, of different exports (#4194).
+    static const char* const clash_libraries[][2] = {
+        { "libclash_a.so", "clash_a.o" },
+        { "libclash_b.so", "clash_b.o" },
+    };
+    for (uint32_t k = 0; made && k < BUSTER_ARRAY_LENGTH(clash_libraries); k += 1)
+    {
+        snprintf(library, sizeof(library), "%s/%s", directory, clash_libraries[k][0]);
+        snprintf(library_object, sizeof(library_object), "%s/%s", directory, clash_libraries[k][1]);
+        char* clash_arguments[] = {
+            (char*)"cc",
+            (char*)"-shared",
+            (char*)"-nostdlib",
+            (char*)"-Wl,-soname,libclash.so.1",
+            (char*)"-o",
+            library,
+            library_object,
+            0,
+        };
+        made = object_test_run(clash_arguments, output, errors) == 0;
+    }
     for (uint32_t v = 0; made && v < BUSTER_ARRAY_LENGTH(version_libraries); v += 1)
     {
         snprintf(library, sizeof(library), "%s/%s", directory, version_libraries[v][0]);
@@ -2601,6 +2662,22 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
                         "a script that doesn't parse", foreign_test_errors[failure.error]);
     failure = foreign_test_failure(bad_option, 1, arena);
     foreign_test_expect(&tally, failure.error == FOREIGN_ERROR_ARGUMENTS && failure.argument == 0, "an unknown option", foreign_test_errors[failure.error]);
+    // A file in the root has the root for its directory (#4201), so that a thin archive's members and a script's inputs
+    // are found beside it, not in the working directory; and a directory that ends in '/' takes no second one.
+    {
+        char joined[BUSTER_FOREIGN_PATH_BYTES];
+        const String8 root = foreign_directory(BUSTER_S8("/thin.a"));
+        const String8 bare = foreign_directory(BUSTER_S8("thin.a"));
+        const String8 nested = foreign_directory(BUSTER_S8("/usr/lib/thin.a"));
+        const bool rooted = root.length == 1 && root.pointer[0] == '/' && foreign_join(joined, root, "", BUSTER_S8("standalone.o"), "") && strcmp(joined, "/standalone.o") == 0;
+        foreign_test_expect(&tally, rooted, "a thin archive in the root has its members there", joined);
+        const bool beside = bare.length == 0 && foreign_join(joined, bare, "", BUSTER_S8("standalone.o"), "") && strcmp(joined, "standalone.o") == 0;
+        foreign_test_expect(&tally, beside, "a thin archive without a directory has its members in the working one", joined);
+        const bool within = nested.length == 8 && foreign_join(joined, nested, "lib", BUSTER_S8("m"), ".so") && strcmp(joined, "/usr/lib/libm.so") == 0;
+        foreign_test_expect(&tally, within, "a thin archive's directory", joined);
+        const bool slashed = foreign_join(joined, BUSTER_S8("/usr/lib/"), "lib", BUSTER_S8("m"), ".a") && strcmp(joined, "/usr/lib/libm.a") == 0;
+        foreign_test_expect(&tally, slashed, "a directory that ends in a slash", joined);
+    }
     // Nested states restore all three input controls, including after changing them again inside an inner state.
     char* states[] = { (char*)"--as-needed", (char*)"-Bstatic", (char*)"--whole-archive", (char*)"--push-state", (char*)"--no-as-needed",
                        (char*)"-Bdynamic", (char*)"--no-whole-archive", (char*)"first.o", (char*)"--push-state", (char*)"--as-needed",
