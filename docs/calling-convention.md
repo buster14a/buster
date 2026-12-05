@@ -2144,10 +2144,22 @@ scalar fields with at least one float, including a two-float array, also
 passes in two independent locations. Its fields are four bytes apart in
 memory and eight bytes apart when both spill to the stack.
 
-A flat, naturally aligned struct requiring more than four scalar components
-passes indirectly when its float fields and integer bytes alone establish
-that lower bound. The caller copies each by-value argument to a separate
-object. A pointer to that copy occupies an ordinary argument location.
+Records of aligned integer and floating fields, fixed arrays and nested
+records can use up to four independent components. Each floating component
+takes the next SSE register and each integer component takes the next general
+register. Either class can spill while the other still has registers free.
+The result uses xmm0 through xmm3 for floating components, and rax, rdx, rcx
+and r8 for integer components. Overlapping union fields with different
+representations use integer storage. Complex float and double fields contribute
+their real and imaginary parts, and four- or eight-byte GNU vectors with multiple
+elements contribute their scalar lanes. The layout records component offsets
+within the first 32 bytes, including holes, independently of trailing alignment
+padding. Integer bit-field storage coalesces with nearby integer fields.
+
+A naturally aligned struct or union passes indirectly when its occupied scalar
+storage requires more than four components. The lower bound accounts for
+nested records, repeated array elements, and overlapping union members.
+The caller copies each by-value argument to a separate object. A pointer to that copy occupies an ordinary argument location.
 For an indirect result, the caller supplies the destination in rax, leaving
 rdi available for the first ordinary argument. Both native tiers and the
 interpreter's native bridge use this register assignment. A `musttail` call
