@@ -14,6 +14,10 @@ parent=$(git -C repo rev-parse HEAD)
 printf 'parent fixture\n' > repo/input
 git -C repo add input
 git -C repo -c user.name=fixture -c user.email=fixture@example.invalid commit -qm candidate
+mv repo history
+git clone -q --depth 1 "file://$work/history" repo
+test "$(git -C repo rev-parse --is-shallow-repository)" = true
+mkdir -p repo/tools/ci
 release=ccache-4.14.4-linux-x86_64-glibc
 mkdir "$release"
 printf '#!/bin/sh\nexec "$@"\n' > "$release/ccache"
@@ -56,7 +60,7 @@ check()
     export RUNNER_TEMP="$work/$path" GITHUB_ENV="$work/$path/env"
     mkdir "$RUNNER_TEMP"
     export BUSTER_HOSTED_OFFLINE="$RUNNER_TEMP/offline"
-    (cd repo && bash "$script" prepare "$BUSTER_HOSTED_OFFLINE/parent-objects" && bash "$script" setup) > "$RUNNER_TEMP/log"
+    (cd repo && bash "$script" prepare "$BUSTER_HOSTED_OFFLINE/parent-objects" && bash "$script" setup) > "$RUNNER_TEMP/log" 2>&1
     if [ "$accepted" = yes ]; then
         grep -Fxq "CCACHE_REMOTE_STORAGE=file:$RUNNER_TEMP/parent-objects/restored @layout=local" "$GITHUB_ENV"
         cmp records/a/b/12345678901234567890123456789012345678 "$RUNNER_TEMP/parent-objects/restored/a/b/12345678901234567890123456789012345678"

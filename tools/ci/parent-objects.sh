@@ -11,6 +11,12 @@ launcher=$root/bin/ccache
 release=ccache-4.14.4-linux-x86_64-glibc
 release_sha=239cfd2344a3de92629c7a517fea55f6d81f72bfcfae16075e6415628a57202a
 
+# A depth-one checkout still has the full commit object. Its first parent follows the tree header.
+first_parent()
+{
+    git cat-file commit HEAD | sed -n '2s/^parent //p'
+}
+
 prepare()
 {
     local directory=$1
@@ -31,7 +37,8 @@ discover()
 {
     local directory=$1 parent run attempt name id digest runs fields artifact row
     local api="repos/${GITHUB_REPOSITORY:?}/actions"
-    parent=$(git rev-parse --verify 'HEAD^1^{commit}') || return 1
+    parent=$(first_parent) || return 1
+    [[ $parent =~ ^[0-9a-f]{40}$ ]] || return 0
     [ "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}" ] || return 1
     runs=$(timeout 5s gh api "$api/workflows/9700x.yml/runs?event=merge_group&status=success&head_sha=$parent&per_page=5") || return 0
     fields=$(jq -er --arg sha "$parent" --arg repo "${GITHUB_REPOSITORY_ID:?}" '
@@ -115,7 +122,7 @@ setup()
         printf 'CCACHE_NODIRECT=1\nCCACHE_COMPILERCHECK=content\nCCACHE_NOHARDLINK=1\nCCACHE_NOFILECLONE=1\n'
     } >> "$GITHUB_ENV"
     local parent
-    parent=$(git rev-parse --verify 'HEAD^1^{commit}')
+    parent=$(first_parent)
     if ! restore_parent "$parent"; then
         printf 'No verified first-parent objects for %s. Compiling locally.\n' "$parent"
     fi

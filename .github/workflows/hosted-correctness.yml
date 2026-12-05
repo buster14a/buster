@@ -216,8 +216,9 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
-          # Fetch the first parent for the SQLite comparison, the compile count and the queue's verified object lookup.
-          fetch-depth: ${{ ((github.event_name == 'merge_group' && github.run_attempt == '1' && contains(fromJSON('["a1","a2","m1","m2","t1"]'), env.BUSTER_VECTOR_ITEM)) || (inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2') || (inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))) && 2 || 1 }}
+          # The first parent too, for the two steps that build the change's base: the checker's SQLite comparison (plain
+          # shard 2) and the compile's count (the vector row's plain shard 4).
+          fetch-depth: ${{ ((inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2') || (inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))) && 2 || 1 }}
           persist-credentials: false
 
       - name: Restore verified hosted release inputs
