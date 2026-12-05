@@ -73,15 +73,16 @@ static bool check_input_builtin_syntax_effects(CheckInputReader* reader, uint32_
     return !reader->output->resource && root < reader->builtin_syntax_count && reader->builtin_syntax_effects[root] != 0;
 }
 
-// clang's alignment of an object's declaration, its log2 (ASTContext::getDeclAlign): an aligned attribute's alone, which
-// may be less than the type's, or else the type's, at least 16 for an array of 16 bytes or more (x86-64's large arrays).
+// clang's alignment of an object's declaration, its log2 (ASTContext::getDeclAlign): its aligned attributes', its earlier
+// declarations' among them (#4162), alone, which may be less than the type's, or else the type's, at least 16 for an
+// array of 16 bytes or more (x86-64's large arrays).
 static uint32_t check_input_declaration_alignment(const CheckInputReader* reader, uint32_t declaration, TypeId type)
 {
-    const CheckInputAttributes* attributes = check_input_attributes_at(reader->output, declaration);
+    const uint8_t alignment = check_input_declared_alignment(check_input_attributes_at(reader->output, declaration));
     uint32_t result = type_alignment_log2(reader->types, type);
-    if (attributes != 0 && attributes->alignment_log2 != 0)
+    if (alignment != 0)
     {
-        result = (uint32_t)attributes->alignment_log2 - 1;
+        result = (uint32_t)alignment - 1;
     }
     else if (type_large_array(reader->types, type) && result < 4)
     {
