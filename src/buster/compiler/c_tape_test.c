@@ -2745,7 +2745,8 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
 
 // The window sizes every case is compiled at beside the path's own: {new tokens a refill, raw tokens a segment},
 // and the way each of those compiles takes its huge pages (the first two whatever the system's mode: a span that
-// asks, a span mapped afresh that asks for nothing).
+// asks, a span mapped afresh that asks for nothing). The last is compiled as a small unit too, whatever its main file
+// (front_small_unit): its tables start small and grow.
 static const uint32_t tape_test_windows[][2] = {
     { 1, 1 },
     { 7, 3 },
@@ -2779,8 +2780,10 @@ static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, 
     {
         uint64_t other_size = 0;
         tape_huge_way_forced = tape_test_huge_ways[w];
+        tape_front_small_forced = w + 1u == sizeof(tape_test_windows) / sizeof(tape_test_windows[0]);
         const int other_status = tape_test_compile(paths, tape_test_windows[w][0], tape_test_windows[w][1], &bail);
         tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
+        tape_front_small_forced = false;
         uint8_t* const other = other_status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
         if (other == NULL || other_size != *size || memcmp(other, object, (size_t)other_size) != 0)
         {

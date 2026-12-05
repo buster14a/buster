@@ -605,19 +605,27 @@ static bool tape_object_finish(TapeCompiled* compiled)
     }
 
     // The symbol table: the null symbol, the local ones (the sections' first), then the others; only what the unit
-    // defines or uses. `number` is each symbol's place in the file.
-    uint32_t* const number = (uint32_t*)tape_arena_span(arena, (uint64_t)sym_count * 4u);
+    // defines or uses. `number` is each symbol's place in the file. The file's image, `number`, the symbol table and
+    // the string table share one span, the string table last, to the span's end: an empty unit's object writes one
+    // page of them, where a span each took four (#3820).
 #if BUSTER_TAPE_DWARF
     // (Three more: the symbols of the debug sections a relocation names.)
-    Elf64_Sym* const elf_syms = (Elf64_Sym*)tape_arena_span(arena, ((uint64_t)sym_count + 4u) * sizeof(Elf64_Sym));
+    const uint64_t elf_sym_bytes = ((uint64_t)sym_count + 4u) * sizeof(Elf64_Sym);
     uint32_t debug_symbols[3] = { 0, 0, 0 };
 #else
-    Elf64_Sym* const elf_syms = (Elf64_Sym*)tape_arena_span(arena, ((uint64_t)sym_count + 1u) * sizeof(Elf64_Sym));
+    const uint64_t elf_sym_bytes = ((uint64_t)sym_count + 1u) * sizeof(Elf64_Sym);
 #endif
+    const uint64_t image_bytes = (sizeof(TapeElfImage) + 63u) & ~UINT64_C(63);
+    const uint64_t number_bytes = ((uint64_t)sym_count * 4u + 63u) & ~UINT64_C(63);
+    const uint64_t strtab_start = image_bytes + number_bytes + ((elf_sym_bytes + 63u) & ~UINT64_C(63));
+    const uint64_t span_bytes = (strtab_start + 64u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+    uint8_t* const tables = (uint8_t*)tape_arena_span(arena, span_bytes);
+    uint32_t* const number = tables != NULL ? (uint32_t*)(tables + image_bytes) : NULL;
+    Elf64_Sym* const elf_syms = tables != NULL ? (Elf64_Sym*)(tables + image_bytes + number_bytes) : NULL;
     // The string table is the last arena allocation until both symbol passes finish. Extend it by whole pages
     // as emitted names fill it, including across the local/global boundary.
-    uint64_t strtab_capacity = BUSTER_TAPE_PAGE;
-    char* const strtab = (char*)tape_arena_span(arena, strtab_capacity);
+    uint64_t strtab_capacity = span_bytes - strtab_start;
+    char* const strtab = tables != NULL ? (char*)(tables + strtab_start) : NULL;
     uint32_t elf_sym_count = 1;
     uint32_t strtab_used = 1;
     uint32_t first_global = 1;
@@ -663,13 +671,14 @@ static bool tape_object_finish(TapeCompiled* compiled)
                         const uint64_t end = (uint64_t)strtab_used + length + 1u;
                         if (__builtin_expect(end > strtab_capacity, 0))
                         {
-                            const uint64_t grown = (end + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
-                            if (end > UINT32_MAX || tape_arena_span(arena, grown - strtab_capacity) == NULL)
+                            // (The table ends at a page's boundary: the pages after it extend it.)
+                            const uint64_t extra = (end - strtab_capacity + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+                            if (end > UINT32_MAX || tape_arena_span(arena, extra) == NULL)
                             {
                                 compiled->bail = "the object's tables don't fit";
                                 break;
                             }
-                            strtab_capacity = grown < UINT32_MAX ? grown : UINT32_MAX;
+                            strtab_capacity = strtab_capacity + extra < UINT32_MAX ? strtab_capacity + extra : UINT32_MAX;
                         }
                         out->st_name = strtab_used;
                         memcpy(strtab + strtab_used, name, length + 1u);
@@ -839,11 +848,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
     }
 #endif
 
-    TapeElfImage* const image = compiled->bail == NULL ? (TapeElfImage*)tape_arena_span(arena, sizeof(TapeElfImage)) : NULL;
-    if (image == NULL && compiled->bail == NULL)
-    {
-        compiled->bail = "the object's tables don't fit";
-    }
+    TapeElfImage* const image = compiled->bail == NULL ? (TapeElfImage*)tables : NULL;
     if (image != NULL)
     {
         // Lay the file out: one vector a section's bytes, padding between them where the next one's alignment asks.

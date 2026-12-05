@@ -675,7 +675,6 @@ struct TapeCC
     TapeLabelRef* label_refs;
     uint32_t label_ref_count;
     uint32_t label_ref_capacity;
-    TapeAsmLocal asm_locals[BUSTER_TAPE_ASM_LOCALS];
     uint32_t asm_local_count;
     bool computed_gotos;       // the function has a `goto *`,
     bool label_addresses;      // and a `&&name`
@@ -725,16 +724,12 @@ struct TapeCC
     uint32_t incomplete_tentatives; // tentative definitions of arrays without their sizes (BUSTER_TAPE_SYM_INCOMPLETE)
     // Enums declared before their definitions: each one's placeholder type until its definition, and the file-scope
     // typedefs of one, given the enum's type then (tape_cc_enum_forward, tape_cc_enum_complete).
-    uint32_t forward_enums[BUSTER_TAPE_FORWARD_ENUMS];
     uint32_t forward_enum_count;
-    uint32_t forward_typedefs[BUSTER_TAPE_FORWARD_TYPEDEFS];
     uint32_t forward_typedef_count;
     // Functions' static objects (each its function's name and its own, the first BUSTER_TAPE_LOCAL_STATICS of
     // local_static_count) and the asm labels with a '.' (TapeCompiled.names), which clang's name for such an object
     // could be: the full pipeline refuses a label that is (#3820).
-    uint32_t local_statics[2u * BUSTER_TAPE_LOCAL_STATICS];
     uint32_t local_static_count;
-    uint32_t dotted_labels[BUSTER_TAPE_DOTTED_LABELS];
     uint32_t dotted_label_count;
     uint32_t param_lists;      // the parameter lists the declarators have open: a tag new there is -Wvisibility's (#3820)
     uint32_t detached;         // the unselected _Generic associations being read: run-time diagnostics speak there (#3820)
@@ -756,26 +751,15 @@ struct TapeCC
     uint32_t function_features;
     uint64_t function_target;
     bool target_calls;         // a function has a target attribute: calls are looked at (tape_cc_target_call)
-    uint32_t target_hashes[BUSTER_TAPE_TARGET_CACHE];
-    uint32_t target_answers[BUSTER_TAPE_TARGET_CACHE];
-    uint32_t target_pair_callers[BUSTER_TAPE_TARGET_CACHE];
-    uint32_t target_pair_callees[BUSTER_TAPE_TARGET_CACHE];
-    uint8_t target_pair_answers[BUSTER_TAPE_TARGET_CACHE];
     // Constant expressions' addresses whose offsets pass 32 bits (TAPE_VALUE_ADDR_WIDE, #3820): each offset, and the
     // count its value names; the one tape_cc_constant hands to the static initializer that takes it; and the
     // initializers' relocations of them, {offset: the relocation's index in its section's, sym: the section, addend:
     // the offset's high half}, which the object's relocations take (TapeCompiled.wide_relocs).
-    int64_t wide_offsets[BUSTER_TAPE_WIDE_OFFSETS];
-    uint32_t wide_owners[BUSTER_TAPE_WIDE_OFFSETS];
     uint32_t wide_offset_count;
     bool wide_pending;
     int64_t wide_pending_offset;
-    TapeReloc wide_relocs[BUSTER_TAPE_WIDE_OFFSETS];
     // The functions whose calls are checked (BUSTER_TAPE_CALL_FORMAT, #3820), open-addressed by symbol (0: empty): each
     // one's format (kind | its index << 8 | the first data argument's << 16, 0xff: none) and nonnull parameters.
-    uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
-    uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
-    uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_count;
     uint32_t transparent_types[4]; // the first members' types transparent unions' typedefs name (their parameters take
     uint32_t transparent_unions[4]; // any member's type), the unions and the typedefs' names, for tape_cc_qualifier_check
@@ -826,12 +810,12 @@ struct TapeCC
     uint32_t attribute_ids[128];
     uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
     uint32_t mode_ids[16];
+    TapeArena* arena;
 
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
     TapeOp ops[BUSTER_TAPE_OP_STACK];
 
     // What a unit that uses none of it never touches, after everything else so that nothing above moves.
-    TapeArena* arena;
     uint32_t vector_pending;   // vector_size attributes read and not yet applied by a typedef (tape_cc_declaration)
     uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
@@ -858,6 +842,25 @@ struct TapeCC
     uint32_t compound_frame_count;
     TapeStmtExpr stmt_exprs[BUSTER_TAPE_STMT_EXPR_OPEN];
     uint32_t stmt_expr_count;
+    // The fixed tables of the fields above (asm labels, forward enums and typedefs, static locals, dotted labels, the
+    // target cache, wide offsets, checked calls), here so that a unit that uses none of them writes no page of them:
+    // the state's pages it writes are its first fields' and the stacks' (#3820).
+    TapeAsmLocal asm_locals[BUSTER_TAPE_ASM_LOCALS];
+    uint32_t forward_enums[BUSTER_TAPE_FORWARD_ENUMS];
+    uint32_t forward_typedefs[BUSTER_TAPE_FORWARD_TYPEDEFS];
+    uint32_t local_statics[2u * BUSTER_TAPE_LOCAL_STATICS];
+    uint32_t dotted_labels[BUSTER_TAPE_DOTTED_LABELS];
+    uint32_t target_hashes[BUSTER_TAPE_TARGET_CACHE];
+    uint32_t target_answers[BUSTER_TAPE_TARGET_CACHE];
+    uint32_t target_pair_callers[BUSTER_TAPE_TARGET_CACHE];
+    uint32_t target_pair_callees[BUSTER_TAPE_TARGET_CACHE];
+    uint8_t target_pair_answers[BUSTER_TAPE_TARGET_CACHE];
+    int64_t wide_offsets[BUSTER_TAPE_WIDE_OFFSETS];
+    uint32_t wide_owners[BUSTER_TAPE_WIDE_OFFSETS];
+    TapeReloc wide_relocs[BUSTER_TAPE_WIDE_OFFSETS];
+    uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
+    uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
+    uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
 #if BUSTER_TAPE_DWARF
     // -g's (c_tape_dwarf.c). Beside kinds and data: each token's line and file, the window's or a set-aside run's.
     const uint32_t* lines;
