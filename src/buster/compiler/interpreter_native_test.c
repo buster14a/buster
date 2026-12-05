@@ -1005,6 +1005,38 @@ static void interpreter_native_test_swift_halves(InterpreterNativeTestTally* tal
                                    "native Swift half components preserve adjacent fields and the result boundary");
 }
 
+// A pair requiring two GPRs spills together, leaving r9 available for the next field.
+static __attribute__((naked, noinline)) void interpreter_native_test_integer_pair_callee(void)
+{
+    __asm__("movq 16(%rsp), %rax; movq %r9, %rdx; movq 8(%rsp), %rcx; retq");
+}
+
+static void interpreter_native_test_swift_integer_pair(InterpreterNativeTestTally* tally)
+{
+    const uint64_t fields[] = { UINT64_C(0x1234567887654321), UINT64_C(0xfedcba989abcdef0), 37, 0 };
+    uint64_t object[] = { 0, 0, 0, 53 };
+    const uint16_t type = IR_PTR;
+    const InterpreterValue argument = { .low = (uintptr_t)fields };
+    const IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_SCALAR_PAIRS, .flags = 0x15, .registers = { 5, 0x70 } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_MIXED | 7, .part_bytes = 0x15,
+                    .registers = { BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_REGISTER_NONE } },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16,
+    };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_integer_pair_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+        .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)object,
+    };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && object[0] == fields[1] && object[1] == fields[2] && object[2] == fields[0] && object[3] == 53,
+                                   "native Swift integer pairs spill together and leave a register for the following scalar");
+    AbiLocation separated = passed.location;
+    separated.flags = 0x51;
+    interpreter_native_test_expect(tally, !abi_swift_components_valid(separated, sizeof(fields)), "paired integer halves must occupy adjacent eightbytes");
+}
+
 static __attribute__((naked, noinline)) void interpreter_native_test_swift_indirect_callee(void)
 {
     __asm__("movq %rdi, (%rax); movq %rdi, 32(%rax); retq");
@@ -1110,6 +1142,7 @@ static __attribute__((unused)) int run_interpreter_native_tests(int argc, char**
     interpreter_native_test_swift_components(&tally);
     interpreter_native_test_swift_vector(&tally);
     interpreter_native_test_swift_halves(&tally);
+    interpreter_native_test_swift_integer_pair(&tally);
     interpreter_native_test_host_state(&tally);
     interpreter_native_test_host_files(&tally);
     printf("interpreter-native: %" PRIu64 " checks, %" PRIu64 " failures\n", tally.checks, tally.failures);
