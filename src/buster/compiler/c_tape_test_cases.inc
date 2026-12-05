@@ -534,8 +534,8 @@
         .argument = 3,
         .expected = INT64_C(40746),
         .source =
-          "static float folded = 0x4000004000000001LL;\n"
-          "static float folded_unsigned = 0x8000008000000001ULL;\n"
+          "static float folded = (float)0x4000004000000001LL;\n"
+          "static float folded_unsigned = (float)0x8000008000000001ULL;\n"
           "static int above(long n)\n"
           "{\n"
           "    return (float)n > 0x1p62f;\n"
