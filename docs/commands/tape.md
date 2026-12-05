@@ -428,7 +428,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 421 units the path must leave (a syntax error, an
+- **Refusals.** 424 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -709,8 +709,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   const divisor is. The same test, a pointer's target of another type, finds a pointer converted to an
   incompatible one (`-Wincompatible-pointer-types`, `-Wpointer-sign` between signednesses; `void *` takes and gives
   any), and the conversion table finds an integer made a pointer, but for a constant 0, or a pointer made an integer
-  (`-Wint-conversion`). The assignment check reads a pointer's own const (`int *const p`) from its object
-  (`BUSTER_TAPE_VALUE_OWN_CONST`, a memory value's flag a load clears): its declarator's last star
+  (`-Wint-conversion`). The assignment check reads the place's own const at its depth from the handle
+  (`tape_cc_own_const_bits`: `int *const p`, `argv[0]` of `char *const *argv`, an array of pointers const themselves,
+  a member that is one), and from its object where the handle can't say it (`BUSTER_TAPE_VALUE_OWN_CONST`, a memory
+  value's flag a load clears): its declarator's last star
   with const after it, a const in a parameter's brackets, or const on a pointer's typedef (`const LP p`; a typedef or
   typeof of a pointer const itself carries it to its objects) marks the binding, a const record's pointer member,
   and a definition's parameter (`TapeCC.const_params`). Its address is a pointer to it where its handle carries the
@@ -718,9 +720,7 @@ is one test where the code is hot, without a branch inside, and a cold function 
   const itself or such a record inside (a union's too) can't be assigned (`BUSTER_TAPE_RECORD_CONST_ASSIGN`, clang's
   `hasConstFields`), and an automatic struct with one, through records but not arrays of them, needs an initializer
   (`BUSTER_TAPE_RECORD_CONST_INIT`, `-Wdefault-const-init-field-unsafe`, as an automatic pointer const itself does).
-  Still misses: const between stars (`char *const *argv`, whose pointee is a pointer const itself: musl's exec
-  family has it), an array's elements that are pointers const themselves, and a non-const record's member that is
-  one, reached by `.` or `->`. A transparent union's parameter takes any member's type, unqualified. A value in
+  A transparent union's parameter takes any member's type, unqualified. A value in
   memory that is no object (`BUSTER_TAPE_VALUE_TEMPORARY`, `tape_cc_not_object`, cold): a record a call, a conditional
   or an assignment gave, a comma's value, a cast's and a unary `+`'s, can't be assigned, incremented or addressed
   (clang's errors); a member keeps the mark, an array's decay drops it (its elements are objects), and a load clears it.

@@ -1379,6 +1379,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an assignment, ++ or -- of a const object",
     },
     {
+        .name = "an element of a pointer to pointers const themselves assigned (clang's error)",
+        .source = "static long store(long* const* p, long* v)\n{\n    p[0] = v;\n    return 0;\n}\nlong run(long x)\n{\n    long* a[1] = { 0 };\n    return x + store(a, &x);\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "an element of an array of pointers const themselves assigned (clang's error)",
+        .source = "static long x0;\nstatic long* const table[2] = { &x0, &x0 };\nlong run(long x)\n{\n    table[1] = 0;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a non-const record's member that is a pointer const itself, assigned through -> (clang's error)",
+        .source = "struct S\n{\n    long* const p;\n};\nstatic void set(struct S* s)\n{\n    s->p = 0;\n}\nlong run(long x)\n{\n    struct S s = { &x };\n    set(&s);\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
         .name = "a const record's pointer member assigned (clang's error)",
         .source = "struct S\n{\n    long* p;\n};\nstatic void set(const struct S* s, long* v)\n{\n    s->p = v;\n}\nlong run(long x)\n{\n    struct S s = { 0 };\n    set(&s, &x);\n    return x;\n}\n",
         .reason = "an assignment, ++ or -- of a const object",

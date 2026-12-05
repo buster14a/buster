@@ -291,14 +291,19 @@ static uint32_t tape_cc_load_copy(TapeCC* cc, TapeValue* place, TapeValue* out)
     return cls;
 }
 
-// An assignment, ++ or -- of a const object: clang's error (#3820). The handle's const bit is the object's own where
-// it isn't a pointer (a const record's members and a const array's elements have it too); a pointer's own is the
-// place's flag (BUSTER_TAPE_VALUE_OWN_CONST: only an object has it, and a value that isn't one can't be assigned).
-// A record that is no object (BUSTER_TAPE_VALUE_TEMPORARY) is found by the same test.
+// The handle's bit of its own const at each pointer depth: the base's for an object that isn't a pointer, the
+// pointer's own at depths 1 and 2, none above (tape_cc_qualify leaves): one load and one test, as the base's alone took.
+static const uint32_t tape_cc_own_const_bits[8] = { BUSTER_TAPE_TYPE_CONST, BUSTER_TAPE_TYPE_CONST << 2, BUSTER_TAPE_TYPE_CONST << 4, 0, 0, 0, 0, 0 };
+
+// An assignment, ++ or -- of a const object: clang's error (#3820). The handle's own const at the place's depth says
+// it (a const record's members and a const array's elements have it too; `char *const *argv`'s elements, an array of
+// pointers const themselves and a member that is one, the pointer's own); where the handle can't, a parameter's
+// `a[const 2]`, the place's flag does (BUSTER_TAPE_VALUE_OWN_CONST: only an object has it, and a value that isn't one
+// can't be assigned). A record that is no object (BUSTER_TAPE_VALUE_TEMPORARY) is found by the same test.
 static inline void tape_cc_const_place_check(TapeCC* cc, const TapeValue* place)
 {
     const uint32_t marked = (uint32_t)((place->flags & (BUSTER_TAPE_VALUE_OWN_CONST | BUSTER_TAPE_VALUE_TEMPORARY)) != 0);
-    if (__builtin_expect((uint32_t)((place->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) | marked, 0))
+    if (__builtin_expect((uint32_t)((place->type & tape_cc_own_const_bits[place->type & BUSTER_TAPE_TYPE_DEPTH]) != 0) | marked, 0))
     {
         const bool temporary = (place->flags & BUSTER_TAPE_VALUE_TEMPORARY) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) != 0;
         tape_cc_bail(cc, temporary ? "an assignment to something that isn't an object" : "an assignment, ++ or -- of a const object");
