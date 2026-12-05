@@ -615,6 +615,29 @@
           "}\n",
     },
     {
+        .name = "shared case labels across a sparse switch",
+        .argument = 17,
+        .expected = INT64_C(17),
+        .source =
+          "static long pick(unsigned long v)\n"
+          "{\n"
+          "    switch (v) {\n"
+          "    case 21: case 22: case 23: return 1;\n"
+          "    case 0x8000000000000000ul: case 0x8000000000000001ul: case 0x8000000000000007ul:\n"
+          "    case 0x800000000000000dul: case 0x800000000000002dul: case 0x800000000000003ful: return 2;\n"
+          "    case 8000: return 3; }\n"
+          "    return 4;\n"
+          "}\n"
+          "long run(long x) {\n"
+          "    for (long i = -2; i <= 130; ++i) {\n"
+          "        int bit = i == 0 || i == 1 || i == 7 || i == 13 || i == 45 || i == 63;\n"
+          "        if (pick(0x8000000000000000ul + (unsigned long)i) != (bit ? 2 : 4)) return -1;\n"
+          "        if (pick((unsigned long)i) != (i >= 21 && i <= 23 ? 1 : 4)) return -2;\n"
+          "    }\n"
+          "    return pick(8000) == 3 ? x : -3;\n"
+          "}\n",
+    },
+    {
         .name = "dense switch",
         .argument = 6,
         .expected = INT64_C(852116448016),
