@@ -46,8 +46,6 @@
 // Layout, in this order: the tally, the hashes, the round trips, the capacity and rules checks, the known fixups and the kinds
 // checks, the wide addends, the loader and the program checks, the assembly, and run_link_tests.
 
-#include "buster/compiler/test_assembly.h"
-
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -2798,6 +2796,25 @@ static void link_test_print_attributes(FILE* file, const Link* link, SymbolId sy
     }
 }
 
+// Bytes `begin` to `end` of an atom: .byte lines, or .zero for a zero-fill atom.
+void link_test_print_bytes(FILE* file, const uint8_t* bytes, uint64_t begin, uint64_t end)
+{
+    if (bytes == 0 && end > begin)
+    {
+        fprintf(file, "    .zero %llu\n", (unsigned long long)(end - begin));
+    }
+    for (uint64_t line = begin; bytes != 0 && line < end; line += 16)
+    {
+        const uint64_t line_end = end - line > 16 ? line + 16 : end;
+        fprintf(file, "    .byte 0x%02x", bytes[line]);
+        for (uint64_t i = line + 1; i < line_end; i += 1)
+        {
+            fprintf(file, ",0x%02x", bytes[i]);
+        }
+        fprintf(file, "\n");
+    }
+}
+
 // Writes one unit as GNU as source: each of its atoms in its class's section, at its alignment, as its bytes with a
 // label at each symbol defined there (`defined` holds the symbols of atom a, by value, from defined_begin[a] to
 // defined_begin[a + 1]) and a .reloc for each of its fixups; then the attributes of the named symbols it defines, and
@@ -2816,12 +2833,12 @@ static bool link_test_print_unit(const char* path, const Link* link, uint32_t un
             uint64_t cursor = 0;
             for (uint32_t i = defined_begin[atom]; i < defined_begin[atom + 1]; i += 1)
             {
-                test_assembly_bytes(file, atoms->bytes[atom], cursor, symbols->value[defined[i]]);
+                link_test_print_bytes(file, atoms->bytes[atom], cursor, symbols->value[defined[i]]);
                 cursor = symbols->value[defined[i]];
                 link_test_print_name(file, link, defined[i]);
                 fprintf(file, ":\n");
             }
-            test_assembly_bytes(file, atoms->bytes[atom], cursor, atoms->size[atom]);
+            link_test_print_bytes(file, atoms->bytes[atom], cursor, atoms->size[atom]);
             for (uint32_t i = 0; i < atoms->fixup_count[atom]; i += 1)
             {
                 const FixupId fixup = atoms->fixup_begin[atom] + i;

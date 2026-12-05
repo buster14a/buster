@@ -1396,7 +1396,7 @@ static void emitted_test_native(EmittedTest* test, bool keep)
         snprintf(path, sizeof(path), "%s/code", directory);
         valid &= debug_test_write_file(path, layout.bytes, layout.length);
         fputs(".balign 16\n.type probe_frame,@function\nprobe_frame:\n", source);
-        test_assembly_bytes(source, layout.bytes, 0, layout.length);
+        link_test_print_bytes(source, layout.bytes, 0, layout.length);
         fputs(".size probe_frame,.-probe_frame\n", source);
         for (uint32_t ref = 0; ref < code.reference_count; ref += 1)
         {
@@ -1407,7 +1407,7 @@ static void emitted_test_native(EmittedTest* test, bool keep)
         snprintf(path, sizeof(path), "%s/frames", directory);
         valid &= debug_test_write_file(path, frame_bytes, frames.size);
         fputs(".section .eh_frame,\"a\",@progbits\n.balign 8\n.Lprobe_frames:\n", source);
-        test_assembly_bytes(source, frame_bytes, 0, frames.size);
+        link_test_print_bytes(source, frame_bytes, 0, frames.size);
         fprintf(source, ".reloc .Lprobe_frames+%u,R_X86_64_PC32,probe_frame\n", location);
         fputs(".section .note.GNU-stack,\"\",@progbits\n", source);
         valid &= fclose(source) == 0;

@@ -298,7 +298,7 @@ static bool unwind_test_consumer(bool keep, uint32_t frame, const TestTool* perf
             snprintf(path, sizeof(path), "%s/code%u", directory, function);
             valid &= debug_test_write_file(path, native[function].bytes, native[function].size);
             fprintf(source, ".balign 16\n.type %s,@function\n%s:\n", names[function], names[function]);
-            test_assembly_bytes(source, native[function].bytes, 0, native[function].size);
+            link_test_print_bytes(source, native[function].bytes, 0, native[function].size);
             fprintf(source, ".size %s,.-%s\n", names[function], names[function]);
             for (uint32_t ref = 0; ref < native[function].code.reference_count; ref += 1)
             {
@@ -312,7 +312,7 @@ static bool unwind_test_consumer(bool keep, uint32_t frame, const TestTool* perf
         snprintf(path, sizeof(path), "%s/frames", directory);
         valid &= debug_test_write_file(path, frame_bytes, frames.size);
         fputs(".section .eh_frame,\"a\",@progbits\n.balign 8\n.Lnative_frames:\n", source);
-        test_assembly_bytes(source, frame_bytes, 0, frames.size);
+        link_test_print_bytes(source, frame_bytes, 0, frames.size);
         for (uint32_t function = 0; function < 2; function += 1)
         {
             fprintf(source, ".reloc .Lnative_frames+%u,R_X86_64_PC32,%s\n", locations[function], names[function]);
