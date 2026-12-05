@@ -23,6 +23,9 @@
 # local function another part names keeps presplit's alias there, which the whole unit's optimizer, seeing every call
 # inlined or folded away, would have dropped (the checker's unit kept 170 such sections, 115 KB).
 #
+# Source pieces supply per-piece symbol and section lists. PRIVATE_NAMES lists the temporary cross-piece definitions
+# to localize along with the splitters' own locals.
+#
 # llvm-objcopy clears GRP_COMDAT on every section group whose signature symbol is local, as the code generator's
 # sanitizer groups are (AddressSanitizer's module constructor and destructor, which the linker keeps once among the
 # units): COMDAT, tools/codegen/comdat.c, sets it again on the joined object's groups that the parts had as comdats.
@@ -63,9 +66,14 @@ else()
             endif()
         endforeach()
         set(copy "${OUTPUT}.part${index}.o")
-        execute_process(COMMAND "${OBJCOPY}" ${flags} "${object}" "${copy}" RESULT_VARIABLE status)
+        # A data part can have thousands of merge sections, more than fit in the process argument list.
+        set(response "${OUTPUT}.flags.rsp")
+        string(REPLACE ";" "\n" arguments "${flags}")
+        file(WRITE "${response}" "${arguments}\n")
+        execute_process(COMMAND "${OBJCOPY}" "@${response}" "${object}" "${copy}" RESULT_VARIABLE status)
+        file(REMOVE "${response}")
         if(NOT status EQUAL 0)
-            message(FATAL_ERROR "BusterCodegenMerge.cmake: couldn't clear ${object}'s merge flags")
+            message(FATAL_ERROR "BusterCodegenMerge.cmake: couldn't clear ${object}'s merge flags (${status})")
         endif()
         list(APPEND unmerged "${copy}")
         list(APPEND copies "${copy}")
@@ -86,8 +94,15 @@ if(DEFINED UNREFERENCED AND NOT UNREFERENCED STREQUAL "")
         string(APPEND text "    /DISCARD/ :\n    {\n${dead}    }\n")
     endif()
 endif()
-if(DEFINED SECTIONS AND EXISTS "${SECTIONS}")
-    file(STRINGS "${SECTIONS}" named)
+if(DEFINED SECTIONS)
+    set(named "")
+    foreach(path IN LISTS SECTIONS)
+        if(EXISTS "${path}")
+            file(STRINGS "${path}" names)
+            list(APPEND named ${names})
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES named)
     list(GET unmerged 0 head)
     foreach(section IN LISTS named)
         string(APPEND text "    ${section} : { \"${head}\"(${section}) *(SORT_BY_NAME(${section}.buster_first.*)) "
@@ -106,7 +121,27 @@ endif()
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "BusterCodegenMerge.cmake: couldn't combine ${OUTPUT}'s partitions")
 endif()
-file(READ "${EXPORTS}" expected)
+if(DEFINED PRIVATE_NAMES)
+    set(exports "")
+    set(private "")
+    foreach(path IN LISTS EXPORTS)
+        file(STRINGS "${path}" names)
+        list(APPEND exports ${names})
+    endforeach()
+    foreach(path IN LISTS PRIVATE_NAMES)
+        file(STRINGS "${path}" names)
+        list(APPEND private ${names})
+    endforeach()
+    list(REMOVE_DUPLICATES exports)
+    list(REMOVE_ITEM exports ${private})
+    list(SORT exports)
+    set(expected "")
+    foreach(name IN LISTS exports)
+        string(APPEND expected "${name}\n")
+    endforeach()
+else()
+    file(READ "${EXPORTS}" expected)
+endif()
 # Read undefined symbols after merging: unresolved references between partitions were private definitions in the
 # source module. Only references still unresolved in the native unit are part of its actual external boundary.
 execute_process(COMMAND "${NM}" --extern-only --undefined-only --format=just-symbols "${merged}"
@@ -122,7 +157,11 @@ endif()
 # A name the unit defined locally (LOCALS, the split's list, with its aliases) must be defined again here: one still
 # undefined was a local definition no part kept, which lld accepts unreferenced but GNU ld refuses as a hidden symbol.
 file(WRITE "${OUTPUT}.undefined" "${undefined_names}")
-execute_process(COMMAND grep -F -x -f "${LOCALS}" "${OUTPUT}.undefined" OUTPUT_VARIABLE lost RESULT_VARIABLE status)
+set(patterns "")
+foreach(path IN LISTS LOCALS PRIVATE_NAMES)
+    list(APPEND patterns -f "${path}")
+endforeach()
+execute_process(COMMAND grep -F -x ${patterns} "${OUTPUT}.undefined" OUTPUT_VARIABLE lost RESULT_VARIABLE status)
 file(REMOVE "${OUTPUT}.undefined")
 if(status EQUAL 0)
     string(REGEX MATCH "^[^\n]*" first "${lost}")

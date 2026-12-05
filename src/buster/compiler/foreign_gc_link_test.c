@@ -766,11 +766,38 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char* 
     }
 }
 
+static void foreign_gc_link_test_dead_frame(ForeignTestTally* tally)
+{
+    AtomId atoms[36] = { 0 };
+    const ForeignGc marked = { .atoms = atoms };
+    ForeignGcFrame frame = { .atom = 1, .first_node = 2, .parsed = { .fde_count = 1 } };
+    for (uint32_t count = 2; count <= 33; count += 1)
+    {
+        frame.current.record_count = count;
+        atoms[frame.first_node + count] = 1;
+        bool ok = foreign_gc_link_dead_frame(&frame, &marked);
+        for (uint32_t i = 0; ok && i < count; i += 1)
+        {
+            atoms[frame.first_node + i] = i + 1;
+            ok = !foreign_gc_link_dead_frame(&frame, &marked);
+            atoms[frame.first_node + i] = 0;
+        }
+        atoms[frame.first_node + count] = 0;
+        foreign_test_expect(tally, ok, "only marked nodes within this frame retain it", 0);
+    }
+    atoms[frame.atom] = 1;
+    foreign_test_expect(tally, !foreign_gc_link_dead_frame(&frame, &marked), "an explicit EH section reference retains its plan", 0);
+    atoms[frame.atom] = 0;
+    frame.parsed.fde_count = 0;
+    foreign_test_expect(tally, !foreign_gc_link_dead_frame(&frame, &marked), "a frame without a freshly parsed FDE keeps its existing plan", 0);
+}
+
 static bool foreign_gc_link_test(const char* directory, Arena* arena, bool cross_check)
 {
     ForeignTestTally tally = {
         .check = "foreign section GC handoff",
     };
+    foreign_gc_link_test_dead_frame(&tally);
     if (foreign_gc_link_test_compile(directory, &tally))
     {
         for (uint32_t fixture = 0; fixture < 2; fixture += 1)

@@ -162,6 +162,16 @@ struct CheckConstantAttributes
 #define BUSTER_CHECK_CONSTANT_RAW_ARGUMENT 4u
 
 typedef struct CheckConstantInput CheckConstantInput;
+typedef struct CheckAttributeUnused CheckAttributeUnused;
+struct CheckAttributeUnused
+{
+    uint32_t token;
+    uint8_t message;
+    bool assignment_note;
+};
+
+static void check_input_attribute_unused_warning(CheckInputReader* reader, CheckAttributeUnused unused, bool bound);
+
 typedef struct CheckConstantRange CheckConstantRange;
 // Optional evidence for an attribute argument's parser diagnostics. Other constant/type queries keep their existing
 // reporting owner; this record contains no borrowed operand arrays and survives the evaluator's scratch rollback.
@@ -172,6 +182,7 @@ struct CheckConstantRange
     // Exact function-designator identifier plus one. Source ranges may also contain unrelated same-set calls.
     uint32_t overload_token;
     const CheckNoderefType* noderef;
+    CheckAttributeUnused unused;
 };
 
 struct CheckConstantInput
@@ -2017,9 +2028,14 @@ static void check_constant_mark_type(CheckConstantInput* input, uint32_t first, 
 static uint32_t check_constant_punctuation(const Parser* parser, uint32_t first, uint32_t end, uint8_t punctuation)
 {
     uint32_t token = first;
-    while (token < end && parser->tokens.kinds[token] != punctuation)
+    uint32_t conditionals = 0;
+    while (token < end)
     {
         const uint8_t kind = parser->tokens.kinds[token];
+        if (kind == punctuation && conditionals == 0)
+        {
+            break;
+        }
         if (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE)
         {
             const uint32_t close = parser->tree.parents[token];
@@ -2027,6 +2043,9 @@ static uint32_t check_constant_punctuation(const Parser* parser, uint32_t first,
         }
         else
         {
+            // A conditional's middle operand is an expression, where a top-level comma is an operator.
+            conditionals += punctuation == PARSE_KIND_COMMA && kind == PARSE_KIND_QUESTION;
+            conditionals -= kind == PARSE_KIND_COLON && conditionals != 0;
             token += 1;
         }
     }
@@ -2092,7 +2111,9 @@ static TypeId check_constant_intrinsic_type(CheckConstantInput* input, uint32_t 
         {
             if (reader->output->symbol_pragmas == NULL || (input->scoped_names && reader->declared_types[token] != 0) || !check_input_symbol_unbound_use(reader, token))
             {
-                check_input_implicit_function(reader, token);
+                const bool balanced = input->raw && token + 1 < input->end && check_input_attribute_call_open(parser, token + 1) &&
+                                      parser->tree.parents[token + 1] < input->end;
+                check_input_implicit_function_known(reader, token, NULL, balanced);
             }
             type = reader->declared_types[token];
         }
@@ -3878,7 +3899,7 @@ static void check_constant_action_checked(CheckConstantInput* input, const Check
         uint32_t expected = 0;
         uint32_t call_open = 0;
         bool variadic = false;
-        if (action->op == CHECK_OP_CALL && type != 0)
+        if (action->op == CHECK_OP_CALL && checked->diagnostic != CHECK_DIAG_CALL && type != 0)
         {
             type = type_strip_aligned(reader->types, type);
             type = type_kind(reader->types, type) == BUSTER_TYPE_KIND_POINTER ? type_element(reader->types, type) : type;
@@ -4828,10 +4849,20 @@ struct CheckConstantOperator
     uint32_t arity;
     uint8_t precedence;
     uint8_t marker;
+    bool conditional_comma;
+    bool unevaluated;
     uint16_t builtin;
     uint8_t abi_origin;
     const CheckNoderefType* noderef;
 };
+
+// A raw operator inherits the unevaluated context of the pending operators below it.
+static void check_constant_raw_push(CheckConstantOperator* operators, uint32_t* count, CheckConstantOperator operation)
+{
+    operation.unevaluated = operation.op == CHECK_OP_SIZEOF || operation.op == CHECK_OP_ALIGNOF ||
+                            (*count != 0 && operators[*count - 1].unevaluated);
+    operators[(*count)++] = operation;
+}
 
 static uint8_t check_constant_precedence(CheckOp op)
 {
@@ -4856,6 +4887,53 @@ static uint8_t check_constant_precedence(CheckOp op)
         default: break;
     }
     return precedence;
+}
+
+// A balanced-token expression has no operator tree for the discarded-value walker. Carry the diagnostic
+// location of each value on the raw operator stack, where the comma's left operand is already known.
+static CheckAttributeUnused check_constant_raw_unused(CheckInputReader* reader, const CheckConstantOperator* operation,
+                                                      const CheckAction* action, const CheckConstantRange* ranges)
+{
+    const CheckOp op = operation->op;
+    CheckAttributeUnused unused = { .token = operation->token };
+    if (op == CHECK_OP_COMMA)
+    {
+        unused = ranges[1].unused;
+        if ((action->operands[1].flags & BUSTER_CHECK_LITERAL_ZERO) != 0)
+        {
+            unused.token = BUSTER_CHECK_NONE;
+        }
+    }
+    else if (op == CHECK_OP_CONDITIONAL)
+    {
+        unused = ranges[2].unused;
+        unused.token = ranges[1].unused.token != BUSTER_CHECK_NONE ? unused.token : BUSTER_CHECK_NONE;
+    }
+    else if (op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR)
+    {
+        unused.token = ranges[0].unused.token != BUSTER_CHECK_NONE && ranges[1].unused.token != BUSTER_CHECK_NONE ? unused.token : BUSTER_CHECK_NONE;
+    }
+    else if (op == CHECK_OP_CALL || operation->builtin != CBUILTIN_NONE || (op >= CHECK_OP_ASSIGN && op <= CHECK_OP_BIT_OR_ASSIGN))
+    {
+        unused.token = BUSTER_CHECK_NONE;
+    }
+    else if (op == CHECK_OP_CAST)
+    {
+        const uint8_t kind = check_action_kind(reader->types, operation->type);
+        const TypeId element = kind == BUSTER_TYPE_KIND_POINTER ? type_element(reader->types, type_strip_aligned(reader->types, operation->type)) : 0;
+        unused.token = kind == BUSTER_TYPE_KIND_VOID ? BUSTER_CHECK_NONE : unused.token;
+        unused.message = element == BUSTER_TYPE_VOID ? BUSTER_CHECK_UNUSED_VOID_POINTER : BUSTER_CHECK_UNUSED_COMMA;
+    }
+    else if (op == CHECK_OP_EQUAL || op == CHECK_OP_NOT_EQUAL)
+    {
+        unused.message = op == CHECK_OP_EQUAL ? BUSTER_CHECK_UNUSED_EQUALITY : BUSTER_CHECK_UNUSED_INEQUALITY;
+        unused.assignment_note = action->operands[0].category == CHECK_LVALUE;
+    }
+    else if (op >= CHECK_OP_LESS && op <= CHECK_OP_GREATER_EQUAL)
+    {
+        unused.message = BUSTER_CHECK_UNUSED_RELATIONAL;
+    }
+    return unused;
 }
 
 static bool check_constant_raw_reduce(CheckConstantInput* input, CheckConstantOperator* operators, uint32_t* operator_count, CheckValue* values, CheckValue* proofs, CheckConstantRange* ranges, uint32_t* value_count)
@@ -5012,6 +5090,14 @@ static bool check_constant_raw_reduce(CheckConstantInput* input, CheckConstantOp
             check_input_warning_add_value(reader, action.node, checked.warnings, action.context.source_position, &checked.value);
             reader->output->resource |= checked.diagnostic == CHECK_DIAG_RESOURCE;
             valid &= checked.diagnostic == CHECK_DIAG_NONE;
+            if (valid && !input->cached && operation.conditional_comma && !operation.unevaluated)
+            {
+                check_input_attribute_unused_warning(reader, ranges[*value_count].unused, false);
+            }
+            if (valid)
+            {
+                range.unused = check_constant_raw_unused(reader, &operation, &action, ranges + *value_count);
+            }
             if (valid && check_sparse_wide_present(reader->output->noderef_types))
             {
                 const TypeId types[3] = { action.operands[0].type, action.operands[1].type, action.operands[2].type };
@@ -5058,7 +5144,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
     {
         const uint32_t current = token;
         const uint8_t kind = parser->tokens.kinds[token];
-        bool argument_separator = false;
+        uint8_t comma_scope = 0;
         if (kind == PARSE_KIND_COMMA)
         {
             for (uint32_t pending = operator_count; pending != 0;)
@@ -5066,7 +5152,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
                 const uint8_t marker = operators[--pending].marker;
                 if (marker != 0)
                 {
-                    argument_separator = marker == 3;
+                    comma_scope = marker;
                     break;
                 }
             }
@@ -5076,7 +5162,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             CheckLiteral literal;
             check_constant_literal(input, token, &literal);
             valid = literal.valid;
-            ranges[value_count] = (CheckConstantRange){ .first = token, .end = token + 1 };
+            ranges[value_count] = (CheckConstantRange){ .first = token, .end = token + 1, .unused = { .token = token } };
             values[value_count++] = check_input_literal_value(reader, token, literal);
             if (proofs != 0)
             {
@@ -5109,7 +5195,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             }
             if (valid)
             {
-                operators[operator_count++] = (CheckConstantOperator)
+                check_constant_raw_push(operators, &operator_count, (CheckConstantOperator)
                 {
                     .op = CHECK_OP_BUILTIN_UNARY,
                     .type = destination,
@@ -5117,14 +5203,14 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
                     .precedence = 15,
                     .arity = arguments,
                     .builtin = builtin,
-                };
-                operators[operator_count++] = (CheckConstantOperator){ .token = open, .marker = 3 };
+                });
+                check_constant_raw_push(operators, &operator_count, (CheckConstantOperator){ .token = open, .marker = 3 });
             }
             token = builtin == CBUILTIN_BIT_CAST ? check_constant_punctuation(parser, open + 1, close, PARSE_KIND_COMMA) + 1 : availability ? close : open + 1;
         }
         else if (operand && kind == PARSE_KIND_IDENTIFIER && check_input_intrinsic_type(reader, token) != 0)
         {
-            ranges[value_count] = (CheckConstantRange){ .first = token, .end = token + 1 };
+            ranges[value_count] = (CheckConstantRange){ .first = token, .end = token + 1, .unused = { .token = token } };
             values[value_count++] = (CheckValue){ .type = check_input_intrinsic_type(reader, token), .category = CHECK_FUNCTION };
             if (proofs != 0)
             {
@@ -5142,7 +5228,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             {
                 const bool enumeration = reader->declaration_kinds[declaration] == C_BINDING_ENUMERATOR;
                 check_input_note_enum(reader, token, enumeration, type);
-                ranges[value_count] = (CheckConstantRange){ .first = token, .end = token + 1, .overload_token = token + 1,
+                ranges[value_count] = (CheckConstantRange){ .first = token, .end = token + 1, .overload_token = token + 1, .unused = { .token = token },
                                                          .noderef = check_input_noderef_at(reader->output, declaration) };
                 values[value_count++] = (CheckValue)
                 {
@@ -5172,7 +5258,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             valid = string != 0;
             if (valid)
             {
-                ranges[value_count] = (CheckConstantRange){ .first = token, .end = token + 1 };
+                ranges[value_count] = (CheckConstantRange){ .first = token, .end = token + 1, .unused = { .token = token } };
                 values[value_count++] = (CheckValue)
                 {
                     .type = string->type,
@@ -5205,8 +5291,8 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             }
             if (valid)
             {
-                operators[operator_count++] = (CheckConstantOperator){ .op = CHECK_OP_CALL, .token = token, .precedence = 15, .arity = arguments + 1 };
-                operators[operator_count++] = (CheckConstantOperator){ .token = token, .marker = 3 };
+                check_constant_raw_push(operators, &operator_count, (CheckConstantOperator){ .op = CHECK_OP_CALL, .token = token, .precedence = 15, .arity = arguments + 1 });
+                check_constant_raw_push(operators, &operator_count, (CheckConstantOperator){ .token = token, .marker = 3 });
                 operand = true;
                 token += 1;
             }
@@ -5230,7 +5316,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             }
             if (type != 0 || cast)
             {
-                operators[operator_count++] = (CheckConstantOperator)
+                check_constant_raw_push(operators, &operator_count, (CheckConstantOperator)
                 {
                     .op = query ? (parser->tokens.names[token] == C_NAME_SIZEOF ? CHECK_OP_SIZEOF : CHECK_OP_ALIGNOF) : CHECK_OP_CAST,
                     .type = type,
@@ -5239,7 +5325,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
                     .arity = query ? 0 : 1,
                     .abi_origin = query ? 0 : input->abi_origins[close - input->first],
                     .noderef = query ? NULL : check_input_noderef_at(reader->output, close),
-                };
+                });
                 if (query)
                 {
                     valid = check_constant_raw_reduce(input, operators, &operator_count, values, proofs, ranges, &value_count);
@@ -5249,24 +5335,20 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             }
             else if (query)
             {
-                operators[operator_count++] = (CheckConstantOperator)
+                check_constant_raw_push(operators, &operator_count, (CheckConstantOperator)
                 {
                     .op = parser->tokens.names[token] == C_NAME_SIZEOF ? CHECK_OP_SIZEOF : CHECK_OP_ALIGNOF,
                     .token = token,
                     .precedence = 14,
                     .arity = 1,
-                };
+                });
                 token += 1;
             }
             else
             {
                 const uint8_t marker = operator_count != 0 && operators[operator_count - 1].builtin != CBUILTIN_NONE &&
                                        operators[operator_count - 1].token + 1 == token ? 3 : 1;
-                operators[operator_count++] = (CheckConstantOperator)
-                {
-                    .token = token,
-                    .marker = marker,
-                };
+                check_constant_raw_push(operators, &operator_count, (CheckConstantOperator){ .token = token, .marker = marker });
                 token += 1;
             }
         }
@@ -5288,7 +5370,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             operand = false;
             token += 1;
         }
-        else if (!operand && argument_separator)
+        else if (!operand && comma_scope == 3)
         {
             while (valid && operator_count != 0 && operators[operator_count - 1].marker == 0)
             {
@@ -5305,14 +5387,14 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             {
                 valid = check_constant_raw_reduce(input, operators, &operator_count, values, proofs, ranges, &value_count);
             }
-            operators[operator_count++] = (CheckConstantOperator)
+            check_constant_raw_push(operators, &operator_count, (CheckConstantOperator)
             {
                 .op = CHECK_OP_CONDITIONAL,
                 .token = token,
                 .precedence = 3,
                 .arity = 3,
                 .marker = 2,
-            };
+            });
             operand = true;
             token += 1;
         }
@@ -5378,13 +5460,14 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             }
             if (valid)
             {
-                operators[operator_count++] = (CheckConstantOperator)
+                check_constant_raw_push(operators, &operator_count, (CheckConstantOperator)
                 {
                     .op = op,
                     .token = token,
                     .precedence = precedence,
                     .arity = operand ? 1 : 2,
-                };
+                    .conditional_comma = comma_scope == 2,
+                });
             }
             operand = true;
             token += 1;

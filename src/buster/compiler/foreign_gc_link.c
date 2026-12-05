@@ -427,13 +427,33 @@ static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const 
     return result;
 }
 
+// Every code atom with an FDE marks that record, and a reference to the EH atom marks every record.
+// A freshly validated frame with FDEs and no marked nodes will prune to zero bytes, including its terminator.
+static bool foreign_gc_link_dead_frame(const ForeignGcFrame* frame, const ForeignGc* marked)
+{
+    bool dead = frame->parsed.fde_count != 0 && marked->atoms[frame->atom] == 0;
+    for (uint64_t first = 0; dead && first < frame->current.record_count; first += 16)
+    {
+        const uint32_t left = frame->current.record_count - (uint32_t)first;
+        const __mmask16 lanes = left >= 16 ? 0xffff : (__mmask16)((1u << left) - 1u);
+        const __m512i nodes = _mm512_maskz_loadu_epi32(lanes, marked->atoms + frame->first_node + first);
+        dead = _mm512_test_epi32_mask(nodes, nodes) == 0;
+    }
+    return dead;
+}
+
 static ForeignLinkResult foreign_gc_link_plans(ForeignGcLinkState* state, const ForeignLink* input, ForeignPath path, Arena* arena, Arena* scratch)
 {
     ForeignLinkResult result = { 0 };
     for (AtomId atom = 1; result.error == FOREIGN_LINK_ERROR_NONE && atom < input->link.atoms.count; atom += 1)
     {
         ForeignGcFrame* frame = state->frames[atom];
-        if (frame != 0)
+        if (frame != 0 && foreign_gc_link_dead_frame(frame, &state->marked))
+        {
+            // The normal atom map drops it. No output plan or offset map for this frame is published.
+            state->frames[atom] = 0;
+        }
+        else if (frame != 0)
         {
             const ImportObject* object = &input->objects[frame->object];
             AtomId* sections = BUSTER_ARENA_PUSH_ARRAY(scratch, AtomId, object->section_count);

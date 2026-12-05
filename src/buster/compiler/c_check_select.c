@@ -228,7 +228,8 @@ static void check_input_generic_no_match(CheckInputReader* reader, uint32_t firs
     }
 }
 
-static bool check_input_selection_generic(CheckInputReader* reader, uint32_t first, uint32_t separator, uint32_t close, const CheckValue* control)
+static uint32_t check_input_selection_generic(CheckInputReader* reader, uint32_t first, uint32_t separator, uint32_t close,
+                                              const CheckValue* control, bool publish)
 {
     const Parser* parser = reader->parser;
     const uint64_t mark = reader->scratch->length;
@@ -259,7 +260,7 @@ static bool check_input_selection_generic(CheckInputReader* reader, uint32_t fir
         {
             const TypeId type = reader->selection_types[colon];
             valid = type != 0;
-            if (valid)
+            if (valid && publish)
             {
                 check_generic_unreachable(reader, association, colon, type, close, ordinal);
             }
@@ -280,16 +281,16 @@ static bool check_input_selection_generic(CheckInputReader* reader, uint32_t fir
         association = after + 1;
     }
     chosen = chosen != BUSTER_CHECK_NONE ? chosen : fallback;
-    if (duplicate)
+    if (duplicate && publish)
     {
         check_input_generic_duplicates(reader, NULL, separator, close);
     }
-    if (valid && chosen == BUSTER_CHECK_NONE)
+    if (valid && publish && chosen == BUSTER_CHECK_NONE)
     {
         check_input_generic_no_match(reader, first, separator, close, control, control_type);
     }
     valid &= chosen != BUSTER_CHECK_NONE;
-    if (valid)
+    if (valid && publish)
     {
         check_input_selection_set(reader, close, chosen);
         check_input_sparse_mark(reader, close, chosen < reader->parser->tokens.count);
@@ -306,7 +307,7 @@ static bool check_input_selection_generic(CheckInputReader* reader, uint32_t fir
         }
     }
     arena_pop_to(reader->scratch, mark);
-    return valid;
+    return valid ? chosen : BUSTER_CHECK_NONE;
 }
 
 // A close of the postorder that the selections' pass reads, and whether it selected: one whose first child is a _Generic
@@ -328,7 +329,7 @@ static bool check_input_selection(CheckInputReader* reader, uint32_t close)
         bool selected = first < separator && separator < close && check_input_evaluate_cached(reader, first, separator, &control);
         if (selected && name == C_NAME_GENERIC)
         {
-            selected = check_input_selection_generic(reader, first, separator, close, &control);
+            selected = check_input_selection_generic(reader, first, separator, close, &control, true) != BUSTER_CHECK_NONE;
             check_input_warning_suppress(reader, first, separator, check_constant_unevaluated_warnings());
         }
         else if (selected)
