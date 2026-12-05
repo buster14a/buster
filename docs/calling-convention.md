@@ -2154,6 +2154,12 @@ elements contribute their scalar lanes. The layout records component offsets
 within the first 32 bytes, including holes, independently of trailing alignment
 padding. Integer bit-field storage coalesces with nearby integer fields.
 
+A naturally aligned wrapper around one 128-bit GNU vector, `__float128`,
+`__int128`, or `long double` uses that value's existing ABI on x86-64.
+The integer needs two general registers or a single aligned stack slot.
+The vector and quad-precision float use one SSE register or the stack.
+The extended-precision argument occupies an aligned stack slot and returns in st0.
+
 A naturally aligned struct or union passes indirectly when its occupied scalar
 storage requires more than four components. The lower bound accounts for
 nested records, repeated array elements, and overlapping union members.

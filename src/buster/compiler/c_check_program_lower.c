@@ -1633,6 +1633,51 @@ static bool check_lower_swift_type(const TypeTable* types, TypeId type)
     return convention == TYPE_FUNCTION_ABI_SWIFT || convention == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
 }
 
+// A naturally aligned record wrapping one wide scalar or legal 128-bit vector has its
+// element's register class and its 16-byte stack alignment.
+static TypeId check_lower_swift_wide_record(const TypeTable* types, TypeId type)
+{
+    TypeId field = type_unqualified(type_strip_aligned(types, type));
+    uint32_t kind = type_kind(types, field);
+    if ((kind != BUSTER_TYPE_KIND_STRUCT && kind != BUSTER_TYPE_KIND_UNION) || type_size(types, field) != 16 || type_alignment_log2(types, field) < 4)
+    {
+        return 0;
+    }
+    for (uint32_t depth = 0; depth < 64 && type_size(types, field) == 16; depth += 1)
+    {
+        if (field == BUSTER_TYPE_INT128 || field == BUSTER_TYPE_UINT128 || field == BUSTER_TYPE_FLOAT128 || field == BUSTER_TYPE_LONG_DOUBLE)
+        {
+            return field;
+        }
+        if (kind == BUSTER_TYPE_KIND_VECTOR)
+        {
+            const TypeId element = type_unqualified(type_strip_aligned(types, type_element(types, field)));
+            return check_lower_swift_scalar(types, element) && element != BUSTER_TYPE_BOOL && type_size(types, element) <= 8 ? field : 0;
+        }
+        if (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION)
+        {
+            const uint32_t tag = types->types.index[type_index(field)];
+            const uint32_t member = types->tags.member_begin[tag];
+            if (types->tags.member_count[tag] != 1 || types->members.flags[member] != 0 || types->members.offset[member] != 0)
+            {
+                return 0;
+            }
+            field = types->members.type[member];
+        }
+        else if (kind == BUSTER_TYPE_KIND_ARRAY)
+        {
+            field = type_element(types, field);
+        }
+        else
+        {
+            return 0;
+        }
+        field = type_unqualified(type_strip_aligned(types, field));
+        kind = type_kind(types, field);
+    }
+    return 0;
+}
+
 static bool check_lower_swift_signature(const TypeTable* types, TypeId function)
 {
     uint32_t count = 0;
@@ -1642,12 +1687,12 @@ static bool check_lower_swift_signature(const TypeTable* types, TypeId function)
     uint32_t floating = 0;
     bool supported = (flags & (BUSTER_TYPE_FLAG_PROTOTYPE | BUSTER_TYPE_FLAG_VARIADIC)) == BUSTER_TYPE_FLAG_PROTOTYPE &&
                      (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result) ||
-                      check_lower_swift_record(types, result, &floating) || check_lower_swift_direct_layout(types, result).starts != 0 || check_lower_swift_indirect(types, result));
+                      check_lower_swift_record(types, result, &floating) || check_lower_swift_wide_record(types, result) != 0 || check_lower_swift_direct_layout(types, result).starts != 0 || check_lower_swift_indirect(types, result));
     for (uint32_t i = 0; supported && i < count; i += 1)
     {
         supported = check_lower_swift_scalar(types, parameters[i]) ||
                     (type_parameter_abi(types, function, i) == TYPE_PARAMETER_ABI_ORDINARY &&
-                     (check_lower_swift_record(types, parameters[i], &floating) || check_lower_swift_direct_layout(types, parameters[i]).starts != 0 || check_lower_swift_indirect(types, parameters[i])));
+                     (check_lower_swift_record(types, parameters[i], &floating) || check_lower_swift_wide_record(types, parameters[i]) != 0 || check_lower_swift_direct_layout(types, parameters[i]).starts != 0 || check_lower_swift_indirect(types, parameters[i])));
     }
     return supported;
 }
@@ -1773,6 +1818,29 @@ static void check_lower_place_swift_records(const TypeTable* types, const CheckL
                     call->stack_bytes += reg == BUSTER_ABI_REGISTER_NONE ? BUSTER_ABI_SLOT_BYTES : 0;
                     call->integer_registers += reg < BUSTER_ABI_REGISTER_VECTOR;
                     call->vector_registers += reg != BUSTER_ABI_REGISTER_NONE && (reg & 0xe0u) == BUSTER_ABI_REGISTER_VECTOR;
+                }
+                locations[i] = location;
+                continue;
+            }
+            const TypeId wide = record ? check_lower_swift_wide_record(types, type) : 0;
+            if (wide != 0)
+            {
+                const bool integer = wide == BUSTER_TYPE_INT128 || wide == BUSTER_TYPE_UINT128;
+                AbiLocation location = { .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } };
+                if (integer && call->integer_registers + 2u <= BUSTER_ABI_INTEGER_ARGUMENTS)
+                {
+                    location.registers[0] = abi_integer_arguments[call->integer_registers++];
+                    location.registers[1] = abi_integer_arguments[call->integer_registers++];
+                }
+                else if (!integer && wide != BUSTER_TYPE_LONG_DOUBLE && call->vector_registers < BUSTER_ABI_VECTOR_ARGUMENTS)
+                {
+                    location.registers[0] = BUSTER_ABI_REGISTER_VECTOR | call->vector_registers++;
+                }
+                else
+                {
+                    location.kind = BUSTER_ABI_LOCATION_STACK;
+                    location.stack_offset = (call->stack_bytes + 15u) & ~15u;
+                    call->stack_bytes = location.stack_offset + 16;
                 }
                 locations[i] = location;
                 continue;
