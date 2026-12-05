@@ -192,6 +192,19 @@ typedef enum TapeTypeKind
 // An open compound literal (an expression's frame, TAPE_OP_PAREN with token TAPE_LBRACE): its object, a slot of the
 // frame, and its initializer's nesting (TapeCC.compound_frames, c_tape_cc.c's TapeInitFrame).
 typedef struct TapeInitFrame TapeInitFrame;
+
+// An initializer list's walk, as -Winitializer-overrides asks of it (c_tape_cc.c's tape_cc_init_jump), in bits of the
+// object: where the entries written since the walk last jumped start, the highest place a jump left, the walk's first
+// span in TapeCC.init_spans, and whether a jump went back below that place (#3820).
+typedef struct TapeInitTrack TapeInitTrack;
+struct TapeInitTrack
+{
+    uint64_t run_start;
+    uint64_t high;
+    uint32_t base;
+    uint32_t checking;
+};
+
 typedef struct TapeCompound TapeCompound;
 struct TapeCompound
 {
@@ -200,6 +213,7 @@ struct TapeCompound
     uint32_t frame_base;       // its first frame
     uint32_t depth;            // its frames
     uint8_t declaration;       // a statement expression's declaration's object: its end leaves no value
+    TapeInitTrack track;
 };
 
 // A statement expression's open statement: a block, an if's arms, a do's body.
@@ -704,11 +718,16 @@ struct TapeCC
     uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_count;
     uint32_t transparent_types[4]; // the first members' types transparent unions' typedefs name (their parameters take
-    uint32_t transparent_count;    // any member's type), for tape_cc_qualifier_check (#3820)
+    uint32_t transparent_unions[4]; // any member's type), the unions and the typedefs' names, for tape_cc_qualifier_check
+    uint32_t transparent_names[4];  // and tape_cc_transparent_spelling (#3820)
+    uint32_t transparent_count;
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
     uint32_t init_zero;        // the last automatic scalar's initializer stored the constant 0 (#3820, tape_cc_const_zero)
     uint32_t init_runtime;     // an automatic object's initializer stored a value that isn't a constant
+    uint64_t* init_spans;      // initializer lists' spans of entries, [start, end) bit pairs (TapeInitTrack)
+    uint32_t init_span_count;
+    uint32_t init_span_capacity;
     uint32_t declared_alignment;   // 1 once the unit declared an alignment (aligned, packed, _Alignas, #pragma pack): a
                                    // name's or a member's own may then differ from its type's (__alignof__, #3820)
 

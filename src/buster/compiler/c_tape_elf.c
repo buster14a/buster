@@ -63,6 +63,8 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_SYM_PROTECTED     0x01u
 #define BUSTER_TAPE_SYM_NAMED_SECTION 0x02u
 #define BUSTER_TAPE_SYM_VISIBLE       0x04u // a declaration had a visibility attribute (default's too, #3820)
+#define BUSTER_TAPE_SYM_TRANSPARENT_UNION 0x08u // a function declared with a transparent union's typedef's parameter,
+#define BUSTER_TAPE_SYM_TRANSPARENT_PLAIN 0x10u // and with its first member's type (tape_cc_transparent_spelling, #3820)
 
 // What a function's calls are to the full pipeline's checks (TapeCompiled.sym_calls, #3820): one of a noreturn function
 // ends what follows it; one of a const or pure function has no effect; a warn_unused_result one's value must be used.
@@ -76,6 +78,9 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_CALL_DEPRECATED 0x10u
 // The library's abs, labs, llabs, fabs, fabsf or fabsl: its argument's type is looked at (-Wabsolute-value, #3820).
 #define BUSTER_TAPE_CALL_ABS      0x20u
+// A function one declaration of which spelled a transparent union's parameter and another its first member's type:
+// clang's parameter is that type alone, so a call is asked of its arguments again (tape_cc_plain_check, #3820).
+#define BUSTER_TAPE_CALL_PLAIN    0x40u
 // The driver was asked whether the function is one of the library's builtins that are const or pure (`abs`, `isalpha`).
 #define BUSTER_TAPE_CALL_ASKED    0x80u
 

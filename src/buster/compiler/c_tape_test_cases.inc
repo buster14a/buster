@@ -114,13 +114,12 @@
           "}\n",
     },
     {
-        .name = "divisions by const objects clang doesn't fold to zero: nonzero ones, run-time initializers, a parameter, an extern one",
+        .name = "divisions by objects clang doesn't fold to zero, with warnings: const nonzero ones, run-time initializers, a parameter, a weak one, a tentative one, ones that aren't const",
         .argument = 5,
-        .expected = INT64_C(360340),
+        .expected = INT64_C(360378),
         .source =
           "const long k = 3;\n"
           "static const int ka[2] = { 0, 4 };\n"
-          "extern const int ek;\n"
           "const int ek = 6;\n"
           "struct P\n"
           "{\n"
@@ -128,6 +127,9 @@
           "    int m;\n"
           "};\n"
           "static const struct P kp = { 0, 7 };\n"
+          "__attribute__((weak)) const int wk = 0;\n"
+          "const int tk;\n"
+          "static long data[2] = { 9, 0 };\n"
           "long divide(const long d)\n"
           "{\n"
           "    return 840 / d;\n"
@@ -138,8 +140,153 @@
           "    const long z = 0;\n"
           "    const int la[2] = { 0, (int)x };\n"
           "    const struct P lp = { 0, (int)x + 2 };\n"
-          "    return 1000000 / k + 100000 / ka[1] + 10000 / ek + 1000 / kp.m + 100 / n + z + 70 / la[1] + 7 / lp.m + divide(x) + 1000000 * (ka[0] + lp.a);\n"
+          "    long nz = 0;\n"
+          "    long r = 1000000 / k + 100000 / ka[1] + 10000 / ek + 1000 / kp.m + 100 / n + z + 70 / la[1] + 7 / lp.m + divide(x) + 1000000 * (ka[0] + lp.a);\n"
+          "    if (x > 100)\n"
+          "    {\n"
+          "        r += x / wk + x / tk;\n"
+          "    }\n"
+          "    data[1] = x;\n"
+          "    nz = x - 1;\n"
+          "    return r + 90 / data[1] + 80 / nz;\n"
           "}\n",
+        .loud = true,
+    },
+    {
+        .name = "floating values compared for equality with constants clang doesn't question, with warnings",
+        .argument = 5,
+        .expected = INT64_C(35),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    float f = (float)x;\n"
+          "    double d = (double)x;\n"
+          "    int i = (int)x;\n"
+          "    long r = ((double)f) == 0.5;\n"
+          "    r += (double)f != 0.25;\n"
+          "    r += (long double)d == 0.5L;\n"
+          "    r += d != 0.5L;\n"
+          "    r += (double)(f + 1.0f) != 2.0;\n"
+          "    r += (double)d == 0.1;\n"
+          "    r += (double)f + 0.0 == 0.1;\n"
+          "    r += (double)i == 0.1;\n"
+          "    r += (long double)d < 0.1L;\n"
+          "    r += (float)d == 0.5f;\n"
+          "    return r * 10 + (long)f;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "zeros passed for pointer parameters that clang doesn't question, with warnings: literal ones, an operation's for an integer, a variadic one, one in sizeof",
+        .argument = 5,
+        .expected = INT64_C(145),
+        .source =
+          "long take(long a, const long *p)\n"
+          "{\n"
+          "    return p == (const long *)0 ? a : a + *p;\n"
+          "}\n"
+          "long pick(long n, ...)\n"
+          "{\n"
+          "    return n;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = take(1 - 1, 0) + take(x, (0)) + pick(1, 1 - 1) + (long)sizeof(take(0, 1 - 1));\n"
+          "    return r * 10 + take(x, (const long *)(1 - 1));\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "attributes clang takes in a type name, with warnings: a function's noreturn and cdecl, a parameter's unused, may_alias",
+        .argument = 5,
+        .expected = INT64_C(32),
+        .source =
+          "long add(long x)\n"
+          "{\n"
+          "    return x + 3;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    void *p = (void *)add;\n"
+          "    long r = ((long (__attribute__((cdecl)) *)(long))p)(x);\n"
+          "    r += (long)sizeof(long (*)(long __attribute__((unused)) y));\n"
+          "    r += (long)sizeof(long (* __attribute__((may_alias))));\n"
+          "    r += (long)sizeof(void (__attribute__((noreturn)) *)(void));\n"
+          "    return r;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "designators in any order that write nothing twice: a table's, a member's before its record's earlier ones, a braced list's zeros written after it, bit-fields' neighbours, an element's after its array's later one, a compound literal's",
+        .argument = 5,
+        .expected = INT64_C(907),
+        .source =
+          "struct S { int x, y; };\n"
+          "struct P { struct S s; int z; };\n"
+          "struct B { unsigned a : 4, b : 4, c : 4; };\n"
+          "union U { int i; char c; };\n"
+          "struct F { int n; int a[2]; };\n"
+          "static struct F f = { .a[1] = 3, .n = 1, .a[0] = 2 };\n"
+          "static const int table[4] = { [2] = 20, [0] = 1, 2, [3] = 30 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct P p = { .z = (int)x, .s.y = 3, .s.x = 2 };\n"
+          "    struct P q = { .s = { 1 }, .s.y = (int)x };\n"
+          "    struct B b = { .b = 1, .a = 2, .c = 3 };\n"
+          "    struct S a[2] = { [1].y = 5, [0] = (int)x, 2, 3 };\n"
+          "    union U u = { .c = 7 };\n"
+          "    int w[3][2] = { [1] = { 1 }, [0] = { 2 }, [2][1] = (int)x };\n"
+          "    struct S *c = &(struct S){ .y = (int)x, .x = 4 };\n"
+          "    return p.z + p.s.y * 2 + p.s.x * 3 + q.s.x + q.s.y + b.a + b.b * 16 + b.c * 256 + a[0].x + a[0].y + a[1].x + a[1].y + u.c + w[1][0] + w[0][0] + w[2][1] + c->x + c->y + f.n + f.a[1] + f.a[0] + table[0] + table[1] + table[2] + table[3];\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "a function whose transparent union's parameter another declaration makes its first member's type, called with that type",
+        .argument = 5,
+        .expected = INT64_C(10),
+        .source =
+          "typedef union\n"
+          "{\n"
+          "    int *i;\n"
+          "    double *d;\n"
+          "} D __attribute__((transparent_union));\n"
+          "long take(D u);\n"
+          "long take(int *i);\n"
+          "long take(int *i)\n"
+          "{\n"
+          "    return *i;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    int k = (int)x;\n"
+          "    return x + take(&k);\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "transparent unions' parameters clang takes, with warnings: a const member for a const pointer, a member's type",
+        .argument = 5,
+        .expected = INT64_C(29),
+        .source =
+          "struct sa\n"
+          "{\n"
+          "    int x;\n"
+          "};\n"
+          "typedef union\n"
+          "{\n"
+          "    const struct sa *a;\n"
+          "    const int *b;\n"
+          "} C __attribute__((transparent_union));\n"
+          "long take(C c);\n"
+          "long run(long x)\n"
+          "{\n"
+          "    const struct sa s = { 1 };\n"
+          "    struct sa t = { 2 };\n"
+          "    const int k = 3;\n"
+          "    return x + (long)sizeof(take(&s)) + (long)sizeof(take(&t)) + (long)sizeof(take(&k));\n"
+          "}\n",
+        .loud = true,
     },
     {
         .name = "values that are no objects read: a comma's, a cast's to its own type, a unary +'s, a call's record's and a conditional's members, an assignment's record, a long double cast",

@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 129 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 135 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -428,7 +428,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 296 units the path must leave (a syntax error, an
+- **Refusals.** 316 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -823,6 +823,33 @@ is one test where the code is hot, without a branch inside, and a cold function 
   aggregate whose initializer was constants (`TapeCC.init_runtime`; wider: any element or member). Wider: a const
   volatile object, which clang doesn't fold; a miss: a divisor clang folds through arithmetic, a cast or a unary
   operator (`x / (k - 5)`, `x / (int)k`), and a thread-local one a zero initializer left in `.tbss`.
+- **Initializer overrides** (`-Winitializer-overrides`): without a designator a list's entries go forward through
+  the object and none writes what an earlier one did, so the walk keeps only where its entries since its last jump
+  started (`TapeInitTrack`, in bits: a bit-field's place is its first bit). A jump is a designator for a place other
+  than the walk's next, or a braced list that closed before its end (the rest of its sub-object is zero, not
+  written); it makes those entries a span, kept sorted and merged in `TapeCC.init_spans` (`tape_cc_init_jump`). Once
+  a jump goes below the highest place a jump left, each later span, and each braced list, which replaces its whole
+  sub-object (`tape_cc_init_braced`), is asked of the earlier spans; a string's or a record's value is one entry for
+  its whole sub-object, a union's entry spans the union. Compound literals' walks keep theirs in `TapeCompound`.
+  Nothing is added where no designator goes back; a designated entry pays for its place and its target's.
+- **Transparent unions again**: a const pointer for a transparent union's parameter none of whose members is a
+  pointer to const is clang's error; and a function declared once with the union's parameter and once with its first
+  member's type (the typedef's handle, which can't tell them apart: the declaration's own tokens say which it spelled,
+  `tape_cc_transparent_spelling`) has that type's parameter alone, so its calls ask each pointer argument as a plain
+  pointer's (`BUSTER_TAPE_CALL_PLAIN`, `tape_cc_plain_check`).
+- **A null pointer an operation made, as an argument** (`-Wnon-literal-null-conversion`): each comma of a call marks
+  in its operator's flags an argument that is a constant 0 an operation made (a bit for each of the first seven,
+  one for the rest: wider past the seventh), and the call's conversion of each to a pointer parameter reads its bit
+  as a cast's shape. A statement expression's 0 stays clang's `-Wint-conversion` error, under `-w` too.
+- **Literal ranges** (`-Wliteral-range`): a cast's shape says it widened a float or a double
+  (`BUSTER_TAPE_LAST_FROM_FLOAT`, `BUSTER_TAPE_LAST_FROM_DOUBLE`); `==` or `!=` of it with a constant its operand's
+  type can't hold exactly, and a float or a double compared with a long double constant it can't hold, leave
+  (`tape_cc_float_cast_compare`). Wider: a constant that is no literal.
+- **Attributes in type names** (`-Wignored-attributes`): an attribute list among a type name's specifiers or in its
+  declarator, but a type's (`may_alias`, `vector_size`, a function type's own), leaves where `-w` doesn't turn the
+  warning off (`tape_cc_type_name_attributes`). Wider: a declarator's parameters' lists.
+- **`target("arch=...")`**: an always_inline function's `arch=` other than the `-march` processor is clang's error;
+  the path doesn't compare processors, and any `arch=` leaves (wider).
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.

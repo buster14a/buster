@@ -76,6 +76,10 @@ static inline bool tape_cc_diagnosed(const TapeCC* cc)
 // A value whose truth clang knows whatever runs: a conditional whose arms are nonzero integer constants, a shift of 0
 // (-Wtautological-constant-compare where it is a truth).
 #define BUSTER_TAPE_LAST_CONSTANT_TRUTH 0x8000u
+// A cast to a wider floating type from a float or a double (#3820): an == of it with a constant of the cast's type is
+// clang's -Wliteral-range where the constant isn't exact in the cast's operand's type (tape_cc_float_cast_compare).
+#define BUSTER_TAPE_LAST_FROM_FLOAT 0x10000u
+#define BUSTER_TAPE_LAST_FROM_DOUBLE 0x20000u
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
@@ -83,7 +87,8 @@ static inline bool tape_cc_diagnosed(const TapeCC* cc)
 
 // What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), the truth.
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
-                                         BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)
+                                         BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
+                                         BUSTER_TAPE_LAST_FROM_DOUBLE)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
@@ -363,10 +368,12 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     else if (to == TAPE_CLASS_PTR && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
     {
         // An integer made a pointer: only a null pointer constant is one (-Wint-conversion). A 0 an operation made, as an
-        // assignment's, an initializer's or a return's shape says (a cast, `1 - 1`), is clang's
-        // -Wnon-literal-null-conversion (#3820; an argument's isn't looked at, nor an enumerator's).
-        reason = v->kind == TAPE_VALUE_IMM && v->imm == 0 ? (shape == 0u ? NULL : "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)")
-                                                           : "an integer made a pointer without a cast (-Wint-conversion)";
+        // assignment's, an initializer's, a return's or an argument's shape says (a cast, `1 - 1`), is clang's
+        // -Wnon-literal-null-conversion, which speaks only where code runs (#3820; an enumerator's isn't looked at; under
+        // -w too, where a statement expression's 0, which is no null pointer constant, is clang's -Wint-conversion error).
+        const bool null = v->kind == TAPE_VALUE_IMM && v->imm == 0;
+        reason = null ? (shape == 0u ? NULL : "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)") : "an integer made a pointer without a cast (-Wint-conversion)";
+        gated = null;
     }
     else if (tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && to != TAPE_CLASS_BOOL && (from == TAPE_CLASS_PTR || from == TAPE_CLASS_ARRAY || from == TAPE_CLASS_FUNCTION))
     {
@@ -622,12 +629,20 @@ static __attribute__((noinline, cold)) void tape_cc_qualifier_check(TapeCC* cc, 
     const bool to_const = tape_cc_const_base(cc, to_type);
     const uint32_t void_pointer = BUSTER_TAPE_T_VOID + 1u;
     bool transparent = false;
+    bool member_const = false;
     for (uint32_t i = 0; i < cc->transparent_count; i += 1)
     {
-        // (A transparent union's parameter, which the first member's type names, takes any member's type.)
-        transparent = transparent || ((cc->transparent_types[i] ^ to_type) & ~BUSTER_TAPE_TYPE_CONST) == 0;
+        // (A transparent union's parameter, which the first member's type names, takes any member's type: a pointer to
+        // const only where a member is one, or clang's error.)
+        const bool union_type = ((cc->transparent_types[i] ^ to_type) & ~BUSTER_TAPE_TYPE_CONST) == 0;
+        const TapeType* const record = cc->types + (cc->transparent_unions[i] >> BUSTER_TAPE_TYPE_SHIFT);
+        for (uint32_t m = 0; union_type && m < record->count; m += 1)
+        {
+            member_const = member_const || tape_cc_const_base(cc, cc->members[record->first + m].type);
+        }
+        transparent = transparent || union_type;
     }
-    bool dropped = false;
+    bool dropped = transparent && from_depth != 0 && from_const && !member_const;
     if (from_depth != 0 && to_depth != 0 && (from_const || to_const) && !transparent)
     {
         if ((to_type & ~BUSTER_TAPE_TYPE_CONST) == void_pointer)
@@ -2149,7 +2164,7 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
         const double constant = tape_imm_double(ca == TAPE_CLASS_F32 ? b->imm : a->imm);
         if ((double)(float)constant != constant)
         {
-            tape_cc_bail(cc, "a float compared with a double constant it can't hold (-Wliteral-range)");
+            tape_cc_bail_warning(cc, "a float compared with a double constant it can't hold (-Wliteral-range)");
         }
     }
     if (ca != cls)
@@ -2276,8 +2291,8 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
 // Multiplication, division, remainder and the shifts, of integers at class `cls`.
 
 // Whether the divisor `b`, a const object at a constant place, is one clang folds to zero (#3820, -Wdivision-by-zero):
-// a static one's bytes (one another module may preempt or a thread's too, an IND that keeps its symbol) are its
-// initializer's, read where they were written; a tentative one's or an undefined one's clang doesn't fold. An automatic
+// a static one's bytes (one another module may preempt too, an IND that keeps its symbol) are its
+// initializer's, read where they were written; a tentative one's, an undefined one's or a weak one's clang doesn't fold. An automatic
 // one's binding says its initializer was the constant 0, an automatic aggregate's that its initializer was constants
 // (wider: any element or member, a const volatile object too). Not through arithmetic, a cast or a unary operator,
 // which clang folds as well (`1 / (k - 5)`).
@@ -2290,7 +2305,7 @@ static __attribute__((noinline, cold)) bool tape_cc_const_zero(const TapeCC* cc,
         const TapeObjSym* const object = cc->compiled->syms + b->sym;
         const uint8_t* const bytes = cc->compiled->sections[object->section].bytes;
         const uint32_t size = tape_class_sizes[cb];
-        if ((object->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && bytes != NULL && b->disp >= 0 && (uint64_t)b->disp + size <= object->size)
+        if ((object->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_WEAK)) == BUSTER_TAPE_SYM_DEFINED && bytes != NULL && b->disp >= 0 && (uint64_t)b->disp + size <= object->size)
         {
             uint64_t value = 0;
             memcpy(&value, bytes + object->value + (uint64_t)b->disp, size);

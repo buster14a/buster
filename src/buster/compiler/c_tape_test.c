@@ -42,6 +42,7 @@ struct TapeTestCase
     int64_t argument;
     int64_t expected;
     const char* source;
+    bool loud;                 // compiled without -w too: no warning the path looks for may take it off the path
 };
 
 static const TapeTestCase tape_test_cases[] = {
@@ -55,6 +56,8 @@ struct TapeTestRefusal
     const char* source;
     const char* reason;        // where set, the path's reason must hold it: the unit leaves for this rule and no other
     bool loud;             // compiled without -w: the unit leaves for a warning that -w would turn off
+    bool pic;              // compiled as position-independent code: an object another module may define is reached
+                           // through the GOT
 };
 
 // A unit whose functions `first` and `second` have the same statements in another order.
@@ -805,6 +808,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a float compared with a double constant it can't hold (-Wliteral-range)",
         .source = "long run(long x)\n{\n    float f = (float)x;\n    return f == 0.1;\n}\n",
         .reason = "-Wliteral-range",
+        .loud = true,
     },
     {
         .name = "an if whose unbraced body's if has an else (-Wdangling-else)",
@@ -1171,6 +1175,121 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a division by an automatic const record's member its initializer left zero (-Wdivision-by-zero)",
         .source = "struct P\n{\n    long a;\n    int m;\n};\nlong run(long x)\n{\n    const struct P lp = { 1 };\n    return x / lp.m;\n}\n",
         .reason = "a division or a remainder by a const object clang folds to zero",
+        .loud = true,
+    },
+    {
+        .name = "a default visibility after a protected one (clang's error)",
+        .source = "long helper(long x) __attribute__((visibility(\"protected\")));\nlong helper(long x) __attribute__((visibility(\"default\")));\nlong helper(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return helper(x);\n}\n",
+        .reason = "a visibility that doesn't match an earlier declaration's",
+    },
+    {
+        .name = "a division by a const object's zero another module may define, reached through the GOT (-Wdivision-by-zero)",
+        .source = "const long kg = 0;\nlong run(long x)\n{\n    return x / kg;\n}\n",
+        .reason = "a division or a remainder by a const object clang folds to zero",
+        .loud = true,
+        .pic = true,
+    },
+    {
+        .name = "a declaration's attribute in a cast's declarator, without -w (-Wignored-attributes)",
+        .source = "long run(long x)\n{\n    void *p = (void *)0;\n    return x + (p != (void *)0 ? ((long (__attribute__((noinline)) *)(long))p)(x) : 0);\n}\n",
+        .reason = "a declaration's attribute in a type name (-Wignored-attributes)",
+        .loud = true,
+    },
+    {
+        .name = "an alignment after a pointer in sizeof's type name, without -w (-Wignored-attributes)",
+        .source = "long run(long x)\n{\n    return x + (long)sizeof(long (* __attribute__((aligned(8))))(long));\n}\n",
+        .reason = "a declaration's attribute in a type name (-Wignored-attributes)",
+        .loud = true,
+    },
+    {
+        .name = "a const pointer for a transparent union's parameter none of whose members is one (clang's error)",
+        .source = "typedef union\n{\n    void *v;\n    int *i;\n} U __attribute__((transparent_union));\nlong take(U u);\nlong run(long x)\n{\n    const int k = 1;\n    return x + (long)sizeof(take(&k));\n}\n",
+        .reason = "a pointer's conversion that drops its pointee's const (-Wincompatible-pointer-types-discards-qualifiers)",
+    },
+    {
+        .name = "a function with a transparent union's parameter declared again with its first member's type (clang's error)",
+        .source = "typedef union\n{\n    int *i;\n    double *d;\n} D __attribute__((transparent_union));\nlong take(D u);\nlong take(int *i);\nlong run(long x)\n{\n    double d = 1.0;\n    return x + (long)sizeof(take(&d));\n}\n",
+        .reason = "a pointer's conversion between types that aren't compatible (-Wincompatible-pointer-types, -Wpointer-sign)",
+    },
+    {
+        .name = "a function declared with a transparent union's first member's type, then with the union (clang's error)",
+        .source = "typedef union\n{\n    int *i;\n    double *d;\n} D __attribute__((transparent_union));\nlong take(int *i);\nlong take(D u);\nlong run(long x)\n{\n    double d = 1.0;\n    return x + (long)sizeof(take(&d));\n}\n",
+        .reason = "a pointer's conversion between types that aren't compatible (-Wincompatible-pointer-types, -Wpointer-sign)",
+    },
+    {
+        .name = "an initializer that overrides part of a record a runtime value initialized (-Winitializer-overrides)",
+        .source = "struct S\n{\n    int x, y;\n};\nstruct P\n{\n    struct S s;\n    int z;\n};\nstruct S make(long x);\nlong run(long x)\n{\n    struct P p = { .s = make(x), .s.x = 1 };\n    return p.s.x + p.s.y;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a table's entries after a designator that goes back, over a designated one (-Winitializer-overrides)",
+        .source = "static const int table[4] = { [2] = 1, [0] = 2, 3, 4 };\nlong run(long x)\n{\n    return x + table[2];\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a union's second member designated after its first (-Winitializer-overrides)",
+        .source = "union U\n{\n    int x;\n    char c;\n};\nlong run(long x)\n{\n    union U u = { .x = (int)x, .c = 2 };\n    return u.x;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a braced list for a record a member of which was designated before (-Winitializer-overrides)",
+        .source = "struct S\n{\n    int x, y;\n};\nstruct P\n{\n    struct S s;\n    int z;\n};\nlong run(long x)\n{\n    struct P p = { .s.y = 3, .s = { (int)x } };\n    return p.s.x + p.s.y;\n}\n",
+        .reason = "a braced initializer that replaces an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a compound literal's member designated twice (-Winitializer-overrides)",
+        .source = "struct S\n{\n    int x, y;\n};\nlong run(long x)\n{\n    struct S *s = &(struct S){ .y = 1, .x = 2, .y = (int)x };\n    return s->x + s->y;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a bit-field designated again after its neighbour (-Winitializer-overrides)",
+        .source = "struct B\n{\n    unsigned a : 4, b : 4, c : 4;\n};\nlong run(long x)\n{\n    struct B b = { .b = 1, .a = 2, .b = (unsigned)x };\n    return b.a + b.b;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "an element of an array a string initialized, designated (-Winitializer-overrides)",
+        .source = "struct T\n{\n    char s[4];\n    int x;\n};\nlong run(long x)\n{\n    struct T t = { .s = \"ab\", .s[3] = (char)x };\n    return t.s[3];\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a 0 an operation made, passed for a pointer parameter (-Wnon-literal-null-conversion)",
+        .source = "long take(long a, const long *p);\nlong run(long x)\n{\n    return x > 100 ? take(x, 1 - 1) : x;\n}\n",
+        .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+    },
+    {
+        .name = "a 0 a cast made, the last argument of nine, passed for a pointer parameter (-Wnon-literal-null-conversion)",
+        .source = "long take(long a, long b, long c, long d, long e, long f, long g, long h, long *p);\nlong run(long x)\n{\n    return x > 100 ? take(x, 0, 0, 0, 0, 0, 0, 0, (long)0) : x;\n}\n",
+        .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+    },
+    {
+        .name = "a float cast to a double, compared with a double constant a float doesn't hold, without -w (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    float f = (float)x;\n    return (double)f == 0.1;\n}\n",
+        .reason = "a cast's floating value compared with a constant its operand's type can't hold (-Wliteral-range)",
+        .loud = true,
+    },
+    {
+        .name = "a double cast to a long double, compared with a constant a double doesn't hold, without -w (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return 0.1L != (long double)d;\n}\n",
+        .reason = "a cast's floating value compared with a constant its operand's type can't hold (-Wliteral-range)",
+        .loud = true,
+    },
+    {
+        .name = "a long double cast through a float, in parentheses, compared with a constant a float doesn't hold, without -w (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    long double l = (long double)x;\n    return ((long double)(float)l) == 0.1L;\n}\n",
+        .reason = "a cast's floating value compared with a constant its operand's type can't hold (-Wliteral-range)",
+        .loud = true,
+    },
+    {
+        .name = "a double compared with a long double constant it doesn't hold (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return d == 0.1L;\n}\n",
+        .reason = "a float or a double compared with a long double constant it can't hold (-Wliteral-range)",
         .loud = true,
     },
     {
@@ -1837,6 +1956,9 @@ static bool tape_test_trigraphs;
 // Whether the compiles are -w's, as they are but for a refusal that says otherwise (TapeTestRefusal.loud).
 static bool tape_test_quiet = true;
 
+// Whether the compiles make position-independent code, as a refusal may ask (TapeTestRefusal.pic).
+static bool tape_test_pic;
+
 // Whether the compiles take no huge pages, as a busy host's do (CDirectRequest.avoid_huge_pages).
 static bool tape_test_avoid_huge_pages;
 
@@ -1846,7 +1968,8 @@ static const char* const* tape_test_directories;
 static uint32_t tape_test_directory_count;
 static const uint8_t* tape_test_directory_system;
 
-// One compile of the source file by the path: no predefined macros, no search directories but a test's, no PIC.
+// One compile of the source file by the path: no predefined macros, no search directories but a test's, no PIC but a
+// refusal's that asks.
 static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
 {
     const CDirectRequest request = {
@@ -1857,7 +1980,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .directory_system = tape_test_directory_system,
         .predefines_text = "",
         .predefines_length = 0,
-        .pic = false,
+        .pic = tape_test_pic,
         .unwind_tables = true,
         .quiet = tape_test_quiet,
         .release = true,
@@ -2981,7 +3104,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         const TapeTestCase* const test = &tape_test_cases[i];
         uint64_t size = 0;
+        tape_test_quiet = !test->loud;
         uint8_t* const object = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_objects(&paths, test->name, &size) : NULL;
+        tape_test_quiet = true;
         const bool passed = object != NULL && tape_test_call(object, size, test->name, test->argument, test->expected);
         free(object);
         ok = ok && passed;
@@ -2993,6 +3118,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         const TapeTestRefusal* const test = &tape_test_refusals[i];
         const char* bail = NULL;
         tape_test_quiet = !test->loud;
+        tape_test_pic = test->pic;
         int status = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
         tape_test_quiet = true;
         if (test->loud && status == 1 && bail != NULL)
@@ -3007,6 +3133,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             }
             (void)unlink(paths.object);
         }
+        tape_test_pic = false;
         const bool passed = status == 1 && bail != NULL && access(paths.object, F_OK) != 0 && (test->reason == NULL || strstr(bail, test->reason) != NULL);
         if (!passed)
         {

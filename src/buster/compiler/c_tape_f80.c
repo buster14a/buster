@@ -430,6 +430,19 @@ static __attribute__((noinline)) void tape_cc_binary_f80(TapeCC* cc, uint32_t to
     const uint32_t operands = BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80);
     const bool compare = token >= TAPE_LT && token <= TAPE_NE;
     const bool arithmetic = token == TAPE_PLUS || token == TAPE_MINUS || token == TAPE_STAR || token == TAPE_SLASH;
+    // A float or a double compared for equality with a long double constant it can't hold exactly: always false (always
+    // true for !=), clang's -Wliteral-range, as tape_cc_binary_float's for a float and a double (#3820).
+    const bool a_narrow = ca == TAPE_CLASS_F32 || ca == TAPE_CLASS_F64;
+    const bool b_narrow = cb == TAPE_CLASS_F32 || cb == TAPE_CLASS_F64;
+    if ((token == TAPE_EQ || token == TAPE_NE) && ((a_narrow && cb == TAPE_CLASS_F80 && b->kind == TAPE_VALUE_IMM) || (b_narrow && ca == TAPE_CLASS_F80 && a->kind == TAPE_VALUE_IMM)))
+    {
+        const long double constant = a_narrow ? tape_cc_imm_long_double(cc, b, cb) : tape_cc_imm_long_double(cc, a, ca);
+        const uint32_t narrow = a_narrow ? ca : cb;
+        if ((narrow == TAPE_CLASS_F32 ? (long double)(float)constant : (long double)(double)constant) != constant)
+        {
+            tape_cc_bail_warning(cc, "a float or a double compared with a long double constant it can't hold (-Wliteral-range)");
+        }
+    }
     if (!tape_class_in(ca, operands) || !tape_class_in(cb, operands))
     {
         tape_cc_bail(cc, "an operator on a long double and a value that isn't arithmetic");

@@ -37,6 +37,8 @@
 #define BUSTER_TAPE_OP_HIGH_ARM 0x80u  // a conditional's constant first arm whose upper 32 bits aren't zero (a negative one)
 #define BUSTER_TAPE_OP_COMMA 0x01u     // a parenthesis's frame or an expression's bottom: a comma operator at its level (#3820)
 #define BUSTER_TAPE_OP_MACRO 0x02u     // a parenthesis's frame: a macro's body wrote it (#3820)
+// A call's frame: its arguments that are a 0 an operation made, a bit for each of the first seven and one for the rest
+// (tape_expr_comma, #3820).
 #define BUSTER_TAPE_OP_DECLARATION 0x01u // an assignment's frame: a statement expression's declaration initializes its
                                          // object, which isn't an effect where nothing is evaluated (#3820)
 #define BUSTER_TAPE_GENERIC_TYPES 64u   // a _Generic's associations' types the path compares with each other (#3820)
@@ -529,6 +531,10 @@ static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 
 #define BUSTER_TAPE_CALL_ARGS 64u
 
+// An argument's bit among its call's made zeros (TapeOp.flags, tape_cc_call): the first seven's own, the eighth the
+// rest's. Without a branch, which the compile's count would count at every argument (tools/ci/compile-count.sh).
+#define BUSTER_TAPE_ARGUMENT_BIT(i) ((i) - (((i) - 7u) & (0u - (uint32_t)((i) > 7u))))
+
 typedef enum TapeArgWhere
 {
     TAPE_ARG_GP,               // a general register
@@ -953,6 +959,34 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
     return calls;
 }
 
+// A call of a function whose transparent union's parameter another declaration made its first member's type
+// (BUSTER_TAPE_CALL_PLAIN): each pointer argument for such a parameter is asked as for a plain pointer's, the other
+// members' types clang's -Wincompatible-pointer-types (#3820).
+static __attribute__((noinline, cold)) void tape_cc_plain_check(TapeCC* cc, const TapeValue* callee, const TapeValue* args, uint32_t argc)
+{
+    if ((callee->type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_class(cc, callee->type) == TAPE_CLASS_FUNCTION)
+    {
+        const TapeType* const function = cc->types + (callee->type >> BUSTER_TAPE_TYPE_SHIFT);
+        const uint32_t* const params = cc->params + function->first;
+        const uint32_t transparent_count = cc->transparent_count;
+        for (uint32_t i = 0; i < argc && i < function->count && cc->bail == NULL; i += 1)
+        {
+            bool transparent = false;
+            for (uint32_t t = 0; t < transparent_count; t += 1)
+            {
+                transparent = transparent || ((cc->transparent_types[t] ^ params[i]) & ~BUSTER_TAPE_TYPE_CONST) == 0;
+            }
+            const uint32_t from = tape_cc_class(cc, args[i].type);
+            if (transparent && BUSTER_TAPE_POINTERS_DIFFER(args[i].type, params[i], from))
+            {
+                cc->transparent_count = 0;
+                tape_cc_qualifier_check(cc, args + i, params[i]);
+                cc->transparent_count = transparent_count;
+            }
+        }
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
 {
     TapeOp* const op = cc->otop;
@@ -972,12 +1006,24 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     }
     _Static_assert(BUSTER_TAPE_CALL_PURE == BUSTER_TAPE_LAST_EFFECT && BUSTER_TAPE_CALL_NORETURN == BUSTER_TAPE_LAST_NORETURN &&
                    BUSTER_TAPE_CALL_MUST_USE == BUSTER_TAPE_LAST_MUST_USE, "a call's marks are its shape's bits, a pure one's the effect's");
-    cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const args = callee + 1;
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
-    if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS)) != 0, 0))
+    // The arguments that are a 0 an operation made (`1 - 1`, a cast's): for a pointer's parameter, clang's
+    // -Wnon-literal-null-conversion. The commas marked the others; the last one's shape is the current one (#3820; past
+    // the seventh, any one's mark is every constant 0's: wider).
+    const uint32_t last_slot = BUSTER_TAPE_ARGUMENT_BIT(argc - 1u);
+    const uint32_t made_zeros = op->flags | (((uint32_t)(argc != 0) & (uint32_t)(cc->vtop->kind == TAPE_VALUE_IMM) & (uint32_t)(cc->vtop->imm == 0) & (uint32_t)(cc->last != 0)) << last_slot);
+    cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
+    if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS | BUSTER_TAPE_CALL_PLAIN)) != 0, 0))
     {
-        tape_cc_format_check(cc, callee->sym, args, argc);
+        if ((calls & BUSTER_TAPE_CALL_PLAIN) != 0)
+        {
+            tape_cc_plain_check(cc, callee, args, argc);
+        }
+        if ((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS)) != 0)
+        {
+            tape_cc_format_check(cc, callee->sym, args, argc);
+        }
     }
     tape_cc_dead_check(cc);
     if (cc->vtop->kind == TAPE_VALUE_FLAGS)
@@ -1056,9 +1102,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             const uint32_t to = i < param_count ? tape_cc_class(cc, params[i]) : tape_class_promote(from);
             if (i < param_count && BUSTER_TAPE_TYPES_DIFFER(v->type, params[i]))
             {
-                if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+                const uint32_t shape = ((made_zeros >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * BUSTER_TAPE_LAST_CAST;
+                if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape))
                 {
-                    tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
+                    tape_cc_conversion_check(cc, v, params[i], shape, BUSTER_TAPE_GATE_EVALUATED);
                 }
                 if (BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
                 {
@@ -1182,9 +1229,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         uint32_t to = tape_cc_class(cc, to_type);
         if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_TYPES_DIFFER(v->type, params[i]))
         {
-            if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+            const uint32_t shape = ((made_zeros >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * BUSTER_TAPE_LAST_CAST;
+            if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape))
             {
-                tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
+                tape_cc_conversion_check(cc, v, to_type, shape, BUSTER_TAPE_GATE_EVALUATED);
             }
             // (Against the parameter's own type: a transparent union's takes any of its members' types.)
             if (BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
@@ -2717,6 +2765,24 @@ static __attribute__((noinline, cold)) void tape_cc_logical_constant_check(TapeC
     }
 }
 
+// An == or != of `cast`, whose shape `shape` says it is a cast's from a float or a double to a wider floating type, with a
+// constant `other` of the cast's type: clang compares the constant with the cast's operand's type, and one it doesn't
+// hold exactly makes the comparison always false or always true (-Wliteral-range, #3820). (Wider: a constant that is no
+// literal, `-0.1` or `0.1 * 2`, which clang doesn't look at.)
+static __attribute__((noinline, cold)) void tape_cc_float_cast_compare(TapeCC* cc, const TapeValue* cast, const TapeValue* other, uint32_t shape)
+{
+    const uint32_t cls = tape_cc_class(cc, cast->type);
+    if ((shape & (BUSTER_TAPE_LAST_FROM_FLOAT | BUSTER_TAPE_LAST_FROM_DOUBLE)) != 0 && other->kind == TAPE_VALUE_IMM && tape_cc_class(cc, other->type) == cls)
+    {
+        const long double constant = tape_cc_imm_long_double(cc, other, cls);
+        const bool exact = (shape & BUSTER_TAPE_LAST_FROM_FLOAT) != 0 ? (long double)(float)constant == constant : (long double)(double)constant == constant;
+        if (!exact)
+        {
+            tape_cc_bail_warning(cc, "a cast's floating value compared with a constant its operand's type can't hold (-Wliteral-range)");
+        }
+    }
+}
+
 // A comparison's or a shift's operands, the top two values, not yet decayed (#3820): an object compared with itself, and a
 // shift of the constant 0. Only those operators come here, by one bit of a table (tape_cc_reduce); a comparison with a
 // constant is looked at in tape_cc_binary's path for it. What this returns is the result's shape beside its
@@ -2739,6 +2805,11 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
     {
         // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
         tape_cc_bail_warning(cc, "a comparison of an object with itself (-Wtautological-compare)");
+    }
+    if (__builtin_expect(((left | right) & (BUSTER_TAPE_LAST_FROM_FLOAT | BUSTER_TAPE_LAST_FROM_DOUBLE)) != 0, 0) && (token == TAPE_EQ || token == TAPE_NE))
+    {
+        tape_cc_float_cast_compare(cc, a, b, left);
+        tape_cc_float_cast_compare(cc, b, a, right);
     }
     return shape | (token == TAPE_EQ ? tape_cc_eq_object(cc, left) : 0u);
 }
@@ -2919,7 +2990,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     // `(int)i = 1`, #3820): marked without a branch.
                     v->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
                 }
-                cc->last = BUSTER_TAPE_LAST_CAST;
+                // (A float's or a double's value made a wider floating type's: the shape says which, #3820.)
+                const uint32_t wider = (uint32_t)(to == TAPE_CLASS_F64) | (uint32_t)(to == TAPE_CLASS_F80);
+                cc->last = BUSTER_TAPE_LAST_CAST | ((uint32_t)(from == TAPE_CLASS_F32) & wider) * BUSTER_TAPE_LAST_FROM_FLOAT |
+                           ((uint32_t)(from == TAPE_CLASS_F64) & (uint32_t)(to == TAPE_CLASS_F80)) * BUSTER_TAPE_LAST_FROM_DOUBLE;
             }
             break;
         }
@@ -3311,7 +3385,11 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     const uint32_t kind = cc->otop->kind;
     if (kind == TAPE_OP_CALL)
     {
-        // The next argument starts without an operation of its own (#3820).
+        // An argument that is a 0 an operation made (#3820, tape_cc_call): the call's flags keep it, a bit for each of the
+        // first seven and one for the rest. The next argument starts without an operation of its own.
+        const uint32_t argument = (uint32_t)(cc->vtop - cc->values) - cc->otop->a - 1u;
+        const uint32_t slot = BUSTER_TAPE_ARGUMENT_BIT(argument);
+        cc->otop->flags |= (uint8_t)(((uint32_t)(cc->vtop->kind == TAPE_VALUE_IMM) & (uint32_t)(cc->vtop->imm == 0) & (uint32_t)(cc->last != 0)) << slot);
         cc->last = 0;
         // The argument's condition can't wait under the next one's code.
         if (cc->vtop->kind == TAPE_VALUE_FLAGS)
@@ -3702,9 +3780,10 @@ static __attribute__((noinline, cold)) void tape_cc_type_name_defining(TapeCC* c
     }
 }
 
-// The attribute lists among a type name's specifiers, the window's tokens from `start` to the current one (#3820): one
-// but a type's (tape_attribute_of_types) is clang's -Wignored-attributes there, a warning -w turns off. (Where the
-// window moved on, they aren't looked at; nor an attribute inside the declarator, `int (__attribute__((x)) *)`.)
+// The attribute lists among a type name's specifiers or in its declarator (`int (__attribute__((x)) *)(void)`), the
+// window's tokens from `start` to the current one (#3820): one but a type's (tape_attribute_of_types) is clang's
+// -Wignored-attributes there, a warning -w turns off. (Where the window moved on, they aren't looked at. A declarator's
+// parameters' are looked at with its own: wider.)
 static __attribute__((noinline, cold)) void tape_cc_type_name_attributes(TapeCC* cc, uint32_t start)
 {
     const uint8_t* const kinds = cc->kinds;
@@ -3761,10 +3840,15 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
         }
     }
     TapeDeclarator declarator;
+    const uint32_t declarator_start = cc->pos;
     tape_cc_declarator(cc, spec.type, &declarator);
     if (declarator.name != 0)
     {
         tape_cc_bail(cc, "a name inside a type name");
+    }
+    if (__builtin_expect((declarator.attributes.flags & BUSTER_TAPE_ATTR_LISTED) != 0, 0))
+    {
+        tape_cc_type_name_attributes(cc, declarator_start);
     }
 #if BUSTER_TAPE_DWARF
     cc->dwarf->type_name_dtype = declarator.dtype;

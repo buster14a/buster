@@ -1110,6 +1110,14 @@ static __attribute__((noinline, cold)) void tape_cc_static_label_check(TapeCC* c
 }
 
 // Zero or more `__attribute__((...))` lists and asm labels at the current token.
+// Whether the string at `at` names a processor, as a target attribute's `arch=` does (#3820).
+static __attribute__((noinline, cold)) bool tape_cc_target_arch(const TapeCC* cc, uint32_t at)
+{
+    const TapeString* const string = cc->tape->strings + cc->data[at];
+    const char* const text = (const char*)cc->tape->string_bytes + string->offset;
+    return memmem(text, string->length, "arch=", 5) != NULL;
+}
+
 static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttributes* attributes)
 {
     bool more = true;
@@ -1296,6 +1304,14 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         {
                             // target("default") makes the function multiversioned: the full pipeline's (#3820).
                             tape_cc_bail(cc, "a multiversioned function (target(\"default\"))");
+                            listing = false;
+                        }
+                        else if (action == TAPE_ATTRIBUTE_TARGET && arguments && tape_cc_peek(cc, 1) == TAPE_STRING && tape_cc_target_arch(cc, cc->pos + 1u))
+                        {
+                            // target("arch=..."): an always_inline function's call is clang's error where the caller's
+                            // features aren't that processor's every one, which the path doesn't compare (#3820; wider:
+                            // any such function).
+                            tape_cc_bail(cc, "a target attribute naming a processor");
                             listing = false;
                         }
                         else if (arguments)
