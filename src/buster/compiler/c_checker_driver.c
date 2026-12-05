@@ -2232,7 +2232,8 @@ static bool check_driver_initializer_warning_events(const Parser* parser, Prepro
             const CheckWarningEvents one = { .events = event, .count = 1, .notes = view->notes, .note_count = view->note_count };
             const PPDiagnosticRecord* previous = pp->diagnostic_last;
             valid = check_driver_warning_events(parser, pp, input, types, &one, repair, scratch);
-            if (event->kind == CHECK_WARNING_EVENT_INITIALIZER_OVERRIDES || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES)
+            if (event->kind == CHECK_WARNING_EVENT_INITIALIZER_OVERRIDES || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES ||
+                event->kind == CHECK_WARNING_EVENT_COMPLEX_COMPONENT_INIT)
             {
                 check_driver_initializer_order(parser, pp, previous, event->token);
             }

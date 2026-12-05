@@ -913,7 +913,7 @@ static __attribute__((noinline)) IrInterpreterAbiLong ir_interpreter_abi_long(do
 // returned in rax and rdx, a double and an int in xmm0 and rdi returned in xmm0 and rax, three floats in xmm0 and xmm1, 32
 // bytes on the stack returned through a hidden pointer, 3 bytes in rdi beside 32 on the stack, and a long double struct
 // returned in st0. Then what the bridge can't place: a register no argument goes in, a stack aligned past 16, a result in
-// st1, a struct of 16 bytes in one vector register.
+// st1, a 32-byte payload in one vector register.
 static void ir_interpreter_test_native_records(IrInterpreterTestTally* tally, Arena* memory, Arena* execution)
 {
     const uint64_t mark = memory->length;
@@ -1050,9 +1050,9 @@ static void ir_interpreter_test_native_records(IrInterpreterTestTally* tally, Ar
         caller.abi_calls[5].call.result.registers[1] = BUSTER_ABI_REGISTER_X87 + 1;
         ir_interpreter_test_run(tally, &program, 50, 0, 0, 0, execution, INTERPRETER_NATIVE, (InterpreterValue){ 0 }, "a result in st1");
         caller.abi_calls[5].call.result.registers[1] = BUSTER_IR_INTERPRETER_ABI_NONE;
-        caller.passed[2].location.registers[1] = BUSTER_IR_INTERPRETER_ABI_NONE;
-        ir_interpreter_test_run(tally, &program, 50, 0, 0, 0, execution, INTERPRETER_NATIVE, (InterpreterValue){ 0 }, "16 bytes in one vector register, its upper half unplaced");
-        caller.passed[2].location.registers[1] = BUSTER_ABI_RDI;
+        caller.passed[7].location = ir_interpreter_abi_registers(BUSTER_IR_INTERPRETER_ABI_XMM(0), BUSTER_IR_INTERPRETER_ABI_NONE);
+        ir_interpreter_test_run(tally, &program, 50, 0, 0, 0, execution, INTERPRETER_NATIVE, (InterpreterValue){ 0 }, "a 32-byte vector-register payload exceeds the bridge's xmm width");
+        caller.passed[7].location = places[7].location;
         memset(bytes, 0, sizeof(bytes));
         ir_interpreter_test_run(tally, &program, 50, 0, 0, 0, execution, INTERPRETER_OK, (InterpreterValue){ .low = (uint64_t)tiny_result }, "the natives run again after their refusals");
         ir_interpreter_test_expect(tally, memcmp(bytes, expected, sizeof(bytes)) == 0, "the same bytes again");

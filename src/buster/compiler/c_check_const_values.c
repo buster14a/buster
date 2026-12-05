@@ -604,30 +604,14 @@ static bool check_const_zero(const TypeTable* types, TypeId type, CheckValue* va
     return constant != CHECK_CONSTANT_NONE;
 }
 
-// Last overlapping write wins. A partial write blocks older evidence unless that write itself proves the
-// complete requested value. bit_width zero requests the full scalar storage; otherwise it names a bit-field.
-static bool check_const_load(const TypeTable* types, const CheckConstValues* view, uint32_t object, int64_t byte_offset,
-                              uint32_t subbyte_bit_offset, uint32_t bit_width, TypeId type, uint32_t source_position, CheckValue* value_out)
+// Last overlapping write wins. The caller has proved that the requested bits belong to a readable subobject.
+static bool check_const_read(const TypeTable* types, const CheckConstValues* owner, const CheckConstObject* receipt,
+                             uint64_t begin, uint64_t width, uint32_t bit_width, TypeId plain, CheckValue* value_out)
 {
-    const CheckConstValues* owner = NULL;
-    const CheckConstObject* receipt = check_const_find(view, object, source_position, &owner);
-    const TypeId plain = check_const_plain(types, type);
-    const uint64_t size = plain != 0 ? type_size(types, plain) : 0;
-    const uint64_t width = bit_width != 0 ? bit_width : size <= UINT64_MAX / 8 ? size * 8 : 0;
-    bool valid = receipt != NULL && owner != NULL && value_out != NULL && plain != 0 && check_const_eligible(types, receipt->type) &&
-                 (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) == 0 && byte_offset >= 0 && (uint64_t)byte_offset <= UINT64_MAX / 8 &&
-                 subbyte_bit_offset < 8 && width != 0 && receipt->byte_size <= UINT64_MAX / 8 &&
-                 receipt->part_first <= owner->part_count && receipt->part_count <= owner->part_count - receipt->part_first &&
-                 (receipt->part_count == 0 || owner->parts != NULL);
-    uint64_t begin = valid ? (uint64_t)byte_offset * 8 : 0;
-    valid = valid && subbyte_bit_offset <= UINT64_MAX - begin;
-    begin += valid ? subbyte_bit_offset : 0;
-    valid = valid && begin <= receipt->byte_size * 8 && width <= receipt->byte_size * 8 - begin;
-    valid = valid && check_const_subobject(types, owner, receipt, begin, width, bit_width, plain);
     CheckValue value = { 0 };
     bool result = false;
     bool decided = false;
-    for (uint32_t remaining = valid ? receipt->part_count : 0; remaining != 0 && !decided;)
+    for (uint32_t remaining = receipt->part_count; remaining != 0 && !decided;)
     {
         const CheckConstPart* part = owner->parts + receipt->part_first + --remaining;
         const bool bounded = part->bit_offset <= receipt->byte_size * 8 && part->bit_count <= receipt->byte_size * 8 - part->bit_offset;
@@ -701,6 +685,47 @@ static bool check_const_load(const TypeTable* types, const CheckConstValues* vie
         else if (!bounded)
         {
             decided = true;
+        }
+    }
+    if (result)
+    {
+        *value_out = value;
+    }
+    return result;
+}
+
+// bit_width zero requests the full scalar storage; otherwise it names a bit-field.
+static bool check_const_load(const TypeTable* types, const CheckConstValues* view, uint32_t object, int64_t byte_offset,
+                             uint32_t subbyte_bit_offset, uint32_t bit_width, TypeId type, uint32_t source_position, CheckValue* value_out)
+{
+    const CheckConstValues* owner = NULL;
+    const CheckConstObject* receipt = check_const_find(view, object, source_position, &owner);
+    const TypeId plain = check_const_plain(types, type);
+    const uint64_t size = plain != 0 ? type_size(types, plain) : 0;
+    const uint64_t width = bit_width != 0 ? bit_width : size <= UINT64_MAX / 8 ? size * 8 : 0;
+    bool valid = receipt != NULL && owner != NULL && value_out != NULL && plain != 0 && check_const_eligible(types, receipt->type) &&
+                 (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) == 0 && byte_offset >= 0 && (uint64_t)byte_offset <= UINT64_MAX / 8 &&
+                 subbyte_bit_offset < 8 && width != 0 && receipt->byte_size <= UINT64_MAX / 8 &&
+                 receipt->part_first <= owner->part_count && receipt->part_count <= owner->part_count - receipt->part_first &&
+                 (receipt->part_count == 0 || owner->parts != NULL);
+    uint64_t begin = valid ? (uint64_t)byte_offset * 8 : 0;
+    valid = valid && subbyte_bit_offset <= UINT64_MAX - begin;
+    begin += valid ? subbyte_bit_offset : 0;
+    valid = valid && begin <= receipt->byte_size * 8 && width <= receipt->byte_size * 8 - begin;
+    valid = valid && check_const_subobject(types, owner, receipt, begin, width, bit_width, plain);
+    CheckValue value = { 0 };
+    bool result = valid && check_const_read(types, owner, receipt, begin, width, bit_width, plain, &value);
+    if (valid && !result && bit_width == 0 && type_kind(types, plain) == BUSTER_TYPE_KIND_COMPLEX)
+    {
+        // A component list records two scalar writes within the already validated complex subobject.
+        const TypeId element = type_element(types, plain);
+        const uint64_t part = width / 2;
+        CheckValue imaginary = { 0 };
+        if (check_const_read(types, owner, receipt, begin, part, 0, element, &value) &&
+            check_const_read(types, owner, receipt, begin + part, part, 0, element, &imaginary))
+        {
+            check_complex_pack(types, &value, &imaginary, plain, UINT32_MAX);
+            result = value.constant_kind == CHECK_CONSTANT_COMPLEX;
         }
     }
     if (result)

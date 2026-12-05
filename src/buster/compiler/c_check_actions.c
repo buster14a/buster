@@ -567,6 +567,7 @@ static const uint64_t* check_wide_limbs(const CheckValue* value, uint32_t count)
 static bool check_complex_wide_element(const TypeTable* table, TypeId element, uint32_t* width, bool* sign);
 static bool check_complex_wide_truth(const CheckValue* value, uint32_t width, bool* truth);
 static void check_complex_wide_publish(CheckValue* value, uint64_t* const parts[2]);
+static void check_complex_pack(const TypeTable* table, CheckValue* value, const CheckValue* imaginary, TypeId destination, uint32_t node);
 
 static bool check_action_is_integer(const TypeTable* table, TypeId type)
 {

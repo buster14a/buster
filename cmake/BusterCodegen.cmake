@@ -372,7 +372,7 @@ function(buster_codegen_unit name)
     foreach(part RANGE ${BUSTER_CODEGEN_PARTITIONS})
         set(object "${directory}/part${part}.o")
         add_custom_command(OUTPUT "${object}"
-            COMMAND "${CMAKE_C_COMPILER}" -x ir ${clang_timing_flags} ${buster_sysroot_flags} ${buster_host_flags} ${debug} ${buster_release_line_tables} -fno-stack-protector
+            COMMAND ${BUSTER_CI_OBJECT_LAUNCHER} "${CMAKE_C_COMPILER}" -x ir ${clang_timing_flags} ${buster_sysroot_flags} ${buster_host_flags} ${debug} ${buster_release_line_tables} -fno-stack-protector
                 ${buster_sanitizer_flags} ${optimization} -Wall -Werror -Xclang -disable-llvm-passes -Wno-unused-command-line-argument
                 -c "${directory}/part${part}.bc" -o "${object}"
             DEPENDS "${directory}/part${part}.bc"

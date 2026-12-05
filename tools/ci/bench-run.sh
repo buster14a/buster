@@ -146,6 +146,9 @@ test -r /var/lib/buster-9700x/owner
 cat /var/lib/buster-9700x/owner > "$output/lock-owner.txt"
 
 export BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_ORACLE_CACHE=check
+# The supervisor can reap Buster's orphaned exit helper and treat its intentional SIGKILL as a block failure.
+# As in native bundle qualification, keep teardown in each measured process so it cannot overlap the next sample.
+export BUSTER_EXIT_HELPER=0
 export BUSTER_CI_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci"
 export GITHUB_ENV="$work/setup.env" GITHUB_PATH="$work/setup.path" GITHUB_OUTPUT="$work/build.outputs"
 : > "$GITHUB_ENV"
@@ -215,6 +218,7 @@ fi
     printf 'head_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$work/head" config-id "$head")"
     printf 'base_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$work/head" config-id "$base")"
     printf 'collector\t%s\nrecipe\t%s\ncorpus\t%s\n' "$base" "$recipe" "$corpus"
+    printf 'exit_helper\t%s\n' "$BUSTER_EXIT_HELPER"
 } > "$output/receipts.tsv"
 
 export BUSTER_CORPUS="$work/corpus"
