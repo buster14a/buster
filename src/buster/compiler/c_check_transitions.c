@@ -180,7 +180,8 @@ struct CheckTransitionBatch
 _Static_assert(sizeof(CheckOp) == sizeof(uint32_t), "the static words' vector path loads 16 operators at a time");
 
 // The static words of the 16 (or `valid`'s) nodes from `node` (check_transition_statics). The table memoizes every
-// ordinary action, POSITIVE to SELECT, REAL and IMAGINARY, which the node's own operands and arguments decide. VALUE
+// ordinary action, POSITIVE to SELECT, REAL and IMAGINARY, which the node's own operands and arguments decide (not an
+// alignof of a member access, which its field decides). VALUE
 // completes as a leaf; the builtins, varargs, the variable-length arrays' operators and a statement expression's value
 // keep their own records or effects.
 static inline __attribute__((always_inline)) void check_transition_statics_step(const CheckGraph* graph, const CheckStream* stream, uint32_t* statics, uint32_t node,
@@ -198,6 +199,12 @@ static inline __attribute__((always_inline)) void check_transition_statics_step(
     const __m512i member = _mm512_maskz_loadu_epi32(call, graph->members + node);
     eligible &= (__mmask16)~(_mm512_test_epi32_mask(member, _mm512_set1_epi32((int)BUSTER_CHECK_LIBRARY_CALL)) |
                              _mm512_cmpgt_epu32_mask(arguments, _mm512_set1_epi32(BUSTER_CHECK_TRANSITION_ARGUMENTS)));
+    // An alignof of a member access, whose answer is its field's, not its operand class's (check_graph_alignof_access).
+    for (uint32_t lanes = (uint32_t)_mm512_mask_cmpeq_epi32_mask(eligible, op, _mm512_set1_epi32(CHECK_OP_ALIGNOF)); lanes != 0; lanes &= lanes - 1)
+    {
+        const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
+        eligible &= check_graph_alignof_access(graph, node + lane) != BUSTER_CHECK_NONE ? (__mmask16)~(1u << lane) : (__mmask16)0xffff;
+    }
     const uint32_t system_count = graph->system_tokens != NULL ? graph->system_token_count : 0;
     __mmask16 system = 0;
     if (graph->tokens != NULL && system_count != 0)
