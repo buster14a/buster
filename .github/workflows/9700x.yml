@@ -10,7 +10,7 @@ env:
   GATE_RUN: '47517611864'
   GATE_HEAD: ad001bd16cfff0976cab4606b27a4a2a14103324
   PILOT_HEAD: fde23e8499a2380dad4c977232e5ed3e1a4440ab
-  INSTALLER_HEAD: 62bf6f3087b6329ca760eb0e28c1e5d048e6f04a
+  INSTALLER_HEAD: 7b567c5e0715c90771ffef581ce950c12b2d1e36
 
 jobs:
   qualified:
@@ -48,7 +48,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15935484284" | jq -e --arg sha "$PILOT_HEAD" --arg run "$PILOT_RUN" '
             .name == ("zen5-bundle-" + $run + "-1") and .expired == false and .workflow_run.head_sha == $sha and
             (.workflow_run.id | tostring) == $run and .digest == "sha256:3efe6d82a097a49e4a3b6d1c484e1c03dfff1aa092b7b2c81e77572786a32101"'
-      - name: Measure exactly how much runner space the verified archive needs
+      - name: Measure the download's space requirement from the verified archive
         id: staging
         env:
           GH_TOKEN: ${{ github.token }}
@@ -60,8 +60,8 @@ jobs:
           size=$(stat -c %s -- "$archive")
           raw=$(LC_ALL=C zstd -lv -- "$archive" | sed -nE 's/^Decompressed Size: .* \(([0-9]+) B\)$/\1/p')
           [[ "$raw" =~ ^[1-9][0-9]{0,13}$ ]]
-          minimum=$((size + raw + 256 * 1024 * 1024))
-          printf 'Compressed bundle %s bytes, uncompressed tar %s bytes, Benchpress staging threshold %s bytes\n' "$size" "$raw" "$minimum"
+          minimum=$((2 * size + 256 * 1024 * 1024))
+          printf 'Compressed bundle %s bytes, uncompressed tar %s bytes, Benchpress download threshold %s bytes\n' "$size" "$raw" "$minimum"
           printf 'bytes=%s\n' "$minimum" >> "$GITHUB_OUTPUT"
 
   benchmark-prepare:
@@ -75,7 +75,7 @@ jobs:
       run:
         shell: bash
     env:
-      BUSTER_CAMPAIGN_REQUEST: '2035-hook-pilot-bundle-streamed'
+      BUSTER_CAMPAIGN_REQUEST: '2035-hook-pilot-bundle-runtime-staging'
       BUSTER_CAMPAIGN_PURPOSE: full
       BUSTER_CAMPAIGN_NATIVE_MODE: full
       BUSTER_CAMPAIGN_BUNDLE: 'yes'
@@ -95,37 +95,14 @@ jobs:
           grep -m1 '^model name[[:space:]]*:' /proc/cpuinfo
           grep -Eq '^model name[[:space:]]*:[[:space:]]*AMD Ryzen 7 9700X([[:space:]]|$)' /proc/cpuinfo
 
-      - name: Select a private staging directory with enough capacity
+      - name: Check Benchpress runner capacity before checkout or download
         env:
           REQUIRED_BYTES: ${{ needs.qualified.outputs.staging_bytes }}
         run: |
-          available_bytes() { df -B1 --output=avail -- "$1" | awk 'NR == 2 { print $1 }'; }
-          available=$(available_bytes "$RUNNER_TEMP")
+          available=$(df -B1 --output=avail -- "$RUNNER_TEMP" | awk 'NR == 2 { print $1 }')
           [[ "$available" =~ ^[0-9]+$ && "$REQUIRED_BYTES" =~ ^[1-9][0-9]{0,13}$ ]]
-          printf 'Benchpress runner volume has %s free bytes. Streamed staging needs %s bytes.\n' "$available" "$REQUIRED_BYTES"
-          staging=$RUNNER_TEMP
-          if (( available < REQUIRED_BYTES )); then
-              memory=$(awk '/^MemAvailable:/ { printf "%.0f\n", $2 * 1024 }' /proc/meminfo)
-              [[ "$memory" =~ ^[0-9]+$ ]]
-              staging=''
-              for location in /tmp /dev/shm; do
-                  read -r filesystem options < <(findmnt -rn -o FSTYPE,OPTIONS --target "$location")
-                  available=$(available_bytes "$location")
-                  printf 'Alternate staging %s: %s bytes free, %s bytes of available memory, filesystem %s\n' "$location" "$available" "$memory" "$filesystem"
-                  if [[ "$filesystem" == tmpfs && ",$options," != *,noexec,* && "$available" =~ ^[0-9]+$ ]] &&
-                      (( available >= REQUIRED_BYTES && memory >= REQUIRED_BYTES + 4 * 1024 * 1024 * 1024 )); then
-                      staging=$location
-                      break
-                  fi
-              done
-              if [ -z "$staging" ]; then
-                  echo 'No staging filesystem has enough capacity to replay this bundle safely.' >&2
-                  exit 1
-              fi
-          fi
-          directory=$(mktemp -d "$staging/buster-2035-replay.XXXXXXXX")
-          printf 'Using job-owned staging on %s\n' "$staging"
-          printf 'ZEN5_REPLAY_STAGING=%s\n' "$directory" >> "$GITHUB_ENV"
+          printf 'Benchpress runner volume has %s free bytes. Download staging needs %s bytes.\n' "$available" "$REQUIRED_BYTES"
+          (( available >= REQUIRED_BYTES ))
 
       - name: Record the host identity
         id: host
@@ -272,8 +249,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          env GITHUB_RUN_ID="$PILOT_RUN" GITHUB_SHA="$PILOT_HEAD" RUNNER_TEMP="$ZEN5_REPLAY_STAGING" \
-            bash tools/ci/zen5-bundle.sh download "zen5-bundle-$PILOT_RUN-1" "$ZEN5_REPLAY_STAGING/download"
+          env GITHUB_RUN_ID="$PILOT_RUN" GITHUB_SHA="$PILOT_HEAD" \
+            bash tools/ci/zen5-bundle.sh download "zen5-bundle-$PILOT_RUN-1" "$RUNNER_TEMP/zen5-download"
 
       - name: Verify the bundle before executing any of its programs
         env:
@@ -285,9 +262,8 @@ jobs:
         run: |
           env GITHUB_RUN_ID="$PILOT_RUN" GITHUB_SHA="$PILOT_HEAD" \
             bash tools/ci/zen5-bundle.sh install-runtime \
-              "$ZEN5_REPLAY_STAGING/download" "$DIGEST" "$IDENTITY_DIGEST" "$ZEN5_REPLAY_STAGING/installed" \
+              "$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/zen5-installed" \
               "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime"
-          rm -rf -- "$ZEN5_REPLAY_STAGING"
 
       - name: Require the complete native vector feature set
         shell: bash tools/ci/campaign-step.sh {0}
@@ -348,6 +324,5 @@ jobs:
 
       - name: Remove this job's installed measurement bundle
         if: always()
-        run: |
-          if [ -n "${ZEN5_REPLAY_STAGING:-}" ]; then rm -rf -- "$ZEN5_REPLAY_STAGING"; fi
+        run: rm -rf -- "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-download"
 
