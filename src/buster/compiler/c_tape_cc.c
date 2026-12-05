@@ -1618,6 +1618,21 @@ static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeC
     }
 }
 
+// The unit's end: a tentative definition of an array without its size that no later declaration completed is clang's
+// -Wtentative-definition-array (it assumes one element).
+static __attribute__((noinline, cold)) void tape_cc_incomplete_tentatives_end(TapeCC* cc)
+{
+    const TapeCompiled* const compiled = cc->compiled;
+    for (uint32_t i = 1; i < compiled->sym_count; i += 1)
+    {
+        const TapeObjSym* const symbol = compiled->syms + i;
+        if ((symbol->extra_flags & BUSTER_TAPE_SYM_INCOMPLETE) != 0 && (symbol->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE)) == 0)
+        {
+            tape_cc_bail(cc, "a tentative definition of an array without its size that nothing completes (-Wtentative-definition-array)");
+        }
+    }
+}
+
 // A function's declaration with a parameter of a transparent union's first member's type (tape_cc_global_symbol, #3820):
 // the typedef's name gives that type, which can't tell the two apart, but clang takes one declaration with the type for
 // the same function as one with the union, and the parameter is then that type alone. The declaration's tokens back to
@@ -1882,7 +1897,16 @@ static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool 
     TapeCompiled* const compiled = cc->compiled;
     const uint32_t cls = tape_cc_class(cc, type);
     const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
-    if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || (!flexible && !tape_cc_type_complete(cc, type)) || (flexible && !initialized))
+    if (__builtin_expect(flexible && !initialized, 0) && tape_cc_type_complete(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner) &&
+        (compiled->syms[sym].flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE)) == 0)
+    {
+        // A tentative definition of an array without its size (`static const unsigned char tab[];`, musl's): a later
+        // declaration gives the size, or a definition its initializer; one nothing completes by the unit's end is
+        // -Wtentative-definition-array's (tape_cc_incomplete_tentatives_end).
+        compiled->syms[sym].extra_flags |= BUSTER_TAPE_SYM_INCOMPLETE;
+        cc->incomplete_tentatives += 1;
+    }
+    else if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || (!flexible && !tape_cc_type_complete(cc, type)) || (flexible && !initialized))
     {
         tape_cc_bail(cc, "an object of a type the path doesn't lay out (_Complex, an incomplete type)");
     }
@@ -5405,6 +5429,10 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* 
                 if (cc->inline_definitions != 0)
                 {
                     tape_cc_inline_definitions_end(cc);
+                }
+                if (cc->incomplete_tentatives != 0)
+                {
+                    tape_cc_incomplete_tentatives_end(cc);
                 }
                 if (cc->vector_pending != 0)
                 {

@@ -754,6 +754,27 @@
         .loud = true,
     },
     {
+        .name = "tentative definitions of arrays without their sizes, completed by later declarations (musl's towctrans.c)",
+        .argument = 5,
+        .expected = INT64_C(3303),
+        .source =
+          "static const unsigned char tab[];\n"
+          "static const int rules[];\n"
+          "static long counts[];\n"
+          "static int look(int i)\n"
+          "{\n"
+          "    counts[i] += 1;\n"
+          "    return tab[i] + rules[i];\n"
+          "}\n"
+          "static const unsigned char tab[] = { 1, 2, 3 };\n"
+          "static const int rules[3] = { 10, 20, 30 };\n"
+          "static long counts[4];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return look((int)x % 3) * 100 + tab[2] + counts[3];\n"
+          "}\n",
+    },
+    {
         .name = "arithmetic, shifts, unary operators and conditionals keep long long rank",
         .argument = 5,
         .expected = 0,

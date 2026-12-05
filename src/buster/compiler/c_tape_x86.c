@@ -703,6 +703,7 @@ struct TapeCC
     uint32_t static_counter;   // for the names of functions' static objects
     uint32_t inline_mark;      // the symbols' count where a declaration's `inline` was read (tape_cc_inline_definition)
     uint32_t inline_definitions; // C99 inline definitions read: their names' symbols are marked until the unit's end
+    uint32_t incomplete_tentatives; // tentative definitions of arrays without their sizes (BUSTER_TAPE_SYM_INCOMPLETE)
     // Enums declared before their definitions: each one's placeholder type until its definition, and the file-scope
     // typedefs of one, given the enum's type then (tape_cc_enum_forward, tape_cc_enum_complete).
     uint32_t forward_enums[BUSTER_TAPE_FORWARD_ENUMS];

@@ -1379,6 +1379,15 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an assignment, ++ or -- of a const object",
     },
     {
+        .name = "a tentative definition of an array without its size that nothing completes (-Wtentative-definition-array)",
+        .source = "static long tab[];\nlong run(long x)\n{\n    return x + tab[0];\n}\n",
+        .reason = "-Wtentative-definition-array",
+    },
+    {
+        .name = "an array without its size defined twice, the second with an initializer of another size (clang's error)",
+        .source = "static long tab[];\nstatic long tab[2] = { 1, 2, 3 };\nlong run(long x)\n{\n    return x + tab[0];\n}\n",
+    },
+    {
         .name = "an element of a pointer to pointers const themselves assigned (clang's error)",
         .source = "static long store(long* const* p, long* v)\n{\n    p[0] = v;\n    return 0;\n}\nlong run(long x)\n{\n    long* a[1] = { 0 };\n    return x + store(a, &x);\n}\n",
         .reason = "an assignment, ++ or -- of a const object",
