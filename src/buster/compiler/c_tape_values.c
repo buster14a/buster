@@ -1865,7 +1865,7 @@ static __attribute__((noinline)) void tape_cc_copy_record(TapeCC* cc, TapeValue*
     }
 }
 
-// `size` bytes of zeros at `target` (LOCAL or GLOBAL: no registers).
+// `size` bytes of zeros at `target` (LOCAL, GLOBAL or IND away from the zero loop's fixed registers).
 static void tape_cc_zero(TapeCC* cc, const TapeValue* target, uint32_t size)
 {
     if (size <= 128u)
@@ -2015,7 +2015,11 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
         }
         else if (to == TAPE_CLASS_RECORD)
         {
-            if (from != TAPE_CLASS_RECORD || tape_cc_size(cc, value->type) != tape_cc_size(cc, to_type))
+            if (!tape_cc_type_complete(cc, to_type) || (from == TAPE_CLASS_RECORD && !tape_cc_type_complete(cc, value->type)))
+            {
+                tape_cc_bail(cc, "an assignment of an incomplete record");
+            }
+            else if (from != TAPE_CLASS_RECORD || tape_cc_size(cc, value->type) != tape_cc_size(cc, to_type))
             {
                 tape_cc_bail(cc, "an assignment between different record types");
             }
@@ -2495,6 +2499,23 @@ static __attribute__((noinline, cold)) void tape_cc_pointer_compare_check(TapeCC
     }
 }
 
+// GNU C gives void and function types a one-byte step. Use a harmless step after a refusal, since callers can
+// finish the operation before they stop emitting, including shifts whose counts require a nonzero step.
+static inline int64_t tape_cc_pointer_step(TapeCC* cc, uint32_t pointer)
+{
+    const uint32_t pointee = pointer - 1u;
+    int64_t size = 1;
+    if (tape_cc_type_complete(cc, pointee))
+    {
+        size = tape_cc_size(cc, pointee);
+    }
+    else if (tape_cc_class(cc, pointee) != TAPE_CLASS_VOID)
+    {
+        tape_cc_bail(cc, "arithmetic on a pointer to an incomplete type");
+    }
+    return size;
+}
+
 static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
     if (__builtin_expect((((BUSTER_TAPE_KINDS_ADDRESS >> a->kind) | (BUSTER_TAPE_KINDS_ADDRESS >> b->kind)) & 1u) != 0, 0))
@@ -2512,13 +2533,7 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
     }
     if ((token == TAPE_PLUS || token == TAPE_MINUS) && ca == TAPE_CLASS_PTR && tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER))
     {
-        const uint32_t pointee = a->type - 1u;
-        const uint32_t pointee_class = tape_cc_class(cc, pointee);
-        const int64_t size = pointee_class == TAPE_CLASS_VOID || pointee_class == TAPE_CLASS_FUNCTION ? 1 : (int64_t)tape_cc_size(cc, pointee);
-        if (!tape_cc_type_complete(cc, pointee) && pointee_class != TAPE_CLASS_VOID)
-        {
-            tape_cc_bail(cc, "arithmetic on a pointer to an incomplete type");
-        }
+        const int64_t size = tape_cc_pointer_step(cc, a->type);
         if (b->kind == TAPE_VALUE_IMM)
         {
             const int64_t delta = (token == TAPE_PLUS ? b->imm : -b->imm) * size;
@@ -2587,9 +2602,11 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
     }
     else if (token == TAPE_MINUS && ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR)
     {
-        const uint32_t pointee = a->type - 1u;
-        const uint32_t pointee_class = tape_cc_class(cc, pointee);
-        const int64_t size = pointee_class == TAPE_CLASS_VOID || pointee_class == TAPE_CLASS_FUNCTION ? 1 : (int64_t)tape_cc_size(cc, pointee);
+        const int64_t size = tape_cc_pointer_step(cc, a->type);
+        if (a->type != b->type)
+        {
+            (void)tape_cc_pointer_step(cc, b->type);
+        }
         tape_cc_to_reg(cc, a, ca);
         tape_cc_ready(cc, b);
         if (((BUSTER_TAPE_KINDS_MEMORY >> b->kind) & 1u) != 0)

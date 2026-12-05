@@ -10574,9 +10574,11 @@ change, it refused such a declaration by name.
   argument that could not be parsed disappears as a whole (#1844). The
   shared rejected-unit reduction records these ignored call/argument paths
   in an optional map. Typed argument errors also exclude a recovered call
-  from statement-attribute call detection. If the result of a call with an
-  unresolved argument is subscripted, the index retains its independent
-  type check. Accepted units skip the map. These
+  from statement-attribute call detection. A subscript on a call with a
+  failed argument retains independent index diagnostics, including after a
+  typed conversion error. GNU17 and GNU23 comparisons also matched Clang for
+  `nomerge` on assignments and conditions with failed operands outside a
+  call's arguments (#4016). Accepted units skip the map. These
   rare statement attributes use the source-order fallback when a deferred
   body lane cannot publish their handler queue.
   MSVC's `forceinline` and `forceinline_calls` are ignored off its ABI with
@@ -10586,18 +10588,16 @@ change, it refused such a declaration by name.
   no further (`check_input_asm_statement_attributes`); its GNU ones, but a
   label's, are the parser's "an attribute list cannot appear here" at the
   first (clang's `ProhibitAttributes`).
-- **Differences left.** After a block item's GNU attributes, a name the
-  parser can't classify as clang's Sema does: clang's typo correction of an
-  undeclared name (its "did you mean" and then "expected identifier or
-  '('"), a builtin's name without a call, and the "call to undeclared
-  function" error clang gives before that one in C99 and later.
-  The call-finder recovery map handles discarded statements and call
-  arguments; a failed non-argument operand that discards a call while its
-  enclosing statement survives (`x = (work() + missing)`, or a failed
-  condition) can still count that call. A subscript whose base call fails a
-  typed argument conversion can still lose the index’s diagnostic. Musttail's
-  subject/count precedence covers parsed arguments; an undeclared name in
-  its argument (`musttail(missing)`) still needs the parser's name diagnostic.
+- **GNU block-item name recovery.** The parser classifies a known builtin
+  after a declaration attribute prefix and diagnoses "expected identifier
+  or '('" at its name. In GNU17 a call-shaped name uses implicit function
+  declaration recovery. In GNU23, a malformed parameter list on a typeless
+  declarator can be shortened in a diagnostic-only parse so lookup can
+  still correct its name. A correction keeps diagnostics from the
+  attribute prefix, then rejects the declarator at the name before
+  checking its parameters. Without a correction, the parser reports the
+  malformed parameters before the missing type and checks subsequent
+  statements (#4016).
 - **Tests.** `test-checker`'s attribute fixtures check the vocabulary's
   order and lookups and what each kind of name keeps
   (`c_check_attribute_test.c`). `test-checker-driver` compares the warning
@@ -12210,9 +12210,12 @@ arguments against the function. The checker now gives these as clang does.
   `check_input_attribute_unbound_name`). An undeclared name in a list's
   arguments, `annotate`'s later ones too, drops its attribute alone, the
   declaration read on (`CheckInputReport.attribute_name`). The checker reads
-  balanced call operands before reporting a forbidden argument list. A call
-  recovered around an invalid argument can produce the argument diagnostic
-  followed by the list diagnostic. Unrecognized syntax such as a conditional
+  balanced call operands before reporting a forbidden argument list. The
+  resulting diagnostics include calls of non-function objects, GNU17
+  implicit function declarations, and discarded comma operands inside a
+  conditional's middle expression (#4016). A call recovered around an
+  invalid argument can produce the argument diagnostic followed by the list
+  diagnostic. Unrecognized syntax such as a conditional
   without its `:` keeps the count or parse error. The GNU spelling's syntax
   errors are its parser's: an expression argument that stops where an
   operand is due, or holds nothing, through its parentheses too
@@ -12221,9 +12224,15 @@ arguments against the function. The checker now gives these as clang does.
   it, as the parser's view does (`parse_scalar_recover`'s deletion of the
   attribute, as for a first argument that starts with a type). A malformed
   GNU string argument such as `section("a" +)` reports the missing closers
-  and continues after the rejected declaration. A GNU prefix before a bound
+  and continues after the rejected declaration. Encoding-prefix warnings
+  and recoverable escape errors precede the delimiter diagnostics. An
+  escape that invalidates the literal drops the rest of the argument and
+  keeps the following attributes and declarator available for checking
+  (#4016). A GNU prefix before a bound
   block-item name retains earlier argument diagnostics before the parser’s
   declarator error and resumes at the next item.
+  An undeclared argument to `clang::musttail` is diagnosed during argument
+  lookup and drops that attribute (#4016).
   A scoped one's count is Sema's, after its subject: `fallthrough` off a
   statement, a label's and each declarator's, a parameter's too, is "'X'
   attribute cannot be applied to a declaration"
