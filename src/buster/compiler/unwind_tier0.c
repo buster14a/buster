@@ -407,10 +407,11 @@ static uint32_t unwind_tier0_swift_tail(const Tier0Code* code, uint32_t jump, in
         if (grow || shrink)
         {
             start = grow ? at - 3 : jump - 4;
-            const X86Instruction load = tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0);
-            const X86Instruction store = tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, shrink ? (int32_t)amount : 0, 0);
-            const X86Instruction base = tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, 0);
-            bool valid = memcmp(&records[start], &load, sizeof(load)) == 0 && memcmp(&records[start + (grow ? 2 : 1)], &store, sizeof(store)) == 0 &&
+            const uint8_t scratch = records[start].reg;
+            const X86Instruction load = tier0_instruction(X86_FORM_MOV_R64_RM64, scratch, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0);
+            const X86Instruction store = tier0_instruction(X86_FORM_MOV_RM64_R64, scratch, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, shrink ? (int32_t)amount : 0, 0);
+            const X86Instruction base = tier0_instruction(X86_FORM_MOV_R64_RM64, scratch, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, 0);
+            bool valid = (scratch == X86_REGISTER_RAX || scratch == X86_REGISTER_R10) && memcmp(&records[start], &load, sizeof(load)) == 0 && memcmp(&records[start + (grow ? 2 : 1)], &store, sizeof(store)) == 0 &&
                          (grow || memcmp(&records[start + 2], &base, sizeof(base)) == 0);
             for (uint32_t k = 0; valid && k < held; k += 1)
             {
