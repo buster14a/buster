@@ -1,81 +1,310 @@
-name: Inspect #2035 checker fixtures on Benchpress
+name: Benchpress bundle retry for issue 2035
 
 on: workflow_dispatch
 permissions:
   contents: read
+  actions: read
+
+env:
+  PILOT_RUN: '47538885750'
+  PILOT_HEAD: cefc6c40289d4e556086a2da5bb943dbf6bb2789
+  INSTALLER_HEAD: 7e3eea641073fa875f790c499336ee3ec3dfd1a3
 
 jobs:
+  qualified:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+      identity_digest: ${{ steps.bundle.outputs.identity_digest }}
+    steps:
+      - name: Check out the exact transfer and installation controller
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: ${{ env.INSTALLER_HEAD }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify that the compiler, build inputs and executable correctness inventory are unchanged
+        run: |
+          git diff --exit-code "$PILOT_HEAD" "$INSTALLER_HEAD" -- src cmake tools/codegen build.sh CMakeLists.txt CMakePresets.json \
+            tools/ci/build-benchmarks.sh tools/preprocessor_pragma_oracle.cpp tools/ci/correctness.tests tests examples ':(exclude)tests/ci'
+      - name: Verify the exact successful hosted gates, producer and immutable artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PILOT_RUN" | jq -e --arg sha "$PILOT_HEAD" '
+            .head_sha == $sha and .run_attempt == 1 and .event == "workflow_dispatch" and
+            .path == ".github/workflows/9700x.yml" and .status == "completed" and .head_repository.id == 1421805693'
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$PILOT_RUN/attempts/1/jobs?per_page=100" |
+            jq -se '[.[].jobs[]] as $jobs | [$jobs[] | select(.name | contains("Vector row verdict"))] as $rows |
+              ($rows | length) == 4 and all($rows[]; .conclusion == "success") and
+              any($rows[]; .name | contains("sqlite-full")) and any($rows[]; .name | contains("(fuzz)")) and
+              any($jobs[]; .id == 145732753407 and .name == "prepare-zen5 / prepare" and .conclusion == "success")'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15940852655" | jq -e --arg sha "$PILOT_HEAD" --arg run "$PILOT_RUN" '
+            .name == ("zen5-bundle-" + $run + "-1") and .expired == false and .workflow_run.head_sha == $sha and
+            (.workflow_run.id | tostring) == $run and .digest == "sha256:bea61976a37a6250350db3c77e51ec06d10c6514403d3dffe41cba1f92e0f01a"'
+      - name: Read the inner digests from the independently pinned ZIP
+        id: bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          env GITHUB_RUN_ID="$PILOT_RUN" GITHUB_SHA="$PILOT_HEAD" \
+            bash tools/ci/zen5-bundle.sh download "zen5-bundle-$PILOT_RUN-1" "$RUNNER_TEMP/zen5-admitted"
+          archive=$(sha256sum < "$RUNNER_TEMP/zen5-admitted/bundle.tar.zst" | cut -c 1-64)
+          identity=$(sha256sum < "$RUNNER_TEMP/zen5-admitted/identity.tsv" | cut -c 1-64)
+          printf 'Recorded archive digest %s and identity digest %s\n' "$archive" "$identity"
+          printf 'digest=%s\nidentity_digest=%s\n' "$archive" "$identity" >> "$GITHUB_OUTPUT"
+
   benchmark-prepare:
-    name: Replay the two failed checker shards on Benchpress (Ryzen 7 9700X)
+    name: Repeat native bundle preparation on Benchpress (Ryzen 7 9700X)
+    needs: qualified
     runs-on:
       group: buster-9700x-service-dispatch
       labels: [self-hosted, Linux, X64, buster-zen5, ryzen-9700x]
-    timeout-minutes: 14
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
     env:
-      SOURCE: fde23e8499a2380dad4c977232e5ed3e1a4440ab
-      RUNTIME_SHA256: bd2033ef10d2c231234f1e741d2032e3c7057473d0b5af497700d5b874e03d7f
-      PRIOR_CAMPAIGN: /var/lib/buster-github-runner/.cache/buster/ci/campaigns-v1/cdf7ef6ded5a38aff2d83cf5346e5cf040e5710ea4273ca51f48c0da1b05a856
+      BUSTER_CAMPAIGN_REQUEST: '2035-base-refresh-transfer-fallback'
+      BUSTER_CAMPAIGN_PURPOSE: full
+      BUSTER_CAMPAIGN_NATIVE_MODE: full
+      BUSTER_CAMPAIGN_BUNDLE: 'yes'
       BUSTER_HOST_ARCH: znver5
       BUSTER_DEBUG_INFO: '0'
       BUSTER_ORACLE_CACHE: check
+      PAIRED_BASE: e0a6cc17da796078513f68796b082072fe31f279
+      PROGRAM_QUALITY_BASE: e0a6cc17da796078513f68796b082072fe31f279
+      MEASURE: all
     steps:
-      - name: Verify the exact native host
+      - name: Verify benchmark host
+        # The operating system, the architecture and the CPU model, and nothing more: in the 9700X job the window's
+        # check follows at once, so that a job that took the lock too late refuses before any other work.
         run: |
           test "$(uname -s)" = Linux
           test "$(uname -m)" = x86_64
+          grep -m1 '^model name[[:space:]]*:' /proc/cpuinfo
           grep -Eq '^model name[[:space:]]*:[[:space:]]*AMD Ryzen 7 9700X([[:space:]]|$)' /proc/cpuinfo
-      - name: Inspect retained files from the four named fixtures
+
+      - name: Record the host identity
+        id: host
         run: |
-          df -B1 --output=source,avail,target -- "$RUNNER_TEMP" /tmp
-          if [ -d /var/lib/systemd/coredump ]; then
-            df -B1 --output=source,avail,target -- /var/lib/systemd/coredump
-          fi
-          printf 'Core pattern: '
-          cat /proc/sys/kernel/core_pattern
-          printf 'Process core limit: '
-          ulimit -c
-          for directory in /tmp/buster-check-program-ODHwz1 /tmp/buster-check-program-VbFo78 \
-              /tmp/buster-check-program-Hi8llj /tmp/buster-check-program-2i2W7b; do
-            if [[ -d "$directory" && ! -L "$directory" ]]; then
-              for name in checked.o run out err; do
-                file="$directory/$name"
-                if [[ -f "$file" && ! -L "$file" ]]; then
-                  stat -c '%n %s bytes' -- "$file"
-                  case "$name" in out|err) head -c 4096 -- "$file" ;; esac
-                fi
+          # The coverage record's host identity: what the repository doesn't pin and the native inventory uses: the
+          # kernel, the microcode, glibc, and a digest of the software. The digest covers the package database's every
+          # package and version; each external tool the inventory calls (GCC and its cc1, cc1plus and collect2,
+          # binutils, gdb, perf, valgrind, mold, wild, make, file, the shell) and every shared library it loads; the
+          # runtime GCC links a static program with (test-static's cc -static); and every file of the packages that
+          # own any of those, or of the C toolchain's (gcc, gcc-libs, glibc, binutils, linux-api-headers). Those files
+          # are the headers, static libraries, startup objects, linker scripts and configuration, by content. A tool
+          # or runtime file absent is recorded as absent. A component that can't be read (no package database, a
+          # package query that fails or doesn't answer completely, a file that can't be hashed) leaves no identity at
+          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/nightly.sh runs the
+          # lines from here to the identity's end against stand-in tools.
+          kernel=$(uname -r 2> /dev/null || true)
+          microcode=$(sed -n 's/^microcode[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
+          gcc_version=$(gcc -dumpfullversion 2> /dev/null || true)
+          glibc_version=$(getconf GNU_LIBC_VERSION 2> /dev/null || true)
+          # Each package query must succeed and print nothing on stderr. The ownership query must account for every
+          # file: an owner at the version -Q lists, or pacman's "No package owns" and no other message. The owners'
+          # listing must then contain every file the ownership query attributed to them. Otherwise the database didn't
+          # answer completely, which is not the same as an unowned file: there is no identity.
+          errors=$(mktemp)
+          software=''
+          incomplete=''
+          packages=$(LC_ALL=C pacman -Q 2> "$errors") && [ ! -s "$errors" ] || packages=''
+          if [ -z "$packages" ]; then
+              incomplete='no package database'
+          else
+              tools=(cc gcc g++ as ld ld.bfd readelf objdump objcopy nm ar gdb perf valgrind mold wild make file sh bash env)
+              for program in cc1 cc1plus collect2; do
+                  tools+=("$(gcc -print-prog-name="$program" 2> /dev/null || printf '%s' "$program")")
               done
-            fi
-          done
-      - name: Check out the exact installer
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+              files=()
+              listing=''
+              for tool in "${tools[@]}"; do
+                  path=$(command -v "$tool" 2> /dev/null || true)
+                  if [ -n "$path" ] && [ -f "$path" ]; then
+                      real=$(readlink -f "$path")
+                      listing+="tool $tool $real"$'\n'
+                      files+=("$real")
+                      while IFS= read -r library; do
+                          files+=("$(readlink -f "$library" 2> /dev/null || printf '%s' "$library")")
+                      done < <(ldd "$real" 2> /dev/null | sed -n -e 's/^.*=> \(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p' -e 's/^[[:space:]]*\(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p')
+                  else
+                      listing+="tool $tool absent"$'\n'
+                  fi
+              done
+              for runtime in libc.a libm.a libpthread.a crt1.o crti.o crtn.o crtbeginT.o crtend.o libgcc.a libgcc_eh.a; do
+                  path=$(gcc -print-file-name="$runtime" 2> /dev/null || true)
+                  if [ -n "$path" ] && [ -f "$path" ]; then
+                      real=$(readlink -f "$path")
+                      listing+="runtime $runtime $real"$'\n'
+                      files+=("$real")
+                  else
+                      listing+="runtime $runtime absent"$'\n'
+                  fi
+              done
+              ownership=$(LC_ALL=C pacman -Qo --color never "${files[@]}" 2> "$errors") && status=0 || status=$?
+              claims=$(sed -n 's/^\(\/.*\) is owned by \([^ ]*\) [^ ]*$/\2 \1/p' <<< "$ownership" | LC_ALL=C sort -u)
+              versions=$(sed -n 's/^\/.* is owned by \([^ ]*\) \([^ ]*\)$/\1 \2/p' <<< "$ownership" | LC_ALL=C sort -u)
+              answered=$(grep -c . <<< "$ownership" || true)
+              attributed=$(grep -c '^/.* is owned by [^ ]* [^ ]*$' <<< "$ownership" || true)
+              unowned=$(grep -c '^error: No package owns /' "$errors" || true)
+              if grep -qv '^error: No package owns /' "$errors" || [ "$attributed" -ne "$answered" ] || [ $((attributed + unowned)) -ne "${#files[@]}" ] || [ $((status == 0)) -ne $((unowned == 0)) ]; then
+                  incomplete+='the ownership query did not account for every file; '
+              fi
+              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$versions") <(LC_ALL=C sort -u <<< "$packages"))" ]; then
+                  incomplete+='an owner at another version than -Q lists; '
+              fi
+              installed=$(cut -d ' ' -f 1 <<< "$packages")
+              owners=$({ for package in gcc gcc-libs glibc binutils linux-api-headers; do
+                      if grep -Fxq -- "$package" <<< "$installed"; then printf '%s\n' "$package"; fi
+                  done
+                  cut -d ' ' -f 1 <<< "$claims"; } | sed '/^$/d' | LC_ALL=C sort -u)
+              listing+="packages $(printf '%s ' $owners)"$'\n'
+              listed=''
+              if [ -n "$owners" ]; then
+                  listed=$(LC_ALL=C pacman -Ql --color never $owners 2> "$errors") && [ ! -s "$errors" ] || incomplete+='the owners file listing failed; '
+              fi
+              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$claims") <(LC_ALL=C sort -u <<< "$listed"))" ]; then
+                  incomplete+='the owners file listing omits files attributed to them; '
+              fi
+              while IFS= read -r owned; do
+                  if [ -L "$owned" ]; then
+                      listing+="link $owned $(readlink "$owned")"$'\n'
+                  elif [ -f "$owned" ]; then
+                      files+=("$owned")
+                  fi
+              done < <(sed -n 's/^[^ ]* //p' <<< "$listed")
+              # A file that can't be hashed marks the hashes, whatever the shell's pipefail: then there is no identity.
+              hashes=$(printf '%s\0' "${files[@]}" | LC_ALL=C sort -zu | { xargs -0 -r -n 256 -P 8 sha256sum 2> /dev/null || printf 'unhashable\n'; } | LC_ALL=C sort -k 2)
+              if [[ "$hashes" == *unhashable* ]]; then
+                  incomplete+="a file that can't be hashed; "
+              fi
+              if [ -z "$incomplete" ]; then
+                  software=$(printf '%s\n%s%s\n' "$packages" "$listing" "$hashes" | sha256sum | cut -c 1-16)
+              fi
+          fi
+          rm -f "$errors"
+          if [ -n "$kernel" ] && [ -n "$microcode" ] && [ -n "$gcc_version" ] && [ -n "$glibc_version" ] && [ -n "$software" ]; then
+              host=$(printf '9700X/%s/%s/gcc-%s/%s/sw-%s' "$kernel" "$microcode" "$gcc_version" "$glibc_version" "$software" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c 1-120)
+              printf 'Host identity: %s\n' "$host"
+              printf 'host=%s\n' "$host" >> "$GITHUB_OUTPUT"
+          else
+              printf '::warning title=Host identity::kernel %s, microcode %s, GCC %s, glibc %s, software %s: incomplete, so none is recorded and no reuse can match it%s\n' "${kernel:-?}" "${microcode:-?}" "${gcc_version:-?}" "${glibc_version:-?}" "${software:-?}" "${incomplete:+ (software: ${incomplete%; })}"
+          fi
+          # The identity's end.
+
+      - name: Use the runner's private cache for verified inputs
+        # The frozen corpus's archive and c-testsuite's commit, each kept under what identifies it and verified on every
+        # use (docs/ci.md, on the job's private cache). Measured on 2026-11-03 PR jobs, their fetches took 0 to 1 s each:
+        # the cache spares the host their network dependence more than their time. The pragma oracle is built every
+        # time: its 2.3 s finish beside the compiler build's longest unit, so no cache of it saves any. Hosted runners
+        # keep none.
+        run: printf 'BUSTER_CI_CACHE=%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci" >> "$GITHUB_ENV"
+
+      - name: Check out triggering commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          ref: 7b567c5e0715c90771ffef581ce950c12b2d1e36
+          ref: ${{ env.PILOT_HEAD }}
           persist-credentials: false
-      - name: Confirm the same admitted native runtime
+
+      - name: Open or resume the immutable campaign preparation
+        id: campaign_tree
+        env:
+          BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
+        run: env GITHUB_SHA="$PILOT_HEAD" bash tools/ci/campaign.sh prepare-tree
+
+      - name: Load the exact installer with disk checks
         run: |
-          test "$(git -C "$PRIOR_CAMPAIGN/tree" rev-parse HEAD)" = "$SOURCE"
-          bash tools/ci/zen5-bundle.sh verify-runtime "$PRIOR_CAMPAIGN/bundle-runtime" "$RUNTIME_SHA256"
-      - name: Stage the normal Benchpress Clang
-        run: bash tools/ci/setup-benchpress.sh
-      - name: Repeat the two checker shards with their full diagnostics
-        run: |
-          export BUSTER_COMPILER="$PRIOR_CAMPAIGN/tree/build/compiler"
-          export BUSTER_BENCHMARK_BUILDS="$PRIOR_CAMPAIGN/bundle-runtime"
-          export BUSTER_PPF_PRAGMA_ORACLE="$BUSTER_BENCHMARK_BUILDS/preprocessor-pragma-oracle"
-          export BUSTER_CORPUS="$BUSTER_BENCHMARK_BUILDS/corpus"
-          export BUSTER_PARALLEL_CPUS=1
-          cd "$PRIOR_CAMPAIGN/tree"
-          status=0
-          for part in 2 4; do
-            echo "Checking part $part/8"
-            if timeout --kill-after=5s 170s taskset -c 2 "$BUSTER_COMPILER" test-checker --seed 133 --part "$part/8"; then
-              echo "Checker part $part/8 passed"
-            else
-              echo "Checker part $part/8 failed with status $?"
-              status=1
-            fi
+          git fetch --no-tags --no-recurse-submodules origin "$INSTALLER_HEAD"
+          for tool in zen5-bundle.sh measurement-bundle.c; do
+              git show "$INSTALLER_HEAD:tools/ci/$tool" > "tools/ci/$tool"
           done
-          exit "$status"
+
+      - name: Stage official Clang 23.1.4 in the private runner cache
+        shell: bash tools/ci/campaign-step.sh {0}
+        run: bash tools/ci/setup-benchpress.sh
+
+      - name: Download the successfully prepared measurement bundle
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          env GITHUB_RUN_ID="$PILOT_RUN" GITHUB_SHA="$PILOT_HEAD" \
+            bash tools/ci/zen5-bundle.sh download "zen5-bundle-$PILOT_RUN-1" "$RUNNER_TEMP/zen5-download"
+
+      - name: Verify the bundle before executing any of its programs
+        env:
+          BUSTER_BUNDLE_ATTEMPT: '1'
+          BUSTER_BUNDLE_BASE: ${{ env.PAIRED_BASE }}
+          BUSTER_BUNDLE_CHECKER: 'true'
+          DIGEST: ${{ needs.qualified.outputs.digest }}
+          IDENTITY_DIGEST: ${{ needs.qualified.outputs.identity_digest }}
+        run: |
+          env GITHUB_RUN_ID="$PILOT_RUN" GITHUB_SHA="$PILOT_HEAD" \
+            bash tools/ci/zen5-bundle.sh install-runtime \
+              "$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/zen5-installed" \
+              "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime"
+          rm -rf -- "$RUNNER_TEMP/zen5-download" "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-installed.verification.tsv"
+
+      - name: Require the complete native vector feature set
+        shell: bash tools/ci/campaign-step.sh {0}
+        run: |
+          # host_isa.h refuses a target without every feature its predicate names (#2924).
+          if ! clang -march="$BUSTER_HOST_ARCH" -Isrc -E -include src/buster/compiler/host_isa.h -x c /dev/null -o /dev/null; then
+            printf '%s\n' '::error::host_isa.h refuses the 9700X'"'"'s target; its correctness can'"'"'t be qualified.'
+            exit 1
+          fi
+          printf 'Host target: %s\n' "$BUSTER_HOST_ARCH"
+
+      - name: Parse the compiler source on the native vector build
+        if: steps.campaign_tree.outputs.prepare != 'false'
+        shell: bash tools/ci/campaign-step.sh {0}
+        run: '"$BUSTER_COMPILER" parse -fsyntax-only -march="$BUSTER_HOST_ARCH" -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c'
+
+      - name: Run native vector correctness before benchmarks
+        env:
+          NATIVE_MODE: run
+        id: native
+        # Backlog states with exact full vector evidence run the measured binary's smoke. All other admitted
+        # states run the complete inventory. Both must pass before any measurement.
+        if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')
+        shell: bash tools/ci/campaign-step.sh {0}
+        run: |
+          export GITHUB_SHA="$PILOT_HEAD"
+          # The record tells a correctness failure here (started, never passed) from a measurement's after it.
+          printf 'native=started\n' >> "$GITHUB_OUTPUT"
+          suite=tools/ci/correctness.tests
+          if [ "$NATIVE_MODE" = smoke ]; then suite=tools/ci/znver5-smoke.tests; fi
+          if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then
+              export BUSTER_PRODUCT="$BUSTER_BENCHMARK_BUILDS"
+          fi
+          printf 'Native correctness inventory: %s\n' "$suite"
+          taskset -c 0-7 "$BUSTER_COMPILER" parallel --github --jobs 8 --timeout 600 < "$suite"
+          printf 'native=passed\n' >> "$GITHUB_OUTPUT"
+          oracle="${XDG_CACHE_HOME:-$HOME/.cache}/buster/oracle"
+          if [ "$BUSTER_ORACLE_CACHE" = check ] && [ -d "$oracle" ]; then
+              find "$oracle" -type f -mtime +2 -delete
+              find "$oracle" -mindepth 1 -type d -empty -delete
+          fi
+
+      - name: Seal prepared executables and the complete case inventory
+        id: campaign_save
+        env:
+          BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
+          BUSTER_CAMPAIGN_NATIVE: ${{ steps.native.outputs.native }}
+        run: env GITHUB_SHA="$PILOT_HEAD" bash tools/ci/campaign.sh save
+
+      - name: Retain immutable campaign preparation
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: campaign-prepare-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/campaign-prepare/
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Remove this job's installed measurement bundle
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-download"
