@@ -12,7 +12,9 @@
 // Tier 0, by its --tier1 and by its tape path. The driver tries the tape path for one unit to an object alone (a
 // command that links ignores --tape), so that build is each file by `-c --tape` and the two objects linked by the
 // driver; sqlite3.c's object must say the tape path wrote it (a unit that path leaves is the full pipeline's, which
-// Tier 0's build already is), and shell.c's may be either's (the command says which). Every script is read first, and
+// Tier 0's build already is), and shell.c's may be either's (the command says which). Each object the tape path wrote
+// is compiled again by `-c --tape-pipe` (#3743), the front on a thread of its own, and must be the same bytes; the line
+// says whether that compile piped (sqlite_test_piped). Every script is read first, and
 // each must be a readable regular file. Each build then runs
 // each script, each in a new empty directory as its working directory, as a copy there (script.sql) with a `.print` of
 // a sentinel line after its last line, its standard input /dev/null and its standard output and errors into one file:
@@ -182,20 +184,88 @@ static bool sqlite_test_tape_object(const char* path)
     return found;
 }
 
+// The pipe's checks (#3743, c_tape_pipe.c), here and in test-sqlite-testfixture and test-raddebugger: each unit the tape
+// path wrote is compiled again by `-c --tape-pipe`, the front on a thread of its own, and must be --tape's object byte
+// for byte. A compile whose affinity holds it to one CPU stays on one thread and proves nothing of the pipe, so the
+// driver says in the file BUSTER_TEST_TAPE_PIPED names whether each compile piped, and each check's line says which it
+// was. BUSTER_TEST_PIPE_FAULT, for the inventory's negative cases, names a macro that the --tape-pipe compiles alone
+// define, so that their objects differ from --tape's.
+typedef struct SqliteTestPiped SqliteTestPiped;
+struct SqliteTestPiped
+{
+    uint32_t compiles;     // the compiles that asked for the pipe
+    uint32_t piped;        // those whose generator took windows through it
+    uint64_t windows;      // the windows they took
+};
+
+// Adds what the BUSTER_TEST_TAPE_PIPED file at `path` says to `piped`: a line a compile, the windows its generator took
+// in place, behind kept tokens, as copies and (among those) grown past their buffers, then its input (c_checker_driver.c).
+static void sqlite_test_piped(Arena* arena, const char* path, SqliteTestPiped* piped)
+{
+    const uint64_t mark = arena->length;
+    const char* line = measure_compile_read(arena, path);
+    while (line != NULL && *line != 0)
+    {
+        char* end = (char*)line;
+        uint64_t windows = 0;
+        for (uint32_t way = 0; way < 3; way += 1)
+        {
+            windows += strtoull(end, &end, 10);
+        }
+        piped->compiles += 1;
+        piped->piped += windows != 0;
+        piped->windows += windows;
+        line = strchr(end, '\n');
+        line = line != NULL ? line + 1 : NULL;
+    }
+    arena_pop_to(arena, mark);
+}
+
+// How a pipe check's compiles ran, for its line: piped, or how many of them stayed on one thread.
+static const char* sqlite_test_piped_words(const SqliteTestPiped* piped, char* buffer, size_t capacity)
+{
+    if (piped->compiles != 0 && piped->piped == piped->compiles)
+    {
+        snprintf(buffer, capacity, "piped (%llu window%s)", (unsigned long long)piped->windows, piped->windows == 1 ? "" : "s");
+    }
+    else
+    {
+        snprintf(buffer, capacity, "%u of %u compiles piped (one that may run on one CPU alone stays on one thread: the pipe wasn't tested there)", piped->piped,
+                 piped->compiles);
+    }
+    return buffer;
+}
+
+// The -D option BUSTER_TEST_PIPE_FAULT makes for the --tape-pipe compiles alone, in `buffer`, or null for none.
+static const char* sqlite_test_pipe_fault(char* buffer, size_t capacity)
+{
+    const char* const fault = getenv("BUSTER_TEST_PIPE_FAULT");
+    return fault != NULL && fault[0] != 0 && snprintf(buffer, capacity, "-D%s", fault) < (int)capacity ? buffer : NULL;
+}
+
 // The tape path's shell: each of the two files by `-c --tape` into DIR/tape-NAME.o, sqlite3.c's of which that path
-// must have written, then both linked by the driver. Returns whether it built so.
-static bool sqlite_test_build_tape(SqliteTest* t, const char* include, char sources[2][PATH_MAX])
+// must have written, then both linked by the driver. Each object the tape path wrote is compiled again by
+// `-c --tape-pipe` into DIR/tape-pipe-NAME.o, which must be the same bytes. Returns whether it built so.
+static bool sqlite_test_build_tape(Arena* arena, SqliteTest* t, const char* include, char sources[2][PATH_MAX])
 {
     static const char* const names[2] = { "shell", "sqlite3" };
     char objects[2][PATH_MAX];
+    char fault[256];
+    const char* const fault_option = sqlite_test_pipe_fault(fault, sizeof(fault));
     bool ok = true;
     for (uint32_t u = 0; ok && u < 2; u += 1)
     {
+        char piped_object[PATH_MAX];
+        char piped_log[PATH_MAX];
+        char piped_setting[PATH_MAX + 32];
         char* arguments[BUSTER_SQLITE_TEST_ARGUMENTS + 1];
         uint32_t count = 0;
-        ok = sqlite_test_path(objects[u], "%s/tape-%s.o", t->directory, names[u]);
+        ok = sqlite_test_path(objects[u], "%s/tape-%s.o", t->directory, names[u]) && sqlite_test_path(piped_object, "%s/tape-pipe-%s.o", t->directory, names[u]) &&
+             sqlite_test_path(piped_log, "%s/tape-pipe-%s.log", t->directory, names[u]) &&
+             snprintf(piped_setting, sizeof(piped_setting), "BUSTER_TEST_TAPE_PIPED=%s", piped_log) < (int)sizeof(piped_setting);
         arguments[count++] = "/proc/self/exe";
         arguments[count++] = "-c";
+        const uint32_t mode = count;
         arguments[count++] = "--tape";
         for (uint32_t o = 0; o < BUSTER_SQLITE_TEST_OPTIONS; o += 1)
         {
@@ -204,6 +274,7 @@ static bool sqlite_test_build_tape(SqliteTest* t, const char* include, char sour
         arguments[count++] = (char*)include;
         arguments[count++] = sources[u];
         arguments[count++] = "-o";
+        const uint32_t output = count;
         arguments[count++] = objects[u];
         arguments[count] = NULL;
         ok = ok && sqlite_test_spawn(arguments, NULL, NULL, t->errors) == 0;
@@ -215,13 +286,32 @@ static bool sqlite_test_build_tape(SqliteTest* t, const char* include, char sour
             printf("test-sqlite: --tape's %s.c: %s\n", names[u], taken ? "the tape path's object" : u == 1 ? "the tape path left it (FAILED: its object is another path's)" : "left to the full pipeline");
         }
         ok = ok && (taken || u != 1);
+        if (ok && taken)
+        {
+            // The same compile with the front on a thread of its own.
+            arguments[mode] = "--tape-pipe";
+            arguments[output] = piped_object;
+            if (fault_option != NULL)
+            {
+                arguments[count++] = (char*)fault_option;
+                arguments[count] = NULL;
+            }
+            SqliteTestPiped piped = { 0 };
+            const bool compiled = sqlite_test_spawn_with(arguments, NULL, NULL, t->errors, piped_setting, BUSTER_SQLITE_TEST_BUILD_SECONDS) == 0;
+            sqlite_test_piped(arena, piped_log, &piped);
+            const bool same = compiled && measure_compile_same(arena, objects[u], piped_object);
+            char words[256];
+            printf("test-sqlite: --tape-pipe's %s.c: %s, %s\n", names[u], same ? "--tape's object" : compiled ? "another object than --tape's (FAILED)" : "its compile FAILED",
+                   sqlite_test_piped_words(&piped, words, sizeof(words)));
+            ok = same;
+        }
     }
     char* link[] = { "/proc/self/exe", objects[0], objects[1], "-lm", "-o", t->shells[SQLITE_TEST_TAPE], NULL };
     return ok && sqlite_test_spawn(link, NULL, NULL, t->errors) == 0;
 }
 
 // Builds the shell of build `b` into t->shells[b], its errors appended to t->errors. Returns whether it built.
-static bool sqlite_test_build(SqliteTest* t, uint32_t b)
+static bool sqlite_test_build(Arena* arena, SqliteTest* t, uint32_t b)
 {
     char include[PATH_MAX + 2];
     char sources[2][PATH_MAX];
@@ -249,7 +339,7 @@ static bool sqlite_test_build(SqliteTest* t, uint32_t b)
     arguments[count++] = sources[1];
     arguments[count++] = "-lm";
     arguments[count] = NULL;
-    ok = ok && (b == SQLITE_TEST_TAPE ? sqlite_test_build_tape(t, include, sources) : sqlite_test_spawn(arguments, NULL, NULL, t->errors) == 0);
+    ok = ok && (b == SQLITE_TEST_TAPE ? sqlite_test_build_tape(arena, t, include, sources) : sqlite_test_spawn(arguments, NULL, NULL, t->errors) == 0);
     printf("test-sqlite: %s's shell: %s\n", sqlite_test_build_names[b], ok ? "built" : "FAILED");
     return ok;
 }
@@ -451,6 +541,8 @@ static int run_sqlite_tests(int argc, char** argv)
 {
     SqliteTest t = { 0 };
     const char* parent = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
+    // --tape is one thread, and --tape-pipe the pipe, whatever the command's environment asks of every compile.
+    unsetenv("BUSTER_TAPE_PIPE");
     bool keep = false;
     bool valid = true;
     int i = 1;
@@ -553,7 +645,7 @@ static int run_sqlite_tests(int argc, char** argv)
         }
         for (uint32_t b = 0; ok && b < BUSTER_SQLITE_TEST_BUILDS; b += 1)
         {
-            ok = sqlite_test_build(&t, b);
+            ok = sqlite_test_build(&arena, &t, b);
         }
         uint32_t failed = unreadable;
         for (uint32_t s = 0; ok && s < total; s += 1)
