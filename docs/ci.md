@@ -2075,8 +2075,11 @@ limited to 18 minutes for selected/named/compare work and 23 minutes for full
 work, including preparation, with cleanup afterward. Existing per-step bounds
 are retained; otherwise a recipe step is bounded to six minutes. The shared
 build supervisor forwards cancellation and reaps descendants before worktrees
-are removed. Interrupted or failed blocks remain incomplete; they do not
-contribute a passing comparison.
+are removed. As in native bundle qualification, both revisions run with
+`BUSTER_EXIT_HELPER=0`, which keeps address-space teardown in the process being
+measured and prevents it from overlapping the next sample. The block receipt
+records this setting. Interrupted or failed blocks remain incomplete and
+contribute no passing comparison.
 
 The result comment includes exact source/tree identities, selection/recipe
 identity, base/PR medians, units, signed deltas, sample counts, observed ranges,
