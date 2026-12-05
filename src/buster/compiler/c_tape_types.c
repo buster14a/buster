@@ -3437,9 +3437,23 @@ struct TapeRecordFrame
     uint8_t abi;
     uint8_t memory;            // it can't be passed in registers whatever its size
     uint8_t has_bitfield;      // a trailing packed attribute needs a different bit-field layout
+    bool has_const_member;
     TapeSpec outer;            // the specifiers the definition interrupted
     uint32_t unit_need;        // the size a packed bit-field's unit needs the record to have (tape_cc_packed_bitfield)
 };
+
+// A const member makes its enclosing record non-modifiable, including through arrays and nested records.
+static bool tape_cc_member_has_const(const TapeCC* cc, uint32_t type, uint32_t cls)
+{
+    bool qualified = (tape_cc_own_qualifiers(type) & BUSTER_TAPE_QUALIFIER_CONST) != 0;
+    while (!qualified && cls == TAPE_CLASS_ARRAY)
+    {
+        type = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        cls = tape_cc_class(cc, type);
+        qualified = (tape_cc_own_qualifiers(type) & BUSTER_TAPE_QUALIFIER_CONST) != 0;
+    }
+    return qualified || (cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].has_const_member);
+}
 
 // Whether an object of `type` is long doubles and nothing else: one itself, an array of them, or a record marked so.
 static bool tape_cc_type_x87(const TapeCC* cc, uint32_t type)
@@ -4339,6 +4353,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 }
                 record->size = (uint32_t)size;
                 record->align = f->align;
+                record->has_const_member = f->has_const_member;
                 // (A struct whose last member is a flexible array, or a struct that ends with one, is marked FLEXIBLE.)
                 const uint32_t last = count != 0 ? stage[f->stage_base + count - 1u].type : 0u;
                 const bool flexible = !f->is_union && count != 0 && (last & BUSTER_TAPE_TYPE_DEPTH) == 0 &&
@@ -4420,6 +4435,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     }
                     uint32_t type = declarator.type;
                     const uint32_t cls = tape_cc_class(cc, type);
+                    f->has_const_member = f->has_const_member || tape_cc_member_has_const(cc, type, cls);
                     uint32_t align = f->packed ? 1u : tape_cc_align(cc, type);
                     const uint32_t explicit_align = declarator.attributes.aligned > spec.attributes.aligned ? declarator.attributes.aligned : spec.attributes.aligned;
                     const uint32_t wanted = cc->pack == 1u ? 1u : explicit_align;
