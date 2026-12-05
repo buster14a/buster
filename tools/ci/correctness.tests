@@ -660,8 +660,9 @@ export SOURCE_DATE_EPOCH=1792454400
 corpus=$BUSTER_CORPUS
 system=(-nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include")
 musl="$corpus/libc/musl"
-"$BUSTER_COMPILER" test-checker-corpus --clang clang --semantic-mutations 8 --seed 133 --minimize 0 --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 "${system[@]}" "$corpus/sqlite/sqlite3.c"
-"$BUSTER_COMPILER" test-checker-corpus --clang clang --semantic-mutations 96 --seed 133 --minimize 0 --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=c99 -ffreestanding -nostdinc -D_XOPEN_SOURCE=700 -Os -pipe \
+oracle=(${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}})
+"$BUSTER_COMPILER" test-checker-corpus --clang clang "${oracle[@]}" --semantic-mutations 8 --seed 133 --minimize 0 --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 "${system[@]}" "$corpus/sqlite/sqlite3.c"
+"$BUSTER_COMPILER" test-checker-corpus --clang clang "${oracle[@]}" --semantic-mutations 96 --seed 133 --minimize 0 --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=c99 -ffreestanding -nostdinc -D_XOPEN_SOURCE=700 -Os -pipe \
   -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$corpus/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" -I "$corpus/musl-generated/obj/include" -I "$musl/include" \
   --files-from tests/preprocessor-oracle/musl-subset.txt --root "$musl"
 == Compile main.c by -c, its referenced definitions and all of them, by both paths
@@ -806,7 +807,7 @@ test "${#host_flags[@]}" -gt 0
 # the vector path's column for column, against clang -fsyntax-only; with the identifiers' ids in another order
 # (#153's --id-order).
 unset CPATH C_INCLUDE_PATH
-"$BUSTER_COMPILER" test-checker-corpus --clang clang --deferred 8 --id-order 153 build/c-testsuite/tests/single-exec
+"$BUSTER_COMPILER" test-checker-corpus --clang clang ${BUSTER_CLANG_SERVER:+--clang-server "$BUSTER_CLANG_SERVER" ${BUSTER_DRIVER_DIFFERENTIAL:+--differential}} --deferred 8 --id-order 153 build/c-testsuite/tests/single-exec
 == Compare a frozen preprocessor corpus subset with Clang
 # The runner hooks hold the shared host lock for this whole job. This copy is readable by the runner, unlike
 # the original bundle under /home/david. Verify the manifests and every input/header byte first.
