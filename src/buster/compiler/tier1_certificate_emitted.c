@@ -998,7 +998,7 @@ static bool tier1_cert_emitted_call_steps(const Tier1CertEmittedBuild* build, ui
             const uint32_t slots = slot ? 0 : tier1_select_argument_part_slots(part.bytes);
             const uint32_t at = zmm ? BUSTER_TIER1_SELECT_PART_ZMM + staged_zmm : staged;
             const uint8_t width = tier1_cert_emitted_part_width(vector, part.bytes, false);
-            const Tier1EmitInto storage = slot ? (Tier1EmitInto){ .displacement = (int32_t)record->location.stack_offset, .base = X86_REGISTER_RSP, .valid = true } :
+            const Tier1EmitInto storage = slot ? (Tier1EmitInto){ .displacement = (int32_t)tier1_select_part_stack(record->location, k), .base = X86_REGISTER_RSP, .valid = true } :
                                                zmm ? (Tier1EmitInto){ .valid = true } : tier1_emit_argument_staging(build->emitted, staged, part.bytes);
             valid = n < BUSTER_CERT_EMITTED_STEPS && (slot || load_count < BUSTER_ARRAY_LENGTH(loads)) && record->location.stack_offset <= INT32_MAX &&
                     (zmm ? staged_zmm < BUSTER_ABI_VECTOR_ARGUMENTS : storage.valid);
@@ -1117,18 +1117,19 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
             // A PAYLOAD slot's payload (#2798): the slot whole, its register's width, through the vector scratch register.
             const bool payload = slot && parts[k].bytes > 8;
+            const bool narrow = copied && record->location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR;
             const bool vector = payload || (!slot && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR);
             const uint8_t reg = payload ? (uint8_t)BUSTER_TIER1_SELECT_FLOAT_SCRATCH : slot ? (uint8_t)BUSTER_TIER1_SELECT_SCRATCH : (uint8_t)(parts[k].reg & 0x1f);
-            const uint8_t width = tier1_cert_emitted_part_width(vector, parts[k].bytes, false);
+            const uint8_t width = narrow ? 4 : tier1_cert_emitted_part_width(vector, parts[k].bytes, false);
             uint8_t base = X86_REGISTER_RSP;
             int32_t incoming = 0;
-            valid = n + 2 <= capacity && (!slot || tier1_emit_cfg_incoming(emitted, record->location.stack_offset, &base, &incoming));
+            valid = n + 2 <= capacity && (!slot || tier1_emit_cfg_incoming(emitted, tier1_select_part_stack(record->location, k), &base, &incoming));
             if (valid && slot)
             {
                 steps[n++] = (Tier1CertEmittedStep){
-                    .record = { .displacement = incoming, .reg = reg, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = payload ? tier1_select_part_form(parts[k].bytes, true) : X86_FORM_MOV_R64_RM64 },
+                    .record = { .displacement = incoming, .reg = reg, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = payload ? tier1_select_part_form(parts[k].bytes, true) : narrow ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64 },
                     .pseudo = first + 2 * p + k,
-                    .to = (int32_t)(8 + record->location.stack_offset),
+                    .to = (int32_t)(8 + tier1_select_part_stack(record->location, k)),
                     .kind = TIER1_CERT_STEP_SLOT,
                     .reg = reg,
                     .width = width,
@@ -1143,7 +1144,7 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
                         .reg = reg,
                         .rm = build->base,
                         .mode = BUSTER_X86_MEMORY_BASE,
-                        .form = vector ? tier1_select_part_form(parts[k].bytes, false) : X86_FORM_MOV_RM64_R64,
+                        .form = narrow ? (vector ? X86_FORM_MOVSS_XM32_X : X86_FORM_MOV_RM32_R32) : vector ? tier1_select_part_form(parts[k].bytes, false) : X86_FORM_MOV_RM64_R64,
                     },
                     .pseudo = first + 2 * p + k,
                     .kind = hidden ? TIER1_CERT_STEP_POINTER : TIER1_CERT_STEP_PARAMETER,
@@ -1289,7 +1290,7 @@ static bool tier1_cert_emitted_step(Tier1CertEmittedBuild* build, uint32_t node,
     {
         // A parameter's part from its register into its copy: the part's value at entry, in its register.
         expected[expected_count++] = step->record;
-        const uint32_t location = step->vector ? tier1_cert_emitted_vector(build, step->reg, step->width) : tier1_cert_emitted_gpr(step->reg, 8);
+        const uint32_t location = step->vector ? tier1_cert_emitted_vector(build, step->reg, step->width) : tier1_cert_emitted_gpr(step->reg, step->width);
         valid = tier1_cert_emitted_add_use(&kernel, step->pseudo, location);
     }
     else if (valid && step->kind == TIER1_CERT_STEP_STORE)
@@ -4174,7 +4175,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
         const bool registered = step.kind == TIER1_CERT_STEP_POINTER || (step.kind == TIER1_CERT_STEP_PARAMETER && !step.slot);
         const uint32_t location = step.kind == TIER1_CERT_STEP_SLOT ? tier1_cert_emitted_memory(&build, step.record, step.width)
                                   : registered && step.vector ? tier1_cert_emitted_vector(&build, step.reg, step.width)
-                                  : registered ? tier1_cert_emitted_gpr(step.reg, 8)
+                                  : registered ? tier1_cert_emitted_gpr(step.reg, step.width)
                                                : BUSTER_CERT_NONE;
         if (step.kind == TIER1_CERT_STEP_SLOT || registered)
         {

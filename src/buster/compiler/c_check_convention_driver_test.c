@@ -473,6 +473,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     char path[512];
     char object[512];
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-frame-record.c");
+    check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-record.c");
     snprintf(path, sizeof(path), "%s/convention.c", directory);
     snprintf(object, sizeof(object), "%s/convention.o", directory);
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-scalar.c");
@@ -519,16 +520,16 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
         const char* source;
         const char* feature;
     } swift_refusals[] = {
-        { "struct pair { float x, y; };\n__attribute__((swiftcall)) struct pair f(float x) { return (struct pair){ x, x + 1 }; }\n",
+        { "struct pair { float x, y, z; };\n__attribute__((swiftcall)) struct pair f(float x) { return (struct pair){ x, x + 1, x + 2 }; }\n",
           "unsupported: functions of the swiftcall calling convention" },
-        { "struct pair { float x, y; };\n__attribute__((swiftcall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
+        { "struct pair { float x, y, z; };\n__attribute__((swiftcall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
           "unsupported: functions of the swiftcall calling convention" },
         { "__attribute__((swiftcall)) void f(void *__attribute__((swift_context)) c, void **__attribute__((swift_error_result, aligned(32))) e) { *e = c; }\n",
           "unsupported: over-aligned swift_error_result parameters" },
         { "__attribute__((swiftcall)) long f(void *__attribute__((swift_context)));\n"
           "__attribute__((swiftcall)) long g(void *__attribute__((swift_context)) c) { __attribute__((musttail)) return f((char *)c + 1); }\n",
           "unsupported: changing a preserved Swift context in a musttail call" },
-        { "struct pair { float x, y; };\n__attribute__((swiftasynccall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
+        { "struct pair { float x, y, z; };\n__attribute__((swiftasynccall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
           "unsupported: functions of the swiftasynccall calling convention" },
     };
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(swift_refusals); c += 1)

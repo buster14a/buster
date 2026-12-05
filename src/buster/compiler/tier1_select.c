@@ -4973,6 +4973,12 @@ static bool tier1_select_part_payload(uint32_t bytes)
     return tier1_select_part_width(bytes) != bytes;
 }
 
+// Within a Swift pair both slots are eight bytes wide even though each carries four bytes.
+static uint32_t tier1_select_part_stack(AbiLocation location, uint32_t k)
+{
+    return location.stack_offset + (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS ? k * BUSTER_ABI_SLOT_BYTES : 0);
+}
+
 // The parts of an aggregate argument or parameter of `size` bytes at `location` (#789, #141): in argument registers, a
 // SPLIT location's register and stack slot, or a STACK location's high or low eightbyte alone in its slot
 // (tier1_select_parts_of), or a PAYLOAD one's (#2798) record's vector payload alone in its slot of the payload's
@@ -4996,6 +5002,17 @@ static uint32_t tier1_select_location_parts(AbiLocation location, uint32_t size,
     const bool prefix_slot = location.kind == BUSTER_ABI_LOCATION_STACK && (location.flags & BUSTER_ABI_FLAG_PREFIX) != 0;
     const uint32_t general = BUSTER_TIER1_SELECT_ARGUMENT_GENERAL | (size == BUSTER_ABI_SLOT_BYTES ? BUSTER_TIER0_CONTEXT_REGISTERS : 0);
     uint32_t count = taken ? tier1_select_parts_of(location.registers, high, low, location.kind != BUSTER_ABI_LOCATION_REGISTERS, size, general, BUSTER_ABI_VECTOR_ARGUMENTS, parts) : 0;
+    if (flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
+    {
+        const bool stacked = location.kind == BUSTER_ABI_LOCATION_STACK_PARTS && location.registers[0] == BUSTER_ABI_SLOT_BYTES &&
+                             location.registers[1] == BUSTER_ABI_REGISTER_NONE;
+        count = size != 8 ? 0 : stacked ? 2 : registers || split ? tier1_select_parts_of(location.registers, false, false, split, 16, general, BUSTER_ABI_VECTOR_ARGUMENTS, parts) : 0;
+        count = count == 2 ? count : 0;
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k] = (Tier1SelectPart){ .reg = stacked ? BUSTER_ABI_REGISTER_NONE : location.registers[k], .offset = (uint8_t)(4 * k), .bytes = 4 };
+        }
+    }
     if (payload_slot || prefix_slot)
     {
         parts[0] = (Tier1SelectPart){ .reg = BUSTER_ABI_REGISTER_NONE, .offset = 0, .bytes = (uint8_t)(prefix_slot ? size : payload_bytes) };
@@ -5081,6 +5098,15 @@ static uint32_t tier1_select_result_parts(AbiReturn result, uint32_t size, Tier1
                        (result.part_bytes == 16 || result.part_bytes == 32 || result.part_bytes == 64) && size == vectors * result.part_bytes;
     const bool registers = !split && result.kind == BUSTER_ABI_RESULT_REGISTERS && result.registers[2] == BUSTER_ABI_REGISTER_NONE && result.registers[3] == BUSTER_ABI_REGISTER_NONE;
     uint32_t count = registers ? tier1_select_parts_of(result.registers, (result.flags & BUSTER_ABI_FLAG_HIGH) != 0, false, false, size, BUSTER_TIER1_SELECT_RESULT_GENERAL, 2, parts) : 0;
+    if (result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR && size == 8 && registers && result.part_bytes == 4 && result.registers[1] != BUSTER_ABI_REGISTER_NONE)
+    {
+        count = tier1_select_parts_of(result.registers, false, false, false, 16, BUSTER_TIER1_SELECT_RESULT_GENERAL, 2, parts);
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k].offset = (uint8_t)(4 * k);
+            parts[k].bytes = 4;
+        }
+    }
     for (uint32_t k = 0; split && k < vectors; k += 1)
     {
         parts[k] = (Tier1SelectPart){ .reg = result.registers[k], .offset = (uint8_t)(k * result.part_bytes), .bytes = result.part_bytes };
@@ -5231,7 +5257,7 @@ static bool tier1_select_record_supported(const IrPassed* record, uint32_t type)
         // So is a FIRST location's (#1844), whose parts are its first 16 bytes' alone; a FIRST location on the stack whole
         // isn't taken (tier1_select_location_whole).
         supported = type == IR_PTR && abi_location_prefix_valid(location, record->size) &&
-                    (abi_location_flags(location) & ~(BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW | BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) == 0 &&
+                    (location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? count == 2 : (abi_location_flags(location) & ~(BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW | BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) == 0) &&
                     (placed || (whole && stacked && record->size <= BUSTER_TIER1_SELECT_MAX_STACK_AGGREGATE));
     }
     return supported;

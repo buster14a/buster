@@ -216,7 +216,18 @@ static bool interpreter_native_put(const InterpreterNativeArea* area, AbiLocatio
     const bool prefix_valid = size <= UINT32_MAX && abi_location_prefix_valid(location, (uint32_t)size);
     size = size <= UINT32_MAX ? abi_location_size(location, (uint32_t)size) : size;
     bool result = location.kind == BUSTER_ABI_LOCATION_IGNORE;
-    if (prefix_valid && location.kind == BUSTER_ABI_LOCATION_STACK)
+    if (flags == BUSTER_ABI_FLAG_SWIFT_PAIR && location.kind == BUSTER_ABI_LOCATION_STACK_PARTS)
+    {
+        result = size == 8 && location.registers[0] == BUSTER_ABI_SLOT_BYTES &&
+                 (uint64_t)location.stack_offset + 2 * BUSTER_ABI_SLOT_BYTES <= area->stack_capacity;
+        for (uint32_t k = 0; result && k < 2; k += 1)
+        {
+            const uint32_t offset = location.stack_offset + k * BUSTER_ABI_SLOT_BYTES;
+            interpreter_native_store(area->stack + offset, area->stack_defined == 0 ? 0 : area->stack_defined + offset,
+                                     bytes + 4 * k, defined == 0 ? 0 : defined + 4 * k, 4);
+        }
+    }
+    else if (prefix_valid && location.kind == BUSTER_ABI_LOCATION_STACK)
     {
         // The whole value at its offset; or a part alone in its 8-byte slot (an eightbyte at a time, #765), the value's
         // high eightbyte (HIGH) or its low one (LOW), the other one not passed.
@@ -238,8 +249,9 @@ static bool interpreter_native_put(const InterpreterNativeArea* area, AbiLocatio
         result = size <= first + 16 && (size <= first + 8 || location.registers[1] != BUSTER_ABI_REGISTER_NONE || split);
         for (uint32_t part = 0; result && part < 2; part += 1)
         {
-            const uint64_t offset = first + 8 * part;
-            const uint64_t take = offset < size ? (size - offset < 8 ? size - offset : 8) : 0;
+            const uint64_t width = flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 4 : 8;
+            const uint64_t offset = first + width * part;
+            const uint64_t take = offset < size ? (size - offset < width ? size - offset : width) : 0;
             const uint8_t r = location.registers[part];
             const uint32_t slot = r == BUSTER_ABI_REGISTER_NONE ? UINT32_MAX : interpreter_native_register_slot(r);
             if (r != BUSTER_ABI_REGISTER_NONE)
@@ -274,7 +286,7 @@ static bool interpreter_native_returns(AbiReturn returned, bool* x87)
         const uint8_t r = returned.registers[part];
         const bool word = r == BUSTER_ABI_RAX || r == BUSTER_ABI_RDX || r == BUSTER_ABI_REGISTER_VECTOR || r == BUSTER_ABI_REGISTER_VECTOR + 1;
         const bool top = r == BUSTER_ABI_REGISTER_X87;
-        result = r == BUSTER_ABI_REGISTER_NONE || (word && returned.part_bytes == 8) || (top && returned.part_bytes == 16);
+        result = r == BUSTER_ABI_REGISTER_NONE || (word && (returned.part_bytes == 8 || (returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR && returned.part_bytes == 4))) || (top && returned.part_bytes == 16);
         *x87 = *x87 || top;
     }
     return result;
@@ -292,7 +304,7 @@ static void interpreter_native_returned(const InterpreterNativeFrame* frame, Abi
         const uint8_t* source = r == BUSTER_ABI_RAX ? (const uint8_t*)&frame->integer_result.low : r == BUSTER_ABI_RDX ? (const uint8_t*)&frame->integer_result.high
                               : r == BUSTER_ABI_REGISTER_VECTOR ? (const uint8_t*)&frame->vector_result.low : r == BUSTER_ABI_REGISTER_VECTOR + 1 ? (const uint8_t*)&frame->vector_result.high
                                                                                                                                               : (const uint8_t*)&frame->x87_result;
-        const uint64_t available = r == BUSTER_ABI_REGISTER_X87 ? 10 : 8;
+        const uint64_t available = r == BUSTER_ABI_REGISTER_X87 ? 10 : returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 4 : 8;
         const uint64_t take = r == BUSTER_ABI_REGISTER_NONE || offset >= size ? 0 : size - offset < available ? size - offset : available;
         if (take != 0)
         {
@@ -576,7 +588,8 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         // flags takes none, and an aggregate result leaves the call no value of its own.
         ok = ok && (abi == 0 || (request->passed != 0 && request->binding->flags == 0 && abi->stack_bytes <= BUSTER_INTERPRETER_NATIVE_STACK_BYTES &&
                                 abi->stack_alignment_log2 <= BUSTER_ABI_STACK_ALIGNMENT_LOG2 && (request->result_size == 0 || request->result_type == IR_VOID)));
-        ok = ok && (callee_pop == 0 || (!request->variadic && request->result_size == 0 && callee_pop == abi_swift_callee_pop_slots(abi->stack_bytes)));
+        ok = ok && (callee_pop == 0 || (!request->variadic && (request->result_size == 0 || abi->result.kind == BUSTER_ABI_RESULT_REGISTERS) &&
+                                             callee_pop == abi_swift_callee_pop_slots(abi->stack_bytes)));
     }
     InterpreterNativeFrame frame = {
         0

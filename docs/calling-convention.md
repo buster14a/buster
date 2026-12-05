@@ -2117,7 +2117,7 @@ rows and validate the shape before emitting unwind information.
 
 The producer compiles synchronous Swift prototypes with integer values up to
 64 bits, pointers, `float`, `double` and `void` results
-(`check_lower_swift_scalar_signature`). These values use the ordinary System V
+(`check_lower_swift_signature`). These values use the ordinary System V
 locations on x86-64, including a `swift_indirect_result` pointer. Definitions,
 direct calls and calls through pointers share that location plan. The producer
 places `swift_context` in r13 and `swift_async_context` in r14 independently
@@ -2132,6 +2132,17 @@ original pointer before restoring live registers. Strict Tier 1 represents the
 error pointer explicitly in IR and checks the register transfers in its emitted
 code certificate. An explicitly over-aligned
 error parameter still needs its own parameter object layout.
+
+For both Swift conventions, a flat struct up to 16 bytes can pass directly
+when each occupied eightbyte supplies a single component at its start.
+Integer fields within an eightbyte coalesce. A single aligned float or double
+uses an SSE register. Fixed-size arrays of those scalar fields follow the
+same rule. The components take general registers, SSE registers, or individual
+eight-byte stack slots in declaration order. A two-component argument may
+straddle the register and stack boundary. A pair of adjacent four-byte
+scalar fields with at least one float, including a two-float array, also
+passes in two independent locations. Its fields are four bytes apart in
+memory and eight bytes apart when both spill to the stack.
 
 The interpreter's native bridge places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar
@@ -2150,7 +2161,7 @@ The emitted unwind rows describe the return address and CFA throughout both
 growth and shrinkage. A synchronous Swift tail call can forward an unchanged
 context. A changed preserved context and a Swift error-result cleanup both
 receive diagnostics. `check_lower_convention`
-refuses Swift aggregates, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
+refuses other Swift aggregate layouts, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
 
 `intel_ocl_bicc` uses clang's System V type classifier on x86-64 Linux.
 LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,
