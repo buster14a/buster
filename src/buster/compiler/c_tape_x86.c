@@ -176,6 +176,13 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_TYPE_X87       0x40u
 #define BUSTER_TAPE_TYPE_X87_OTHER 0x80u
 
+// A record with a field that is const itself (#3820), or a record field that has one: as clang's RecordType's
+// hasConstFields, which makes an assignment of the record its error (an array of const elements counts, an array of
+// such records doesn't); and as its default initialization's rule (-Wdefault-const-init-field-unsafe, through a
+// struct's or a union's fields, but not an array's elements, nor a const array's).
+#define BUSTER_TAPE_RECORD_CONST_ASSIGN 0x01u
+#define BUSTER_TAPE_RECORD_CONST_INIT   0x02u
+
 // The System V classes of a record of 16 bytes or fewer, two bits for each of its four 4-byte quarters.
 #define BUSTER_TAPE_ABI_NONE 0u
 #define BUSTER_TAPE_ABI_INTEGER 1u
@@ -258,7 +265,8 @@ struct TapeType
     uint8_t abi;           // a record's quarters' classes, or BUSTER_TAPE_ABI_MEMORY
     uint8_t bit_offset;    // a bit-field's first bit in its storage unit
     uint8_t bit_width;
-    uint8_t pad[3];
+    uint8_t qualified;     // a record's const fields: BUSTER_TAPE_RECORD_CONST_*
+    uint8_t pad[2];
     uint32_t size;
     uint32_t align;
     uint32_t inner;        // an array's element, a function's result, a bit-field's declared type
@@ -315,6 +323,13 @@ typedef enum TapeValueKind
 } TapeValueKind;
 
 #define BUSTER_TAPE_KINDS_BIT(k) (1u << (k))
+
+// An object in memory (a binding's, or a member's) that is a pointer const itself, `int *const p`, whose handle can't
+// say so (BUSTER_TAPE_TYPE_CONST is its pointee's): its assignment, ++ or -- is clang's error (#3820). The flag's bit
+// is a register value's top bit of its arms (BUSTER_TAPE_VALUE_ARMS), which a value has only once it is loaded, as no
+// object is: a load sets the flags anew.
+#define BUSTER_TAPE_VALUE_OWN_CONST 0x80u
+
 // The kinds that hold a general register, and the ones that are an object in memory.
 #define BUSTER_TAPE_KINDS_GP (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
 #define BUSTER_TAPE_KINDS_MEMORY (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND_SLOT))
@@ -672,6 +687,7 @@ struct TapeCC
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
     uint32_t array_params;     // ... and declared as arrays
+    uint32_t const_params;     // ... and that are pointers const themselves (BUSTER_TAPE_VALUE_OWN_CONST)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
     // The functions whose calls are checked (BUSTER_TAPE_CALL_FORMAT, #3820), open-addressed by symbol (0: empty): each
     // one's format (kind | its index << 8 | the first data argument's << 16, 0xff: none) and nonnull parameters.

@@ -31,6 +31,51 @@
           "}\n",
     },
     {
+        .name = "pointers const themselves written through, a const record's pointer member's pointee, records with const fields initialized and copied, a pointer const itself's address cast",
+        .argument = 5,
+        .expected = INT64_C(2707819070),
+        .source =
+          "struct S { long* p; long n; };\n"
+          "struct M { const long m; };\n"
+          "union V { struct M s; long i; };\n"
+          "struct A { const long a[2]; };\n"
+          "typedef long* LP;\n"
+          "typedef long* const CLP;\n"
+          "static long fill(long a[const 2], long* const out)\n"
+          "{\n"
+          "    a[0] = 7;\n"
+          "    a[1] = a[0] + 1;\n"
+          "    *out = a[1];\n"
+          "    return a[0];\n"
+          "}\n"
+          "static long through(const struct S* s)\n"
+          "{\n"
+          "    s->p[0] += s->n;\n"
+          "    return s->p[0];\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long cell = x;\n"
+          "    long* const p = &cell;\n"
+          "    *p += 1;\n"
+          "    const LP q = p;\n"
+          "    *q *= 2;\n"
+          "    CLP r = q;\n"
+          "    r[0] -= 3;\n"
+          "    long a[2] = { 0, 0 };\n"
+          "    long out = 0;\n"
+          "    long r1 = fill(a, &out);\n"
+          "    struct S s = { &cell, 10 };\n"
+          "    long r2 = through(&s);\n"
+          "    struct M m = { x * 3 };\n"
+          "    union V v = { { x * 5 } };\n"
+          "    struct A ar = { { x, x + 1 } };\n"
+          "    struct M copy = m;\n"
+          "    long via = **(long* const*)&p + (long)sizeof &p;\n"
+          "    return r1 * 1000000 + out * 100000 + r2 * 1000 + copy.m + v.i + ar.a[0] * ar.a[1] + via * 100000000;\n"
+          "}\n",
+    },
+    {
         .name = "runtime expressions with precedence warnings suppressed",
         .argument = 5,
         .expected = INT64_C(41),

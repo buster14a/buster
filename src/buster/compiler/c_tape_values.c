@@ -3442,13 +3442,15 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
     }
     else
     {
-        // A const record's member is const, but a pointer's own qualifier isn't kept (BUSTER_TAPE_TYPE_CONST is the
-        // pointee's): a pointer member keeps its type (#3820).
+        // A const record's member is const, but a pointer's own qualifier isn't its handle's (BUSTER_TAPE_TYPE_CONST is
+        // the pointee's): a pointer member keeps its type and is marked as a place (#3820).
         v->disp += (int32_t)member->offset;
         v->type = member->type;
-        if (__builtin_expect((type & BUSTER_TAPE_TYPE_CONST) != 0, 0) && (member->type & BUSTER_TAPE_TYPE_DEPTH) == 0)
+        if (__builtin_expect((type & BUSTER_TAPE_TYPE_CONST) != 0, 0))
         {
-            v->type = member->type | BUSTER_TAPE_TYPE_CONST;
+            const bool pointer = (member->type & BUSTER_TAPE_TYPE_DEPTH) != 0;
+            v->type = member->type | (pointer ? 0u : BUSTER_TAPE_TYPE_CONST);
+            v->flags |= (uint8_t)(pointer ? BUSTER_TAPE_VALUE_OWN_CONST : 0u);
         }
     }
 }

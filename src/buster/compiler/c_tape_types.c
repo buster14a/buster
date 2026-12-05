@@ -1368,6 +1368,8 @@ struct TapeSpec
     uint8_t flags;             // BUSTER_TAPE_SPEC_CONST and the like
     uint8_t any;               // a specifier was read (tape_cc_specifiers_run)
     uint8_t tag_keyword;       // struct, union or enum read, its tag not yet (tape_cc_specifiers_run)
+    uint8_t own_const;         // the type is a pointer const itself: const on a pointer's typedef, or a typedef or a
+                               // name of one (BUSTER_TAPE_VALUE_OWN_CONST, #3820)
     TapeAttributes attributes;
 #if BUSTER_TAPE_DWARF
     uint32_t sugar;            // what a typedef's name or an enum gave: the type as spelled (c_tape_dwarf.c), or 0
@@ -1526,6 +1528,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             {
                 spec->bits = BUSTER_TAPE_SPEC_OTHER;
                 spec->type = binding->type;
+                spec->own_const = (uint8_t)(binding->flags >> 7);
 #if BUSTER_TAPE_DWARF
                 spec->sugar = binding->sym;
 #endif
@@ -1555,6 +1558,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             {
                 spec->bits = BUSTER_TAPE_SPEC_OTHER;
                 spec->type = binding->type;
+                spec->own_const = (uint8_t)(binding->flags >> 7);
 #if BUSTER_TAPE_DWARF
                 spec->sugar = binding->kind == TAPE_VALUE_TYPEDEF ? binding->sym : 0u;
 #endif
@@ -1664,11 +1668,13 @@ static inline bool tape_cc_specifiers_single(TapeCC* cc, TapeSpec* spec)
     const uint32_t k1 = tape_cc_peek(cc, 1);
     uint32_t type = 0;
     uint32_t bits = 0;
+    uint32_t own_const = 0;
     if (k0 == TAPE_IDENT)
     {
         const TapeValue* const binding = cc->bindings + cc->data[cc->pos];
         type = binding->type;
         bits = binding->kind == TAPE_VALUE_TYPEDEF ? BUSTER_TAPE_SPEC_OTHER : 0u;
+        own_const = binding->flags >> 7;
     }
     else if (k0 - TAPE_KW_VOID <= (uint32_t)(TAPE_KW_BOOL - TAPE_KW_VOID))
     {
@@ -1682,6 +1688,7 @@ static inline bool tape_cc_specifiers_single(TapeCC* cc, TapeSpec* spec)
         spec->type = type;
         spec->bits = bits;
         spec->any = 1;
+        spec->own_const = (uint8_t)own_const;
 #if BUSTER_TAPE_DWARF
         spec->sugar = k0 == TAPE_IDENT ? cc->bindings[cc->data[cc->pos]].sym : 0u;
         spec->dtype = tape_dwarf_spec(cc, type, spec->sugar, 0);
@@ -1772,6 +1779,8 @@ static inline bool tape_cc_specifiers_end(TapeCC* cc, TapeSpec* spec)
     {
         spec->type |= BUSTER_TAPE_TYPE_CONST;
     }
+    // (const on a pointer's typedef: the pointer is const itself, which its handle can't say, #3820.)
+    spec->own_const |= (uint8_t)((spec->flags & BUSTER_TAPE_SPEC_CONST) != 0 && (spec->type & BUSTER_TAPE_TYPE_DEPTH) != 0);
 #if BUSTER_TAPE_DWARF
     spec->dtype = tape_dwarf_spec(cc, spec->type, spec->sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec->flags));
 #endif
@@ -2737,8 +2746,10 @@ struct TapeDeclaratorFrame
     uint32_t level;            // the parenthesis level being read
     uint32_t level_count;
     uint8_t stars[BUSTER_TAPE_DECLARATOR_LEVELS];
+    uint8_t star_const[BUSTER_TAPE_DECLARATOR_LEVELS]; // a level's last star has const after it
     uint8_t suffix_starts[BUSTER_TAPE_DECLARATOR_LEVELS];
     uint8_t suffix_counts[BUSTER_TAPE_DECLARATOR_LEVELS];
+    uint8_t bracket_const;     // const in an array's brackets: a parameter's, whose pointer it makes const itself
     uint32_t suffix_base;      // this frame's first suffix on the suffix stack
     uint32_t param_base;       // an open parameter list's first staged parameter
     uint8_t named;             // the name has been read (or its place passed)
@@ -2759,6 +2770,7 @@ struct TapeDeclarator
     uint32_t type;
     uint32_t name;             // 0 for an abstract declarator
     bool function_params;      // the declarator's own function suffix was read: cc->param_names has its names
+    uint8_t own_const;         // the declared object is a pointer const itself, `int *const p` (#3820)
     TapeAttributes attributes;
 #if BUSTER_TAPE_DWARF
     uint32_t dtype;            // the type as spelled
@@ -2803,10 +2815,11 @@ static inline void tape_cc_derived(TapeCC* cc, uint32_t type, uint32_t inner_dty
 
 // The plain declarator, most of them: pointers, then a name or none, then a token that ends it. Taken where it is
 // one; else nothing is taken.
-static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t* type, uint32_t* name)
+static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t* type, uint32_t* name, uint8_t* own_const)
 {
     uint32_t ahead = 0;
     uint32_t stars = 0;
+    uint32_t own = 0;
     uint32_t kind = tape_cc_peek(cc, 0);
 #if BUSTER_TAPE_DWARF
     uint32_t qualifiers = 0;
@@ -2820,6 +2833,8 @@ static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t*
         {
             tape_cc_restrict_check(cc, base, stars);
         }
+        // (A const after the last star is the pointer's own, #3820.)
+        own = (own & (uint32_t)(kind != TAPE_STAR)) | (uint32_t)(kind == TAPE_KW_CONST && stars != 0);
         stars += kind == TAPE_STAR;
         ahead += 1;
         kind = tape_cc_peek(cc, ahead);
@@ -2832,6 +2847,7 @@ static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t*
     {
         *name = named ? cc->data[cc->pos + ahead] : 0;
         *type = base + stars;
+        *own_const = (uint8_t)own;
 #if BUSTER_TAPE_DWARF
         // (The base as spelled is the caller's, left in the state; the result goes back the same way.)
         cc->dwarf->declarator_dtype = tape_cc_starred(cc, cc->dwarf->declarator_base, stars, qualifiers);
@@ -2904,6 +2920,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
     uint32_t suffix_count = 0;
     uint32_t staged = 0;
     uint32_t depth = 0;
+    uint8_t own_const = 0;
     memset(out, 0, sizeof(*out));
     out->type = base;
 #if BUSTER_TAPE_DWARF
@@ -2917,7 +2934,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
     const uint32_t dbase = spec_type == base ? spec_dtype : base;
     dw->declarator_base = dbase;
 #endif
-    if (tape_cc_plain_declarator(cc, base, &out->type, &out->name))
+    if (tape_cc_plain_declarator(cc, base, &out->type, &out->name, &out->own_const))
     {
 #if BUSTER_TAPE_DWARF
         out->dtype = dw->declarator_dtype;
@@ -3026,8 +3043,12 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                 else if (__builtin_expect(spec.storage != TAPE_STORAGE_NONE, 0) && !tape_cc_register_param(cc, &spec, f->names_wanted != 0 && depth == 0, staged - f->param_base))
                 {
                 }
-                else if (staged < BUSTER_TAPE_DECLARATOR_PARAMS && tape_cc_plain_declarator(cc, spec.type, &staged_types[staged], &staged_names[staged]))
+                else if (staged < BUSTER_TAPE_DECLARATOR_PARAMS && tape_cc_plain_declarator(cc, spec.type, &staged_types[staged], &staged_names[staged], &own_const))
                 {
+                    // (A definition's own parameter that is a pointer const itself is marked for its binding, #3820.)
+                    const uint32_t own_index = staged - f->param_base;
+                    own_const |= (uint8_t)(spec.own_const != 0 && staged_types[staged] == spec.type);
+                    cc->const_params |= f->names_wanted != 0 && depth == 0 && own_index < 32u ? (uint32_t)own_const << own_index : 0u;
                     // A plain parameter (an array's or a function's type from a typedef still becomes a pointer).
                     const uint32_t cls = tape_cc_class(cc, staged_types[staged]);
 #if BUSTER_TAPE_DWARF
@@ -3082,6 +3103,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
             if (kind == TAPE_STAR)
             {
                 f->stars[f->level] += 1;
+                f->star_const[f->level] = 0;
                 cc->pos += 1;
             }
             else if (kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT)
@@ -3089,6 +3111,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
 #if BUSTER_TAPE_DWARF
                 f->qualifiers[f->level] |= tape_cc_star_qualifier(kind, f->stars[f->level]);
 #endif
+                f->star_const[f->level] |= (uint8_t)(kind == TAPE_KW_CONST && f->stars[f->level] != 0);
                 if (kind == TAPE_KW_RESTRICT)
                 {
                     // Inside parentheses the pointee waits for the suffixes after them: a restrict there leaves.
@@ -3149,6 +3172,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                 const uint32_t qualifier = tape_cc_peek(cc, 0);
                 skipping = qualifier == TAPE_KW_STATIC || qualifier == TAPE_KW_CONST || qualifier == TAPE_KW_RESTRICT || qualifier == TAPE_KW_VOLATILE;
                 qualified |= skipping;
+                f->bracket_const |= (uint8_t)(qualifier == TAPE_KW_CONST);
                 cc->pos += skipping;
             }
             // A qualifier or static in the brackets belongs to a parameter's outermost array: the first suffix at its
@@ -3310,10 +3334,22 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                 }
             }
             suffix_count = f->suffix_base;
+            // The object's outermost derivation is the innermost level's suffixes, else its stars, else the level's
+            // around it: a pointer from its stars is const itself where its last star has const after it (#3820).
+            uint32_t own = 0;
+            for (uint32_t level = f->level_count; level != 0; level -= 1)
+            {
+                if (f->suffix_counts[level - 1u] != 0 || f->stars[level - 1u] != 0)
+                {
+                    own = f->suffix_counts[level - 1u] == 0 ? f->star_const[level - 1u] : 0u;
+                    break;
+                }
+            }
             if (depth == 0)
             {
                 out->type = type;
                 out->name = f->name;
+                out->own_const = (uint8_t)own;
                 out->attributes = f->attributes;
 #if BUSTER_TAPE_DWARF
                 out->dtype = dtype;
@@ -3328,16 +3364,19 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
 #if BUSTER_TAPE_DWARF
                 const uint32_t declared = type;
 #endif
+                const uint32_t index = staged - frames[depth - 1u].param_base;
                 if (cls == TAPE_CLASS_ARRAY)
                 {
                     type = tape_cc_pointer_to(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner);
-                    const uint32_t index = staged - frames[depth - 1u].param_base;
                     cc->array_params |= frames[depth - 1u].names_wanted != 0 && depth == 1u && index < 32u ? UINT32_C(1) << index : 0u;
+                    // (`int x[const 5]`: the pointer it becomes is const itself.)
+                    own = f->bracket_const;
                 }
                 else if (cls == TAPE_CLASS_FUNCTION)
                 {
                     type = tape_cc_pointer_to(cc, type);
                 }
+                cc->const_params |= frames[depth - 1u].names_wanted != 0 && depth == 1u && index < 32u ? own << index : 0u;
                 if (staged >= BUSTER_TAPE_DECLARATOR_PARAMS)
                 {
                     tape_cc_bail(cc, "a parameter list too long for the path");
@@ -3381,10 +3420,37 @@ struct TapeRecordFrame
     uint8_t packed;
     uint8_t abi;
     uint8_t memory;            // it can't be passed in registers whatever its size
+    uint8_t qualified;         // its const fields so far (BUSTER_TAPE_RECORD_CONST_*)
     TapeSpec outer;            // the specifiers the definition interrupted
     TapeSpec member;           // the member declaration's specifiers
     uint32_t unit_need;        // the size a packed bit-field's unit needs the record to have (tape_cc_packed_bitfield)
 };
+
+// A member's const fields, for its record's mark (BUSTER_TAPE_RECORD_CONST_*, #3820): the member itself (a bit-field
+// by its declared type, a pointer by `own_const`), its array's elements for an assignment alone, and a record's marks.
+static inline uint32_t tape_cc_member_qualified(const TapeCC* cc, uint32_t type, bool own_const)
+{
+    uint32_t declared = type;
+    uint32_t cls = tape_cc_class(cc, declared);
+    if (cls == TAPE_CLASS_BITFIELD)
+    {
+        declared = cc->types[declared >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        cls = tape_cc_class(cc, declared);
+    }
+    uint32_t element = declared;
+    while (tape_cc_class(cc, element) == TAPE_CLASS_ARRAY)
+    {
+        element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
+    }
+    const bool itself = own_const || (declared & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST;
+    const bool elements = cls == TAPE_CLASS_ARRAY && (element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST;
+    uint32_t qualified = (itself ? BUSTER_TAPE_RECORD_CONST_ASSIGN | BUSTER_TAPE_RECORD_CONST_INIT : 0u) | (elements ? BUSTER_TAPE_RECORD_CONST_ASSIGN : 0u);
+    if (cls == TAPE_CLASS_RECORD)
+    {
+        qualified |= cc->types[declared >> BUSTER_TAPE_TYPE_SHIFT].qualified;
+    }
+    return qualified;
+}
 
 // Whether an object of `type` is long doubles and nothing else: one itself, an array of them, or a record marked so.
 static bool tape_cc_type_x87(const TapeCC* cc, uint32_t type)
@@ -4202,6 +4268,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                                       (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, last)) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_RECORD))) != 0 &&
                                       (cc->types[last >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
                 record->flags |= BUSTER_TAPE_TYPE_COMPLETE | (f->packed ? BUSTER_TAPE_TYPE_PACKED : 0) | (flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : 0);
+                record->qualified = f->qualified;
                 record->abi = f->memory || size > 16u || size == 0 ? BUSTER_TAPE_ABI_MEMORY : f->abi;
                 if (size == 16u && f->memory && cc->bail == NULL)
                 {
@@ -4234,6 +4301,8 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 // const, are checked by it (#3820).
                 const uint32_t unqualified = tape_cc_spec_type(cc, &spec);
                 const uint32_t member_base = unqualified | ((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0 && (unqualified & BUSTER_TAPE_TYPE_DEPTH) == 0 ? BUSTER_TAPE_TYPE_CONST : 0u);
+                // (const on a pointer's typedef, or a typedef of a pointer const itself: the member is a pointer const itself.)
+                const bool spec_own_const = spec.own_const != 0 || ((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0 && (unqualified & BUSTER_TAPE_TYPE_DEPTH) != 0);
 #if BUSTER_TAPE_DWARF
                 // (Its type as spelled has every qualifier.)
                 spec.dtype = tape_dwarf_spec(cc, unqualified, spec.sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
@@ -4399,6 +4468,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     }
                     else if (declarator.name != 0 || tape_cc_class(cc, type) == TAPE_CLASS_RECORD)
                     {
+                        f->qualified |= (uint8_t)tape_cc_member_qualified(cc, type, declarator.own_const != 0 || (spec_own_const && declarator.type == member_base));
                         stage[staged] = (TapeMember){ .name = declarator.name, .type = type, .offset = offset };
 #if BUSTER_TAPE_DWARF
                         // The member's type as spelled, where that says more than its handle (a bit-field's: than the
@@ -4431,6 +4501,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
     {
         spec.type |= BUSTER_TAPE_TYPE_CONST;
     }
+    spec.own_const |= (uint8_t)((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0 && (spec.type & BUSTER_TAPE_TYPE_DEPTH) != 0);
 #if BUSTER_TAPE_DWARF
     spec.dtype = tape_dwarf_spec(cc, spec.type, spec.sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
 #endif

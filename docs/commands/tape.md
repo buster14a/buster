@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 120 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 121 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -706,8 +706,18 @@ is one test where the code is hot, without a branch inside, and a cold function 
   types' const bits differ. The same test, a pointer's target of another type, finds a pointer converted to an
   incompatible one (`-Wincompatible-pointer-types`, `-Wpointer-sign` between signednesses; `void *` takes and gives
   any), and the conversion table finds an integer made a pointer, but for a constant 0, or a pointer made an integer
-  (`-Wint-conversion`). The handle's const bit is the base's, so a pointer's own const (`int *const p`) and
-  `volatile` aren't kept: those cases are misses yet. A transparent union's parameter takes any member's type.
+  (`-Wint-conversion`). The handle's const bit is the base's, so a pointer's own const (`int *const p`) rides on its
+  object instead (`BUSTER_TAPE_VALUE_OWN_CONST`, a memory value's flag a load clears): its declarator's last star
+  with const after it, a const in a parameter's brackets, or const on a pointer's typedef (`const LP p`; a typedef or
+  typeof of a pointer const itself carries it to its objects) marks the binding, a const record's pointer member,
+  and a definition's parameter (`TapeCC.const_params`). Its address leaves but as a cast's or sizeof's operand
+  (`(void *)&p`, which says the type). A record with a const field, an array of const elements, a pointer field
+  const itself or such a record inside (a union's too) can't be assigned (`BUSTER_TAPE_RECORD_CONST_ASSIGN`, clang's
+  `hasConstFields`), and an automatic struct with one, through records but not arrays of them, needs an initializer
+  (`BUSTER_TAPE_RECORD_CONST_INIT`, `-Wdefault-const-init-field-unsafe`, as an automatic pointer const itself does).
+  Still misses: const between stars (`char *const *argv`, whose pointee is a pointer const itself: musl's exec
+  family has it), an array's elements that are pointers const themselves, and a non-const record's member that is
+  one, reached by `.` or `->`; and `volatile`. A transparent union's parameter takes any member's type.
 - **Formats** (`tape_cc_format_check`, cold): a call of a printf or a scanf, the library's (the driver's builtin
   metadata marks them, with the format's index) or a `format` attribute's, rides its callee's marks
   (`BUSTER_TAPE_CALL_FORMAT`). A literal format's conversions are read against the data arguments by clang's rules

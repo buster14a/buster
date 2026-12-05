@@ -2797,6 +2797,7 @@ static bool tape_cc_declaration(TapeCC* cc)
     bool was_function = false;
     cc->register_params = 0;
     cc->array_params = 0;
+    cc->const_params = 0;
     while (more && cc->bail == NULL)
     {
         TapeDeclarator declarator;
@@ -2804,6 +2805,9 @@ static bool tape_cc_declaration(TapeCC* cc)
         tape_cc_declarator(cc, spec.type, &declarator);
         const uint32_t name = declarator.name;
         uint32_t type = declarator.type;
+        // A pointer const itself, by its declarator or by its specifiers' typedef (`const IP p`), says so on its
+        // binding, whose handle can't (#3820).
+        const uint8_t own_const = (uint8_t)((uint32_t)(declarator.own_const | (uint8_t)(spec.own_const != 0 && type == spec.type)) * BUSTER_TAPE_VALUE_OWN_CONST);
         uint32_t cls = tape_cc_class(cc, type);
         const uint32_t wanted_align = declarator.attributes.aligned > spec.attributes.aligned ? declarator.attributes.aligned : spec.attributes.aligned;
         const uint32_t mode = declarator.attributes.mode != 0 ? declarator.attributes.mode : spec.attributes.mode;
@@ -2905,9 +2909,9 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
 #if BUSTER_TAPE_DWARF
             // (A type the declaration changed after its declarator, a vector's or an aligned record's, is spelled by its handle.)
-            tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .sym = tape_dwarf_typedef(cc, name, type == declarator.type ? declarator.dtype : type, declarator.place) });
+            tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const, .sym = tape_dwarf_typedef(cc, name, type == declarator.type ? declarator.dtype : type, declarator.place) });
 #else
-            tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF });
+            tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const });
 #endif
         }
         else if (cls == TAPE_CLASS_FUNCTION)
@@ -2969,11 +2973,17 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
             const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
             const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
-            if (__builtin_expect(!initialized, 0) && (((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) | (cls == TAPE_CLASS_ARRAY && tape_cc_const_base(cc, type))))
+            if (__builtin_expect(!initialized, 0) && (((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) | (own_const != 0) | (cls == TAPE_CLASS_ARRAY && tape_cc_const_base(cc, type))))
             {
                 // A const automatic object without an initializer is left uninitialized (-Wdefault-const-init-var-unsafe,
                 // #3820).
                 tape_cc_bail(cc, "a const automatic object without an initializer (-Wdefault-const-init-var-unsafe)");
+            }
+            else if (__builtin_expect(!initialized, 0) && cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_STRUCT &&
+                     (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].qualified & BUSTER_TAPE_RECORD_CONST_INIT) != 0)
+            {
+                // ... and so is a struct's const field, a union's in it too (-Wdefault-const-init-field-unsafe).
+                tape_cc_bail(cc, "an automatic struct with a const field without an initializer (-Wdefault-const-init-field-unsafe)");
             }
             if (flexible && initialized)
             {
@@ -3054,7 +3064,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                     {
                         tape_cc_bail(cc, "a register array");
                     }
-                    tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at,
+                    tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .flags = own_const, .disp = at,
                                                         .sym = (uint32_t)(spec.storage == TAPE_STORAGE_REGISTER) * BUSTER_TAPE_LOCAL_REGISTER });
 #if BUSTER_TAPE_DWARF
                     // (An array its initializer sized is spelled by its handle, which has the size.)
@@ -3088,7 +3098,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             const uint32_t sym = tape_cc_local_static_symbol(cc, name, type);
             if (sym != 0)
             {
-                tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .sym = sym });
+                tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .flags = own_const, .sym = sym });
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
                 cc->bindings[name].type = cc->compiled->syms[sym].type;
@@ -3104,6 +3114,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             if (cc->bail == NULL)
             {
                 tape_cc_bind(cc, name, tape_cc_global_binding(cc, sym));
+                cc->bindings[name].flags = own_const;
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (initialized || spec.storage != TAPE_STORAGE_EXTERN)
                 {
@@ -4042,13 +4053,22 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
         }
 #endif
     }
-    // A parameter declared as an array is marked on its binding (#3820): only a definition that has one looks.
+    // A parameter declared as an array is marked on its binding (#3820): only a definition that has one looks. So is
+    // one that is a pointer const itself.
     for (uint32_t marks = cc->array_params; __builtin_expect(marks != 0, 0) && cc->bail == NULL; marks &= marks - 1u)
     {
         const uint32_t i = (uint32_t)__builtin_ctz(marks);
         if (i < function->count && cc->param_names[i] != 0)
         {
             cc->bindings[cc->param_names[i]].sym |= BUSTER_TAPE_LOCAL_ARRAY_PARAM;
+        }
+    }
+    for (uint32_t marks = cc->const_params; __builtin_expect(marks != 0, 0) && cc->bail == NULL; marks &= marks - 1u)
+    {
+        const uint32_t i = (uint32_t)__builtin_ctz(marks);
+        if (i < function->count && cc->param_names[i] != 0)
+        {
+            cc->bindings[cc->param_names[i]].flags |= BUSTER_TAPE_VALUE_OWN_CONST;
         }
     }
 #if BUSTER_TAPE_DWARF

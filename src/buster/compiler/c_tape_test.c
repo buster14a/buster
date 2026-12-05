@@ -871,6 +871,91 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a weak declaration without linkage",
     },
     {
+        .name = "an automatic pointer const itself assigned (clang's error)",
+        .source = "long run(long x)\n{\n    long* const p = &x;\n    p = 0;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "an automatic pointer const itself, parenthesized, assigned (clang's error)",
+        .source = "long run(long x)\n{\n    long* const p = &x;\n    (p) = 0;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a parameter declared `a[const 2]` assigned (clang's error)",
+        .source = "static long f(long a[const 2])\n{\n    a = 0;\n    return 1;\n}\nlong run(long x)\n{\n    long a[2] = { x, x };\n    return f(a);\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a function pointer parameter const itself assigned (clang's error)",
+        .source = "static long g(long v)\n{\n    return v;\n}\nstatic long f(long (*const h)(long), long v)\n{\n    h = g;\n    return h(v);\n}\nlong run(long x)\n{\n    return f(g, x);\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "const on a pointer's typedef, incremented (clang's error)",
+        .source = "typedef long* LP;\nlong run(long x)\n{\n    const LP p = &x;\n    p++;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a parameter that is const on a pointer's typedef, assigned (clang's error)",
+        .source = "typedef long* LP;\nstatic long f(const LP p)\n{\n    p = 0;\n    return 1;\n}\nlong run(long x)\n{\n    return f(&x);\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a typedef of a pointer const itself, added to (clang's error)",
+        .source = "typedef long* const CLP;\nlong run(long x)\n{\n    CLP p = &x;\n    p += 1;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a static local of a typedef of a pointer const itself, assigned (clang's error)",
+        .source = "typedef long* const CLP;\nlong run(long x)\n{\n    static CLP p = 0;\n    p = &x;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "typeof of a pointer const itself, assigned (clang's error)",
+        .source = "long run(long x)\n{\n    long* const p = &x;\n    __typeof__(p) q = p;\n    q = 0;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a file-scope pointer const itself assigned (clang's error)",
+        .source = "static long* const g = 0;\nlong run(long x)\n{\n    g = &x;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "the address of a pointer const itself, but a cast's operand (wider: its type isn't kept)",
+        .source = "long run(long x)\n{\n    long* const p = &x;\n    long* const* q = &p;\n    return **q;\n}\n",
+        .reason = "the address of a pointer that is const itself, but a cast's operand",
+    },
+    {
+        .name = "a const record's pointer member assigned (clang's error)",
+        .source = "struct S\n{\n    long* p;\n};\nstatic void set(const struct S* s, long* v)\n{\n    s->p = v;\n}\nlong run(long x)\n{\n    struct S s = { 0 };\n    set(&s, &x);\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a record with a const field in a union's struct, assigned (clang's error)",
+        .source = "struct M\n{\n    const long m;\n};\nunion V\n{\n    struct M s;\n    long i;\n};\nlong run(long x)\n{\n    union V a = { { x } };\n    union V b = { { 1 } };\n    a = b;\n    return a.i;\n}\n",
+        .reason = "an assignment of a record with a const field",
+    },
+    {
+        .name = "a record with a const array field, assigned (clang's error)",
+        .source = "struct A\n{\n    const long a[2];\n};\nlong run(long x)\n{\n    struct A a = { { x, x } };\n    struct A b = { { 1, 2 } };\n    a = b;\n    return a.a[0];\n}\n",
+        .reason = "an assignment of a record with a const field",
+    },
+    {
+        .name = "an automatic struct whose union holds a const field, without an initializer (-Wdefault-const-init-field-unsafe)",
+        .source = "struct M\n{\n    const long m;\n};\nunion V\n{\n    struct M s;\n    long i;\n};\nstruct W\n{\n    union V v;\n};\nlong run(long x)\n{\n    struct W w;\n    (void)w;\n    return x;\n}\n",
+        .reason = "-Wdefault-const-init-field-unsafe",
+    },
+    {
+        .name = "an automatic struct with a pointer field const itself, without an initializer (-Wdefault-const-init-field-unsafe)",
+        .source = "struct P\n{\n    long* const p;\n};\nlong run(long x)\n{\n    struct P p;\n    (void)p;\n    return x;\n}\n",
+        .reason = "-Wdefault-const-init-field-unsafe",
+    },
+    {
+        .name = "an automatic pointer const itself without an initializer (-Wdefault-const-init-var-unsafe)",
+        .source = "long run(long x)\n{\n    long* const p;\n    (void)p;\n    return x;\n}\n",
+        .reason = "-Wdefault-const-init-var-unsafe",
+    },
+    {
         .name = "an automatic object named __func__ (clang's error: a keyword)",
         .source = "long run(long x)\n{\n    long __func__ = x;\n    return __func__;\n}\n",
         .reason = "a declaration without a name",

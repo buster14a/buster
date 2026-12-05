@@ -290,10 +290,12 @@ static uint32_t tape_cc_load_copy(TapeCC* cc, TapeValue* place, TapeValue* out)
 }
 
 // An assignment, ++ or -- of a const object: clang's error (#3820). The handle's const bit is the object's own where
-// it isn't a pointer (a const record's members and a const array's elements have it too).
+// it isn't a pointer (a const record's members and a const array's elements have it too); a pointer's own is the
+// place's flag (BUSTER_TAPE_VALUE_OWN_CONST: only an object has it, and a value that isn't one can't be assigned).
 static inline void tape_cc_const_place_check(TapeCC* cc, const TapeValue* place)
 {
-    if (__builtin_expect((place->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST, 0))
+    const uint32_t own = (uint32_t)place->flags >> 7;
+    if (__builtin_expect((uint32_t)((place->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST) | own, 0))
     {
         tape_cc_bail(cc, "an assignment, ++ or -- of a const object");
     }
@@ -402,6 +404,11 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         const uint32_t to = tape_cc_class(cc, place->type);
         const uint32_t from = tape_cc_class(cc, value->type);
         const bool constant = value->kind == TAPE_VALUE_IMM && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER);
+        // A record with a const field, however deep in its records, isn't assignable: clang's error (#3820).
+        if (__builtin_expect(to == TAPE_CLASS_RECORD, 0) && declaration == 0 && (cc->types[place->type >> BUSTER_TAPE_TYPE_SHIFT].qualified & BUSTER_TAPE_RECORD_CONST_ASSIGN) != 0)
+        {
+            tape_cc_bail(cc, "an assignment of a record with a const field");
+        }
         const int64_t imm = value->imm;
         if (BUSTER_TAPE_TYPES_DIFFER(value->type, place->type))
         {
@@ -2819,8 +2826,15 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 case TAPE_STAR: tape_cc_deref(cc, cc->vtop, true); break;
                 case TAPE_AMP:
                 {
-                    // `&x` is an address clang knows isn't null, but an element's or a weak symbol's (#3820).
+                    // `&x` is an address clang knows isn't null, but an element's or a weak symbol's (#3820). That of a
+                    // pointer const itself is a pointer to one, which the handle can't say: it stays as the operand of
+                    // a cast (`(void *)&p`, musl's, Lua's and SQLite's every use), which says the type, or of sizeof;
+                    // elsewhere it leaves.
                     const TapeValue* const v = cc->vtop;
+                    if (__builtin_expect((v->flags & BUSTER_TAPE_VALUE_OWN_CONST) != 0, 0) && cc->otop->kind != TAPE_OP_CAST && cc->otop->kind != TAPE_OP_SIZEOF)
+                    {
+                        tape_cc_bail(cc, "the address of a pointer that is const itself, but a cast's operand");
+                    }
                     const bool element = v->kind == TAPE_VALUE_IND && v->index != 0;
                     const bool symbol = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT || (v->kind == TAPE_VALUE_IND && v->sym != 0);
                     const bool weak = symbol && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) != 0;
