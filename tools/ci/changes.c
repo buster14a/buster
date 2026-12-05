@@ -389,7 +389,7 @@ static const ChangesModule changes_modules[] = {
     // tokens out, and Tier 0 writes each entry's first record, so a change to them changes the build pass's input.
     {
         .name = "check_debug",
-        .sources = "c_check_debug[a-z0-9_]*|c_check_program_emit|c_check_program_lower|debug|tier0",
+        .sources = "c_check_debug[a-z0-9_]*|c_check_program_emit|c_check_program_lower|debug|tier0|typed_stream",
     },
     // Every pass in the same states (the synthetic raw rows, their lines and the rows kept, besides the two above),
     // where the rows' own passes change: c_check_debug.c's code and debug.c's. Every pass's samples took 22 s, most of
@@ -474,7 +474,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "backend-source",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention(_builtins)?|"
+                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
                    "x86_match|assembler[a-z0-9_]*|object_writer|bind|import|runtime",
     },
@@ -495,14 +495,14 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
                    "c_types_transparent|c_types_sugar|branch_sizing|calling_convention(_builtins)?|debug|foreign_test|lane|link|object_writer|"
-                   "object_writer_test|tier0|unwind[a-z0-9_]*|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
+                   "object_writer_test|tier0|typed_stream|unwind[a-z0-9_]*|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
                    "x86_match|assembler[a-z0-9_]*|bind|import|runtime",
     },
     {
         .name = "check-lanes",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention(_builtins)?|"
+                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
                    "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|bind|runtime",
     },
@@ -510,7 +510,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "check-units",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention(_builtins)?|"
+                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
                    "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|bind|runtime|profile",
     },
@@ -588,7 +588,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     },
     {
         .name = "ir-lowering",
-        .sources = "ir|ir_validate|ir_benchmark|ir_lower[a-z0-9_]*|ssa|ssa_ir|dataflow|dominators|tier0[a-z0-9_]*|"
+        .sources = "ir|ir_validate|ir_benchmark|ir_lower[a-z0-9_]*|ssa|ssa_ir|dataflow|dominators|tier0[a-z0-9_]*|typed_stream|"
                    "c_types|calling_convention(_builtins)?|link|object_writer|lane|x86_64_encoder|x86_semantics",
     },
     {
@@ -606,7 +606,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .sources = "ir|ir_validate|ir_lower[a-z0-9_]*|ir_source[a-z0-9_]*|ir_optimize[a-z0-9_]*|ssa|ssa_ir|dominators|c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|"
                    "c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|"
                    "c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|"
-                   "tier0[a-z0-9_]*|calling_convention|branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|"
+                   "tier0[a-z0-9_]*|typed_stream|calling_convention|branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|"
                    "x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|bind|import|runtime",
     },
     {
@@ -629,7 +629,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "lowering-source",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention(_builtins)?|"
+                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
                    "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|bind|runtime",
     },
@@ -676,7 +676,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "streaming",
         .sources = "streaming[a-z0-9_]*|unwind[a-z0-9_]*|debug|executable(_impl)?|link[a-z0-9_]*|object_writer[a-z0-9_]*|"
-                   "c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|x86_64_encoder|x86_semantics|branch_sizing",
+                   "c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|typed_stream|x86_64_encoder|x86_semantics|branch_sizing",
     },
     {
         // #939's certificates of tier1_cfg.c's allocations of real C's functions: the corpus's preparation, as
@@ -686,7 +686,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .sources = "tier1_certificate[a-z0-9_]*|tier1_cfg[a-z0-9_]*|tier1_allocate|dataflow|ir|ir_validate|ir_lower[a-z0-9_]*|ir_source[a-z0-9_]*|"
                    "ssa|ssa_ir|dominators|c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
+                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
                    "debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|"
                    "bind|import|runtime",
     },
@@ -699,7 +699,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "tier1_rematerialize|tier1_liveness|tier1_cfg[a-z0-9_]*|tier1_allocate|ir_optimize[a-z0-9_]*|dataflow|ir|ir_validate|ir_lower[a-z0-9_]*|"
                    "ir_source[a-z0-9_]*|ssa|ssa_ir|dominators|c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|"
                    "c_lexer[a-z0-9_]*|c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
+                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
                    "debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|"
                    "bind|import|runtime",
     },
@@ -709,7 +709,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     },
     {
         .name = "unwind",
-        .sources = "unwind[a-z0-9_]*|debug[a-z0-9_]*|c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|"
+        .sources = "unwind[a-z0-9_]*|debug[a-z0-9_]*|c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|typed_stream|"
                    "x86_64_encoder|x86_semantics|branch_sizing",
     },
     {
@@ -2189,6 +2189,13 @@ static const ChangesFixture changes_fixtures[] = {
         .outputs_true = "check_debug",
         .outputs_false = "check_debug_rows checker",
         .measured = "backend backend-source check-debug",
+    },
+    {
+        .name = "the typed stream's rules (#3817), Tier 0's input, select what Tier 0's code does",
+        .files = "src/buster/compiler/typed_stream.c",
+        .outputs_true = "check_debug",
+        .outputs_false = "check_debug_rows checker",
+        .measured = "backend backend-source check-debug ir-lowering ir-source lowering-source",
     },
     {
         .name = "the -g rows' own passes",

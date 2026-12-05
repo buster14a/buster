@@ -531,6 +531,7 @@ static void check_complete_driver_preprocessing(void)
         { "c_check_literals.c", "static uint32_t check_literal_digit(" },
         { "tier1_frame.c", "static uint32_t tier1_frame_row(" },
         { "tier0.c", "static uint8_t tier0_mask_register(" },
+        { "typed_stream.c", "static uint32_t tier0_class_bytes(" },
         { "c_check_program.c", "static void check_program_fail(" },
         { "c_check_prefix.c", "static void* check_prefix_column(" },
         { "baked.c", "static uint64_t bake_section_size(" },
@@ -1672,6 +1673,8 @@ static void ownership_check_nonstandard(const OwnershipUnits* units, const Owner
         { "src/buster/compiler/c_check_constant_bytes.c", fuzz ? "main.c main_unit_check_builtins.c main_unit_checker.c" : "main_unit_check_builtins.c main_unit_checker.c", false },
         { "src/buster/compiler/c_check_os_log_input.c", fuzz ? "main.c main_unit_check_builtins.c main_unit_checker.c" : "main_unit_check_builtins.c main_unit_checker.c", false },
         { "src/buster/compiler/tier0.c", backend, false },
+        { "src/buster/compiler/typed_stream.c", backend, false },
+        { "src/buster/compiler/typed_stream.h", backend, false },
         { "src/buster/compiler/tier1_schedule.c", backend, false },
         { "src/buster/compiler/tier1_allocate.c", backend, false },
         { "src/buster/compiler/tier1_frame.c", backend, false },
@@ -2439,6 +2442,8 @@ static void check_incremental(void)
         { "src/buster/compiler/streaming_benchmark_test.c", "main_unit_backend.c " },
         { "src/buster/compiler/tier0_test.c", "main_unit_backend.c " },
         { "src/buster/compiler/tier0.c", backend_main_units },
+        { "src/buster/compiler/typed_stream.c", backend_main_units },
+        { "src/buster/compiler/typed_stream.h", backend_main_units },
         { "src/buster/compiler/diagnostic_test.c", "main.c " },
         { "src/buster/compiler/dataflow_test.c", "main.c " },
         { "src/buster/compiler/dataflow_sweeps_test.c", "main.c main_unit_backend.c " },
@@ -2534,7 +2539,10 @@ static void check_incremental(void)
             checked_owners = "main_unit_dynamic.c main_unit_executable.c ";
         }
         static const char tier0_owners[] = "main_unit_backend.c main_unit_checker.c tier0_benchmark.c tier1_select_benchmark.c ";
-        if (strcmp(source, "src/buster/compiler/tier0.c") == 0 && strcmp(expected, tier0_owners) == 0)
+        // The typed stream (#3817) has Tier 0's consumers: Tier 0 includes it.
+        const bool tier0_family = strcmp(source, "src/buster/compiler/tier0.c") == 0 || strcmp(source, "src/buster/compiler/typed_stream.c") == 0 ||
+                                  strcmp(source, "src/buster/compiler/typed_stream.h") == 0;
+        if (tier0_family && strcmp(expected, tier0_owners) == 0)
         {
             checked_owners = backend_main_units;
         }
