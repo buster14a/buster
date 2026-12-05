@@ -735,6 +735,33 @@ pending_received()
     [ "$valid" = true ]
 }
 
+# Check a single known run at most twice during the normal 90-second pause. A terminal point response only wakes the
+# full listing and planner. Return success for that early wake, and otherwise keep their usual cadence.
+wait_for_plan()
+{
+    local remaining=$1 run=$2 deadline=$3 interval=30 started response
+    while [[ "$run" =~ ^[1-9][0-9]*$ ]] && (( remaining > interval )); do
+        sleep "$interval" || return 1
+        if [ -z "${NIGHTLY_OVERRIDE:-}" ] && [ "$(now)" -ge "$deadline" ]; then
+            return 1
+        fi
+        started=$SECONDS
+        if response=$(timeout --kill-after=1s 5s "$gh" api "repos/$repository/actions/runs/$run" 2> /dev/null); then
+            if jq -e -s --arg run "$run" 'length == 1 and (.[0] | type == "object" and
+                (.id | type == "number" and tostring == $run) and .event == "workflow_dispatch" and
+                .path == ".github/workflows/9700x.yml" and .status == "completed" and
+                (.conclusion | type == "string" and length > 0))' <<< "$response" > /dev/null 2>&1; then
+                return 0
+            fi
+        else
+            run=''
+        fi
+        remaining=$((remaining - interval - (SECONDS - started)))
+    done
+    sleep "$(( remaining > 0 ? remaining : 0 ))"
+    return 1
+}
+
 coordinate()
 {
     local phase='' mode=''
@@ -778,7 +805,7 @@ coordinate()
     if [ "$phase" = window ] && sha "${NIGHTLY_SNAPSHOT:-}" && ! cut -f 1,2 "$ledger" | has_line "cycle"$'\t'"$cycle"; then
         printf 'cycle\t%s\t%s\t%s\t%s\n' "$cycle" "$NIGHTLY_SNAPSHOT" "$coordinator" "$(now)" >> "$ledger"
     fi
-    local action verdict line iterations=0 limit=${NIGHTLY_ITERATIONS:-} pause=${NIGHTLY_SLEEP:-90}
+    local action verdict line watch_run last_woken_run='' iterations=0 limit=${NIGHTLY_ITERATIONS:-} pause=${NIGHTLY_SLEEP:-90}
     if [ -z "$limit" ] && [ -n "${NIGHTLY_NOW:-}" ]; then
         limit=1
     fi
@@ -817,6 +844,7 @@ coordinate()
             $( [ "$phase" = prepare ] && printf -- '--prepare-only' ) > "$work/plan.tsv"
         cat "$work/plan.tsv"
         verdict=''
+        watch_run=''
         # A new refusal: nothing was launched for that state, so the next step plans at once, without the wait.
         local replan=false
         while IFS= read -r line; do
@@ -858,6 +886,9 @@ coordinate()
                 would-dispatch)
                     sequence=$((sequence + 1))
                     ;;
+                watch-run)
+                    watch_run=${action[1]:-}
+                    ;;
                 wait|done)
                     verdict=${action[0]}
                     ;;
@@ -891,7 +922,13 @@ coordinate()
         if [ "$verdict" != wait ] || { [ -z "${NIGHTLY_OVERRIDE:-}" ] && [ "$(now)" -ge "$deadline" ]; }; then
             break
         fi
-        sleep "$pause"
+        # A stale full listing may still show the same run in flight. One early wake per run keeps its next refresh bounded.
+        if [ "$watch_run" = "$last_woken_run" ]; then
+            watch_run=''
+        fi
+        if wait_for_plan "$pause" "$watch_run" "$deadline"; then
+            last_woken_run=$watch_run
+        fi
     done
     summary < "$work/report.md"
     # The prepare job hands over to the window job, and a window job out of time to its continuation, the same way.

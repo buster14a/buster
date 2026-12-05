@@ -598,6 +598,27 @@ worker_stage closed preflight false
 worker_stage demoted-reviewer preflight false
 worker_stage admit-changed-head preflight false
 
+# Benchpress supplies bsdtar but no unzip. Trap any direct unzip call while
+# exercising the native reader's list and stream interface against a real ZIP.
+mkdir "$work/native-bin"
+fixture_unzip=$(command -v unzip)
+cat > "$work/native-bin/bsdtar" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+    -tf) exec "$FIXTURE_UNZIP" -Z1 "$2" ;;
+    -xOf) exec "$FIXTURE_UNZIP" -p "$2" "$3" ;;
+    *) exit 99 ;;
+esac
+SH
+cat > "$work/native-bin/unzip" <<'SH'
+#!/usr/bin/env bash
+printf 'direct unzip invocation on the native runner\n' >&2
+exit 127
+SH
+chmod +x "$work/native-bin/bsdtar" "$work/native-bin/unzip"
+PATH="$work/native-bin:$PATH" FIXTURE_UNZIP="$fixture_unzip" worker_stage bsdtar-only preflight true
+
 # Frozen result data is validated again by the hosted writer. Source code is
 # never executed, and arbitrary Markdown members are never consumed.
 report_case()

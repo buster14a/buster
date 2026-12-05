@@ -1373,6 +1373,12 @@ that state's own. Its run name, `Nightly PURPOSE (admit|defer) of SHA
    full run and oracle audit, though an earlier cycle measured the same
    commit.
 
+While exactly one admitted run is visible, the window job checks that run
+at 30 and 60 seconds during the usual 90-second wait. A confirmed terminal
+response starts a fresh full plan using the complete run listing and ledger.
+An unsuccessful point request or a stale listing after an early wake falls
+back to the scheduled full refresh.
+
 **Historical worker windows.** A `nightly/SHA` dispatch runs that state's own
 workflow and tool. States before the window expansion still admit only
 04:00-07:00 Europe/Madrid. The coordinator reads each state's literal
