@@ -2171,7 +2171,13 @@ registers together. With a single register left it spills to a sixteen-byte
 stack boundary, leaving the register available for a later scalar. Its result
 occupies two successive general result registers.
 
-The extended-precision argument occupies an aligned stack slot and returns in st0.
+Each extended-precision field occupies a sixteen-byte-aligned stack slot
+independently of the integer and SSE argument registers. Up to two such
+fields return in st0 and st1, alongside any general and SSE result registers.
+The first field occupies st0. A third extended-precision result component
+uses a hidden pointer in rax, while the arguments still use the same stack
+slots. The native interpreter bridge copies each x87 result's ten value bytes
+to its field offset and pops both registers when the result contains two.
 A naturally aligned wrapper around a single binary16 or bfloat16 value uses
 one SSE register or an eight-byte stack slot. Adjacent half fields in a
 record up to sixteen bytes keep independent SSE registers or stack slots.

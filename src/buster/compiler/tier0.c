@@ -1763,12 +1763,17 @@ static uint32_t tier0_result_parts(AbiReturn result, uint32_t size, Tier0Part* p
     if (abi_swift_direct_result(result))
     {
         const uint32_t count = abi_swift_result_components(result);
+        uint32_t placed = 0;
         for (uint32_t k = 0; k < count; k += 1)
         {
-            parts[k] = (Tier0Part){ .reg = tier0_abi_register(result.registers[k]), .offset = abi_swift_result_offset(result, k),
+            if (abi_x87_register(result.registers[k]))
+            {
+                continue;
+            }
+            parts[placed++] = (Tier0Part){ .reg = tier0_abi_register(result.registers[k]), .offset = abi_swift_result_offset(result, k),
                                      .bytes = abi_swift_result_width(result, k), .load = BUSTER_TIER0_PART_EXACT };
         }
-        return count;
+        return placed;
     }
     if (result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
     {
@@ -1942,7 +1947,7 @@ static bool tier0_aggregate_location_valid(AbiLocation location, uint32_t size, 
 // one before; 0 for any other result.
 static uint32_t tier0_x87_parts(AbiReturn result)
 {
-    const bool x87 = result.kind == BUSTER_ABI_RESULT_REGISTERS && result.registers[0] == BUSTER_ABI_REGISTER_X87;
+    const bool x87 = result.kind == BUSTER_ABI_RESULT_REGISTERS && !abi_swift_direct_result(result) && result.registers[0] == BUSTER_ABI_REGISTER_X87;
     return x87 ? (result.registers[1] == (BUSTER_ABI_REGISTER_X87 | 1) ? 2u : 1u) : 0u;
 }
 
@@ -6286,7 +6291,11 @@ static __attribute__((noinline)) void tier0_store_result(Tier0Writer* writer, Ab
     }
     for (uint32_t k = 0; k < BUSTER_ABI_RESULT_PARTS && parts == 0; k += 1)
     {
-        if (returned.registers[k] == BUSTER_ABI_REGISTER_X87)
+        if (abi_swift_direct_result(returned) && abi_x87_register(returned.registers[k]))
+        {
+            tier0_put(writer, tier0_instruction(X86_FORM_FSTP_M80, 0, home.reg, home.mode, home.displacement + abi_swift_result_offset(returned, k), 0));
+        }
+        else if (returned.registers[k] == BUSTER_ABI_REGISTER_X87)
         {
             // The third of three doubles, in st0 (tier0_element_x87, #137), popped.
             tier0_put(writer, tier0_instruction(X86_FORM_FSTP_M64, 0, home.reg, home.mode, home.displacement + 8 * (int32_t)k, 0));
@@ -11023,9 +11032,9 @@ static __attribute__((noinline)) void tier0_load_result(const Tier0Function* fun
     Tier0Part parts[BUSTER_ABI_RESULT_PARTS];
     // An x87 result's parts (a struct of a long double's) loaded from the last, so that st0 holds the first.
     const uint32_t x87 = tier0_x87_parts(function->result);
-    for (uint32_t k = x87; k > 0; k -= 1)
+    for (uint32_t k = x87 + abi_swift_x87_results(function->result); k > 0; k -= 1)
     {
-        tier0_put(writer, tier0_instruction(X86_FORM_FLD_M80, 0, X86_REGISTER_RAX, BUSTER_X86_MEMORY_BASE, 16 * (int32_t)(k - 1), 0));
+        tier0_put(writer, tier0_instruction(X86_FORM_FLD_M80, 0, X86_REGISTER_RAX, BUSTER_X86_MEMORY_BASE, abi_x87_result_offset(function->result, k - 1), 0));
     }
     if (tier0_element_x87(function->result))
     {
@@ -11058,7 +11067,7 @@ static __attribute__((noinline)) uint32_t tier0_result_records(const Tier0Functi
     Tier0Part parts[BUSTER_ABI_RESULT_PARTS];
     const uint32_t x87 = tier0_x87_parts(function->result);
     const uint32_t count = x87 == 0 ? tier0_result_parts(function->result, function->result_size, parts) : 0;
-    uint32_t records = x87 + (tier0_element_x87(function->result) ? 1u : 0u);
+    uint32_t records = x87 + abi_swift_x87_results(function->result) + (tier0_element_x87(function->result) ? 1u : 0u);
     for (uint32_t k = 0; k < count; k += 1)
     {
         records += tier0_part_records(parts[k]) + (parts[k].load == BUSTER_TIER0_PART_TEMPORARY ? tier0_copy_records(parts[k].bytes, false) : 0);
