@@ -275,14 +275,14 @@ supervision, sequential matrix and hosted collector. Nightly fixtures cover
 both record formats, all required jobs, window refusal, real hardware end
 times and rerun inheritance boundaries.
 
-The bounds are conservative engineering limits informed by the existing
-step timeouts and [the historical native run](https://github.com/buster14a/buster/actions/runs/42745981735/job/129598188567).
-That run had about 63 seconds of preparation, 144 seconds of native
-correctness and 191 seconds of measurement steps. They describe one old run,
-not performance of this implementation. Live runner-hook handoff latency,
-repeated setup/hash overhead, total campaign throughput and statistical
-equivalence across the new job boundaries still need a separately authorized
-9700X qualification. No new hardware measurements were made for this change.
-Retain those future raw artifacts in
-[buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements),
-with every incomplete attempt and the existing paired decision procedure.
+The full Benchpress qualification accepted all ten blocks with 73 executed
+cases and five selector skips. The ledger charged 1,448.710 of 1,500 seconds.
+The longest measurement lock hold was 355.200 seconds. Median elapsed time
+outside each supervised command was 6.087 seconds, including verification
+and receipt handling. The paired checker completed its fixed plan with both
+contemporaneous reference series. [Qualification](https://github.com/buster14a/buster/actions/runs/47542141834/attempts/3)
+
+The historical unchunked run used a different revision and process-exit
+recipe, which limits comparisons of total throughput and statistical power.
+The measurement record retains the lock timings, raw receipts, incomplete
+attempts and paired observations. [Measurement record](https://github.com/buster14a/buster-performance/tree/770a7bd48de3f36bd6f74ed35495621205ace1dd/docs/measurements/campaign-blocks-2036-2026-12-05)
