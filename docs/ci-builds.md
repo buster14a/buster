@@ -103,12 +103,14 @@ The consumer receives the successful producer's artifact name and both
 digests through job dependencies. Benchpress uses bounded parallel GitHub
 artifact ranges and verifies the reassembled ZIP against GitHub's published
 digest before reading its two expected entries. Staging checks free space on the
-volumes it uses. Assembly retires each byte range after appending it. The installer
-validates the compressed archive in one pass and extracts it in a second pass,
+volumes it uses. Transfer can use `/tmp` tmpfs for the ZIP when the normal volume
+only has room for the published download. Assembly retires each byte range after
+appending it. The installer validates the compressed archive in one pass and extracts it in a second pass,
 so neither pass writes an unpacked tar to disk. If the runner's volume cannot
 hold the expanded bundle, runtime installation can use a private directory on
 Benchpress's executable `/tmp` tmpfs after checking its space and available RAM.
-It removes this staging directory before the native suite. The sealed runtime
+It removes this staging directory before the native suite. The runtime consumers
+release the download and extracted bundle after activation. The sealed runtime
 stays in the job's normal campaign or request cache. `zen5-bundle.sh install` checks the
 admitted repository/run/producer-attempt/head/base identity. It verifies the
 archive digest, rejects unsafe ustar entries before extraction, and checks

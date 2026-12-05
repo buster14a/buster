@@ -430,7 +430,7 @@ CC
     cat > "$work/mount-fixture/df" <<'DF'
 #!/usr/bin/env bash
 case "${@: -1}" in
-    "$FIXTURE_FULL_VOLUME") printf 'Avail\n0\n' ;;
+    "${FIXTURE_FULL_VOLUME:-}"|"${FIXTURE_FULL_SPOOL:-}"/zen5-transport.*) printf 'Avail\n0\n' ;;
     /tmp) printf 'Avail\n20000000000\n' ;;
     *) exec "$REAL_DF" "$@" ;;
 esac
@@ -506,6 +506,16 @@ grep -q 'staging needs .* bytes including runner headroom' "$work/log" || fail '
 accept 'multi-range ZIP transport' "${transport[@]}" zen5-bundle-42-1 "$work/downloaded"
 accept 'ordered range assembly' cmp -- "$work/transport-source/bundle.tar.zst" "$work/downloaded/bundle.tar.zst"
 accept 'transport preserves identity' cmp -- "$work/transport-source/identity.tsv" "$work/downloaded/identity.tsv"
+alternate_transport=(env PATH="$work/shallow-regression/mount-fixture:$work/transport-bin:$PATH"
+    REAL_DF="$(command -v df)" REAL_AWK="$(command -v awk)" FIXTURE_FULL_SPOOL="$RUNNER_TEMP"
+    FIXTURE_MOUNT_OPTIONS=rw,noexec bash "$root/tools/ci/zen5-bundle.sh" download)
+accept 'ZIP transfer uses data-only tmpfs when runner staging is full' "${alternate_transport[@]}" zen5-bundle-42-1 "$work/alternate-download"
+staging=$(sed -n 's/^zen5-bundle: using job-owned transfer staging at //p' "$work/log")
+[[ "$staging" == /tmp/buster-zen5-transfer.* && ! -e "$staging" ]] || fail 'ZIP transfer left temporary staging behind'
+accept 'alternate ZIP assembly preserves the compressed archive' cmp -- "$work/transport-source/bundle.tar.zst" "$work/alternate-download/bundle.tar.zst"
+accept 'alternate ZIP assembly preserves identity' cmp -- "$work/transport-source/identity.tsv" "$work/alternate-download/identity.tsv"
+reject 'alternate ZIP staging needs enough memory' env FIXTURE_AVAILABLE_MEMORY=0 "${alternate_transport[@]}" zen5-bundle-42-1 "$work/refused"
+grep -q 'insufficient available memory for transfer staging' "$work/log" || fail 'transport did not report the memory requirement'
 reject 'short range' env FIXTURE_SHORT_RANGE=1 "${transport[@]}" zen5-bundle-42-1 "$work/refused"
 reject 'ZIP from different source' env GITHUB_SHA="$base" "${transport[@]}" zen5-bundle-42-1 "$work/refused"
 reject 'ZIP from another run' "${transport[@]}" zen5-bundle-43-1 "$work/refused"

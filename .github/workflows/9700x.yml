@@ -802,6 +802,7 @@ jobs:
           arguments=("$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/zen5-installed")
           if [ "$BUSTER_CAMPAIGN_BUNDLE" = yes ]; then
               bash tools/ci/zen5-bundle.sh install-runtime "${arguments[@]}" "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime"
+              rm -rf -- "$RUNNER_TEMP/zen5-download" "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-installed.verification.tsv"
           else
               bash tools/ci/zen5-bundle.sh install "${arguments[@]}"
           fi

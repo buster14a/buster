@@ -152,6 +152,7 @@ jobs:
           git -C "$directory/head" checkout --detach "$BUSTER_BUNDLE_HEAD"
           bash tools/ci/zen5-bundle.sh install-runtime "$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" \
             "$RUNNER_TEMP/zen5-installed" "$directory/head" "$directory/runtime"
+          rm -rf -- "$RUNNER_TEMP/zen5-download" "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-installed.verification.tsv"
           cp -a -- "$directory/runtime/evidence" "$RUNNER_TEMP/bench-install-evidence"
           trap - EXIT
       - name: Retain the native preparation receipt

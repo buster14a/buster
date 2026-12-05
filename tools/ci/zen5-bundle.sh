@@ -11,7 +11,7 @@ work=''
 child=''
 build_directory=''
 publication=''
-runtime_staging=''
+tmpfs_staging=''
 staging_headroom=$((64 * 1024 * 1024))
 
 die()
@@ -34,7 +34,7 @@ finish()
     fi
     if [ -n "$work" ]; then rm -rf -- "$work"; fi
     if [ -n "$publication" ]; then rm -rf -- "$publication"; fi
-    if [ -n "$runtime_staging" ]; then rm -rf -- "$runtime_staging"; fi
+    if [ -n "$tmpfs_staging" ]; then rm -rf -- "$tmpfs_staging"; fi
     exit "$status"
 }
 
@@ -100,23 +100,23 @@ check_staging_space()
     fi
 }
 
-stage_runtime_on_tmpfs()
+stage_on_tmpfs()
 {
-    local destination=$1 bytes=$2 available filesystem options memory
-    available=$(available_space "$destination")
-    (( available < bytes + staging_headroom )) || return 0
-    printf 'zen5-bundle: %s has %s free bytes; checking /tmp for runtime staging\n' "$destination" "$available" >&2
+    local purpose=$1 bytes=$2 filesystem options memory
     if ! read -r filesystem options < <(findmnt -rn -o FSTYPE,OPTIONS --target /tmp) ||
-        [[ "$filesystem" != tmpfs || ",$options," == *,noexec,* ]]; then
+        [[ "$filesystem" != tmpfs ]]; then
+        die 'alternate bundle staging requires tmpfs at /tmp'
+    fi
+    if [[ "$purpose" == runtime && ",$options," == *,noexec,* ]]; then
         die 'alternate runtime staging requires an executable tmpfs at /tmp'
     fi
     check_space /tmp "$bytes"
     memory=$(awk '/^MemAvailable:/ { printf "%.0f\n", $2 * 1024 }' /proc/meminfo)
     [[ "$memory" =~ ^[0-9]+$ ]] || die 'could not read memory available for runtime staging'
-    # Keep memory available to the runner and the host while the verified tree is expanded.
-    (( memory >= bytes + staging_headroom + 4 * 1024 * 1024 * 1024 )) || die 'insufficient available memory for runtime staging on /tmp'
-    runtime_staging=$(mktemp -d /tmp/buster-zen5-runtime.XXXXXXXX)
-    printf 'zen5-bundle: using job-owned runtime staging at %s\n' "$runtime_staging" >&2
+    # Keep memory available to the runner and the host during bundle staging.
+    (( memory >= bytes + staging_headroom + 4 * 1024 * 1024 * 1024 )) || die "insufficient available memory for $purpose staging on /tmp"
+    tmpfs_staging=$(mktemp -d "/tmp/buster-zen5-$purpose.XXXXXXXX")
+    printf 'zen5-bundle: using job-owned %s staging at %s\n' "$purpose" "$tmpfs_staging" >&2
 }
 
 field()
@@ -413,20 +413,12 @@ download_bundle()
 {
     local name=$1 output=$2 artifact id size digest start end index
     local chunk=$((24 * 1024 * 1024))
+    local spool parent zip spool_bytes required available
     local -a zip_names zip_read
     : "${GITHUB_REPOSITORY:?}" "${GITHUB_REPOSITORY_ID:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_SHA:?}"
     [[ "$GITHUB_REPOSITORY" == buster14a/buster && "$GITHUB_REPOSITORY_ID" == 1421805693 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,15}$ && "$name" =~ ^zen5-bundle-$GITHUB_RUN_ID-[1-9][0-9]*$ ]] || die 'invalid transport identity'
     test ! -e "$output" && test ! -L "$output" || die 'download destination already exists'
     work=$(mktemp -d "${RUNNER_TEMP:?}/zen5-transport.XXXXXXXX")
-    if command -v bsdtar > /dev/null; then
-        zip_names=(bsdtar -tf "$work/artifact.zip")
-        zip_read=(bsdtar -xOf "$work/artifact.zip")
-    elif command -v unzip > /dev/null; then
-        zip_names=(unzip -Z -1 "$work/artifact.zip")
-        zip_read=(unzip -p "$work/artifact.zip")
-    else
-        die 'bsdtar or unzip is required for the GitHub artifact ZIP'
-    fi
     run gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name&per_page=2" > "$work/artifacts.json" || die 'could not list the admitted artifact'
     artifact=$(jq -er --arg name "$name" --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg repository "$GITHUB_REPOSITORY_ID" '
         [.artifacts[] | select(.name == $name and .expired == false and
@@ -437,9 +429,34 @@ download_bundle()
     IFS=$'\t' read -r id size digest <<< "$artifact"
     [[ "$id" =~ ^[1-9][0-9]*$ && "$size" =~ ^[1-9][0-9]{0,10}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die 'artifact lacks its ID, byte size or ZIP digest'
     (( size <= 32 * 1024 * 1024 * 1024 )) || die 'artifact exceeds the archive size bound'
-    mkdir -p -- "$(dirname -- "$output")"
-    # Assembly consumes the parts in order. Only the ZIP and its extracted compressed archive coexist.
-    check_staging_space "$work" "$((size + chunk))" "$(dirname -- "$output")" "$size"
+    parent=$(dirname -- "$output")
+    mkdir -p -- "$parent"
+    spool=$work
+    spool_bytes=$((size + chunk))
+    required=$spool_bytes
+    if [ "$(stat -c %d -- "$spool")" = "$(stat -c %d -- "$parent")" ]; then
+        required=$((required + size))
+    fi
+    available=$(available_space "$spool")
+    if (( available < required + staging_headroom )); then
+        # The ZIP and its extracted compressed archive coexist. Keep only the
+        # verified download on the destination volume when both copies cannot fit.
+        check_space "$parent" "$size"
+        printf 'zen5-bundle: %s has %s free bytes; checking /tmp for transfer staging\n' "$spool" "$available" >&2
+        stage_on_tmpfs transfer "$spool_bytes"
+        spool=$tmpfs_staging
+    fi
+    check_staging_space "$spool" "$spool_bytes" "$parent" "$size"
+    zip="$spool/artifact.zip"
+    if command -v bsdtar > /dev/null; then
+        zip_names=(bsdtar -tf "$zip")
+        zip_read=(bsdtar -xOf "$zip")
+    elif command -v unzip > /dev/null; then
+        zip_names=(unzip -Z -1 "$zip")
+        zip_read=(unzip -p "$zip")
+    else
+        die 'bsdtar or unzip is required for the GitHub artifact ZIP'
+    fi
     for ((start = 0, index = 0; start < size; start += chunk, index++)); do
         end=$((start + chunk - 1))
         if (( end >= size )); then end=$((size - 1)); fi
@@ -447,7 +464,7 @@ download_bundle()
     done > "$work/ranges"
     # Each worker requests an exact range. The runner's bounded step and the existing process-group
     # supervision also cover the workers when the job is cancelled.
-    run env BUSTER_ARTIFACT_ENDPOINT="repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" BUSTER_ARTIFACT_PARTS="$work" \
+    run env BUSTER_ARTIFACT_ENDPOINT="repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" BUSTER_ARTIFACT_PARTS="$spool" \
         xargs -P 16 -n 3 bash -euo pipefail -c '
             start=$1
             end=$2
@@ -465,12 +482,12 @@ download_bundle()
             cat -- "$part" >> "$zip"
             rm -- "$part"
         done
-    ' zen5-assemble "$work/artifact.zip" "$work"/*.part
-    [ "$(hash "$work/artifact.zip")" = "${digest#sha256:}" ] || die 'reassembled ZIP differs from GitHub artifact digest'
+    ' zen5-assemble "$zip" "$spool"/*.part
+    [ "$(hash "$zip")" = "${digest#sha256:}" ] || die 'reassembled ZIP differs from GitHub artifact digest'
     run "${zip_names[@]}" > "$work/listing" || die 'cannot read artifact ZIP inventory'
     LC_ALL=C sort "$work/listing" > "$work/names"
     cmp -s "$work/names" <(printf '%s\n' bundle.tar.zst identity.tsv) || die 'unexpected artifact ZIP inventory'
-    publication=$(mktemp -d "$(dirname -- "$output")/.zen5-download.XXXXXXXX")
+    publication=$(mktemp -d "$parent/.zen5-download.XXXXXXXX")
     run "${zip_read[@]}" bundle.tar.zst > "$publication/bundle.tar.zst" || die 'cannot read bundle archive from ZIP'
     run "${zip_read[@]}" identity.tsv > "$publication/identity.tsv" || die 'cannot read bundle identity from ZIP'
     mv -T -- "$publication" "$output"
@@ -479,7 +496,7 @@ download_bundle()
 
 install_bundle()
 {
-    local download=$1 digest=$2 identity_digest=$3 output=$4 started=$SECONDS tar_bytes
+    local download=$1 digest=$2 identity_digest=$3 output=$4 started=$SECONDS tar_bytes parent available
     [[ "$digest" =~ ^[0-9a-f]{64}$ && "$identity_digest" =~ ^[0-9a-f]{64}$ ]] || die 'producer digests are required'
     test ! -e "$output" && test ! -L "$output" || die 'installation destination already exists'
     test -f "$download/bundle.tar.zst" && test -f "$download/identity.tsv" || die 'incomplete download'
@@ -511,18 +528,24 @@ install_bundle()
         die 'could not read the decompressed bundle size'
     }
     [[ "$tar_bytes" =~ ^[1-9][0-9]{0,13}$ ]] || die 'bundle has no bounded decompressed size'
-    mkdir -p -- "$(dirname -- "$output")"
+    parent=$(dirname -- "$output")
+    mkdir -p -- "$parent"
     if [ "$#" -eq 6 ]; then
-        stage_runtime_on_tmpfs "$(dirname -- "$output")" "$tar_bytes"
-        if [ -n "$runtime_staging" ]; then output="$runtime_staging/installed"; fi
+        available=$(available_space "$parent")
+        if (( available < tar_bytes + staging_headroom )); then
+            printf 'zen5-bundle: %s has %s free bytes; checking /tmp for runtime staging\n' "$parent" "$available" >&2
+            stage_on_tmpfs runtime "$tar_bytes"
+            parent=$tmpfs_staging
+            output="$parent/installed"
+        fi
     fi
-    check_space "$(dirname -- "$output")" "$tar_bytes"
+    check_space "$parent" "$tar_bytes"
     # Validate the whole archive before writing anything from it. Both passes read
     # the already verified compressed file and never spool an unpacked tar to disk.
     run bash -euo pipefail -c '
         zstd -q -dc -- "$1" | "$2" archive - "$3"
     ' zen5-verify "$download/bundle.tar.zst" "$work/measurement-bundle" "$tar_bytes"
-    publication=$(mktemp -d "$(dirname -- "$output")/.zen5-installation.XXXXXXXX")
+    publication=$(mktemp -d "$parent/.zen5-installation.XXXXXXXX")
     run bash -euo pipefail -c '
         zstd -q -dc -- "$1" | tar -xf - -C "$2" --ignore-zeros --no-same-owner --same-permissions
     ' zen5-extract "$download/bundle.tar.zst" "$publication"
