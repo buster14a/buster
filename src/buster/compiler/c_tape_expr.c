@@ -329,13 +329,7 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
         // The operation on the object itself: its low bytes are the same as the wide computation's.
         const uint32_t size = tape_class_sizes[pc];
         const uint32_t alu = tape_alu_of_token[token];
-        int64_t scale = 1;
-        if (pc == TAPE_CLASS_PTR)
-        {
-            const uint32_t pointee = place->type - 1u;
-            const uint32_t pointee_class = tape_cc_class(cc, pointee);
-            scale = pointee_class == TAPE_CLASS_VOID || pointee_class == TAPE_CLASS_FUNCTION ? 1 : (int64_t)tape_cc_size(cc, pointee);
-        }
+        const int64_t scale = pc == TAPE_CLASS_PTR ? tape_cc_pointer_step(cc, place->type) : 1;
         if (value->kind == TAPE_VALUE_IMM && value->imm * scale == (int64_t)(int32_t)(value->imm * scale))
         {
             tape_x_alu_mi(cc, alu, place, (int32_t)(value->imm * scale), size);
@@ -1058,7 +1052,8 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
                     tape_cc_enum_conversion(cc, v->type, params[i]);
                 }
             }
-            simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && (to != TAPE_CLASS_BOOL || from == TAPE_CLASS_BOOL) && v->kind != TAPE_VALUE_FLAGS;
+            simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) &&
+                     (from == to || !tape_class_in(to, BUSTER_TAPE_CLASSES_NARROW)) && v->kind != TAPE_VALUE_FLAGS;
             from_classes[i] = (uint8_t)from;
             to_classes[i] = (uint8_t)tape_class_promote(to);
             held |= tape_cc_value_gp_mask(v);
@@ -1272,9 +1267,9 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             }
             const bool to_float = tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT);
             const bool from_float = tape_class_in(from, BUSTER_TAPE_CLASSES_FLOAT);
-            // What the placement can't do by itself is converted now: anything between the two families, a float's
-            // width, a conversion to _Bool.
-            if (to_float != from_float || (to_float && from != to) || (to == TAPE_CLASS_BOOL && from != TAPE_CLASS_BOOL))
+            // Placement extends a narrow argument from its class to 32 bits. Convert it to the parameter's class first
+            // so that extension uses the parameter's signedness and width.
+            if (to_float != from_float || (from != to && (to_float || tape_class_in(to, BUSTER_TAPE_CLASSES_NARROW))))
             {
                 tape_cc_convert(cc, v, from, to_type);
                 from = to;
@@ -4211,10 +4206,19 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
         bool next = !closing;
         if ((op->flags & BUSTER_TAPE_OP_GENERIC_CONTROL) != 0)
         {
-            // The controlling expression's type, as a value has it; its code isn't kept.
+            // Lvalue conversion keeps a bit-field's declared type here, without integer promotion.
+            // The controlling expression's code isn't kept.
             TapeValue* const v = cc->vtop;
-            (void)tape_cc_decay(cc, v);
             uint32_t type = v->type;
+            if (tape_cc_class(cc, type) == TAPE_CLASS_BITFIELD)
+            {
+                type = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+            }
+            else
+            {
+                (void)tape_cc_decay(cc, v);
+                type = v->type;
+            }
             if ((type & BUSTER_TAPE_TYPE_DEPTH) == 0)
             {
                 type &= ~BUSTER_TAPE_TYPE_CONST;

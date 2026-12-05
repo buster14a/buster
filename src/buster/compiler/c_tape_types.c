@@ -726,6 +726,7 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_PROTECTED 0x0080u
 #define BUSTER_TAPE_ATTR_USED      0x0010u
 #define BUSTER_TAPE_ATTR_MODE      0x0020u // a mode attribute: fine only on a type the path refuses anyway
+#define BUSTER_TAPE_ATTR_NORETURN_SPEC 0x0040u // the _Noreturn keyword, which requires a function declaration
 #define BUSTER_TAPE_ATTR_NODEBUG   0x0400u // a static function's body waits for its first use (tape_cc_defer)
 #define BUSTER_TAPE_ATTR_RODATA    0x0100u // section(".rodata"), which places nothing otherwise (tape_cc_attributes)
 #define BUSTER_TAPE_ATTR_TRANSPARENT 0x0200u // transparent_union: a parameter of the union's type takes its first member's
@@ -735,10 +736,10 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_DEPRECATED 0x4000u // deprecated or unavailable: a function's call, an enumerator, leave (#3820)
 #define BUSTER_TAPE_ATTR_LISTED     0x8000u // an __attribute__ list was read: a type name's are looked at (#3820)
 _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
-                BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
+                BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_NORETURN_SPEC | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
                 BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE) ==
                    (BUSTER_TAPE_ATTR_PACKED + BUSTER_TAPE_ATTR_NORETURN + BUSTER_TAPE_ATTR_WEAK + BUSTER_TAPE_ATTR_HIDDEN +
-                    BUSTER_TAPE_ATTR_PROTECTED + BUSTER_TAPE_ATTR_USED + BUSTER_TAPE_ATTR_MODE +
+                    BUSTER_TAPE_ATTR_PROTECTED + BUSTER_TAPE_ATTR_USED + BUSTER_TAPE_ATTR_MODE + BUSTER_TAPE_ATTR_NORETURN_SPEC +
                     BUSTER_TAPE_ATTR_NODEBUG + BUSTER_TAPE_ATTR_RODATA + BUSTER_TAPE_ATTR_TRANSPARENT + BUSTER_TAPE_ATTR_PURE + BUSTER_TAPE_ATTR_MUST_USE),
                "each attribute flag has a bit of its own (two branches once gave two of them one)");
 
@@ -1373,6 +1374,11 @@ struct TapeSpec
 #endif
 };
 
+static inline bool tape_cc_function_specified(const TapeSpec* spec)
+{
+    return ((spec->flags & BUSTER_TAPE_SPEC_INLINE) | (spec->attributes.flags & BUSTER_TAPE_ATTR_NORETURN_SPEC)) != 0;
+}
+
 #if BUSTER_TAPE_DWARF
 // The qualifiers of a specifier list's flags, as the debug information's types have them.
 #define BUSTER_TAPE_SPEC_QUALIFIERS(flags) ((((flags) & BUSTER_TAPE_SPEC_CONST) != 0 ? BUSTER_TAPE_QUALIFIER_CONST : 0u) | (((flags) & BUSTER_TAPE_SPEC_VOLATILE) != 0 ? BUSTER_TAPE_QUALIFIER_VOLATILE : 0u))
@@ -1504,7 +1510,11 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_RESTRICT: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_RESTRICT) != 0); spec->flags |= BUSTER_TAPE_SPEC_RESTRICT; cc->pos += 1; break;
         case TAPE_KW_EXTENSION: cc->pos += 1; break;
         case TAPE_KW_INLINE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0); spec->flags |= BUSTER_TAPE_SPEC_INLINE; cc->inline_mark = cc->compiled->sym_count; cc->pos += 1; break;
-        case TAPE_KW_NORETURN: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->attributes.flags & BUSTER_TAPE_ATTR_NORETURN) != 0); spec->attributes.flags |= BUSTER_TAPE_ATTR_NORETURN; cc->pos += 1; break;
+        case TAPE_KW_NORETURN:
+            BUSTER_TAPE_SPEC_REPEAT(spec, (spec->attributes.flags & BUSTER_TAPE_ATTR_NORETURN_SPEC) != 0);
+            spec->attributes.flags |= BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_NORETURN_SPEC;
+            cc->pos += 1;
+            break;
         case TAPE_KW_THREAD_LOCAL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0); spec->flags |= BUSTER_TAPE_SPEC_THREAD; cc->pos += 1; break;
         case TAPE_KW_TYPEDEF: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_TYPEDEF; cc->pos += 1; break;
         case TAPE_KW_EXTERN: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_EXTERN; cc->pos += 1; break;
@@ -3329,12 +3339,13 @@ struct TapeRecordFrame
     uint64_t bits;             // a struct's size so far, in bits
     uint32_t size;             // a union's size so far
     uint32_t align;
+    uint32_t declared_align;   // the record's alignment attribute before the tag
     uint8_t is_union;
     uint8_t packed;
     uint8_t abi;
     uint8_t memory;            // it can't be passed in registers whatever its size
+    uint8_t has_bitfield;      // a trailing packed attribute needs a different bit-field layout
     TapeSpec outer;            // the specifiers the definition interrupted
-    TapeSpec member;           // the member declaration's specifiers
     uint32_t unit_need;        // the size a packed bit-field's unit needs the record to have (tape_cc_packed_bitfield)
 };
 
@@ -3600,29 +3611,60 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view(TapeCC* cc, 
     return view;
 }
 
-// A packed attribute after a record's body (#3820): its members' slots take their packed views (tape_cc_packed_view).
-// An anonymous record's members leave.
-static __attribute__((noinline, cold)) void tape_cc_members_packed_after(TapeCC* cc, uint32_t record, const TapeMember* members, uint32_t count)
+// Pack a record after its body. The member offsets and register classes follow the new layout, with each member's
+// explicit alignment still in force. Bit-fields and anonymous members need the packing before their declaration.
+static __attribute__((noinline, cold)) void tape_cc_record_pack_after(TapeCC* cc, TapeRecordFrame* frame, TapeMember* members, const uint16_t* alignments, uint32_t count)
 {
+    if (frame->has_bitfield)
+    {
+        tape_cc_bail(cc, "a packed attribute after a record's body whose layout it changes");
+    }
+    uint64_t end = 0;
+    frame->abi = 0;
+    frame->memory = 0;
+    frame->align = 1;
     for (uint32_t m = 0; m < count && cc->bail == NULL; m += 1)
     {
-        if (members[m].name != 0)
-        {
-            TapeMemberSlot* const slot = (TapeMemberSlot*)tape_cc_member_find(cc, record, members[m].name);
-            if (slot == NULL)
-            {
-                tape_cc_bail(cc, "a packed record's member the path didn't key");
-            }
-            else
-            {
-                slot->type = tape_cc_packed_view(cc, slot->type);
-            }
-        }
-        else if (tape_cc_class(cc, members[m].type) == TAPE_CLASS_RECORD)
+        TapeMember* const member = members + m;
+        if (member->name == 0)
         {
             tape_cc_bail(cc, "a packed attribute after a record's body with an anonymous member");
+            continue;
         }
+        TapeMemberSlot* const slot = (TapeMemberSlot*)tape_cc_member_find(cc, frame->type >> BUSTER_TAPE_TYPE_SHIFT, member->name);
+        if (slot == NULL)
+        {
+            tape_cc_bail(cc, "a packed record's member the path didn't key");
+            continue;
+        }
+        const uint32_t type = member->type;
+        const uint32_t align = alignments[m] != 0 ? alignments[m] : 1u;
+        const uint64_t at = frame->is_union ? 0u : (end + align - 1u) & ~(uint64_t)(align - 1u);
+        if (at > 0x7fffffffu)
+        {
+            tape_cc_bail(cc, "a record too large for the path");
+            continue;
+        }
+        const uint32_t offset = (uint32_t)at;
+        const uint32_t cls = tape_cc_class(cc, type);
+        if (cls == TAPE_CLASS_UNSUPPORTED || (offset & (tape_cc_align(cc, type) - 1u)) != 0 || !tape_cc_abi_merge(cc, &frame->abi, type, offset))
+        {
+            frame->memory = 1;
+        }
+        if (align > frame->align)
+        {
+            frame->align = align;
+        }
+        end = at + tape_cc_size(cc, type);
+        member->offset = offset;
+        slot->offset = offset;
+        slot->type = tape_cc_packed_view(cc, slot->type);
     }
+    if (!frame->is_union)
+    {
+        frame->bits = end * 8u;
+    }
+    frame->packed = 1;
 }
 
 // An anonymous record member's members become the outer record's by name, at their offsets from its start (a packed
@@ -3885,6 +3927,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
 {
     TapeRecordFrame frames[BUSTER_TAPE_RECORD_FRAMES];
     TapeMember stage[BUSTER_TAPE_RECORD_STAGE];
+    uint16_t stage_alignments[BUSTER_TAPE_RECORD_STAGE];
 #if BUSTER_TAPE_DWARF
     _Static_assert(BUSTER_TAPE_DWARF_NEST >= BUSTER_TAPE_RECORD_FRAMES, "a record's entry holds the entries of the types its body defines");
     uint64_t stage_places[BUSTER_TAPE_RECORD_STAGE];
@@ -4041,6 +4084,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     }
 #endif
                     f->align = 1;
+                    f->declared_align = attributes.aligned;
                     f->is_union = (uint8_t)is_union;
                     f->packed = (uint8_t)((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 || cc->pack == 1u);
                     f->outer = spec;
@@ -4079,45 +4123,12 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 }
                 if ((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 && !f->packed)
                 {
-                    // Packed, said after the body: the same layout where the members left no padding between them
-                    // (a union's never do), with no padding at the end and an alignment of 1. Its members are where
-                    // their types' alignments put them, so its classes are its members' still.
-                    uint64_t bytes = 0;
-                    bool plain = true;
-                    for (uint32_t m = f->stage_base; m < staged; m += 1)
-                    {
-                        const uint32_t member_class = tape_cc_class(cc, stage[m].type);
-                        plain = plain && member_class != TAPE_CLASS_BITFIELD && (f->is_union || stage[m].offset == bytes);
-                        bytes = f->is_union ? 0 : bytes + tape_cc_size(cc, stage[m].type);
-                    }
-                    if (!plain)
-                    {
-                        // Its members laid out again end to end (glibc's struct epoll_event): their places in the
-                        // stage and in the members' table move. A bit-field or an anonymous record's members leave.
-                        uint64_t end = 0;
-                        for (uint32_t m = f->stage_base; m < staged && cc->bail == NULL; m += 1)
-                        {
-                            TapeMemberSlot* const slot = stage[m].name != 0 ? (TapeMemberSlot*)tape_cc_member_find(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, stage[m].name) : NULL;
-                            if (slot == NULL || tape_cc_class(cc, stage[m].type) == TAPE_CLASS_BITFIELD)
-                            {
-                                tape_cc_bail(cc, "a packed attribute after a record's body whose layout it changes");
-                            }
-                            else
-                            {
-                                stage[m].offset = (uint32_t)end;
-                                slot->offset = (uint32_t)end;
-                                end += tape_cc_size(cc, stage[m].type);
-                            }
-                        }
-                        f->bits = end * 8u;
-                    }
-                    f->align = 1;
-                    f->packed = 1;
-                    tape_cc_members_packed_after(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, stage + f->stage_base, staged - f->stage_base);
+                    tape_cc_record_pack_after(cc, f, stage + f->stage_base, stage_alignments + f->stage_base, staged - f->stage_base);
                 }
-                if (attributes.aligned > f->align)
+                const uint32_t declared_align = attributes.aligned > f->declared_align ? attributes.aligned : f->declared_align;
+                if (declared_align > f->align)
                 {
-                    f->align = attributes.aligned;
+                    f->align = declared_align;
                 }
                 // The record is complete: its members leave the stage for the table.
                 TapeType* const record = cc->types + (f->type >> BUSTER_TAPE_TYPE_SHIFT);
@@ -4230,7 +4241,8 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     uint32_t type = declarator.type;
                     const uint32_t cls = tape_cc_class(cc, type);
                     uint32_t align = f->packed ? 1u : tape_cc_align(cc, type);
-                    const uint32_t wanted = declarator.attributes.aligned > spec.attributes.aligned ? declarator.attributes.aligned : spec.attributes.aligned;
+                    const uint32_t explicit_align = declarator.attributes.aligned > spec.attributes.aligned ? declarator.attributes.aligned : spec.attributes.aligned;
+                    const uint32_t wanted = cc->pack == 1u ? 1u : explicit_align;
                     if (wanted > align)
                     {
                         align = wanted;
@@ -4250,6 +4262,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     uint32_t offset = 0;
                     if (tape_cc_accept(cc, TAPE_COLON))
                     {
+                        f->has_bitfield = 1;
                         const int64_t width = tape_cc_const_int_value(cc);
                         const uint32_t unit = tape_cc_size(cc, type);
                         // (A named bit-field of no width is clang's error, #3820.)
@@ -4352,6 +4365,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     else if (declarator.name != 0 || tape_cc_class(cc, type) == TAPE_CLASS_RECORD)
                     {
                         stage[staged] = (TapeMember){ .name = declarator.name, .type = type, .offset = offset };
+                        stage_alignments[staged] = (uint16_t)explicit_align;
 #if BUSTER_TAPE_DWARF
                         // The member's type as spelled, where that says more than its handle (a bit-field's: than the
                         // type it was declared with), in the record's spare word.

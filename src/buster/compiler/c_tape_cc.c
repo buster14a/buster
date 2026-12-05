@@ -2316,9 +2316,9 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
         {
             TapeSpec spec;
             if (!tape_cc_specifiers(cc, &spec) || (spec.storage != TAPE_STORAGE_NONE && spec.storage != TAPE_STORAGE_TYPEDEF && spec.storage != TAPE_STORAGE_REGISTER && spec.storage != TAPE_STORAGE_AUTO) ||
-                (spec.flags & BUSTER_TAPE_SPEC_THREAD) != 0 || spec.attributes.mode != 0)
+                (spec.flags & BUSTER_TAPE_SPEC_THREAD) != 0 || spec.attributes.mode != 0 || tape_cc_function_specified(&spec))
             {
-                tape_cc_bail(cc, "a statement expression's declaration the path doesn't make (static, extern, thread-local)");
+                tape_cc_bail(cc, "a statement expression's declaration the path doesn't make (static, extern, thread-local, function specifier)");
             }
             else
             {
@@ -2633,6 +2633,7 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
         const uint32_t type = declarator.type;
         const uint32_t wanted_align = declarator.attributes.aligned > spec->attributes.aligned ? declarator.attributes.aligned : spec->attributes.aligned;
         if (name == 0 || tape_cc_class(cc, type) == TAPE_CLASS_FUNCTION || spec->storage == TAPE_STORAGE_TYPEDEF || (local && spec->storage == TAPE_STORAGE_NONE) ||
+            tape_cc_function_specified(spec) ||
             ((declarator.attributes.mode | spec->attributes.mode) != 0) || ((declarator.attributes.flags | spec->attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0)
         {
             tape_cc_bail(cc, "a thread-local declaration the path doesn't make");
@@ -2829,14 +2830,21 @@ static bool tape_cc_declaration(TapeCC* cc)
     {
         return false;
     }
+    const bool block_storage = spec.storage == TAPE_STORAGE_AUTO || spec.storage == TAPE_STORAGE_REGISTER;
+    if (__builtin_expect(!local && block_storage, 0))
+    {
+        tape_cc_bail(cc, "auto or register storage at file scope");
+        return true;
+    }
     if ((spec.flags & BUSTER_TAPE_SPEC_THREAD) != 0)
     {
         tape_cc_thread_declaration(cc, &spec, local);
         return true;
     }
+    const bool function_specified = tape_cc_function_specified(&spec);
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
     if (__builtin_expect(!more, 0) && ((spec.flags & (BUSTER_TAPE_SPEC_TAGGED | BUSTER_TAPE_SPEC_ENUMERATORS)) == 0 || spec.storage != TAPE_STORAGE_NONE ||
-                                       (spec.flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE | BUSTER_TAPE_SPEC_RESTRICT | BUSTER_TAPE_SPEC_INLINE)) != 0))
+                                       (spec.flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE | BUSTER_TAPE_SPEC_RESTRICT)) != 0 || function_specified))
     {
         // A declaration without declarators declares a tag, an enum's constants or nothing; a storage class or a
         // qualifier on one is ignored. Both are clang's -Wmissing-declarations (#3820).
@@ -2913,6 +2921,10 @@ static bool tape_cc_declaration(TapeCC* cc)
         {
             tape_cc_bail(cc, "a declaration without a name");
         }
+        else if (__builtin_expect(function_specified && (cls != TAPE_CLASS_FUNCTION || spec.storage == TAPE_STORAGE_TYPEDEF), 0))
+        {
+            tape_cc_bail(cc, "a function specifier outside a function declaration");
+        }
         else if (spec.storage == TAPE_STORAGE_TYPEDEF)
         {
             if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_ALIGNAS)) != 0, 0))
@@ -2957,6 +2969,10 @@ static bool tape_cc_declaration(TapeCC* cc)
 #else
             tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF });
 #endif
+        }
+        else if (cls == TAPE_CLASS_FUNCTION && block_storage)
+        {
+            tape_cc_bail(cc, "auto or register storage on a function");
         }
         else if (cls == TAPE_CLASS_FUNCTION)
         {
@@ -3380,12 +3396,86 @@ static bool tape_cc_switch_group(TapeCC* cc, const TapeCase* cases, uint32_t cou
     return emitted;
 }
 
+// Sort only a completed switch's keys, preserving its dispatch order and the enclosing switches' cases. A
+// bottom-up merge bounds the work even when the keys have the same low bits or were written in reverse order.
+static __attribute__((noinline)) void tape_cc_switch_check_many(TapeCC* cc, const TapeCase* cases, uint32_t count)
+{
+    if (cc->case_keys == NULL)
+    {
+        cc->case_keys = (uint64_t*)tape_arena_span(cc->arena, (uint64_t)cc->case_capacity * 2u * sizeof(uint64_t));
+    }
+    if (cc->case_keys == NULL)
+    {
+        tape_cc_bail(cc, "no room to check a switch's cases");
+    }
+    else
+    {
+        uint64_t* from = cc->case_keys;
+        uint64_t* to = from + count;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            from[i] = (uint64_t)cases[i].value;
+        }
+        for (uint32_t width = 1; width < count; width *= 2u)
+        {
+            for (uint32_t first = 0; first < count; first += 2u * width)
+            {
+                const uint32_t middle = first + width < count ? first + width : count;
+                const uint32_t end = middle + width < count ? middle + width : count;
+                uint32_t a = first;
+                uint32_t b = middle;
+                for (uint32_t i = first; i < end; i += 1)
+                {
+                    const bool take_a = a < middle && (b == end || from[a] <= from[b]);
+                    to[i] = take_a ? from[a++] : from[b++];
+                }
+            }
+            uint64_t* const swap = from;
+            from = to;
+            to = swap;
+        }
+        __mmask8 duplicates = 0;
+        for (uint32_t i = 1; i < count; i += 8u)
+        {
+            const __mmask8 live = (__mmask8)_bzhi_u32(0xffu, count - i);
+            const __m512i previous = _mm512_maskz_loadu_epi64(live, from + i - 1u);
+            const __m512i current = _mm512_maskz_loadu_epi64(live, from + i);
+            duplicates |= _mm512_mask_cmpeq_epi64_mask(live, previous, current);
+        }
+        if (__builtin_expect(duplicates != 0, 0))
+        {
+            tape_cc_bail(cc, "duplicate case value");
+        }
+    }
+}
+
+static void tape_cc_switch_check_cases(TapeCC* cc, const TapeCase* cases, uint32_t count)
+{
+    if (count > 8u)
+    {
+        tape_cc_switch_check_many(cc, cases, count);
+    }
+    else if (count > 1u)
+    {
+        _Static_assert(sizeof(TapeCase) == 16 && offsetof(TapeCase, value) == 0, "a case value is its first qword");
+        const __mmask8 live = (__mmask8)_bzhi_u32(0xffu, count);
+        const __m256i offsets = _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14);
+        const __m512i values = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), live, offsets, cases, 8);
+        const __m512i conflicts = _mm512_conflict_epi64(values);
+        if (__builtin_expect(_mm512_mask_test_epi64_mask(live, conflicts, conflicts) != 0, 0))
+        {
+            tape_cc_bail(cc, "duplicate case value");
+        }
+    }
+}
+
 // A switch's end: the jump over its dispatch, the dispatch (a table where the cases are dense, compares otherwise).
 static void tape_cc_switch_end(TapeCC* cc, TapeControl* control)
 {
     const uint32_t first = control->b;
     const uint32_t count = cc->case_count - first;
     const TapeCase* const cases = cc->cases + first;
+    tape_cc_switch_check_cases(cc, cases, count);
     const int32_t slot = (int32_t)(control->c & 0xffffffu) * -1;
     const bool wide = (control->c >> 24) != 0;
     const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
@@ -4462,7 +4552,14 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 {
                     // A case is reached where its switch is (#3820).
                     cc->unreachable = control->flags & BUSTER_TAPE_REACH_ENTRY;
-                    control->top = tape_cc_here(cc) + 1u;
+                    if (__builtin_expect(control->top != 0, 0))
+                    {
+                        tape_cc_bail(cc, "multiple default labels in one switch");
+                    }
+                    else
+                    {
+                        control->top = tape_cc_here(cc) + 1u;
+                    }
                 }
                 else
                 {

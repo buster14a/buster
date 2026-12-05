@@ -320,6 +320,32 @@
           "}\n",
     },
     {
+        .name = "_Generic uses a bit-field's declared type without promoting it",
+        .argument = 5,
+        .expected = INT64_C(7653991765),
+        .source =
+          "#define TYPE(e) _Generic((e), _Bool: 1, unsigned char: 3, unsigned short: 5, int: 6, unsigned int: 7, unsigned long: 9, default: 0)\n"
+          "struct S\n"
+          "{\n"
+          "    unsigned int u3 : 3;\n"
+          "    int i5 : 5;\n"
+          "    unsigned short us4 : 4;\n"
+          "    unsigned char uc2 : 2;\n"
+          "    unsigned long ul40 : 40;\n"
+          "    unsigned long ul20 : 20;\n"
+          "    _Bool b : 1;\n"
+          "    unsigned int u32 : 32;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S s = { 0 };\n"
+          "    const struct S *p = &s;\n"
+          "    return TYPE(s.u3) * 1000000000L + TYPE(s.i5) * 100000000L + TYPE(p->us4) * 10000000L +\n"
+          "           TYPE(s.uc2) * 1000000L + TYPE(s.ul40) * 100000L + TYPE(s.ul20) * 10000L +\n"
+          "           TYPE(s.b) * 1000L + TYPE(s.u32) * 100L + TYPE(s.u3 + 0) * 10L + x;\n"
+          "}\n",
+    },
+    {
         .name = "a static initializer of bit-fields in 8-byte units",
         .argument = 5,
         .expected = INT64_C(9475356826),
@@ -669,6 +695,32 @@
           "        r = r * 7 + pick(i) + pick(x);\n"
           "    }\n"
           "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "nested switches can reuse case values and defaults",
+        .argument = 0x100000000L,
+        .expected = INT64_C(10312),
+        .source =
+          "static long pick(long outer, long inner)\n"
+          "{\n"
+          "    switch (outer)\n"
+          "    {\n"
+          "        case 0:\n"
+          "            switch (inner)\n"
+          "            {\n"
+          "                case 0: return 1;\n"
+          "                case 0x100000000L: return 2;\n"
+          "                default: return 3;\n"
+          "            }\n"
+          "        case 1: case 2: case 3: case 4: return 4;\n"
+          "        case 5: case 6: case 7: case 8: return 5;\n"
+          "        default: return 10;\n"
+          "    }\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return pick(0, x) + pick(0, 0) * 10 + pick(0, 2) * 100 + pick(10, x) * 1000;\n"
           "}\n",
     },
     {
@@ -4000,6 +4052,73 @@
           "        SHARED_FIRST_16_BYTES_6529 * 58 +\n"
           "        SHARED_FIRST_16_BYTES_6626 * 59 +\n"
           "        SHARED_FIRST_16_BYTES_6723 * 60;\n"
+          "}\n",
+    },
+    {
+        .name = "record alignment before the tag and on both sides of the body",
+        .argument = 3,
+        .expected = 13,
+        .source =
+          "#define LAYOUT(T, s, a) (sizeof(T) == s && _Alignof(T) == a)\n"
+          "struct __attribute__((aligned(64))) Lead { char c; };\n"
+          "struct __attribute__((aligned(16))) Both { char c; int x; } __attribute__((packed, aligned(8)));\n"
+          "struct __attribute__((aligned(8))) TailWins { char c; int x; } __attribute__((aligned(32)));\n"
+          "union __attribute__((aligned)) U { char c; int x; };\n"
+          "struct Holder { char c; struct Lead inner; };\n"
+          "static struct Lead global[2] = { { 1 }, { 2 } };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Lead local[2]; local[0].c = 3; local[1].c = 4;\n"
+          "    return x + (LAYOUT(struct Lead, 64, 64) && LAYOUT(struct Both, 16, 16)\n"
+          "        && __builtin_offsetof(struct Both, x) == 1 && LAYOUT(struct TailWins, 32, 32)\n"
+          "        && LAYOUT(union U, 16, 16) && LAYOUT(struct Holder, 128, 64)\n"
+          "        && __builtin_offsetof(struct Holder, inner) == 64\n"
+          "        && ((unsigned long)&global[1] & 63) == 0 && ((unsigned long)&local[1] & 63) == 0\n"
+          "        && global[0].c + global[1].c + local[0].c + local[1].c == 10) * 10;\n"
+          "}\n",
+    },
+    {
+        .name = "member alignment survives a trailing packed attribute",
+        .argument = 5,
+        .expected = 15,
+        .source =
+          "#define LAYOUT(T, s, a) (sizeof(T) == s && _Alignof(T) == a)\n"
+          "struct LateMove { char c; long long x __attribute__((aligned(4))); char tail; } __attribute__((packed));\n"
+          "struct LateSame { char c[4]; int x __attribute__((aligned(4))); } __attribute__((packed));\n"
+          "struct LateHigh { char c; _Alignas(16) int x; } __attribute__((packed));\n"
+          "union LateUnion { char c[5]; __attribute__((aligned(8))) int x; } __attribute__((packed));\n"
+          "struct __attribute__((packed)) Early { char c; long long x __attribute__((aligned(4))); char tail; };\n"
+          "static const struct LateMove table[2] = { { 1, 21, 2 }, { 3, 37, 4 } };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct LateMove local = table[x & 1];\n"
+          "    return x + (LAYOUT(struct LateMove, 16, 4) && __builtin_offsetof(struct LateMove, x) == 4\n"
+          "        && __builtin_offsetof(struct LateMove, tail) == 12 && LAYOUT(struct LateSame, 8, 4)\n"
+          "        && LAYOUT(struct LateHigh, 32, 16) && __builtin_offsetof(struct LateHigh, x) == 16\n"
+          "        && LAYOUT(union LateUnion, 8, 8) && LAYOUT(struct Early, 16, 4)\n"
+          "        && __builtin_offsetof(struct Early, x) == 4 && local.c == 3 && local.x == 37 && local.tail == 4) * 10;\n"
+          "}\n",
+    },
+    {
+        .name = "pragma pack caps explicit member alignment and keeps record alignment",
+        .argument = 7,
+        .expected = 17,
+        .source =
+          "#define LAYOUT(T, s, a) (sizeof(T) == s && _Alignof(T) == a)\n"
+          "#pragma pack(push, 1)\n"
+          "struct A { char c; int x __attribute__((aligned(8))); short y; };\n"
+          "struct B { char c; _Alignas(16) long x; char y; } __attribute__((aligned(4)));\n"
+          "union U { char c[5]; __attribute__((aligned(8))) int x; };\n"
+          "struct __attribute__((aligned(8))) C { char c; int x __attribute__((packed, aligned(8))); };\n"
+          "#pragma pack(pop)\n"
+          "struct Outside { char c; _Alignas(8) int x; };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x + (LAYOUT(struct A, 7, 1) && __builtin_offsetof(struct A, x) == 1\n"
+          "        && __builtin_offsetof(struct A, y) == 5 && LAYOUT(struct B, 12, 4)\n"
+          "        && __builtin_offsetof(struct B, x) == 1 && __builtin_offsetof(struct B, y) == 9\n"
+          "        && LAYOUT(union U, 5, 1) && LAYOUT(struct C, 8, 8) && __builtin_offsetof(struct C, x) == 1\n"
+          "        && LAYOUT(struct Outside, 16, 8) && __builtin_offsetof(struct Outside, x) == 8) * 10;\n"
           "}\n",
     },
     {

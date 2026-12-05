@@ -612,6 +612,7 @@ struct TapeCC
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
     uint32_t case_capacity;
+    uint64_t* case_keys;       // two scratch columns for sorting a completed switch's values
 
     TapeF80* f80_values;       // the long double constants: a constant value's imm is its index here (c_tape_f80.c)
     uint32_t f80_count;
