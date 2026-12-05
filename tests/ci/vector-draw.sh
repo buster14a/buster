@@ -407,6 +407,17 @@ if verify_checker; then fail 'checker IR built with different inputs'; fi
 pass
 # Restore the normal product fixture for the lookup checks below.
 artifacts "$p-1-assign-1-m1x2-t2x3" "$p-1-assign-2-t1x4" "$products-1-thread-$sha" "$products-1-memory-$other"
+# Two failed listings back off on the service-error schedule. Once listings succeed, the wait for
+# publication uses its own interval, even when the draw's normal poll is longer.
+(
+    sleep() { printf '%s\n' "$1" >> "$FIXTURE/product-pauses"; }
+    export -f sleep
+    VECTOR_DRAW_POLL=15 VECTOR_DRAW_PRODUCT_POLL=10 FIXTURE_ARTIFACT_FAILURES=2 \
+        FIXTURE_LATE_LISTINGS=4 FIXTURE_LATE="$products-1-thread-$sha" product thread || exit 1
+    printf '30\n60\n10\n' | cmp - "$FIXTURE/product-pauses" || exit 1
+    [ "$(output digest)" = "$sha" ]
+) || { cat "$work/log"; fail 'product lookup backoff and recovery'; }
+pass
 # The lookup never serves it, or always fails: it fails closed, naming no product for the download.
 for variant in misses fail; do
     if [ "$variant" = misses ]; then
