@@ -395,6 +395,18 @@ request()
 request_archive()
 {
     local run=$1 attempt=$2 destination=$3 listing id size member limit
+    local -a zip_names zip_read
+    # Benchpress has bsdtar, as used by the native bundle transport. Hosted
+    # jobs can also use unzip. Stream only the fixed member names below.
+    if command -v bsdtar > /dev/null; then
+        zip_names=(bsdtar -tf "$work/request.zip")
+        zip_read=(bsdtar -xOf "$work/request.zip")
+    elif command -v unzip > /dev/null; then
+        zip_names=(unzip -Z1 "$work/request.zip")
+        zip_read=(unzip -p "$work/request.zip")
+    else
+        fail 'bsdtar or unzip is required for the request archive'
+    fi
     mkdir -p "$destination"
     listing=$(api "repos/$repository/actions/runs/$run/artifacts?name=bench-request-$run-$attempt&per_page=100")
     id=$(jq -er --arg name "bench-request-$run-$attempt" --argjson run "$run" '
@@ -405,12 +417,12 @@ request_archive()
     api "repos/$repository/actions/artifacts/$id/zip" > "$work/request.zip"
     [ "$(stat -c %s "$work/request.zip")" -le 524288 ] || fail 'oversized archive'
     printf '%s\n' files.txt origin.tsv request.tsv selection.txt > "$work/expected-members"
-    unzip -Z1 "$work/request.zip" | LC_ALL=C sort > "$work/members"
+    "${zip_names[@]}" | LC_ALL=C sort > "$work/members"
     cmp "$work/members" "$work/expected-members" || fail 'unexpected archive members'
     for member in files.txt origin.tsv request.tsv selection.txt; do
         limit=16384
         if [ "$member" = files.txt ]; then limit=262144; fi
-        unzip -p "$work/request.zip" "$member" | head -c "$((limit + 1))" > "$destination/$member"
+        "${zip_read[@]}" "$member" | head -c "$((limit + 1))" > "$destination/$member"
         size=$(stat -c %s "$destination/$member")
         [ "$size" -le "$limit" ] || fail 'oversized request member'
     done
