@@ -16,6 +16,7 @@
 //   TapeIdents, tape_intern              identifiers: 32-byte slots that hold the name's first 16 bytes, dense ids
 //   TapeNumber, TapeString               the constants a token's word can't hold
 //   Tape, tape_refill (declared)         the window and the one call the generator makes for more tokens
+//   tape_pipe_refill (declared)          that call where the front runs on a thread of its own (c_tape_pipe.c)
 
 #ifndef BUSTER_C_TAPE_BASE_C
 #define BUSTER_C_TAPE_BASE_C
@@ -419,6 +420,8 @@ struct TapeArena
     uint64_t used;
     bool huge;             // the unit is large enough for tape_arena_span_huge's spans to be of huge pages
     uint8_t huge_way;      // how a span of huge pages is asked for (tape_huge_way)
+    bool piped;            // the front is to run on a thread of its own (c_tape_pipe.c): the tables another thread
+                           // reads while the front writes are laid out for that (TapeIdents.name_of)
 };
 
 // How a span is given huge pages. A span that asks (MADV_HUGEPAGE) makes each of its faults wait while the kernel
@@ -570,6 +573,9 @@ struct TapeIdents
     uint32_t other_used;
     TapeSlot* spare;       // while the first table is the caller's block: the span the second growth takes
     uint32_t* slot_of;     // id -> its slot's index
+    uint64_t* name_of;     // id -> its name's offset in `bytes` and, above it, its length, written once with the
+                           // name: only where the front runs on a thread of its own (c_tape_pipe.c), whose growths
+                           // move the slots under a generator that asks for a name. NULL otherwise.
     uint8_t* bytes;        // the names, each followed by a NUL (for the object's string table and libc's boundaries)
     uint32_t capacity;
     uint32_t mask;
@@ -630,7 +636,8 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
     idents->other = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
     idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
     idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
-    const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
+    idents->name_of = arena->piped ? (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint64_t)) : NULL;
+    const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL && (!arena->piped || idents->name_of != NULL);
     if (ok)
     {
         idents->capacity = capacity;
@@ -753,6 +760,10 @@ static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents, 
         slot->kind = TAPE_IDENT;
         slot->flags = 0;
         idents->slot_of[id] = at;
+        if (idents->name_of != NULL)
+        {
+            idents->name_of[id] = (uint64_t)length << 32 | idents->bytes_used;
+        }
         // A name of 63 bytes or fewer, nearly every one, with its terminating zero as one store of 64 bytes (zeros past
         // it, where the next name goes), where the bytes have that room: a call of memcpy for some 13 bytes cost three
         // times the copy (#3743, a system header's thousands of new names).
@@ -824,14 +835,18 @@ static uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t lengt
     return id;
 }
 
+// A name's text and its length. Where the front runs on a thread of its own they come from name_of, which no growth
+// of the table moves: the generator asks while the front interns (the id itself came with a published window, after
+// the name was written).
 static inline const char* tape_ident_text(const TapeIdents* idents, uint32_t id)
 {
-    return (const char*)(idents->bytes + idents->slots[idents->slot_of[id]].text);
+    const uint32_t text = idents->name_of != NULL ? (uint32_t)idents->name_of[id] : idents->slots[idents->slot_of[id]].text;
+    return (const char*)(idents->bytes + text);
 }
 
 static inline uint32_t tape_ident_length(const TapeIdents* idents, uint32_t id)
 {
-    return idents->slots[idents->slot_of[id]].length;
+    return idents->name_of != NULL ? (uint32_t)(idents->name_of[id] >> 32) : idents->slots[idents->slot_of[id]].length;
 }
 
 // The keywords, each spelling a slot with its kind. `gnu` has `asm` and `typeof`, `c23` the C23 spellings.
@@ -933,6 +948,8 @@ struct Tape
     uint32_t capacity;     // tokens the window's arrays hold (the padding beyond)
 
     TapeIdents idents;
+    TapeIdents* names;     // the identifiers its tokens name: its own `idents`, or, for the generator's view of a
+                           // piped tape (c_tape_pipe.c), the front's tape's
 
     TapeNumber* numbers;
     uint32_t number_count;
@@ -950,6 +967,8 @@ struct Tape
 
     TapeArena* arena;
     void* front;           // the front's own state
+    struct TapePipe* pipe; // for the generator's view of a piped tape: the pipe its windows come through
+                           // (tape_pipe_refill, not tape_refill); NULL otherwise
 #if BUSTER_TAPE_DWARF
     // -g's: where each token of the window was written, beside kinds and data. A token's line is its presumed one (a
     // #line counts); a macro's expansion's tokens all have the line of the name that was expanded, as clang's debug
@@ -967,5 +986,8 @@ struct Tape
 
 // The front's: more tokens (see above). Defined by the front the unit is built with.
 static uint32_t tape_refill(Tape* tape, uint32_t keep);
+// The same for the generator's view of a piped tape (Tape.pipe), whose front runs on a thread of its own: the window
+// is the view's, the tokens the same. Defined by c_tape_pipe.c.
+static void tape_pipe_refill(Tape* view, uint32_t keep);
 
 #endif

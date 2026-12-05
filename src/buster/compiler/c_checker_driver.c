@@ -18196,6 +18196,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool no_direct = false;
     // The tape path before the direct one (#3743): --tape, or BUSTER_TAPE set to anything but 0.
     bool tape_path = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
+    // The tape path with its front on a thread of its own (c_tape_pipe.c): --tape-pipe, or BUSTER_TAPE_PIPE set to
+    // anything but 0. Either asks for the tape path too.
+    bool tape_pipe = getenv("BUSTER_TAPE_PIPE") != NULL && strcmp(getenv("BUSTER_TAPE_PIPE"), "0") != 0;
+    tape_path = tape_path || tape_pipe;
     bool dump = false;
     bool dump_static = false;
     bool emit_object = false;
@@ -18524,6 +18528,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (c_option_is(arguments[i], "--tape"))
         {
             tape_path = true;
+        }
+        else if (c_option_is(arguments[i], "--tape-pipe"))
+        {
+            tape_path = true;
+            tape_pipe = true;
         }
         else if (match.exact == C_OPTION_CHECK_TRANSITIONS)
         {
@@ -19267,6 +19276,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     .quiet = quiet || options.suppress_warnings,
                     .release = release,
                     .avoid_huge_pages = arena_pages_busy,
+                    .tape_pipe = tape_pipe,
                     .mark_stage = stage_clock != NULL ? check_driver_direct_mark_stage : NULL,
                     .clock_context = stage_clock,
                     .stage_setup = CHECK_STAGE_SETUP,
