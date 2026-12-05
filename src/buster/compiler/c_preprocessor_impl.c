@@ -14448,15 +14448,13 @@ static bool pp_buster_headers_directory(char* path, uint32_t capacity, uint64_t*
     return result;
 }
 
-// An explicitly selected Clang resource directory, or the highest installed
-// version's headers (Clang searches its resource directory first), if any.
-// Optionally counts its explicit stat attempt, not the directory enumeration's libc-internal system calls.
-static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t* stat_count)
+// The headers of the highest version in `root`, a resource directories' parent (/usr/lib/clang, or a clang
+// installation's lib/clang), in `path`. Optionally counts its stat attempt, not the enumeration's libc-internal
+// system calls.
+static bool pp_newest_resource_headers(const char* root, char* path, uint32_t capacity, uint64_t* stat_count)
 {
     bool result = false;
-    const char* selected = getenv("BUSTER_CLANG_RESOURCE_DIR");
-    const bool configured = selected != 0 && selected[0] != 0;
-    DIR* directory = configured ? 0 : opendir("/usr/lib/clang");
+    DIR* directory = opendir(root);
     uint32_t best = 0;
     if (directory != 0)
     {
@@ -14470,9 +14468,13 @@ static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t*
             }
         }
         closedir(directory);
-        if (best != 0)
+    }
+    if (best != 0)
+    {
+        const int length = snprintf(path, capacity, "%s/%u/include", root, best);
+        result = length >= 0 && (uint32_t)length < capacity;
+        if (result)
         {
-            snprintf(path, capacity, "/usr/lib/clang/%u/include", best);
             struct stat stats;
             if (stat_count != 0)
             {
@@ -14481,6 +14483,57 @@ static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t*
             result = stat(path, &stats) == 0 && S_ISDIR(stats.st_mode);
         }
     }
+    return result;
+}
+
+// The lib/clang directory of the first clang in `search`, a PATH value (or null), in `root`: clang finds its resource
+// directory beside its own executable, <prefix>/lib/clang/VERSION for <prefix>/bin/clang once the links are resolved,
+// so a staged release (CI's toolchain, which build.sh stages outside /usr/lib/clang, #4202) has its matching headers
+// there. Optionally counts a stat attempt for each entry tried.
+static bool pp_path_clang_root(const char* search, char* root, uint32_t capacity, uint64_t* stat_count)
+{
+    char executable[PATH_MAX];
+    bool found = false;
+    while (search != 0 && !found)
+    {
+        const char* colon = strchr(search, ':');
+        const size_t length = colon != 0 ? (size_t)(colon - search) : strlen(search);
+        char candidate[PATH_MAX];
+        // An empty entry is the working directory, as execvp reads it.
+        const int written = length != 0 ? snprintf(candidate, sizeof(candidate), "%.*s/clang", (int)length, search) : snprintf(candidate, sizeof(candidate), "clang");
+        struct stat stats;
+        const bool fits = written > 0 && (size_t)written < sizeof(candidate) && length < sizeof(candidate);
+        if (fits && stat_count != 0)
+        {
+            *stat_count += 1;
+        }
+        found = fits && stat(candidate, &stats) == 0 && S_ISREG(stats.st_mode) && access(candidate, X_OK) == 0 && realpath(candidate, executable) != 0;
+        search = colon != 0 ? colon + 1 : 0;
+    }
+    // <prefix>/bin/clang-VERSION: cut the file's name and its directory's.
+    char* file = found ? strrchr(executable, '/') : 0;
+    if (file != 0)
+    {
+        *file = 0;
+    }
+    char* bin = file != 0 ? strrchr(executable, '/') : 0;
+    if (bin != 0)
+    {
+        *bin = 0;
+    }
+    const int length = bin != 0 ? snprintf(root, capacity, "%s/lib/clang", executable) : -1;
+    return length > 0 && (uint32_t)length < capacity;
+}
+
+// An explicitly selected Clang resource directory's headers; or else the highest installed version's in
+// /usr/lib/clang (Clang searches its resource directory first); or else those of the clang PATH names first, as
+// clang -print-resource-dir would find them. Optionally counts its explicit stat attempts, not the directory
+// enumerations' libc-internal system calls.
+static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t* stat_count)
+{
+    bool result = false;
+    const char* selected = getenv("BUSTER_CLANG_RESOURCE_DIR");
+    const bool configured = selected != 0 && selected[0] != 0;
     if (configured)
     {
         const int length = snprintf(path, capacity, "%s/include", selected);
@@ -14494,6 +14547,12 @@ static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t*
             }
             result = stat(path, &stats) == 0 && S_ISDIR(stats.st_mode);
         }
+    }
+    else
+    {
+        char root[PATH_MAX];
+        result = pp_newest_resource_headers("/usr/lib/clang", path, capacity, stat_count) ||
+                 (pp_path_clang_root(getenv("PATH"), root, sizeof(root), stat_count) && pp_newest_resource_headers(root, path, capacity, stat_count));
     }
     return result;
 }
