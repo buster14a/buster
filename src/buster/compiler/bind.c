@@ -96,7 +96,7 @@
 // words gathered), and those to bind selected 64 at a time from their columns; each object joins as a block of
 // columns: copies, with the ids moved eight or sixteen at a time, the symbols that join new compressed into place, and
 // the targets of its fixups moved by scalar loads in a pass of their own. An object with a COMDAT group to discard
-// joins one record at a time through link.c's checked adds instead (bind_join_records).
+// maps its kept records instead (bind_join_records); fixups follow that map in packets.
 // For a static runtime, the closure in frontier rounds over a bitset of the members: each round's references 16 at a
 // time, the members they load compressed onto a list and marked a byte each after the round, and the next round's
 // members 64 at a time from the marks; past BUSTER_BIND_BLOCKED names that the program and a member both define, from
@@ -112,7 +112,7 @@
 //   - API: BindError, BindOverride, Bind and the entry points' prototypes.
 //   - Matching: bind_lane_mask, bind_visibility_rank, bind_fail, bind_name_symbol, bind_take_name, bind_match_filter
 //     and bind_match.
-//   - Joining an object: bind_visibility, bind_install, bind_merge, bind_piece_fits, bind_join_block, bind_join_records,
+//   - Joining an object: bind_visibility, bind_install, bind_merge, bind_piece_fits, bind_join_block, bind_join_record_fixups, bind_join_records,
 //     bind_discards and bind_join.
 //   - Binding: bind_relaxed_name, bind_referring_member, bind_resolve_symbol, bind_resolve,
 //     bind_members, bind_keep_imports, bind_keep_as_needed, bind_find_exports, bind_exported_lanes,
@@ -769,7 +769,72 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     scratch_end(scratch);
 }
 
-// The join of an object with a COMDAT group to discard: one record at a time, through link.c's adds. `discarded` marks the piece's atoms
+// A kept atom's checked fixup range still fits the whole-piece reservation. Commit the prefix before the first
+// discarded local. Import appends wide addends in fixup order, so the wide rows of that prefix are contiguous.
+static bool bind_join_record_fixups(Link* link, const LinkFixups* source, AtomId atom, FixupId begin, uint32_t count, SymbolId symbol_begin, const SymbolId* symbols)
+{
+    LinkFixups* fixups = &link->fixups;
+    const FixupId fixup_begin = fixups->count;
+    const SymbolId* source_targets = source->target;
+    SymbolId* targets_out = fixups->target;
+    // Map targets in order, as in the block join, stopping before a dropped local.
+    uint32_t kept_count = 0;
+    for (; kept_count < count; kept_count += 1)
+    {
+        const SymbolId target = symbols[source_targets[begin + kept_count] - symbol_begin];
+        if (target == 0)
+        {
+            break;
+        }
+        targets_out[fixup_begin + kept_count] = target;
+    }
+    if (kept_count != 0)
+    {
+        const uint32_t* source_offsets = source->offset;
+        const int32_t* source_addends = source->addend;
+        const uint8_t* source_kinds = source->kind;
+        const int64_t* source_wide = source->wide_addends;
+        uint32_t* offsets = fixups->offset;
+        int32_t* addends_out = fixups->addend;
+        uint8_t* kinds_out = fixups->kind;
+        int64_t* wide_out = fixups->wide_addends;
+        FixupId placed = fixup_begin;
+        uint32_t wide_count = fixups->wide_count;
+        for (uint32_t i = 0; i < kept_count;)
+        {
+            const FixupId first = begin + i;
+            const uint32_t remaining = kept_count - i;
+            const uint32_t fixed = remaining < BUSTER_BIND_BATCH ? remaining : BUSTER_BIND_BATCH;
+            const __mmask8 kept = (__mmask8)bind_lane_mask(fixed);
+            const __m128i kinds = _mm_maskz_loadu_epi8(kept, source_kinds + first);
+            const __mmask8 wide = (__mmask8)_mm_movepi8_mask(kinds);
+            __m256i addends = _mm256_maskz_loadu_epi32(kept, source_addends + first);
+            if (wide != 0)
+            {
+                const uint32_t count_wide = (uint32_t)__builtin_popcount(wide);
+                const uint32_t first_wide = (uint32_t)source_addends[first + _tzcnt_u32(wide)];
+                const __mmask8 copied = (__mmask8)bind_lane_mask(count_wide);
+                const __m512i values = _mm512_maskz_loadu_epi64(copied, source_wide + first_wide);
+                _mm512_mask_storeu_epi64(wide_out + wide_count, copied, values);
+                const __m256i delta = _mm256_set1_epi32((int32_t)(wide_count - first_wide));
+                addends = _mm256_mask_add_epi32(addends, wide, addends, delta);
+                wide_count += count_wide;
+            }
+            _mm256_mask_storeu_epi32(offsets + placed, kept, _mm256_maskz_loadu_epi32(kept, source_offsets + first));
+            _mm256_mask_storeu_epi32(addends_out + placed, kept, addends);
+            _mm_mask_storeu_epi8(kinds_out + placed, kept, kinds);
+            placed += fixed;
+            i += fixed;
+        }
+        link->atoms.fixup_begin[atom] = fixup_begin;
+        link->atoms.fixup_count[atom] = placed - fixup_begin;
+        fixups->count = placed;
+        fixups->wide_count = wide_count;
+    }
+    return kept_count == count;
+}
+
+// The join of an object with a COMDAT group to discard. `discarded` marks the piece's atoms
 // (a byte per atom, by its index in the piece) in COMDAT groups that don't join: they join with no atom, fixups or
 // priorities, their symbols' definitions join as references, and their local symbols don't join, so that a fixup to
 // one from an atom that joins is an error.
@@ -841,18 +906,14 @@ static void bind_join_records(Bind* bind, Link* link, const RuntimePieceView* vi
     }
     for (AtomId atom = begin.atoms; result && atom < end.atoms; atom += 1)
     {
-        const FixupId first = from->atoms.fixup_begin[atom];
         const AtomId to = atoms[atom - begin.atoms];
-        for (uint32_t i = 0; result && to != 0 && i < from->atoms.fixup_count[atom]; i += 1)
+        if (to != 0 && from->atoms.fixup_count[atom] != 0)
         {
-            const FixupId fixup = first + i;
-            const uint8_t kind = from->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
-            const SymbolId target = symbols[from->fixups.target[fixup] - begin.symbols];
-            if (target == 0)
+            result = bind_join_record_fixups(link, &from->fixups, to, from->atoms.fixup_begin[atom], from->atoms.fixup_count[atom], begin.symbols, symbols);
+            if (!result)
             {
                 bind_fail(bind, BIND_ERROR_DISCARDED, 0);
             }
-            result = target != 0 && link_add_fixup(link, to, from->fixups.offset[fixup], kind, target, link_fixup_addend(from, fixup)) != 0;
         }
     }
     for (uint32_t entry = begin.priorities; result && entry < end.priorities; entry += 1)
@@ -906,7 +967,7 @@ static uint8_t* bind_discards(Bind* bind, uint32_t piece, Arena* arena)
 
 // Joins piece `piece` of the runtime (a crt object, or RUNTIME_OBJECTS + m for member m) to the link, if it has room,
 // once a loaded runtime's piece is found as it was written (runtime_piece_current): binding reads none of a piece's
-// records before. A piece with a COMDAT group to discard, which few have, joins one record at a time.
+// records before. A piece with a COMDAT group to discard maps the kept records before joining their fixups.
 static bool bind_join(Bind* bind, Link* link, uint32_t piece)
 {
     const bool current = runtime_piece_current(bind->runtime, piece);
