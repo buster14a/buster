@@ -2461,7 +2461,7 @@ static __attribute__((always_inline)) inline void ir_typed_copy(IrTypedSink* sin
 // or through a hidden pointer): its IR function then has its own ABI records.
 static bool ir_typed_own_records(const Tier0Function* input)
 {
-    bool own = input->result_size != 0 || input->result.kind == BUSTER_ABI_RESULT_MEMORY || input->result.callee_pop_slots != 0;
+    bool own = input->swift_error_parameter != 0 || input->result_size != 0 || input->result.kind == BUSTER_ABI_RESULT_MEMORY || input->result.callee_pop_slots != 0;
     for (uint32_t p = 0; p < input->parameter_count; p += 1)
     {
         const uint8_t reg = input->parameters[p].registers[0];
@@ -2517,7 +2517,7 @@ static bool ir_typed_aggregate_call(const Tier0Function* input, uint32_t call, b
         const uint8_t class = input->argument_classes[argument];
         const bool general_class = class >= BUSTER_TYPED_CLASS_I8 && class <= BUSTER_TYPED_CLASS_U64;
         aggregate |= (input->argument_sizes != 0 && input->argument_sizes[argument] != 0) || location.kind == BUSTER_ABI_LOCATION_IGNORE ||
-                     (location.kind == BUSTER_ABI_LOCATION_REGISTERS && (location.registers[0] == BUSTER_ABI_R10 || location.registers[0] == BUSTER_ABI_R13 || location.registers[0] == BUSTER_ABI_R14)) ||
+                     (location.kind == BUSTER_ABI_LOCATION_REGISTERS && (location.registers[0] == BUSTER_ABI_R10 || location.registers[0] == BUSTER_ABI_R12 || location.registers[0] == BUSTER_ABI_R13 || location.registers[0] == BUSTER_ABI_R14)) ||
                      (location.kind == BUSTER_ABI_LOCATION_STACK && general_class && general < BUSTER_ABI_INTEGER_ARGUMENTS) ||
                      (located && location.kind == BUSTER_ABI_LOCATION_STACK && location.stack_offset != slots * BUSTER_ABI_SLOT_BYTES);
         slots += location.kind == BUSTER_ABI_LOCATION_STACK ? 1 : 0;
@@ -2716,6 +2716,16 @@ static __attribute__((always_inline)) inline void ir_typed_hoisted_starts(IrType
         const uint32_t address = ir_typed_emit(sink, IR_SYMBOL_ADDR, IR_PTR, plan->hoisted_symbols[k], BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
         plan->hoisted_values[k] = ir_typed_emit(sink, IR_PTRTOINT, IR_I64, address, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
     }
+}
+
+static void ir_typed_return(IrTypedSink* sink, uint32_t result, uint32_t error_address, uint32_t error_parameter)
+{
+    if (error_parameter != 0)
+    {
+        const uint32_t value = ir_typed_emit(sink, IR_LOAD, IR_I64, error_parameter - 1, BUSTER_IR_NONE, BUSTER_IR_NONE, 3);
+        ir_typed_emit(sink, IR_STORE, IR_VOID, error_address, value, BUSTER_IR_NONE, 3);
+    }
+    ir_typed_emit(sink, IR_RET, IR_VOID, result, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
 }
 
 // Expose the existing count/fill output contracts before the compiler makes inlining decisions. All construction
@@ -3268,10 +3278,6 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
              (input->lifetime_count != 0 && (input->lifetime_entries == 0 || input->lifetime_locals == 0)))
     {
         check.error = IR_ERROR_STRUCTURE;
-    }
-    else if (input->swift_error_parameter != 0 || (input->context_call_registers & BUSTER_TIER0_SWIFT_ERROR_REGISTER) != 0)
-    {
-        check.error = IR_ERROR_UNSUPPORTED;
     }
     // The objects' lifetime events (#177), which Tier 0 doesn't read: each of a local, in entry order, before an entry.
     for (uint32_t k = 0; check.error == IR_OK && k < input->lifetime_count; k += 1)
