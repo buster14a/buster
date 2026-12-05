@@ -10,11 +10,14 @@ env:
   GATE_RUN: '47517611864'
   GATE_HEAD: ad001bd16cfff0976cab4606b27a4a2a14103324
   PILOT_HEAD: fde23e8499a2380dad4c977232e5ed3e1a4440ab
+  INSTALLER_HEAD: 0655e64a4a9ada1c121783b7ff30a34d396bb8f7
 
 jobs:
   qualified:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    outputs:
+      staging_bytes: ${{ steps.staging.outputs.bytes }}
     steps:
       - name: Check out the exact producer revision
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
@@ -45,6 +48,21 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15935484284" | jq -e --arg sha "$PILOT_HEAD" --arg run "$PILOT_RUN" '
             .name == ("zen5-bundle-" + $run + "-1") and .expired == false and .workflow_run.head_sha == $sha and
             (.workflow_run.id | tostring) == $run and .digest == "sha256:3efe6d82a097a49e4a3b6d1c484e1c03dfff1aa092b7b2c81e77572786a32101"'
+      - name: Measure exactly how much runner space the verified archive needs
+        id: staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git show "$INSTALLER_HEAD:tools/ci/zen5-bundle.sh" > tools/ci/zen5-bundle.sh
+          env GITHUB_RUN_ID="$PILOT_RUN" GITHUB_SHA="$PILOT_HEAD" \
+            bash tools/ci/zen5-bundle.sh download "zen5-bundle-$PILOT_RUN-1" "$RUNNER_TEMP/zen5-sizing"
+          archive="$RUNNER_TEMP/zen5-sizing/bundle.tar.zst"
+          size=$(stat -c %s -- "$archive")
+          raw=$(LC_ALL=C zstd -lv -- "$archive" | sed -nE 's/^Decompressed Size: .* \(([0-9]+) B\)$/\1/p')
+          [[ "$raw" =~ ^[1-9][0-9]{0,13}$ ]]
+          minimum=$((size + 2 * raw + 256 * 1024 * 1024))
+          printf 'Compressed bundle %s bytes, uncompressed tar %s bytes, Benchpress staging threshold %s bytes\n' "$size" "$raw" "$minimum"
+          printf 'bytes=%s\n' "$minimum" >> "$GITHUB_OUTPUT"
 
   benchmark-prepare:
     name: Repeat native bundle preparation on Benchpress (Ryzen 7 9700X)
@@ -57,7 +75,7 @@ jobs:
       run:
         shell: bash
     env:
-      BUSTER_CAMPAIGN_REQUEST: '2035-hook-pilot-bundle-ownership'
+      BUSTER_CAMPAIGN_REQUEST: '2035-hook-pilot-bundle-guarded'
       BUSTER_CAMPAIGN_PURPOSE: full
       BUSTER_CAMPAIGN_NATIVE_MODE: full
       BUSTER_CAMPAIGN_BUNDLE: 'yes'
@@ -76,6 +94,15 @@ jobs:
           test "$(uname -m)" = x86_64
           grep -m1 '^model name[[:space:]]*:' /proc/cpuinfo
           grep -Eq '^model name[[:space:]]*:[[:space:]]*AMD Ryzen 7 9700X([[:space:]]|$)' /proc/cpuinfo
+
+      - name: Check Benchpress runner capacity before checkout or download
+        env:
+          REQUIRED_BYTES: ${{ needs.qualified.outputs.staging_bytes }}
+        run: |
+          available=$(df -B1 --output=avail -- "$RUNNER_TEMP" | awk 'NR == 2 { print $1 }')
+          [[ "$available" =~ ^[0-9]+$ && "$REQUIRED_BYTES" =~ ^[1-9][0-9]{0,13}$ ]]
+          printf 'Benchpress has %s free bytes. This replay needs %s bytes.\n' "$available" "$REQUIRED_BYTES"
+          (( available >= REQUIRED_BYTES ))
 
       - name: Record the host identity
         id: host
@@ -205,6 +232,11 @@ jobs:
         env:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
         run: env GITHUB_SHA="$PILOT_HEAD" bash tools/ci/campaign.sh prepare-tree
+
+      - name: Load the exact installer with disk checks
+        run: |
+          git fetch --no-tags --no-recurse-submodules origin "$INSTALLER_HEAD"
+          git show "$INSTALLER_HEAD:tools/ci/zen5-bundle.sh" > tools/ci/zen5-bundle.sh
 
       - name: Stage official Clang 23.1.4 in the private runner cache
         shell: bash tools/ci/campaign-step.sh {0}
