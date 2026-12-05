@@ -1203,6 +1203,8 @@ static int32_t tier0_returns_twice_depths(const Tier0Function* function, int32_t
 // (Tier0Frame.based), is the last (BUSTER_TIER0_SAVED_R15, Tier0Frame.saved's bit for it; tier0_initialize checks it).
 #define BUSTER_TIER0_CALLEE_SAVED 6
 #define BUSTER_TIER0_SAVED_R12 2
+#define BUSTER_TIER0_SAVED_R13 3
+#define BUSTER_TIER0_SAVED_R14 4
 #define BUSTER_TIER0_SAVED_R15 5
 #define BUSTER_TIER0_OCL_SAVE_BYTES 24
 static const uint8_t tier0_callee_saved[BUSTER_TIER0_CALLEE_SAVED] = {
@@ -2014,7 +2016,8 @@ static bool tier0_tail_call_valid(const Tier0Function* function, uint32_t c)
                       memcmp(result.registers, own.registers, sizeof(result.registers)) == 0;
     const uint32_t object = function->call_result_objects != 0 ? function->call_result_objects[c] : 0;
     return same && object == 0 && !function->call_variadic[c] && (eh || function->incoming_variadic == 0) &&
-           function->calls[c].stack_bytes <= tier0_incoming_bytes(function) && (!eh || function->eh_return) &&
+           (eh || result.callee_pop_slots == own.callee_pop_slots) &&
+           function->calls[c].stack_bytes <= (own.callee_pop_slots != 0 ? (uint64_t)own.callee_pop_slots * BUSTER_ABI_SLOT_BYTES : tier0_incoming_bytes(function)) && (!eh || function->eh_return) &&
            (!eh || (function->call_targets[c] == 0 && offset && function->calls[c].stack_bytes == 0));
 }
 
@@ -2051,8 +2054,7 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
     if (result.callee_pop_slots != 0)
     {
         valid = valid && function->asynchronous_calls && (function->context_call_registers & BUSTER_TIER0_CONTEXT_REGISTERS) == BUSTER_TIER0_CONTEXT_REGISTERS &&
-                result.callee_pop_slots == abi_swift_callee_pop_slots(stack_bytes) && !function->call_variadic[c] &&
-                (function->call_tails == 0 || function->call_tails[c] == 0);
+                result.callee_pop_slots == abi_swift_callee_pop_slots(stack_bytes) && !function->call_variadic[c];
     }
     // An asm body's arguments (#1839) are values in the registers its template finds them in: any general register but
     // rsp, and xmm0 to xmm15.
@@ -5094,6 +5096,11 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
     if (function->swift_error_parameter != 0)
     {
         frame->saved &= ~(1u << BUSTER_TIER0_SAVED_R12);
+    }
+    if (function->result.callee_pop_slots != 0 && function->call_tails != NULL)
+    {
+        // Swift asynchronous callees may overwrite both context registers. Forward the tail arguments through teardown.
+        frame->saved &= ~((1u << BUSTER_TIER0_SAVED_R13) | (1u << BUSTER_TIER0_SAVED_R14));
     }
     // The frame pointer's push, first, counts with the others, and so do a preserving function's (#147), last.
     frame->eh_return = function->eh_return;
@@ -16647,8 +16654,9 @@ static Tier0ScanCallQuarter tier0_scan_call_words(const Tier0Function* function,
         const __m512i slots = _mm512_or_si512(_mm512_srli_epi32(_mm512_add_epi32(bytes, _mm512_set1_epi32(BUSTER_ABI_SLOT_BYTES - 1)), BUSTER_ABI_SLOT_LOG2), one);
         const __mmask16 variadic = _mm_test_epi8_mask(_mm_maskz_loadu_epi8(lanes, function->call_variadic + first), _mm_set1_epi8(1));
         const __mmask16 tail = function->call_tails != 0 ? _mm_test_epi8_mask(_mm_maskz_loadu_epi8(lanes, function->call_tails + first), _mm_set1_epi8(-1)) : 0;
+        const __mmask16 different_pop = tail & _mm512_cmpneq_epi32_mask(popped, _mm512_set1_epi32(function->result.callee_pop_slots));
         const bool kept = function->asynchronous_calls && (function->context_call_registers & BUSTER_TIER0_CONTEXT_REGISTERS) == BUSTER_TIER0_CONTEXT_REGISTERS;
-        quarter.refused |= asynchronous & (kept ? _mm512_cmpneq_epi32_mask(popped, slots) | variadic | tail : 0xffffu);
+        quarter.refused |= asynchronous & (kept ? _mm512_cmpneq_epi32_mask(popped, slots) | variadic | different_pop : 0xffffu);
     }
     const __m512i operands = _mm512_mask_add_epi32(counts, indirect, counts, one);
     const __m512i words = _mm512_or_si512(_mm512_or_si512(operands, _mm512_slli_epi32(results, 8)), _mm512_maskz_mov_epi32(indirect, _mm512_set1_epi32(1 << 24)));
