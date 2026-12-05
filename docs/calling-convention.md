@@ -2159,6 +2159,9 @@ A naturally aligned wrapper around one 128-bit GNU vector, `__float128`,
 The integer needs two general registers or a single aligned stack slot.
 The vector and quad-precision float use one SSE register or the stack.
 The extended-precision argument occupies an aligned stack slot and returns in st0.
+A dense packed record of eight or sixteen bytes can use integer registers when
+its fields are integers or unaligned floating-point values. Each integer eightbyte
+can spill independently.
 
 A naturally aligned struct or union passes indirectly when its occupied scalar
 storage requires more than four components. The lower bound accounts for

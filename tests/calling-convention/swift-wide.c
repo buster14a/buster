@@ -7,6 +7,9 @@ struct Wrap { union { Vec v; } a[1]; };
 #define ASYNC __attribute__((swiftasynccall, noinline))
 SYNC struct Wrap vector_sum(struct Wrap, long, struct Wrap);
 ASYNC struct Wrap vector_stack(double, double, double, double, double, double, double, double, double, struct Wrap, long, struct Wrap);
+struct __attribute__((packed)) Packed8 { char first; int value; char tail[3]; };
+struct __attribute__((packed)) Packed16 { char first; double value; char tail[7]; };
+ASYNC struct Packed16 packed(long, long, long, long, long, struct Packed16, struct Packed8);
 struct Integer { unsigned __int128 h; };
 struct Extended { long double v; };
 struct Quad { __float128 v; };
@@ -21,6 +24,13 @@ int main(void)
     struct Wrap v = { .a = {{ .v = {2, 4, 6, 8} }} };
     struct Wrap r = vector_sum(u, 2, v);
     struct Wrap s = vector_stack(1, 2, 3, 4, 5, 6, 7, 8, 9, u, 11, v);
+    struct Packed8 small = { 7, 0x112233, {3, 5, 9} };
+    struct Packed16 packed_input = { 11, 3.25, {1, 2, 3, 4, 5, 6, 7} };
+    struct Packed16 pr = packed(1, 2, 3, 4, 5, packed_input, small);
+    if (pr.first != 18 || pr.value != 3.25 + 0x112233 + 15 || pr.tail[6] != 16 || packed_input.tail[6] != 7)
+    {
+        return 3;
+    }
     struct Integer h = { ((unsigned __int128)13 << 66) + 35 };
     struct Integer m = integer(1, 2, 3, 4, 5, h, 19);
     struct Extended e = { 1.125L };
@@ -35,6 +45,14 @@ int main(void)
            s.a[0].v[0] != 23 || s.a[0].v[1] != 11 || s.a[0].v[2] != 13 || s.a[0].v[3] != 17;
 }
 #else
+ASYNC struct Packed16 packed(long a, long b, long c, long d, long e, struct Packed16 x, struct Packed8 y)
+{
+    x.first += y.first;
+    x.value += y.value + a + b + c + d + e;
+    x.tail[6] += y.tail[2];
+    return x;
+}
+
 SYNC struct Integer integer(long a, long b, long c, long d, long e, struct Integer h, long n)
 {
     h.h += (unsigned long)(a + b + c + d + e + n);
