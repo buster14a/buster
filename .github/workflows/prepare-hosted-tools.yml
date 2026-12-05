@@ -2,6 +2,10 @@ name: Prepare pinned hosted tools
 on:
   workflow_call:
     inputs:
+      parent-objects:
+        description: Include receipts for object artifacts from the exact first parent of a queue candidate.
+        type: boolean
+        default: false
       fixtures:
         description: Run the acquisition and installation failure fixtures here, before the consumers start. 9700x.yml's pull requests and merge-queue candidates run them in the CI glue fixtures job instead, beside the rows (#2658).
         type: boolean
@@ -11,8 +15,7 @@ on:
       artifact-name:
         description: Use this successful attempt's artifact even when only a failed consumer is rerun. The run's offline inputs are its companion, ARTIFACT-NAME-offline.
         value: ${{ jobs.prepare.outputs.artifact-name }}
-permissions:
-  contents: read
+# Inherit the caller's read permissions. The merge queue grants actions:read for the optional parent lookup.
 jobs:
   prepare:
     runs-on: ubuntu-26.04
@@ -29,7 +32,11 @@ jobs:
       - name: Name the immutable handoff
         id: identity
         shell: bash
-        run: printf 'artifact-name=hosted-inputs-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+        # A merge group's auxiliary build can run this workflow a second time without compiler objects.
+        # Each consumer needs its own preparation's immutable offline handoff, even on the first cold run.
+        env:
+          HANDOFF_SUFFIX: ${{ inputs.parent-objects && github.event_name == 'merge_group' && '-parent-objects' || '' }}
+        run: printf 'artifact-name=hosted-inputs-%s-%s%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$HANDOFF_SUFFIX" >> "$GITHUB_OUTPUT"
       - name: Check acquisition and installation failure fixtures
         if: inputs.fixtures
         shell: bash
@@ -98,6 +105,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       # Every consumer reads this artifact, not a cache: it is this run's resolution, the same for every job.
+      - name: Prepare the queue's optional compiler object inputs
+        if: inputs.parent-objects && github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/parent-objects.sh prepare "$RUNNER_TEMP/hosted-offline/parent-objects"
+
       - name: Publish this attempt's offline inputs beside it
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

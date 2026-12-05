@@ -146,6 +146,9 @@ test -r /var/lib/buster-9700x/owner
 cat /var/lib/buster-9700x/owner > "$output/lock-owner.txt"
 
 export BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_ORACLE_CACHE=check
+# The supervisor can reap Buster's orphaned exit helper and treat its intentional SIGKILL as a block failure.
+# As in native bundle qualification, keep teardown in each measured process so it cannot overlap the next sample.
+export BUSTER_EXIT_HELPER=0
 export BUSTER_CI_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci"
 export GITHUB_ENV="$work/setup.env" GITHUB_PATH="$work/setup.path" GITHUB_OUTPUT="$work/build.outputs"
 : > "$GITHUB_ENV"
@@ -215,6 +218,7 @@ fi
     printf 'head_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$work/head" config-id "$head")"
     printf 'base_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$work/head" config-id "$base")"
     printf 'collector\t%s\nrecipe\t%s\ncorpus\t%s\n' "$base" "$recipe" "$corpus"
+    printf 'exit_helper\t%s\n' "$BUSTER_EXIT_HELPER"
 } > "$output/receipts.tsv"
 
 export BUSTER_CORPUS="$work/corpus"
@@ -302,6 +306,18 @@ if [ "$checker" = true ]; then
     "$work/paired" report "$control/tools/performance/plans/checker-sqlite.json" "$output/paired-checker/manifest.bmf.json" \
         > "$output/paired-verdict.json" || test -s "$output/paired-verdict.json"
 fi
+if { [ "$mode" = compare ] || { [ "$mode" = named ] && [ "$(request_value selector)" = compile_time ]; }; } &&
+    grep -Fxq compile_time "$output/groups.txt" && [ "$((SECONDS - program_quality_started))" -le 935 ]; then
+    # Keep the existing per-request job ceiling. The targeted profile owns
+    # one matched set of observations for each of its two one-core recipes.
+    mkdir "$work/portfolio"
+    BUSTER_PORTFOLIO_HOST="$(hash < "$output/host.txt")" \
+        timeout --kill-after=12s 120s "$work/build-budget" build \
+        bash "$control/tools/ci/compiler-portfolio-profile.sh" run targeted 1 \
+            "$builds/base" "$work/head" "$BUSTER_CORPUS" "$work/portfolio" "$output/compiler-portfolio" \
+        > "$output/compiler-portfolio.log" 2>&1 || true
+fi
+
 bash "$control/tools/ci/tree-manifest.sh" check "$BUSTER_CORPUS"
 test "$(awk -F '\t' '$1 == "head_binary" {print $2}' "$output/receipts.tsv")" = "$(hash < "$head_binary")"
 test "$(awk -F '\t' '$1 == "base_binary" {print $2}' "$output/receipts.tsv")" = "$(hash < "$base_binary")"

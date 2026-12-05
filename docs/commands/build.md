@@ -252,7 +252,7 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 | `BUSTER_DEBUG_INFO` | `1` | `0` leaves `-g` out of Release, a fifth of its build time; Develop keeps its line tables |
 | `BUSTER_LINKER` | `auto` | `auto` (wild, then mold, then clang's; for a static link lld, then mold, then clang's), `system`, `wild`, `mold`, `lld`, `bfd` or a path; lld links at `-O0` |
 | `BUSTER_BUILD_DEFINES` | none | whitespace-separated arguments every unit's compile adds |
-| `BUSTER_SANITIZER` | `none` | `address` (with UBSan and bounds), `undefined`, `thread`, `memory`; `thread`, `memory` and fuzzing builds link a PIE, the others at a fixed address and baked |
+| `BUSTER_SANITIZER` | `none` | `address` (with UBSan and bounds), `undefined`, `thread`, `memory`; `thread`, `memory` and fuzzing builds link a PIE, the others link at a fixed address |
 | `BUSTER_SANITIZER_OPTIMIZATION` | `3` | a sanitizer build's Release optimization, `1` to `3` |
 | `BUSTER_FUZZ_AVAILABLE` | `0` | `1` adds libFuzzer and `--fuzz`, with AddressSanitizer unless a sanitizer is given |
 | `BUSTER_FUZZ_ENTRY` | `fuzz.c` | the fuzzing entry's C file, with `BUSTER_FUZZ_AVAILABLE=1` alone |
@@ -399,9 +399,13 @@ reads the tables, and every other command makes their pages writable as it
 starts (`main_baked_writable`, `main.c`), since tests and benchmarks build
 them again or reset them. A new table those initializers write goes there too: the bake fails
 the build when they write anything outside it, including when its own
-tracking arrays fill. PIEs (the sanitizers' builds) and `BUSTER_BAKE=0` build
-them when they run; `test-baked-tables` checks either kind and fails, rather
-than skips, when the section is missing (the compile-time guide's "Baked
+tracking arrays fill. A TSan or MSan PIE runs the prospective executable at a
+different load address. That process checks the loaded table bytes against the
+file, rebuilds them twice and verifies the build ID before publication. The build starts the verifier independently of the baker.
+When their load addresses coincide, it tries up to eight independent starts in total, then uses the cold
+executable. A mismatched table, incomplete initialization or stale build ID fails immediately. Fuzzing builds and
+`BUSTER_BAKE=0` also initialize their tables at startup. `test-baked-tables`
+checks either kind and fails when the section is missing (the compile-time guide's "Baked
 tables"). The stack-protector policy is pinned (#916): `-fno-stack-protector`,
 and the step fails an executable whose objects reference `__stack_chk_fail`,
 which the toolchain's configured default would have added back (in the

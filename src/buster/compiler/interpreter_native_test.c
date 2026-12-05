@@ -880,6 +880,101 @@ static void interpreter_native_test_swift_records(InterpreterNativeTestTally* ta
     interpreter_native_test_expect(tally, ok && object.sum == 30.0f && object.sentinel == 179, "Swift record components reach their native slots and return registers");
 }
 
+// Two incoming words are still in argument registers, two have spilled. Write all
+// four to the Swift result registers, in a different order from their arrivals.
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_component_callee(void)
+{
+    __asm__("movq %r8, %rax; movq %r9, %rdx; movq 8(%rsp), %rcx; movq 16(%rsp), %r8; retq");
+}
+
+static void interpreter_native_test_swift_components(InterpreterNativeTestTally* tally)
+{
+    const uint16_t type = IR_PTR;
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_component_callee };
+    const uint8_t shifts[] = { 0, 5 };
+    for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(shifts); t += 1)
+    {
+        const uint32_t shift = shifts[t];
+        const uint32_t upper = 2u << shift;
+        uint64_t fields[66] = { 11, 23 };
+        fields[upper] = 37;
+        fields[upper + 1] = UINT64_C(0x1234567800000000);
+        const uint32_t size = (upper + 2) * sizeof(fields[0]);
+        const InterpreterValue argument = { .low = (uintptr_t)fields };
+        const IrPassed passed = { .size = size, .location = { .kind = (uint8_t)(BUSTER_ABI_LOCATION_SWIFT_MIXED + shift), .flags = 0x55, .registers = { 4, 0xf0 } } };
+        const AbiCall abi = {
+            .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = (uint8_t)((BUSTER_ABI_RESULT_SWIFT_MIXED + (shift << 4)) | 15u), .part_bytes = 0x55,
+                        .registers = { BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_R8 } },
+            .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16,
+        };
+        uint64_t object[66] = { 0 };
+        const InterpreterNativeRequest request = {
+            .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+            .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = size, .destination = (uintptr_t)object,
+        };
+        InterpreterValue returned = { 0 };
+        const bool ok = interpreter_native_invoke(&request, &returned);
+        interpreter_native_test_expect(tally, ok && memcmp(object, fields, size) == 0,
+            shift == 0 ? "four native Swift result words survive the register/stack boundary" : "four sparse Swift result words retain their object offsets");
+    }
+}
+
+// Six scalar parameters fill xmm0 through xmm5. Two wrappers take the last registers and a third spills.
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_vector_callee(void)
+{
+    __asm__("movdqu 8(%rsp), %xmm0; paddd %xmm6, %xmm0; paddd %xmm7, %xmm0; retq $24");
+}
+
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_three_vectors(void)
+{
+    __asm__("movdqa %xmm7, %xmm0; movdqu 8(%rsp), %xmm1; movdqa %xmm6, %xmm2; retq $24");
+}
+
+static void interpreter_native_test_swift_vector(InterpreterNativeTestTally* tally)
+{
+    const uint32_t fields[3][4] = { { 1, 3, 5, 7 }, { 11, 13, 17, 19 }, { 23, 29, 31, 37 } };
+    const uint32_t expected[] = { 35, 45, 53, 63 };
+    const uint16_t types[] = { IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_PTR, IR_PTR, IR_PTR };
+    const InterpreterValue arguments[] = { [6] = { .low = (uintptr_t)fields[0] }, [7] = { .low = (uintptr_t)fields[1] }, [8] = { .low = (uintptr_t)fields[2] } };
+    IrPassed passed[BUSTER_ARRAY_LENGTH(types)] = { 0 };
+    for (uint32_t k = 0; k < BUSTER_ABI_VECTOR_ARGUMENTS; k += 1)
+    {
+        passed[k].size = k >= 6 ? 16 : 0;
+        passed[k].location = (AbiLocation){ .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { (uint8_t)(BUSTER_ABI_REGISTER_VECTOR + k), BUSTER_ABI_REGISTER_NONE } };
+    }
+    passed[8] = (IrPassed){ .size = 16, .location = { .kind = BUSTER_ABI_LOCATION_STACK, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .part_bytes = 8, .callee_pop_slots = 3,
+                    .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16, .vector_registers = BUSTER_ABI_VECTOR_ARGUMENTS,
+    };
+    uint32_t object[4] = { 0 };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_vector_callee };
+    const InterpreterNativeRequest request = { .binding = &binding, .types = types, .arguments = arguments, .argument_count = BUSTER_ARRAY_LENGTH(types), .named_count = BUSTER_ARRAY_LENGTH(types),
+        .abi = &abi, .passed = passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)object };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && memcmp(object, expected, sizeof(object)) == 0, "native Swift vector wrappers preserve all 128 bits in registers and on the stack");
+
+    // The same locations carry the three fields of one Swift record. Rotate them on return.
+    passed[6] = (IrPassed){ .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_VECTOR, .flags = 0x15, .registers = { 0x60, 0x77 } } };
+    AbiCall combined = abi;
+    combined.result = (AbiReturn){ .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_VECTOR | 7, .part_bytes = 0x15, .callee_pop_slots = 3,
+        .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_VECTOR + 1, BUSTER_ABI_REGISTER_VECTOR + 2, BUSTER_ABI_REGISTER_NONE } };
+    const InterpreterNativeBinding rotate = { .address = (void*)interpreter_native_test_swift_three_vectors };
+    uint32_t rotated[3][4] = { 0 };
+    InterpreterNativeRequest record = request;
+    record.argument_count = 7;
+    record.named_count = 7;
+    record.binding = &rotate;
+    record.abi = &combined;
+    record.result_size = sizeof(rotated);
+    record.destination = (uintptr_t)rotated;
+    const bool success = interpreter_native_invoke(&record, &returned);
+    interpreter_native_test_expect(tally, success && memcmp(rotated[0], fields[1], 16) == 0 && memcmp(rotated[1], fields[2], 16) == 0 && memcmp(rotated[2], fields[0], 16) == 0,
+        "an asynchronous Swift record crosses the stack boundary and returns every vector lane in xmm0 through xmm2");
+}
+
 // A native Swift callee sees the ordinary argument in rdi and the separate result pointer in rax.
 static __attribute__((naked, noinline)) void interpreter_native_test_swift_indirect_callee(void)
 {
@@ -983,6 +1078,8 @@ static __attribute__((unused)) int run_interpreter_native_tests(int argc, char**
     interpreter_native_test_swift(&tally);
     interpreter_native_test_swift_records(&tally);
     interpreter_native_test_swift_indirect(&tally);
+    interpreter_native_test_swift_components(&tally);
+    interpreter_native_test_swift_vector(&tally);
     interpreter_native_test_host_state(&tally);
     interpreter_native_test_host_files(&tally);
     printf("interpreter-native: %" PRIu64 " checks, %" PRIu64 " failures\n", tally.checks, tally.failures);

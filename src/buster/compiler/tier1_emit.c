@@ -1454,7 +1454,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
         const Tier1SelectPlace place = tier1_select_argument_place(function, call, argument, &places);
         const uint32_t location = argument_registers[argument];
         const IrPassed* record = place.kind == BUSTER_TIER1_PLACE_AGGREGATE ? tier1_select_argument_record(function, call, argument) : 0;
-        Tier1SelectPart parts[2];
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const bool whole = record != 0 && tier1_select_location_whole(record->location);
         const uint32_t count = record != 0 && !whole ? tier1_select_location_parts(record->location, record->size, parts) : 0;
         uint32_t registered = 0;

@@ -325,6 +325,12 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/count-base" HEAD^1
           bash tools/ci/compile-count.sh check "$RUNNER_TEMP/count-base" "$GITHUB_WORKSPACE" "$BUSTER_CORPUS" "$RUNNER_TEMP/compile-count"
 
+      - name: Set up verified first-parent compiler objects
+        if: github.event_name == 'merge_group' && inputs.host_arch == 'vector' && env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/parent-objects.sh setup
+
       - name: Build the sanitizer checker's native object
         id: checker-build
         if: github.event_name == 'merge_group' && github.run_attempt == '1' && inputs.host_arch == 'vector' && (env.BUSTER_VECTOR_ITEM == 'm2' || env.BUSTER_VECTOR_ITEM == 'a2')
@@ -472,6 +478,23 @@ jobs:
           overwrite: false
           if-no-files-found: error
           retention-days: 14
+
+      - name: Check this product's compiler object records
+        id: compiler-objects
+        continue-on-error: true
+        if: env.BUSTER_PARENT_OBJECT_CACHE != '' && env.BUSTER_VECTOR_BUILDER == '1'
+        run: bash tools/ci/parent-objects.sh publish
+
+      - name: Publish compiler objects for the next queue candidate
+        continue-on-error: true
+        if: steps.compiler-objects.outputs.objects == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compiler-objects-vector-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parent-objects/publish/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Confirm the vector kernels run on this CPU
         # The item's evidence that its executable runs the vector path here (#2033): host_isa.h takes the build's target

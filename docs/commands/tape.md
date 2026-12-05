@@ -696,14 +696,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
   constants, a shift of 0 or a shift of a constant by a constant as a truth (a constant condition's own branch, a
   conditional's and a logical operator's, asks too).
-- **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
-  elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
-  its pointee's const (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested where the two
-  types' const bits differ. The same test, a pointer's target of another type, finds a pointer converted to an
+- **Qualifiers**. Assignment, `++` and `--` check the object's own const qualifier, including for a const pointer
+  object. Member access and array decay propagate const from the record or array. A record definition records
+  whether any of its members is const, including through nested records and arrays. Whole-record assignment checks
+  that flag. Implicit pointer conversions check for discarded pointee qualifiers
+  (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too). The same check finds a pointer converted to an
   incompatible one (`-Wincompatible-pointer-types`, `-Wpointer-sign` between signednesses; `void *` takes and gives
   any), and the conversion table finds an integer made a pointer, but for a constant 0, or a pointer made an integer
-  (`-Wint-conversion`). The handle's const bit is the base's, so a pointer's own const (`int *const p`) and
-  `volatile` aren't kept: those cases are misses yet. A transparent union's parameter takes any member's type.
+  (`-Wint-conversion`). A transparent union's parameter takes any member's type.
 - **Formats** (`tape_cc_format_check`, cold): a call of a printf or a scanf, the library's (the driver's builtin
   metadata marks them, with the format's index) or a `format` attribute's, rides its callee's marks
   (`BUSTER_TAPE_CALL_FORMAT`). A literal format's conversions are read against the data arguments by clang's rules

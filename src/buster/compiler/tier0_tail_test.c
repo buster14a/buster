@@ -579,7 +579,7 @@ static void tier0_test_tail_calls_by(Tier0TestTally* tally, bool forwarded)
             {
                 bytes[a][i] = tier0_test_passed_byte(a, i, 0);
             }
-            Tier0Part pieces[2];
+            Tier0Part pieces[BUSTER_ABI_SWIFT_MAX_PARTS];
             const uint32_t piece_count = tier0_test_tail_pieces(passed, pieces);
             for (uint32_t k = 0; k < piece_count; k += 1)
             {
@@ -667,7 +667,7 @@ static void tier0_test_tail_calls_by(Tier0TestTally* tally, bool forwarded)
             for (uint32_t a = 0; a < fixture->count; a += 1)
             {
                 const Tier0TestPassed* passed = &fixture->passed[a];
-                Tier0Part pieces[2];
+                Tier0Part pieces[BUSTER_ABI_SWIFT_MAX_PARTS];
                 const uint32_t piece_count = tier0_test_tail_pieces(passed, pieces);
                 bool same = true;
                 for (uint32_t k = 0; k < piece_count; k += 1)

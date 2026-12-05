@@ -313,7 +313,7 @@ static bool tier1_emit_cfg_record_copied(const IrPassed* record)
 // register is wider than the record, and so may be a PAYLOAD slot's, which the entry copies whole).
 static uint32_t tier1_emit_cfg_copy_bytes(AbiLocation location, uint32_t size)
 {
-    Tier1SelectPart parts[2];
+    Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
     const uint32_t count = tier1_select_location_parts(location, size, parts);
     uint32_t bytes = (size + 7u) & ~7u;
     for (uint32_t k = 0; k < count; k += 1)
@@ -558,7 +558,7 @@ static uint32_t tier1_emit_cfg_call_reserved(const IrFunction* function, const I
     for (uint32_t argument = 0; call->abi != 0 && argument < call->argument_count; argument += 1)
     {
         const IrPassed* record = tier1_select_argument_record(function, call, argument);
-        Tier1SelectPart parts[2];
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const uint32_t part_count = tier1_select_aggregate_record(record) && !tier1_select_location_whole(record->location) ?
                                     tier1_select_location_parts(record->location, record->size, parts) : 0;
         for (uint32_t k = 0; k < part_count; k += 1)
@@ -1952,7 +1952,7 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
         const bool copied = tier1_emit_cfg_record_copied(record);
         const bool hidden = p == function->parameter_count && function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
         const bool swift_error = tier1_select_swift_error(record);
-        Tier1SelectPart parts[2] = { { .reg = swift_error ? BUSTER_ABI_R12 : abi_hidden_register(function->result_abi), .offset = 0, .bytes = 8 } };
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS] = { { .reg = swift_error ? BUSTER_ABI_R12 : abi_hidden_register(function->result_abi), .offset = 0, .bytes = 8 } };
         const uint32_t part_count = copied ? tier1_select_location_parts(record->location, record->size, parts) : hidden || swift_error ? 1 : 0;
         int32_t offset = 0;
         error = (!copied && !hidden && !swift_error) || (part_count != 0 && tier1_emit_cfg_object(function, emitted, function->slot_count + p, &offset)) ? error : TIER1_EMIT_FRAME;
@@ -1960,7 +1960,7 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
         {
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
             const bool payload = slot && parts[k].bytes > 8;
-            const bool narrow = copied && record->location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR;
+            const bool narrow = copied && (abi_location_flags(record->location) == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_location(record->location) && parts[k].bytes == 4));
             const bool vector = payload || (!slot && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR);
             const uint8_t data = payload ? (uint8_t)BUSTER_TIER1_SELECT_FLOAT_SCRATCH : (uint8_t)BUSTER_TIER1_SELECT_SCRATCH;
             uint8_t base = X86_REGISTER_RSP;
@@ -3946,7 +3946,9 @@ static Tier1EmitCfgCapacity tier1_emit_cfg_capacity(const Tier1SelectPlan* plan,
         if (function->result_size != 0)
         {
             const uint32_t returns = (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(lanes, ops, _mm512_set1_epi8(IR_RET)));
-            capacity.records += (uint64_t)returns * (function->result_size / 4u + 32u);
+            // Direct Swift results read at most four register components, independently of their separation.
+            const uint32_t bytes = abi_swift_direct_result(function->result_abi) ? BUSTER_ABI_RESULT_PARTS * BUSTER_ABI_REGISTER_BYTES : function->result_size;
+            capacity.records += (uint64_t)returns * (bytes / 4u + 32u);
         }
         if (function->vector_constant_count != 0)
         {
@@ -5098,7 +5100,7 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
                     // loads its register from after the moves, a 64-byte one into the next of zmm16 and on (#141), and a part
                     // in a stack slot (#141) into that slot.
                     const IrPassed* record = aggregate ? tier1_select_argument_record(function, called, argument) : 0;
-                    Tier1SelectPart parts[2];
+                    Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
                     const bool whole = record != 0 && tier1_select_location_whole(record->location);
                     const uint32_t part_count = record != 0 && !whole ? tier1_select_location_parts(record->location, record->size, parts) : 0;
                     if (whole && registered && error == TIER1_EMIT_OK)

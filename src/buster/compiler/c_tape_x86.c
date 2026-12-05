@@ -267,7 +267,8 @@ struct TapeType
     uint8_t abi;           // a record's quarters' classes, or BUSTER_TAPE_ABI_MEMORY
     uint8_t bit_offset;    // a bit-field's first bit in its storage unit
     uint8_t bit_width;
-    uint8_t pad[3];
+    bool has_const_member; // a record contains a const member, including through records and arrays
+    uint8_t pad[2];
     uint32_t size;
     uint32_t align;
     uint32_t inner;        // an array's element, a function's result, a bit-field's declared type, an aligned record's original index

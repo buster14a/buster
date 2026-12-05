@@ -470,6 +470,10 @@ struct CheckInputAttributes
     CheckInputAttributeError error;
     uint8_t alignment_log2;
     uint8_t required_alignment_log2;
+    // The largest alignment of the entity's earlier declarations, where larger than this declaration's own
+    // (check_input_alignment_inherit, #4162), log2 + 1, or 0. Only the declaration's alignment reads it
+    // (check_input_declared_alignment): the layout summary and a symbol's alignment are each declaration's own.
+    uint8_t inherited_alignment_log2;
     CheckInputCallingConvention calling_convention;
     bool packed;
     bool has_alignas;
@@ -506,6 +510,16 @@ struct CheckInputAttributes
     // Immutable count diagnostics replayed from the common specifiers on comma declarators.
     struct CheckInputAttributeRepeat* count_repeats;
 };
+
+// A declaration's alignment as clang's Decl::getMaxAlignment gives it for getDeclAlign (#4162): the largest of its own
+// aligned attributes and those it inherits from its entity's earlier declarations (mergeDeclAttributes), log2 + 1, or 0
+// for none.
+static inline __attribute__((unused)) uint8_t check_input_declared_alignment(const CheckInputAttributes* attributes)
+{
+    const uint8_t own = attributes != NULL ? attributes->alignment_log2 : 0;
+    const uint8_t inherited = attributes != NULL ? attributes->inherited_alignment_log2 : 0;
+    return own > inherited ? own : inherited;
+}
 
 // An attribute handler's recovered error on a shared specifier list. Each later declarator gives `report` again
 // (check_input_attribute_repeats). Alignment uses `declarator` as the first one's key, or 0 before it.

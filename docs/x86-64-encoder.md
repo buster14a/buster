@@ -336,10 +336,10 @@ and their marked copies and clearing 3.2 MB of pages.
   one that a fresh build gives the file's bytes and build ID; a missing section
   fails it. `test-x86-encoder` compares every entry of the table it starts with
   against `build_mode_template`'s.
-- **Where it isn't.** A PIE (TSan, MSan and fuzzing builds) isn't baked, since a
-  table's pointer would hold its load address, and neither is an executable
-  linked without build.sh, or with `BUSTER_BAKE=0`: their initializers build
-  the tables when they run, as before. So do the benchmarks' units and the
+- **Cold initialization.** A fuzzing PIE, a link without the post-link step
+  and `BUSTER_BAKE=0` build the tables on first use. A TSan or MSan PIE
+  can start with the tables after a second instrumented process reproduces
+  the full section at a different load address. Benchmark units and the
   other modes' tables (32-bit addresses, APX, 32- and 16-bit modes), which no
   compile reads.
 - **Before a build,** `x86_templates_prepare` commits the ranges it writes

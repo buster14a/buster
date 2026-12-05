@@ -23,6 +23,10 @@ on:
         description: 'Optional for full dispatch on a trusted PR branch. Compare this revision with the supplied full base SHA.'
         type: string
         default: ''
+      compiler_portfolio:
+        description: 'Also run the paired compiler portfolio on a full dispatch with paired_base'
+        type: boolean
+        default: false
       campaign_request:
         description: 'Immutable request ID for resuming a campaign (empty starts this run)'
         type: string
@@ -339,10 +343,13 @@ jobs:
           # Requested measurements are optional; these fixtures never touch the native runner.
           bash tests/ci/bench-request.sh
           bash tests/ci/bench-run.sh
+          cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures"
+          "$RUNNER_TEMP/paired-fixtures" --self-test
           bash tests/ci/vector-draw.sh
           # The products' packing and refusals (tools/ci/hosted-product.sh), which the x86-64 rows' build job ran
           # before #2924; a fake checkout, toolchain and build, no network.
           bash tests/ci/hosted-product.sh
+          bash tests/ci/parent-objects.sh
           node tests/ci/vector-runtime.cjs
           bash tests/ci/rerun.sh
           bash tests/ci/feedback.sh
@@ -428,11 +435,15 @@ jobs:
     # Prepare the pinned inputs while policy runs. The tests and fuzz jobs each wait for both.
     needs: [changes, evidence]
     if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/prepare-hosted-tools.yml
     with:
       # A pull request's or a candidate's every hosted job waited for these fixtures' 22 s (#2658): the glue job, beside
       # the rows, runs them instead, and the required aggregate requires it to have passed.
       fixtures: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+      parent-objects: ${{ github.event_name == 'merge_group' }}
 
   test:
     name: Tests on Ubuntu 26.04 (${{ matrix.host_arch }}, ${{ matrix.sanitizer }}, O${{ matrix.optimization }})
@@ -1431,9 +1442,10 @@ jobs:
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler test-ir-source --dominators-cfg build/dominators-fixture.cfg tests/ir-source/dominators.c
+          cfg="$RUNNER_TEMP/dominators-fixture.cfg"
+          taskset -c "$cpu" ./build/compiler test-ir-source --dominators-cfg "$cfg" tests/ir-source/dominators.c
           taskset -c "$cpu" ./build/compiler benchmark-dominators
-          taskset -c "$cpu" ./build/compiler benchmark-dominators --cfg build/dominators-fixture.cfg
+          taskset -c "$cpu" ./build/compiler benchmark-dominators --cfg "$cfg"
 
       - name: Benchmark the preprocessor fuzz harness
         id: c017
@@ -2649,6 +2661,117 @@ jobs:
           if-no-files-found: error
 
 
+  compiler-portfolio-blocks:
+    name: Compiler portfolio (${{ matrix.cores }} cores)
+    needs: [evidence, benchmark-prepare, benchmarks]
+    if: ${{ !cancelled() && needs.benchmarks.result == 'success' && needs.evidence.outputs.paired_base != '' && github.event_name == 'workflow_dispatch' && (inputs.purpose == 'snapshot' || (inputs.purpose == 'full' && inputs.compiler_portfolio)) }}
+    runs-on:
+      group: buster-9700x-service-dispatch
+      labels: [self-hosted, Linux, X64, buster-zen5, ryzen-9700x]
+    timeout-minutes: 4
+    continue-on-error: true
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        cores: [1, 2, 4, 8]
+    env:
+      PORTFOLIO_CORES: ${{ matrix.cores }}
+      BUSTER_CAMPAIGN_DIRECTORY: ${{ needs.benchmark-prepare.outputs.directory }}
+      BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
+      PAIRED_BASE: ${{ needs.evidence.outputs.paired_base }}
+      BUSTER_HOST_ARCH: znver5
+      BUSTER_DEBUG_INFO: '0'
+    steps:
+      - name: Admit this optional block under the shared lock
+        env:
+          PURPOSE: ${{ inputs.purpose }}
+          WINDOW_START: ${{ needs.evidence.outputs.window_start }}
+          WINDOW_DEADLINE: ${{ needs.evidence.outputs.window_deadline }}
+          WINDOW_OVERRIDE: ${{ needs.evidence.outputs.window_override }}
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          grep -Eq '^model name[[:space:]]*:[[:space:]]*AMD Ryzen 7 9700X([[:space:]]|$)' /proc/cpuinfo
+          if [[ "$PURPOSE" == snapshot && "$WINDOW_OVERRIDE" != true ]]; then
+              now=$(date +%s)
+              [[ "$WINDOW_START" =~ ^[0-9]+$ && "$WINDOW_DEADLINE" =~ ^[0-9]+$ ]]
+              if (( now < WINDOW_START || now + 9 * 60 > WINDOW_DEADLINE )); then
+                  printf '%s\n' '::notice::Compiler portfolio deferred at the nightly deadline.'
+                  exit 1
+              fi
+          fi
+      - name: Check out the exact native campaign controller
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the already qualified compiler pair and toolchain
+        run: |
+          bash tools/ci/campaign.sh portfolio-environment
+          bash tools/ci/setup-benchpress.sh
+      - name: Measure all nightly cases for this core count
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/portfolio.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          cc -std=c17 -O2 -Wall -Wextra -Werror tools/ci/build-budget.c -o "$scratch/supervisor"
+          timeout --kill-after=12s 150s "$scratch/supervisor" build bash tools/ci/compiler-portfolio-profile.sh \
+              run nightly "$PORTFOLIO_CORES" "$BUSTER_PORTFOLIO_BASE_TREE" "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CORPUS" "$scratch" "$RUNNER_TEMP/portfolio"
+      - name: Retain the complete or interrupted portfolio block
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compiler-portfolio-${{ matrix.cores }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portfolio/
+          if-no-files-found: warn
+          retention-days: 90
+
+  compiler-portfolio-report:
+    needs: [evidence, benchmarks, compiler-portfolio-blocks]
+    if: ${{ !cancelled() && needs.benchmarks.result == 'success' && needs.evidence.outputs.paired_base != '' && github.event_name == 'workflow_dispatch' && (inputs.purpose == 'snapshot' || (inputs.purpose == 'full' && inputs.compiler_portfolio)) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the pinned replay controller
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download this attempt's portfolio blocks
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: compiler-portfolio-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portfolio-evidence
+      - name: Replay every expected block off the measurement host
+        env:
+          BASE: ${{ needs.evidence.outputs.paired_base }}
+        run: |
+          set -euo pipefail
+          cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired"
+          mkdir "$RUNNER_TEMP/portfolio-reports"
+          printf '### Compiler portfolio v1\n\n' >> "$GITHUB_STEP_SUMMARY"
+          for cores in 1 2 4 8; do
+              report="$RUNNER_TEMP/portfolio-reports/$cores.jsonl"
+              input="$RUNNER_TEMP/portfolio-evidence/compiler-portfolio-$cores-$GITHUB_RUN_ATTEMPT"
+              if bash tools/ci/compiler-portfolio-profile.sh replay nightly "$cores" "$BASE" "$GITHUB_SHA" "$input" "$RUNNER_TEMP/paired" > "$report"; then
+                  bash tools/ci/compiler-portfolio-profile.sh summary "$report" >> "$GITHUB_STEP_SUMMARY"
+              else
+                  printf '{"cores":%s,"verdict":"invalid_incomplete"}\n' "$cores" >> "$report"
+                  printf -- '- %s cores: **incomplete or unavailable**.\n' "$cores" >> "$GITHUB_STEP_SUMMARY"
+              fi
+          done
+      - name: Retain per-case verdicts, estimates and intervals
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: portfolio-reports-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portfolio-reports/
+          if-no-files-found: warn
+
   zen5-bundle-report:
     needs: [benchmark-prepare, prepare-zen5]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.measurement_bundle == 'qualify' }}
@@ -2725,7 +2848,7 @@ jobs:
           COMPILER_PORTFOLIO_PIN: 83cdd8b8c57a6988ca360dd1608cdfa196319325
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --quiet "$BASE" HEAD -- .github/workflows/9700x.yml tools/ci/compiler-portfolio.sh; then
+          if git diff --quiet "$BASE" HEAD -- .github/workflows/9700x.yml 'tools/ci/compiler-portfolio*.sh' tools/performance/plans/compiler-portfolio-v1.json; then
             exit 0
           fi
           bash tools/ci/compiler-portfolio.sh "$COMPILER_PORTFOLIO_PIN"
