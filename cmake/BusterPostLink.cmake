@@ -52,7 +52,10 @@ if(BAKE)
         endif()
         # Sanitizers can relaunch with a fixed mapping. Independent starts from the build driver avoid inheriting
         # that choice from the baker. Only an equal mapping is retryable. Every accepted image rebuilds its tables.
-        foreach(attempt RANGE 1 8)
+        # Eight starts still left 8 of 18 hosted TSan products cold. A later independent mapping can verify
+        # the same image for every shard, while a host with a fixed mapping must eventually use its cold link.
+        set(max_starts 32)
+        foreach(attempt RANGE 1 ${max_starts})
             execute_process(COMMAND "${partial}" test-baked-tables --verify-pie "${bake_output}" RESULT_VARIABLE status)
             if(status STREQUAL "0")
                 message(STATUS "verified PIE tables on independent start ${attempt}")
@@ -62,7 +65,7 @@ if(BAKE)
             endif()
         endforeach()
         if(status STREQUAL "77")
-            message(STATUS "PIE verifier used the baker's mapping on all eight starts; using cold tables")
+            message(STATUS "PIE verifier used the baker's mapping on all ${max_starts} starts; using cold tables")
         endif()
     elseif(NOT bake_output STREQUAL "")
         message("${bake_output}")
