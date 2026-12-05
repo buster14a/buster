@@ -1431,9 +1431,10 @@ jobs:
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler test-ir-source --dominators-cfg build/dominators-fixture.cfg tests/ir-source/dominators.c
+          cfg="$RUNNER_TEMP/dominators-fixture.cfg"
+          taskset -c "$cpu" ./build/compiler test-ir-source --dominators-cfg "$cfg" tests/ir-source/dominators.c
           taskset -c "$cpu" ./build/compiler benchmark-dominators
-          taskset -c "$cpu" ./build/compiler benchmark-dominators --cfg build/dominators-fixture.cfg
+          taskset -c "$cpu" ./build/compiler benchmark-dominators --cfg "$cfg"
 
       - name: Benchmark the preprocessor fuzz harness
         id: c017
