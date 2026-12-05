@@ -2166,6 +2166,11 @@ eightbytes can return up to four components directly. When the fourth SSE
 component is a half, pinned Clang returns the record through a pointer in rax
 while its arguments retain their register and stack assignments. A spilled 128-bit component
 starts at a sixteen-byte boundary, including after an eight-byte scalar spill.
+An aligned 128-bit integer inside a record consumes two consecutive general
+registers together. With a single register left it spills to a sixteen-byte
+stack boundary, leaving the register available for a later scalar. Its result
+occupies two successive general result registers.
+
 The extended-precision argument occupies an aligned stack slot and returns in st0.
 A naturally aligned wrapper around a single binary16 or bfloat16 value uses
 one SSE register or an eight-byte stack slot. Adjacent half fields in a
@@ -2181,6 +2186,14 @@ use integer argument and result registers. Each integer eightbyte can spill inde
 In mixed records, a float or double at a naturally aligned offset keeps its SSE
 component even when the record has byte alignment. An unaligned floating-point
 field shares integer storage with adjacent integer fields.
+
+Pinned Clang 23.1.4 misadjusts the caller’s stack for an x86-64
+`swiftasynccall` taking two records of two 128-bit integers followed by a
+`long`. Its callee pops the stack argument area with `ret $24`, while its
+caller at `-O0` subtracts 40 bytes after the call. The Clang-only executable
+faults at both `-O0` and `-O2`. Buster uses the 24-byte argument area
+consistently and returns all four high and low words correctly.
+[Async integer-pair fixture](../tests/calling-convention/swift-async-integer-pair.c)
 
 The x86-64 Linux `swiftcall` regression passes two three-byte records, each
 containing the signed bytes `{3, 4, 5}`, with one general argument register
