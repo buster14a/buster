@@ -917,6 +917,49 @@ static bool check_input_constexpr_float_fits(const TypeTable* types, const Check
     return result;
 }
 
+// Evaluate a complex component list before later declarations can read the constexpr object's value.
+static bool check_input_constexpr_complex(CheckInputReader* reader, uint32_t begin, uint32_t end, TypeId type, CheckValue* value, uint32_t* failed)
+{
+    const Parser* parser = reader->parser;
+    TypeTable* types = reader->types;
+    const TypeId element = type_element(types, type_strip_aligned(types, type));
+    const uint32_t close = parser->tree.parents[begin];
+    const uint32_t split = check_init_expression_end(parser, begin + 1, close);
+    const uint32_t starts[] = { begin + 1, split + 1 };
+    const uint32_t stops[] = { split, check_init_expression_end(parser, split + 1, close) };
+    CheckValue parts[2] = { 0 };
+    bool valid = true;
+    for (uint32_t i = 0; valid && i < BUSTER_ARRAY_LENGTH(parts); i += 1)
+    {
+        CheckValue input = { 0 };
+        *failed = starts[i];
+        valid = check_input_evaluate_cached_at(reader, starts[i], stops[i], &input, failed);
+        if (valid)
+        {
+            const CheckAction action = {
+                .op = CHECK_OP_INITIALIZE,
+                .operands = { input },
+                .type = element,
+                .node = starts[i],
+                .context = check_input_context(reader, end, starts[i], true),
+            };
+            CheckActionResult converted = { 0 };
+            check_action_scalar(types, &action, &converted);
+            reader->output->resource |= converted.diagnostic == CHECK_DIAG_RESOURCE;
+            valid = converted.diagnostic == CHECK_DIAG_NONE && check_value_evaluated_constant(&converted.value);
+            parts[i] = converted.value;
+            *failed = starts[i];
+        }
+    }
+    if (valid)
+    {
+        *value = parts[0];
+        check_complex_pack(types, value, &parts[1], type, begin);
+        valid = value->constant_kind == CHECK_CONSTANT_COMPLEX;
+    }
+    return valid;
+}
+
 // C23's constexpr (#793): the declared object is const-qualified, its initializer must be a constant expression, and
 // a pointer's must be null. The value a scalar, floating, complex or pointer object's initializer folds to is kept for
 // its uses' constant readings; an aggregate's initializer keeps no value, but each of its expressions must be
@@ -950,7 +993,10 @@ static __attribute__((noinline)) bool check_input_constexpr_finish(CheckInputRea
     {
         CheckValue value = { 0 };
         uint32_t failed = BUSTER_CHECK_NONE;
-        const bool evaluated = check_input_evaluate_cached_at(reader, begin, end, &value, &failed);
+        const bool components = kind == BUSTER_TYPE_KIND_COMPLEX && parser->tokens.kinds[begin] == PARSE_KIND_L_BRACE &&
+                                check_init_complex_list(parser, begin, end);
+        const bool evaluated = components ? check_input_constexpr_complex(reader, begin, end, qualified, &value, &failed) :
+                                            check_input_evaluate_cached_at(reader, begin, end, &value, &failed);
         // C23's constexpr takes a constant expression: an integer one where the object's type is an integer or
         // enumeration, and a floating, complex or arithmetic one otherwise. A non-const object's folded initializer is
         // GNU's constant form, not an integer constant expression.
