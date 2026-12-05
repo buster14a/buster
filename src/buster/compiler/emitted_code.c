@@ -104,6 +104,8 @@ struct EmittedCode
     uint32_t* branches;
     uint32_t* targets;
     uint32_t branch_count;
+    // Record past a single wide Tier 1 dispatch in a loop, or zero.
+    uint32_t dispatch_after;
     LinkReference* references;
     uint32_t reference_count;
     // Its literals (EmittedLiteral, #2744): vector or x87 constants named by the references.
@@ -139,6 +141,7 @@ struct EmittedCode
     // unwind descriptor is made from its Tier0Code at its final offsets (unwind_tier0_frame_tails), once it is encoded.
     bool frame_direct;
     bool swift_error_return;
+    bool swift_async_tail;
     // The producer's failure (Tier 0's Tier0Error, which the emission reports; 0 for none) and its node.
     uint32_t error;
     uint32_t node;
@@ -524,6 +527,7 @@ static EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool s
 {
     EmittedCode result = {
         .swift_error_return = code->swift_error_return,
+        .swift_async_tail = code->return_pop_slots != 0 && code->tail_count != 0,
         .records = code->records,
         .count = code->count,
         .branches = code->branches,
@@ -1380,6 +1384,11 @@ static EmittedVerdict emitted_verify_frames(const EmittedCode* code, Arena* scra
     if (code->swift_error_return)
     {
         rules.kinds[emission_x86_registers[X86_REGISTER_R12]] = EMITTED_RULE_UNCHECKED;
+    }
+    if (code->swift_async_tail)
+    {
+        rules.kinds[emission_x86_registers[X86_REGISTER_R13]] = EMITTED_RULE_UNCHECKED;
+        rules.kinds[emission_x86_registers[X86_REGISTER_R14]] = EMITTED_RULE_UNCHECKED;
     }
     EmittedRules remembered[BUSTER_EMITTED_STATES];
     uint32_t depth = 0;

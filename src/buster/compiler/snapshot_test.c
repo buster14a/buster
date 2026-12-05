@@ -581,17 +581,25 @@ static void snapshot_test_link(SnapshotTestTally* tally, const ExecutableTestDir
     // link, with its runtime atoms in the snapshot's mapping; written below.
     BindTestProgram d;
     const bool bound_borrowed = snapshot_test_borrowed_program(&d, loaded, options);
+    const uintptr_t mapped = (uintptr_t)loaded->snapshot;
     uint64_t borrowed = 0;
     uint64_t copied = 0;
     for (AtomId atom = 1; bound && bound_borrowed && d.program.link.atoms.count == b.program.link.atoms.count && atom < d.program.link.atoms.count; atom += 1)
     {
-        const uintptr_t mapped = (uintptr_t)loaded->snapshot;
         borrowed += (uintptr_t)d.program.link.atoms.bytes[atom] - mapped < loaded->snapshot_bytes ? 1 : 0;
         copied += (uintptr_t)b.program.link.atoms.bytes[atom] - mapped < loaded->snapshot_bytes ? 1 : 0;
     }
     snapshot_test_expect(tally, !bound || (bound_borrowed && d.bind.borrow && !b.bind.borrow && bind_test_same_links(&b.program.link, &d.program.link) &&
                                            bind_test_same_binds(&b.bind, &d.bind) && borrowed != 0 && copied == 0),
                          "the borrowed binding the same, its runtime atoms in the mapping", index);
+    uint64_t borrowed_names = 0;
+    uint64_t copied_names = 0;
+    for (NameId name = 1; bound && bound_borrowed && d.program.link.names.count == b.program.link.names.count && name < d.program.link.names.count; name += 1)
+    {
+        borrowed_names += (uintptr_t)d.program.link.names.bytes[name] - mapped < loaded->snapshot_bytes ? 1 : 0;
+        copied_names += (uintptr_t)b.program.link.names.bytes[name] - mapped < loaded->snapshot_bytes ? 1 : 0;
+    }
+    snapshot_test_expect(tally, !bound || (bound_borrowed && borrowed_names != 0 && copied_names == 0), "block-joined names in the borrowed mapping", index);
     char path_a[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     char path_b[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     snapshot_test_path(path_a, directory->path, "imported");

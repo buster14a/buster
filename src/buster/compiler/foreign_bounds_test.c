@@ -31,7 +31,8 @@ static const ForeignCopyTestSource foreign_bounds_test_sources[] = {
                 "        if (e->name && e->name[0] == '0' + e->value) count += 1;\n"
                 "    }\n"
                 "    const long bytes = __stop_fb_bytes - __start_fb_bytes;\n"
-                "    const int status = count == 4 && total == 15 && __start_fb_missing == 0 && bytes == 12 && __start_fb_bytes[0] == 'w' && fb_other() == 3 ? 42 : 101;\n"
+                "    const int ordered = count == 4 && __start_fb_table[0].value == 1 && __start_fb_table[3].value == 8;\n"
+                "    const int status = ordered && total == 15 && __start_fb_missing == 0 && bytes == 12 && __start_fb_bytes[0] == 'w' && __start_fb_bytes[5] == 'c' && fb_other() == 3 ? 42 : 101;\n"
                 "    __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"(status));\n"
                 "    __builtin_unreachable();\n"
                 "}\n",

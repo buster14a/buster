@@ -5328,6 +5328,82 @@ static void tier1_select_test_constant_index(Tier1SelectTest* test, int64_t cons
     arena_pop_to(input, 0);
 }
 
+// Exercise the selector through the extended truth result, including register aliases and an
+// intervening store. Only equality with zero may use TEST's ZF; a shared AND still needs its value.
+static void tier1_select_test_bitmasks(Tier1SelectTest* test, Arena* input, Arena* output, Arena* scratch)
+{
+    const uint64_t masks[] = { 0x80, 0x1234, UINT32_C(0x80000000), UINT64_C(0xffffffff80000000), UINT64_C(1) << 50 };
+    uint64_t random = UINT64_C(0x5cae78f405fd1209);
+    for (uint32_t width = 4; width <= 8; width += 4)
+    {
+        const uint8_t type = width == 4 ? IR_I32 : IR_I64;
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(masks); i += 1)
+        {
+            const uint64_t mask = width == 4 ? (uint32_t)masks[i] : masks[i];
+            for (uint32_t shape = 0; shape < 7; shape += 1)
+            {
+                const bool memory = shape >= 3;
+                const bool shared = shape == 1;
+                const bool store = shape == 4;
+                const uint8_t predicate = shape == 2 ? IR_LT : (shape & 1) != 0 ? IR_EQ : IR_NE;
+                const IrSizes sizes = { .instruction_count = 10, .block_count = 1, .constant_count = 2, .parameter_count = 1 };
+                IrFunction f;
+                const bool created = ir_create(input, &sizes, &f) == IR_OK;
+                tier1_select_test_expect(test, created, "create bitmask comparison");
+                if (created)
+                {
+                    f.parameter_types[0] = memory ? IR_PTR : type;
+                    f.result_type = type;
+                    f.constants[0].low = mask;
+                    f.constants[1].low = 0;
+                    f.block_offsets[1] = 10;
+                    tier1_select_test_node(&f, 0, IR_PARAM, f.parameter_types[0], 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                    tier1_select_test_node(&f, 1, IR_CONST, type, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                    tier1_select_test_node(&f, 2, memory ? IR_LOAD : IR_COPY, type, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                    f.flags[2] = shape == 5 ? BUSTER_IR_VOLATILE : shape == 6 ? BUSTER_IR_ATOMIC : 0;
+                    f.alignment_log2[2] = memory ? (width == 4 ? 2 : 3) : 0;
+                    tier1_select_test_node(&f, 3, IR_AND, type, (i & 1) ? 1 : 2, (i & 1) ? 2 : 1, BUSTER_IR_NONE);
+                    tier1_select_test_node(&f, 4, store ? IR_STORE : IR_CONST, store ? IR_VOID : type, store ? 0 : 1, store ? 1 : BUSTER_IR_NONE, BUSTER_IR_NONE);
+                    tier1_select_test_node(&f, 5, IR_CONST, type, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                    tier1_select_test_node(&f, 6, IR_ICMP, IR_I1, 3, 5, predicate);
+                    tier1_select_test_node(&f, 7, IR_ZEXT, type, 6, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                    tier1_select_test_node(&f, 8, shared ? IR_XOR : IR_COPY, type, 7, shared ? 3 : BUSTER_IR_NONE, BUSTER_IR_NONE);
+                    tier1_select_test_node(&f, 9, IR_RET, IR_VOID, 8, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                    Tier1SelectPlan plan;
+                    uint32_t failed = 0;
+                    const bool planned = tier1_select_plan(&f, 0, output, scratch, &plan, &failed) == TIER1_SELECT_OK;
+                    tier1_select_test_expect(test, planned, "plan bitmask comparison");
+                    if (planned)
+                    {
+                        const Tier1SelectPattern* pattern = &plan.patterns[plan.covered[6] ? 7 : 6];
+                        const bool testable = !shared && predicate <= IR_NE && (mask <= UINT32_MAX || mask == (uint64_t)(int64_t)(int32_t)mask);
+                        const bool folded_load = testable && shape == 3 && (width == 4 || mask == (uint64_t)(int64_t)(int32_t)mask);
+                        tier1_select_test_expect(test, (pattern->operation == X86_OPERATION_TEST) == testable && pattern->compare_memory == folded_load,
+                                                 "bitmask comparison keeps the required value and exact-width memory access");
+                        const uint8_t registers[] = { X86_REGISTER_RDI, X86_REGISTER_RCX, X86_REGISTER_RAX, X86_REGISTER_R8, X86_REGISTER_R10,
+                                                      X86_REGISTER_R9, X86_REGISTER_RAX, X86_REGISTER_RAX, X86_REGISTER_RAX, X86_REGISTER_RAX };
+                        if (tier1_select_test_walk_load(test, &plan, registers, output))
+                        {
+                            for (uint32_t n = 0; n < 12; n += 1)
+                            {
+                                uint64_t value = n == 0 ? 0 : n == 1 ? mask : n == 2 ? ~mask : tier1_select_test_random(&random);
+                                value = width == 4 ? (uint32_t)value : value;
+                                const uint64_t masked = value & mask;
+                                const bool truth = predicate == IR_EQ ? masked == 0 : predicate == IR_NE ? masked != 0 : (masked >> (width * 8 - 1)) != 0;
+                                const uint64_t expected = shared ? masked ^ truth : truth;
+                                const uint64_t actual = tier1_select_test_call(test, memory ? (uintptr_t)&value : value, 0, 0);
+                                tier1_select_test_expect(test, actual == expected && (!store || value == mask), "native bitmask predicate and store match C");
+                            }
+                        }
+                    }
+                }
+                arena_pop_to(output, 0);
+                arena_pop_to(input, 0);
+            }
+        }
+    }
+}
+
 // #140's selection (#141's items): C's truth values through their zero extensions and `icmp ne/eq ..., 0` links back to
 // the comparison they test, as the extension's setcc and the branch's jcc; loads, stores and pointers through the typed
 // stream's conversions, nested addresses, constant indices and additions of constants, in one memory operand or lea; a
@@ -5476,6 +5552,7 @@ static void tier1_select_test_walks(Tier1SelectTest* test)
     Arena output = arena_reserve(8u << 20);
     Arena scratch = arena_reserve(8u << 20);
     uint64_t random = UINT64_C(0x5b0a1e2d3c4f6071);
+    tier1_select_test_bitmasks(test, &input, &output, &scratch);
     tier1_select_test_rotate_loads(test, &input, &output, &scratch);
     for (uint32_t width = 4; width <= 8; width += 4)
     {

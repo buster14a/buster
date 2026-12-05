@@ -5,12 +5,14 @@ hardware jobs, and verifies the retained evidence on a hosted runner. The
 existing runner hooks acquire and release the shared machine lock for each
 hardware job. There is no nested machine lock or second admission queue.
 
-The change preserves all 77 measurement steps and their command bodies,
+The campaign preserves its original 77 measurement steps and their command bodies,
 selector conditions, CPU placements and inner timeouts. It changes their job
 boundaries and evidence transport. Native correctness still qualifies the
 exact executable before measurements. Pull requests and merge-queue runs
 continue to use their existing hosted correctness policy and do not queue
-hardware jobs.
+hardware jobs. The generated-program portfolio adds one case to the existing
+`programs` block. Its separate verdict reports any coverage left incomplete
+when that block reaches its existing limit.
 
 ## Jobs and bounds
 

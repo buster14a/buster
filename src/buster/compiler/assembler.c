@@ -3310,9 +3310,18 @@ static void asm_resolve_aliases(AsmParser* parser)
         AsmSymbol* symbol = &parser->symbols[i];
         for (uint32_t step = 0; symbol->alias && parser->symbols[symbol->alias_target.plus].alias && step <= parser->alias_count; step += 1)
         {
-            const AsmExpr next = parser->symbols[symbol->alias_target.plus].alias_target;
-            symbol->alias_target.plus = next.plus;
-            symbol->alias_target.value += next.value;
+            const uint32_t via = symbol->alias_target.plus;
+            AsmExpr* const path = &parser->symbols[via].alias_target;
+            // A later alias is still unresolved when via takes its turn. Shorten that forward edge for the
+            // next walk. An earlier alias may have acquired its own type, size and section by then.
+            if (path->plus > via && parser->symbols[path->plus].alias)
+            {
+                const AsmExpr next = parser->symbols[path->plus].alias_target;
+                path->plus = next.plus;
+                path->value += next.value;
+            }
+            symbol->alias_target.plus = path->plus;
+            symbol->alias_target.value += path->value;
         }
         AsmSymbol* target = &parser->symbols[symbol->alias_target.plus];
         // A TLS modifier on the alias is one on its target, which an undefined one's references become.

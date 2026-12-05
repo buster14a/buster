@@ -2505,6 +2505,49 @@ static int tape_test_driver(char* const* arguments, int count, const char* tape_
     return status;
 }
 
+// The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
+static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+{
+    static const char source[] =
+        "unsigned word(unsigned x) { return __builtin_popcount(x); }\n"
+        "unsigned wide(unsigned long x) { return __builtin_popcountl(x); }\n"
+        "__attribute__((target(\"no-popcnt\"))) unsigned off(unsigned long x) { return __builtin_popcountll(x); }\n"
+        "__attribute__((target(\"no-popcnt\"))) unsigned prior(unsigned long);\n"
+        "unsigned prior(unsigned long x) { return __builtin_popcountl(x); }\n"
+        "long run(long x) { return word((unsigned)x) + 3*wide(x) + 5*off(x) + 7*prior(x); }\n";
+    static const char* functions[] = { "word", "wide", "off", "prior" };
+    uint64_t baseline[sizeof(functions) / sizeof(functions[0])] = { 0 };
+    const bool host_popcnt = __builtin_cpu_supports("popcnt");
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
+    for (uint32_t i = 0; ok && i < 3u; i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"--tape", (char*)"-c", (char*)"-w",
+                              (char*)(i == 2u ? "-march=znver5" : "-march=x86-64"), (char*)(i == 1u ? "-mpopcnt" : "-mno-popcnt"),
+                              paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver(arguments, 9, tape_log, direct_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        ok = status == 0 && object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL &&
+             ((i == 1u && !host_popcnt) || tape_test_call(object, size, "target-specific popcount", INT64_C(0x7123456789abcdef), 545));
+        for (uint32_t f = 0; ok && f < sizeof(functions) / sizeof(functions[0]); f += 1)
+        {
+            const uint64_t length = tape_test_function_size(object, size, functions[f]);
+            if (i == 0u)
+            {
+                baseline[f] = length;
+            }
+            ok = length != 0 && (i == 1u && f < 2u ? length < baseline[f] : length == baseline[f]);
+        }
+        free(object);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: the target's popcount selection or result differed\n");
+    }
+    return ok;
+}
+
 // A log's lines, and whether its text has `word` (true for none asked); the log is removed.
 static uint32_t tape_test_log_lines(const char* path, const char* word, bool* has_word)
 {
@@ -2648,6 +2691,29 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: symbols' visibility: %s\n", found ? "a symbol's visibility, binding or place is not what its attributes say" : "a function has no symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // The local name and the initial NUL fill one string-table page exactly. The global starts on the next page.
+    if (started)
+    {
+        char name[BUSTER_TAPE_PAGE - 1u];
+        memset(name, 'l', sizeof(name) - 1u);
+        name[sizeof(name) - 1u] = 0;
+        char source[2u * BUSTER_TAPE_PAGE + 128u];
+        const int length = snprintf(source, sizeof(source), "static long %s(long x) { return x + 3; }\nlong run(long x) { return %s(x); }\n", name, name);
+        const bool written = length > 0 && (size_t)length < sizeof(source) && tape_test_write(paths.source, source, (uint64_t)length);
+        uint64_t size = 0;
+        uint8_t* const object = written ? tape_test_objects(&paths, "symbol names across pages", &size) : NULL;
+        Elf64_Sym local;
+        Elf64_Sym global;
+        const bool passed = object != NULL && tape_test_function_symbol(object, size, name, &local) && local.st_name == 1u &&
+                            tape_test_function_symbol(object, size, "run", &global) && global.st_name == BUSTER_TAPE_PAGE &&
+                            tape_test_call(object, size, "symbol names across pages", 5, 8);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: the local and global names did not span string-table pages as expected\n");
         }
         free(object);
         ok = ok && passed;
@@ -3099,6 +3165,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             driver = passed;
         }
         (void)unlink(rule);
+        driver = driver && tape_test_popcount_target(&paths, tape_log, direct_log);
         ok = ok && driver;
     }
     // -g: the same programs with debug information, and the programs that stop at lines they mark.
@@ -3114,7 +3181,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, %u units grew their tables%s\n",
                ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, grew,
-               driver ? ", the driver sent what the path left where it should" : "");
+               driver ? ", the driver checked fallback routing and target-specific popcount" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,
                cross_check ? " (and llvm-dwarfdump --verify agrees)" : "", (uint32_t)(sizeof(tape_debug_cases) / sizeof(tape_debug_cases[0])));
     }

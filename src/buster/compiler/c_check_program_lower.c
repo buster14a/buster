@@ -833,6 +833,7 @@ struct CheckLowerWriter
     bool asynchronous_calls;
     uint32_t swift_error_parameter;
     uint32_t swift_error_binding;
+    uint32_t tail_context_locals[2];
     bool swift_error_volatile;
     // __builtin_call_with_static_chain's node while its call lowers (#148): check_lower_call_body passes its chain, the
     // builtin's second argument, as the call's argument 0 in r10 (check_lower_chain_location).
@@ -1187,14 +1188,51 @@ static uint8_t check_lower_context_register(TypeParameterABI abi)
            abi == TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT ? BUSTER_ABI_R12 : BUSTER_ABI_REGISTER_NONE;
 }
 
-static bool check_lower_has_context(const TypeTable* types, TypeId type, uint32_t count)
+// A synchronous tail jump restores its caller's r13/r14. Only an unchanged incoming context can be forwarded.
+// The completed stream also checks for stores to the incoming parameter or uses of its address.
+static const char* check_lower_tail_contexts(CheckLowerWriter* writer, TypeId type, uint32_t first, uint32_t count, bool asynchronous)
 {
-    bool context = false;
-    for (uint32_t p = 0; !context && p < count; p += 1)
+    const CheckInput* input = writer->program->input;
+    const TypeTable* types = writer->program->types;
+    const TypeId own = input->declared_types[writer->body->declaration];
+    uint32_t own_count = 0;
+    (void)type_parameters(types, own, &own_count);
+    uint32_t seen = 0;
+    const char* refusal = NULL;
+    for (uint32_t p = 0; refusal == NULL && p < count; p += 1)
     {
-        context = check_lower_context_register(type_parameter_abi(types, type, p)) != BUSTER_ABI_REGISTER_NONE;
+        const uint8_t reg = check_lower_context_register(type_parameter_abi(types, type, p));
+        if (reg == BUSTER_ABI_REGISTER_NONE || ((seen >> reg) & 1u) != 0)
+        {
+            continue;
+        }
+        seen |= 1u << reg;
+        if (reg == BUSTER_ABI_R12)
+        {
+            refusal = "musttail calls requiring swift_error_result writeback";
+        }
+        else if (!asynchronous)
+        {
+            const uint32_t node = input->graph.argument_nodes[first + p];
+            const CheckValue value = check_stream_value(writer->program->stream, node);
+            const uint32_t local = input->graph.ops[node] == CHECK_OP_VALUE && value.object != 0 && value.object < writer->program->object_count ?
+                                   check_lower_local_of(writer, value.object) : BUSTER_CHECK_NONE;
+            uint32_t source = 0;
+            while (source < own_count && check_lower_context_register(type_parameter_abi(types, own, source)) != reg)
+            {
+                source += 1;
+            }
+            if (source == own_count || source != local || type_function_convention(types, type) != TYPE_FUNCTION_ABI_SWIFT)
+            {
+                refusal = "changing a preserved Swift context in a musttail call";
+            }
+            else
+            {
+                writer->tail_context_locals[reg - BUSTER_ABI_R13] = local;
+            }
+        }
     }
-    return context;
+    return refusal;
 }
 
 // Intel OpenCL tries its four integer registers before delegating a pointer to the System V assignments. Only that
@@ -7828,13 +7866,13 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     {
         passed = "a Swift musttail indirect result";
     }
-    if (passed == NULL && tail && asynchronous)
+    if (passed == NULL && tail && writer->swift_error_parameter != 0)
     {
-        passed = "swiftasynccall in a musttail call";
+        passed = "musttail calls requiring swift_error_result writeback";
     }
-    else if (passed == NULL && tail && contexts && check_lower_has_context(types, type, parameters))
+    else if (passed == NULL && tail && contexts)
     {
-        passed = "Swift parameter attributes in a musttail call";
+        passed = check_lower_tail_contexts(writer, type, first, parameters < count ? parameters : count, asynchronous);
     }
     // A plain call: a source call whose parameters and arguments are all plain scalars (check_lower_plain_scalar), none a
     // transparent union's, and whose result is one or void, which passes every check below and records its arguments by
@@ -22456,6 +22494,8 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->asynchronous_calls = false;
         writer->swift_error_parameter = 0;
         writer->swift_error_binding = 0;
+        writer->tail_context_locals[0] = BUSTER_CHECK_NONE;
+        writer->tail_context_locals[1] = BUSTER_CHECK_NONE;
         writer->swift_error_volatile = false;
         writer->tail = BUSTER_CHECK_NONE;
         writer->chain = BUSTER_CHECK_NONE;
@@ -23082,6 +23122,19 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             BUSTER_CHECK_LOWER_COPY(argument_sizes, argument_sizes, uint32_t, writer->argument_count);
             BUSTER_CHECK_LOWER_COPY(call_result_objects, call_result_objects, uint32_t, writer->call_count);
         }
+        for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(writer->tail_context_locals); r += 1)
+        {
+            const uint32_t local = writer->tail_context_locals[r];
+            for (uint32_t i = 0; local != BUSTER_CHECK_NONE && status->status == CHECK_PROGRAM_OK && i < writer->count; i += 1)
+            {
+                const uint8_t kind = writer->kinds[i];
+                if (writer->values[i] == local && (kind == BUSTER_TYPED_SET_LOCAL || kind == BUSTER_TYPED_STORE_LOCAL || kind == BUSTER_TYPED_LOCAL_ADDRESS))
+                {
+                    writer->token = body.declaration;
+                    check_lower_unsupported(writer, "changing a preserved Swift context in a musttail call");
+                }
+            }
+        }
         if (writer->tails && status->status == CHECK_PROGRAM_OK)
         {
             // Each TAIL_CALL's row, a tail call's (Tier0Function.call_tails): a pass over the entries of a function with one.
@@ -23467,6 +23520,15 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             function->calls = calls + signature_index + 1;
             function->argument_locations = locations + first + declared;
             function->incoming_variadic = shared->incoming[b] ? calls + signature_index : 0;
+            for (uint32_t c = 0; function->call_tails != NULL && c < function->call_count; c += 1)
+            {
+                if (function->call_tails[c] == BUSTER_TIER0_TAIL_CALL && function->calls[c].result.callee_pop_slots != function->result.callee_pop_slots)
+                {
+                    writer->token = program->bodies[b].declaration;
+                    check_lower_unsupported(writer, "Swift async musttail calls with different incoming and outgoing stack sizes");
+                    break;
+                }
+            }
             if (shared->incoming[b] && function->interrupt != 0)
             {
                 // A variadic interrupt service routine's incoming frame (#1447, LLVM's x86_intrcc): its named parameters, the

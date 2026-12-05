@@ -59,6 +59,7 @@ struct BenchPlan
     Text groups[BUSTER_BENCH_GROUPS];
     uint32_t step_count;
     uint32_t group_count;
+    bool program_quality;
 };
 
 static Text bench_trim(Text text)
@@ -577,7 +578,9 @@ static bool bench_plan(Text workflow, const BenchSelection* selection, BenchPlan
             ended = inside;
             inside = false;
         }
-        const bool paired = text_equal_c(source->name, "Capture-the-paired-checker-comparison") ||
+        const bool program_quality = inside && text_equal_c(source->name, "Capture-the-generated-program-quality-portfolio");
+        plan->program_quality = plan->program_quality || program_quality;
+        const bool paired = program_quality || text_equal_c(source->name, "Capture-the-paired-checker-comparison") ||
             text_equal_c(source->name, "Retain-this-paired-attempt-for-hosted-analysis");
         if (inside && !paired)
         {
@@ -619,7 +622,7 @@ static bool bench_plan(Text workflow, const BenchSelection* selection, BenchPlan
     return valid && ended && plan->step_count != 0;
 }
 
-static bool bench_plan_write(const BenchPlan* plan, const BenchSelection* selection, const char* directory)
+static bool bench_plan_write(const BenchPlan* plan, const BenchSelection* selection, const char* directory, bool compare)
 {
     bool valid = mkdir(directory, 0700) == 0;
     const char* index_path = path_join(directory, text_c("plan.tsv"));
@@ -668,6 +671,24 @@ static bool bench_plan_write(const BenchPlan* plan, const BenchSelection* select
     if (blocks != NULL)
     {
         valid = fclose(blocks) == 0 && valid;
+    }
+    int program_block = -1;
+    for (uint32_t g = 0; valid && compare && plan->program_quality && program_block < 0 && g < plan->group_count; g += 1)
+    {
+        if (text_equal_c(plan->groups[g], "tier1_programs") || text_equal_c(plan->groups[g], "helpers"))
+        {
+            program_block = (int)assignment[g];
+        }
+    }
+    if (valid && program_block >= 0)
+    {
+        FILE* quality = fopen(path_join(directory, text_c("program-quality-block.txt")), "wx");
+        valid = quality != NULL;
+        if (valid)
+        {
+            valid = fprintf(quality, "block-%d\n", program_block) > 0;
+            valid = fclose(quality) == 0 && valid;
+        }
     }
     for (uint32_t g = 0; valid && g < plan->group_count; g += 1)
     {
@@ -1114,7 +1135,7 @@ int main(int argc, char** argv)
         BenchPlan plan;
         valid = valid && read_file(selection_path, &selection_text) && read_file(workflow_path, &workflow);
         valid = valid && bench_selection(selection_text, strcmp(mode, "full") == 0, &selection) && bench_plan(workflow, &selection, &plan);
-        status = valid && bench_plan_write(&plan, &selection, directory) ? 0 : 2;
+        status = valid && bench_plan_write(&plan, &selection, directory, strcmp(mode, "compare") == 0) ? 0 : 2;
     }
     else if (valid && strcmp(command, "report") == 0 && mode != NULL && timing_path != NULL)
     {
