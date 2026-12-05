@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Exercise capture admission and the hosted report boundary. No compiler
-# build, network, native timing or performance machine is used.
+# Exercise capture admission, the nightly handoff and hosted reporting with
+# stand-in tools. No compiler build, network or native timing is used.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd -- "$root"
@@ -32,6 +32,37 @@ export PROGRAM_QUALITY_BASE=2222222222222222222222222222222222222222
 export PROGRAM_QUALITY_PROFILE=targeted
 plan=tools/performance/plans/program-quality-v1.json
 sequence=0
+
+# Exercise the exact nightly recipe against the capture wrapper's SHA-256
+# contract, without acquiring the native host or preparing any compilers.
+awk '
+    /^        id: c078$/ { step = 1 }
+    step && /^        run:/ {
+        if ($0 == "        run: |") { body = 1; next }
+        sub(/^        run: /, ""); print; exit
+    }
+    body && /^          / { print substr($0, 11); next }
+    body { exit }
+' .github/workflows/9700x.yml > "$temporary/nightly-step"
+test -s "$temporary/nightly-step"
+mkdir -p "$temporary/nightly/tools/ci"
+cat > "$temporary/nightly/tools/ci/program-quality.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$#" -eq 1 && "$1" = capture ]]
+printf '%s\n' "${PROGRAM_QUALITY_HOST:?}"
+SH
+(
+    cd "$temporary/nightly"
+    label=9700X/fixture/gcc-16/glibc-2.43/sw-0123456789abcdef
+    expected=$(printf '%s\n' "$label" | sha256sum | cut -d' ' -f1)
+    actual=$(PROGRAM_QUALITY_HOST_LABEL="$label" bash -eo pipefail "$temporary/nightly-step")
+    test "$actual" = "$expected"
+    if PROGRAM_QUALITY_HOST_LABEL= bash -eo pipefail "$temporary/nightly-step" > /dev/null 2>&1; then
+        echo 'nightly capture accepted an empty host identity' >&2
+        exit 1
+    fi
+)
 
 new_case()
 {
@@ -102,4 +133,4 @@ for changed in none base candidate profile; do
             "$RUNNER_TEMP/program-quality-verdict.json" > /dev/null
     fi
 done
-printf 'program-quality: missing/deferred coverage and stale base/candidate/profile reports checked\n'
+printf 'program-quality: nightly host identity, missing/deferred coverage and stale reports checked\n'

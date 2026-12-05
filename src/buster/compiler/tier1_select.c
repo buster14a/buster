@@ -4705,6 +4705,7 @@ static uint32_t tier1_select_argument_type(const IrFunction* function, const IrC
 #define BUSTER_TIER1_SELECT_CHAIN_INDEX 6
 #define BUSTER_TIER1_SELECT_CONTEXT_INDEX 7
 #define BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX 8
+#define BUSTER_TIER1_SELECT_ERROR_INDEX 9
 #define BUSTER_TIER1_PLACE_VECTOR 1
 #define BUSTER_TIER1_PLACE_STACK 2
 // A by-value aggregate's place (#789): its ABI record says where its bytes go (tier1_select_location_parts, or its stack
@@ -4792,11 +4793,18 @@ static bool tier1_select_aggregate_record(const IrPassed* record)
     return record != 0 && (record->size != 0 || record->location.kind == BUSTER_ABI_LOCATION_IGNORE);
 }
 
+// Swift's error argument carries the pointee in r12. The IR parameter is the address of the callee's frame copy.
+static bool tier1_select_swift_error(const IrPassed* record)
+{
+    return record != 0 && record->size == 0 && record->location.kind == BUSTER_ABI_LOCATION_REGISTERS && record->location.registers[0] == BUSTER_ABI_R12;
+}
+
 // Whether parameter `parameter` is a by-value aggregate (#789, tier1_select_aggregate_record), whose IR value is a ptr to
 // its bytes, the function's own copy (tier1_emit_cfg.c's frame object, or its stack slots in the incoming area).
 static bool tier1_select_aggregate_parameter(const IrFunction* function, uint32_t parameter)
 {
-    return tier1_select_aggregate_record(tier1_select_parameter_record(function, parameter));
+    const IrPassed* record = tier1_select_parameter_record(function, parameter);
+    return tier1_select_aggregate_record(record) || tier1_select_swift_error(record);
 }
 
 // Whether node `node` is a parameter where the entry puts it, in its incoming register or slot: IR_PARAM, but a by-value
@@ -4819,7 +4827,8 @@ static Tier1SelectPlace tier1_select_record_place(const IrPassed* record)
     }
     index = reg == BUSTER_ABI_R10 ? BUSTER_TIER1_SELECT_CHAIN_INDEX :
             reg == BUSTER_ABI_R13 ? BUSTER_TIER1_SELECT_CONTEXT_INDEX :
-            reg == BUSTER_ABI_R14 ? BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX : index;
+            reg == BUSTER_ABI_R14 ? BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX :
+            reg == BUSTER_ABI_R12 ? BUSTER_TIER1_SELECT_ERROR_INDEX : index;
     const bool vector = reg != BUSTER_ABI_REGISTER_NONE && (reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR;
     const uint8_t kind = tier1_select_aggregate_record(record)                   ? BUSTER_TIER1_PLACE_AGGREGATE
                          : record->location.kind == BUSTER_ABI_LOCATION_STACK ? BUSTER_TIER1_PLACE_STACK
@@ -4855,7 +4864,7 @@ static Tier1SelectPlace tier1_select_argument_place(const IrFunction* function, 
 static bool tier1_select_context_place(Tier1SelectPlace place)
 {
     return place.kind == BUSTER_TIER1_PLACE_GENERAL &&
-           (place.index == BUSTER_TIER1_SELECT_CONTEXT_INDEX || place.index == BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX);
+           (place.index == BUSTER_TIER1_SELECT_CONTEXT_INDEX || place.index == BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX || place.index == BUSTER_TIER1_SELECT_ERROR_INDEX);
 }
 
 // The bytes a call's arguments take in its outgoing area: its records' total where it has them (#789), else the 8-byte
@@ -4964,6 +4973,12 @@ static bool tier1_select_part_payload(uint32_t bytes)
     return tier1_select_part_width(bytes) != bytes;
 }
 
+// Within a Swift pair both slots are eight bytes wide even though each carries four bytes.
+static uint32_t tier1_select_part_stack(AbiLocation location, uint32_t k)
+{
+    return location.stack_offset + (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS ? k * BUSTER_ABI_SLOT_BYTES : 0);
+}
+
 // The parts of an aggregate argument or parameter of `size` bytes at `location` (#789, #141): in argument registers, a
 // SPLIT location's register and stack slot, or a STACK location's high or low eightbyte alone in its slot
 // (tier1_select_parts_of), or a PAYLOAD one's (#2798) record's vector payload alone in its slot of the payload's
@@ -4987,6 +5002,17 @@ static uint32_t tier1_select_location_parts(AbiLocation location, uint32_t size,
     const bool prefix_slot = location.kind == BUSTER_ABI_LOCATION_STACK && (location.flags & BUSTER_ABI_FLAG_PREFIX) != 0;
     const uint32_t general = BUSTER_TIER1_SELECT_ARGUMENT_GENERAL | (size == BUSTER_ABI_SLOT_BYTES ? BUSTER_TIER0_CONTEXT_REGISTERS : 0);
     uint32_t count = taken ? tier1_select_parts_of(location.registers, high, low, location.kind != BUSTER_ABI_LOCATION_REGISTERS, size, general, BUSTER_ABI_VECTOR_ARGUMENTS, parts) : 0;
+    if (flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
+    {
+        const bool stacked = location.kind == BUSTER_ABI_LOCATION_STACK_PARTS && location.registers[0] == BUSTER_ABI_SLOT_BYTES &&
+                             location.registers[1] == BUSTER_ABI_REGISTER_NONE;
+        count = size != 8 ? 0 : stacked ? 2 : registers || split ? tier1_select_parts_of(location.registers, false, false, split, 16, general, BUSTER_ABI_VECTOR_ARGUMENTS, parts) : 0;
+        count = count == 2 ? count : 0;
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k] = (Tier1SelectPart){ .reg = stacked ? BUSTER_ABI_REGISTER_NONE : location.registers[k], .offset = (uint8_t)(4 * k), .bytes = 4 };
+        }
+    }
     if (payload_slot || prefix_slot)
     {
         parts[0] = (Tier1SelectPart){ .reg = BUSTER_ABI_REGISTER_NONE, .offset = 0, .bytes = (uint8_t)(prefix_slot ? size : payload_bytes) };
@@ -5072,6 +5098,15 @@ static uint32_t tier1_select_result_parts(AbiReturn result, uint32_t size, Tier1
                        (result.part_bytes == 16 || result.part_bytes == 32 || result.part_bytes == 64) && size == vectors * result.part_bytes;
     const bool registers = !split && result.kind == BUSTER_ABI_RESULT_REGISTERS && result.registers[2] == BUSTER_ABI_REGISTER_NONE && result.registers[3] == BUSTER_ABI_REGISTER_NONE;
     uint32_t count = registers ? tier1_select_parts_of(result.registers, (result.flags & BUSTER_ABI_FLAG_HIGH) != 0, false, false, size, BUSTER_TIER1_SELECT_RESULT_GENERAL, 2, parts) : 0;
+    if (result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR && size == 8 && registers && result.part_bytes == 4 && result.registers[1] != BUSTER_ABI_REGISTER_NONE)
+    {
+        count = tier1_select_parts_of(result.registers, false, false, false, 16, BUSTER_TIER1_SELECT_RESULT_GENERAL, 2, parts);
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k].offset = (uint8_t)(4 * k);
+            parts[k].bytes = 4;
+        }
+    }
     for (uint32_t k = 0; split && k < vectors; k += 1)
     {
         parts[k] = (Tier1SelectPart){ .reg = result.registers[k], .offset = (uint8_t)(k * result.part_bytes), .bytes = result.part_bytes };
@@ -5195,6 +5230,10 @@ static bool tier1_select_record_supported(const IrPassed* record, uint32_t type)
         // Whatever its IR type: an empty struct's argument, of no bytes, is its class's value (ir_typed_call).
         supported = location.flags == 0;
     }
+    else if (tier1_select_swift_error(record))
+    {
+        supported = type == IR_I64 && location.flags == 0 && location.registers[1] == BUSTER_ABI_REGISTER_NONE;
+    }
     else if (record->size == 0)
     {
         const bool registered = location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[1] == BUSTER_ABI_REGISTER_NONE &&
@@ -5218,7 +5257,7 @@ static bool tier1_select_record_supported(const IrPassed* record, uint32_t type)
         // So is a FIRST location's (#1844), whose parts are its first 16 bytes' alone; a FIRST location on the stack whole
         // isn't taken (tier1_select_location_whole).
         supported = type == IR_PTR && abi_location_prefix_valid(location, record->size) &&
-                    (abi_location_flags(location) & ~(BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW | BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) == 0 &&
+                    (location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? count == 2 : (abi_location_flags(location) & ~(BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW | BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) == 0) &&
                     (placed || (whole && stacked && record->size <= BUSTER_TIER1_SELECT_MAX_STACK_AGGREGATE));
     }
     return supported;
@@ -8192,7 +8231,7 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
     }
     // A by-value aggregate parameter (#789): its copy's address, a frame object's past the IR's slots (or its stack slots'
     // in the incoming area, tier1_emit_cfg.c), as a frame object's is (TIER1_RULE_STACK_ADDRESS).
-    else if (op == IR_PARAM && type == IR_PTR && tier1_select_aggregate_parameter(function, a))
+    else if (op == IR_PARAM && (type == IR_PTR || type == IR_I64) && tier1_select_aggregate_parameter(function, a))
     {
         base.rule = TIER1_RULE_STACK_ADDRESS;
         base.immediate = (uint64_t)function->slot_count + a;
@@ -9905,6 +9944,7 @@ static const uint8_t tier1_select_parameter_registers[] =
     X86_REGISTER_R10,
     X86_REGISTER_R13,
     X86_REGISTER_R14,
+    X86_REGISTER_R12,
 };
 
 // The plan and allocation are validated internal compiler products. All records receive the same independent target,

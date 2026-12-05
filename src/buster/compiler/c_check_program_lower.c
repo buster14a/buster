@@ -578,6 +578,7 @@ struct CheckLowerAbi
     uint32_t* first;
     uint8_t* variadic;
     bool ocl;
+    bool swift_records;
     uint32_t count;
     uint32_t argument_count;
     uint32_t capacity;
@@ -1289,17 +1290,98 @@ static __attribute__((noinline)) uint16_t check_lower_place_contexts(CheckLowerA
     return registers;
 }
 
-static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId function)
+// Two adjacent four-byte scalar fields, at least one of them a float. Swift keeps the two
+// components separate, including the two elements of float[2]. Return the floating component mask.
+static uint32_t check_lower_swift_pair(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    uint32_t floating = 0;
+    if (type_kind(types, base) == BUSTER_TYPE_KIND_STRUCT && type_size(types, base) == 8 &&
+        type_alignment_log2(types, type) >= 2 && type_alignment_log2(types, type) <= 3)
+    {
+        const uint32_t tag = types->types.index[type_index(base)];
+        const uint32_t first = types->tags.member_begin[tag];
+        const uint32_t count = types->tags.member_count[tag];
+        uint32_t lanes = 0;
+        for (uint32_t m = 0; m < count && count <= 2; m += 1)
+        {
+            const TypeId field = type_unqualified(type_strip_aligned(types, types->members.type[first + m]));
+            const bool array = type_kind(types, field) == BUSTER_TYPE_KIND_ARRAY;
+            const TypeId element = array ? type_unqualified(type_strip_aligned(types, type_element(types, field))) : field;
+            if (types->members.flags[first + m] == 0 && types->members.offset[first + m] == m * 32 &&
+                type_size(types, element) == 4 && check_lower_swift_scalar(types, element))
+            {
+                const uint32_t mask = count == 1 && array && type_size(types, field) == 8 ? 3u : type_size(types, field) == 4 ? 1u << m : 0;
+                lanes |= mask;
+                floating |= element == BUSTER_TYPE_FLOAT ? mask : 0;
+            }
+        }
+        floating = lanes == 3 ? floating : 0;
+    }
+    return floating;
+}
+
+// Swift coalesces integer fields in an eightbyte but passes each float separately. For these direct records
+// each occupied eightbyte holds one component. Bit k of floating identifies an SSE component at offset 8*k.
+static bool check_lower_swift_record(const TypeTable* types, TypeId type, uint32_t* floating)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint64_t size = type_size(types, base);
+    bool supported = type_kind(types, base) == BUSTER_TYPE_KIND_STRUCT && type_is_complete(types, base) &&
+                     size != 0 && size <= 2 * BUSTER_ABI_SLOT_BYTES && type_alignment_log2(types, type) <= BUSTER_ABI_SLOT_LOG2;
+    uint32_t integers = 0;
+    uint32_t floats = 0;
+    if (supported)
+    {
+        const uint32_t tag = types->types.index[type_index(base)];
+        const uint32_t first = types->tags.member_begin[tag];
+        const uint32_t count = types->tags.member_count[tag];
+        for (uint32_t m = first; supported && m < first + count; m += 1)
+        {
+            const TypeId field = type_unqualified(type_strip_aligned(types, types->members.type[m]));
+            const bool array = type_kind(types, field) == BUSTER_TYPE_KIND_ARRAY;
+            const TypeId element = array ? type_unqualified(type_strip_aligned(types, type_element(types, field))) : field;
+            const uint64_t bytes = type_size(types, element);
+            const uint64_t extent = type_size(types, field);
+            const uint64_t offset = types->members.offset[m] / 8;
+            supported = types->members.flags[m] == 0 && check_lower_swift_scalar(types, element) && bytes != 0 && bytes <= 8 &&
+                        extent != 0 && extent <= size && offset <= size - extent && extent % bytes == 0 &&
+                        (offset & (bytes - 1)) == 0 && type_alignment_log2(types, base) >= type_alignment_log2(types, element);
+            for (uint64_t at = offset; supported && at < offset + extent; at += bytes)
+            {
+                const uint32_t bit = 1u << (at / 8);
+                if (element == BUSTER_TYPE_FLOAT || element == BUSTER_TYPE_DOUBLE)
+                {
+                    supported = (at % 8) == 0 && ((integers | floats) & bit) == 0;
+                    floats |= bit;
+                }
+                else
+                {
+                    supported = (floats & bit) == 0;
+                    integers |= bit;
+                }
+            }
+        }
+        supported = supported && (integers | floats) == (size > 8 ? 3u : 1u);
+    }
+    *floating = floats;
+    return supported || check_lower_swift_pair(types, type) != 0;
+}
+
+static bool check_lower_swift_signature(const TypeTable* types, TypeId function)
 {
     uint32_t count = 0;
     const TypeId* parameters = type_parameters(types, function, &count);
     const TypeId result = type_return(types, function);
     const uint8_t flags = types->types.flags[type_index(function)];
+    uint32_t floating = 0;
     bool supported = (flags & (BUSTER_TYPE_FLAG_PROTOTYPE | BUSTER_TYPE_FLAG_VARIADIC)) == BUSTER_TYPE_FLAG_PROTOTYPE &&
-                     (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result));
+                     (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result) ||
+                      check_lower_swift_record(types, result, &floating));
     for (uint32_t i = 0; supported && i < count; i += 1)
     {
-        supported = check_lower_swift_scalar(types, parameters[i]);
+        supported = check_lower_swift_scalar(types, parameters[i]) ||
+                    (type_parameter_abi(types, function, i) == TYPE_PARAMETER_ABI_ORDINARY && check_lower_swift_record(types, parameters[i], &floating));
     }
     return supported;
 }
@@ -1312,8 +1394,8 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // (check_lower_preserve), and their calls are System V's, whose callees keep whatever a System V caller expects. The same
 // for a definition's type and a call's callee's. Intel OpenCL uses clang's System V type classifier and its own
 // argument placement (abi_assign_lanes). Tier 0 saves its clobbered rbp, r12 and r13 on AVX-512 (check_lower_call_ocl).
-// The Swift scalar subset uses the ordinary location plan, with context and error parameters placed independently and
-// asynchronous stack pops derived after assignment. Swift aggregates need separate lowering.
+// Swift context and error parameters have fixed registers. Direct record components are placed independently
+// before deriving asynchronous stack pops.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
     // (no_caller_saved_registers beside a convention, #1447, is that convention's arguments.)
@@ -1326,10 +1408,10 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
         case TYPE_FUNCTION_ABI_REG: result = "functions of the regcall calling convention"; break;
         case TYPE_FUNCTION_ABI_PRESERVE_NONE: result = "functions of the preserve_none calling convention"; break;
         case TYPE_FUNCTION_ABI_SWIFT:
-            result = check_lower_swift_scalar_signature(types, function) ? NULL : "functions of the swiftcall calling convention";
+            result = check_lower_swift_signature(types, function) ? NULL : "functions of the swiftcall calling convention";
             break;
         case TYPE_FUNCTION_ABI_SWIFT_ASYNC:
-            result = check_lower_swift_scalar_signature(types, function) ? NULL : "functions of the swiftasynccall calling convention";
+            result = check_lower_swift_signature(types, function) ? NULL : "functions of the swiftasynccall calling convention";
             break;
         case TYPE_FUNCTION_ABI_INTEL_OCL:
             if (type_function_has_parameter_abis(types, function))
@@ -1351,11 +1433,100 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
     return result;
 }
 
+// A Swift signature with record arguments needs scalar assignment per component, independent of the
+// System V register rollback for an aggregate. Scalar-only signatures keep the ordinary batch assignment.
+#define BUSTER_CHECK_LOWER_SWIFT_RECORDS 0x04u
 static uint8_t check_lower_abi_flags(CheckLowerAbi* abi, const TypeTable* types, TypeId type, bool variadic)
 {
-    const bool ocl = type_function_convention(types, type) == TYPE_FUNCTION_ABI_INTEL_OCL;
+    const TypeFunctionABI convention = type_function_convention(types, type);
+    bool records = false;
+    if (convention == TYPE_FUNCTION_ABI_SWIFT || convention == TYPE_FUNCTION_ABI_SWIFT_ASYNC)
+    {
+        uint32_t count = 0;
+        const TypeId* parameters = type_parameters(types, type, &count);
+        records = check_lower_swift_pair(types, type_return(types, type)) != 0;
+        for (uint32_t i = 0; !records && i < count; i += 1)
+        {
+            records = type_kind(types, type_strip_aligned(types, parameters[i])) == BUSTER_TYPE_KIND_STRUCT;
+        }
+    }
+    const bool ocl = convention == TYPE_FUNCTION_ABI_INTEL_OCL;
     abi->ocl |= ocl;
-    return (variadic ? BUSTER_ABI_SIGNATURE_VARIADIC : 0) | (ocl ? BUSTER_ABI_SIGNATURE_INTEL_OCL : 0);
+    abi->swift_records |= records;
+    return (variadic ? BUSTER_ABI_SIGNATURE_VARIADIC : 0) | (ocl ? BUSTER_ABI_SIGNATURE_INTEL_OCL : 0) | (records ? BUSTER_CHECK_LOWER_SWIFT_RECORDS : 0);
+}
+
+static void check_lower_place_swift_records(const TypeTable* types, const CheckLowerAbi* abi, AbiLocation* locations, AbiCall* calls)
+{
+    for (uint32_t c = 0; c < abi->count; c += 1)
+    {
+        if ((abi->variadic[c] & BUSTER_CHECK_LOWER_SWIFT_RECORDS) == 0)
+        {
+            continue;
+        }
+        AbiCall* call = &calls[c];
+        const uint32_t result_pair = check_lower_swift_pair(types, abi->results[c]);
+        if (result_pair != 0)
+        {
+            const uint8_t first = (result_pair & 1u) != 0 ? BUSTER_ABI_REGISTER_VECTOR : BUSTER_ABI_RAX;
+            const uint8_t second = (result_pair & 2u) != 0 ? BUSTER_ABI_REGISTER_VECTOR + (result_pair & 1u) : BUSTER_ABI_RAX;
+            call->result = abi_registers_result(4, first, second, BUSTER_ABI_REGISTER_NONE);
+            call->result.flags = BUSTER_ABI_FLAG_SWIFT_PAIR;
+        }
+        call->integer_registers = 0;
+        call->vector_registers = 0;
+        call->stack_bytes = 0;
+        for (uint32_t i = abi->first[c]; i < abi->first[c] + abi->counts[c]; i += 1)
+        {
+            const TypeId type = type_unqualified(type_strip_aligned(types, abi->arguments[i]));
+            if (type == BUSTER_TYPE_VOID)
+            {
+                continue; // Static chain and fixed Swift registers are placed after the ordinary pieces.
+            }
+            const bool record = type_kind(types, type) == BUSTER_TYPE_KIND_STRUCT;
+            const uint32_t pair = record ? check_lower_swift_pair(types, type) : 0;
+            const uint32_t parts = pair != 0 || (record && type_size(types, type) > BUSTER_ABI_SLOT_BYTES) ? 2 : 1;
+            uint32_t floating = type == BUSTER_TYPE_FLOAT || type == BUSTER_TYPE_DOUBLE;
+            if (pair != 0)
+            {
+                floating = pair;
+            }
+            else if (record)
+            {
+                (void)check_lower_swift_record(types, type, &floating); // Already admitted by check_lower_swift_signature.
+            }
+            AbiLocation location = { .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE },
+                                     .flags = pair != 0 ? BUSTER_ABI_FLAG_SWIFT_PAIR : record ? 0 : locations[i].flags & (BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO) };
+            uint32_t spilled = 0;
+            for (uint32_t k = 0; k < parts; k += 1)
+            {
+                const bool vector = (floating & (1u << k)) != 0;
+                if (vector && call->vector_registers < BUSTER_ABI_VECTOR_ARGUMENTS)
+                {
+                    location.registers[k] = BUSTER_ABI_REGISTER_VECTOR | call->vector_registers++;
+                }
+                else if (!vector && call->integer_registers < BUSTER_ABI_INTEGER_ARGUMENTS)
+                {
+                    location.registers[k] = abi_integer_arguments[call->integer_registers++];
+                }
+                else
+                {
+                    if (spilled++ == 0)
+                    {
+                        location.stack_offset = call->stack_bytes;
+                    }
+                    call->stack_bytes += BUSTER_ABI_SLOT_BYTES;
+                }
+            }
+            location.kind = spilled == 0 ? BUSTER_ABI_LOCATION_REGISTERS : spilled == parts ? BUSTER_ABI_LOCATION_STACK : BUSTER_ABI_LOCATION_SPLIT;
+            if (pair != 0 && spilled == 2)
+            {
+                location.kind = BUSTER_ABI_LOCATION_STACK_PARTS;
+                location.registers[0] = BUSTER_ABI_SLOT_BYTES;
+            }
+            locations[i] = location;
+        }
+    }
 }
 
 // AVX-512 intel_ocl_bicc can clobber rbp, r12 and r13 (LLVM's CSR_64_Intel_OCL_BI_AVX512).
@@ -22173,6 +22344,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
     writer->label_symbol_capacity = shared->label_symbol_capacity + lowered->case_symbol_count - writer->label_symbol_used;
     abi->count = 0;
     abi->ocl = false;
+    abi->swift_records = false;
     abi->argument_count = 0;
     abi->chains = 0;
     abi->placed_count = 0;
@@ -23192,6 +23364,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             .arguments = abi->arguments,
         };
         abi_assign(table, signature, locations, calls);
+        if (abi->swift_records)
+        {
+            check_lower_place_swift_records(program->types, abi, locations, calls);
+        }
         for (uint32_t k = 0; k < abi->asynchronous_count && status->status == CHECK_PROGRAM_OK; k += 1)
         {
             AbiCall* call = &calls[abi->asynchronous[k]];
@@ -23247,10 +23423,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             function->incoming_variadic = shared->incoming[b] ? calls + signature_index : 0;
             for (uint32_t c = 0; function->call_tails != NULL && c < function->call_count; c += 1)
             {
-                if (function->call_tails[c] == BUSTER_TIER0_TAIL_CALL && function->calls[c].result.callee_pop_slots != function->result.callee_pop_slots)
+                if (function->call_tails[c] == BUSTER_TIER0_TAIL_CALL && tier0_tail_delta(function, c) < -(int32_t)BUSTER_TIER0_SWIFT_TAIL_HEAD)
                 {
                     writer->token = program->bodies[b].declaration;
-                    check_lower_unsupported(writer, "Swift async musttail calls with different incoming and outgoing stack sizes");
+                    check_lower_unsupported(writer, "Swift async musttail calls growing the incoming area by more than 128 bytes");
                     break;
                 }
             }

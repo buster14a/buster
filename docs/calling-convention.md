@@ -2117,19 +2117,32 @@ rows and validate the shape before emitting unwind information.
 
 The producer compiles synchronous Swift prototypes with integer values up to
 64 bits, pointers, `float`, `double` and `void` results
-(`check_lower_swift_scalar_signature`). These values use the ordinary System V
+(`check_lower_swift_signature`). These values use the ordinary System V
 locations on x86-64, including a `swift_indirect_result` pointer. Definitions,
 direct calls and calls through pointers share that location plan. The producer
 places `swift_context` in r13 and `swift_async_context` in r14 independently
 of the ordinary argument sequence. A later parameter with the same context
 attribute takes an ordinary location. The same `swift_async_context`
 placement applies to ordinary System V calls. Caller frames preserve the
-context registers across the argument setup. Tier 0 passes the pointer
+context registers across the argument setup. Both native tiers pass the pointer
 stored through a `swift_error_result` parameter in r12. The callee exposes
 the incoming value through its own local slot, and its epilogue loads the
 updated value into r12. The caller copies that value back through the
-original pointer before restoring live registers. An explicitly over-aligned
+original pointer before restoring live registers. Strict Tier 1 represents the
+error pointer explicitly in IR and checks the register transfers in its emitted
+code certificate. An explicitly over-aligned
 error parameter still needs its own parameter object layout.
+
+For both Swift conventions, a flat struct up to 16 bytes can pass directly
+when each occupied eightbyte supplies a single component at its start.
+Integer fields within an eightbyte coalesce. A single aligned float or double
+uses an SSE register. Fixed-size arrays of those scalar fields follow the
+same rule. The components take general registers, SSE registers, or individual
+eight-byte stack slots in declaration order. A two-component argument may
+straddle the register and stack boundary. A pair of adjacent four-byte
+scalar fields with at least one float, including a two-float array, also
+passes in two independent locations. Its fields are four bytes apart in
+memory and eight bytes apart when both spill to the stack.
 
 The interpreter's native bridge places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar
@@ -2139,13 +2152,16 @@ Scalar `swiftasynccall` definitions and ordinary calls share the scalar
 argument locations and fixed-context placements. The callee pops the stack
 argument area padded so its size plus the return address is a multiple of 16.
 The caller keeps a frame pointer across the stack adjustment and preserves
-r13 and r14, which an asynchronous callee may overwrite. An asynchronous `musttail` jump reuses the incoming stack area when the two
-signatures pop the same number of slots. The jump forwards the new r13 and r14
-context values through teardown. A synchronous Swift tail call can forward
-its caller's unchanged context. Its convention preserves the incoming context
-registers. Different asynchronous pop sizes and Swift error-result writeback
-still need separate tail handling. `check_lower_convention`
-refuses Swift aggregates, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
+r13 and r14, which an asynchronous callee may overwrite. An asynchronous
+`musttail` jump forwards new r13 and r14 context values through teardown.
+When its two padded stack areas differ, it relocates the return address and
+arguments so the target returns to the original caller's stack position.
+During growth, xmm8 through xmm15 can carry up to 128 bytes across teardown.
+The emitted unwind rows describe the return address and CFA throughout both
+growth and shrinkage. A synchronous Swift tail call can forward an unchanged
+context. A changed preserved context and a Swift error-result cleanup both
+receive diagnostics. `check_lower_convention`
+refuses other Swift aggregate layouts, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
 
 `intel_ocl_bicc` uses clang's System V type classifier on x86-64 Linux.
 LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,

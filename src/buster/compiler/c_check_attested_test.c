@@ -722,6 +722,97 @@ static __attribute__((noinline)) void check_test_attested_memo(CheckTest* test, 
     unlink(header);
 }
 
+// A large one-file command exercises the syntax record through -c. The body switches to an already interned
+// name (same ID count and parse shape). A literal-only edit keeps the lists but must change the object's data.
+static __attribute__((noinline)) void check_test_attested_syntax(CheckTest* test, const char* directory)
+{
+    char header[700];
+    char memo[700];
+    char option[760];
+    snprintf(header, sizeof(header), "%s/large.h", directory);
+    snprintf(memo, sizeof(memo), "%s/syntax-memo", directory);
+    snprintf(option, sizeof(option), "--attested-memo=%s", memo);
+    const char* const flags[] = { "-nostdinc", "-std=gnu17", "-c", option };
+    const char* const first[] = { "int read_value(void) { return left() + table[0]; }\n" };
+    const char* const other[] = { "int read_value(void) { return next() + table[0]; }\n" };
+    const char* const include = "#include \"large.h\"\n";
+    FILE* file = fopen(header, "w");
+    bool ready = file != NULL;
+    long assertion = -1;
+    long literal = -1;
+    if (file != NULL)
+    {
+        fputs("_Static_assert(", file);
+        assertion = ftell(file);
+        fputs("1, \"syntax fixture\");\n", file);
+        fputs("extern int left(void); extern int next(void);\nunsigned char table[] = {", file);
+        literal = ftell(file);
+        for (uint32_t i = 0; i < 32768; i += 1)
+        {
+            fputs("1,", file);
+        }
+        fputs("};\n", file);
+        ready = !ferror(file) && literal >= 0 && assertion >= 0;
+        ready = fclose(file) == 0 && ready;
+    }
+    check_test_expect(test, ready, "write the large attested syntax fixture");
+    const char* const phases[] = { "syntax-cold", "syntax-warm", "syntax-other", "syntax-literal", "syntax-torn", "syntax-diagnostic" };
+    char record[900] = { 0 };
+    struct stat previous = { 0 };
+    for (uint32_t i = 0; ready && i < BUSTER_ARRAY_LENGTH(phases); i += 1)
+    {
+        if (i == 3 || i == 5)
+        {
+            const int fd = open(header, O_WRONLY);
+            ready = fd >= 0 && pwrite(fd, i == 3 ? "9" : "0", 1, i == 3 ? literal : assertion) == 1;
+            if (fd >= 0)
+            {
+                close(fd);
+            }
+        }
+        else if (i == 4)
+        {
+            ready = truncate(record, sizeof(CheckAttestedSyntaxHeader) + 1) == 0;
+        }
+        const bool error = i == 5;
+        const char* const* unit = i < 2 ? first : other;
+        ready = ready && check_attested_test_units_range(directory, phases[i], "on", flags, BUSTER_ARRAY_LENGTH(flags), include, unit, 0, 1, error ? 1 : 0) &&
+                check_attested_test_units_range(directory, "syntax-off", "off", flags, BUSTER_ARRAY_LENGTH(flags) - 1, include, unit, 0, 1, error ? 1 : 0) &&
+                check_attested_test_compiled_same(directory, phases[i], "syntax-off", 1, !error);
+        if (i == 0)
+        {
+            DIR* listing = opendir(memo);
+            for (struct dirent* e = listing != NULL ? readdir(listing) : NULL; e != NULL; e = readdir(listing))
+            {
+                const char* dot = strrchr(e->d_name, '.');
+                if (dot != NULL && strcmp(dot, ".syntax") == 0)
+                {
+                    snprintf(record, sizeof(record), "%s/%s", memo, e->d_name);
+                }
+            }
+            if (listing != NULL)
+            {
+                closedir(listing);
+            }
+        }
+        struct stat saved;
+        ready = ready && stat(record, &saved) == 0 && saved.st_size > (off_t)sizeof(CheckAttestedSyntaxHeader);
+        if (ready)
+        {
+            // A hit keeps the record's inode; a miss atomically installs a new one alongside the old one.
+            ready = i == 0 || ((saved.st_ino == previous.st_ino) == (i == 1 || i == 3 || i == 5));
+            previous = saved;
+        }
+        check_test_expect(test, ready, phases[i]);
+        check_attested_test_compiled_remove(directory, phases[i], 1);
+        check_attested_test_compiled_remove(directory, "syntax-off", 1);
+    }
+    unlink(header);
+    snprintf(header, sizeof(header), "%s/unit1.c", directory);
+    unlink(header);
+    check_attested_test_memos_remove(memo);
+}
+
 // The reader's state by class (docs/attested-declarations.md, "Risks and open questions": an input of a reading that the
 // hash doesn't cover). Every field of CheckInput and CheckInputReader is listed here, in its struct's order, by what a
 // file-scope declaration's reading may do with it, and check_test_attested_fields fails when a field is added, removed,
@@ -1548,6 +1639,7 @@ static __attribute__((noinline)) void check_test_attested(CheckTest* test)
     {
         check_test_attested_compile(test, directory);
         check_test_attested_memo(test, directory);
+        check_test_attested_syntax(test, directory);
         check_test_attested_fields(test);
         rmdir(directory);
     }

@@ -539,7 +539,7 @@ static UnwindError unwind_rows_check(const UnwindFunction* function)
             } break;
             case EMISSION_FRAME_OFFSET:
             {
-                result = (rule || vector) && (row.value & 7) == 0 ? result : UNWIND_ERROR_UNSUPPORTED;
+                result = (rule || vector || row.reg == BUSTER_EMISSION_X86_RETURN) && (row.value & 7) == 0 ? result : UNWIND_ERROR_UNSUPPORTED;
             } break;
             case EMISSION_FRAME_REGISTER:
             {

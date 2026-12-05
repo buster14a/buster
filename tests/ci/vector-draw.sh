@@ -346,6 +346,42 @@ pass
 FIXTURE_FIND_MISSES=2 product thread || { cat "$work/log"; fail 'a listed product the lookup serves late'; }
 [ "$(find_calls)" -eq 3 ] && [ "$(output name)" = "$products-1-thread-$sha" ] || fail "a late-served product: $(find_calls) lookups, $(output name)"
 grep -q 'lookup served thread.s product after' "$work/log" || fail 'a late-served product without its wait'
+# The helper must belong to this exact attempt and optimization. An ambiguous listing fails closed.
+checker_product()
+{
+    : > "$GITHUB_OUTPUT"
+    reset_calls
+    VECTOR_DRAW_CHECKER_LIMIT=0 bash "$draw_script" checker-product > "$work/log" 2>&1
+}
+artifacts "msan-checker-O3-1-$sha" "msan-checker-O3-2-$other" "msan-checker-O2-1-$other"
+checker_product && [ "$(output digest)" = "$sha" ] && [ ! -s "$FIXTURE/rest-calls" ] || fail 'same-attempt MSan checker selection'
+artifacts "msan-checker-O3-2-$other"
+checker_product && [ -z "$(output name)" ] || fail 'an earlier or missing MSan checker must use local codegen'
+artifacts "msan-checker-O3-1-$sha" "msan-checker-O3-1-$other"
+if checker_product; then fail 'an ambiguous MSan checker'; fi
+[ -z "$(output name)" ] || fail 'an ambiguous MSan checker produced an artifact name'
+pass
+# CMake's link input requires both the owner's optimized IR and the exact native object from that manifest.
+package="$work/msan-checker"
+mkdir "$package"
+printf 'instrumented IR' > "$package/ir"
+printf 'native code' > "$package/native.o"
+ir_hash=$(sha256sum "$package/ir")
+native_hash=$(sha256sum "$package/native.o")
+printf '%s  checker.bc\n%s  native.o\n' "${ir_hash%% *}" "${native_hash%% *}" > "$package/hashes"
+verify_checker()
+{
+    bash "$root/tools/ci/verified-checker.sh" "$package/ir" "$package" "$package/linked/native.o" > "$work/log" 2>&1
+}
+verify_checker && cmp "$package/native.o" "$package/linked/native.o" || fail 'a verified checker object'
+printf 'changed' >> "$package/native.o"
+if verify_checker; then fail 'a corrupt checker object'; fi
+cp "$package/linked/native.o" "$package/native.o"
+printf 'changed' >> "$package/ir"
+if verify_checker; then fail 'checker IR built with different inputs'; fi
+pass
+# Restore the normal product fixture for the lookup checks below.
+artifacts "$p-1-assign-1-m1x2-t2x3" "$p-1-assign-2-t1x4" "$products-1-thread-$sha" "$products-1-memory-$other"
 # The lookup never serves it, or always fails: it fails closed, naming no product for the download.
 for variant in misses fail; do
     if [ "$variant" = misses ]; then

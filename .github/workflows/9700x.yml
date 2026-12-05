@@ -425,8 +425,9 @@ jobs:
 
   # One verified release-input acquisition before any hosted shard starts.
   prepare-hosted-tools:
-    needs: [changes, evidence, policy]
-    if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}
+    # Prepare the pinned inputs while policy runs. The tests and fuzz jobs each wait for both.
+    needs: [changes, evidence]
+    if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
     uses: ./.github/workflows/prepare-hosted-tools.yml
     with:
       # A pull request's or a candidate's every hosted job waited for these fixtures' 22 s (#2658): the glue job, beside
@@ -505,9 +506,9 @@ jobs:
   # the merge queue's coverage credits (tools/ci/nightly.c), and a failed campaign fails this call as its job did.
   fuzz:
     name: libFuzzer (ASan + UBSan + leaks)
-    needs: [changes, evidence, prepare-hosted-tools]
+    needs: [changes, evidence, policy, prepare-hosted-tools]
     # Like the sanitizer rows, not on pull requests, nor in the `plain` scope.
-    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
+    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
     permissions:
       contents: read
       actions: read
@@ -2450,9 +2451,11 @@ jobs:
         timeout-minutes: 3
         env:
           BUSTER_CAMPAIGN_CASE: c078
-          PROGRAM_QUALITY_HOST: ${{ steps.host.outputs.host }}
+          PROGRAM_QUALITY_HOST_LABEL: ${{ steps.host.outputs.host }}
         shell: bash tools/ci/campaign-step.sh {0}
-        run: bash tools/ci/program-quality.sh capture
+        run: |
+          host=$(printf '%s\n' "${PROGRAM_QUALITY_HOST_LABEL:?}" | sha256sum | cut -d' ' -f1)
+          PROGRAM_QUALITY_HOST="$host" bash tools/ci/program-quality.sh capture
 
       - name: Time vector code by both tiers and the base's Tier 1, with the moves around Tier 1's machine rows
         id: c074
