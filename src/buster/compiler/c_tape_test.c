@@ -4041,6 +4041,88 @@ static uint32_t tape_test_log_lines(const char* path, const char* word, bool* ha
     return lines;
 }
 
+// The target's features and functions' target attributes (#3820), each unit compiled by the driver for the target
+// named: one whose code or calls clang's check of target features, or its AVX calling convention, takes otherwise than
+// the path would leaves the path for the reason given; one the features allow is the path's. (The full pipeline's
+// diagnostics of the units that leave aren't shown.)
+static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+{
+#define BUSTER_TAPE_TEST_V8 "typedef int v8 __attribute__((vector_size(32)));\n"
+#define BUSTER_TAPE_TEST_V16 "typedef int v16 __attribute__((vector_size(64)));\n"
+    static const struct
+    {
+        const char* name;
+        const char* march;
+        bool quiet;
+        const char* source;
+        const char* reason;    // NULL: the tape path writes the unit
+    } cases[] = {
+        { "a 32-byte vector without AVX", "-march=x86-64", true, BUSTER_TAPE_TEST_V8 "v8 twice(v8 x) { return x + x; }\n", "target features don't allow" },
+        { "a 32-byte vector with AVX2", "-march=x86-64-v3", true, BUSTER_TAPE_TEST_V8 "v8 twice(v8 x) { return x + x; }\n", NULL },
+        { "a 64-byte vector without AVX-512", "-march=x86-64-v3", true, BUSTER_TAPE_TEST_V16 "v16 twice(v16 x) { return x + x; }\n", "target features don't allow" },
+        { "a 64-byte vector with AVX-512", "-march=znver5", true, BUSTER_TAPE_TEST_V16 "v16 twice(v16 x) { return x + x; }\n", NULL },
+        { "a 32-byte vector in a function whose target is AVX2", "-march=x86-64", true,
+          BUSTER_TAPE_TEST_V8 "__attribute__((target(\"avx2\"))) v8 twice(v8 x) { return x + x; }\n", NULL },
+        { "a call from a function whose target is AVX2 to one without AVX", "-march=x86-64", true,
+          BUSTER_TAPE_TEST_V8 "v8 other(v8 x);\n__attribute__((target(\"avx2\"))) v8 call(v8 x) { return other(x); }\n", "lack its convention's" },
+        { "an always_inline callee whose target is past its caller's", "-march=x86-64", true,
+          "static inline __attribute__((always_inline, target(\"avx2\"))) int one(void) { return 1; }\nint call(void) { return one(); }\n", "past its caller's" },
+        { "an always_inline callee whose target is its caller's", "-march=x86-64", true,
+          "static inline __attribute__((always_inline, target(\"avx\"))) int one(void) { return 1; }\n__attribute__((target(\"avx2\"))) int call(void) { return one(); }\n", NULL },
+        { "a flatten function's call of a function whose target is past it", "-march=x86-64", true,
+          "__attribute__((target(\"avx2\"))) int one(void) { return 1; }\n__attribute__((flatten)) int call(void) { return one(); }\n", "past its caller's" },
+        { "the same with AVX2", "-march=x86-64-v3", true,
+          "__attribute__((target(\"avx2\"))) int one(void) { return 1; }\n__attribute__((flatten)) int call(void) { return one(); }\n", NULL },
+        { "a target attribute clang ignores", "-march=x86-64", false, "__attribute__((target(\"nonesuch\"))) int same(int a) { return a; }\n", "clang ignores" },
+        { "the same under -w", "-march=x86-64", true, "__attribute__((target(\"nonesuch\"))) int same(int a) { return a; }\n", NULL },
+    };
+#undef BUSTER_TAPE_TEST_V8
+#undef BUSTER_TAPE_TEST_V16
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"--tape", (char*)"-c", (char*)cases[i].march, (char*)(cases[i].quiet ? "-w" : "-O0"),
+                              paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        int status = -1;
+        if (tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)))
+        {
+            fflush(stderr);
+            const int saved = dup(2);
+            const int quiet = open("/dev/null", O_WRONLY);
+            if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+            {
+                status = tape_test_driver(arguments, 8, tape_log, direct_log);
+                (void)dup2(saved, 2);
+            }
+            if (saved >= 0)
+            {
+                close(saved);
+            }
+            if (quiet >= 0)
+            {
+                close(quiet);
+            }
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool direct_word = false;
+        (void)tape_test_log_lines(direct_log, NULL, &direct_word);
+        const bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: target features, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 #include "buster/compiler/c_tape_debug_test.c"
 #include "buster/compiler/c_paths_differential.c"
 
@@ -4651,6 +4733,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         (void)unlink(rule);
         driver = driver && tape_test_popcount_target(&paths, tape_log, direct_log);
+        driver = driver && tape_test_target_features(&paths, tape_log, direct_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log, direct_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log, direct_log);
         ok = ok && driver;
@@ -4668,7 +4751,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, %u units grew their tables%s\n",
                ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, grew,
-               driver ? ", the driver checked fallback routing and target-specific popcount" : "");
+               driver ? ", the driver checked fallback routing, target-specific popcount and target features" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,
                cross_check ? " (and llvm-dwarfdump --verify agrees)" : "", (uint32_t)(sizeof(tape_debug_cases) / sizeof(tape_debug_cases[0])));
     }

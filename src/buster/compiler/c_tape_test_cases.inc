@@ -4120,6 +4120,31 @@
           "}\n",
     },
     {
+        .name = "static addresses whose offsets pass 32 bits: 64-bit relocation addends, wrapping, and their truth",
+        .argument = 5,
+        .expected = INT64_C(41330),
+        .source =
+          "/* Static addresses whose offsets pass 32 bits (#3820): clang's evaluator keeps the 64-bit offset, wrapping, and the\n"
+          "   relocation adds it; a sum back within 32 bits is an address again, and such an address's truth is 1. */\n"
+          "static char bytes[16];\n"
+          "static int words[4];\n"
+          "char *far_up = bytes + (1ul << 40);\n"
+          "char *far_down = bytes - (1ul << 63);\n"
+          "char *back = bytes + (1ul << 40) - (1ul << 40) + 3;\n"
+          "int *wrapped = words + (1ul << 62) + 1;\n"
+          "char *table[] = { bytes + (1ul << 41), bytes + 5, bytes - (1ul << 50) };\n"
+          "_Bool truth = (_Bool)(bytes + (1ul << 63));\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = (unsigned long)far_up - (unsigned long)bytes == (1ul << 40);\n"
+          "    r += ((unsigned long)far_down - (unsigned long)bytes == (1ul << 63)) * 2;\n"
+          "    r += (back - bytes) * 4 + (wrapped - words) * 64;\n"
+          "    r += ((unsigned long)table[0] - (unsigned long)bytes == (1ul << 41)) * 128 + (table[1] - bytes) * 256;\n"
+          "    r += ((unsigned long)bytes - (unsigned long)table[2] == (1ul << 50)) * 4096 + truth * 8192;\n"
+          "    return r * 3 + x;\n"
+          "}\n",
+    },
+    {
         .name = "__builtin_isnan of a float, a double and a long double: glibc's isnan",
         .argument = 7,
         .expected = INT64_C(32052715),

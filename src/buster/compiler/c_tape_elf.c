@@ -181,6 +181,8 @@ struct TapeCompiled
     TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names)}
     uint32_t alias_count;
     uint32_t alias_capacity;
+    const TapeReloc* wide_relocs; // relocations whose addends pass 32 bits (#3820): {offset: the relocation's index in
+    uint32_t wide_reloc_count;    // its section's, sym: the section, addend: the addend's high half}
 
     uint8_t* scratch;          // BUSTER_TAPE_SCRATCH_MAX bytes after .text's span
     uint8_t* names;            // NUL-terminated names no identifier spells
@@ -747,6 +749,14 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 rela_counts[s] = kept;
             }
         }
+    }
+    for (uint32_t i = 0; i < compiled->wide_reloc_count && compiled->bail == NULL; i += 1)
+    {
+        // A static initializer's address whose offset passes 32 bits: the relocation's addend, its low half, gets its
+        // high half.
+        const TapeReloc* const wide = compiled->wide_relocs + i;
+        Elf64_Rela* const rela = relas[wide->sym] + wide->offset;
+        rela->r_addend = (int64_t)(((uint64_t)(uint32_t)wide->addend << 32) | (uint32_t)rela->r_addend);
     }
 
     // .eh_frame: the CIE, an FDE a function.

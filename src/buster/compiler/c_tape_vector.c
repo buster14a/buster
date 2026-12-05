@@ -158,11 +158,62 @@ typedef enum TapeVectorEncoding
     TAPE_V_EVEX
 } TapeVectorEncoding;
 
+// The function's features hold `needs` (BUSTER_C_DIRECT_FEATURE_*), or the unit leaves (#3820): an x86 builtin whose
+// features the function lacks is clang's error, and a vector past 16 bytes in a function without AVX (AVX512F past 32)
+// clang gives SSE code (or AVX's) and passes in memory (-Wpsabi). tape_v_needs says what an instruction needs.
+static __attribute__((noinline, cold)) void tape_cc_target_lacks(TapeCC* cc, uint32_t needs)
+{
+    if ((cc->function_features & BUSTER_C_DIRECT_FEATURE_READ) == 0)
+    {
+        cc->function_features = tape_cc_target_unit(cc);
+    }
+    if ((needs & ~cc->function_features) != 0)
+    {
+        tape_cc_bail(cc, "code the function's target features don't allow (a vector's instructions or convention, an x86 builtin)");
+    }
+}
+
+#define BUSTER_TAPE_TARGET_NEEDS(cc, needs)                                  \
+    do                                                                       \
+    {                                                                        \
+        if (__builtin_expect(((needs) & ~(cc)->function_features) != 0, 0)) \
+        {                                                                    \
+            tape_cc_target_lacks((cc), (needs));                             \
+        }                                                                    \
+    } while (0)
+
+// The features an instruction needs, of those the path makes (#3820): of VEX's encoding on 32 bytes AVX, and AVX2 for
+// an integer operation (66's prefix, but a double's arithmetic, 0x50 to 0x5f of map 1, and vptest) or a lane's insert
+// (map 3); of EVEX's, on 64 bytes alone, AVX512F, and AVX512BW for a byte's or a word's: vpaddb, vpaddw, vpsubb,
+// vpsubw, vpmullw, vpblendmb, vpermi2b, vpcmpub and vmovdqu8 (64-byte comparisons leave the path). VEX's 16-byte
+// instructions, kmovq and bzhi, are their builtins' (tape_vector_builtin_needs); legacy SSE is SSE2, every function's.
+static inline uint32_t tape_v_needs(uint32_t op, uint32_t encoding, uint32_t bytes)
+{
+    const uint32_t map = (op >> 8) & 3u;
+    const uint32_t pp = (op >> 10) & 3u;
+    const uint32_t opcode = op & 0xffu;
+    const bool avx2 = (pp == 1u && !(map == 1u && (opcode & 0xf0u) == 0x50u) && !(map == 2u && opcode == 0x17u)) || map == 3u;
+    const bool bw = (map == 1u && pp == 1u && (opcode == 0xfcu || opcode == 0xfdu || opcode == 0xf8u || opcode == 0xf9u || opcode == 0xd5u)) ||
+                    (map == 2u && pp == 1u && (opcode == 0x66u || opcode == 0x75u)) || (map == 3u && pp == 1u && (opcode & 0xfeu) == 0x3eu) ||
+                    (map == 1u && pp == 3u);
+    uint32_t needs = 0;
+    if (encoding == TAPE_V_VEX && bytes == 32u)
+    {
+        needs = BUSTER_C_DIRECT_FEATURE_AVX | (avx2 ? BUSTER_C_DIRECT_FEATURE_AVX2 : 0u);
+    }
+    else if (encoding == TAPE_V_EVEX)
+    {
+        needs = BUSTER_C_DIRECT_FEATURE_AVX512F | (bw ? BUSTER_C_DIRECT_FEATURE_AVX512BW : 0u);
+    }
+    return needs;
+}
+
 // One instruction: `reg` the ModRM reg field (a register or an opcode's extension), `vvvv` VEX's and EVEX's other
 // source (0 where the instruction has none), `rm` a register or a memory base and ModRM mode, `mask` EVEX's opmask (0 none),
 // `zeroing` its {z}. `bytes` is the vector length: 16, 32 or 64. Registers are 0 to 15.
 static void tape_v_emit(TapeCC* cc, uint32_t op, uint32_t encoding, uint32_t bytes, uint32_t reg, uint32_t vvvv, uint32_t rm, uint32_t mask, bool zeroing, int32_t imm)
 {
+    BUSTER_TAPE_TARGET_NEEDS(cc, tape_v_needs(op, encoding, bytes));
     uint8_t* p = cc->cp;
     const uint32_t map = (op >> 8) & 3u;
     const uint32_t pp = (op >> 10) & 3u;
@@ -615,6 +666,101 @@ static const char* const tape_vector_builtin_names[TAPE_VB_COUNT] = {
     [TAPE_VB_KORTESTZDI] = "__builtin_ia32_kortestzdi",
 };
 
+// The features each builtin needs, clang's (its Builtins table's, clang_builtin_metadata_23_1_1.inc): a function
+// without them calling it is clang's error (#3820, err_builtin_needs_feature).
+static const uint16_t tape_vector_builtin_needs[TAPE_VB_COUNT] = {
+    [TAPE_VB_PMOVMSKB128] = BUSTER_C_DIRECT_FEATURE_SSE2,
+    [TAPE_VB_PMOVMSKB256] = BUSTER_C_DIRECT_FEATURE_AVX2,
+    [TAPE_VB_PTESTZ256] = BUSTER_C_DIRECT_FEATURE_AVX,
+    [TAPE_VB_PSHUFD] = BUSTER_C_DIRECT_FEATURE_SSE2,
+    [TAPE_VB_PALIGNR128] = BUSTER_C_DIRECT_FEATURE_SSSE3,
+    [TAPE_VB_SHA1RNDS4] = BUSTER_C_DIRECT_FEATURE_SHA,
+    [TAPE_VB_SHA1MSG1] = BUSTER_C_DIRECT_FEATURE_SHA,
+    [TAPE_VB_SHA1MSG2] = BUSTER_C_DIRECT_FEATURE_SHA,
+    [TAPE_VB_SHA1NEXTE] = BUSTER_C_DIRECT_FEATURE_SHA,
+    [TAPE_VB_SHA256MSG1] = BUSTER_C_DIRECT_FEATURE_SHA,
+    [TAPE_VB_SHA256MSG2] = BUSTER_C_DIRECT_FEATURE_SHA,
+    [TAPE_VB_SHA256RNDS2] = BUSTER_C_DIRECT_FEATURE_SHA,
+    [TAPE_VB_PSHUFB128] = BUSTER_C_DIRECT_FEATURE_SSSE3,
+    [TAPE_VB_PMULUDQ128] = BUSTER_C_DIRECT_FEATURE_SSE2,
+    [TAPE_VB_PSLLQI128] = BUSTER_C_DIRECT_FEATURE_SSE2,
+    [TAPE_VB_PSRLQI128] = BUSTER_C_DIRECT_FEATURE_SSE2,
+    [TAPE_VB_INSERT128I256] = BUSTER_C_DIRECT_FEATURE_AVX2,
+    [TAPE_VB_UCMPB512_MASK] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
+    [TAPE_VB_VPERMI2VARQI512] = BUSTER_C_DIRECT_FEATURE_AVX512VBMI,
+    [TAPE_VB_SELECTB_512] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
+    [TAPE_VB_LOADDQUQI512_MASK] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
+    [TAPE_VB_BZHI_SI] = BUSTER_C_DIRECT_FEATURE_BMI2,
+    [TAPE_VB_BZHI_DI] = BUSTER_C_DIRECT_FEATURE_BMI2,
+    [TAPE_VB_XGETBV] = BUSTER_C_DIRECT_FEATURE_XSAVE,
+    [TAPE_VB_KMOVQ] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
+    [TAPE_VB_KORTESTZDI] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
+};
+
+// What a vector of `type` passed or returned needs of both functions (#3820): past 16 bytes AVX, past 32 AVX512F, as
+// clang's AVX calling-convention check has it (an error where one function lacks it, -Wpsabi where both do).
+static uint32_t tape_cc_vector_convention(const TapeCC* cc, uint32_t type)
+{
+    const uint32_t bytes = tape_cc_is_vector(cc, type) ? tape_cc_size(cc, type) : 0u;
+    return bytes > 32u ? BUSTER_C_DIRECT_FEATURE_AVX512F : (bytes > 16u ? BUSTER_C_DIRECT_FEATURE_AVX : 0u);
+}
+
+// Whether a function whose target string is `callee` (its index from 1, 0: none) holds only features one whose string
+// is `caller` holds (#3820): the driver's answer, kept by the two strings.
+static __attribute__((noinline, cold)) bool tape_cc_target_covers(TapeCC* cc, uint32_t caller, uint32_t callee)
+{
+    const uint32_t slot = (caller * 31u + callee) % BUSTER_TAPE_TARGET_CACHE;
+    bool covers = false;
+    if (cc->target_pair_answers[slot] != 0 && cc->target_pair_callers[slot] == caller && cc->target_pair_callees[slot] == callee)
+    {
+        covers = cc->target_pair_answers[slot] == 2u;
+    }
+    else if (cc->request->target_covers != NULL)
+    {
+        const TapeString* const caller_string = cc->tape->strings + (caller != 0 ? caller - 1u : 0u);
+        const TapeString* const callee_string = cc->tape->strings + (callee != 0 ? callee - 1u : 0u);
+        covers = cc->request->target_covers(cc->request->feature_context,
+                                            caller != 0 ? (const uint8_t*)cc->tape->string_bytes + caller_string->offset : NULL, caller != 0 ? caller_string->length : 0u,
+                                            callee != 0 ? (const uint8_t*)cc->tape->string_bytes + callee_string->offset : NULL, callee != 0 ? callee_string->length : 0u);
+        cc->target_pair_callers[slot] = caller;
+        cc->target_pair_callees[slot] = callee;
+        cc->target_pair_answers[slot] = covers ? 2u : 1u;
+    }
+    return covers;
+}
+
+// A direct call in a unit with a target attribute (#3820): clang's check of target features, where either function has
+// one, looks at an always_inline callee's call, or any in a flatten function, and refuses one whose callee's features
+// hold one its caller's lack; and its AVX calling-convention check looks at each vector past 16 bytes it passes or
+// returns. A callee's features within the unit's and a caller's that hold them are a callee's its caller holds, without
+// the driver's answer.
+static __attribute__((noinline, cold)) void tape_cc_target_call(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc, const uint32_t* params, uint32_t param_count, uint32_t result_type)
+{
+    const uint64_t callee = cc->sym_targets[sym];
+    const uint64_t caller = cc->function_target;
+    if (((callee | caller) & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0)
+    {
+        const uint32_t unit = tape_cc_target_unit(cc);
+        const uint32_t callee_features = (callee & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 ? (uint32_t)(callee & BUSTER_TAPE_TARGET_FEATURES) : unit;
+        const uint32_t caller_features = (caller & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 ? (uint32_t)(caller & BUSTER_TAPE_TARGET_FEATURES) : unit;
+        const bool inlined = ((callee & BUSTER_TAPE_TARGET_ALWAYS_INLINE) | (caller & BUSTER_TAPE_TARGET_FLATTEN)) != 0;
+        const bool plain = (callee_features & BUSTER_C_DIRECT_FEATURE_WITHIN_UNIT) != 0 && (caller_features & BUSTER_C_DIRECT_FEATURE_HOLDS_UNIT) != 0;
+        uint32_t needs = tape_cc_vector_convention(cc, result_type);
+        for (uint32_t i = 0; i < argc; i += 1)
+        {
+            needs |= tape_cc_vector_convention(cc, i < param_count ? params[i] : args[i].type);
+        }
+        if (inlined && !plain && !tape_cc_target_covers(cc, (uint32_t)(caller >> 32), (uint32_t)(callee >> 32)))
+        {
+            tape_cc_bail(cc, "an always_inline function's call, or a flatten function's, whose callee's target features are past its caller's");
+        }
+        else if ((needs & ~(callee_features & caller_features)) != 0)
+        {
+            tape_cc_bail(cc, "a vector past 16 bytes passed or returned where a function's target features lack its convention's (-Wpsabi)");
+        }
+    }
+}
+
 // The vector builtins' names bound, once a unit has the intrinsic headers (tape_cc_defer): a unit without them interns
 // none. Their TapeBuiltin is TAPE_BUILTIN_VECTOR + their TapeVectorBuiltin.
 static __attribute__((noinline, cold)) void tape_cc_vector_builtins_bind(TapeCC* cc)
@@ -848,6 +994,7 @@ static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t ar
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_vector(TapeCC* cc, uint32_t builtin, TapeValue* args, uint32_t argc)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    BUSTER_TAPE_TARGET_NEEDS(cc, tape_vector_builtin_needs[builtin]);
     switch (builtin)
     {
         case TAPE_VB_SHUFFLEVECTOR:

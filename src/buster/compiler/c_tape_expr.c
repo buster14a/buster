@@ -1084,6 +1084,11 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     {
         tape_cc_bail(cc, "a call whose result's type the path doesn't return");
     }
+    if (__builtin_expect(cc->target_calls, 0) && callee->kind == TAPE_VALUE_GLOBAL && !through_pointer)
+    {
+        // A direct call in a unit with a target attribute: clang's check of target features (#3820).
+        tape_cc_target_call(cc, callee->sym, args, argc, old_style ? NULL : params, old_style ? 0u : param_count, result_type);
+    }
 
     // The values under the call leave the registers it clobbers.
     if (callee > cc->values)

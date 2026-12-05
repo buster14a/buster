@@ -53,10 +53,10 @@ BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c --tape file.c -o file.o
 `BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
 each unit the path leaves. **The path prints no warnings yet**, and it accepts
 some programs the full pipeline rejects; it is not a default for that reason.
-With `-MD` and its kin, a dependency rule's records being something this path
-doesn't write, it does not read the unit and the direct path tries it first;
-any `-W` option but `-w` sends a unit to the full pipeline before this path
-is tried.
+With `-MD` and its kin the path writes the dependency rule itself, the full
+pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
+them); any `-W` option but `-w` sends a unit to the full pipeline before this
+path is tried.
 
 With `-g` (any option that asks for source lines) the path writes DWARF 5:
 
@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 156 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 157 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -425,9 +425,17 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   fast paths leave (an asm statement that is no template of this path's
   table): with `--tape` this path's log of reasons gets a line and the direct
   path's none, and the object is the full pipeline's; without `--tape` the
-  direct path's log gets the line; with `--tape -MD` both get one, this
-  path's naming the dependency rule, and the rule's file is written. Four
-  faults in that order: three fail it, and the fourth does not build.
+  direct path's log gets the line; with `--tape -MD` this path's log gets it
+  and the direct path's none, and the full pipeline writes the rule's file.
+  Four faults in that order: three fail it, and the fourth does not build.
+- **Target features.** Twelve units by the driver, each for its `-march`
+  (`tape_test_target_features`): 32- and 64-byte vectors with and without
+  the features their instructions need, a function whose `target("avx2")`
+  allows its vector, a call from it to one without AVX (the convention's
+  error), an always_inline callee or a flatten caller's callee whose target
+  is past its caller's and one that isn't, and a target string clang ignores
+  with and without `-w`. A unit the features allow is the path's object; one
+  they don't names its reason in the path's log and isn't.
 - **Refusals.** 443 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
@@ -636,7 +644,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 513 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 515 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -647,7 +655,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 513 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 515 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
@@ -853,6 +861,27 @@ is one test where the code is hot, without a branch inside, and a cold function 
   warning off (`tape_cc_type_name_attributes`). Wider: a declarator's parameters' lists.
 - **`target("arch=...")`**: an always_inline function's `arch=` other than the `-march` processor is clang's error;
   the path doesn't compare processors, and any `arch=` leaves (wider).
+- **Target features** (`err_builtin_needs_feature`, the AVX calling convention's error and `-Wpsabi`, an always_inline
+  or flatten call's target check, `-Wignored-attributes`): a function's features are its `target("...")`
+  attribute's, else the unit's, which the path asks the driver at its first need (`C_DIRECT_QUERY_TARGET_FEATURES`:
+  the twelve the path's vector code and builtins use, and whether the unit's map is within or holds every other
+  feature), so a unit with neither attribute nor vector pays nothing. A vector instruction whose encoding the
+  function's features don't allow (VEX at 32 bytes without AVX, AVX2's integer forms without AVX2, EVEX without
+  AVX512F, its byte and word forms without AVX512BW, `tape_v_needs`) and an x86 builtin whose own feature it lacks
+  leave. A call where either function has a target attribute is looked at (`tape_cc_target_call`): an always_inline
+  callee's or a flatten caller's features past the caller's leave, compared exactly by the driver's maps
+  (`target_covers`, cached a pair at a time) unless both maps are the unit's, and a vector past 16 bytes passed or
+  returned where either function lacks its convention's feature leaves (clang's error where one lacks it, `-Wpsabi`
+  where both do). A target string the driver doesn't read is clang's warning: it leaves, but under `-w` the attribute
+  is dropped as clang drops it. Declarations of one function whose strings differ leave.
+- **Address constants past 32 bits of offset** (`tests/checker/sources/0015.c`, `0019.c`): a constant expression's
+  address of a symbol moved by an offset past 32 bits, in 64 bits and wrapping as clang's evaluator's, is
+  `TAPE_VALUE_ADDR_WIDE`, its offset kept in `TapeCC.wide_offsets` (`tape_cc_wide_address`), and an address again
+  where a sum comes back within 32 bits; its truth is 1 unless its symbol is weak. A static initializer takes it as
+  an `R_X86_64_64` whose addend's high half the object's writer adds from a side list
+  (`TapeCompiled.wide_relocs`), so the relocations' records and their hot path keep 32-bit addends. Wider: such an
+  address moved by an offset within 32 bits, compared, subscripted, converted to an integer, or more than 64 of
+  them at once or in a unit's initializers.
 - **Unsequenced modifications** (`-Wunsequenced`, `c_tape_sequence.c`): each assignment, `++` and `--` adds one to
   `TapeCC.seq_mods`, and the shape bit `BUSTER_TAPE_LAST_MODIFIED` marks a value that is one. A full expression (an
   expression statement's, a condition's, a return's, a switch's, a local initializer's) compares the count at its end

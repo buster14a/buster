@@ -95,6 +95,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->f80_values = (TapeF80*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_F80_MAX * sizeof(TapeF80));
     cc->f80_capacity = BUSTER_TAPE_F80_MAX;
     cc->f80_count = 1;
+    // Beside each symbol, its target attributes (#3820): a unit without one never faults the span's first page in.
+    cc->sym_targets = (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * 8u);
     cc->replay_kinds = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD);
     cc->replay_data = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD) * 4u);
     cc->replay_capacity = BUSTER_TAPE_REPLAY_MAX;
@@ -102,7 +104,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
     bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_indices != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
-              cc->f80_values != NULL;
+              cc->f80_values != NULL && cc->sym_targets != NULL;
 #if BUSTER_TAPE_DWARF
     _Static_assert(BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_PARAM_NAMES && BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_DECLARATOR_PARAMS, "a place for each parameter's name");
     _Static_assert(BUSTER_TAPE_DWARF_NO_LINES >= (uint64_t)BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD, "a line for each token of a set-aside body");
@@ -230,6 +232,50 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
 // ---------------------------------------------------------------------------------------------------------------------
 // Constant expressions and initializers.
 
+// tape_cc_constant's value that is neither an arithmetic constant nor an address of 32 bits of offset: an address
+// whose offset passes 32 bits (TAPE_VALUE_ADDR_WIDE, #3820) is an address constant whose offset waits for the static
+// initializer that takes it (TapeCC.wide_pending, tape_cc_init_store); anything else leaves.
+static __attribute__((cold, noinline)) bool tape_cc_constant_other(TapeCC* cc, TapeValue* value)
+{
+    const uint32_t count = (uint32_t)value->disp;
+    const uint32_t slot = count & (BUSTER_TAPE_WIDE_OFFSETS - 1u);
+    const bool wide = value->kind == TAPE_VALUE_ADDR_WIDE && cc->wide_owners[slot] == count && cc->bail == NULL;
+    if (wide)
+    {
+        cc->wide_pending = true;
+        cc->wide_pending_offset = cc->wide_offsets[slot];
+        value->kind = TAPE_VALUE_ADDR_GLOBAL;
+        value->disp = 0;
+    }
+    else
+    {
+        tape_cc_bail(cc, "an expression that isn't a constant where one is needed");
+    }
+    return wide;
+}
+
+// A static initializer's address whose offset passes 32 bits (tape_cc_constant_other): its relocation, with the
+// offset's low half for an addend, and the high half beside it (TapeCC.wide_relocs).
+static __attribute__((cold, noinline)) void tape_cc_wide_reloc(TapeCC* cc, uint32_t section, uint64_t offset, uint32_t sym)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    const int64_t addend = cc->wide_pending_offset;
+    const uint32_t index = compiled->reloc_counts[section];
+    const uint32_t count = compiled->wide_reloc_count;
+    cc->wide_pending = false;
+    if (count >= BUSTER_TAPE_WIDE_OFFSETS)
+    {
+        tape_cc_bail(cc, "more addresses of wide offsets in initializers than the path keeps");
+    }
+    else
+    {
+        tape_object_reloc(compiled, section, offset, sym, (int32_t)(uint32_t)(uint64_t)addend, R_X86_64_64);
+        cc->wide_relocs[count] = (TapeReloc){ .offset = index, .sym = section, .addend = (int32_t)(uint32_t)((uint64_t)addend >> 32) };
+        compiled->wide_relocs = cc->wide_relocs;
+        compiled->wide_reloc_count = count + 1u;
+    }
+}
+
 // An assignment-expression at the current token evaluated as a constant: an arithmetic constant (IMM) or an address
 // constant (ADDR_GLOBAL). False, with the path left, for anything else.
 static bool tape_cc_constant(TapeCC* cc, TapeValue* out)
@@ -244,12 +290,13 @@ static bool tape_cc_constant(TapeCC* cc, TapeValue* out)
     tape_cc_discard(cc, v);
     cc->vtop -= 1;
     tape_cc_dead_leave(cc);
-    const bool ok = (value.kind == TAPE_VALUE_IMM || value.kind == TAPE_VALUE_ADDR_GLOBAL) && cc->bail == NULL;
+    TapeValue result = value;
+    bool ok = (value.kind == TAPE_VALUE_IMM || value.kind == TAPE_VALUE_ADDR_GLOBAL) && cc->bail == NULL;
     if (!ok)
     {
-        tape_cc_bail(cc, "an expression that isn't a constant where one is needed");
+        ok = tape_cc_constant_other(cc, &result);
     }
-    *out = ok ? value : (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    *out = ok ? result : (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
     return ok;
 }
 
@@ -464,7 +511,14 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
                 }
                 uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + 8u);
                 memset(bytes + offset, 0, 8);
-                tape_object_reloc(cc->compiled, target->section, target->offset + offset, v.sym, v.disp, R_X86_64_64);
+                if (__builtin_expect(cc->wide_pending, 0))
+                {
+                    tape_cc_wide_reloc(cc, target->section, target->offset + offset, v.sym);
+                }
+                else
+                {
+                    tape_object_reloc(cc->compiled, target->section, target->offset + offset, v.sym, v.disp, R_X86_64_64);
+                }
             }
         }
         else if (to == TAPE_CLASS_BITFIELD)
@@ -1459,6 +1513,30 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
 // ---------------------------------------------------------------------------------------------------------------------
 // Declarations.
 
+// A function's always_inline, flatten and target attributes (#3820, TapeCC.sym_targets), from each of its declarations
+// so far, as clang's check of target features takes a callee's. A target attribute the driver didn't read leaves, and
+// so does one whose features aren't an earlier declaration's (clang's multiversioned function, or its error).
+static __attribute__((noinline, cold)) void tape_cc_target_record(TapeCC* cc, uint32_t sym, uint32_t flags, uint32_t features, uint32_t string)
+{
+    uint64_t entry = cc->sym_targets[sym];
+    entry |= (flags & BUSTER_TAPE_ATTR_ALWAYS_INLINE) != 0 ? BUSTER_TAPE_TARGET_ALWAYS_INLINE : 0u;
+    entry |= (flags & BUSTER_TAPE_ATTR_FLATTEN) != 0 ? BUSTER_TAPE_TARGET_FLATTEN : 0u;
+    if ((flags & BUSTER_TAPE_ATTR_TARGET) != 0)
+    {
+        if (features == 0)
+        {
+            tape_cc_bail(cc, "a target attribute the path doesn't read");
+        }
+        else if ((entry & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 && (entry & BUSTER_TAPE_TARGET_FEATURES) != features)
+        {
+            tape_cc_bail(cc, "declarations of a function whose target attributes differ");
+        }
+        entry = (entry & ~(UINT64_C(0xffffffff00000000) | BUSTER_TAPE_TARGET_FEATURES)) | BUSTER_TAPE_TARGET_ATTRIBUTE | features | ((uint64_t)string << 32);
+        cc->target_calls = true;
+    }
+    cc->sym_targets[sym] = entry;
+}
+
 // A function whose calls are checked (#3820): its format's mark, the latest declaration's (a call checks by what it
 // sees), and its nonnull parameters, every declaration's. Past the table's room the unit leaves.
 static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint32_t sym, uint32_t mark, uint32_t nonnull)
@@ -1605,6 +1683,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_inline_definition(TapeCC
         {
             compiled->sym_calls[body] = compiled->sym_calls[sym];
             compiled->syms[body].extra_flags |= (uint8_t)(compiled->syms[sym].extra_flags & BUSTER_TAPE_SYM_TARGET);
+            cc->sym_targets[body] = cc->sym_targets[sym];
             compiled->syms[sym].flags |= BUSTER_TAPE_SYM_TENTATIVE;
             cc->inline_definitions += 1;
         }
@@ -1783,6 +1862,11 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     if (__builtin_expect((attributes->format | spec->attributes.format | attributes->nonnull | spec->attributes.nonnull) != 0, 0) && is_function && sym != 0)
     {
         tape_cc_call_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format, attributes->nonnull | spec->attributes.nonnull);
+    }
+    if (__builtin_expect((flags & (BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN)) != 0, 0) && is_function && sym != 0)
+    {
+        const bool own = attributes->target != 0;
+        tape_cc_target_record(cc, sym, flags, own ? attributes->target : spec->attributes.target, own ? attributes->target_string : spec->attributes.target_string);
     }
     if (is_function && (flags & (BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_ALIGNAS | BUSTER_TAPE_ATTR_TARGET)) != 0 && sym != 0)
     {
@@ -4785,6 +4869,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     compiled->syms[sym].type = type;
     cc->function_noreturn = (compiled->sym_calls[sym] & BUSTER_TAPE_CALL_NORETURN) != 0;
     cc->function_popcnt = cc->request->popcnt && (compiled->syms[sym].extra_flags & BUSTER_TAPE_SYM_TARGET) == 0;
+    // Its features (#3820): its target attribute's, or the unit's once asked (READ's bit clear until then).
+    cc->function_target = cc->target_calls ? cc->sym_targets[sym] : 0u;
+    cc->function_features = (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 ? (uint32_t)(cc->function_target & BUSTER_TAPE_TARGET_FEATURES) : cc->target_unit;
     cc->function_type = type;
     cc->function_start = start;
     cc->locals = 0;

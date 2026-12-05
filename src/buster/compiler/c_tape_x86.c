@@ -342,7 +342,9 @@ typedef enum TapeValueKind
     TAPE_VALUE_TYPEDEF,        // a binding only: the name is a type's
     TAPE_VALUE_GLOBAL_GOT,     // a binding only: an object another module may define, reached through the GOT
     TAPE_VALUE_BUILTIN,        // a builtin function: imm is its TapeBuiltin
-    TAPE_VALUE_TLS             // a binding only: a thread-local object, reached by its offset from the thread pointer
+    TAPE_VALUE_TLS,            // a binding only: a thread-local object, reached by its offset from the thread pointer
+    TAPE_VALUE_ADDR_WIDE       // a constant expression's address sym + an offset past 32 bits: disp names the offset in
+                               // TapeCC.wide_offsets (#3820); nothing but a static initializer takes it
 } TapeValueKind;
 
 #define BUSTER_TAPE_KINDS_BIT(k) (1u << (k))
@@ -559,6 +561,22 @@ _Static_assert(sizeof(TapeF80) == 16u, "a long double constant is a long double 
 
 #define BUSTER_TAPE_CALL_TABLE 1024u
 
+// TapeCC.sym_targets' bits (#3820): the features of the function's target attribute (BUSTER_C_DIRECT_FEATURE_*'s, the
+// driver's reading of its string, READ's among them), whether it has one, and whether it is always_inline or flatten.
+// Clang's check of target features looks at a direct call of an always_inline function, or any one in a flatten
+// function, where either has a target attribute.
+#define BUSTER_TAPE_TARGET_FEATURES 0xffffu
+#define BUSTER_TAPE_TARGET_ATTRIBUTE 0x10000u
+#define BUSTER_TAPE_TARGET_ALWAYS_INLINE 0x20000u
+#define BUSTER_TAPE_TARGET_FLATTEN 0x40000u
+// The target strings' answers kept, by their bytes' hash: clang's intrinsic headers give each of thousands of functions
+// one of a few dozen strings.
+#define BUSTER_TAPE_TARGET_CACHE 64u
+
+// Constant expressions' addresses whose offsets pass 32 bits (TAPE_VALUE_ADDR_WIDE), and the static initializers'
+// relocations of them, at most this many each (wide_offsets is a ring: a value names its creation's count).
+#define BUSTER_TAPE_WIDE_OFFSETS 64u
+
 // Two recent literals per set. Evicting a hint leaves its object's bytes intact.
 #define BUSTER_TAPE_LITERAL_SET_BITS 9u
 _Static_assert(BUSTER_TAPE_DATA_MAX < (UINT64_C(1) << 29), "a string section size fits the literal tag");
@@ -727,6 +745,31 @@ struct TapeCC
     uint32_t const_params;     // ... and that are pointers const themselves (BUSTER_TAPE_VALUE_OWN_CONST)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
     bool function_popcnt;      // the command-line target permits POPCNT and this function has no target override
+    // Target features (#3820): beside each function symbol its always_inline, flatten and target attributes, the last
+    // one's features (BUSTER_TAPE_TARGET_*) and its string's index from 1 (the high half); the unit's features and the
+    // function's being compiled (BUSTER_C_DIRECT_FEATURE_*, READ's bit set once known: the driver is asked at the first
+    // need); the target strings read, by their bytes' hash, with their features; and the driver's answers of whether a
+    // callee's features are its caller's, by the two strings.
+    uint64_t* sym_targets;
+    uint32_t target_unit;
+    uint32_t function_features;
+    uint64_t function_target;
+    bool target_calls;         // a function has a target attribute: calls are looked at (tape_cc_target_call)
+    uint32_t target_hashes[BUSTER_TAPE_TARGET_CACHE];
+    uint32_t target_answers[BUSTER_TAPE_TARGET_CACHE];
+    uint32_t target_pair_callers[BUSTER_TAPE_TARGET_CACHE];
+    uint32_t target_pair_callees[BUSTER_TAPE_TARGET_CACHE];
+    uint8_t target_pair_answers[BUSTER_TAPE_TARGET_CACHE];
+    // Constant expressions' addresses whose offsets pass 32 bits (TAPE_VALUE_ADDR_WIDE, #3820): each offset, and the
+    // count its value names; the one tape_cc_constant hands to the static initializer that takes it; and the
+    // initializers' relocations of them, {offset: the relocation's index in its section's, sym: the section, addend:
+    // the offset's high half}, which the object's relocations take (TapeCompiled.wide_relocs).
+    int64_t wide_offsets[BUSTER_TAPE_WIDE_OFFSETS];
+    uint32_t wide_owners[BUSTER_TAPE_WIDE_OFFSETS];
+    uint32_t wide_offset_count;
+    bool wide_pending;
+    int64_t wide_pending_offset;
+    TapeReloc wide_relocs[BUSTER_TAPE_WIDE_OFFSETS];
     // The functions whose calls are checked (BUSTER_TAPE_CALL_FORMAT, #3820), open-addressed by symbol (0: empty): each
     // one's format (kind | its index << 8 | the first data argument's << 16, 0xff: none) and nonnull parameters.
     uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];

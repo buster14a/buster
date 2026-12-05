@@ -36,7 +36,32 @@ typedef enum CDirectQuery
     // The same, as the tape path asks it (#3820): BUSTER_C_DIRECT_LIBRARY_PURE where the builtin is const or pure, and
     // BUSTER_C_DIRECT_LIBRARY_NORETURN where it doesn't return (abort, exit), whose call ends what follows it.
     C_DIRECT_QUERY_LIBRARY_FUNCTION_MARKS,
+    // The tape path's (#3820): the features of a function whose target attribute's string is `name` (NULL: of one
+    // without, the unit's), as code generation's check of target features reads them (check_target_feature_text_map):
+    // BUSTER_C_DIRECT_FEATURE_*.
+    C_DIRECT_QUERY_TARGET_FEATURES,
 } CDirectQuery;
+
+// C_DIRECT_QUERY_TARGET_FEATURES' answer: of a function's feature map, the features the tape path's code and builtins
+// need (an instruction of VEX's encoding AVX and AVX2, of EVEX's AVX512F, BW, DQ and VL; a builtin its own), whether
+// every feature of the map is the unit's and every one of the unit's the map's, and whether clang takes the string as
+// the function's features at all (not "default", and not one it ignores with a warning).
+#define BUSTER_C_DIRECT_FEATURE_SSE2 0x0001u
+#define BUSTER_C_DIRECT_FEATURE_SSSE3 0x0002u
+#define BUSTER_C_DIRECT_FEATURE_AVX 0x0004u
+#define BUSTER_C_DIRECT_FEATURE_AVX2 0x0008u
+#define BUSTER_C_DIRECT_FEATURE_AVX512F 0x0010u
+#define BUSTER_C_DIRECT_FEATURE_AVX512BW 0x0020u
+#define BUSTER_C_DIRECT_FEATURE_AVX512DQ 0x0040u
+#define BUSTER_C_DIRECT_FEATURE_AVX512VL 0x0080u
+#define BUSTER_C_DIRECT_FEATURE_AVX512VBMI 0x0100u
+#define BUSTER_C_DIRECT_FEATURE_BMI2 0x0200u
+#define BUSTER_C_DIRECT_FEATURE_SHA 0x0400u
+#define BUSTER_C_DIRECT_FEATURE_XSAVE 0x0800u
+#define BUSTER_C_DIRECT_FEATURE_WITHIN_UNIT 0x1000u
+#define BUSTER_C_DIRECT_FEATURE_HOLDS_UNIT 0x2000u
+#define BUSTER_C_DIRECT_FEATURE_READ 0x4000u
+#define BUSTER_C_DIRECT_FEATURES 0x0fffu
 
 #define BUSTER_C_DIRECT_LIBRARY_PURE 1u
 #define BUSTER_C_DIRECT_LIBRARY_NORETURN 2u
@@ -97,6 +122,10 @@ struct CDirectRequest
     // The full pipeline's answer to a feature query on a name as written (CDirectQuery, #3577); NULL refuses them all.
     uint32_t (*feature_query)(void* context, uint32_t query, const uint8_t* name, uint32_t length);
     void* feature_context;
+    // The tape path's check of target features (#3820), of feature_context: whether a function whose target
+    // attribute's string is `callee` (NULL: one without) holds only features one whose string is `caller` (NULL:
+    // likewise) holds, as code generation's check reads them (check_target_feature_text_map). NULL: never.
+    bool (*target_covers)(void* context, const uint8_t* caller, uint32_t caller_length, const uint8_t* callee, uint32_t callee_length);
     // -MD and its kin (#3592): once the unit has compiled and before its object is written, the files it read, one
     // record a file (by device and inode, under the first path it was read by) in the order of their first reading, as
     // the full pipeline's pp_dependency_observe records them. A false return leaves the unit to the full pipeline.

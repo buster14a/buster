@@ -114,6 +114,7 @@ static TapeValue tape_cc_builtin_vector(TapeCC* cc, uint32_t builtin, TapeValue*
 static void tape_cc_vector_builtins_bind(TapeCC* cc);
 static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes);
 static bool tape_cc_record_holds_vector_walk(const TapeCC* cc, uint32_t type);
+static void tape_cc_target_call(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc, const uint32_t* params, uint32_t param_count, uint32_t result_type);
 
 // Whether a record holds a vector (tape_cc_record_holds_vector_walk), at once false in a unit that has made no vector
 // type.
@@ -1823,10 +1824,11 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
             {
                 v->imm = v->imm != 0;
             }
-            else if (__builtin_expect(cc->constant != 0, 0) && kind == TAPE_VALUE_ADDR_GLOBAL && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) == 0)
+            else if (__builtin_expect(cc->constant != 0, 0) && (kind == TAPE_VALUE_ADDR_GLOBAL || kind == TAPE_VALUE_ADDR_WIDE) &&
+                     (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) == 0)
             {
                 // A constant expression's address of a symbol that isn't weak, as a _Bool: 1, an arithmetic constant a
-                // static initializer takes (#3820).
+                // static initializer takes (#3820), whatever its offset (tests/checker/sources/0015.c).
                 v->kind = TAPE_VALUE_IMM;
                 v->imm = 1;
             }
@@ -2697,6 +2699,42 @@ static inline int64_t tape_cc_pointer_step(TapeCC* cc, uint32_t pointer)
     return size;
 }
 
+// A constant expression's address of a symbol moved by an offset that passes 32 bits (#3820): clang's evaluator keeps
+// the 64-bit offset, wrapping, and a static initializer's relocation adds it (tests/checker/sources/0019.c). The value
+// is TAPE_VALUE_ADDR_WIDE, its offset in TapeCC.wide_offsets; a sum back within 32 bits is an address again. Wider: a
+// wide address moved by an offset of 32 bits (the register's path, which leaves) and anything else done with one.
+static __attribute__((cold, noinline)) void tape_cc_wide_address(TapeCC* cc, TapeValue* a, int64_t delta)
+{
+    int64_t base = a->disp;
+    if (a->kind == TAPE_VALUE_ADDR_WIDE)
+    {
+        const uint32_t count = (uint32_t)a->disp;
+        const uint32_t slot = count & (BUSTER_TAPE_WIDE_OFFSETS - 1u);
+        base = cc->wide_offsets[slot];
+        if (cc->wide_owners[slot] != count)
+        {
+            tape_cc_bail(cc, "more addresses of wide offsets at once than the path keeps");
+        }
+    }
+    const int64_t sum = (int64_t)((uint64_t)base + (uint64_t)delta);
+    if (sum == (int64_t)(int32_t)sum)
+    {
+        a->kind = TAPE_VALUE_ADDR_GLOBAL;
+        a->disp = (int32_t)sum;
+    }
+    else
+    {
+        const uint32_t count = cc->wide_offset_count;
+        const uint32_t slot = count & (BUSTER_TAPE_WIDE_OFFSETS - 1u);
+        cc->wide_offsets[slot] = sum;
+        cc->wide_owners[slot] = count;
+        cc->wide_offset_count = count + 1u;
+        a->kind = TAPE_VALUE_ADDR_WIDE;
+        a->disp = (int32_t)count;
+    }
+    a->flags = 0;
+}
+
 static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
     if (__builtin_expect((((BUSTER_TAPE_KINDS_ADDRESS >> a->kind) | (BUSTER_TAPE_KINDS_ADDRESS >> b->kind)) & 1u) != 0, 0))
@@ -2717,16 +2755,25 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
         const int64_t size = tape_cc_pointer_step(cc, a->type);
         if (b->kind == TAPE_VALUE_IMM)
         {
-            const int64_t delta = (token == TAPE_PLUS ? b->imm : -b->imm) * size;
+            // (In 64 bits, wrapping, as the machine's and clang's evaluator's.)
+            const uint64_t step = (uint64_t)b->imm * (uint64_t)size;
+            const int64_t delta = (int64_t)(token == TAPE_PLUS ? step : UINT64_C(0) - step);
             if (a->kind == TAPE_VALUE_IMM)
             {
-                a->imm += delta;
+                a->imm = (int64_t)((uint64_t)a->imm + (uint64_t)delta);
             }
             else if (delta != (int64_t)(int32_t)delta)
             {
-                tape_cc_to_reg(cc, a, ca);
-                tape_x_mov_ri(cc, TAPE_R11, delta, true);
-                tape_x_rr(cc, 0x01 | BUSTER_TAPE_X_W, TAPE_R11, a->reg);
+                if (__builtin_expect(cc->constant != 0, 0) && (a->kind == TAPE_VALUE_ADDR_GLOBAL || a->kind == TAPE_VALUE_ADDR_WIDE))
+                {
+                    tape_cc_wide_address(cc, a, delta);
+                }
+                else
+                {
+                    tape_cc_to_reg(cc, a, ca);
+                    tape_x_mov_ri(cc, TAPE_R11, delta, true);
+                    tape_x_rr(cc, 0x01 | BUSTER_TAPE_X_W, TAPE_R11, a->reg);
+                }
             }
             else if (a->kind == TAPE_VALUE_ADDR_LOCAL || a->kind == TAPE_VALUE_ADDR_GLOBAL || a->kind == TAPE_VALUE_REG_DISP)
             {
@@ -2734,6 +2781,10 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
                 if (disp == (int64_t)(int32_t)disp)
                 {
                     a->disp = (int32_t)disp;
+                }
+                else if (__builtin_expect(cc->constant != 0, 0) && a->kind == TAPE_VALUE_ADDR_GLOBAL)
+                {
+                    tape_cc_wide_address(cc, a, delta);
                 }
                 else
                 {
@@ -4054,8 +4105,8 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i)
         }
         if (i->kind == TAPE_VALUE_IMM)
         {
-            const int64_t offset = i->imm * size;
-            const int64_t disp = ((a->kind == TAPE_VALUE_ADDR_LOCAL || a->kind == TAPE_VALUE_ADDR_GLOBAL || a->kind == TAPE_VALUE_REG_DISP) ? (int64_t)a->disp : 0) + offset;
+            const uint64_t offset = (uint64_t)i->imm * (uint64_t)size;
+            const int64_t disp = (int64_t)((uint64_t)((a->kind == TAPE_VALUE_ADDR_LOCAL || a->kind == TAPE_VALUE_ADDR_GLOBAL || a->kind == TAPE_VALUE_REG_DISP) ? (int64_t)a->disp : 0) + offset);
             if (disp != (int64_t)(int32_t)disp)
             {
                 tape_cc_binary_pointer(cc, TAPE_PLUS, a, i, ca, ci);

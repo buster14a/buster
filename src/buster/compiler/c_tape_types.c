@@ -202,6 +202,56 @@ static void tape_cc_skip_parens(TapeCC* cc)
     }
 }
 
+// A target attribute's string at token `at` (#3820): the features the driver reads it to (C_DIRECT_QUERY_TARGET_FEATURES,
+// BUSTER_C_DIRECT_FEATURE_*), kept by the bytes; or 0 for a string clang ignores with a warning (-Wignored-attributes),
+// whose attribute is no target attribute at all, and for one the path can't ask of.
+static __attribute__((noinline, cold)) uint32_t tape_cc_target_string(TapeCC* cc, uint32_t at)
+{
+    const uint32_t index = cc->data[at];
+    const TapeString* const string = cc->tape->strings + index;
+    const uint8_t* const text = (const uint8_t*)cc->tape->string_bytes + string->offset;
+    uint32_t hash = 2166136261u;
+    for (uint32_t i = 0; i < string->length; i += 1)
+    {
+        hash = (hash ^ text[i]) * 16777619u;
+    }
+    const uint32_t slot = hash % BUSTER_TAPE_TARGET_CACHE;
+    // A slot keeps a string's index (from 1) and its answer: a hit is the same bytes.
+    const uint32_t kept = cc->target_hashes[slot];
+    const TapeString* const other = cc->tape->strings + (kept != 0 ? kept - 1u : 0u);
+    const bool hit = kept != 0 && other->length == string->length && memcmp(cc->tape->string_bytes + other->offset, text, string->length) == 0;
+    uint32_t answer = hit ? cc->target_answers[slot] : 0u;
+    if (!hit && ((string->flags | string->prefix) != 0 || cc->request->feature_query == NULL))
+    {
+        tape_cc_bail(cc, "a target attribute's string the path doesn't read");
+    }
+    else if (!hit)
+    {
+        answer = cc->request->feature_query(cc->request->feature_context, C_DIRECT_QUERY_TARGET_FEATURES, text, string->length);
+        cc->target_hashes[slot] = index + 1u;
+        cc->target_answers[slot] = answer;
+    }
+    if ((answer & BUSTER_C_DIRECT_FEATURE_READ) == 0)
+    {
+        tape_cc_bail_warning(cc, "a target attribute clang ignores (-Wignored-attributes)");
+    }
+    return (answer & BUSTER_C_DIRECT_FEATURE_READ) != 0 ? answer : 0u;
+}
+
+// The unit's features (BUSTER_C_DIRECT_FEATURE_*), asked of the driver at the first need (#3820). Without its answer, a
+// target the path refuses nothing for.
+static __attribute__((noinline, cold)) uint32_t tape_cc_target_unit(TapeCC* cc)
+{
+    if (cc->target_unit == 0)
+    {
+        cc->target_unit = cc->request->feature_query != NULL ?
+                              cc->request->feature_query(cc->request->feature_context, C_DIRECT_QUERY_TARGET_FEATURES, NULL, 0) :
+                              BUSTER_C_DIRECT_FEATURES | BUSTER_C_DIRECT_FEATURE_WITHIN_UNIT | BUSTER_C_DIRECT_FEATURE_HOLDS_UNIT;
+        cc->target_unit |= BUSTER_C_DIRECT_FEATURE_READ;
+    }
+    return cc->target_unit;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Types.
 
@@ -826,14 +876,18 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_LISTED     0x8000u // an __attribute__ list was read: a type name's are looked at (#3820)
 #define BUSTER_TAPE_ATTR_TARGET     0x10000u // a function's target may override the command line's instruction set
 #define BUSTER_TAPE_ATTR_VISIBILITY 0x20000u // a visibility attribute, default's too: a later declaration's must match (#3820)
+#define BUSTER_TAPE_ATTR_ALWAYS_INLINE 0x40000u // always_inline and flatten: what clang's check of target features looks
+#define BUSTER_TAPE_ATTR_FLATTEN    0x80000u //   at (BUSTER_TAPE_TARGET_*, #3820)
 _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
                 BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_NORETURN_SPEC | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
                 BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_ALIGNAS |
-                BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_LISTED | BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_VISIBILITY) ==
+                BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_LISTED | BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_VISIBILITY |
+                BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN) ==
                    (BUSTER_TAPE_ATTR_PACKED + BUSTER_TAPE_ATTR_NORETURN + BUSTER_TAPE_ATTR_WEAK + BUSTER_TAPE_ATTR_HIDDEN +
                     BUSTER_TAPE_ATTR_PROTECTED + BUSTER_TAPE_ATTR_USED + BUSTER_TAPE_ATTR_MODE + BUSTER_TAPE_ATTR_NORETURN_SPEC +
                     BUSTER_TAPE_ATTR_NODEBUG + BUSTER_TAPE_ATTR_RODATA + BUSTER_TAPE_ATTR_TRANSPARENT + BUSTER_TAPE_ATTR_PURE + BUSTER_TAPE_ATTR_MUST_USE +
-                    BUSTER_TAPE_ATTR_ALIGNAS + BUSTER_TAPE_ATTR_DEPRECATED + BUSTER_TAPE_ATTR_LISTED + BUSTER_TAPE_ATTR_TARGET + BUSTER_TAPE_ATTR_VISIBILITY),
+                    BUSTER_TAPE_ATTR_ALIGNAS + BUSTER_TAPE_ATTR_DEPRECATED + BUSTER_TAPE_ATTR_LISTED + BUSTER_TAPE_ATTR_TARGET + BUSTER_TAPE_ATTR_VISIBILITY +
+                    BUSTER_TAPE_ATTR_ALWAYS_INLINE + BUSTER_TAPE_ATTR_FLATTEN),
                "each attribute flag has a bit of its own (two branches once gave two of them one)");
 
 // TapeAttributes.mode's bits for a vector_size attribute and a transparent_union one, so that a declaration's one test
@@ -854,6 +908,8 @@ struct TapeAttributes
     uint32_t format;           // 0, or a format attribute's kind | its string's index << 8 | first data argument's << 16
                                // (0xff: none), the indices from 0 (#3820)
     uint32_t nonnull;          // the parameters a nonnull attribute names, a bit each from 0 (all: every pointer's), #3820
+    uint32_t target;           // 0, or a target attribute's features as the driver read its string (BUSTER_TAPE_TARGET_FEATURES)
+    uint32_t target_string;    // and that string's index (Tape.strings) from 1
 };
 
 typedef enum TapeAttributeAction
@@ -878,6 +934,8 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_FORMAT,
     TAPE_ATTRIBUTE_NONNULL,
     TAPE_ATTRIBUTE_TARGET,
+    TAPE_ATTRIBUTE_ALWAYS_INLINE,
+    TAPE_ATTRIBUTE_FLATTEN,
     TAPE_ATTRIBUTE_TYPE        // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
 } TapeAttributeAction;
 
@@ -920,7 +978,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "deprecated", TAPE_ATTRIBUTE_DEPRECATED },
     { "unused", TAPE_ATTRIBUTE_IGNORE },
     { "noinline", TAPE_ATTRIBUTE_IGNORE },
-    { "always_inline", TAPE_ATTRIBUTE_IGNORE },
+    { "always_inline", TAPE_ATTRIBUTE_ALWAYS_INLINE },
     { "cold", TAPE_ATTRIBUTE_IGNORE },
     { "hot", TAPE_ATTRIBUTE_IGNORE },
     { "leaf", TAPE_ATTRIBUTE_IGNORE },
@@ -942,7 +1000,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "noescape", TAPE_ATTRIBUTE_IGNORE },
     { "nodiscard", TAPE_ATTRIBUTE_IGNORE },
     { "maybe_unused", TAPE_ATTRIBUTE_IGNORE },
-    { "flatten", TAPE_ATTRIBUTE_IGNORE },
+    { "flatten", TAPE_ATTRIBUTE_FLATTEN },
     { "cdecl", TAPE_ATTRIBUTE_TYPE },
     { "optimize", TAPE_ATTRIBUTE_IGNORE },
     // The intrinsic headers' (clang's immintrin.h): their functions, each static and nodebug, wait for a use.
@@ -1237,6 +1295,8 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         {
                             case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED; cc->declared_alignment = 1; break;
                             case TAPE_ATTRIBUTE_TARGET: attributes->flags |= BUSTER_TAPE_ATTR_TARGET; break;
+                            case TAPE_ATTRIBUTE_ALWAYS_INLINE: attributes->flags |= BUSTER_TAPE_ATTR_ALWAYS_INLINE; break;
+                            case TAPE_ATTRIBUTE_FLATTEN: attributes->flags |= BUSTER_TAPE_ATTR_FLATTEN; break;
                             case TAPE_ATTRIBUTE_NORETURN: attributes->flags |= BUSTER_TAPE_ATTR_NORETURN; break;
                             case TAPE_ATTRIBUTE_PURE: attributes->flags |= BUSTER_TAPE_ATTR_PURE; break;
                             case TAPE_ATTRIBUTE_MUST_USE: attributes->flags |= BUSTER_TAPE_ATTR_MUST_USE; break;
@@ -1379,6 +1439,16 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             // any such function).
                             tape_cc_bail(cc, "a target attribute naming a processor");
                             listing = false;
+                        }
+                        else if (action == TAPE_ATTRIBUTE_TARGET && arguments && tape_cc_peek(cc, 1) == TAPE_STRING && tape_cc_peek(cc, 2) == TAPE_RPAREN)
+                        {
+                            // Its features, as the driver reads the string (#3820): one clang ignores, with a warning,
+                            // is no target attribute at all.
+                            attributes->target = tape_cc_target_string(cc, cc->pos + 1u);
+                            attributes->target_string = cc->data[cc->pos + 1u] + 1u;
+                            attributes->flags &= attributes->target != 0 ? ~0u : ~BUSTER_TAPE_ATTR_TARGET;
+                            cc->pos += 1;
+                            tape_cc_skip_parens(cc);
                         }
                         else if (arguments)
                         {

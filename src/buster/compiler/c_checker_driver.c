@@ -17998,6 +17998,40 @@ static void check_driver_direct_mark_stage(void* context, uint32_t stage_id)
     check_clock_mark((CheckClock*)context, (CheckStage)stage_id);
 }
 
+// The features of a function whose target attribute's string is `text` (NULL: of one without, the unit's), as code
+// generation's check of target features reads them (check_target_feature_text_map); `read` whether clang takes the
+// string as the function's features (not "default", and not one it ignores with a warning).
+static PredefinesFeatures check_driver_direct_target_map(const PPOptions* options, const uint8_t* text, uint32_t length, bool* read)
+{
+    const PredefinesHost host = predefines_host_of(&options->predefines);
+    PredefinesFeatures map = predefines_apply(&options->predefines, &host, host.cpu, 0, 0);
+    *read = true;
+    if (text != NULL)
+    {
+        int32_t cpu = -1;
+        *read = predefines_target_attribute((const char*)text, length, &cpu) == PREDEFINES_TARGET_ATTRIBUTE_VERSION;
+        map = *read ? predefines_apply(&options->predefines, &host, cpu >= 0 ? cpu : host.cpu, (const char*)text, length) : map;
+    }
+    return map;
+}
+
+// The tape path's check of target features (#3820, CDirectRequest.target_covers): whether the callee's features are
+// all the caller's.
+static bool check_driver_direct_target_covers(void* context, const uint8_t* caller, uint32_t caller_length, const uint8_t* callee, uint32_t callee_length)
+{
+    const PPOptions* options = (const PPOptions*)context;
+    bool caller_read = false;
+    bool callee_read = false;
+    const PredefinesFeatures caller_map = check_driver_direct_target_map(options, caller, caller_length, &caller_read);
+    const PredefinesFeatures callee_map = check_driver_direct_target_map(options, callee, callee_length, &callee_read);
+    bool covers = caller_read && callee_read;
+    for (uint32_t w = 0; w < BUSTER_PREDEFINES_FEATURE_WORDS; w += 1)
+    {
+        covers = covers && (callee_map.words[w] & ~caller_map.words[w]) == 0;
+    }
+    return covers;
+}
+
 // The direct path's builtin feature queries (#3577), answered as the full pipeline answers them (pp_builtin_value): the
 // name as pp_feature_name reads it (an attribute's, feature's or extension's without "__" around it, 200 bytes at
 // most), the options' tables (pp_feature), and in clang's mode the target's builtins.
@@ -18058,6 +18092,42 @@ static uint32_t check_driver_direct_feature(void* context, uint32_t query, const
             }
         }
         result = info != NULL && marks != 0 && pp_library_builtin(options, name, length) ? marks : 0u;
+    }
+    else if (query == C_DIRECT_QUERY_TARGET_FEATURES)
+    {
+        // The tape path's (#3820): a function's feature map, its target attribute's (predefines_apply over its arch= CPU
+        // or the unit's, as check_target_feature_text_map) or the unit's, in BUSTER_C_DIRECT_FEATURE_*'s terms.
+        static const uint8_t features[][2] = {
+            { PREDEFINES_FEATURE_SSE2, 0 },
+            { PREDEFINES_FEATURE_SSSE3, 1 },
+            { PREDEFINES_FEATURE_AVX, 2 },
+            { PREDEFINES_FEATURE_AVX2, 3 },
+            { PREDEFINES_FEATURE_AVX512F, 4 },
+            { PREDEFINES_FEATURE_AVX512BW, 5 },
+            { PREDEFINES_FEATURE_AVX512DQ, 6 },
+            { PREDEFINES_FEATURE_AVX512VL, 7 },
+            { PREDEFINES_FEATURE_AVX512VBMI, 8 },
+            { PREDEFINES_FEATURE_BMI2, 9 },
+            { PREDEFINES_FEATURE_SHA, 10 },
+            { PREDEFINES_FEATURE_XSAVE, 11 },
+        };
+        _Static_assert(BUSTER_C_DIRECT_FEATURE_XSAVE == 1u << 11, "a feature's bit is its row's");
+        bool unit_read = false;
+        bool read = false;
+        const PredefinesFeatures unit = check_driver_direct_target_map(options, NULL, 0, &unit_read);
+        const PredefinesFeatures map = check_driver_direct_target_map(options, name, length, &read);
+        bool within = true;
+        bool holds = true;
+        for (uint32_t w = 0; w < BUSTER_PREDEFINES_FEATURE_WORDS; w += 1)
+        {
+            within = within && (map.words[w] & ~unit.words[w]) == 0;
+            holds = holds && (unit.words[w] & ~map.words[w]) == 0;
+        }
+        result = (within ? BUSTER_C_DIRECT_FEATURE_WITHIN_UNIT : 0u) | (holds ? BUSTER_C_DIRECT_FEATURE_HOLDS_UNIT : 0u) | (read ? BUSTER_C_DIRECT_FEATURE_READ : 0u);
+        for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(features); f += 1)
+        {
+            result |= predefines_has(map, features[f][0]) ? 1u << features[f][1] : 0u;
+        }
     }
     else if (query < BUSTER_ARRAY_LENGTH(builtins))
     {
@@ -19265,6 +19335,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     .out_bail_reason = &direct_bail,
                     .feature_query = check_driver_direct_feature,
                     .feature_context = &options,
+                    .target_covers = check_driver_direct_target_covers,
                     .dependencies = options.dependencies.enabled ? check_driver_direct_dependencies : NULL,
                     .dependency_context = &direct_dependencies,
                 };
