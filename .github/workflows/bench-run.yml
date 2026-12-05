@@ -34,6 +34,10 @@ jobs:
       controller: ${{ steps.resolve.outputs.controller }}
       key: ${{ steps.resolve.outputs.key }}
       matrix: ${{ steps.resolve.outputs.matrix }}
+      bundle: ${{ steps.resolve.outputs.bundle }}
+      head: ${{ steps.resolve.outputs.head }}
+      base: ${{ steps.resolve.outputs.base }}
+      checker: ${{ steps.resolve.outputs.checker }}
     steps:
       - name: Check out the command's pinned controller
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -46,6 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          BUSTER_ZEN5_BUNDLES: ${{ vars.BUSTER_ZEN5_BUNDLES }}
         run: bash tools/ci/bench-request.sh admit "$RUNNER_TEMP/bench-admission" "$BENCH_SOURCE_RUN" 1
 
   claim:
@@ -76,9 +81,91 @@ jobs:
           BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
         run: bash tools/ci/bench-request.sh claim "$RUNNER_TEMP/bench-claim" "$BENCH_SOURCE_RUN" 1
 
-  native:
+  prepare-zen5:
     needs: [resolve, claim]
-    if: needs.claim.outputs.admitted == 'true'
+    if: needs.claim.outputs.admitted == 'true' && needs.resolve.outputs.bundle == 'true'
+    uses: ./.github/workflows/prepare-zen5-bundle.yml
+    with:
+      controller: ${{ needs.resolve.outputs.controller }}
+      head: ${{ needs.resolve.outputs.head }}
+      base: ${{ needs.resolve.outputs.base }}
+      checker: ${{ needs.resolve.outputs.checker == 'true' }}
+      tier1: true
+      hosted-tools: ''
+
+  install-zen5:
+    needs: [resolve, prepare-zen5]
+    if: needs.prepare-zen5.result == 'success'
+    runs-on:
+      group: buster-9700x-service-dispatch
+      labels: [self-hosted, Linux, X64, buster-zen5, ryzen-9700x]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      runtime: ${{ steps.install.outputs.runtime }}
+      runtime_digest: ${{ steps.install.outputs.runtime_digest }}
+    steps:
+      - name: Verify the native host before any preparation
+        run: |
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          grep -Eq '^model name[[:space:]]*:[[:space:]]*AMD Ryzen 7 9700X([[:space:]]|$)' /proc/cpuinfo
+      - name: Check out the trusted installation controller
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ needs.resolve.outputs.controller }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recheck trust, ownership, revision and nightly window under the lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: bash tools/ci/bench-request.sh preflight "$RUNNER_TEMP/bench-install" "$BENCH_SOURCE_RUN" 1
+      - name: Download the immutable product once for this request
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}
+        run: bash tools/ci/zen5-bundle.sh download "$ARTIFACT" "$RUNNER_TEMP/zen5-download"
+      - name: Verify and activate the admitted runtime
+        id: install
+        env:
+          DIGEST: ${{ needs.prepare-zen5.outputs.digest }}
+          IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}
+          BUSTER_BUNDLE_ATTEMPT: ${{ needs.prepare-zen5.outputs.producer_attempt }}
+          BUSTER_BUNDLE_HEAD: ${{ needs.resolve.outputs.head }}
+          BUSTER_BUNDLE_BASE: ${{ needs.resolve.outputs.base }}
+          BUSTER_BUNDLE_CHECKER: ${{ needs.resolve.outputs.checker }}
+        run: |
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci/requested-bundles"
+          mkdir -p -m 700 "$cache"
+          # A job can finish or be cancelled before it uploads observations. Bound retention even then.
+          find "$cache" -mindepth 1 -maxdepth 1 -type d -name 'run-*' -mtime +2 -exec rm -rf -- {} +
+          directory=$(mktemp -d "$cache/run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.XXXXXXXX")
+          trap 'rm -rf -- "$directory"' EXIT
+          git init -q --template= "$directory/head"
+          git -C "$directory/head" remote add origin https://github.com/buster14a/buster.git
+          git -C "$directory/head" fetch --no-tags --no-recurse-submodules --depth=1 origin "$BUSTER_BUNDLE_HEAD" "$BUSTER_BUNDLE_BASE"
+          git -C "$directory/head" checkout --detach "$BUSTER_BUNDLE_HEAD"
+          bash tools/ci/zen5-bundle.sh install-runtime "$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" \
+            "$RUNNER_TEMP/zen5-installed" "$directory/head" "$directory/runtime"
+          cp -a -- "$directory/runtime/evidence" "$RUNNER_TEMP/bench-install-evidence"
+          trap - EXIT
+      - name: Retain the native preparation receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bench-preparation-${{ needs.resolve.outputs.key }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bench-install-evidence/
+          if-no-files-found: warn
+          retention-days: 90
+
+  native:
+    needs: [resolve, claim, install-zen5]
+    if: ${{ !cancelled() && needs.claim.outputs.admitted == 'true' && (needs.resolve.outputs.bundle == 'false' || needs.install-zen5.result == 'success') }}
     name: Requested block ${{ matrix.group }}
     runs-on:
       group: buster-9700x-service-dispatch
@@ -116,6 +203,9 @@ jobs:
           BENCH_GROUP: ${{ matrix.group }}
           BUSTER_HOST_ARCH: znver5
           BUSTER_DEBUG_INFO: '0'
+          BUSTER_REQUEST_BUNDLE: ${{ needs.resolve.outputs.bundle }}
+          BUSTER_REQUEST_RUNTIME: ${{ needs.install-zen5.outputs.runtime }}
+          BUSTER_REQUEST_RUNTIME_DIGEST: ${{ needs.install-zen5.outputs.runtime_digest }}
         run: |
           bash tools/ci/bench-run.sh "$RUNNER_TEMP/bench-native/request/request.tsv" \
             "$RUNNER_TEMP/bench-native/request/selection.txt" "$BENCH_GROUP" "$RUNNER_TEMP/bench-output"

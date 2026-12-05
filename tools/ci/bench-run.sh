@@ -117,14 +117,16 @@ if [ "$inside" = false ]; then
     if [ ! -f "$output/metrics.json" ]; then printf '[]\n' > "$output/metrics.json"; fi
     jq -n --arg key "$key" --arg group "$block" --arg head "$head" --arg head_tree "$head_tree" --arg base "$base" --arg base_tree "$base_tree" \
         --arg controller "$controller" --arg control_tree "$control_tree" --arg recipe "$recipe" --arg corpus "$corpus" --arg selection "$selection" \
-        --arg mode "$mode" --arg status "$result" --argjson exit_status "$status" --argjson pr "$pr" --slurpfile metrics "$output/metrics.json" \
+        --arg mode "$mode" --arg status "$result" --arg bundle "${BUSTER_REQUEST_RUNTIME_DIGEST:-}" \
+        --argjson exit_status "$status" --argjson pr "$pr" --slurpfile metrics "$output/metrics.json" \
         '{version:1,key:$key,pr:$pr,group:$group,head:$head,head_tree:$head_tree,base:$base,base_tree:$base_tree,controller:$controller,control_tree:$control_tree,
           recipe:$recipe,corpus:$corpus,selection:$selection,mode:$mode,status:$status,exit_status:$exit_status,metrics:$metrics[0],
           qualification:(if $status == "complete" then "bounded native smoke passed for both binaries" else "incomplete; no performance qualification" end),
-          limitations:["Preparation repeats per block until immutable prepared bundles are qualified (#2035)",
+          bundle_runtime_sha256:$bundle,
+          limitations:((if $bundle == "" then ["Host preparation repeats per block for this request"] else [] end) + [
             "Interrupted blocks are incomplete; no resumable transport is claimed (#2036)",
             "The shared lock excludes cooperating jobs only; process snapshots cannot rule out transient interference",
-            "An informational measurement does not replace hosted correctness or certify a regression budget"]}' > "$output/record.json"
+            "An informational measurement does not replace hosted correctness or certify a regression budget"])}' > "$output/record.json"
     (cd "$output" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
     rm -rf -- "$work"
     cat "$output/record.json"
@@ -180,23 +182,39 @@ for commit in "$head" "$base"; do
 done
 [ "$(git -C "$control" rev-parse "$head^{tree}")" = "$head_tree" ]
 [ "$(git -C "$control" rev-parse "$base^{tree}")" = "$base_tree" ]
-git -C "$control" worktree add --detach "$work/head" "$head"
 git -C "$control" worktree add --detach "$work/recipe" "$controller"
 common="$work/recipe"
 export GITHUB_ENV="$work/build.env"
 : > "$GITHUB_ENV"
 checker=false
 if [ "$mode" = compare ] && grep -Fx checker "$output/groups.txt" > /dev/null; then checker=true; fi
-export AB_CHECKER="$checker" AB_TIER1=true AB_BASE_SHA="$base" PAIRED_BASE="$base" GITHUB_EVENT_NAME=workflow_dispatch
-bash "$control/tools/ci/build-benchmarks.sh" --source-root "$work/head"
-while IFS='=' read -r name value; do
-    case "$name" in BUSTER_COMPILER|BUSTER_PPF_PRAGMA_ORACLE|BUSTER_BENCHMARK_BUILDS|BUSTER_CHECKER_PLACEMENTS) export "$name=$value" ;; *) exit 2 ;; esac
-done < "$GITHUB_ENV"
-builds=${BUSTER_BENCHMARK_BUILDS:?}
-printf '%s\n' "$builds" > "$work/build-directory"
-head_binary=$(realpath -- "$work/head/build/compiler")
+head_root="$work/head"
+if [ "${BUSTER_REQUEST_BUNDLE:-false}" = true ]; then
+    builds=${BUSTER_REQUEST_RUNTIME:?}
+    bash "$control/tools/ci/zen5-bundle.sh" verify-runtime "$builds" "${BUSTER_REQUEST_RUNTIME_DIGEST:?}"
+    head_root="$(dirname -- "$builds")/head"
+    [ "$(git -C "$head_root" rev-parse HEAD 'HEAD^{tree}')" = "$head"$'\n'"$head_tree" ]
+    [ "$(git -C "$builds/base" rev-parse HEAD 'HEAD^{tree}')" = "$base"$'\n'"$base_tree" ]
+    git -C "$head_root" diff --quiet HEAD --
+    git -C "$builds/base" diff --quiet HEAD --
+    export BUSTER_BENCHMARK_BUILDS="$builds" BUSTER_PPF_PRAGMA_ORACLE="$builds/preprocessor-pragma-oracle"
+    export BUSTER_BUNDLE_RUNTIME_DIGEST=$BUSTER_REQUEST_RUNTIME_DIGEST
+    BUSTER_CHECKER_PLACEMENTS=$(awk -F '\t' '$1 == "placements" {print $2}' "$builds/evidence/identity.tsv")
+    export BUSTER_CHECKER_PLACEMENTS
+else
+    git -C "$control" worktree add --detach "$head_root" "$head"
+    export AB_CHECKER="$checker" AB_TIER1=true AB_BASE_SHA="$base" PAIRED_BASE="$base" GITHUB_EVENT_NAME=workflow_dispatch
+    bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root"
+    while IFS='=' read -r name value; do
+        case "$name" in BUSTER_COMPILER|BUSTER_PPF_PRAGMA_ORACLE|BUSTER_BENCHMARK_BUILDS|BUSTER_CHECKER_PLACEMENTS) export "$name=$value" ;; *) exit 2 ;; esac
+    done < "$GITHUB_ENV"
+    builds=${BUSTER_BENCHMARK_BUILDS:?}
+    printf '%s\n' "$builds" > "$work/build-directory"
+fi
+export PAIRED_BASE="$base" GITHUB_EVENT_NAME=workflow_dispatch
+head_binary=$(realpath -- "$head_root/build/compiler")
 base_binary=$(realpath -- "$builds/base/build/compiler")
-[[ "$head_binary" == "$work/head/"* && "$base_binary" == "$builds/base/"* ]]
+[[ "$head_binary" == "$head_root/"* && "$base_binary" == "$builds/base/"* ]]
 test -x "$head_binary"
 test -x "$base_binary"
 [ "$(git -C "$builds/base" rev-parse HEAD)" = "$base" ]
@@ -212,18 +230,23 @@ fi
 {
     printf 'head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\ncontroller\t%s\ncontrol_tree\t%s\n' "$head" "$head_tree" "$base" "$base_tree" "$controller" "$control_tree"
     printf 'head_binary\t%s\nbase_binary\t%s\n' "$(hash < "$head_binary")" "$(hash < "$base_binary")"
-    printf 'head_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$work/head" config-id "$head")"
-    printf 'base_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$work/head" config-id "$base")"
+    printf 'head_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root" config-id "$head")"
+    printf 'base_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root" config-id "$base")"
     printf 'collector\t%s\nrecipe\t%s\ncorpus\t%s\n' "$base" "$recipe" "$corpus"
 } > "$output/receipts.tsv"
 
-export BUSTER_CORPUS="$work/corpus"
-bash "$control/tools/ci/fetch-corpus.sh" "$BUSTER_CORPUS"
-bash "$control/tools/ci/tree-manifest.sh" write "$BUSTER_CORPUS"
 mkdir -p "$common/build"
-bash "$control/tools/ci/fetch-c-testsuite.sh" "$common/build/c-testsuite"
-bash "$control/tools/ci/fetch-sqlite.sh" "$common/build/sqlite"
-cp "$work/head/build/predefines.h" "$common/build/predefines.h"
+if [ "${BUSTER_REQUEST_BUNDLE:-false}" = true ]; then
+    export BUSTER_CORPUS="$builds/corpus" BUSTER_MEASUREMENT_CORPUS="$builds/corpus"
+    cp -a -- "$head_root/build/c-testsuite" "$head_root/build/sqlite" "$head_root/build/raddebugger" "$common/build/"
+else
+    export BUSTER_CORPUS="$work/corpus"
+    bash "$control/tools/ci/fetch-corpus.sh" "$BUSTER_CORPUS"
+    bash "$control/tools/ci/tree-manifest.sh" write "$BUSTER_CORPUS"
+    bash "$control/tools/ci/fetch-c-testsuite.sh" "$common/build/c-testsuite"
+    bash "$control/tools/ci/fetch-sqlite.sh" "$common/build/sqlite"
+fi
+cp "$head_root/build/predefines.h" "$common/build/predefines.h"
 for side in head base; do
     binary=$head_binary
     if [ "$side" = base ]; then binary=$base_binary; fi
@@ -282,7 +305,7 @@ if [ -f "$BENCH_PLAN_DIR/program-quality-block.txt" ] && [ "$(cat "$BENCH_PLAN_D
     # only the remaining budget after legacy measurements and before cleanup.
     remaining=$(( (1080 - (SECONDS - program_quality_started) - 45) * 1000 ))
     if [ "$remaining" -lt 0 ]; then remaining=0; fi
-    PROGRAM_QUALITY_BASE="$base" GITHUB_SHA="$head" PROGRAM_QUALITY_HEAD_ROOT="$work/head" \
+    PROGRAM_QUALITY_BASE="$base" GITHUB_SHA="$head" PROGRAM_QUALITY_HEAD_ROOT="$head_root" \
         PROGRAM_QUALITY_HOST="$(hash < "$output/host.txt")" PROGRAM_QUALITY_REMAINING_MS="$remaining" \
         PROGRAM_QUALITY_OUTPUT="$output/program-quality" PROGRAM_QUALITY_PROFILE=targeted \
         "$work/bench-run-observe" "$output/program-quality-strays.txt" -- bash "$control/tools/ci/program-quality.sh" capture \
@@ -290,7 +313,7 @@ if [ -f "$BENCH_PLAN_DIR/program-quality-block.txt" ] && [ "$(cat "$BENCH_PLAN_D
 fi
 
 if [ "$checker" = true ]; then
-    export BUSTER_PAIRED_CONTROL_ROOT="$control" BUSTER_PAIRED_HEAD_ROOT="$work/head" BUSTER_PAIRED_COLLECTOR="$base_binary" BUSTER_PAIRED_COLLECTOR_REVISION="$base"
+    export BUSTER_PAIRED_CONTROL_ROOT="$control" BUSTER_PAIRED_HEAD_ROOT="$head_root" BUSTER_PAIRED_COLLECTOR="$base_binary" BUSTER_PAIRED_COLLECTOR_REVISION="$base"
     export BUSTER_PAIRED_OUTPUT="$output/paired-checker" PAIRED_HOST="$(hash < "$output/host.txt")" GITHUB_SHA="$head"
     (
         cd "$common"
@@ -302,7 +325,11 @@ if [ "$checker" = true ]; then
     "$work/paired" report "$control/tools/performance/plans/checker-sqlite.json" "$output/paired-checker/manifest.bmf.json" \
         > "$output/paired-verdict.json" || test -s "$output/paired-verdict.json"
 fi
-bash "$control/tools/ci/tree-manifest.sh" check "$BUSTER_CORPUS"
+if [ "${BUSTER_REQUEST_BUNDLE:-false}" = true ]; then
+    bash "$control/tools/ci/zen5-bundle.sh" verify-runtime "$builds" "$BUSTER_REQUEST_RUNTIME_DIGEST"
+else
+    bash "$control/tools/ci/tree-manifest.sh" check "$BUSTER_CORPUS"
+fi
 test "$(awk -F '\t' '$1 == "head_binary" {print $2}' "$output/receipts.tsv")" = "$(hash < "$head_binary")"
 test "$(awk -F '\t' '$1 == "base_binary" {print $2}' "$output/receipts.tsv")" = "$(hash < "$base_binary")"
 test -z "$(git -C "$common" status --porcelain --untracked-files=no)"

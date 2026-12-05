@@ -691,20 +691,28 @@ workflow_job()
 }
 workflow_policy()
 {
-    local directory=$1 native probe request triggers report
+    local directory=$1 native install prepare probe request triggers report
     native=$(workflow_job "$directory/bench-run.yml" native)
+    install=$(workflow_job "$directory/bench-run.yml" install-zen5)
+    prepare=$(workflow_job "$directory/bench-run.yml" prepare-zen5)
     probe=$(workflow_job "$directory/bench-request.yml" probe)
     request=$(workflow_job "$directory/bench-request.yml" request)
     report=$(workflow_job "$directory/bench-report.yml" report)
     [[ -n "$native" && -n "$probe" && -n "$request" && -n "$report" ]] || return 1
-    [[ "$native" == *'if: needs.claim.outputs.admitted == '\''true'\'''* ]] || return 1
-    [[ "$native" == *'needs: [resolve, claim]'* ]] || return 1
+    [[ "$native" == *"needs.claim.outputs.admitted == 'true'"* ]] || return 1
+    [[ "$native" == *'needs: [resolve, claim, install-zen5]'* ]] || return 1
+    [[ "$native" == *"(needs.resolve.outputs.bundle == 'false' || needs.install-zen5.result == 'success')"* ]] || return 1
+    [[ "$prepare" == *"if: needs.claim.outputs.admitted == 'true' && needs.resolve.outputs.bundle == 'true'"* ]] || return 1
+    [[ "$prepare" == *'uses: ./.github/workflows/prepare-zen5-bundle.yml'* ]] || return 1
+    [[ "$install" == *"if: needs.prepare-zen5.result == 'success'"* ]] || return 1
+    [[ "$install" == *'ref: ${{ needs.resolve.outputs.controller }}'* && "$install" == *'persist-credentials: false'* ]] || return 1
+    [[ "$install" == *'run: bash tools/ci/bench-request.sh preflight '* ]] || return 1
     [[ "$native" == *'group: buster-9700x-service-dispatch'* ]] || return 1
     [[ "$native" == *'max-parallel: 1'* ]] || return 1
     [[ "$native" == *'ref: ${{ needs.resolve.outputs.controller }}'* ]] || return 1
     [[ "$native" == *'persist-credentials: false'* ]] || return 1
     [[ "$native" == *'run: bash tools/ci/bench-request.sh preflight '* ]] || return 1
-    if grep -E ':[[:space:]]*write([[:space:]]|$)|secrets\.|persist-credentials: true' <<< "$native" > /dev/null; then return 1; fi
+    if grep -E ':[[:space:]]*write([[:space:]]|$)|secrets\.|persist-credentials: true' <<< "$native$install$prepare" > /dev/null; then return 1; fi
     [[ "$probe" != *'concurrency:'* ]] || return 1
     [[ "$request" == *'needs: probe'* && "$request" == *'if: needs.probe.outputs.eligible == '\''true'\'''* ]] || return 1
     [[ "$probe" == *'revision_pin: ${{ steps.probe.outputs.revision_pin }}'* ]] || return 1
@@ -733,7 +741,9 @@ workflow_mutant()
 workflow_mutant native-writer bench-run.yml '/^  native:/,$s/pull-requests: read/pull-requests: write/'
 workflow_mutant persisted-token bench-run.yml '/^  native:/,$s/persist-credentials: false/persist-credentials: true/'
 workflow_mutant no-preflight bench-run.yml 's@run: bash tools/ci/bench-request.sh preflight .*@run: true@'
-workflow_mutant bypass-claim bench-run.yml "s/if: needs.claim.outputs.admitted == 'true'/if: true/"
+workflow_mutant bypass-claim bench-run.yml "/^  native:/,\$s/needs.claim.outputs.admitted == 'true'/true/"
+workflow_mutant bypass-install bench-run.yml "/^  native:/,\$s/needs.install-zen5.result == 'success'/true/"
+workflow_mutant install-without-producer bench-run.yml "s/if: needs.prepare-zen5.result == 'success'/if: true/"
 workflow_mutant candidate-control bench-run.yml '/^  native:/,$s/needs.resolve.outputs.controller/github.event.pull_request.head.sha/'
 workflow_mutant automatic-hardware bench-run.yml '/^on:$/a\  pull_request: {}'
 workflow_mutant bypass-probe bench-request.yml "s/if: needs.probe.outputs.eligible == 'true'/if: true/"

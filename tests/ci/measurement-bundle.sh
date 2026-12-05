@@ -336,8 +336,21 @@ reject 'another run' env GITHUB_RUN_ID=43 bash "$root/tools/ci/zen5-bundle.sh" i
 reject 'another attempt' env BUSTER_BUNDLE_ATTEMPT=2 bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 reject 'another head' env GITHUB_SHA="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 reject 'another base' env BUSTER_BUNDLE_BASE="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
+reject 'another placement selection' env BUSTER_BUNDLE_CHECKER=true bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
+accept 'requested source can differ from workflow source' env GITHUB_SHA="$base" BUSTER_BUNDLE_HEAD="$head" \
+    BUSTER_BUNDLE_CHECKER=false bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/requested"
 test ! -e "$work/refused" || fail 'failed consumer installed a tree'
 pass
+
+mkdir "$work/runtime"
+printf 'verified and baked compiler\n' > "$work/runtime/compiler"
+sha256sum "$work/runtime/compiler" > "$work/runtime/runtime.sha256"
+runtime_digest=$(sha256sum < "$work/runtime/runtime.sha256" | cut -c 1-64)
+accept 'sealed installed runtime' bash "$root/tools/ci/zen5-bundle.sh" verify-runtime "$work/runtime" "$runtime_digest"
+printf 'changed compiler\n' > "$work/runtime/compiler"
+reject 'changed installed executable' bash "$root/tools/ci/zen5-bundle.sh" verify-runtime "$work/runtime" "$runtime_digest"
+sha256sum "$work/runtime/compiler" > "$work/runtime/runtime.sha256"
+reject 'replacement runtime manifest' bash "$root/tools/ci/zen5-bundle.sh" verify-runtime "$work/runtime" "$runtime_digest"
 # The GitHub ZIP transport must assemble multiple ranges in byte order and
 # publish only the two expected entries, without extracting names from the ZIP.
 mkdir "$work/transport-bin" "$work/transport-source"

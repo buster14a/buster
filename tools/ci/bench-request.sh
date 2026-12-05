@@ -552,6 +552,23 @@ admit()
         summary "$work/unmeasured.md"
     else
         output admitted true
+        local head base checker=false bundle=false
+        head=$(kv "$request" head)
+        base=$(kv "$request" base)
+        if [ "$(kv "$request" mode)" = compare ] && grep -q $'\tchecker$' "$work/plan/blocks.tsv"; then checker=true; fi
+        if [ "${BUSTER_ZEN5_BUNDLES:-}" = on ]; then
+            # Keep older reviewed revisions measurable using their supported build contract.
+            fetch_commit "$head"
+            fetch_commit "$base"
+            if git -C "$root" show "$head:build.sh" | grep BUSTER_SYSROOT > /dev/null &&
+               git -C "$root" show "$base:build.sh" | grep BUSTER_SYSROOT > /dev/null; then
+                bundle=true
+            fi
+        fi
+        output head "$head"
+        output base "$base"
+        output checker "$checker"
+        output bundle "$bundle"
     fi
 }
 
