@@ -1250,6 +1250,53 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a NaN builtin without a valid payload argument",
     },
     {
+        // (#4209: clang folds a literal alone, and calls nan with another pointer.)
+        .name = "__builtin_nan of a pointer that isn't a string literal",
+        .source = "double f(const char* s) { return __builtin_nan(s); }\n",
+        .reason = "a NaN builtin whose payload isn't a string literal: a call at run time",
+    },
+    {
+        .name = "__builtin_nanf of a string literal plus an offset",
+        .source = "float f(void) { return __builtin_nanf(\"0x42\" + 1); }\n",
+        .reason = "a NaN builtin whose payload isn't a string literal: a call at run time",
+    },
+    {
+        .name = "__builtin_nan of a null pointer constant",
+        .source = "double f(void) { return __builtin_nan(0); }\n",
+        .reason = "a NaN builtin without a valid payload argument",
+    },
+    {
+        .name = "__builtin_nan of a prefix without digits",
+        .source = "double f(void) { return __builtin_nan(\"0x\"); }\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        .name = "__builtin_nanl of an octal payload with a digit past 7",
+        .source = "long double f(void) { return __builtin_nanl(\"08\"); }\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        .name = "__builtin_nanf of a payload with a capital octal prefix",
+        .source = "float f(void) { return __builtin_nanf(\"0O17\"); }\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        .name = "__builtin_nan of a payload with a NUL in it",
+        .source = "double f(void) { return __builtin_nan(\"4\\0\"); }\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        .name = "__builtin_nan of a payload that isn't a number, in a static initializer",
+        .source = "double value = __builtin_nan(\"1.5\");\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        // (#4208: the full pipeline converts a 128-bit integer to a float with one rounding.)
+        .name = "an __int128 constant converted to float",
+        .source = "float f(void) { return (float)(__int128)0x4000004000000001LL; }\n",
+        .reason = "a conversion of a 128-bit integer the path doesn't make",
+    },
+    {
         .name = "__builtin_infl given an argument",
         .source = "long double f(void) { return __builtin_infl(1); }\n",
         .reason = "an infinity builtin's argument count",

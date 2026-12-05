@@ -1684,8 +1684,13 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
         }
         else if (to_float)
         {
-            const double value = from == TAPE_CLASS_U64 || from == TAPE_CLASS_PTR ? (double)(uint64_t)v->imm : (double)v->imm;
-            v->imm = tape_double_imm(to == TAPE_CLASS_F32 ? (double)(float)value : value);
+            // One rounding to the target type, as cvtsi2ss and cvtusi2ss make it: a float through a double would round
+            // twice, and an integer between two floats, past 53 bits, could fall on the double that is their midpoint
+            // (#4208).
+            const bool from_unsigned = from == TAPE_CLASS_U64 || from == TAPE_CLASS_PTR;
+            const double as_double = from_unsigned ? (double)(uint64_t)v->imm : (double)v->imm;
+            const float as_float = from_unsigned ? (float)(uint64_t)v->imm : (float)v->imm;
+            v->imm = tape_double_imm(to == TAPE_CLASS_F32 ? (double)as_float : as_double);
         }
         else
         {

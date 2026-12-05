@@ -512,15 +512,13 @@
     {
         .name = "builtin floating constants and hints with valid arguments",
         .argument = 21,
-        .expected = INT64_C(56),
+        .expected = INT64_C(55),
         .source =
           "static double infinity = __builtin_inf();\n"
           "static float quiet_nan = __builtin_nanf(\"\");\n"
-          "static int from_pointer(const char* s) { return __builtin_isnan(__builtin_nan(s)); }\n"
           "long run(long x)\n"
           "{\n"
           "    int values[2] = { 1, 2 };\n"
-          "    char empty[1] = { 0 };\n"
           "    __builtin_prefetch(values, 0, 3);\n"
           "    __builtin_prefetch(0);\n"
           "    __sync_synchronize();\n"
@@ -528,7 +526,98 @@
           "    return __builtin_clz((unsigned int)x) + __builtin_popcount((unsigned int)x)\n"
           "         + (__builtin_bswap32((unsigned int)x) >> 24)\n"
           "         + (infinity > 1e100) + __builtin_isnan(quiet_nan)\n"
-          "         + __builtin_isnan(__builtin_nan(\"\")) + __builtin_isnan(__builtin_nanl(\"\")) + from_pointer(empty);\n"
+          "         + __builtin_isnan(__builtin_nan(\"\")) + __builtin_isnan(__builtin_nanl(\"\"));\n"
+          "}\n",
+    },
+    {
+        .name = "integers converted to float with one rounding (#4208): constants just above, at and below the midpoints between floats, signed and unsigned, static initializers and the same values at run time",
+        .argument = 3,
+        .expected = INT64_C(40746),
+        .source =
+          "static float folded = 0x4000004000000001LL;\n"
+          "static float folded_unsigned = 0x8000008000000001ULL;\n"
+          "static int above(long n)\n"
+          "{\n"
+          "    return (float)n > 0x1p62f;\n"
+          "}\n"
+          "static int above_unsigned(unsigned long n)\n"
+          "{\n"
+          "    return (float)n > 0x1p63f;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = (float)0x4000004000000001LL > 0x1p62f;\n"
+          "    r = r * 2 + ((float)0x4000004000000000LL > 0x1p62f);\n"
+          "    r = r * 2 + ((float)0x4000003fffffffffLL > 0x1p62f);\n"
+          "    r = r * 2 + ((float)0x400000c000000000LL == 0x1.000004p62f);\n"
+          "    r = r * 2 + ((float)0x400000bfffffffffLL == 0x1.000002p62f);\n"
+          "    r = r * 2 + ((float)-0x4000004000000001LL < -0x1p62f);\n"
+          "    r = r * 2 + ((float)0x8000008000000001ULL > 0x1p63f);\n"
+          "    r = r * 2 + ((float)0x8000008000000000ULL > 0x1p63f);\n"
+          "    r = r * 2 + ((float)0xffffff7fffffffffULL == 0x1.fffffep63f);\n"
+          "    r = r * 2 + ((float)0xffffff8000000000ULL == 0x1p64f);\n"
+          "    r = r * 2 + (folded > 0x1p62f) + (folded_unsigned > 0x1p63f) * 2;\n"
+          "    r = r * 4 + above(0x4000004000000000L + x) + above(0x4000004000000000L - x) * 2;\n"
+          "    r = r * 4 + above_unsigned(0x8000008000000000UL + (unsigned long)x) + above_unsigned(0x8000008000000000UL - (unsigned long)x) * 2;\n"
+          "    r = r * 2 + ((double)0x4000004000000001LL > 0x1.000004p62);\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "NaN builtins' payload strings as clang reads them (#4209): decimal, octal, binary and hexadecimal, masked below the quiet bit, of a float, a double and a long double",
+        .argument = 3,
+        .expected = INT64_C(7100076349459057471),
+        .source =
+          "static double folded = __builtin_nan(\"0x42\");\n"
+          "static float folded_float = __builtin_nanf(\"010\");\n"
+          "static long double folded_long = __builtin_nanl(\"0b101\");\n"
+          "static unsigned long dbits(double d)\n"
+          "{\n"
+          "    union { double d; unsigned long u; } v;\n"
+          "    v.d = d;\n"
+          "    return v.u;\n"
+          "}\n"
+          "static unsigned long fbits(float f)\n"
+          "{\n"
+          "    union { float f; unsigned int u; } v;\n"
+          "    v.f = f;\n"
+          "    return v.u;\n"
+          "}\n"
+          "static unsigned long lbits(long double l)\n"
+          "{\n"
+          "    union { long double l; unsigned long u[2]; } v;\n"
+          "    v.u[1] = 0;\n"
+          "    v.l = l;\n"
+          "    return v.u[0] ^ ((v.u[1] & 0xffff) << 3);\n"
+          "}\n"
+          "static unsigned long mix(unsigned long h, unsigned long bits)\n"
+          "{\n"
+          "    return (h ^ bits) * 0x100000001b3UL;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    union { double x; unsigned long bits; } u = { __builtin_nan(\"0x42\") };\n"
+          "    unsigned long h = u.bits & 255;\n"
+          "    h = mix(h, dbits(folded)) + mix(h, fbits(folded_float)) + mix(h, lbits(folded_long));\n"
+          "    h = mix(h, dbits(__builtin_nan(\"\")));\n"
+          "    h = mix(h, dbits(__builtin_nan(\"0X7fFfF\")));\n"
+          "    h = mix(h, dbits(__builtin_nan(\"0B11\")));\n"
+          "    h = mix(h, dbits(__builtin_nan(\"0o17\")));\n"
+          "    h = mix(h, dbits(__builtin_nan(\"00\")));\n"
+          "    h = mix(h, dbits(__builtin_nan(\"0\")));\n"
+          "    h = mix(h, dbits(__builtin_nan(\"123456789\")));\n"
+          "    h = mix(h, dbits(__builtin_nan(\"0xffffffffffffffffffff\")));\n"
+          "    h = mix(h, dbits(__builtin_nan(\"0x\" \"8000000000042\")));\n"
+          "    h = mix(h, fbits(__builtin_nanf(\"0x42\")));\n"
+          "    h = mix(h, fbits(__builtin_nanf(\"0xffffffff\")));\n"
+          "    h = mix(h, fbits(__builtin_nanf(\"4194305\")));\n"
+          "    h = mix(h, lbits(__builtin_nanl(\"0x42\")));\n"
+          "    h = mix(h, lbits(__builtin_nanl(\"0xffffffffffffffff\")));\n"
+          "    h = mix(h, lbits(__builtin_nanl(\"\")));\n"
+          "    h = mix(h, dbits((double)__builtin_nanf(\"0x42\")));\n"
+          "    h = mix(h, fbits((float)__builtin_nan(\"0x4000000000\")));\n"
+          "    h = mix(h, dbits(x > 0 ? __builtin_nan(\"7\") : 1.0));\n"
+          "    return (long)(h >> 1) + (long)(u.bits & 255) * 0;\n"
           "}\n",
     },
     {
