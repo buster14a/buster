@@ -4,6 +4,17 @@
 // Original #2332 case 3. Each malformed list must retain the independent error after it.
 // Select a case at runtime through the real driver's -D option; this program is never included by a unity unit.
 
+#if BUSTER_CASE == 48
+int section_value __attribute__((section(L"wide" +)));
+int* pointer_after = 1;
+#elif BUSTER_CASE == 49
+int section_value __attribute__((section("a\x" +)));
+int* pointer_after = 1;
+#elif BUSTER_CASE == 50
+int section_value __attribute__((section("a\0" +)));
+int* pointer_after = 1;
+#endif
+
 int attribute_recovery(int value, int* pointer)
 {
 #if BUSTER_CASE == 0

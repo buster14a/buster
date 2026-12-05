@@ -42,7 +42,8 @@ static bool check_input_library_enabled(const BuiltinIntrinsicInfo* info, const 
 // The only newly scanned list is the explicitly supplied disabling names, on a missing library name alone. Ordinary
 // operands reuse the intrinsic adapter's deduplicated name cache. Source-order binding itself cannot be reordered.
 // Always inlined (#880), as profile-guided builds do; hot caller: check_input_resolve_range.
-static inline __attribute__((always_inline)) void check_input_implicit_function_known(CheckInputReader* reader, uint32_t token, const BuiltinIntrinsicInfo* known)
+static inline __attribute__((always_inline)) void check_input_implicit_function_known(CheckInputReader* reader, uint32_t token, const BuiltinIntrinsicInfo* known,
+                                                                                      bool balanced_call)
 {
     const Parser* parser = reader->parser;
     const uint32_t name = parser->tokens.names[token];
@@ -61,7 +62,7 @@ static inline __attribute__((always_inline)) void check_input_implicit_function_
                                   check_input_file_type(reader, "FILE") == 0;
         const bool unknown = explicit_builtin && (missing_file || info == NULL || !check_input_builtin_language(info, &reader->pp->options));
         const bool ordinary = ((!explicit_builtin && info == NULL) || library_name || unknown) && parser->language.standard < 2023 &&
-                              check_input_intrinsic_call_shape(parser, token);
+                              (balanced_call || check_input_intrinsic_call_shape(parser, token));
         check_input_lane_refuse(reader, reader->lane && (eligible || ordinary), "an implicit function declaration needs source-order linkage");
         if (!reader->lane && (eligible || ordinary))
         {
@@ -192,5 +193,5 @@ static inline __attribute__((always_inline)) void check_input_implicit_function_
 
 static inline __attribute__((always_inline)) void check_input_implicit_function(CheckInputReader* reader, uint32_t token)
 {
-    check_input_implicit_function_known(reader, token, NULL);
+    check_input_implicit_function_known(reader, token, NULL, false);
 }

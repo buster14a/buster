@@ -2178,8 +2178,8 @@ static uint32_t parse_scalar_first_gnu_attribute(const ParseScalar* parser, uint
 // `(`) is an annotation token no declarator starts with. A name of no ordinary binding and no `(` after it that a tag in scope has
 // is clang's "must use 'struct' tag to refer to type 'x'" (its isTagTypeWithMissingTag), the tag's keyword named. Any
 // other name of no binding of the parse is an implicit int's declarator, unless a file-scope declaration before the
-// tokens names it (ParseScalarResult.undecided). Returns the error's message, or PARSE_MESSAGE_NONE. Clang's typo
-// correction and builtins' names without a call aren't modelled.
+// tokens names it (ParseScalarResult.undecided). The driver's recovery probes typo corrections. Returns the error's
+// message, or PARSE_MESSAGE_NONE.
 static uint8_t parse_scalar_attribute_name(ParseScalar* parser, uint32_t i)
 {
     const uint32_t name = parser->names[i];
@@ -2188,7 +2188,18 @@ static uint8_t parse_scalar_attribute_name(ParseScalar* parser, uint32_t i)
     const bool bound = meaning != PARSE_MEANING_ORDINARY && meaning != PARSE_MEANING_TYPEDEF;
     // C23 has no implicit function declarations: a `(` decides nothing there.
     const bool implicit = parser->kinds[i + 1] == PARSE_KIND_L_PAREN && parser->language.standard < 2023;
-    const uint8_t result = bound || implicit ? PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN :
+    bool builtin = parser->kinds[i] == PARSE_KIND_TYPE_ARGUMENT;
+    if (!builtin && !bound && !implicit && parser->table != NULL)
+    {
+        const uint8_t* spelling = intern_bytes(parser->table, name);
+        const uint32_t length = intern_length(parser->table, name);
+        if (length > 2 && spelling[0] == '_' && spelling[1] == '_')
+        {
+            const PPOptions options = { .language = parser->language };
+            builtin = pp_implemented_builtin_query(&options, spelling, length) != 0;
+        }
+    }
+    const uint8_t result = bound || implicit || builtin ? PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN :
                            tag == BUSTER_PARSE_TAG_STRUCT ? PARSE_MESSAGE_MUST_USE_STRUCT_TAG :
                            tag == BUSTER_PARSE_TAG_UNION ? PARSE_MESSAGE_MUST_USE_UNION_TAG :
                            tag == BUSTER_PARSE_TAG_ENUM ? PARSE_MESSAGE_MUST_USE_ENUM_TAG : PARSE_MESSAGE_NONE;
@@ -2343,7 +2354,8 @@ static void parse_scalar_block_attribute_end(ParseScalar* parser, uint32_t i, Pa
     attributes = spelling.valid && spelling.named ? spelling.statements && (spelling.kept || (!unbound && !spelling.dropped)) : attributes;
     // A name after GNU attributes that start a declaration, which clang looks up first (parse_scalar_attribute_name).
     const bool dropped = spelling.valid && spelling.named && !spelling.kept && unbound && !implicit_call;
-    const uint8_t named = !head && !attributes && !statement && !dropped && gnu && kind == PARSE_KIND_IDENTIFIER && !parse_scalar_is_typedef_name(parser, i) ?
+    const bool name = (kind == PARSE_KIND_IDENTIFIER && !parse_scalar_is_typedef_name(parser, i)) || kind == PARSE_KIND_TYPE_ARGUMENT;
+    const uint8_t named = !head && !attributes && !statement && !dropped && gnu && name ?
                               parse_scalar_attribute_name(parser, i) : PARSE_MESSAGE_NONE;
     // A mixed prefix's failed declaration must retain earlier argument errors and later block items. A bound name
     // cannot be its declarator; retain its expression tree for the checker to diagnose and discard at the semicolon.
@@ -4121,9 +4133,9 @@ static bool parse_scalar_attribute_identifier_tail(const ParseScalar* parser, ui
 
 // An unevaluated string argument ends after its last adjacent literal. A token other than a delimiter
 // starts the same GNU attribute-list recovery as a token after an identifier argument.
-static bool parse_scalar_attribute_string_tail(const ParseScalar* parser, uint32_t i, const ParseFrame* frame)
+static uint32_t parse_scalar_attribute_string_begin(const ParseScalar* parser, uint32_t i, const ParseFrame* frame)
 {
-    bool result = false;
+    uint32_t result = BUSTER_PARSE_NONE;
     if (parse_scalar_gnu_attribute_group(parser, frame))
     {
         uint32_t first = i - 1;
@@ -4139,7 +4151,7 @@ static bool parse_scalar_attribute_string_tail(const ParseScalar* parser, uint32
             {
                 index += parser->roles[t] == PARSE_ROLE_SEPARATOR && parser->depths[t] == parser->frame_count - 1;
             }
-            result = row != NULL && index < 32 && ((row->strings >> index) & 1u) != 0;
+            result = row != NULL && index < 32 && ((row->strings >> index) & 1u) != 0 ? first : BUSTER_PARSE_NONE;
         }
     }
     return result;
@@ -4207,7 +4219,7 @@ static void parse_scalar_operator(ParseScalar* parser, uint32_t i, ParseFrame* f
         parse_scalar_error(parser, i, PARSE_MESSAGE_EXPECTED_R_PAREN, BUSTER_PARSE_AFTER_PREVIOUS);
     }
     else if (group == PARSE_ROLE_OPEN_CALL && kind != PARSE_KIND_COMMA && kind != PARSE_KIND_R_PAREN && kind != PARSE_KIND_STRING &&
-             parser->kinds[(int64_t)i - 1] == PARSE_KIND_STRING && parse_scalar_attribute_string_tail(parser, i, frame))
+             parser->kinds[(int64_t)i - 1] == PARSE_KIND_STRING && parse_scalar_attribute_string_begin(parser, i, frame) != BUSTER_PARSE_NONE)
     {
         parse_scalar_error(parser, i, PARSE_MESSAGE_EXPECTED_R_PAREN, BUSTER_PARSE_AFTER_PREVIOUS);
     }
@@ -5551,8 +5563,7 @@ static void parse_scalar_resume_block_item(ParseScalar* parser)
     // Before C23, the driver's attributed-call repair classifies the callee and keeps its source metadata.
     const bool attributed_call = block && parser->language.standard < 2023 && parser->kinds[at + 1] == PARSE_KIND_L_PAREN;
     const bool bound_declarator = block && frame->mode == PARSE_MODE_BLOCK_ATTRIBUTE && parser->error_message == PARSE_MESSAGE_EXPECTED_IDENTIFIER_OR_PAREN &&
-                                  parser->kinds[at] == PARSE_KIND_IDENTIFIER && !attributed_call &&
-                                  parser->meanings[parser->names[at]] != PARSE_MEANING_ORDINARY;
+                                  (parser->kinds[at] == PARSE_KIND_IDENTIFIER || parser->kinds[at] == PARSE_KIND_TYPE_ARGUMENT) && !attributed_call;
     const bool attribute_declarator = begin == at && at != 0 && parser->roles[at - 1] == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER &&
                                       (bound_declarator || (declarator && parser->kinds[at - 1] == PARSE_KIND_R_SQUARE));
     const uint32_t prefix = extra || unknown || attribute_declarator ? parse_scalar_leading_list(parser, begin) : begin;
@@ -5814,6 +5825,72 @@ static uint32_t parse_scalar_missing_type_end(ParseScalar* parser, uint32_t firs
     return result;
 }
 
+// After a block item's GNU attribute prefix, repair a direct, typeless function declarator's parameter list.
+// Preserve the parsed parameters so the declarator can take the missing-type and name-classification paths.
+static uint32_t parse_scalar_resume_attributed_parameters(ParseScalar* parser, const ParseFrame* frame, bool* missing_type, uint32_t* expression)
+{
+    const uint32_t at = parser->error_token;
+    const bool parameter = parser->error_message == PARSE_MESSAGE_EXPECTED_PARAMETER;
+    const bool noted = frame != NULL && parser->error_note == frame->opener;
+    const bool closer = noted && parser->error_message == PARSE_MESSAGE_EXPECTED_R_PAREN;
+    const bool group = closer && frame->role == PARSE_ROLE_OPEN_GROUP && (frame->flags & BUSTER_PARSE_FRAME_DECLARATION) != 0;
+    const bool bound = noted && parser->error_message == PARSE_MESSAGE_EXPECTED_R_SQUARE && frame->role == PARSE_ROLE_OPEN_SUBSCRIPT &&
+                       frame->mode == PARSE_MODE_OPERATOR && (frame->flags & BUSTER_PARSE_FRAME_ARRAY_DECLARATOR) != 0;
+    const bool candidate = parser->language.standard >= 2023 && !parser->error_resumed && !parser->error_resume_colon &&
+                           at < parser->count && frame != NULL && (group || bound || ((parameter || closer) && frame->role == PARSE_ROLE_OPEN_FUNCTION));
+    const ParseFrame* function = candidate ? frame : parser->frames;
+    while (function > parser->frames && !parse_frame_is_block(function - 1))
+    {
+        function -= 1;
+    }
+    const bool direct = function > parser->frames && function->role == PARSE_ROLE_OPEN_FUNCTION && function[-1].typeless_name == function->opener;
+    const uint32_t name = direct ? function->opener - 1 : 0;
+    const uint32_t prefix = direct ? parse_scalar_typeless_attributes(parser, name) : name;
+    bool balanced = prefix < name;
+    uint32_t attribute = prefix;
+    while (balanced && attribute < name && parser->kinds[attribute] == PARSE_KIND_L_SQUARE)
+    {
+        attribute = parse_scalar_attribute_skip_group(parser, attribute, &balanced, false);
+    }
+    balanced &= attribute < name && parser->kinds[attribute] == PARSE_KIND_ATTRIBUTE;
+    const uint32_t end = balanced ? parse_scalar_attribute_skip_group(parser, frame->opener, &balanced, true) : 0;
+    const uint8_t kind = at < parser->count ? parser->kinds[at] : PARSE_KIND_END;
+    const bool empty_parameter = parameter && kind == PARSE_KIND_COMMA;
+    const ParseDiagnostic* previous = parser->diagnostic_count != 0 ? parser->diagnostics + parser->diagnostic_count - 1 : NULL;
+    const bool typeless = direct && closer && frame->role == PARSE_ROLE_OPEN_FUNCTION && previous != NULL &&
+                          previous->parameter_type && previous->message == PARSE_MESSAGE_TYPE_SPECIFIER_REQUIRED && previous->token == at;
+    uint32_t begin = at;
+    if (typeless)
+    {
+        // An unnamed parameter with no type leaves no parameter to retain. Find its own separating comma.
+        const uint32_t depth = (uint32_t)(frame - parser->frames);
+        while (begin > frame->opener + 1 && !(parser->roles[begin - 1] == PARSE_ROLE_SEPARATOR && parser->depths[begin - 1] == depth))
+        {
+            begin -= 1;
+        }
+    }
+    const bool trailing_comma = direct && ((parameter && !empty_parameter) || typeless) &&
+                                begin > frame->opener + 1 && parser->kinds[begin - 1] == PARSE_KIND_COMMA;
+    // An empty parenthesized declarator would still be ill-formed. Drop that group, keeping the type before it.
+    const bool empty_group = direct && group && at == frame->opener + 1;
+    begin = empty_group ? frame->opener : begin - trailing_comma;
+    const uint32_t resume = empty_parameter ? at + 1 : balanced ? end - !empty_group : 0;
+    const bool repaired = balanced && at < end && resume > begin;
+    if (repaired)
+    {
+        parser->error_resumed = true;
+        parser->error_resume_delete = true;
+        parser->error_resume_begin = begin;
+        parser->error_resume_end = resume;
+        // Keep the missing-type error as the repair's primary diagnostic at the original location.
+        parser->diagnostic_count -= typeless;
+        parser->errors -= typeless;
+        *missing_type = typeless;
+        *expression = bound ? frame->opener + 1 : 0;
+    }
+    return repaired ? name : 0;
+}
+
 // The first error of the current top-level declaration, stopped at token `stopped`: its diagnostic, then the rest of
 // the declaration skipped. Its tokens become ERROR leaves of the root, the parse goes on at file scope, and the names
 // it bound are unbound. Returns the declaration's last token. A file-scope declaration's missing `;` before a declaration
@@ -5831,6 +5908,9 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
                                 parser->error_message == PARSE_MESSAGE_EXPECTED_EXPRESSION && parse_frame_is_block(caller) &&
                                 caller->statement == PARSE_ITEM_EXPRESSION && (caller->flags & BUSTER_PARSE_FRAME_DECLARATION) == 0;
     const uint32_t at = parser->error_token;
+    bool missing_parameter_type = false;
+    uint32_t parameter_expression = 0;
+    const uint32_t parameter_declarator = parse_scalar_resume_attributed_parameters(parser, call, &missing_parameter_type, &parameter_expression);
     // A GNU attribute whose first expression starts with a type is dropped as a whole. Keep the
     // following attributes and declarator, and leave the original error at the rejected argument. So is one whose
     // expression argument stops where an operand is due (#1844, `cold(1+)`, `aligned(-)`, `cold(1,)`): clang's
@@ -5900,7 +5980,9 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     const bool after_declarator = specifier != NULL && specifier->role == PARSE_ROLE_OPEN_ATTRIBUTE;
     const bool member = outer != NULL && outer->role == PARSE_ROLE_OPEN_STRUCT;
     const bool block = outer != NULL && parse_frame_is_block(outer);
-    const bool string_tail = stray_balanced && parser->kinds[at - 1] == PARSE_KIND_STRING && parse_scalar_attribute_string_tail(parser, at, call);
+    const uint32_t string_first = stray_balanced && parser->kinds[at - 1] == PARSE_KIND_STRING ?
+                                  parse_scalar_attribute_string_begin(parser, at, call) : BUSTER_PARSE_NONE;
+    const bool string_tail = string_first != BUSTER_PARSE_NONE;
     const bool string_prefix = string_tail && !after_declarator;
     const ParseStatement* top = string_prefix && block ? parse_statement_top(parser) : NULL;
     const bool statement_prefix = top != NULL && top->state == PARSE_STATEMENT_WAITING && top->kind != PARSE_KIND_CASE;
@@ -5975,8 +6057,8 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
         parser->error_resume_colon = true;
         parser->error_note = call->opener;
     }
-    uint32_t publication = 0;
-    const uint32_t member_begin = parse_scalar_resume_member(parser, call, &publication);
+    uint32_t publication = parameter_expression != 0 ? parser->error_resume_end : 0;
+    const uint32_t member_begin = parameter_expression != 0 ? parameter_expression : parse_scalar_resume_member(parser, call, &publication);
     const uint32_t expression_begin = member_begin != 0 ? member_begin : parse_scalar_resume_expression_statement(parser, &publication);
     const bool enum_suffix = parse_scalar_resume_enum_suffix(parser, call != NULL ? call : parser->frames);
     const bool file_enum_suffix = enum_suffix && call == NULL;
@@ -5999,10 +6081,10 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
         parser->diagnostics[parser->diagnostic_count] = (ParseDiagnostic){
             .token = parser->error_token,
             .argument = parser->error_argument,
-            .message = parser->error_message,
+            .message = missing_parameter_type ? PARSE_MESSAGE_TYPE_SPECIFIER_REQUIRED : parser->error_message,
             .place = parser->error_place,
             .error = true,
-            .note = parser->error_note,
+            .note = missing_parameter_type ? BUSTER_PARSE_NONE : parser->error_note,
             .fixit_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS && (gnu_closer || rejected_macro_name),
             .resumed = parser->error_resumed,
             .resume_discarded_item = file_enum_suffix || member_enum_suffix,
@@ -6015,6 +6097,10 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .resume_follow = parser->error_resume_follow,
             .resume_attribute = parser->error_resume_attribute,
             .attribute_operand_end = attribute_operand_end,
+            .attribute_string_first = string_tail ? string_first : 0,
+            .attribute_string_close = string_tail ? stray_argument_end - 1 : 0,
+            .parameter_declarator = parameter_declarator,
+            .parameter_type = missing_parameter_type,
             .resume_statement = parser->error_resume_statement,
             .resume_colon = parser->error_resume_colon,
             .resume_terminate = stray_resumed && !drop_attribute && (implicit_end || semicolon == parser->count),
@@ -6034,6 +6120,25 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .place = BUSTER_PARSE_AFTER_PREVIOUS, .error = true, .consequent = true,
         };
         parser->errors += 1;
+    }
+    const bool missing_parameter = parameter_declarator != 0 && parser->error_message == PARSE_MESSAGE_EXPECTED_PARAMETER && parser->kinds[at] != PARSE_KIND_R_PAREN;
+    if ((missing_parameter || missing_parameter_type) && parser->diagnostic_count < parser->diagnostic_capacity)
+    {
+        const bool comma = missing_parameter && parser->kinds[at] == PARSE_KIND_COMMA;
+        if (!comma || (at == call->opener + 1 && parser->kinds[at + 1] == PARSE_KIND_R_PAREN))
+        {
+            parser->diagnostics[parser->diagnostic_count++] = (ParseDiagnostic){
+                .token = at + comma,
+                .argument = BUSTER_PARSE_NONE,
+                .message = comma ? PARSE_MESSAGE_EXPECTED_PARAMETER : PARSE_MESSAGE_EXPECTED_R_PAREN,
+                .place = BUSTER_PARSE_AT_TOKEN,
+                .error = true,
+                .note = comma ? BUSTER_PARSE_NONE : call->opener,
+                .consequent = true,
+                .parameter_declarator = parameter_declarator,
+            };
+            parser->errors += 1;
+        }
     }
     // A stray attribute argument's further errors (#2914): its second "expected ')'", the attribute's, and the declaration's.
     const ParseDiagnostic stray_diagnostics[3] =
