@@ -2367,9 +2367,15 @@ static Tier1EmitError tier1_emit_cfg_indirect(Tier1EmitResult* emitted, uint32_t
 {
     const Tier1CfgInput* input = &emitted->cfg_input;
     const Tier1CfgAllocation* cfg = &emitted->cfg;
+    const uint32_t after = buffer->count;
+    const uint32_t first_edge = input->successor_offsets[b];
+    const uint32_t after_edge = input->successor_offsets[b + 1];
+    const bool wide = after_edge - first_edge >= 32;
+    bool back = false;
     Tier1EmitError error = TIER1_EMIT_OK;
-    for (uint32_t e = input->successor_offsets[b]; error == TIER1_EMIT_OK && e < input->successor_offsets[b + 1]; e += 1)
+    for (uint32_t e = first_edge; error == TIER1_EMIT_OK && e < after_edge; e += 1)
     {
+        back |= wide && input->successors[e] <= b;
         if (cfg->edge_placements[e] == TIER1_CFG_EDGE_SPLIT)
         {
             stub_first[e] = buffer->count;
@@ -2377,6 +2383,10 @@ static Tier1EmitError tier1_emit_cfg_indirect(Tier1EmitResult* emitted, uint32_t
             error = tier1_emit_cfg_moves(emitted, e, buffer);
             error = error == TIER1_EMIT_OK ? tier1_emit_cfg_jump(buffer, X86_FORM_JMP_REL8, input->successors[e], pending_branches, pending_goals, pending, emitted) : error;
         }
+    }
+    if (back)
+    {
+        emitted->dispatch_after = emitted->dispatch_after == 0 ? after : UINT32_MAX;
     }
     return error;
 }

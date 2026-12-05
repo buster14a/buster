@@ -198,6 +198,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    static const long gap = &&second - &&first;\nfirst:\n    x += 1;\nsecond:\n    return x + gap;\n}\n",
     },
     {
+        .name = "a named label reached without entering an over-aligned local's initializer",
+        .source = "long run(long x)\n{\n    if (x != 0) goto after;\n    _Alignas(64) long n = 7;\n    return n;\nafter:\n    n = 1;\n    return n;\n}\n",
+        .reason = "a label that can bypass an initialized over-aligned local",
+    },
+    {
         .name = "a computed goto of an integer",
         .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
     },
@@ -637,6 +642,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wswitch-bool",
     },
     {
+        .name = "two case labels with the same folded value and destination",
+        .source = "long run(long x) { switch (x) { case 'a': case 96 + 1: return 1; default: return 0; } }\n",
+        .reason = "duplicate case value",
+    },
+    {
+        .name = "two case values equal only in the switch's promoted type",
+        .source = "long run(long x) { switch ((unsigned)x) { case -1: return 1; case 0xffffffffu: return 2; default: return 0; } }\n",
+        .reason = "duplicate case value",
+    },
+    {
+        .name = "a duplicate 64-bit case in a large sparse switch",
+        .source = "long run(long x) { switch (x) {\n"
+                  "    case 0: case 100: case 0x100000001L: case -1000: case 1000: return 1;\n"
+                  "    case 70000: case -9: case 900000: case 0x100000001L: return 2;\n"
+                  "    default: return 0;\n"
+                  "} }\n",
+        .reason = "duplicate case value",
+    },
+    {
+        .name = "two default labels in one switch",
+        .source = "long run(long x) { switch (x) { default: return 1; case 5: return 5; default: return 2; } }\n",
+        .reason = "multiple default labels",
+    },
+    {
         .name = "a nonnull index past the parameters",
         .source = "long first(long* p) __attribute__((nonnull(2)));\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "nonnull",
@@ -645,6 +674,41 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a pointer minus-assigned a pointer",
         .source = "long run(long x)\n{\n    long a[2] = { x, x };\n    long* p = a + 1;\n    long* q = a;\n    p -= q;\n    return *p;\n}\n",
         .reason = "compound assignment to a pointer",
+    },
+    {
+        .name = "a discarded increment of a pointer to an incomplete struct",
+        .source = "struct S;\nvoid f(struct S* p) { p++; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a used increment of a pointer to an incomplete struct",
+        .source = "struct S;\nstruct S* f(struct S* p) { return p++; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a decrement of a pointer to an incomplete union",
+        .source = "union U;\nvoid f(union U* p) { --p; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a pointer to an incomplete struct plus-assigned an integer",
+        .source = "struct S;\nvoid f(struct S* p, long n) { p += n; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a pointer to an incomplete array minus-assigned an integer",
+        .source = "void f(int (*p)[]) { p -= 1; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a difference of pointers to an incomplete struct",
+        .source = "struct S;\nlong f(struct S* p, struct S* q) { return p - q; }\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "an assignment of an incomplete struct",
+        .source = "struct S;\nvoid f(struct S* p, struct S* q) { *p = *q; }\n",
+        .reason = "an assignment of an incomplete record",
     },
     {
         .name = "a parameter list's ... without a comma before it",
@@ -660,6 +724,51 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "an array of arrays without their size",
         .source = "long run(long x)\n{\n    extern long table[2][];\n    return x;\n}\n",
         .reason = "incomplete",
+    },
+    {
+        .name = "a file-scope register object",
+        .source = "register int x;\n",
+        .reason = "register storage at file scope",
+    },
+    {
+        .name = "a file-scope auto object",
+        .source = "auto int x;\n",
+        .reason = "auto or register storage at file scope",
+    },
+    {
+        .name = "a function defined with register storage",
+        .source = "register int f(void) { return 0; }\n",
+        .reason = "register storage at file scope",
+    },
+    {
+        .name = "a block-scope function declared with auto storage",
+        .source = "void f(void) { auto int g(void); }\n",
+        .reason = "auto or register storage on a function",
+    },
+    {
+        .name = "a file-scope inline object",
+        .source = "inline int x;\n",
+        .reason = "a function specifier outside a function declaration",
+    },
+    {
+        .name = "a file-scope _Noreturn object",
+        .source = "_Noreturn int x;\n",
+        .reason = "a function specifier outside a function declaration",
+    },
+    {
+        .name = "a local inline object",
+        .source = "void f(void) { inline int x = 0; (void)x; }\n",
+        .reason = "a function specifier outside a function declaration",
+    },
+    {
+        .name = "a local _Noreturn object",
+        .source = "void f(void) { _Noreturn int x; }\n",
+        .reason = "a function specifier outside a function declaration",
+    },
+    {
+        .name = "a typedef with a function specifier",
+        .source = "typedef inline int T;\n",
+        .reason = "a function specifier outside a function declaration",
     },
     {
         .name = "a function declared in a block with another type than the file's declaration",
@@ -2070,6 +2179,42 @@ static __attribute__((no_sanitize("function"))) bool tape_test_call(const uint8_
     return ok;
 }
 
+// Read the full low 32 bits of each argument register, as an optimized Clang callee may do.
+static __attribute__((naked, noinline)) long tape_test_narrow_callee(signed char a __attribute__((unused)), unsigned char b __attribute__((unused)), short c __attribute__((unused)), unsigned short d __attribute__((unused)), ...)
+{
+    __asm__("xor %eax, %eax\n"
+            "cmp $-127, %edi\n"
+            "jne 1f\n"
+            "cmp $129, %esi\n"
+            "jne 1f\n"
+            "cmp $-32514, %edx\n"
+            "jne 1f\n"
+            "cmp $65282, %ecx\n"
+            "sete %al\n"
+            "1: ret\n");
+}
+
+static bool tape_test_narrow_call(const TapeTestPaths* paths)
+{
+    static const char name[] = "narrow call arguments extended to 32 bits";
+    static const char source[] = "typedef long (*Check)(signed char, unsigned char, short, unsigned short, ...);\n"
+                                 "long run(long address)\n"
+                                 "{\n"
+                                 "    Check check = (Check)address;\n"
+                                 "    int a = 0x12348781;\n"
+                                 "    unsigned b = 0xdeadbe81U;\n"
+                                 "    long c = 0x7777abcd000080feL;\n"
+                                 "    unsigned long d = 0x7777abcdef01ff02UL;\n"
+                                 "    long local = check(a, b, c, d);\n"
+                                 "    return local + 2 * check(a + 256, b + 256, c + 65536, d + 65536, 1.0);\n"
+                                 "}\n";
+    uint64_t size = 0;
+    uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, name, &size) : NULL;
+    const bool ok = object != NULL && tape_test_call(object, size, name, (int64_t)(uintptr_t)tape_test_narrow_callee, 3);
+    free(object);
+    return ok;
+}
+
 #define BUSTER_TAPE_TEST_FUNCTIONS 1500u
 
 // The search directories' lists (#3743, front_directory_list): five directories searched in turn, every one of them
@@ -2261,12 +2406,37 @@ struct TapeTestLazyUnit
     const char* big_tail;     // the end of lazy_big.h, after its filler
     const char* source;
     const char* reason;       // NULL: the program runs, run(5) == expected
+    bool project_header;      // the directory is an ordinary include directory
     int64_t expected;
 };
 
 static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
 {
     static const TapeTestLazyUnit units[] = {
+        {
+            .name = "a project header's function-like macro read after an identical redefinition",
+            .header = "#define ADD(x) ((x) + STEP)\n#define ADD(x) ((x) + STEP)\n#define STEP 7\n",
+            .big_tail = "#undef STEP\n#define STEP 1\n#define APPLY(f, x) f(x)\n",
+            .source = "#include <lazy.h>\n#include <lazy_big.h>\nlong run(long x) { return APPLY(ADD, x); }\n",
+            .project_header = true,
+            .expected = 6,
+        },
+        {
+            .name = "a project header's conflicting unused macro redefinition",
+            .header = "#define NEXT(x) ((x) + 1)\n#define NEXT(x) ((x) - 1)\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long x) { return x; }\n",
+            .reason = "a macro redefined",
+            .project_header = true,
+        },
+        {
+            .name = "a splice forming a reserved name in a project header's unused macro",
+            .header = "#define BAD(x) __VA\\\n_ARGS__\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long x) { return x; }\n",
+            .reason = "a line splice inside a token",
+            .project_header = true,
+        },
         {
             .name = "function-like macros a system header defines, read where they are first used",
             .header = "#define ADD(a, b) ((a) + (b))\n#define TWICE(x) ADD(x, x)\n#define UNUSED_ONE(x) ((x) * 1.2.3e)\n#define UNUSED_TWO(p, q) (p ## q)\n"
@@ -2317,6 +2487,13 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
             .source = "#include <lazy.h>\n#include <lazy_big.h>\nlong run(long v)\n{\n    return EI_MAG0 + XK_BackSpace + BEFORE + TWO_CMT + EMPTY_CMT + F_CMT(v) + NESTED + AFTER + BIG_CMT + NONASCII;\n}\n",
             .reason = NULL,
             .expected = 65351,
+        },
+        {
+            .name = "short string macros used after their system header has returned",
+            .header = "#define FMT \"hhd\"\n#define EMPTY \"\"\n#define ESC \"a\\tb\"\n",
+            .big_tail = "#define FMT \"ld\"\n#define WRAP(x) x \"z\"\n",
+            .source = "#include <lazy.h>\n#include <lazy_big.h>\nlong run(long x) { return x + FMT[1] + sizeof(EMPTY) + ESC[1] + sizeof(WRAP(\"a\")); }\n",
+            .expected = 118,
         },
         {
             // Macros defined again in a system header (#3743: X11's keysymdef.h has no guard, and the RAD Debugger's
@@ -2923,7 +3100,7 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
         fprintf(stderr, "test-tape: lazy macros: their directory can't be made under %s\n", directory);
     }
     const char* const search[1] = { root };
-    static const uint8_t system[1] = { 1 };
+    static const uint8_t system[2] = { 1, 0 };
     for (uint32_t i = 0; i < sizeof(units) / sizeof(units[0]) && ok; i += 1)
     {
         const TapeTestLazyUnit* const unit = units + i;
@@ -2935,7 +3112,7 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
                       tape_test_write(paths->source, unit->source, strlen(unit->source));
         tape_test_directories = search;
         tape_test_directory_count = 1;
-        tape_test_directory_system = system;
+        tape_test_directory_system = system + unit->project_header;
         if (passed && unit->reason == NULL)
         {
             uint64_t size = 0;
@@ -3053,6 +3230,49 @@ static int tape_test_driver(char* const* arguments, int count, const char* tape_
     return status;
 }
 
+// The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
+static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+{
+    static const char source[] =
+        "unsigned word(unsigned x) { return __builtin_popcount(x); }\n"
+        "unsigned wide(unsigned long x) { return __builtin_popcountl(x); }\n"
+        "__attribute__((target(\"no-popcnt\"))) unsigned off(unsigned long x) { return __builtin_popcountll(x); }\n"
+        "__attribute__((target(\"no-popcnt\"))) unsigned prior(unsigned long);\n"
+        "unsigned prior(unsigned long x) { return __builtin_popcountl(x); }\n"
+        "long run(long x) { return word((unsigned)x) + 3*wide(x) + 5*off(x) + 7*prior(x); }\n";
+    static const char* functions[] = { "word", "wide", "off", "prior" };
+    uint64_t baseline[sizeof(functions) / sizeof(functions[0])] = { 0 };
+    const bool host_popcnt = __builtin_cpu_supports("popcnt");
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
+    for (uint32_t i = 0; ok && i < 3u; i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"--tape", (char*)"-c", (char*)"-w",
+                              (char*)(i == 2u ? "-march=znver5" : "-march=x86-64"), (char*)(i == 1u ? "-mpopcnt" : "-mno-popcnt"),
+                              paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver(arguments, 9, tape_log, direct_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        ok = status == 0 && object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL &&
+             ((i == 1u && !host_popcnt) || tape_test_call(object, size, "target-specific popcount", INT64_C(0x7123456789abcdef), 545));
+        for (uint32_t f = 0; ok && f < sizeof(functions) / sizeof(functions[0]); f += 1)
+        {
+            const uint64_t length = tape_test_function_size(object, size, functions[f]);
+            if (i == 0u)
+            {
+                baseline[f] = length;
+            }
+            ok = length != 0 && (i == 1u && f < 2u ? length < baseline[f] : length == baseline[f]);
+        }
+        free(object);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: the target's popcount selection or result differed\n");
+    }
+    return ok;
+}
+
 // A log's lines, and whether its text has `word` (true for none asked); the log is removed.
 static uint32_t tape_test_log_lines(const char* path, const char* word, bool* has_word)
 {
@@ -3100,6 +3320,10 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     }
     uint32_t ran = 0;
     const bool started = ok;
+    if (started)
+    {
+        ok = tape_test_narrow_call(&paths);
+    }
     for (uint32_t i = 0; i < sizeof(tape_test_cases) / sizeof(tape_test_cases[0]) && started; i += 1)
     {
         const TapeTestCase* const test = &tape_test_cases[i];
@@ -3674,6 +3898,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             driver = passed;
         }
         (void)unlink(rule);
+        driver = driver && tape_test_popcount_target(&paths, tape_log, direct_log);
         ok = ok && driver;
     }
     // -g: the same programs with debug information, and the programs that stop at lines they mark.
@@ -3689,7 +3914,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, %u units grew their tables%s\n",
                ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, grew,
-               driver ? ", the driver sent what the path left where it should" : "");
+               driver ? ", the driver checked fallback routing and target-specific popcount" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,
                cross_check ? " (and llvm-dwarfdump --verify agrees)" : "", (uint32_t)(sizeof(tape_debug_cases) / sizeof(tape_debug_cases[0])));
     }

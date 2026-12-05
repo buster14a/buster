@@ -710,6 +710,14 @@ static bool link_test_fixup_ranges(void)
     {
         uint64_t mismatches = 0;
         link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_NONE, "disjoint ranges sharing a word", 0);
+        // The serialized checker caches target facts here. Both units must survive all 32 bits of the packed entry.
+        link.atoms.unit[head] = UINT32_C(0x80000001);
+        link.atoms.unit[tail] = UINT32_C(0x80000001);
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_NONE, "local target in the same large unit", 0);
+        link.atoms.unit[tail] = UINT32_C(0x40000001);
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_BINDING && link_test_failed(&link, LINK_ERROR_BINDING), "local target in a different large unit", 0);
+        link.atoms.unit[head] = 0;
+        link.atoms.unit[tail] = 0;
         link.atoms.fixup_begin[tail] -= 1;
         link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_RECORD && link_test_failed(&link, LINK_ERROR_RECORD), "one shared bit and one unowned fixup", 0);
         link.atoms.fixup_begin[tail] += 1;

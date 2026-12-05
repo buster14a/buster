@@ -299,12 +299,8 @@ static __attribute__((unused)) LinkCapacity bind_capacity_needed(const Runtime* 
 // runtime's units from unit_base and copying atoms' bytes into `bytes`. Bind's arrays come from `arena`. False, with
 // bind->error, if it fails.
 BUSTER_LINKER_ENTRY __attribute__((unused)) bool bind_begin(Bind* bind, Link* link, const Runtime* runtime, Arena* bytes, uint32_t unit_base, Arena* arena);
-// bind_begin, but a loaded runtime's atoms' bytes, its own and those of every member bind_end joins, are borrowed from
-// its snapshot's mapping rather than copied (Bind.borrow; an imported runtime's are copied still): the link's atoms
-// point into the mapping, which must outlive the link, and the executable must be written with the mapping as
-// ExecutableOptions.borrowed, so that patching never writes it. For a compile that links once against the snapshot it
-// just mapped: the copies were the most of a static hello world's binding in a fresh process, a fresh page faulted in
-// for every 4 KB of the members' bytes (#2546). `bytes` takes no runtime atom then.
+// bind_begin, with a loaded runtime's atom bytes and block-joined names borrowed from its snapshot (Bind.borrow).
+// The mapping must outlive the link and the writer takes it as ExecutableOptions.borrowed to stage fixup writes.
 BUSTER_LINKER_ENTRY __attribute__((unused)) bool bind_begin_borrowed(Bind* bind, Link* link, const Runtime* runtime, Arena* bytes, uint32_t unit_base, Arena* arena);
 // Binds every name of the link, appending the archives' members it needs (libgcc.a's and libc_nonshared.a's, or a
 // static runtime's), then crtendS.o (crtend.o) and crtn.o, and lists the imports and exports. False, with bind->error
@@ -580,13 +576,19 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     const uint32_t fixup_delta = fixup_first - begin.fixups;
     const uint32_t wide_delta = link->fixups.wide_count - begin.wide_addends;
 
-    // Names: the piece's bytes are one run in the runtime's name arena, copied at once, and the pointers moved with them
-    // (a loaded runtime's offsets by its delta too: Runtime.byte_delta).
+    // Names: the piece's bytes are one run in the runtime's name arena. In a borrowed link their pointers can refer
+    // straight into the snapshot, which already outlives the link's atom bytes.
     const uint64_t name_bytes = end.name_bytes - begin.name_bytes;
     const uint8_t* source = view->names + begin.name_bytes;
-    uint8_t* copy = arena_push(link->name_arena, name_bytes, 1);
-    bind_copy(copy, source, name_bytes);
-    const __m512i moved = _mm512_set1_epi64((long long)((uintptr_t)copy - (uintptr_t)source + runtime->byte_delta));
+    const bool borrow = bind->borrow;
+    uintptr_t name_move = runtime->byte_delta;
+    if (!borrow)
+    {
+        uint8_t* copy = arena_push(link->name_arena, name_bytes, 1);
+        bind_copy(copy, source, name_bytes);
+        name_move += (uintptr_t)copy - (uintptr_t)source;
+    }
+    const __m512i moved = _mm512_set1_epi64((long long)name_move);
     for (uint32_t i = 0; i < name_count; i += BUSTER_BIND_BATCH)
     {
         const __mmask8 lanes = (__mmask8)bind_lane_mask(name_count - i < BUSTER_BIND_BATCH ? name_count - i : BUSTER_BIND_BATCH);
@@ -597,7 +599,7 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     bind_copy(link->names.hash + name_first, from->names.hash + begin.names, name_count * sizeof(uint64_t));
     link->names.count += name_count;
 
-    // Atoms: units and fixup ranges moved sixteen at a time, bytes copied one atom at a time.
+    // Atoms: units and fixup ranges moved sixteen at a time.
     LinkAtoms* atoms = &link->atoms;
     bind_copy(atoms->class + atom_first, from->atoms.class + begin.atoms, atom_count);
     bind_copy(atoms->alignment_log2 + atom_first, from->atoms.alignment_log2 + begin.atoms, atom_count);
@@ -617,17 +619,30 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
         const __mmask16 ranged = _mm512_test_epi32_mask(counts, counts);
         _mm512_mask_storeu_epi32(atoms->fixup_begin + atom_first + i, lanes, _mm512_mask_add_epi32(firsts, ranged, firsts, _mm512_set1_epi32((int)fixup_delta)));
     }
-    for (uint32_t i = 0; i < atom_count; i += 1)
+    if (borrow)
     {
-        const AtomId atom = begin.atoms + i;
-        const uint8_t* bytes = runtime_view_atom_bytes(runtime, view, atom);
-        const bool copied = bytes != 0 && !bind->borrow;
-        uint8_t* placed = copied ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) : (uint8_t*)(uintptr_t)bytes;
-        if (copied)
+        const __m512i delta = _mm512_set1_epi64((long long)runtime->byte_delta);
+        for (uint32_t i = 0; i < atom_count; i += BUSTER_BIND_BATCH)
         {
-            memcpy(placed, bytes, from->atoms.size[atom]);
+            const __mmask8 lanes = (__mmask8)bind_lane_mask(atom_count - i < BUSTER_BIND_BATCH ? atom_count - i : BUSTER_BIND_BATCH);
+            const __m512i offsets = _mm512_maskz_loadu_epi64(lanes, from->atoms.bytes + begin.atoms + i);
+            const __mmask8 present = _mm512_test_epi64_mask(offsets, offsets);
+            _mm512_mask_storeu_epi64(atoms->bytes + atom_first + i, lanes, _mm512_mask_add_epi64(offsets, present, offsets, delta));
         }
-        atoms->bytes[atom_first + i] = placed;
+    }
+    else
+    {
+        for (uint32_t i = 0; i < atom_count; i += 1)
+        {
+            const AtomId atom = begin.atoms + i;
+            const uint8_t* bytes = runtime_view_atom_bytes(runtime, view, atom);
+            uint8_t* placed = bytes != 0 ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) : 0;
+            if (bytes != 0)
+            {
+                memcpy(placed, bytes, from->atoms.size[atom]);
+            }
+            atoms->bytes[atom_first + i] = placed;
+        }
     }
     atoms->count += atom_count;
 

@@ -22,6 +22,12 @@ requirements. [Command index](README.md).
   libc, from a seed and sizes) for the object writer's and the linker's tests
   and benchmarks. `link_test.c` holds the tests of both (`main.c` includes
   them; `./build/compiler test-link` runs them).
+
+When a serial link has more fixups than symbols, validation can keep each
+symbol's target facts in scratch as it checks the symbol table. Subsequent
+fixup batches gather the packed facts together. The checker reads the
+original columns when scratch has insufficient room for those facts.
+
 ## Link representation tests
 
 `./build/compiler test-link` checks `link.c` and `link_program.c`:

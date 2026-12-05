@@ -1418,6 +1418,8 @@ struct CheckEmitBody
     uint32_t endbr;
     // Alignment required by a byte template placed in this function, in addition to the function's own.
     uint8_t asm_alignment;
+    // Entry phase in a 64-byte line, plus one. Zero is ordinary placement.
+    uint8_t dispatch_phase;
     uint32_t inline_unit_count;
 };
 
@@ -2239,6 +2241,41 @@ static int64_t check_program_emit_asm_bytes(const CheckProgramAsms* asms, const 
     return valid ? count != 0 ? (int64_t)written : (int64_t)length : -1;
 }
 
+// The final sizing supplies the dispatch's byte span. Look back at most one
+// line for the preceding unconditional jump. At every 16-byte entry phase
+// the instructions have the same offsets within the function.
+static uint8_t check_program_emit_dispatch_phase(const EmittedCode* code, const uint32_t* offsets, uint32_t length)
+{
+    const uint32_t after = code->dispatch_after;
+    const bool candidate = after > 1 && after <= code->count && code->records[after - 1].form == X86_FORM_JMP_RM64;
+    const uint32_t end = candidate ? (after == code->count ? length : offsets[after]) : 0;
+    uint32_t cursor = candidate ? after - 1 : 0;
+    uint32_t first = 0;
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    const __m512i strides = _mm512_mullo_epi32(lanes, _mm512_set1_epi32(sizeof(X86Instruction)));
+    while (first == 0 && cursor != 0 && end - offsets[cursor] <= 64)
+    {
+        const uint32_t batch = cursor >= 16 ? cursor - 16 : 0;
+        const __mmask16 active = (__mmask16)((1u << (cursor - batch)) - 1);
+        const __m512i gathered = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, strides, &code->records[batch].form, 1);
+        const __m512i forms = _mm512_and_si512(gathered, _mm512_set1_epi32(UINT16_MAX));
+        const __mmask16 jumps = active & (_mm512_cmpeq_epi32_mask(forms, _mm512_set1_epi32(X86_FORM_JMP_REL8)) |
+                                          _mm512_cmpeq_epi32_mask(forms, _mm512_set1_epi32(X86_FORM_JMP_REL32)));
+        first = jumps != 0 ? batch + 32 - (uint32_t)__builtin_clz((uint32_t)jumps) : 0;
+        cursor = batch;
+    }
+    uint8_t phase = 0;
+    if (first != 0 && first + 1 < after && end - offsets[first] <= 64)
+    {
+        const __m128i phases = _mm_setr_epi32(0, 16, 32, 48);
+        const __m128i starts = _mm_and_si128(_mm_add_epi32(phases, _mm_set1_epi32(offsets[first] & 63)), _mm_set1_epi32(63));
+        const __m128i ends = _mm_add_epi32(starts, _mm_set1_epi32(end - offsets[first]));
+        const __mmask8 fits = _mm_cmp_epu32_mask(ends, _mm_set1_epi32(64), _MM_CMPINT_LE);
+        phase = fits != 0 ? (uint8_t)(1 + 16 * __builtin_ctz((uint32_t)fits)) : 0;
+    }
+    return phase;
+}
+
 static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint32_t b)
 {
     const CheckProgram* program = run->program;
@@ -2391,6 +2428,10 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
             arena_pop_to(bytes, end > before ? end : before);
             body->bytes = encoded;
             body->length = (uint64_t)length + sled;
+            if (code->dispatch_after != 0 && sled == 0 && code->asm_label_count == 0 && length <= INT32_MAX - 48)
+            {
+                body->dispatch_phase = check_program_emit_dispatch_phase(code, offsets, (uint32_t)length);
+            }
             for (uint32_t k = 0; k < code->label_count; k += 1)
             {
                 // An optimized-away label has no control-flow target. Keep its symbol's existing entry placeholder
@@ -4109,6 +4150,41 @@ static bool check_program_emit_patchable_entry(CheckProgramCode* result, const C
         result->status = CHECK_PROGRAM_RESOURCE;
     }
     return valid;
+}
+
+// A prefix before the function symbol sets its phase without moving any
+// instruction relative to the symbol. Only the atom-relative fixups and
+// jump-table labels move. Source and unwind rows stay function-relative.
+static uint32_t check_program_emit_dispatch_entry(CheckEmitBody* body, const EmittedCode* code, Arena* bytes, uint8_t alignment)
+{
+    uint32_t prefix = body->dispatch_phase - 1;
+    const bool compatible = prefix == 0 || (alignment < 6 && (prefix & ((1u << alignment) - 1)) == 0);
+    uint8_t* padded = compatible && prefix != 0 ? arena_push(bytes, body->length + prefix, 16) : NULL;
+    if (padded != NULL)
+    {
+        memset(padded, 0xcc, prefix);
+        memcpy(padded + prefix, body->bytes, body->length);
+        body->bytes = padded;
+        body->length += prefix;
+        body->prefix = prefix;
+        for (uint32_t r = 0; r < code->reference_count; r += 1)
+        {
+            body->fixup_ends[r] += prefix;
+        }
+        for (uint32_t l = 0; l < code->label_count; l += 1)
+        {
+            body->label_offsets[l] += body->label_offsets[l] != UINT32_MAX ? prefix : 0;
+        }
+    }
+    if (compatible && (prefix == 0 || padded != NULL))
+    {
+        body->asm_alignment = 6;
+    }
+    else
+    {
+        prefix = 0;
+    }
+    return prefix;
 }
 
 // `spelling`'s index in the asm names (`asms->names`), or BUSTER_CHECK_NONE: the unit's symbols' names are the names
@@ -7098,6 +7174,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         {
             // A function with patchable_function_entry's NOPs (#1447, CheckEmitBody.sled) has its symbol after the first
             // `prefix` of them, which the atom's alignment comes before, as clang's: its entry's label is the atom's start.
+            const uint32_t dispatch_prefix = body->dispatch_phase != 0 ? check_program_emit_dispatch_entry(body, code, bytes, alignment) : 0;
             const uint8_t aligned = body->asm_alignment > alignment ? body->asm_alignment : alignment;
             const AtomId atom = link_add_atom(&result->link, BUSTER_LINK_CLASS_TEXT, aligned, body->length, body->bytes, 0);
             // A window's body keeps only its marked records (check_program_emit_window_keep).
@@ -7118,7 +7195,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             // bodies use the same sized records and symbolic references as ordinary generated code.
             if (valid && keep_records && !body->windowed && atom < result->assembly_code_count)
             {
-                valid = check_program_emit_keep_records(&result->assembly_code[atom], code, body->sled, body->prefix, body->endbr, output);
+                valid = check_program_emit_keep_records(&result->assembly_code[atom], code, body->sled + dispatch_prefix, body->prefix, body->endbr, output);
                 result->status = valid ? result->status : CHECK_PROGRAM_RESOURCE;
             }
             if (valid && keep_records && source_body && body->inline_unit_count != 0 && atom < result->assembly_code_count)

@@ -1203,6 +1203,8 @@ static int32_t tier0_returns_twice_depths(const Tier0Function* function, int32_t
 // (Tier0Frame.based), is the last (BUSTER_TIER0_SAVED_R15, Tier0Frame.saved's bit for it; tier0_initialize checks it).
 #define BUSTER_TIER0_CALLEE_SAVED 6
 #define BUSTER_TIER0_SAVED_R12 2
+#define BUSTER_TIER0_SAVED_R13 3
+#define BUSTER_TIER0_SAVED_R14 4
 #define BUSTER_TIER0_SAVED_R15 5
 #define BUSTER_TIER0_OCL_SAVE_BYTES 24
 static const uint8_t tier0_callee_saved[BUSTER_TIER0_CALLEE_SAVED] = {
@@ -1995,6 +1997,14 @@ static __attribute__((unused)) uint32_t tier0_call_chain(const Tier0Function* fu
     return location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[0] == BUSTER_ABI_R10 ? 1u : 0u;
 }
 
+// A Swift async tail entry moves the return slot by the difference in padded pop sizes. Its
+// first extra argument slots cross the live frame. Each of xmm8..15 can hold 16 bytes across teardown.
+#define BUSTER_TIER0_SWIFT_TAIL_HEAD (8u * 16u)
+static int32_t tier0_tail_delta(const Tier0Function* function, uint32_t call)
+{
+    return ((int32_t)function->result.callee_pop_slots - function->calls[call].result.callee_pop_slots) * BUSTER_ABI_SLOT_BYTES;
+}
+
 // Whether call `c` is one a TAIL_CALL may make (Tier0Function.call_tails): neither it nor the function variadic, its
 // result the function's own (so that its callee returns where the function returns, the same registers or the same
 // hidden pointer), no result object, and its stack arguments within the function's incoming ones (tier0_incoming_bytes),
@@ -2014,7 +2024,8 @@ static bool tier0_tail_call_valid(const Tier0Function* function, uint32_t c)
                       memcmp(result.registers, own.registers, sizeof(result.registers)) == 0;
     const uint32_t object = function->call_result_objects != 0 ? function->call_result_objects[c] : 0;
     return same && object == 0 && !function->call_variadic[c] && (eh || function->incoming_variadic == 0) &&
-           function->calls[c].stack_bytes <= tier0_incoming_bytes(function) && (!eh || function->eh_return) &&
+           (eh || ((result.callee_pop_slots == 0) == (own.callee_pop_slots == 0) && tier0_tail_delta(function, c) >= -(int32_t)BUSTER_TIER0_SWIFT_TAIL_HEAD)) &&
+           function->calls[c].stack_bytes <= (own.callee_pop_slots != 0 ? (uint64_t)result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES : tier0_incoming_bytes(function)) && (!eh || function->eh_return) &&
            (!eh || (function->call_targets[c] == 0 && offset && function->calls[c].stack_bytes == 0));
 }
 
@@ -2051,8 +2062,7 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
     if (result.callee_pop_slots != 0)
     {
         valid = valid && function->asynchronous_calls && (function->context_call_registers & BUSTER_TIER0_CONTEXT_REGISTERS) == BUSTER_TIER0_CONTEXT_REGISTERS &&
-                result.callee_pop_slots == abi_swift_callee_pop_slots(stack_bytes) && !function->call_variadic[c] &&
-                (function->call_tails == 0 || function->call_tails[c] == 0);
+                result.callee_pop_slots == abi_swift_callee_pop_slots(stack_bytes) && !function->call_variadic[c];
     }
     // An asm body's arguments (#1839) are values in the registers its template finds them in: any general register but
     // rsp, and xmm0 to xmm15.
@@ -5095,6 +5105,11 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
     {
         frame->saved &= ~(1u << BUSTER_TIER0_SAVED_R12);
     }
+    if (function->result.callee_pop_slots != 0 && function->call_tails != NULL)
+    {
+        // Swift asynchronous callees may overwrite both context registers. Forward the tail arguments through teardown.
+        frame->saved &= ~((1u << BUSTER_TIER0_SAVED_R13) | (1u << BUSTER_TIER0_SAVED_R14));
+    }
     // The frame pointer's push, first, counts with the others, and so do a preserving function's (#147), last.
     frame->eh_return = function->eh_return;
     frame->interrupt = function->interrupt;
@@ -5317,7 +5332,7 @@ static bool tier0_layout_frame(const Tier0Function* function, Tier0Frame* frame,
     frame->incoming_base = realigned ? X86_REGISTER_RBP : X86_REGISTER_RSP;
     frame->incoming = incoming <= INT32_MAX ? (int32_t)incoming : 0;
     // A tail call's stack arguments' copy reaches as far as the function's own incoming ones (tier0_emit_tail's).
-    valid = valid && (function->call_tails == 0 || incoming + tier0_incoming_bytes(function) <= INT32_MAX);
+    valid = valid && (function->call_tails == 0 || incoming + (function->result.callee_pop_slots != 0 ? (uint64_t)function->result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES : tier0_incoming_bytes(function)) <= INT32_MAX);
     if (function->incoming_variadic != 0)
     {
         const uint64_t overflow = incoming + function->incoming_variadic->stack_bytes;
@@ -6732,7 +6747,12 @@ static uint32_t tier0_count_tail_finish(const Tier0Function* function, const Tie
 // The records call `call`'s tail ends with besides its stack arguments' copy (Tier0Entries.tail_finish or eh_finish).
 static uint32_t tier0_tail_finish(const Tier0Function* function, const Tier0Entries* entries, uint32_t call)
 {
-    return function->call_tails[call] == BUSTER_TIER0_TAIL_EH ? entries->eh_finish : entries->tail_finish;
+    const int32_t delta = tier0_tail_delta(function, call);
+    const uint32_t head = delta < 0 ? (uint32_t)(-delta) : 0;
+    const uint32_t bytes = function->calls[call].stack_bytes;
+    const uint32_t suffix = bytes > head ? tier0_copy_records(bytes - head, false) : 0;
+    const uint32_t relocation = delta > 0 ? 4 : delta < 0 ? 3 + 2 * (head / 16) : 0;
+    return function->call_tails[call] == BUSTER_TIER0_TAIL_EH ? entries->eh_finish : entries->tail_finish + suffix + relocation;
 }
 
 // The branches, and the references, that call `call`'s tail adds for its guard check (#3558, Tier0Entries.tail_guard):
@@ -6777,14 +6797,18 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
             tier0_move(writer, X86_REGISTER_RDI, home.reg);
         }
     }
+    const int32_t delta = tier0_tail_delta(function, call);
+    const uint32_t head = delta < 0 ? (uint32_t)(-delta) : 0;
     const uint32_t bytes = function->calls[call].stack_bytes;
-    if (bytes != 0)
+    if (bytes > head)
     {
-        // The incoming area from rbp with a frame pointer, past its push and the return address, as rsp may have moved;
-        // from rsp past the frame otherwise (Tier0Frame.incoming).
         const uint8_t base = frame->pointer ? X86_REGISTER_RBP : X86_REGISTER_RSP;
         const int32_t incoming = frame->pointer ? 16 : frame->incoming;
-        tier0_copy(writer, base, incoming, X86_REGISTER_RSP, 0, bytes, X86_REGISTER_RAX, 15, false);
+        tier0_copy(writer, base, incoming + (delta > 0 ? delta : 0), X86_REGISTER_RSP, (int32_t)head, bytes - head, X86_REGISTER_RAX, 15, false);
+    }
+    for (uint32_t offset = 0; offset < head; offset += 16)
+    {
+        tier0_put(writer, tier0_instruction(X86_FORM_MOVUPS_X_XM, (uint8_t)(8 + offset / 16), X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, (int32_t)offset, 0));
     }
     // A guarded frame's check (#3558), through rax, once the copy that read it is done.
     if (frame->guard)
@@ -6798,6 +6822,29 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
         tier0_put(writer, tier0_instruction(X86_FORM_VZEROUPPER, 0, 0, 0, 0, 0));
     }
     tier0_emit_teardown(frame, false, writer);
+    if (delta != 0)
+    {
+        tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
+        if (delta < 0)
+        {
+            // Reserve before writing below rsp. CFA remains the caller's entry rsp + 8 throughout.
+            const uint32_t form = tier0_immediate_form(X86_FORM_SUB_RM64_IMM8, X86_FORM_SUB_RM64_IMM32, head);
+            tier0_put(writer, tier0_instruction(form, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)head));
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
+            for (uint32_t offset = 0; offset < head; offset += 16)
+            {
+                tier0_put(writer, tier0_instruction(X86_FORM_MOVUPS_XM_X, (uint8_t)(8 + offset / 16), X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, (int32_t)(8 + offset), 0));
+            }
+        }
+        else
+        {
+            // Keep the original CFA base in rax when the shortened frame moves rsp above it.
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, delta, 0));
+            tier0_move(writer, X86_REGISTER_RAX, X86_REGISTER_RSP);
+            const uint32_t form = tier0_immediate_form(X86_FORM_ADD_RM64_IMM8, X86_FORM_ADD_RM64_IMM32, delta);
+            tier0_put(writer, tier0_instruction(form, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, delta));
+        }
+    }
     if (function->call_targets[call] == 0)
     {
         tier0_put(writer, tier0_instruction(X86_FORM_JMP_RM64, 0, X86_REGISTER_R11, BUSTER_X86_REGISTER_DIRECT, 0, 0));
@@ -10387,8 +10434,7 @@ static inline __attribute__((always_inline)) uint32_t tier0_count_call(const Tie
     }
     count += moves - cycles;
     count += function->call_variadic[call] ? 1 : 0;
-    const uint32_t stack_bytes = function->calls[call].stack_bytes;
-    count += !tail ? tier0_count_call_record(function, entries, i, references) : (stack_bytes != 0 ? tier0_copy_records(stack_bytes, false) : 0) + tier0_tail_finish(function, entries, call);
+    count += !tail ? tier0_count_call_record(function, entries, i, references) : tier0_tail_finish(function, entries, call);
     // A result object: its address in rdi for a hidden pointer, or a store per part of the result's registers, which
     // take the result's move's place.
     const uint32_t object = function->call_result_objects != 0 ? function->call_result_objects[call] : 0;
@@ -11363,13 +11409,12 @@ static uint32_t tier0_count_deep(const Tier0Function* function, const Tier0Entri
         const bool indirect = function->call_targets[call] == 0;
         const uint32_t object = function->call_result_objects != 0 ? function->call_result_objects[call] : 0;
         const bool stored = object != 0 && function->calls[call].result.kind == BUSTER_ABI_RESULT_REGISTERS;
-        const uint32_t stack_bytes = function->calls[call].stack_bytes;
         const bool tail = function->kinds[i] == BUSTER_TYPED_TAIL_CALL;
         count += indirect ? 1 : 0;
         count += object != 0 ? tier0_result_object_records(function->calls[call].result) : 0;
         count += function->call_variadic[call] ? 1 : 0;
         uint32_t references = tail && !indirect ? 1 : 0;
-        count += !tail ? tier0_count_call_record(function, entries, i, &references) : (stack_bytes != 0 ? tier0_copy_records(stack_bytes, false) : 0) + tier0_tail_finish(function, entries, call);
+        count += !tail ? tier0_count_call_record(function, entries, i, &references) : tier0_tail_finish(function, entries, call);
         const Tier0AsmBody* body = tier0_call_body(function, call);
         count += body != NULL && body->result_registers != 0 ? (uint32_t)__builtin_popcount(body->result_registers) :
                  !stored && tier0_stack(function->classes[i]) != 0 ? 1u : 0u;
@@ -16647,8 +16692,9 @@ static Tier0ScanCallQuarter tier0_scan_call_words(const Tier0Function* function,
         const __m512i slots = _mm512_or_si512(_mm512_srli_epi32(_mm512_add_epi32(bytes, _mm512_set1_epi32(BUSTER_ABI_SLOT_BYTES - 1)), BUSTER_ABI_SLOT_LOG2), one);
         const __mmask16 variadic = _mm_test_epi8_mask(_mm_maskz_loadu_epi8(lanes, function->call_variadic + first), _mm_set1_epi8(1));
         const __mmask16 tail = function->call_tails != 0 ? _mm_test_epi8_mask(_mm_maskz_loadu_epi8(lanes, function->call_tails + first), _mm_set1_epi8(-1)) : 0;
+        const __mmask16 different_pop = tail & _mm512_cmpneq_epi32_mask(popped, _mm512_set1_epi32(function->result.callee_pop_slots));
         const bool kept = function->asynchronous_calls && (function->context_call_registers & BUSTER_TIER0_CONTEXT_REGISTERS) == BUSTER_TIER0_CONTEXT_REGISTERS;
-        quarter.refused |= asynchronous & (kept ? _mm512_cmpneq_epi32_mask(popped, slots) | variadic | tail : 0xffffu);
+        quarter.refused |= asynchronous & (kept ? _mm512_cmpneq_epi32_mask(popped, slots) | variadic | different_pop : 0xffffu);
     }
     const __m512i operands = _mm512_mask_add_epi32(counts, indirect, counts, one);
     const __m512i words = _mm512_or_si512(_mm512_or_si512(operands, _mm512_slli_epi32(results, 8)), _mm512_maskz_mov_epi32(indirect, _mm512_set1_epi32(1 << 24)));

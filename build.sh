@@ -227,6 +227,7 @@ settings=(
     "-DBUSTER_RELEASE_PARTS=${BUSTER_RELEASE_PARTS:-0}"
     "-DBUSTER_SELF_BUILT=${BUSTER_SELF_BUILT:-}"
     "-DBUSTER_SELF_COMPILER=$self_compiler"
+    "-DBUSTER_DEVELOP_SOURCE_PIECES=${BUSTER_DEVELOP_SOURCE_PIECES:-1}"
 )
 
 # The long commands (configuring, building, testing, checking) run in a process group of their own, `child`, which an
@@ -528,8 +529,12 @@ build()
             if [[ "${BUSTER_CLANG_TIMING:-off}" = trace || "${BUSTER_CLANG_TIMING:-off}" = both ]]; then
                 local target trace
                 while IFS=$'\t' read -r _ _ _ target; do
-                    [[ "$target" = *.o && "$target" != /* ]] || continue
-                    trace="${target%.o}.json"
+                    [[ "$target" != /* ]] || continue
+                    case "$target" in
+                        *.o) trace="${target%.o}.json" ;;
+                        Develop/source-pieces/*/piece*.raw.bc) trace="$target.json" ;;
+                        *) continue ;;
+                    esac
                     if [ -f "$tree/$trace" ]; then
                         mkdir -p -- "$timings/traces/${trace%/*}"
                         cp -- "$tree/$trace" "$timings/traces/$trace"
@@ -539,8 +544,13 @@ build()
         fi
         tail -c "+$((offset + 1))" "$log" | awk -F '\t' -v total="$((end - start))" -v config="$config" '
             $4 ~ /\.c\.o$/ { name = $4; sub(/^.*\//, "", name); sub(/\.o$/, "", name); count += !(name in time); time[name] = $2 - $1 }
+            $4 ~ /^Develop\/source-pieces\/[^/]+\/piece[0-9]+\.raw\.bc$/ {
+                pieces += 1; name = $4; sub(/^Develop\/source-pieces\//, "", name); sub(/\.raw\.bc$/, "", name); time[name] = $2 - $1
+            }
             END {
-                line = sprintf("build.sh: %s: %u units compiled, the build took %.1f s", config, count, total / 1e6)
+                line = sprintf("build.sh: %s: %u units compiled", config, count)
+                if (pieces > 0) { line = line sprintf(", %u source pieces compiled", pieces) }
+                line = line sprintf(", the build took %.1f s", total / 1e6)
                 n = 0
                 for (name in time) { names[++n] = name }
                 for (i = 1; i <= n && i <= 3; i += 1) {

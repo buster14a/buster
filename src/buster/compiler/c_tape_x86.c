@@ -630,6 +630,7 @@ struct TapeCC
 
     TapeUndo* undo;
     uint32_t undo_count;
+    uint32_t aligned_init_undo; // first in-scope initialized over-aligned local's binding undo, counted from 1
     uint32_t undo_capacity;
 
     TapeControl* controls;     // BUSTER_TAPE_CONTROL_STACK of them
@@ -649,6 +650,7 @@ struct TapeCC
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
     uint32_t case_capacity;
+    uint64_t* case_keys;       // two scratch columns for sorting a completed switch's values
 
     TapeF80* f80_values;       // the long double constants: a constant value's imm is its index here (c_tape_f80.c)
     uint32_t f80_count;
@@ -711,6 +713,7 @@ struct TapeCC
     uint32_t array_params;     // ... and declared as arrays
     uint32_t const_params;     // ... and that are pointers const themselves (BUSTER_TAPE_VALUE_OWN_CONST)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
+    bool function_popcnt;      // the command-line target permits POPCNT and this function has no target override
     // The functions whose calls are checked (BUSTER_TAPE_CALL_FORMAT, #3820), open-addressed by symbol (0: empty): each
     // one's format (kind | its index << 8 | the first data argument's << 16, 0xff: none) and nonnull parameters.
     uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];

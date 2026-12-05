@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-# Hosted preparation and offline, fail-closed installation of measurement inputs (#2035).
+# Hosted preparation and fail-closed transport and installation of measurement inputs (#2035).
 # This is separate from the vector correctness product. See docs/ci-builds.md.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -339,6 +339,66 @@ prepare()
     pack "$bundle" "$work/identity.tsv" "$output"
 }
 
+download_bundle()
+{
+    local name=$1 output=$2 artifact id size digest start end index
+    local chunk=$((24 * 1024 * 1024))
+    local -a zip_names zip_read
+    : "${GITHUB_REPOSITORY:?}" "${GITHUB_REPOSITORY_ID:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_SHA:?}"
+    [[ "$GITHUB_REPOSITORY" == buster14a/buster && "$GITHUB_REPOSITORY_ID" == 1421805693 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,15}$ && "$name" =~ ^zen5-bundle-$GITHUB_RUN_ID-[1-9][0-9]*$ ]] || die 'invalid transport identity'
+    test ! -e "$output" && test ! -L "$output" || die 'download destination already exists'
+    work=$(mktemp -d "${RUNNER_TEMP:?}/zen5-transport.XXXXXXXX")
+    if command -v bsdtar > /dev/null; then
+        zip_names=(bsdtar -tf "$work/artifact.zip")
+        zip_read=(bsdtar -xOf "$work/artifact.zip")
+    elif command -v unzip > /dev/null; then
+        zip_names=(unzip -Z -1 "$work/artifact.zip")
+        zip_read=(unzip -p "$work/artifact.zip")
+    else
+        die 'bsdtar or unzip is required for the GitHub artifact ZIP'
+    fi
+    run gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name&per_page=2" > "$work/artifacts.json" || die 'could not list the admitted artifact'
+    artifact=$(jq -er --arg name "$name" --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg repository "$GITHUB_REPOSITORY_ID" '
+        [.artifacts[] | select(.name == $name and .expired == false and
+            (.workflow_run.id | tostring) == $run and (.workflow_run.repository_id | tostring) == $repository and
+            (.workflow_run.head_repository_id | tostring) == $repository and .workflow_run.head_sha == $sha)] |
+        if length == 1 then .[0] | [.id, .size_in_bytes, .digest] | @tsv else error("missing unique artifact for admitted run") end
+    ' "$work/artifacts.json") || die 'admitted artifact is missing or ambiguous'
+    IFS=$'\t' read -r id size digest <<< "$artifact"
+    [[ "$id" =~ ^[1-9][0-9]*$ && "$size" =~ ^[1-9][0-9]{0,10}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die 'artifact lacks its ID, byte size or ZIP digest'
+    (( size <= 32 * 1024 * 1024 * 1024 )) || die 'artifact exceeds the archive size bound'
+    for ((start = 0, index = 0; start < size; start += chunk, index++)); do
+        end=$((start + chunk - 1))
+        if (( end >= size )); then end=$((size - 1)); fi
+        printf '%s %s %04d\n' "$start" "$end" "$index"
+    done > "$work/ranges"
+    # Each worker requests an exact range. The runner's bounded step and the existing process-group
+    # supervision also cover the workers when the job is cancelled.
+    run env BUSTER_ARTIFACT_ENDPOINT="repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" BUSTER_ARTIFACT_PARTS="$work" \
+        xargs -P 16 -n 3 bash -euo pipefail -c '
+            start=$1
+            end=$2
+            path="$BUSTER_ARTIFACT_PARTS/$3.part"
+            expected=$((end - start + 1))
+            if ! gh api -H "Range: bytes=$start-$end" "$BUSTER_ARTIFACT_ENDPOINT" 2> "$path.error" |
+                 head -c "$((expected + 1))" > "$path" || [[ "$(stat -c %s "$path")" -ne "$expected" ]]; then
+                printf "zen5-bundle: artifact range %s-%s failed or returned an incorrect size\n" "$start" "$end" >&2
+                exit 1
+            fi
+        ' zen5-range < "$work/ranges" || die 'artifact ranges are incomplete'
+    run cat -- "$work"/*.part > "$work/artifact.zip"
+    [ "$(hash "$work/artifact.zip")" = "${digest#sha256:}" ] || die 'reassembled ZIP differs from GitHub artifact digest'
+    run "${zip_names[@]}" > "$work/listing" || die 'cannot read artifact ZIP inventory'
+    LC_ALL=C sort "$work/listing" > "$work/names"
+    cmp -s "$work/names" <(printf '%s\n' bundle.tar.zst identity.tsv) || die 'unexpected artifact ZIP inventory'
+    mkdir -p -- "$(dirname -- "$output")"
+    publication=$(mktemp -d "$(dirname -- "$output")/.zen5-download.XXXXXXXX")
+    run "${zip_read[@]}" bundle.tar.zst > "$publication/bundle.tar.zst" || die 'cannot read bundle archive from ZIP'
+    run "${zip_read[@]}" identity.tsv > "$publication/identity.tsv" || die 'cannot read bundle identity from ZIP'
+    mv -T -- "$publication" "$output"
+    publication=''
+}
+
 install_bundle()
 {
     local download=$1 digest=$2 identity_digest=$3 output=$4 started=$SECONDS
@@ -379,6 +439,7 @@ case "${1:-}" in
     sysroot) [ "$#" -eq 3 ]; work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/zen5-sysroot.XXXXXXXX"); snapshot_sysroot "$2" "$3" ;;
     prepare) [ "$#" -eq 5 ]; prepare "$2" "$3" "$4" "$5" ;;
     pack) [ "$#" -eq 4 ]; pack "$2" "$3" "$4" ;;
+    download) [ "$#" -eq 3 ]; download_bundle "$2" "$3" ;;
     install) [ "$#" -eq 5 ]; install_bundle "$2" "$3" "$4" "$5" ;;
-    *) echo 'usage: zen5-bundle.sh sysroot ROOT RECORD | prepare OUTPUT BASE|none CHECKER TIER1 | pack ROOT IDENTITY OUTPUT | install DOWNLOAD DIGEST IDENTITY_DIGEST OUTPUT' >&2; exit 2 ;;
+    *) echo 'usage: zen5-bundle.sh sysroot ROOT RECORD | prepare OUTPUT BASE|none CHECKER TIER1 | pack ROOT IDENTITY OUTPUT | download NAME OUTPUT | install DOWNLOAD DIGEST IDENTITY_DIGEST OUTPUT' >&2; exit 2 ;;
 esac

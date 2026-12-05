@@ -3642,7 +3642,7 @@ static uint32_t front_macro_use(TapeFront* F, uint32_t id)
 // nothing in it can be what the front or clang says something of: a name of ASCII letters, digits and underscores, a
 // `(` right after it, parameters that are distinct such names (no `...`), and a body of such names, numbers, white
 // space, spliced lines' ends and the punctuators `()[]{},;+-*<>=!&|^~.:?`. No `#` (a # or ## to check), no `%` (`%:`
-// is one), no `/` but a block comment's that closes on the line (front_lazy_line_end), no quote, no other backslash, no
+// is one), no `/` but a block comment's that closes on the line (front_lazy_line_end), no quote except a final plain string of name bytes, no other backslash, no
 // byte past ASCII, no `$`, no `__VA_`, and a newline at its end. And the name must be no macro yet (a redefinition is
 // compared now) or a lazy one not read yet (whose line the new one replaces unread), and not `defined`. A number that
 // the front doesn't take leaves the unit where the macro is used, and not at all if it isn't: clang says nothing of an
@@ -3693,13 +3693,15 @@ static const uint8_t* front_lazy_comment_end(const uint8_t* at)
     return result;
 }
 
+static const uint8_t* front_name_end(const uint8_t* q);
+
 // Where a lazy macro's line ends, from `p`: its first newline that no backslash splices. NULL where a byte before it
 // is none of front_lazy_bytes, a backslash isn't a newline's, or `__VA_` is: 64 bytes a step. (A text's padding is
 // zeros, which end the scan; the loads past a block read into it.) A block comment that closes on the line is passed
 // (front_lazy_comment_end), and the scan goes on after it: a system header's constants have one after their value
 // (glibc's elf.h, 3,102 #defines, and X11's keysymdef.h, 2,105: `#define XK_BackSpace 0xff08 /* Back space */`), and
 // each was read where it stood (#3743).
-static const uint8_t* front_lazy_line_end(const uint8_t* p)
+static const uint8_t* front_lazy_line_end(const uint8_t* p, bool allow_splices)
 {
     const __m512i table_low = _mm512_load_si512(front_lazy_bytes);
     const __m512i table_high = _mm512_load_si512(front_lazy_bytes + 64);
@@ -3718,18 +3720,23 @@ static const uint8_t* front_lazy_line_end(const uint8_t* p)
         const uint64_t va = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('_')) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('_')) &
                             _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 2), _mm512_set1_epi8('V')) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 3), _mm512_set1_epi8('A')) &
                             _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 4), _mm512_set1_epi8('_'));
-        const uint64_t splices = backslash & before_newline;
+        const uint64_t splices = allow_splices ? backslash & before_newline : 0;
         // A newline a splice's backslash stands before (in this block, or as the last block's last byte) isn't the end.
         const uint64_t ends = newline & ~((splices << 1) | spliced);
-        const uint64_t bad = (~allowed & ~newline & ~backslash) | (backslash & ~before_newline) | va;
+        const uint64_t bad = (~allowed & ~newline & ~splices) | va;
         const uint64_t first = _blsmsk_u64(ends);
         const uint64_t stop = bad & first & ~ends;
         if (stop != 0)
         {
-            // The first byte the line can't have, but a comment's `/*`: the scan goes on past the comment, whose `*/`
-            // no splice stands before.
+            // A comment can end before the newline. A final unprefixed string of name bytes is also
+            // safe to read at first use (the predefined printf formats are nearly a hundred such lines).
             const uint8_t* const at = p + _tzcnt_u64(stop);
             const uint8_t* const after = at[0] == '/' && at[1] == '*' ? front_lazy_comment_end(at) : NULL;
+            if (at[0] == '"' && (at[-1] == ' ' || at[-1] == '\t'))
+            {
+                const uint8_t* const close = front_name_end(at + 1);
+                result = close[0] == '"' && close[1] == '\n' ? close + 1 : NULL;
+            }
             scanning = after != NULL;
             p = after;
             spliced = 0;
@@ -3767,13 +3774,15 @@ static const uint8_t* front_name_end(const uint8_t* q)
 
 static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
 {
-    // Only a system header's: there most macros are never used, while a user's file uses most of its own, and each of
-    // those would be read twice. The name first, then `(` right after it (a function-like macro) or a space, a tab or
+    // Included headers share definitions across units that use different subsets. In a project header defer
+    // only a single physical line: a splice can form a reserved name across the newline.
+    // The name first, then `(` right after it (a function-like macro) or a space, a tab or
     // the newline (an object-like one, #3743: glext.h's 5,110 constants, which a unit seldom uses). A body right after
     // an object-like macro's name is clang's to warn of, and a splice there would join the name to the next line's
     // bytes: the line is read now then.
     const uint8_t* q = cursor->cur;
-    bool ok = F->files[F->file_depth - 1u].system != 0;
+    const bool system = F->files[F->file_depth - 1u].system != 0;
+    bool ok = system || F->file_depth > 1u;
     while (ok && (*q == ' ' || *q == '\t'))
     {
         q += 1;
@@ -3788,7 +3797,7 @@ static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
     // Then the whole line's bytes, to its newline. (A file's text reaches its end only through its padding, whose zeros
     // the scan refuses. No splice can stand between a name and its `(`: the line's bytes have one only before a
     // newline, and the `(` came right after the name.)
-    const uint8_t* const line_end = ok ? front_lazy_line_end(cursor->cur) : NULL;
+    const uint8_t* const line_end = ok ? front_lazy_line_end(cursor->cur, system) : NULL;
     ok = line_end != NULL && line_end < cursor->end;
     // Then a function-like macro's parameters: distinct names to `)`.
     const uint8_t* parameters[BUSTER_FRONT_PARAMETERS];
@@ -3838,12 +3847,11 @@ static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
     q = line_end;
     const TapeSlot* const slot = ok ? tape_intern_slot(&F->tape->idents, name, name_length) : NULL;
     const uint32_t id = slot != NULL ? slot->id : 0;
-    // A name that is a lazy macro already, never read, is defined again: clang compares no definitions in a system
-    // header (the new one stands, quietly), so the new line replaces the old one unread, as lazily (#3743: X11's
-    // keysymdef.h, which has no guard, defines its 2,000 keys again where the RAD Debugger's units include it twice,
-    // and each read the line it replaced to compare it).
+    // A project header must compare a redefinition even if the old macro has never been used. In a system
+    // header the new definition stands quietly, so an unread old line can be replaced without reading it
+    // (X11's keysymdef.h defines its 2,000 keys again where a unit includes it twice).
     const uint32_t existing = id != 0 ? front_macro_of(F, id) : 0;
-    ok = id != 0 && id != F->id_defined && (existing == 0 || (F->macros[existing].flags & BUSTER_FRONT_MACRO_LAZY) != 0);
+    ok = id != 0 && id != F->id_defined && (existing == 0 || (system && (F->macros[existing].flags & BUSTER_FRONT_MACRO_LAZY) != 0));
     if (ok && existing != 0)
     {
         front_undefine(F, id);
