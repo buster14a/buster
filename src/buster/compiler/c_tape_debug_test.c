@@ -1845,6 +1845,7 @@ static int tape_debug_compile(const TapeTestPaths* paths, uint32_t window_tokens
         .release = true,
         .raw_strings = 1,
         .trigraphs = false,
+        .tape_pipe = tape_test_pipe,
         .out_bail_reason = bail,
     };
     *bail = NULL;
@@ -1886,9 +1887,30 @@ static bool tape_debug_verify(const TapeTestPaths* paths, const char* name)
     return ok;
 }
 
-// A program with -g: compiled at each window size to the same bytes, the plain object but for its debug sections
-// (where `plain` is given), its debug sections as tape_debug_check wants them; loaded with them read (`info`, which
-// the caller releases with the program). `source` as tape_debug_check takes it.
+// The source compiled with -g and the front on a thread of its own, at the given window sizes: whether its object is
+// the given bytes, with a message printed where it isn't.
+static bool tape_debug_piped(const TapeTestPaths* paths, const char* name, uint32_t window_tokens, uint32_t segment_tokens, const uint8_t* object, uint64_t size)
+{
+    const char* bail = NULL;
+    uint64_t other_size = 0;
+    tape_test_pipe = true;
+    const int status = tape_debug_compile(paths, window_tokens, segment_tokens, &bail);
+    tape_test_pipe = false;
+    uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
+    const bool same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
+    if (!same)
+    {
+        fprintf(stderr, "test-tape: %s: with -g, the front on a thread of its own, windows of %u tokens and segments of %u, the path answered %d (%s) and its object differs\n", name, window_tokens,
+                segment_tokens, status, bail != NULL ? bail : "no reason");
+    }
+    free(other);
+    return same;
+}
+
+// A program with -g: compiled at each window size, on one thread and with the front on a thread of its own, to the
+// same bytes, the plain object but for its debug sections (where `plain` is given), its debug sections as
+// tape_debug_check wants them; loaded with them read (`info`, which the caller releases with the program). `source`
+// as tape_debug_check takes it.
 static uint8_t* tape_debug_object(const TapeTestPaths* paths, const char* name, const uint8_t* plain, uint64_t plain_size, const char* source, bool verify, uint64_t* size, TapeTestProgram* program,
                                   TapeDebugInfo* info)
 {
@@ -1906,6 +1928,7 @@ static uint8_t* tape_debug_object(const TapeTestPaths* paths, const char* name, 
         object = tape_test_read(paths->object, size);
     }
     bool ok = object != NULL && (!verify || tape_debug_verify(paths, name));
+    ok = ok && tape_debug_piped(paths, name, 0, 0, object, *size);
     for (uint32_t w = 0; w < sizeof(tape_test_windows) / sizeof(tape_test_windows[0]) && ok; w += 1)
     {
         uint64_t other_size = 0;
@@ -1917,6 +1940,7 @@ static uint8_t* tape_debug_object(const TapeTestPaths* paths, const char* name, 
             fprintf(stderr, "test-tape: %s: with -g, windows of %u tokens and segments of %u the path answered %d (%s) and its object differs\n", name, tape_test_windows[w][0], tape_test_windows[w][1], other_status,
                     bail != NULL ? bail : "no reason");
         }
+        ok = ok && tape_debug_piped(paths, name, tape_test_windows[w][0], tape_test_windows[w][1], object, *size);
         free(other);
     }
     const char* why = NULL;

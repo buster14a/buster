@@ -46,6 +46,10 @@ night read 63.2 to 64.6 M user cycles and 12.4 to 12.6 ms, on a machine whose me
 share was between 5.3 and 8.9 M, with huge pages not to be had), so the table stays as it is and the change is
 judged by its sweep of eight placements: 1.26 M cycles less, 2.0%.
 
+With `--tape-pipe`, [the front on a thread of its own](#the-front-on-a-thread-of-its-own-3743), the tape path's
+compile at `3807becb` (12.90 ms on one thread) takes 11.06 ms on one core's two hardware threads, 0.86 GB/s, and
+9.02 ms on two cores, 1.05 GB/s, to the same object.
+
 On units a hundredth of that size the table says little: [Small units](#small-units-lua-and-musl-3743) has Lua's
 33 (41.3 to 41.8 ms for tcc's 61.7 to 62.9 and the direct path's 57.4 to 59.9) and musl's 1,355, of which the path
 takes 1,242: all of musl in 0.82 s for tcc's 0.92.
@@ -2268,6 +2272,79 @@ Looked at and left (the record has each probe):
   order, in 17 windows of 64 KB: the include search's setup, the options the tape path's driver reads, the path's
   own unit. `cmake/BusterStartOrder.txt` was traced before the switch; tracing it again with the tape path's `-c` is
   the next step for the executable's faults (4 more than the direct path's on the 9700X, its binaries on tmpfs).
+
+## The front on a thread of its own (#3743)
+
+The owner's answer on 2026-12-05 to what "one core" holds: both of its hardware threads, each way reported. So the
+path has a second way to run, asked for with `--tape-pipe` (or `BUSTER_TAPE_PIPE`): the front on a thread of its
+own, a few windows ahead of the generator (`c_tape_pipe.c`). The object is the one thread's byte for byte, with
+`-g` too, and a unit is left for the same reason; a compile whose affinity holds it to one CPU stays on one thread,
+and without the option nothing runs differently.
+
+Whole processes on the 9700X at `3807becb` and this change, 30 runs a reading, two or three readings in turn; one
+thread is CPU 3, one core is CPUs 3 and 11 (its two threads), two cores are CPUs 3 and 4; milliseconds and, for the
+head's, GB/s of the unit's distinct input bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-pipe-3743-2026-12-05)):
+
+| | bytes | one thread before | one thread | piped, one core's two threads | piped, two cores |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `sqlite3.c` | 9,507,037 | 12.96 | 12.90, 0.74 | 11.06, 0.86 | 9.02, 1.05 |
+| RAD metagen | 8,368,654 | 8.62 to 8.88 | 8.85, 0.95 | 8.07, 1.04 | 6.71, 1.25 |
+| RAD server | 8,906,448 | 10.07 | 10.02, 0.89 | 9.22, 0.97 | 7.62, 1.17 |
+| RAD radbin | 10,258,136 | 15.89 | 15.86, 0.65 | 13.82, 0.74 | 11.01, 0.93 |
+| RAD radlink | 11,155,298 | 19.50 to 19.84 | 19.05 to 19.38, 0.58 | 16.53, 0.67 | 13.05, 0.85 |
+| RAD GUI | 35,509,826 | 55.00 | 55.03, 0.65 | 48.11, 0.74 | 37.28, 0.95 |
+
+On one core that is 1.17 times one thread's throughput for `sqlite3.c` and 1.14 for RAD's five (108.9 ms to
+95.8); on two cores 1.43 and 1.44. The one-thread path reads 0.1% more instructions than before (159.06 M for
+158.89 M on `sqlite3.c`: the generator reaches the identifier table through a pointer, `Tape.names`) and the same
+cycles within the readings (64.8 M for 65.1 M). A piped compile on one core is 17.0 ms of CPU time for one
+thread's 12.7 and 8.6 M of the kernel's cycles for 4.9 M; where both threads share one CPU's queue it would only
+lose, which is why it has to be asked for. With the choice of CPUs left to the kernel (ten of them allowed),
+`sqlite3.c` read 9.2 to 9.6 ms.
+
+**How.** The front's thread fills windows as it does on one thread, each from its first token, into a ring of four
+buffers, and publishes each with the places of the tables its tokens index. The generator reads through a tape of
+its own, the pipe's view: where the one-thread path calls `tape_refill`, `tape_pipe_refill` makes the next
+published window the view's and gives the one before back. A window the generator keeps no token before is read
+where the front wrote it; a few kept tokens are copied into the 2,048 tokens of room each buffer has before its
+window; more go with the window into arrays of the pipe's own. On `sqlite3.c` 42 of the 43 windows are read in
+place and one behind one kept token. Everything the generator reads was settled before its window was published:
+the front's heap frees nothing, so a table that grows leaves its old place good for the windows published with it,
+and a name's text is asked through a table by id that no growth moves (`TapeIdents.name_of`), the generator's own
+names interned before the front starts. The generator joins the front's thread when it takes the unit's last
+window, so deferred bodies, debug information and the object run with the front at rest. A thread that waits reads
+the other's word 128 times and then sleeps on a futex. `mwaitx` before the sleep, as `lane.c`'s waits have, lost:
+11.41 ms with a millisecond of it, 11.25 with 20 us, 11.19 with none (and 20.4, 17.7 and 17.1 ms of CPU time): a
+thread asleep in the kernel leaves its sibling more of the core than one waiting in user mode. Rings of 2, 8 and 16
+windows and windows of 1,024 to 8,192 tokens were each no better than four windows of 16,384 (a wait costs some
+7 K cycles, so small windows pay for their number; a longer ring only lets the front run further ahead of a
+generator that is behind anyway).
+
+**Why 1.17 and not 2.** Two measurements bound it. Two compiles of `sqlite3.c` at once on one core's two threads
+take 18.74 ms each for one's 12.77 alone: a core gives two busy threads 1.36 times what it gives one. And the two
+stages aren't busy together for long: the unit begins front-bound and ends generator-bound. The first window of
+`sqlite3.c` is published 1.07 ms into the compile (the front has read 74 files and defined 1,855 macros for 16,384
+tokens, and the generator has waited 0.9 ms); the next seven take the front 150 to 530 us each for the generator's
+200; from the ninth on the front fills a window in 105 to 135 us and then waits, 45% of its time, on a generator
+that needs 195 to 205. With the front's work f and the generator's g in milliseconds alone, and each thread at
+0.63 of its speed while the other runs, a stretch where the generator never waits takes g + 0.59 f: what the
+second thread saves is 0.41 of the work moved onto it. A split with both threads always busy would take
+(f + g) / 1.26: about 10.3 ms for this file, 0.9 GB/s, against the 11.06 measured. That is this shape's ceiling on
+one core, whatever the split: function bodies compiled on both threads, behind a front that shares one of them,
+would reach it, and would go on to more cores as this pipe cannot (its third core has nothing to do).
+
+**What it leaves.** The kernel's work moved into the waits (the generator's first 0.9 ms, the front's 45% late in
+the unit) is worth at most its share of the cycles times that 0.41: under 3%. The front's early stretch is the
+headers' and the macros' (a quarter of its samples there are the kernel's: pages cleared for what it reads and
+defines), the generator's late one is the dispatch this page already describes. Neither changes with a second
+thread; both get every later gain of their stage in full, where on one thread each stage's gain is diluted by the
+other.
+
+[`test-tape`](commands/tape.md#test-tape) compiles every one of its programs and refusals both ways, at every
+window size, with `-g` and without; 6,747 units of `tests/`, musl 1.2.5 and SQLite compiled both ways gave the same
+status, messages, reason for leaving and object (1,941 of them the tape path's), as did RAD's five with `-g` and
+without.
 
 ## What is left to take out
 
