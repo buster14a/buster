@@ -765,7 +765,7 @@ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
         }
         else
         {
-            // A home's declaration leaves scope: its register is free for the next (#3820, tape_cc_home_take). A
+            // A home's declaration leaves scope: its register is free for the next (#3820, BUSTER_TAPE_HOME_TAKE). A
             // local of the frame clears RBP's bit, which no home has.
             const TapeValue* const gone = cc->bindings + undo->ident;
             cc->home_held &= ~((uint32_t)(gone->kind == TAPE_VALUE_LOCAL) << (gone->reg & 31u));
