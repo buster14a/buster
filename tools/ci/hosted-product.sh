@@ -242,26 +242,85 @@ checker_prepare()
     fi
 }
 
+# The first four lines identify the protected run. For an ancestor, its authenticated archive
+# establishes those coordinates. Every compiler input in the rest of the identity must match.
+checker_key()
+{
+    {
+        head -n 1 "$1" &&
+            tail -n +5 "$1" &&
+            sha256sum < "$RUNNER_TEMP/parent-objects/identity" &&
+            git ls-tree HEAD -- tools/ci/hosted-product.sh tools/ci/verified-checker.sh
+    } | sha256sum | cut -d ' ' -f1
+}
+
+checker_export()
+{
+    local tree=$1 directory=$2 package=${BUSTER_VERIFIED_CHECKER:?}
+    local native="$tree/Release/codegen/main_unit_checker/native.o" key hash ir
+    # The helper and the owner must have agreed, including on the runner image and packages.
+    cmp -s "$RUNNER_TEMP/expected-checker" "$package/identity" || return 1
+    [ -f "$package/parent-environment" ] || return 0
+    sha256sum < "$RUNNER_TEMP/parent-objects/identity" | cmp -s - "$package/parent-environment" || return 0
+    cmp -s "$native" "$package/native.o" || return 1
+    ir=$(sha256sum < "$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o")
+    hash=$(sha256sum < "$native")
+    printf '%s  checker.bc\n%s  native.o\n' "${ir%% *}" "${hash%% *}" | cmp -s - "$package/hashes" || return 1
+    key=$(checker_key "$package/identity")
+    local partial="$RUNNER_TEMP/parent-objects/linked-checker.partial"
+    zstd -q -1 -c -- "$native" > "$partial"
+    mv -- "$partial" "$directory/checker-$key-${hash%% *}.zst"
+}
+
+checker_restore()
+{
+    local identity=$1 output=$2 entry=${BUSTER_PARENT_CHECKER_ENTRY:?} key hash
+    key=$(checker_key "$identity") || return 1
+    [[ $entry =~ ^checker-$key-([0-9a-f]{64})\.zst$ ]] || return 1
+    hash=${BASH_REMATCH[1]}
+    (ulimit -f 524288 && unzip -p "$RUNNER_TEMP/parent-objects/parent.zip" "$entry" | zstd -qdc > "$output") || return 1
+    printf '%s  %s\n' "$hash" "$output" | sha256sum --check --status
+}
+
+checker_digest()
+{
+    local package=$1
+    {
+        cat -- "$package/identity" "$package/hashes"
+        if [ -f "$package/parent-environment" ]; then cat -- "$package/parent-environment"; fi
+    } | sha256sum
+}
+
 checker_build()
 {
     local package=$1 tree ir native digest
-    ./build.sh --config Release --target Release/codegen/main_unit_checker/native.o --jobs "$(nproc)"
     tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")
     mkdir -p "$package"
-    checker_identity "$tree" > "$package/identity"
-    native="$tree/Release/codegen/main_unit_checker/native.o"
-    cp "$native" "$package/native.o"
+    if [ -n "${BUSTER_PARENT_CHECKER_ENTRY:-}" ]; then
+        ./build.sh --config Release --target CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o --jobs "$(nproc)"
+        checker_identity "$tree" > "$package/identity"
+    fi
+    if [ -n "${BUSTER_PARENT_CHECKER_ENTRY:-}" ] && checker_restore "$package/identity" "$package/native.o"; then
+        summary "reused the passing ancestor's linked native checker after comparing the current instrumented IR and native build graph"
+    else
+        ./build.sh --config Release --target Release/codegen/main_unit_checker/native.o --jobs "$(nproc)"
+        checker_identity "$tree" > "$package/identity"
+        cp -- "$tree/Release/codegen/main_unit_checker/native.o" "$package/native.o"
+    fi
     ir=$(sha256sum "$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o")
     native=$(sha256sum "$package/native.o")
     printf '%s  checker.bc\n%s  native.o\n' "${ir%% *}" "${native%% *}" > "$package/hashes"
-    digest=$(cat "$package/identity" "$package/hashes" | sha256sum)
+    if [ -f "$RUNNER_TEMP/parent-objects/identity" ]; then
+        sha256sum < "$RUNNER_TEMP/parent-objects/identity" > "$package/parent-environment"
+    fi
+    digest=$(checker_digest "$package")
     printf 'digest=%s\n' "${digest%% *}" >> "${GITHUB_OUTPUT:?}"
 }
 
 checker_select()
 {
     local package=$1 expected=$2 tree digest
-    digest=$(cat "$package/identity" "$package/hashes" | sha256sum)
+    digest=$(checker_digest "$package")
     [[ "$expected" =~ ^[0-9a-f]{64}$ ]] && [ "${digest%% *}" = "$expected" ] || die "the checker manifest differs from its artifact name"
     tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")
     checker_identity "$tree" > "$RUNNER_TEMP/expected-checker"
@@ -459,6 +518,7 @@ case "${1:-}" in
     toolchain-digest) tree_digest "$(toolchain_root)" ;;
     checker-build) checker_prepare helper ;;
     checker-inputs) checker_prepare inputs ;;
+    checker-export) checker_export "${2:?build tree}" "${3:?publish directory}" ;;
     checker-select) checker_select "${2:?checker package directory}" "${3:?checker artifact digest}" ;;
     build)
         [ $# -eq 1 ] || { echo 'usage: hosted-product.sh build' >&2; exit 2; }

@@ -143,6 +143,28 @@ zip -q archive.zip unexpected
 digest=$(sha256sum < archive.zip)
 jq --arg digest "sha256:${digest%% *}" '.artifacts[0].digest=$digest' artifact.good > artifact.json
 check unknown-archive-member no
+# The optional linked checker is available only to an address/memory helper after verification
+# of the entire archive and its ordinary object records. Ambiguous names invalidate the archive.
+rm archive.zip
+checker="checker-$(printf '%064d' 1)-$(printf '%064d' 2).zst"
+(cd records && zip -q "$work/archive.zip" a/b/*)
+touch "$checker"
+zip -q archive.zip "$checker"
+refresh_digest()
+{
+    digest=$(sha256sum < archive.zip)
+    jq --arg digest "sha256:${digest%% *}" '.artifacts[0].digest=$digest' artifact.good > artifact.json
+}
+refresh_digest
+BUSTER_VECTOR_ITEM=a2 check helper-checker yes
+grep -Fxq "BUSTER_PARENT_CHECKER_ENTRY=$checker" "$GITHUB_ENV"
+check owner-checker yes
+if grep -q '^BUSTER_PARENT_CHECKER_ENTRY=' "$GITHUB_ENV"; then exit 1; fi
+second="checker-$(printf '%064d' 3)-$(printf '%064d' 4).zst"
+touch "$second"
+zip -q archive.zip "$second"
+refresh_digest
+check multiple-checkers no
 mv tool.tar.gz tool.unavailable
 check unavailable-tool no
 [ "$(RUNNER_TEMP="$work/unavailable-tool" "$script" /bin/echo direct)" = direct ]
