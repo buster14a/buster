@@ -422,8 +422,50 @@ CC
         "$archive" "$identity_sha" "$work/shallow-installed" "$work/shallow" "$work/shallow-runtime" || status=$?
     test "$status" -eq 73 && test "$(git -C "$work/shallow-runtime/base" rev-parse HEAD)" = "$base" || fail 'shallow comparison did not reach admission'
     test ! -e "$FIXTURE_EXECUTION" && test ! -e "$work/shallow-runtime/runtime.sha256" || fail 'failed activation executed or published a runtime'
+
+    mkdir "$work/full-volume" "$work/mount-fixture"
+    export FIXTURE_FULL_VOLUME="$work/full-volume" REAL_DF REAL_AWK
+    REAL_DF=$(command -v df)
+    REAL_AWK=$(command -v awk)
+    cat > "$work/mount-fixture/df" <<'DF'
+#!/usr/bin/env bash
+case "${@: -1}" in
+    "$FIXTURE_FULL_VOLUME") printf 'Avail\n0\n' ;;
+    /tmp) printf 'Avail\n20000000000\n' ;;
+    *) exec "$REAL_DF" "$@" ;;
+esac
+DF
+    cat > "$work/mount-fixture/awk" <<'AWK'
+#!/usr/bin/env bash
+if [[ "${@: -1}" == /proc/meminfo ]]; then
+    printf '%s\n' "${FIXTURE_AVAILABLE_MEMORY:-16000000000}"
+else
+    exec "$REAL_AWK" "$@"
+fi
+AWK
+    cat > "$work/mount-fixture/findmnt" <<'FINDMNT'
+#!/bin/sh
+printf 'tmpfs %s\n' "${FIXTURE_MOUNT_OPTIONS:-rw,nosuid,nodev}"
+FINDMNT
+    chmod +x "$work/mount-fixture/"*
+    git clone --quiet --depth=1 "file://$work/upstream" "$work/shallow-alternate"
+    arguments=("$work/shallow-product" "$archive" "$identity_sha" "$work/full-volume/installed"
+        "$work/shallow-alternate" "$work/alternate-runtime")
+    reject 'alternate runtime staging must allow executable mapping' env PATH="$work/mount-fixture:$PATH" \
+        FIXTURE_MOUNT_OPTIONS=rw,noexec bash "$root/tools/ci/zen5-bundle.sh" install-runtime "${arguments[@]}"
+    grep -q 'requires an executable tmpfs' "$work/log" || fail 'installer did not report the mount requirement'
+    reject 'alternate runtime staging needs memory headroom' env PATH="$work/mount-fixture:$PATH" \
+        FIXTURE_AVAILABLE_MEMORY=0 bash "$root/tools/ci/zen5-bundle.sh" install-runtime "${arguments[@]}"
+    grep -q 'insufficient available memory' "$work/log" || fail 'installer did not report the memory requirement'
+    status=0
+    PATH="$work/mount-fixture:$work/capability-stop:$PATH" bash "$root/tools/ci/zen5-bundle.sh" install-runtime \
+        "${arguments[@]}" > "$work/log" 2>&1 || status=$?
+    staging=$(sed -n 's/^zen5-bundle: using job-owned runtime staging at //p' "$work/log")
+    test "$status" -eq 73 && test "$(git -C "$work/alternate-runtime/base" rev-parse HEAD)" = "$base" || { cat "$work/log"; fail 'alternate staging did not reach admission'; }
+    [[ "$staging" == /tmp/buster-zen5-runtime.* && ! -e "$staging" && ! -e "$work/full-volume/installed" ]] ||
+        fail 'failed alternate staging left installation files behind'
 )
-pass
+checks=$((checks + 4))
 # The GitHub ZIP transport must assemble multiple ranges in byte order and
 # publish only the two expected entries, without extracting names from the ZIP.
 mkdir "$work/transport-bin" "$work/transport-source"

@@ -11,6 +11,8 @@ work=''
 child=''
 build_directory=''
 publication=''
+runtime_staging=''
+staging_headroom=$((64 * 1024 * 1024))
 
 die()
 {
@@ -32,6 +34,7 @@ finish()
     fi
     if [ -n "$work" ]; then rm -rf -- "$work"; fi
     if [ -n "$publication" ]; then rm -rf -- "$publication"; fi
+    if [ -n "$runtime_staging" ]; then rm -rf -- "$runtime_staging"; fi
     exit "$status"
 }
 
@@ -67,13 +70,20 @@ hash()
     sha256sum < "$1" | cut -c 1-64
 }
 
+available_space()
+{
+    local path=$1 available
+    available=$(df -B1 --output=avail -- "$path" | awk 'NR == 2 { print $1 }')
+    [[ "$available" =~ ^[0-9]+$ ]] || die "could not read available space for $path"
+    printf '%s\n' "$available"
+}
+
 check_space()
 {
     local path=$1 bytes=$2 available
     # Keep space for the runner's logs and cleanup when staging files on its volume.
-    local required=$((bytes + 64 * 1024 * 1024))
-    available=$(df -B1 --output=avail -- "$path" | awk 'NR == 2 { print $1 }')
-    [[ "$available" =~ ^[0-9]+$ ]] || die "could not read available space for $path"
+    local required=$((bytes + staging_headroom))
+    available=$(available_space "$path")
     (( available >= required )) || die "$path has $available free bytes; staging needs $required bytes including runner headroom"
 }
 
@@ -88,6 +98,25 @@ check_staging_space()
         check_space "$spool" "$spool_bytes"
         check_space "$destination" "$destination_bytes"
     fi
+}
+
+stage_runtime_on_tmpfs()
+{
+    local destination=$1 bytes=$2 available filesystem options memory
+    available=$(available_space "$destination")
+    (( available < bytes + staging_headroom )) || return 0
+    printf 'zen5-bundle: %s has %s free bytes; checking /tmp for runtime staging\n' "$destination" "$available" >&2
+    if ! read -r filesystem options < <(findmnt -rn -o FSTYPE,OPTIONS --target /tmp) ||
+        [[ "$filesystem" != tmpfs || ",$options," == *,noexec,* ]]; then
+        die 'alternate runtime staging requires an executable tmpfs at /tmp'
+    fi
+    check_space /tmp "$bytes"
+    memory=$(awk '/^MemAvailable:/ { printf "%.0f\n", $2 * 1024 }' /proc/meminfo)
+    [[ "$memory" =~ ^[0-9]+$ ]] || die 'could not read memory available for runtime staging'
+    # Keep memory available to the runner and the host while the verified tree is expanded.
+    (( memory >= bytes + staging_headroom + 4 * 1024 * 1024 * 1024 )) || die 'insufficient available memory for runtime staging on /tmp'
+    runtime_staging=$(mktemp -d /tmp/buster-zen5-runtime.XXXXXXXX)
+    printf 'zen5-bundle: using job-owned runtime staging at %s\n' "$runtime_staging" >&2
 }
 
 field()
@@ -483,6 +512,10 @@ install_bundle()
     }
     [[ "$tar_bytes" =~ ^[1-9][0-9]{0,13}$ ]] || die 'bundle has no bounded decompressed size'
     mkdir -p -- "$(dirname -- "$output")"
+    if [ "$#" -eq 6 ]; then
+        stage_runtime_on_tmpfs "$(dirname -- "$output")" "$tar_bytes"
+        if [ -n "$runtime_staging" ]; then output="$runtime_staging/installed"; fi
+    fi
     check_space "$(dirname -- "$output")" "$tar_bytes"
     # Validate the whole archive before writing anything from it. Both passes read
     # the already verified compressed file and never spool an unpacked tar to disk.
