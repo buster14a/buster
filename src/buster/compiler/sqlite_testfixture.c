@@ -223,7 +223,9 @@ static bool testfixture_build(Arena* arena, Testfixture* t, uint32_t b)
     ok = ok && snprintf(compiler, sizeof(compiler), "CC=%s", cc) < (int)sizeof(compiler);
     char* configure_arguments[] = { configure, with_tcl, compiler, (char*)testfixture_cflags[b], NULL };
     ok = ok && sqlite_test_spawn(configure_arguments, build, NULL, t->errors) == 0;
-    char* make_arguments[] = { "make", "testfixture", "CFLAGS.core=", NULL };
+    // SQLite's like.test times two queries against a 1 ms wall-clock limit. Give every build SQLite's own
+    // Valgrind allowance so a brief scheduling pause on a shared runner does not fail the correctness suite.
+    char* make_arguments[] = { "make", "testfixture", "CFLAGS.core=", "OPTS=-DCONFIG_SLOWDOWN_FACTOR=8.0", NULL };
     ok = ok && sqlite_test_spawn(make_arguments, build, NULL, t->errors) == 0;
     const bool same = ok && (t->amalgamation == NULL || measure_compile_same(arena, generated, t->amalgamation));
     uint32_t units = 0;
@@ -266,6 +268,27 @@ static bool testfixture_run(Arena* arena, Testfixture* t, uint32_t b)
     }
     printf("test-sqlite-testfixture: %s's run: %s (status %d)\n", sqlite_test_build_names[b], status == 0 ? "ended" : "FAILED", status);
     return status == 0;
+}
+
+// SQLite keeps failed assertions in testrunner.db. Print them while the run directory is still available to CI.
+static void testfixture_report_failures(Arena* arena, Testfixture* t, uint32_t b)
+{
+    char runner[PATH_MAX];
+    char report[PATH_MAX];
+    if (sqlite_test_path(runner, "%s/%s", t->tree, "test/testrunner.tcl") && sqlite_test_path(report, "%s/%s", t->runs[b], "errors.txt"))
+    {
+        char* arguments[] = { t->fixtures[SQLITE_TEST_CLANG], runner, "errors", NULL };
+        const int status = sqlite_test_spawn_with(arguments, t->runs[b], report, NULL, NULL, BUSTER_SQLITE_TEST_RUN_SECONDS);
+        const char* text = status == 0 ? measure_compile_read(arena, report) : NULL;
+        if (text != NULL)
+        {
+            printf("test-sqlite-testfixture: %s's Tcl test report:\n%s", sqlite_test_build_names[b], text);
+        }
+        else
+        {
+            printf("test-sqlite-testfixture: could not report failed Tcl tests from %s\n", t->runs[b]);
+        }
+    }
 }
 
 // The next space-separated field of `*cursor` (within its line) into `field`, `size` bytes. Returns whether one fit.
@@ -593,6 +616,10 @@ static int run_sqlite_testfixture(int argc, char** argv)
         for (uint32_t b = SQLITE_TEST_TIER0; ok && failed == 0 && b < BUSTER_SQLITE_TEST_BUILDS; b += 1)
         {
             failed += testfixture_compare(b, &jobs[SQLITE_TEST_CLANG], &jobs[b]);
+        }
+        for (uint32_t b = 0; ok && failed != 0 && b < BUSTER_SQLITE_TEST_BUILDS; b += 1)
+        {
+            testfixture_report_failures(&arena, &t, b);
         }
         ok = ok && failed == 0;
         if (ok)
