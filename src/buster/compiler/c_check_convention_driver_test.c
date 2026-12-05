@@ -514,16 +514,16 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
         const char* source;
         const char* feature;
     } swift_refusals[] = {
-        { "struct pair { float x, y; };\n__attribute__((swiftcall)) struct pair f(float x) { return (struct pair){ x, x + 1 }; }\n",
+        { "struct pair { float x, y, z; };\n__attribute__((swiftcall)) struct pair f(float x) { return (struct pair){ x, x + 1, x + 2 }; }\n",
           "unsupported: functions of the swiftcall calling convention" },
-        { "struct pair { float x, y; };\n__attribute__((swiftcall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
+        { "struct pair { float x, y, z; };\n__attribute__((swiftcall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
           "unsupported: functions of the swiftcall calling convention" },
         { "__attribute__((swiftcall)) void f(void *__attribute__((swift_context)) c, void **__attribute__((swift_error_result, aligned(32))) e) { *e = c; }\n",
           "unsupported: over-aligned swift_error_result parameters" },
         { "__attribute__((swiftcall)) long f(void *__attribute__((swift_context)));\n"
           "__attribute__((swiftcall)) long g(void *__attribute__((swift_context)) c) { __attribute__((musttail)) return f(c); }\n",
           "unsupported: Swift parameter attributes in a musttail call" },
-        { "struct pair { float x, y; };\n__attribute__((swiftasynccall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
+        { "struct pair { float x, y, z; };\n__attribute__((swiftasynccall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
           "unsupported: functions of the swiftasynccall calling convention" },
         { "__attribute__((swiftasynccall)) long f(long);\n"
           "__attribute__((swiftasynccall)) long g(long x) { __attribute__((musttail)) return f(x); }\n",

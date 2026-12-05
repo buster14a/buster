@@ -20,6 +20,12 @@ SWIFT struct Real spill(long, long, long, long, long, long, struct One, double, 
 ASYNC long split(long, long, long, long, long, struct Longs, long, struct Reversed, struct Longs);
 SWIFT double split_fp(double, double, double, double, double, double, double, struct Reals, struct Mixed, struct Reals, long);
 
+struct Floats { float a[2]; };
+struct FloatInt { float x; int y; };
+struct IntFloat { int x; float y; };
+SWIFT struct FloatInt halves(struct Floats, struct IntFloat);
+ASYNC struct Floats spill_halves(double, double, double, double, double, double, double, struct Floats, struct Floats, struct FloatInt);
+
 #ifdef CALLER
 int main(void)
 {
@@ -44,7 +50,19 @@ int main(void)
     {
         return 4;
     }
-    return split_fp(1, 2, 3, 4, 5, 6, 7, (struct Reals){{8, 9.5}}, (struct Mixed){10.5, 11}, (struct Reals){{12, 13}}, 14) != 196.5;
+    if (split_fp(1, 2, 3, 4, 5, 6, 7, (struct Reals){{8, 9.5}}, (struct Mixed){10.5, 11}, (struct Reals){{12, 13}}, 14) != 196.5)
+    {
+        return 5;
+    }
+    __typeof__(halves) *volatile small = halves;
+    struct FloatInt h = small((struct Floats){{3.5f, 4.5f}}, (struct IntFloat){7, 9.5f});
+    if (h.x != 17.5f || h.y != 34)
+    {
+        return 6;
+    }
+    struct Floats z = spill_halves(1, 2, 3, 4, 5, 6, 7, (struct Floats){{8, 9.5f}}, (struct Floats){{10.5f, 11}},
+                                   (struct FloatInt){12.5f, 13});
+    return z.a[0] != 59.0f || z.a[1] != 55.5f;
 }
 #else
 SWIFT struct Mixed mixed(struct Words w, struct Reversed r, long *context CONTEXT)
@@ -66,5 +84,13 @@ ASYNC long split(long a, long b, long c, long d, long e, struct Longs f, long g,
 SWIFT double split_fp(double a, double b, double c, double d, double e, double f, double g, struct Reals h, struct Mixed i, struct Reals j, long k)
 {
     return a + b + c + d + e + f + g + h.a[0] + 2*h.a[1] + 3*i.x + 4*i.y + j.a[0] + 2*j.a[1] + 2*k;
+}
+SWIFT struct FloatInt halves(struct Floats p, struct IntFloat q)
+{
+    return (struct FloatInt){p.a[0] + p.a[1] + q.y, 3*q.x + (int)(p.a[0] + q.y)};
+}
+ASYNC struct Floats spill_halves(double a, double b, double c, double d, double e, double f, double g, struct Floats h, struct Floats i, struct FloatInt j)
+{
+    return (struct Floats){{a + b + c + d + e + f + g + h.a[0] + i.a[0] + j.x, 2*h.a[1] + i.a[1] + j.x + j.y}};
 }
 #endif

@@ -1932,19 +1932,20 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
         {
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
             const bool payload = slot && parts[k].bytes > 8;
+            const bool narrow = copied && record->location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR;
             const bool vector = payload || (!slot && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR);
             const uint8_t data = payload ? (uint8_t)BUSTER_TIER1_SELECT_FLOAT_SCRATCH : (uint8_t)BUSTER_TIER1_SELECT_SCRATCH;
             uint8_t base = X86_REGISTER_RSP;
             int32_t incoming = 0;
-            error = !slot || tier1_emit_cfg_incoming(emitted, record->location.stack_offset, &base, &incoming) ? error : TIER1_EMIT_FRAME;
-            const X86Instruction load = { .displacement = incoming, .reg = data, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = payload ? tier1_select_part_form(parts[k].bytes, true) : X86_FORM_MOV_R64_RM64 };
+            error = !slot || tier1_emit_cfg_incoming(emitted, tier1_select_part_stack(record->location, k), &base, &incoming) ? error : TIER1_EMIT_FRAME;
+            const X86Instruction load = { .displacement = incoming, .reg = data, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = payload ? tier1_select_part_form(parts[k].bytes, true) : narrow ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64 };
             error = error != TIER1_EMIT_OK || !slot || tier1_emit_append(buffer, load) ? error : TIER1_EMIT_MEMORY;
             const X86Instruction store = {
                 .displacement = offset + parts[k].offset,
                 .reg = slot ? data : (uint8_t)(parts[k].reg & 0x1f),
                 .rm = (uint8_t)emitted->frame.base_register,
                 .mode = BUSTER_X86_MEMORY_BASE,
-                .form = vector ? tier1_select_part_form(parts[k].bytes, false) : X86_FORM_MOV_RM64_R64,
+                .form = narrow ? (vector ? X86_FORM_MOVSS_XM32_X : X86_FORM_MOV_RM32_R32) : vector ? tier1_select_part_form(parts[k].bytes, false) : X86_FORM_MOV_RM64_R64,
             };
             error = error != TIER1_EMIT_OK || tier1_emit_append(buffer, store) ? error : TIER1_EMIT_MEMORY;
         }
@@ -5064,7 +5065,7 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
                         // next of zmm16 and on, as tier1_emit_call numbers them.
                         const bool zmm = !slot && tier1_select_part_in_zmm(parts[k].bytes);
                         const uint32_t slots = slot ? 0 : tier1_select_argument_part_slots(parts[k].bytes);
-                        const Tier1EmitInto to = slot ? (Tier1EmitInto){ .displacement = (int32_t)record->location.stack_offset, .base = X86_REGISTER_RSP, .valid = true } :
+                        const Tier1EmitInto to = slot ? (Tier1EmitInto){ .displacement = (int32_t)tier1_select_part_stack(record->location, k), .base = X86_REGISTER_RSP, .valid = true } :
                                                   zmm ? (Tier1EmitInto){ .valid = true } : tier1_emit_argument_staging(emitted, staged, parts[k].bytes);
                         if (zmm)
                         {

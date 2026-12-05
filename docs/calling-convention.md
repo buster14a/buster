@@ -2137,7 +2137,10 @@ Integer fields within an eightbyte coalesce. A single aligned float or double
 uses an SSE register. Fixed-size arrays of those scalar fields follow the
 same rule. The components take general registers, SSE registers, or individual
 eight-byte stack slots in declaration order. A two-component argument may
-straddle the register and stack boundary.
+straddle the register and stack boundary. A pair of adjacent four-byte
+scalar fields with at least one float, including a two-float array, also
+passes in two independent locations. Its fields are four bytes apart in
+memory and eight bytes apart when both spill to the stack.
 
 The interpreter's native bridge places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar
