@@ -480,7 +480,7 @@ static bool check_const_subobject(const TypeTable* types, const CheckConstValues
             {
                 const TypeId element = types->types.base != NULL ? type_element(types, current) : 0;
                 const TypeId declared = check_const_declared(types, element);
-                const uint64_t size = declared != 0 ? type_size(types, element) : 0;
+                const uint64_t size = declared != 0 ? type_storage_stride(types, element) : 0;
                 const uint64_t unit = size <= UINT64_MAX / 8 ? size * 8 : 0;
                 const uint64_t delta = begin - offset;
                 const uint64_t index = unit != 0 ? delta / unit : 0;
@@ -543,7 +543,7 @@ static bool check_const_subobject(const TypeTable* types, const CheckConstValues
             }
             else
             {
-                const uint64_t size = type_size(types, current);
+                const uint64_t size = type_store_bytes(types, current);
                 result = bit_width == 0 && current == plain && begin == offset && size <= UINT64_MAX / 8 && width == size * 8;
                 finished = true;
             }
@@ -612,7 +612,7 @@ static bool check_const_load(const TypeTable* types, const CheckConstValues* vie
     const CheckConstValues* owner = NULL;
     const CheckConstObject* receipt = check_const_find(view, object, source_position, &owner);
     const TypeId plain = check_const_plain(types, type);
-    const uint64_t size = plain != 0 ? type_size(types, plain) : 0;
+    const uint64_t size = plain != 0 ? type_store_bytes(types, plain) : 0;
     const uint64_t width = bit_width != 0 ? bit_width : size <= UINT64_MAX / 8 ? size * 8 : 0;
     bool valid = receipt != NULL && owner != NULL && value_out != NULL && plain != 0 && check_const_eligible(types, receipt->type) &&
                  (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) == 0 && byte_offset >= 0 && (uint64_t)byte_offset <= UINT64_MAX / 8 &&
@@ -640,7 +640,8 @@ static bool check_const_load(const TypeTable* types, const CheckConstValues* vie
             {
                 result = check_const_zero(types, plain, &value);
             }
-            else if (covered && part->kind == CHECK_CONST_VALUE && part->bit_offset == begin && part->bit_count == width &&
+            else if (covered && part->kind == CHECK_CONST_VALUE && part->bit_offset == begin &&
+                     (part->bit_count == width || (plain == BUSTER_TYPE_LONG_DOUBLE && bit_width == 0 && part->bit_count == 128)) &&
                      check_const_plain(types, part->type) == plain && check_const_plain(types, part->value.type) == plain)
             {
                 value = part->value;

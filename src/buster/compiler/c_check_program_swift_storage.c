@@ -222,8 +222,9 @@ static bool check_swift_collect_storage(CheckSwiftStorage* storage, const TypeTa
         else if (kind == BUSTER_TYPE_KIND_ARRAY || kind == BUSTER_TYPE_KIND_COMPLEX)
         {
             child = type_element(types, type);
-            const uint64_t stride = type_size(types, child);
-            if (stride == 0 || visit->next >= size / stride)
+            const uint64_t stride = type_storage_stride(types, child);
+            const uint64_t count = kind == BUSTER_TYPE_KIND_COMPLEX ? 2 : types->types.extent[type_index(type)];
+            if (stride == 0 || visit->next >= count)
             {
                 depth -= 1;
                 continue;

@@ -2314,7 +2314,7 @@ static uint64_t check_action_pointer_stride(const TypeTable* table, TypeId point
     const TypeId element = type_element(table, type_strip_aligned(table, pointer));
     const uint8_t kind = check_action_kind(table, element);
     const bool gnu_byte = kind == BUSTER_TYPE_KIND_VOID || kind == BUSTER_TYPE_KIND_FUNCTION;
-    return gnu_byte ? 1 : type_size(table, element);
+    return gnu_byte ? 1 : type_storage_stride(table, element);
 }
 
 // The low 64 bits of an integer constant, sign-extended when the type is narrower than 64 bits and negative.

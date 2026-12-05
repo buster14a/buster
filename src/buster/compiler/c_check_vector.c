@@ -69,13 +69,6 @@ static TypeId check_vector_element(const TypeTable* table, TypeId type)
     return type_unqualified(type_element(table, type_strip_aligned(table, type)));
 }
 
-// x86_fp80 vector lanes store ten consecutive bytes. A scalar long double,
-// including an element of an ordinary C array, still occupies sixteen.
-static __attribute__((unused)) uint64_t check_vector_lane_bytes(const TypeTable* table, TypeId element)
-{
-    return type_unqualified(type_strip_aligned(table, element)) == BUSTER_TYPE_LONG_DOUBLE ? 10 : type_size(table, element);
-}
-
 static uint64_t check_vector_bits(const TypeTable* table, TypeId type)
 {
     const TypeId element = check_vector_element(table, type);

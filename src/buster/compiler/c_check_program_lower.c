@@ -2474,13 +2474,13 @@ static void check_lower_preserve(const TypeTable* types, TypeId function, uint64
 
 // A three-lane x86_fp80 vector has a 64-byte C type and 30 value bytes.
 // Clang can allocate just 32 bytes for it. Keep the C object size for
-// sizeof and array indexing, and limit typed loads and stores to the value.
+// sizeof, and limit typed loads and stores to the value.
 static uint64_t check_lower_value_bytes(const TypeTable* types, TypeId type)
 {
     const TypeId base = type_conversion_operand(types, type);
     const uint32_t kind = type_kind(types, base);
     if ((kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR) &&
-        type_unqualified(type_element(types, base)) == BUSTER_TYPE_LONG_DOUBLE)
+        type_resolved_index(types, type_element(types, base)) == type_index(BUSTER_TYPE_LONG_DOUBLE))
     {
         return types->types.extent[type_index(base)] * 10;
     }
@@ -2498,8 +2498,7 @@ static uint32_t check_lower_vector_bytes(const TypeTable* types, TypeId type)
     const uint8_t kind = type_kind(types, base);
     const uint64_t size = kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR ? type_size(types, base) : 0;
     const bool boolean = size != 0 && type_unqualified(type_strip_aligned(types, type_element(types, base))) == BUSTER_TYPE_BOOL;
-    const bool compact = size != 0 && type_unqualified(type_element(types, base)) == BUSTER_TYPE_LONG_DOUBLE &&
-                         check_lower_value_bytes(types, base) <= size / 2;
+    const bool compact = size != 0 && type_storage_stride(types, base) != size;
     return (size == 4 || size == 8 || size == 16 || size == 32 || size == 64) && !boolean && !compact ? (uint32_t)size : 0;
 }
 
@@ -4745,11 +4744,11 @@ static void check_lower_offset(CheckLowerWriter* writer, uint64_t offset)
     }
 }
 
-// The size in bytes of `type`, an array with variable-length dimensions, onto the stack as `class` (U64, or I64 for a
+// The size in bytes of `type`, an array with variable-length dimensions, onto the stack as U64 (I64 for a pointer
 // stride): the extents' locals, which their bounds set where they were declared (VLA_BOUND), multiplied, then by the
 // product of the constant dimensions and the element's size. A variable-length dimension's type holds its bound's first
 // token plus one, by which its array (and its extent's local) is found.
-static void check_lower_vla_size(CheckLowerWriter* writer, TypeId type, uint8_t class)
+static void check_lower_vla_size(CheckLowerWriter* writer, TypeId type, bool stride)
 {
     const CheckProgram* program = writer->program;
     const TypeTable* types = program->types;
@@ -4781,7 +4780,7 @@ static void check_lower_vla_size(CheckLowerWriter* writer, TypeId type, uint8_t 
         }
         at = type_strip_aligned(types, type_element(types, at));
     }
-    factor *= type_size(types, at);
+    factor *= stride ? type_storage_stride(types, at) : type_size(types, at);
     if (valid && extents != 0)
     {
         if (factor != 1)
@@ -4789,9 +4788,9 @@ static void check_lower_vla_size(CheckLowerWriter* writer, TypeId type, uint8_t 
             check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, factor);
             check_lower_emit(writer, BUSTER_TYPED_MUL, BUSTER_TYPED_CLASS_U64, 0);
         }
-        if (class != BUSTER_TYPED_CLASS_U64)
+        if (stride)
         {
-            check_lower_emit(writer, BUSTER_TYPED_CONVERT, class, 0);
+            check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_I64, 0);
         }
     }
     else
@@ -17948,7 +17947,7 @@ static __attribute__((noinline)) void check_lower_segment_read(CheckLowerWriter*
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
         // A volatile object's read is a volatile copy (#3329).
         const bool volatile_copy = (type_qualifiers(value->type) & BUSTER_TYPE_VOLATILE) != 0;
-        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = size, .volatile_copy = volatile_copy, .segments = from });
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = check_lower_value_bytes(types, value->type), .volatile_copy = volatile_copy, .segments = from });
         check_lower_expression(writer, node, true, 0);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
     }
@@ -18792,7 +18791,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
             {
                 check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, check_lower_element_segment(writer, node));
             }
-            check_lower_instruction(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, check_vector_lane_bytes(types, value->type));
+            check_lower_instruction(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, type_store_bytes(types, value->type));
             check_lower_operand(writer, node, 1, false, BUSTER_TYPE_LONG);
             if (check_stream_category(stream, a) == CHECK_LVALUE)
             {
@@ -19221,7 +19220,7 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
         }
         else if (kind == CHECK_LOWER_SIZE)
         {
-            check_lower_vla_size(writer, type, BUSTER_TYPED_CLASS_I64);
+            check_lower_vla_size(writer, type, true);
         }
         else if (kind == CHECK_LOWER_ATOMIC)
         {
@@ -19388,7 +19387,7 @@ static void check_lower_object_part(CheckLowerWriter* writer, uint32_t plan, uin
         {
             // Initializer plans carry a part's value type; the declared object's volatility still governs its stores.
             const TypeId copy_type = write->type | type_qualifiers(destination);
-            check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = type_size(types, write->type),
+            check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = check_lower_value_bytes(types, write->type),
                                                      .volatile_copy = write->node < writer->program->stream->count ?
                                                                       check_lower_copy_node_volatile(writer, write->node, copy_type) :
                                                                       check_lower_copy_volatile(writer, &write->value, copy_type),
@@ -20488,7 +20487,7 @@ static void check_lower_allocate(CheckLowerWriter* writer, CheckControl control)
     }
     else
     {
-        check_lower_vla_size(writer, type, BUSTER_TYPED_CLASS_U64);
+        check_lower_vla_size(writer, type, false);
         if (alignment_log2 > 4)
         {
             check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, alignment - 16);
@@ -20511,7 +20510,7 @@ static void check_lower_allocate(CheckLowerWriter* writer, CheckControl control)
             const uint32_t call = check_lower_runtime_call(writer, CHECK_LOWER_RUNTIME_MEMSET, BUSTER_TYPE_ULONG, arguments, 3, BUSTER_CHECK_NONE);
             check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, local);
             check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I32, 0);
-            check_lower_vla_size(writer, type, BUSTER_TYPED_CLASS_U64);
+            check_lower_vla_size(writer, type, false);
             check_lower_emit(writer, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_U64, call);
             check_lower_emit(writer, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
         }

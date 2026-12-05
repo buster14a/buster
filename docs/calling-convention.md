@@ -2228,6 +2228,17 @@ conversions and shuffles. Assignment to a three-lane vector writes its thirty
 value bytes. This preserves the following element in a Clang array.
 [Extended vector fixture](../tests/calling-convention/swift-x87-vectors.c)
 
+Arrays of three-lane extended vectors of `long double` use a 32-byte stride.
+Six-lane vectors use a 64-byte stride. Their C `sizeof` values are 64 and
+128 bytes, respectively. Fixed and variable-length array rows use the compact
+stride, including arrays inside a Swift record. Subsequent record fields keep
+their C offsets. Buster uses the physical stride for address constants, indexed
+`offsetof` and pointer differences. For a three-lane vector, pinned Clang
+23.1.4 emits a 64-byte addend for a constant pointer to the second element.
+Its dynamic pointer addresses that element at 32 bytes and subtracting the two
+successive typed pointers can yield zero at both `-O0` and `-O2`.
+[Array stride fixture](../tests/calling-convention/swift-x87-arrays.c)
+
 Dense packed records up to sixteen bytes with integer or unaligned floating-point fields
 use integer argument and result registers. Each integer eightbyte can spill independently.
 In mixed records, a float or double at a naturally aligned offset keeps its SSE

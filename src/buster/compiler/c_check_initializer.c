@@ -871,7 +871,7 @@ static void check_init_clear(CheckInitWalker* walker, TypeId type, uint64_t offs
             .node = BUSTER_CHECK_NONE,
             .token = token,
             .bit_offset = offset,
-            .byte_count = type_size(walker->types, type),
+            .byte_count = type_storage_stride(walker->types, type),
         };
         check_init_append(walker, &part);
     }
@@ -939,7 +939,7 @@ static bool check_init_select(CheckInitWalker* walker, CheckInitFrame* frame, Ch
         selected->noderef = frame->noderef != NULL ? frame->noderef->base : NULL;
         const bool packed = kind == BUSTER_TYPE_KIND_EXT_VECTOR && type_unqualified(selected->type) == BUSTER_TYPE_BOOL;
         const bool vector = kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR;
-        const uint64_t size = vector ? check_vector_lane_bytes(types, selected->type) : type_size(types, selected->type);
+        const uint64_t size = vector ? type_store_bytes(types, selected->type) : type_storage_stride(types, selected->type);
         const uint64_t bits = packed ? 1 : size * 8;
         valid = (kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY || frame->next < types->types.extent[type_index(base)]) &&
                 size != 0 && size <= UINT64_MAX / 8 && frame->next <= (UINT64_MAX - frame->offset) / bits;
@@ -3045,7 +3045,7 @@ static void check_init_vector_value(CheckInitWalker* walker, const CheckInitSele
         else
         {
             const bool packed = !bitcast && element == BUSTER_TYPE_BOOL;
-            const uint64_t bits = packed ? 1 : (bitcast ? type_size(walker->types, element) : check_vector_lane_bytes(walker->types, element)) * 8;
+            const uint64_t bits = packed ? 1 : (bitcast ? type_size(walker->types, element) : type_store_bytes(walker->types, element)) * 8;
             const uint32_t count = bitcast ? 1 : check_vector_count(walker->types, splat_type);
             for (uint32_t i = 0; walker->result->status == CHECK_INIT_OK && i < count; i += 1)
             {
@@ -3208,7 +3208,7 @@ static bool check_init_const_copy(CheckInitWalker* walker, const CheckInitSelect
                 {
                     copied.byte_count = (high - low) / 8;
                 }
-                else if (high - low != type_size(walker->types, part->type) * 8)
+                else if (high - low != type_store_bytes(walker->types, part->type) * 8)
                 {
                     valid = high - low <= UINT32_MAX;
                     copied.bit_width = valid ? (uint32_t)(high - low) : 0;
@@ -4157,7 +4157,7 @@ static CheckInitStatus check_initializer_part_bits(const TypeTable* types, const
     }
     else
     {
-        const uint64_t bytes = part->kind == CHECK_INIT_VALUE ? type_size(types, part->type) : part->byte_count;
+        const uint64_t bytes = part->kind == CHECK_INIT_VALUE ? type_store_bytes(types, part->type) : part->byte_count;
         if (part->bit_width != 0)
         {
             *bits = part->bit_width;
