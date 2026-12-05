@@ -919,6 +919,39 @@ static void interpreter_native_test_swift_components(InterpreterNativeTestTally*
     }
 }
 
+// Six scalar parameters fill xmm0 through xmm5. Two wrappers take the last registers and a third spills.
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_vector_callee(void)
+{
+    __asm__("movdqu 8(%rsp), %xmm0; paddd %xmm6, %xmm0; paddd %xmm7, %xmm0; retq $24");
+}
+
+static void interpreter_native_test_swift_vector(InterpreterNativeTestTally* tally)
+{
+    const uint32_t fields[3][4] = { { 1, 3, 5, 7 }, { 11, 13, 17, 19 }, { 23, 29, 31, 37 } };
+    const uint32_t expected[] = { 35, 45, 53, 63 };
+    const uint16_t types[] = { IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_PTR, IR_PTR, IR_PTR };
+    const InterpreterValue arguments[] = { [6] = { .low = (uintptr_t)fields[0] }, [7] = { .low = (uintptr_t)fields[1] }, [8] = { .low = (uintptr_t)fields[2] } };
+    IrPassed passed[BUSTER_ARRAY_LENGTH(types)] = { 0 };
+    for (uint32_t k = 0; k < BUSTER_ABI_VECTOR_ARGUMENTS; k += 1)
+    {
+        passed[k].size = k >= 6 ? 16 : 0;
+        passed[k].location = (AbiLocation){ .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { (uint8_t)(BUSTER_ABI_REGISTER_VECTOR + k), BUSTER_ABI_REGISTER_NONE } };
+    }
+    passed[8] = (IrPassed){ .size = 16, .location = { .kind = BUSTER_ABI_LOCATION_STACK, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .part_bytes = 8, .callee_pop_slots = 3,
+                    .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16, .vector_registers = BUSTER_ABI_VECTOR_ARGUMENTS,
+    };
+    uint32_t object[4] = { 0 };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_vector_callee };
+    const InterpreterNativeRequest request = { .binding = &binding, .types = types, .arguments = arguments, .argument_count = BUSTER_ARRAY_LENGTH(types), .named_count = BUSTER_ARRAY_LENGTH(types),
+        .abi = &abi, .passed = passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)object };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && memcmp(object, expected, sizeof(object)) == 0, "native Swift vector wrappers preserve all 128 bits in registers and on the stack");
+}
+
 // A native Swift callee sees the ordinary argument in rdi and the separate result pointer in rax.
 static __attribute__((naked, noinline)) void interpreter_native_test_swift_indirect_callee(void)
 {
@@ -1023,6 +1056,7 @@ static __attribute__((unused)) int run_interpreter_native_tests(int argc, char**
     interpreter_native_test_swift_records(&tally);
     interpreter_native_test_swift_indirect(&tally);
     interpreter_native_test_swift_components(&tally);
+    interpreter_native_test_swift_vector(&tally);
     interpreter_native_test_host_state(&tally);
     interpreter_native_test_host_files(&tally);
     printf("interpreter-native: %" PRIu64 " checks, %" PRIu64 " failures\n", tally.checks, tally.failures);
