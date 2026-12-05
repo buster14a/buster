@@ -57,7 +57,15 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
 {
     Tape* const tape = cc->tape;
     const uint32_t keep = cc->hold < cc->pos ? cc->hold : cc->pos;
-    (void)tape_refill(tape, keep);
+    if (tape->pipe != NULL)
+    {
+        // The front is on a thread of its own: its next window (c_tape_pipe.c).
+        tape_pipe_refill(tape, keep);
+    }
+    else
+    {
+        (void)tape_refill(tape, keep);
+    }
     tape_cc_window(cc);
     cc->pos -= keep;
     if (cc->hold != UINT32_MAX)
@@ -1069,8 +1077,8 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc,
     else
     {
         cc->pos += 1;
-        const char* const text = tape_ident_text(&cc->tape->idents, cc->data[cc->pos]);
-        const uint32_t length = tape_ident_length(&cc->tape->idents, cc->data[cc->pos]);
+        const char* const text = tape_ident_text(cc->tape->names, cc->data[cc->pos]);
+        const uint32_t length = tape_ident_length(cc->tape->names, cc->data[cc->pos]);
         const uint32_t trimmed = length >= 4u && text[0] == '_' && text[1] == '_' && text[length - 1u] == '_' && text[length - 2u] == '_' ? length - 4u : length;
         const char* const word = trimmed != length ? text + 2 : text;
         const bool printf = (trimmed == 6u && memcmp(word, "printf", 6) == 0) || (trimmed == 10u && memcmp(word, "gnu_printf", 10) == 0);
@@ -1093,7 +1101,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc,
 // `name`), is an asm label's `label` (TapeCompiled.names) (#3820).
 static bool tape_cc_static_label_is(const TapeCC* cc, uint32_t function, uint32_t name, uint32_t label)
 {
-    const TapeIdents* const idents = &cc->tape->idents;
+    const TapeIdents* const idents = cc->tape->names;
     const char* const text = (const char*)cc->compiled->names + label;
     const uint32_t function_length = tape_ident_length(idents, function);
     const uint32_t name_length = tape_ident_length(idents, name);

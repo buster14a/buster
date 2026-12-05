@@ -163,7 +163,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
         cc->type_classes[TAPE_BASIC_VA_LIST] = TAPE_CLASS_ARRAY;
         cc->type_count = TAPE_BASIC_COUNT;
 
-        TapeIdents* const idents = &tape->idents;
+        TapeIdents* const idents = tape->names;
         cc->id_va_list = tape_intern(idents, "__builtin_va_list", 17);
         cc->id_func = tape_intern(idents, "__func__", 8);
         cc->id_function = tape_intern(idents, "__FUNCTION__", 12);
@@ -222,6 +222,18 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
             cc->mode_ids[i * 2u] = tape_intern(idents, tape_mode_names[i].text, length);
             cc->mode_ids[i * 2u + 1u] = tape_intern(idents, wrapped, length + 4u);
             ok = cc->mode_ids[i * 2u] != 0 && cc->mode_ids[i * 2u + 1u] != 0;
+        }
+        // A piped compile's front interns on its own thread from the first refill on (c_tape_pipe.c), so the names
+        // the generator would intern later, the vector builtins', are interned now: their ids alone. They are bound
+        // where a one-thread compile binds them (tape_cc_vector_builtins_bind), so the two compile alike.
+        if (ok && tape->pipe != NULL)
+        {
+            cc->vector_ids = (uint32_t*)tape_arena_span(arena, (uint64_t)TAPE_VB_COUNT * sizeof(uint32_t));
+            ok = cc->vector_ids != NULL;
+            for (uint32_t i = 0; i < TAPE_VB_COUNT && ok; i += 1)
+            {
+                cc->vector_ids[i] = tape_intern(idents, tape_vector_builtin_names[i], (uint32_t)strlen(tape_vector_builtin_names[i]));
+            }
         }
     }
     return ok;
@@ -2648,8 +2660,8 @@ static uint32_t tape_cc_local_static_symbol(TapeCC* cc, uint32_t name, uint32_t 
         tape_cc_static_label_check(cc, 0, cc->pending_name, name);
     }
     char unique[96];
-    const char* const text = tape_ident_text(&cc->tape->idents, name);
-    uint32_t length = tape_ident_length(&cc->tape->idents, name);
+    const char* const text = tape_ident_text(cc->tape->names, name);
+    uint32_t length = tape_ident_length(cc->tape->names, name);
     if (length > 64u)
     {
         length = 64;
@@ -5057,7 +5069,7 @@ static __attribute__((noinline, cold)) void tape_cc_deferred_run(TapeCC* cc)
 static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* request, TapeCompiled* compiled)
 {
     TapeCC* const cc = (TapeCC*)tape_arena_span(arena, sizeof(TapeCC));
-    bool ok = cc != NULL && tape_object_init(compiled, arena, &tape->idents, request == NULL || request->unwind_tables) && tape_cc_init(cc, tape, arena, request, compiled);
+    bool ok = cc != NULL && tape_object_init(compiled, arena, tape->names, request == NULL || request->unwind_tables) && tape_cc_init(cc, tape, arena, request, compiled);
     if (!ok)
     {
         if (tape->bail == NULL)
