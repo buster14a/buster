@@ -1154,12 +1154,17 @@ static bool campaign_owner(void)
     struct sigaction action = {
         .sa_handler = SIG_DFL
     };
+    struct sigaction parent = {
+        .sa_handler = campaign_process_parent_exited
+    };
     sigemptyset(&action.sa_mask);
+    sigemptyset(&parent.sa_mask);
     sigset_t unblocked;
     sigemptyset(&unblocked);
     sigaddset(&unblocked, SIGTERM);
-    bool valid = owner > 1 && sigaction(SIGTERM, &action, NULL) == 0 && sigprocmask(SIG_UNBLOCK, &unblocked, NULL) == 0 &&
-        prctl(PR_SET_PDEATHSIG, SIGTERM) == 0 && getppid() == owner;
+    sigaddset(&unblocked, SIGUSR1);
+    bool valid = sigaction(SIGTERM, &action, NULL) == 0 && sigaction(SIGUSR1, &parent, NULL) == 0 &&
+        campaign_process_watch_parent(owner) && sigprocmask(SIG_UNBLOCK, &unblocked, NULL) == 0;
     if (!valid)
     {
         fprintf(stderr, "campaign: invoking job unavailable; refusing orphaned work\n");

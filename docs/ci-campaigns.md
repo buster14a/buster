@@ -172,10 +172,11 @@ adopted-child cleanup. Timeout and cancellation terminate and reap escaped
 children, including double-fork/`setsid` descendants, before the supervisor
 returns. A command that exits while leaving children behind cannot receive
 a clean receipt. Parent-death handling is armed at CLI entry, before contract
-reads or hashing, so an orphan cannot later start work. The runner hook
-continues to own release of the actual machine lock. These guarantees cover
-ordinary cancellation and process failure, not loss of the machine or a
-kernel/hardware failure; absent final evidence remains incomplete.
+reads or hashing, so an orphan cannot later start work. The supervisor checks
+the parent process when Linux sends a parent-death notification because the
+runner's launching thread can exit while the job process is still alive.
+The runner hook continues to own release of the actual machine lock. Final
+evidence is required even if a kernel or hardware failure interrupts the job.
 
 Measurement cases set `BUSTER_EXIT_HELPER=0` for every executable in the
 case. Buster normally lets an orphan finish its address-space teardown while
