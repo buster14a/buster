@@ -32,6 +32,10 @@
 # answers are part of the identity. A native build is its runner's CPU's and is never packed or installed; the scalar
 # host's x86-64 target, which every runner ran, is gone (#2924).
 set -euo pipefail
+# Scope the optional compiler launcher to building and verifying this product. Inventory and regression builds keep
+# their usual clean compiler command.
+export BUSTER_CI_OBJECT_LAUNCHER=${BUSTER_QUEUE_OBJECT_LAUNCHER:-}
+
 shopt -s inherit_errexit
 
 format='buster-hosted-product 1'
@@ -452,6 +456,7 @@ install_product()
 }
 
 case "${1:-}" in
+    toolchain-digest) tree_digest "$(toolchain_root)" ;;
     checker-build) checker_prepare helper ;;
     checker-inputs) checker_prepare inputs ;;
     checker-select) checker_select "${2:?checker package directory}" "${3:?checker artifact digest}" ;;
