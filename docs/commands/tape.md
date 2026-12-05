@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 155 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 156 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -428,7 +428,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 431 units the path must leave (a syntax error, an
+- **Refusals.** 443 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -636,7 +636,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 512 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 513 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -647,7 +647,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 511 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 513 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
@@ -866,6 +866,23 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `sqlite3.c` 1,057 full expressions reach the first look, 229 pairs are looked at and none reaches the tree (+5.2 K
   instrumented counts, 0.02%). Wider: a constant first operand of `&&`, `||` or `?:`, a GNU conditional, `_Generic`'s
   associations, unreachable code, anything the tree's parser doesn't take.
+- **Truths compared with constants**: a truth, as clang's `isKnownToHaveBooleanValue` has it (a comparison's, `&&`'s,
+  `||`'s or `!`'s value, unary `+`, an assignment or a comma of one, `&`, `^` or `|` of two, a conditional whose arms
+  are, through parentheses: `BUSTER_TAPE_LAST_TRUTH`), or a `_Bool`, compared with a constant that decides the
+  comparison whatever the truth is: clang's `-Wtautological-constant-out-of-range-compare` for a constant neither 0
+  nor 1, and its `-Wtautological-constant-compare` for `< 0`, `>= 0`, `<= 1` and `> 1`, where it is evaluated. The
+  comparison's operand check (`tape_cc_operands_check`) tests for exactly one constant beside a truth; the cold
+  `tape_cc_truth_compare` places the constant (below 0, 0, 1, above 1) in the comparison's type and asks a table of a
+  bit per place for each operator. Wider: a 0 or a 1 a macro or an enumerator wrote, which clang lets be; a `_Bool`
+  bit-field isn't looked at.
+- **128-bit integers** (#3820): a constant past 64 bits is exact, an entry of two halves in the long double
+  constants' pool (`BUSTER_TAPE_VALUE_WIDE_POOL`), folded with clang's questions (signed overflow, a left shift of a
+  negative value, a signed shift past 128 bits and a sign: `tape_cc_wide_fold`), stored in records, arrays and static
+  tables, and checked by the conversions (`-Wconstant-conversion` past 64 bits, `-Wint-conversion` with a pointer).
+  Comparisons read both halves (`xor` and `or` for `==` and `!=`; `cmp` and `sbb` for the others), and a narrow
+  operand compared with a constant its type doesn't hold leaves (`tape_cc_compare_wide_range`). A truth test ors the
+  halves; `-x` and `~x` are `0 - x` and `~0 ^ x`, and a signed 64-bit operand's high half is its sign's copies.
+  Division, a shift by a value at run time, a 128-bit parameter or return, and a conditional with a 128-bit arm leave.
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.

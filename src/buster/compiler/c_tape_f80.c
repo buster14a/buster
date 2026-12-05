@@ -288,7 +288,8 @@ static void tape_cc_f80_pop_temp(TapeCC* cc, TapeValue* v)
 // Conditions.
 
 // tape_cc_to_flags' last case: a long double object (not a constant) as the condition "it isn't zero", true for a
-// NaN (not equal, or unordered); or a value of a class that is no condition, which leaves the path.
+// NaN (not equal, or unordered); a 128-bit integer's (tape_cc_wide_to_flags); or a value of a class that is no
+// condition, which leaves the path.
 // (The object's own load, not tape_cc_f80_push: the conversions that push makes come here for a _Bool.)
 static __attribute__((noinline)) void tape_cc_f80_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)
 {
@@ -308,6 +309,10 @@ static __attribute__((noinline)) void tape_cc_f80_to_flags(TapeCC* cc, TapeValue
         v->flags = 0;
         v->true_list = unordered;
         v->false_list = 0;
+    }
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        tape_cc_wide_to_flags(cc, v);
     }
     else
     {

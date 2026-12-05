@@ -2866,19 +2866,79 @@ static __attribute__((noinline, cold)) void tape_cc_float_cast_compare(TapeCC* c
     }
 }
 
-// A comparison's or a shift's operands, the top two values, not yet decayed (#3820): an object compared with itself, and a
-// shift of the constant 0. Only those operators come here, by one bit of a table (tape_cc_reduce); a comparison with a
-// constant is looked at in tape_cc_binary's path for it. What this returns is the result's shape beside its
-// operator's: a shift of 0 is a truth clang knows, and an == of a modifiable object is -Wparentheses-equality's.
+// Whether the value `v` of shape `shape` is a truth, 1 or 0, as clang's isKnownToHaveBooleanValue has it (#3820): a
+// comparison's, a logical operator's or a `!`'s value, as BUSTER_TAPE_LAST_TRUTH has it, or a _Bool (tape_cc_class's
+// test, of a handle that isn't a pointer's). A macro without a branch: it runs at every comparison and bitwise
+// operator, where a call or a branch would each count in the instrumented compile (#3817's G2).
+#define BUSTER_TAPE_TRUTH(cc, shape, v)                                                                                  \
+    ((uint32_t)(((shape) & BUSTER_TAPE_LAST_TRUTH) != 0) |                                                              \
+     ((uint32_t)((cc)->type_classes[(v)->type >> BUSTER_TAPE_TYPE_SHIFT] == TAPE_CLASS_BOOL) & (uint32_t)(((v)->type & BUSTER_TAPE_TYPE_DEPTH) == 0)))
+
+// The places of a constant a truth (0 or 1) is compared with, in the comparison's type: below 0, 0, 1 and above 1 (bits 0
+// to 3), where each comparison with the truth on its left is decided whatever the truth is: < below 0, 0 and above 1;
+// > below 0, 1 and above 1; == and != below 0 and above 1.
+static const uint8_t tape_truth_decided[TAPE_NE - TAPE_LT + 1] = {
+    [TAPE_LT - TAPE_LT] = 0xb, [TAPE_GT - TAPE_LT] = 0xd, [TAPE_LE - TAPE_LT] = 0xd, [TAPE_GE - TAPE_LT] = 0xb, [TAPE_EQ - TAPE_LT] = 0x9, [TAPE_NE - TAPE_LT] = 0x9,
+};
+
+// A truth compared with a constant that decides the comparison whichever it is (#3820), `constant_right` where the
+// constant is the right operand: clang's -Wtautological-constant-out-of-range-compare for a constant neither 0 nor 1, and
+// its -Wtautological-constant-compare for < 0, >= 0, <= 1 and > 1, where it is evaluated. A truth is a comparison's, a
+// logical operator's, a `!`'s, as BUSTER_TAPE_LAST_TRUTH has it, or a _Bool. (Wider than clang for a 0 or a 1 that a
+// macro or an enumerator wrote, which it lets be, and for a _Bool bit-field, which isn't looked at.)
+static __attribute__((noinline, cold)) void tape_cc_truth_compare(TapeCC* cc, uint32_t token, const TapeValue* constant, bool constant_right)
+{
+    const uint32_t from = tape_cc_class(cc, constant->type);
+    if (tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        // The constant as the comparison's type has it: its promoted type's (a truth is an int), as two halves.
+        const uint32_t promoted = tape_class_promote(from);
+        const bool wide = tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128);
+        const bool is_signed = from == TAPE_CLASS_I128 || tape_class_in(promoted, BUSTER_TAPE_CLASSES_SIGNED);
+        const int64_t value = tape_imm_normalize(promoted, constant->imm);
+        uint64_t low = (uint64_t)value;
+        uint64_t high = is_signed && value < 0 ? UINT64_MAX : 0u;
+        if (wide)
+        {
+            tape_cc_wide_halves(cc, constant, &low, &high);
+        }
+        const bool negative = is_signed && (int64_t)high < 0;
+        const bool small = high == 0 && low < 2u;
+        const uint32_t place = negative ? 0u : (small ? (uint32_t)low + 1u : 3u);
+        const uint32_t op = constant_right ? token : tape_token_swapped[token];
+        if (((tape_truth_decided[op - TAPE_LT] >> place) & 1u) != 0 && tape_cc_evaluated(cc))
+        {
+            tape_cc_bail_warning(cc, small ? "a truth compared with 0 or 1 so that the comparison is decided (-Wtautological-constant-compare)"
+                                           : "a truth compared with a constant other than 0 or 1 (-Wtautological-constant-out-of-range-compare)");
+        }
+    }
+}
+
+// A comparison's or a shift's operands, the top two values, not yet decayed (#3820): an object compared with itself, a
+// truth compared with a constant (tape_cc_truth_compare), and a shift of the constant 0. Only those operators come here,
+// by one bit of a table (tape_cc_reduce); a comparison with a constant its type doesn't hold is looked at in
+// tape_cc_binary's path for it. What this returns is the result's shape beside its operator's: a shift of 0 is a truth
+// clang knows, and an == of a modifiable object is -Wparentheses-equality's.
 static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32_t left, uint32_t right)
 {
     const TapeValue* const a = cc->vtop - 1;
     const TapeValue* const b = cc->vtop;
     uint32_t shape = 0;
+    // A truth beside exactly one constant, read without a branch: `constants` has bit 0 for the left operand's and bit
+    // 1 for the right one's, and the other operand is the top value but where the constant is the right operand.
+    const uint32_t constants = (uint32_t)(a->kind == TAPE_VALUE_IMM) | ((uint32_t)(b->kind == TAPE_VALUE_IMM) << 1);
+    const uint32_t constant_right = constants >> 1;
+    const TapeValue* const other = cc->vtop - constant_right;
+    const uint32_t other_shape = right ^ ((left ^ right) & (0u - constant_right));
+    const uint32_t truth_beside_one = (uint32_t)(constants - 1u < 2u) & BUSTER_TAPE_TRUTH(cc, other_shape, other);
     if (__builtin_expect(token == TAPE_SHL, 0))
     {
         // (A shift of 0, or of a constant by a constant, as a truth is one clang knows: -Wtautological-constant-compare.)
         shape = (uint32_t)((a->kind == TAPE_VALUE_IMM) & ((a->imm == 0) | (b->kind == TAPE_VALUE_IMM))) * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
+    }
+    else if (__builtin_expect(truth_beside_one != 0, 0))
+    {
+        tape_cc_truth_compare(cc, token, cc->vtop - (constant_right ^ 1u), constant_right != 0);
     }
     else if (__builtin_expect(a->kind == b->kind && ((BUSTER_TAPE_KINDS_MEMORY >> a->kind) & 1u) != 0 && a->disp == b->disp && a->sym == b->sym &&
                               (a->reg == b->reg || (a->kind == TAPE_VALUE_IND && a->sym != 0)) && a->index == b->index && a->type == b->type &&
@@ -2971,6 +3031,11 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             if (((BUSTER_TAPE_BINARY_OPERANDS >> at) & 1u) != 0)
             {
                 shape |= tape_cc_operands_check(cc, op.token, op.a, before);
+            }
+            else if ((shape & BUSTER_TAPE_LAST_BITWISE) != 0)
+            {
+                // (&, ^ and | of two truths: a truth, as clang's isKnownToHaveBooleanValue has it.)
+                shape |= (BUSTER_TAPE_TRUTH(cc, op.a, cc->vtop - 1) & BUSTER_TAPE_TRUTH(cc, before, cc->vtop)) * BUSTER_TAPE_LAST_TRUTH;
             }
             tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
             cc->vtop -= 1;
@@ -3138,7 +3203,9 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                                        ? ((op.flags & BUSTER_TAPE_OP_TRUE) != 0 ? 0u : (op.c >> 9) & 1u)
                                        : (uint32_t)((op.flags & (BUSTER_TAPE_OP_IMM_ARM | BUSTER_TAPE_OP_NULL_ARM)) == BUSTER_TAPE_OP_IMM_ARM);
             uint32_t known = first & second;
-            cc->last = ((before | (op.c >> 16)) & BUSTER_TAPE_LAST_EFFECT) | known * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
+            // (Both arms truths: a truth, as clang's isKnownToHaveBooleanValue has it.)
+            const uint32_t truth = (op.c >> 17) & BUSTER_TAPE_TRUTH(cc, before, cc->vtop);
+            cc->last = ((before | (op.c >> 16)) & BUSTER_TAPE_LAST_EFFECT) | known * BUSTER_TAPE_LAST_CONSTANT_TRUTH | truth * BUSTER_TAPE_LAST_TRUTH;
             if ((op.flags & BUSTER_TAPE_OP_ELSE) == 0)
             {
                 tape_cc_bail(cc, "a conditional without its colon");
@@ -3638,6 +3705,8 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
     {
         state = TAPE_EXPR_OPERAND;
         TapeValue* const x = cc->vtop;
+        // Whether the first arm is a truth, for the value's shape (BUSTER_TAPE_TRUTH, #3820).
+        const uint32_t first_truth = BUSTER_TAPE_TRUTH(cc, cc->last, x);
         if ((op->flags & BUSTER_TAPE_OP_CONSTANT) != 0)
         {
             if ((op->flags & BUSTER_TAPE_OP_TRUE) != 0)
@@ -3734,8 +3803,9 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
         }
         op->prec = 3;
         op->flags |= BUSTER_TAPE_OP_ELSE;
-        // The first arm's effect beside what op->c holds, for the value's (#3820); the second arm's are its own.
-        op->c |= (cc->last & BUSTER_TAPE_LAST_EFFECT) << 16;
+        // The first arm's effect and whether it is a truth beside what op->c holds, for the value's (#3820); the second
+        // arm's are its own.
+        op->c |= ((cc->last & BUSTER_TAPE_LAST_EFFECT) << 16) | (first_truth << 17);
         cc->last = 0;
     }
     return state;

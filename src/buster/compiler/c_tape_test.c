@@ -722,6 +722,70 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "repeated",
     },
     {
+        .name = "a 128-bit constant's left shift of a negative value (-Wshift-negative-value)",
+        .source = "long run(long x)\n{\n    __int128 v = ((__int128)0 - ((__int128)1 << 64)) << 2;\n    return x + (long)(v >> 64);\n}\n",
+        .reason = "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)",
+    },
+    {
+        .name = "a signed 128-bit constant shifted to a result that needs more bits than it has (-Wshift-overflow)",
+        .source = "long run(long x)\n{\n    __int128 v = ((__int128)3 << 64) << 63;\n    return x + (long)(v >> 64);\n}\n",
+        .reason = "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)",
+    },
+    {
+        .name = "a 128-bit constant multiplication that overflows (-Winteger-overflow)",
+        .source = "long run(long x)\n{\n    __int128 v = ((__int128)1 << 100) * ((__int128)1 << 40);\n    return x + (long)(v >> 64);\n}\n",
+        .reason = "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)",
+    },
+    {
+        .name = "an int compared with a 128-bit constant it can't hold (-Wtautological-constant-out-of-range-compare)",
+        .source = "long run(long x)\n{\n    int i = (int)x;\n    return i == ((unsigned __int128)1 << 64);\n}\n",
+        .reason = "a comparison with a constant the operand's type doesn't hold (-Wtautological-constant-out-of-range-compare)",
+    },
+    {
+        .name = "an unsigned char compared with a negative 128-bit constant it can't hold (-Wtautological-constant-out-of-range-compare)",
+        .source = "long run(long x)\n{\n    unsigned char c = (unsigned char)x;\n    return c < ((__int128)0 - ((__int128)1 << 64));\n}\n",
+        .reason = "a comparison with a constant the operand's type doesn't hold (-Wtautological-constant-out-of-range-compare)",
+    },
+    {
+        .name = "an __int128 made a pointer without a cast (clang's error, -Wint-conversion)",
+        .source = "long run(long x)\n{\n    long* p = (__int128)x;\n    return *p;\n}\n",
+        .reason = "an integer made a pointer without a cast (-Wint-conversion)",
+    },
+    {
+        .name = "a pointer made an unsigned __int128 without a cast (clang's error, -Wint-conversion)",
+        .source = "long run(long x)\n{\n    unsigned __int128 u = &x;\n    return (long)u;\n}\n",
+        .reason = "a pointer made an integer without a cast (-Wint-conversion)",
+    },
+    {
+        .name = "a 128-bit constant past 64 bits stored in a long (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    long l = ((unsigned __int128)1 << 70) + 5;\n    return x + l;\n}\n",
+        .reason = "an integer constant an implicit conversion changes (-Wconstant-conversion)",
+    },
+    {
+        .name = "a comparison's truth compared with 2 (-Wtautological-constant-out-of-range-compare)",
+        .source = "long run(long x)\n{\n    return (x > 3) == 2;\n}\n",
+        .reason = "a truth compared with a constant other than 0 or 1 (-Wtautological-constant-out-of-range-compare)",
+        .loud = true,
+    },
+    {
+        .name = "a _Bool compared with <= 1 (-Wtautological-constant-compare)",
+        .source = "long run(long x)\n{\n    _Bool b = x;\n    return b <= 1;\n}\n",
+        .reason = "a truth compared with 0 or 1 so that the comparison is decided (-Wtautological-constant-compare)",
+        .loud = true,
+    },
+    {
+        .name = "a | of two comparisons compared with > 1 (-Wtautological-constant-compare)",
+        .source = "long run(long x)\n{\n    return ((x > 3) | (x < 1)) > 1;\n}\n",
+        .reason = "a truth compared with 0 or 1 so that the comparison is decided (-Wtautological-constant-compare)",
+        .loud = true,
+    },
+    {
+        .name = "0 <= a conditional whose arms are comparisons (-Wtautological-constant-compare)",
+        .source = "long run(long x)\n{\n    return 0 <= (x ? (x > 3) : (x < 1));\n}\n",
+        .reason = "a truth compared with 0 or 1 so that the comparison is decided (-Wtautological-constant-compare)",
+        .loud = true,
+    },
+    {
         .name = "_Noreturn twice (-Wduplicate-decl-specifier)",
         .source = "_Noreturn void _Noreturn stop(void)\n{\n    for (;;)\n    {\n    }\n}\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "repeated",

@@ -4072,6 +4072,54 @@
           "}\n",
     },
     {
+        .name = "128-bit comparisons, truth tests, unary - and ~, constants past 64 bits folded and stored",
+        .argument = 1,
+        .expected = INT64_C(-9223369600353194462),
+        .source =
+          "/* Constants past 64 bits are exact (a pool entry of two halves): folded, compared, negated, stored in records,\n"
+          "   arrays and static tables, and added to members. Comparisons of two 128-bit values read both halves (xor and or\n"
+          "   for == and !=, cmp and sbb for the others), a 128-bit truth test ors the halves, and -x and ~x at run time are\n"
+          "   0 - x and ~0 ^ x, with a signed 64-bit operand's high half its sign's copies. */\n"
+          "typedef __int128 S;\n"
+          "typedef unsigned __int128 U;\n"
+          "struct W { U u; S s; long l; };\n"
+          "static const U table[3] = { (U)1 << 64, ((U)1 << 64) - 1, ((U)3 << 100) + 5 };\n"
+          "#define CMP(a, b, c, d) (((a) == (b)) + ((a) != (b)) * 2 + ((a) < (b)) * 4 + ((a) <= (b)) * 8 + ((a) > (b)) * 16 + ((a) >= (b)) * 32 + ((c) < (d)) * 64 + ((c) <= (d)) * 128 + ((c) > (d)) * 256 + ((c) >= (d)) * 512 + ((c) == (d)) * 1024)\n"
+          "long run(long x)\n"
+          "{\n"
+          "    volatile U va = ((U)x << 64) | 7;\n"
+          "    volatile S vs = (S)0 - (((S)x << 70) + 3);\n"
+          "    U a = va;\n"
+          "    S s = vs;\n"
+          "    long r = 0;\n"
+          "    r += (a == ((U)x << 64 | 7)) + (a != 7) * 2 + (a < ((U)1 << 66)) * 4 + (a >= (U)9) * 8 + (((U)1 << 65) > a) * 16 + (a <= ((U)2 << 64)) * 32;\n"
+          "    r += (s < 0) * 64 + (s > (S)0 - ((S)1 << 100)) * 128 + (s <= (S)-3) * 256 + (s >= ((S)1 << 90)) * 512 + (s != 0) * 1024 + ((S)5 > s) * 2048;\n"
+          "    r += (s < (S)a) * 4096 + ((U)s > a) * 8192;\n"
+          "    if (a) { r += 16384; }\n"
+          "    if (!s) { r += 1; }\n"
+          "    r += (a && s) * 32768 + (!a || s) * 65536;\n"
+          "    _Bool t = a, f = (U)0 * a;\n"
+          "    r += t * 131072 + f;\n"
+          "    U k = a;\n"
+          "    int n = 0;\n"
+          "    while (k) { k >>= 9; n++; }\n"
+          "    r += n * 262144;\n"
+          "    r += (s ? 3 : 5) * 1048576;\n"
+          "    U big = ((U)0xabcdef << 80) + ((U)0x1234 << 64) + 0x5678;\n"
+          "    U m = big * 3 - ((U)1 << 127);\n"
+          "    S neg = (S)0 - ((S)0x77 << 100);\n"
+          "    r += (long)(big >> 80) + (long)(m >> 64) + (long)(neg >> 100) + (long)(big ^ m) + (long)((big & ((U)0xff << 72)) >> 72) + (long)((big | 1) >> 120);\n"
+          "    struct W w = { ((U)1 << 100) + 9, (S)0 - ((S)1 << 99), 3 };\n"
+          "    w.u += (U)1 << 66;\n"
+          "    w.s -= ((S)1 << 70) + 1;\n"
+          "    w.u ^= (U)5 << 80;\n"
+          "    r += (long)(w.u >> 66) + (long)(w.s >> 70) + w.l + (long)(table[(x & 1) + 1] >> 64) + (long)table[x & 1];\n"
+          "    r += CMP(a, (U)x << 64, s, -((S)1 << 70)) * 3 + CMP((U)1 << 64, a, (S)x, s) * 5 + CMP(~a, -a, -(S)a, ~s) * 7;\n"
+          "    r += (long)(-((U)3 << 70) >> 64) + (long)(~((S)5 << 66) >> 64) + (long)(+((U)1 << 65) >> 64) + !((U)1 << 100) * 9 + !(U)0;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
         .name = "__builtin_isnan of a float, a double and a long double: glibc's isnan",
         .argument = 7,
         .expected = INT64_C(32052715),

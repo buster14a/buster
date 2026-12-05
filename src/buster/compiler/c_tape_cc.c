@@ -429,6 +429,16 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
         const uint32_t to = tape_cc_class(cc, type);
         const uint32_t from = tape_cc_class(cc, v.type);
         const uint32_t size = tape_cc_size(cc, type);
+        // The constants written below: a scalar or a long double by one, a 128-bit integer by an integer, a pointer or
+        // another 128-bit constant, and an integer by a 128-bit one (its low bytes, its truth for a _Bool). Masks
+        // without a call or a branch: every static scalar's initializer comes here (#3817's G2).
+        const uint32_t plain_classes = BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80);
+        const uint32_t to_bit = BUSTER_TAPE_CLASS_BIT(to);
+        const uint32_t from_bit = BUSTER_TAPE_CLASS_BIT(from);
+        const uint32_t to_wide = (uint32_t)((to_bit & BUSTER_TAPE_CLASSES_WIDE128) != 0);
+        const uint32_t plain_pair = (uint32_t)((to_bit & plain_classes) != 0) & (uint32_t)((from_bit & plain_classes) != 0);
+        const uint32_t wide_pair = (to_wide & (uint32_t)((from_bit & (BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASSES_WIDE128)) != 0)) |
+                                   ((uint32_t)((from_bit & BUSTER_TAPE_CLASSES_WIDE128) != 0) & (uint32_t)((to_bit & BUSTER_TAPE_CLASSES_INTEGER) != 0));
         if (v.kind == TAPE_VALUE_ADDR_GLOBAL)
         {
             if (size != 8u || !tape_class_in(to, BUSTER_TAPE_CLASSES_GP))
@@ -521,7 +531,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
                 }
             }
         }
-        else if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH) || !tape_class_in(from, BUSTER_TAPE_CLASSES_TRUTH))
+        else if ((plain_pair | wide_pair) == 0)
         {
             tape_cc_bail(cc, "an initializer of an object that isn't scalar by a constant");
         }
@@ -535,6 +545,13 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
             if (to == TAPE_CLASS_F80)
             {
                 tape_cc_f80_bytes(cc, &v, bytes + offset);
+            }
+            else if (to_wide != 0)
+            {
+                // Both halves: an extended 64-bit constant's or a pool entry's (tape_cc_wide_halves).
+                uint64_t halves[2] = { 0, 0 };
+                tape_cc_wide_halves(cc, &v, halves, halves + 1);
+                memcpy(bytes + offset, halves, 16);
             }
             else if (to == TAPE_CLASS_F32)
             {
