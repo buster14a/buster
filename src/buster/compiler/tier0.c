@@ -6826,6 +6826,14 @@ static void tier0_emit_hidden_pointer(const Tier0Home* homes, uint32_t object, u
 // jump.
 static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame* frame, const Tier0Home* homes, uint32_t call, Tier0Writer* writer)
 {
+    const uint8_t result_reg = abi_hidden_register(function->result);
+    const bool forwarded = function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->local_count != 0 &&
+                           !(homes[0].is_register && homes[0].reg == result_reg);
+    // System V places the hidden pointer before the copy. Swift uses the copy and guard scratch.
+    if (forwarded && result_reg == X86_REGISTER_RDI)
+    {
+        tier0_emit_hidden_pointer(homes, BUSTER_TIER0_RESULT_HIDDEN, result_reg, writer);
+    }
     const int32_t delta = tier0_tail_delta(function, call);
     const uint32_t head = delta < 0 ? (uint32_t)(-delta) : 0;
     const uint32_t bytes = function->calls[call].stack_bytes;
@@ -6844,18 +6852,9 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
     {
         tier0_emit_guard_check(function, frame, X86_REGISTER_RAX, writer);
     }
-    if (function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->local_count != 0)
+    if (forwarded && result_reg == X86_REGISTER_RAX)
     {
-        const uint8_t reg = abi_hidden_register(function->result);
-        const Tier0Home home = homes[0];
-        if (!home.is_register)
-        {
-            tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, reg, home.reg, home.mode, home.displacement, 0));
-        }
-        else if (home.reg != reg)
-        {
-            tier0_move(writer, reg, home.reg);
-        }
+        tier0_emit_hidden_pointer(homes, BUSTER_TIER0_RESULT_HIDDEN, result_reg, writer);
     }
     // A dirty upper state cleared before the teardown (#3335), so that the unwind tables still find it right before the
     // jump, but where an argument is live in a ymm or zmm register.
@@ -6866,7 +6865,7 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
     tier0_emit_teardown(frame, false, writer);
     if (delta != 0)
     {
-        const uint8_t scratch = abi_hidden_register(function->result) == BUSTER_ABI_RAX ? X86_REGISTER_R10 : X86_REGISTER_RAX;
+        const uint8_t scratch = result_reg == X86_REGISTER_RAX ? X86_REGISTER_R10 : X86_REGISTER_RAX;
         tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, scratch, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
         if (delta < 0)
         {
