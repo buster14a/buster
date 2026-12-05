@@ -105,27 +105,38 @@ jobs:
             tail -30 "$log"
           done
       - name: Check out the updated hosted collector
-        if: inputs.campaign_request == 'latest'
+        if: inputs.campaign_request == 'latest' || inputs.campaign_request == 'lock-wait'
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           ref: 77bc6f788392121aa9e2c5897efac5fe63a22150
           path: verifier
           persist-credentials: false
-      - name: Replay the completed native receipts and a failed preparation
-        if: inputs.campaign_request == 'latest'
+      - name: Replay the native receipts and a failed preparation
+        if: inputs.campaign_request == 'latest' || inputs.campaign_request == 'lock-wait'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          QUALIFICATION: ${{ inputs.campaign_request }}
         run: |
-          original_run=47542141834
+          if [ "$QUALIFICATION" = latest ]; then
+            original_run=47542141834
+            original_blocks=success
+          else
+            original_run=47535839861
+            original_blocks=failure
+          fi
           original_attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$original_run" --jq '.run_attempt')
-          original_status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$original_run" --jq '.conclusion')
-          test "$original_status" = success
           export GITHUB_RUN_ATTEMPT="$original_attempt"
           mkdir "$RUNNER_TEMP/replay" "$RUNNER_TEMP/failed-preparation" "$RUNNER_TEMP/empty-evidence"
-          RUNNER_TEMP="$RUNNER_TEMP/replay" BUSTER_CAMPAIGN_PREPARE_RESULT=success BUSTER_CAMPAIGN_BLOCKS_RESULT=success \
-            bash verifier/tools/ci/campaign.sh collect "$PWD/receipts"
-          jq -e '.complete and .completed_blocks == 10' "$RUNNER_TEMP/replay/campaign-report/report.json"
+          original_status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$original_run" --jq '.conclusion')
+          if RUNNER_TEMP="$RUNNER_TEMP/replay" BUSTER_CAMPAIGN_PREPARE_RESULT=success \
+              BUSTER_CAMPAIGN_BLOCKS_RESULT="$original_blocks" bash verifier/tools/ci/campaign.sh collect "$PWD/receipts"; then
+            test "$original_status" = success
+          else
+            test "$original_blocks" = failure
+          fi
+          diff -u <(jq -S . "receipts/campaign-report-$original_attempt/report.json") \
+            <(jq -S . "$RUNNER_TEMP/replay/campaign-report/report.json")
           if RUNNER_TEMP="$RUNNER_TEMP/failed-preparation" BUSTER_CAMPAIGN_PREPARE_RESULT=failure \
               bash verifier/tools/ci/campaign.sh collect "$RUNNER_TEMP/empty-evidence"; then
             exit 1
