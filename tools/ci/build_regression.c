@@ -854,8 +854,8 @@ static void ownership_object(char* object, size_t size, const char* name, const 
 
 // Ninja supplies a flat transitive set. Retain all repository paths so arbitrary fixture descendants can be
 // classified after reading the graph. Validate the declared record size and self-source as well as VALID/mtime.
-// `objects` are the units' objects whose records the capture holds, index for index with `units`.
-static OwnershipIssue ownership_read(char* text, const char* directory, const OwnershipUnits* units, const char (*objects)[PATH_MAX], OwnershipGraph* graph)
+// `outputs` are the units' objects or source-piece stamps, index for index with `units`.
+static OwnershipIssue ownership_read(char* text, const char* directory, const OwnershipUnits* units, const char (*outputs)[PATH_MAX], OwnershipGraph* graph)
 {
     OwnershipIssue issue = { 0 };
     memset(graph, 0, sizeof(*graph));
@@ -882,41 +882,41 @@ static OwnershipIssue ownership_read(char* text, const char* directory, const Ow
             if (marker != 0 && issue.reason == 0)
             {
                 *marker = 0;
+                uint32_t unit = 0;
+                while (unit < units->count && strcmp(line, outputs[unit]) != 0)
+                {
+                    unit += 1;
+                }
                 char* slash = strrchr(line, '/');
                 char* name = slash != 0 ? slash + 1 : line;
-                if (ownership_suffix(name, ".c.o"))
+                bool unity = unit < units->count || (strcmp(name, "source.stamp") == 0 && strstr(line, "/source-pieces/") != 0);
+                if (!unity && ownership_suffix(name, ".c.o"))
                 {
                     name[strlen(name) - 2] = 0;
-                    if (ownership_unit_name(name))
+                    unity = ownership_unit_name(name);
+                }
+                if (unity)
+                {
+                    char* end = 0;
+                    errno = 0;
+                    const unsigned long count = strtoul(marker + 8, &end, 10);
+                    if (unit == units->count || strstr(marker + 8, " (VALID)") == 0 || end == marker + 8 || *end != ',' || errno != 0 || count == 0 ||
+                        count > UINT32_MAX)
                     {
-                        uint32_t unit = 0;
-                        while (unit < units->count && strcmp(name, units->names[unit]) != 0)
+                        issue = (OwnershipIssue){ .reason = "invalid or stale unity dependency record", .path = line };
+                    }
+                    else
+                    {
+                        owner = UINT64_C(1) << unit;
+                        declared = (uint32_t)count;
+                        dependencies = 0;
+                        self = false;
+                        unit_name = units->names[unit];
+                        if ((graph->seen & owner) != 0)
                         {
-                            unit += 1;
+                            issue = (OwnershipIssue){ .reason = "duplicate unity dependency record", .path = unit_name };
                         }
-                        // The record's object without its .o, as the line now reads.
-                        const size_t expected = unit < units->count ? strlen(objects[unit]) - 2 : 0;
-                        char* end = 0;
-                        errno = 0;
-                        const unsigned long count = strtoul(marker + 8, &end, 10);
-                        if (unit == units->count || strlen(line) != expected || strncmp(line, objects[unit], expected) != 0 || strstr(marker + 8, " (VALID)") == 0 ||
-                            end == marker + 8 || *end != ',' || errno != 0 || count == 0 || count > UINT32_MAX)
-                        {
-                            issue = (OwnershipIssue){ .reason = "invalid or stale unity dependency record", .path = name };
-                        }
-                        else
-                        {
-                            owner = UINT64_C(1) << unit;
-                            declared = (uint32_t)count;
-                            dependencies = 0;
-                            self = false;
-                            unit_name = units->names[unit];
-                            if ((graph->seen & owner) != 0)
-                            {
-                                issue = (OwnershipIssue){ .reason = "duplicate unity dependency record", .path = name };
-                            }
-                            graph->seen |= owner;
-                        }
+                        graph->seen |= owner;
                     }
                 }
             }
@@ -1303,7 +1303,7 @@ static void check_ownership_fixtures(void)
         const char* error;
     } cases[] = {
         { "private and exact shared sources", { "driver_test.c", "new_test.c shared_test.c", "shared_test.c" }, true,
-          "CMakeFiles/buster_other_benchmark.dir/Release/src/buster/compiler/other_benchmark.c.o: #deps 1, deps mtime 1 (VALID)\n"
+          "CMakeFiles/buster_other_benchmark.dir/Develop/src/buster/compiler/other_benchmark.c.o: #deps 1, deps mtime 1 (VALID)\n"
           "    /fixture/src/buster/compiler/new_test.c\n", 0 },
         { "new direct test leak", { "new_test.c", "new_test.c", "" }, false, "", "private fixture has multiple unity owners" },
         { "new nested benchmark leak", { "", "shared_test.c nested/new_benchmark.c", "shared_test.c nested/new_benchmark.c" }, true, "",
@@ -1321,27 +1321,39 @@ static void check_ownership_fixtures(void)
         { "missing unity record", { "", "", 0 }, false, "", "missing unity dependency records" },
         { "empty dependency capture", { 0, 0, 0 }, false, "", "missing unity dependency records" },
         { "duplicate unity record", { "", "", "" }, false,
-          "CMakeFiles/buster_main.dir/Release/src/buster/compiler/main.c.o: #deps 1, deps mtime 1 (VALID)\n", "duplicate unity dependency record" },
+          "CMakeFiles/buster_main.dir/Develop/src/buster/compiler/main.c.o: #deps 1, deps mtime 1 (VALID)\n", "duplicate unity dependency record" },
         { "truncated complete header set", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_frontend.dir/Release/src/buster/compiler/main_unit_frontend.c.o: #deps 2, deps mtime 1 (VALID)\n"
+          "CMakeFiles/buster_main_unit_frontend.dir/Develop/src/buster/compiler/main_unit_frontend.c.o: #deps 2, deps mtime 1 (VALID)\n"
           "    /fixture/src/buster/compiler/main_unit_frontend.c\n", "incomplete unity dependency record" },
         { "missing self-source", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_frontend.dir/Release/src/buster/compiler/main_unit_frontend.c.o: #deps 1, deps mtime 1 (VALID)\n"
+          "CMakeFiles/buster_main_unit_frontend.dir/Develop/src/buster/compiler/main_unit_frontend.c.o: #deps 1, deps mtime 1 (VALID)\n"
           "    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
         { "understated dependency count", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_frontend.dir/Release/src/buster/compiler/main_unit_frontend.c.o: #deps 1, deps mtime 1 (VALID)\n"
+          "CMakeFiles/buster_main_unit_frontend.dir/Develop/src/buster/compiler/main_unit_frontend.c.o: #deps 1, deps mtime 1 (VALID)\n"
           "    /fixture/src/buster/compiler/main_unit_frontend.c\n    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
         { "stale unity record", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_frontend.dir/Release/src/buster/compiler/main_unit_frontend.c.o: #deps 0, deps mtime 1 (STALE)\n",
+          "CMakeFiles/buster_main_unit_frontend.dir/Develop/src/buster/compiler/main_unit_frontend.c.o: #deps 0, deps mtime 1 (STALE)\n",
           "invalid or stale unity dependency record" },
         { "wrong configuration", { "", "", 0 }, false,
           "CMakeFiles/buster_main_unit_frontend.dir/Debug/src/buster/compiler/main_unit_frontend.c.o: #deps 0, deps mtime 1 (VALID)\n",
           "invalid or stale unity dependency record" },
         { "unknown unity record", { "", "", "" }, false,
-          "CMakeFiles/buster_main_unit_unknown.dir/Release/src/buster/compiler/main_unit_unknown.c.o: #deps 0, deps mtime 1 (VALID)\n",
+          "CMakeFiles/buster_main_unit_unknown.dir/Develop/src/buster/compiler/main_unit_unknown.c.o: #deps 0, deps mtime 1 (VALID)\n",
           "invalid or stale unity dependency record" },
+        { "wrong source-piece configuration", { "", 0, "" }, false,
+          "Release/source-pieces/main_unit_backend/source.stamp: #deps 1, deps mtime 1 (VALID)\n"
+          "    /fixture/src/buster/compiler/main_unit_backend.c\n", "invalid or stale unity dependency record" },
+        { "source-piece stamp missing self-source", { "", 0, "" }, false,
+          "Develop/source-pieces/main_unit_backend/source.stamp: #deps 1, deps mtime 1 (VALID)\n"
+          "    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
     };
     static OwnershipGraph graph;
+    static char outputs[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
+    for (uint32_t unit = 0; unit < units.count; unit += 1)
+    {
+        ownership_object(outputs[unit], sizeof(outputs[unit]), units.names[unit], "Develop");
+    }
+    snprintf(outputs[1], sizeof(outputs[1]), "Develop/source-pieces/main_unit_backend/source.stamp");
     for (uint32_t test = 0; test < sizeof(cases) / sizeof(cases[0]); test += 1)
     {
         char text[4096];
@@ -1358,9 +1370,9 @@ static void check_ownership_fixtures(void)
                     name += bytes + (name[bytes] == ' ');
                 }
                 ownership_fixture_append(text, sizeof(text), &length,
-                                         "CMakeFiles/buster_%.*s.dir/Release/src/buster/compiler/%s.o: #deps %u, deps mtime 1 (VALID)\n"
+                                         "%s: #deps %u, deps mtime 1 (VALID)\n"
                                          "    /fixture/src/buster/compiler/%s\n",
-                                         (int)strlen(units.names[unit]) - 2, units.names[unit], units.names[unit], dependencies, units.names[unit]);
+                                         outputs[unit], dependencies, units.names[unit]);
                 const char* file = cases[test].files[unit];
                 while (*file != 0)
                 {
@@ -1371,12 +1383,7 @@ static void check_ownership_fixtures(void)
             }
         }
         ownership_fixture_append(text, sizeof(text), &length, "%s", cases[test].extra);
-        static char objects[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
-        for (uint32_t unit = 0; unit < units.count; unit += 1)
-        {
-            ownership_object(objects[unit], sizeof(objects[unit]), units.names[unit], "Release");
-        }
-        OwnershipIssue issue = ownership_read(text, "/fixture", &units, (const char (*)[PATH_MAX])objects, &graph);
+        OwnershipIssue issue = ownership_read(text, "/fixture", &units, (const char (*)[PATH_MAX])outputs, &graph);
         if (issue.reason == 0)
         {
             issue = ownership_check(&units, &graph, shared, cases[test].shared);
@@ -1704,35 +1711,43 @@ static void check_ownership(const char* directory, const char* config)
     char* sources_argv[] = { "./build.sh", "print-sources", 0 };
     Text sources = capture(sources_argv);
     const OwnershipUnits units = ownership_units(sources);
-    // Debug and Release share .ninja_deps. Ask for the selected objects explicitly in this one capture so no
+    // Configurations share .ninja_deps. Ask for the selected outputs explicitly in this one capture so no
     // unrelated configuration's record can hide a missing selected record or count as another owner. A unit the
     // configuration's link takes from the previous stage (BUSTER_SELF_BUILT, Develop/self/NAME.c.o) has its record
-    // there, the previous stage's dependency file's.
+    // there, the previous stage's dependency file's. For a source-piece unit the preprocessor's stamp owns the
+    // includes, since individual pieces compile preprocessed input.
     char link_output[64];
     snprintf(link_output, sizeof(link_output), "%s/compiler.link", config);
     char* query_argv[] = { "ninja", "-C", (char*)directory, "-f", ninja_file, "-t", "query", link_output, 0 };
     Text link = capture(query_argv);
-    static char objects[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
+    static char outputs[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
     char* deps_argv[BUSTER_OWNERSHIP_UNITS + 8] = { "ninja", "-C", (char*)directory, "-f", ninja_file, "-t", "deps" };
     for (uint32_t i = 0; i < units.count; i += 1)
     {
         char self_built[PATH_MAX];
+        char source_pieces[PATH_MAX];
+        const int unit_length = (int)strlen(units.names[i]) - 2;
         snprintf(self_built, sizeof(self_built), " %s/self/%s.o\n", config, units.names[i]);
+        snprintf(source_pieces, sizeof(source_pieces), " %s/source-pieces/%.*s/native.o\n", config, unit_length, units.names[i]);
         if (strstr(link.data, self_built) != 0)
         {
-            snprintf(objects[i], sizeof(objects[i]), "%s/self/%s.o", config, units.names[i]);
+            snprintf(outputs[i], sizeof(outputs[i]), "%s/self/%s.o", config, units.names[i]);
+        }
+        else if (strstr(link.data, source_pieces) != 0)
+        {
+            snprintf(outputs[i], sizeof(outputs[i]), "%s/source-pieces/%.*s/source.stamp", config, unit_length, units.names[i]);
         }
         else
         {
-            ownership_object(objects[i], sizeof(objects[i]), units.names[i], config);
+            ownership_object(outputs[i], sizeof(outputs[i]), units.names[i], config);
         }
-        deps_argv[7 + i] = objects[i];
+        deps_argv[7 + i] = outputs[i];
     }
     deps_argv[7 + units.count] = 0;
     free(link.data);
     Text deps = capture(deps_argv);
     static OwnershipGraph graph;
-    ownership_report(&units, ownership_read(deps.data, root, &units, (const char (*)[PATH_MAX])objects, &graph));
+    ownership_report(&units, ownership_read(deps.data, root, &units, (const char (*)[PATH_MAX])outputs, &graph));
     ownership_classify(&graph);
     OwnershipException active[sizeof(ownership_exceptions) / sizeof(ownership_exceptions[0])];
     const uint32_t exceptions = ownership_active_exceptions(fuzz, active);
@@ -2744,9 +2759,9 @@ static uint32_t occurrences(const char* path, const char* needle)
     return count;
 }
 
-// Edits develop_edited's `index`: `text` appended, or put before its first line when `before`. The first edit saves the
-// file (cp -p, its time with it).
-static void develop_edit(uint32_t index, const char* text, bool before)
+// Replaces `replace` once, or adds `text` at the front or end of the file when `replace` is null. The first
+// edit saves the file and its timestamps.
+static void develop_edit(uint32_t index, const char* text, bool before, const char* replace)
 {
     if (!develop_saved[index])
     {
@@ -2760,16 +2775,25 @@ static void develop_edit(uint32_t index, const char* text, bool before)
     }
     Text source = read_file(develop_edited[index]);
     const size_t length = strlen(text);
-    char* edited_text = malloc(source.length + length + 1);
+    const size_t replaced = replace == NULL ? 0 : strlen(replace);
+    const char* position = before ? source.data : source.data + source.length;
+    if (replace != NULL)
+    {
+        position = strstr(source.data, replace);
+        if (position == NULL || strstr(position + replaced, replace) != NULL)
+        {
+            fail("expected one occurrence of %s in %s", replace, develop_edited[index]);
+        }
+    }
+    char* edited_text = malloc(source.length - replaced + length + 1);
     if (edited_text == 0)
     {
         fail("out of memory editing %s", develop_edited[index]);
     }
-    const char* first = before ? text : source.data;
-    const size_t first_length = before ? length : source.length;
-    memcpy(edited_text, first, first_length);
-    memcpy(edited_text + first_length, before ? source.data : text, before ? source.length : length);
-    edited_text[source.length + length] = 0;
+    const size_t prefix = (size_t)(position - source.data);
+    memcpy(edited_text, source.data, prefix);
+    memcpy(edited_text + prefix, text, length);
+    memcpy(edited_text + prefix + length, position + replaced, source.length - prefix - replaced + 1);
     write_file(develop_edited[index], edited_text, 0644);
     free(edited_text);
     free(source.data);
@@ -2794,10 +2818,13 @@ static void check_develop(void)
         fail("the Develop build changed the Release executable");
     }
     char stamp[PATH_MAX];
-    snprintf(stamp, sizeof(stamp), "%s/Develop/parts/main_unit_checker/split.stamp", tree);
+    const char* pieces_setting = getenv("BUSTER_DEVELOP_SOURCE_PIECES");
+    const bool source_pieces = pieces_setting == NULL || strcmp(pieces_setting, "0") != 0;
+    const char* checker_path = source_pieces ? "source-pieces/main_unit_checker/piece0" : "parts/main_unit_checker";
+    snprintf(stamp, sizeof(stamp), "%s/Develop/%s/split.stamp", tree, checker_path);
     if (access(stamp, F_OK) != 0)
     {
-        fail("Develop compiled main_unit_checker.c whole: its parts need parallel native generation's tools (the configure step names what is missing)");
+        fail("Develop's checker split did not produce %s", stamp);
     }
     char benchmark_log[PATH_MAX];
     snprintf(benchmark_log, sizeof(benchmark_log), "%s/develop-benchmark.log", work);
@@ -2860,26 +2887,33 @@ static void check_develop(void)
                                     "{\n    return \"develop prepended\";\n}\n";
     static const char tested[] = "\n__attribute__((used)) static const char* buster_regression_develop_test(void)\n"
                                  "{\n    return \"develop test\";\n}\n";
-    develop_edit(0, appended, false);
+    develop_edit(0, appended, false, NULL);
     BUILD("--config", "Develop");
-    const uint32_t append_parts = occurrences(build_log, "Optimizing and generating main_unit_checker's part");
-    if (append_parts != 1 || occurrences(build_log, "Optimizing and generating") != 1)
+    const char* const checker_optimization = source_pieces ? "Optimizing main_unit_checker's source piece" : "Optimizing and generating main_unit_checker's part";
+    const uint32_t append_parts = occurrences(build_log, checker_optimization);
+    if (append_parts != 1 || occurrences(build_log, "Optimizing ") != 1)
     {
-        fail("a function appended to c_check_input.c optimized %u of the checker's parts, and %u parts in all, not 1", append_parts,
-             occurrences(build_log, "Optimizing and generating"));
+        fail("a function appended to c_check_input.c optimized %u checker parts, %u in all", append_parts, occurrences(build_log, "Optimizing "));
     }
-    develop_edit(0, prepended, true);
+    develop_edit(0, "develop edited body", false, "develop appended");
     BUILD("--config", "Develop");
-    const uint32_t prepend_parts = occurrences(build_log, "Optimizing and generating main_unit_checker's part");
-    if (prepend_parts == 0 || prepend_parts > 12 || occurrences(build_log, "Optimizing and generating") != prepend_parts)
+    const uint32_t edited_frontends = occurrences(build_log, "Compiling main_unit_checker's Develop source piece");
+    if (source_pieces && (edited_frontends != 1 || occurrences(build_log, "Compiling ") != 1))
     {
-        fail("a function before c_check_input.c's first line optimized %u of the checker's parts, not 1 to 12", prepend_parts);
+        fail("a body edit in c_check_input.c ran %u checker front ends, %u in all", edited_frontends, occurrences(build_log, "Compiling "));
     }
-    develop_edit(1, tested, false);
+    develop_edit(0, prepended, true, NULL);
     BUILD("--config", "Develop");
-    if (occurrences(build_log, "Optimizing and generating") != 1)
+    const uint32_t prepend_parts = occurrences(build_log, checker_optimization);
+    if (prepend_parts == 0 || (!source_pieces && prepend_parts > 12) || occurrences(build_log, "Optimizing ") != prepend_parts)
     {
-        fail("a function appended to c_checker_driver_test.c optimized %u parts, not 1", occurrences(build_log, "Optimizing and generating"));
+        fail("a function before c_check_input.c's first line optimized %u checker parts", prepend_parts);
+    }
+    develop_edit(1, tested, false, NULL);
+    BUILD("--config", "Develop");
+    if (occurrences(build_log, "Optimizing ") != 1)
+    {
+        fail("a function appended to c_checker_driver_test.c optimized %u parts, expected 1", occurrences(build_log, "Optimizing "));
     }
     const char* const header = "src/buster/compiler/host_isa.h";
     const struct stat header_status = status_of(header);
@@ -2888,12 +2922,12 @@ static void check_develop(void)
         fail("can't update host_isa.h's time");
     }
     BUILD("--config", "Develop");
-    // Every unit that reads the header compiles again; the split ones' parts come out the same, so none is optimized
-    // or joined again (the units Develop compiles whole relink the executable).
-    if (occurrences(build_log, "Optimizing and generating") != 0 || occurrences(build_log, "Combining") != 0 ||
-        occurrences(build_log, "Partitioning main_unit_checker's IR before the optimizer") != 1)
+    // The preprocessor sees the new timestamp, but the piece sources and the existing bitcode parts stay current.
+    const uint32_t checker_splits = occurrences(build_log, source_pieces ? "Partitioning main_unit_checker's Develop source piece" :
+        "Partitioning main_unit_checker's IR before the optimizer");
+    if (occurrences(build_log, "Optimizing ") != 0 || occurrences(build_log, "Combining") != 0 || checker_splits != !source_pieces)
     {
-        fail("a header's time alone optimized %u parts or joined a unit's again", occurrences(build_log, "Optimizing and generating"));
+        fail("a header's time alone optimized %u parts or joined a unit again", occurrences(build_log, "Optimizing "));
     }
     char incremental[PATH_MAX];
     snprintf(incremental, sizeof(incremental), "%s/develop-incremental", work);
@@ -2908,7 +2942,7 @@ static void check_develop(void)
     {
         fail("Develop's executable after the edits isn't the one a clean build of the same sources makes");
     }
-    pass("an appended function optimizes its one part (one before the file's first line %u of 48), a header's time none, "
+    pass("an appended function optimizes its one part (one before the file's first line %u), a header's time none, "
          "and the executable after the edits is a clean build's",
          prepend_parts);
 
@@ -2972,11 +3006,18 @@ static void check_self_built(void)
     BUILD("clean", "--config", "Develop");
     BUILD_ENV(tests, "--config", "Develop");
     const uint32_t built = occurrences(build_log, " with the previous stage");
-    if (built == 0 || built != self_built_objects() || occurrences(build_log, "Writing clang's predefined macros for the previous stage's units") != 1 ||
-        occurrences(build_log, "main_unit_backend's part") != 0 || occurrences(build_log, "main_unit_checker's part") == 0)
+    const uint32_t objects = self_built_objects();
+    if (built == 0 || built != objects || occurrences(build_log, "Writing clang's predefined macros for the previous stage's units") != 1)
     {
-        fail("BUSTER_SELF_BUILT=tests compiled %u units with the previous stage, for %u objects, or the backend's unit in parts, or not the checker's", built,
-             self_built_objects());
+        fail("BUSTER_SELF_BUILT=tests compiled %u units with the previous stage for %u objects, or did not generate their predefines once", built, objects);
+    }
+    const uint32_t backend_parts = occurrences(build_log, "Optimizing main_unit_backend's source piece") +
+                                   occurrences(build_log, "Optimizing and generating main_unit_backend's part");
+    const uint32_t checker_parts = occurrences(build_log, "Optimizing main_unit_checker's source piece") +
+                                   occurrences(build_log, "Optimizing and generating main_unit_checker's part");
+    if (backend_parts != 0 || checker_parts == 0)
+    {
+        fail("BUSTER_SELF_BUILT=tests optimized %u backend parts and %u checker parts, expected only checker parts", backend_parts, checker_parts);
     }
     if (!same_file("build/compiler", develop) || !same_time(status_of(release), release_status))
     {
@@ -3037,7 +3078,7 @@ static void check_self_built(void)
         fail("can't restore differential.c's time");
     }
     if (occurrences(build_log, "Building src/buster/compiler/main_unit_backend.c with the previous stage") != 1 ||
-        occurrences(build_log, " with the previous stage") != 1 || occurrences(build_log, "Optimizing and generating") != 0)
+        occurrences(build_log, " with the previous stage") != 1 || occurrences(build_log, "Optimizing ") != 0)
     {
         fail("differential.c's time didn't recompile the backend's unit alone by the previous stage");
     }
@@ -3047,7 +3088,7 @@ static void check_self_built(void)
         fail("can't update the Release executable's time");
     }
     BUILD_ENV(tests, "--config", "Develop");
-    if (occurrences(build_log, " with the previous stage") != built || occurrences(build_log, "Optimizing and generating") != 0)
+    if (occurrences(build_log, " with the previous stage") != built || occurrences(build_log, "Optimizing ") != 0)
     {
         fail("a new previous stage compiled %u units again, not %u", occurrences(build_log, " with the previous stage"), built);
     }

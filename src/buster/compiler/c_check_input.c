@@ -9389,7 +9389,7 @@ static bool check_input_declarator_recover(CheckInputReader* reader, CheckDeclar
 // A bound's unresolved names or missing record members, its reports from `before`. A typedef with a retained member
 // recovery expression still has an array operator. An ordinary declaration recovers the type from its other operators.
 static bool check_input_declarator_recover_names(CheckInputReader* reader, CheckDeclaratorRun* run, CheckDeclaratorFrame* frame, uint32_t before,
-                                                 bool* recovery_array)
+                                                 bool retained_bound, bool* recovery_array)
 {
     const CheckInput* output = reader->output;
     const Parser* parser = reader->parser;
@@ -9408,7 +9408,7 @@ static bool check_input_declarator_recover_names(CheckInputReader* reader, Check
         undeclared |= report->message == CHECK_INPUT_UNDECLARED;
         names = report->message == CHECK_INPUT_UNDECLARED || missing_member;
     }
-    const bool eligible = names && run->recover && (!frame->parameter_context || run->discarded);
+    const bool eligible = names && run->recover && (!frame->parameter_context || run->discarded || retained_bound);
     check_input_lane_refuse(reader, eligible && reader->lane, "an invalid declaration's uses are quiet in source order");
     const uint32_t first = output->recovered_count;
     const bool recovered = eligible && !reader->lane && check_input_recover_reports(reader, before);
@@ -10542,6 +10542,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 const bool bound_call_error = bound_error == CHECK_INPUT_CONSTANT_EXPRESSION &&
                                               (reader->output->reports[before].detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_CALL_COUNT;
                 const bool misplaced_bound = bound_error == CHECK_INPUT_VLA_FILE_SCOPE || bound_error == CHECK_INPUT_VM_FILE_SCOPE;
+                const bool retained_bound = frame->parameter_context && (parser->tokens.flags[close] & BUSTER_PARSE_MEMBER_RECOVERY) != 0;
                 if (__builtin_expect(!valid, 0) && (bound_type_error || bound_call_error || misplaced_bound) &&
                     check_input_declarator_recover(reader, run, frame, before))
                 {
@@ -10566,10 +10567,10 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 else if (__builtin_expect(!valid, 0) && run->definition == BUSTER_CHECK_NONE)
                 {
                     bool recovery_array = false;
-                    valid = check_input_declarator_recover_names(reader, run, frame, before, &recovery_array);
+                    valid = check_input_declarator_recover_names(reader, run, frame, before, retained_bound, &recovery_array);
                     if (valid)
                     {
-                        const bool retained_type = run->file_declaration || run->bound_member;
+                        const bool retained_type = run->file_declaration || run->bound_member || retained_bound;
                         part.kind = recovery_array ? BUSTER_TYPE_KIND_INCOMPLETE_ARRAY : retained_type ? BUSTER_TYPE_KIND_NONE : BUSTER_TYPE_KIND_ARRAY;
                         part.extent = recovery_array ? (uint64_t)bound + 1 : 0;
                         part.invalid = !retained_type;

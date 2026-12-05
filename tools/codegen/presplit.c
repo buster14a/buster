@@ -7,7 +7,7 @@
 // bitcode an edit changed.
 //
 //   presplit INPUT.bc PARTS DIRECTORY [--import LIMIT] [--anchor M] [--cohere CAP] [--spread S] [--tests-optnone]
-//            [--strip-debug] [--keep-statics] [--benchmark-bodies] [--simplified-size] [--constant-arguments] [--promote-arguments] [--copy-limit SIZE] [--first LIST] [--verify]
+//            [--strip-debug] [--source-piece] [--keep-statics] [--benchmark-bodies] [--simplified-size] [--constant-arguments] [--promote-arguments] [--copy-limit SIZE] [--first LIST] [--verify]
 //            [--report]
 //
 // writes DIRECTORY/part0.bc to DIRECTORY/partPARTS.bc and DIRECTORY/locals.txt. Parts 0 to PARTS - 1 hold function
@@ -230,6 +230,7 @@ struct PresplitPlan
     unsigned srcloc;
     bool tests_optnone;
     bool strip_debug;
+    bool source_piece;
     bool keep_statics;
     bool benchmark_bodies;
     bool simplified_size;
@@ -460,7 +461,17 @@ static uint64_t presplit_references(const PresplitPlan* plan, LLVMValueRef value
             if (LLVMIsAInstruction(user))
             {
                 const uint32_t index = presplit_map_get(&plan->function_indices, LLVMGetBasicBlockParent(LLVMGetInstructionParent(user)));
-                mask |= index != UINT32_MAX ? presplit_where(&plan->functions[index]) : 0;
+                if (index != UINT32_MAX)
+                {
+                    const PresplitFunction* function = &plan->functions[index];
+                    mask |= presplit_where(function);
+                    // A source piece retains inline bodies from other pieces. Each code part can inline them and
+                    // must be able to resolve the local storage and functions they reference.
+                    if (plan->source_piece && function->external)
+                    {
+                        mask |= (UINT64_C(1) << plan->parts) - 1;
+                    }
+                }
             }
             else if (LLVMIsAGlobalVariable(user))
             {
@@ -1276,6 +1287,7 @@ static void presplit_plan(PresplitPlan* plan)
         entry->function = function;
         entry->defined = !LLVMIsDeclaration(function) && LLVMGetLinkage(function) != LLVMAvailableExternallyLinkage;
         entry->local = presplit_local(function);
+        entry->external = !entry->defined && LLVMGetLinkage(function) == LLVMAvailableExternallyLinkage && !LLVMIsDeclaration(function);
         entry->part = UINT32_MAX;
         size_t length = 0;
         LLVMGetValueName2(function, &length);
@@ -1431,11 +1443,6 @@ static void presplit_plan(PresplitPlan* plan)
     }
     presplit_readable_closure(plan);
     presplit_readable_readers(plan);
-    for (uint32_t i = 0; i < plan->function_count; i += 1)
-    {
-        PresplitFunction* entry = &plan->functions[i];
-        entry->external = !entry->defined && LLVMGetLinkage(entry->function) == LLVMAvailableExternallyLinkage && !LLVMIsDeclaration(entry->function);
-    }
 }
 
 // --keep-statics: a local function's definition in a part, its own or a copy, has fewer uses there than in the whole
@@ -2265,6 +2272,10 @@ static bool presplit_options(PresplitPlan* plan, int argc, char** argv)
         {
             plan->strip_debug = true;
         }
+        else if (strcmp(argv[i], "--source-piece") == 0)
+        {
+            plan->source_piece = true;
+        }
         else if (strcmp(argv[i], "--keep-statics") == 0)
         {
             plan->keep_statics = true;
@@ -2344,7 +2355,7 @@ int main(int argc, char** argv)
     const unsigned long parts = argc >= 4 ? strtoul(argv[2], &end, 10) : 0;
     if (!valid || end == argv[2] || *end != 0 || parts == 0 || parts > PRESPLIT_MAXIMUM_PARTS)
     {
-        fprintf(stderr, "usage: presplit INPUT.bc PARTS DIRECTORY [--import LIMIT] [--anchor M] [--cohere CAP] [--spread S] [--tests-optnone] [--strip-debug] [--keep-statics] [--benchmark-bodies] [--simplified-size] [--constant-arguments] [--promote-arguments] [--copy-limit SIZE] [--first LIST] [--verify] [--report]  (PARTS from 1 to %u)\n",
+        fprintf(stderr, "usage: presplit INPUT.bc PARTS DIRECTORY [--import LIMIT] [--anchor M] [--cohere CAP] [--spread S] [--tests-optnone] [--strip-debug] [--source-piece] [--keep-statics] [--benchmark-bodies] [--simplified-size] [--constant-arguments] [--promote-arguments] [--copy-limit SIZE] [--first LIST] [--verify] [--report]  (PARTS from 1 to %u)\n",
                 PRESPLIT_MAXIMUM_PARTS);
     }
     else
