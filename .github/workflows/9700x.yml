@@ -75,6 +75,12 @@ jobs:
           done
           find receipts -path '*/campaign-block-*/state/blocks/*' -name '*.result.json' -print0 | sort -z |
             xargs -0 -r jq -cr '"CAMPAIGN_case \(.record|tojson)"'
+          while IFS= read -r -d '' receipt; do
+            if jq -e '.record.status != 0' "$receipt" > /dev/null; then
+              printf 'FAILED_CASE %s\n' "$receipt"
+              tail -30 "${receipt%.result.json}.log"
+            fi
+          done < <(find receipts -path '*/campaign-block-*/state/blocks/*' -name '*.result.json' -print0)
           for resource in receipts/campaign-block-paired-*/raw/*/paired-checker/{manifest.bmf.json,observations.txt}; do
             test -f "$resource" || continue
             printf 'CAMPAIGN_RESOURCE %s\n' "$(basename "$resource")"
