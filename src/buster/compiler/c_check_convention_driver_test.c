@@ -482,6 +482,8 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-integer-pairs.c", true, true);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-extended.c", true, true);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-vector-chunks.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-storage.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-x87-vectors.c", true, true);
     // Pinned Clang's async caller readjusts rsp by forty bytes for a callee that pops twenty-four.
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-async-integer-pair.c", true, false);
     // Pinned Clang loses fields in the Clang-only control. Exercise all Buster caller/callee pairs.

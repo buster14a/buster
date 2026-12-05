@@ -715,7 +715,7 @@ static void check_lower_transport_read(CheckLowerWriter* writer, uint32_t source
     {
         check_lower_convert(writer, element, to);
         check_lower_instruction(writer, BUSTER_TYPED_LOAD, check_lower_class(writer, element), 0);
-        check_lower_transport_at(writer, source, (uint64_t)i * type_size(types, element));
+        check_lower_transport_at(writer, source, (uint64_t)i * check_vector_lane_bytes(types, element));
     }
 }
 
@@ -792,7 +792,7 @@ static void check_lower_transport_gather(CheckLowerWriter* writer, const uint32_
     }
     else
     {
-        const uint32_t size = (uint32_t)type_size(types, element);
+        const uint32_t size = (uint32_t)check_vector_lane_bytes(types, element);
         for (uint32_t i = lanes; i-- > 0 && writer->output->status == CHECK_PROGRAM_OK;)
         {
             const uint32_t index = check_lower_transport_index(writer->program, shuffle, i, in_lanes, b_undefined, &valid);

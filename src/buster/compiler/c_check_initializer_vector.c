@@ -224,7 +224,7 @@ static CheckValue check_init_vector_lane(const TypeTable* types, TypeId vector, 
     }
     else
     {
-        value = check_init_bytes_scalar(types, element, bytes + (uint64_t)lane * type_size(types, element));
+        value = check_init_bytes_scalar(types, element, bytes + (uint64_t)lane * check_vector_lane_bytes(types, element));
     }
     return value;
 }
@@ -242,7 +242,7 @@ static bool check_init_vector_store(const TypeTable* types, TypeId vector, uint8
     }
     else if (valid)
     {
-        const uint64_t size = type_size(types, element);
+        const uint64_t size = check_vector_lane_bytes(types, element);
         memcpy(bytes + size * lane, scalar, size);
     }
     return valid;
@@ -512,7 +512,7 @@ static bool check_init_vector_fold(CheckInitWalker* walker, uint32_t node, uint8
                                a.constant_kind == CHECK_CONSTANT_FLOATING;
         if (raw_unary)
         {
-            const uint64_t unit = type_size(walker->types, a.type);
+            const uint64_t unit = check_vector_lane_bytes(walker->types, a.type);
             memcpy(bytes + lane * unit, left + lane * unit, unit);
             if (op == CHECK_OP_NEGATIVE)
             {
@@ -618,7 +618,7 @@ static bool check_init_vector_select(CheckInitWalker* walker, uint32_t node, uin
         {
             // The special half selections may name a padded lane of a three-element vector. Its bytes were
             // initialized to zero, so no host or arena padding can leak into the selected representation.
-            const uint64_t unit = type_size(walker->types, check_vector_element(walker->types, base_type));
+            const uint64_t unit = check_vector_lane_bytes(walker->types, check_vector_element(walker->types, base_type));
             valid = check_vector_element(walker->types, base_type) == BUSTER_TYPE_BOOL ? source < check_vector_count(walker->types, base_type) :
                     unit != 0 && source < type_size(walker->types, base_type) / unit;
         }
@@ -627,7 +627,7 @@ static bool check_init_vector_select(CheckInitWalker* walker, uint32_t node, uin
             const CheckValue value = check_init_vector_lane(walker->types, base_type, base, source);
             if (vector)
             {
-                const uint64_t unit = type_size(walker->types, value.type);
+                const uint64_t unit = check_vector_lane_bytes(walker->types, value.type);
                 memcpy(bytes + lane * unit, base + source * unit, unit);
             }
             else
