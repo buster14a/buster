@@ -210,6 +210,7 @@ resolve Ubuntu's mirrors failed every hosted job of four main runs in setup.
 | frozen corpus | `fetch-corpus.sh`, through `cached-download.sh` | its SHA-256 digest |
 | c-testsuite, SQLite and the RAD Debugger | `fetch-c-testsuite.sh`, `fetch-sqlite.sh`, `fetch-raddebugger.sh` | their commits |
 | Lua 5.4.8 | `hosted-offline.sh lua`, through `cached-download.sh` | the release archive's SHA-256 digest |
+| ccache 4.14.4 (optional on merge groups) | `parent-objects.sh prepare`, through `cached-download.sh` | the x86-64 glibc release archive's SHA-256 digest |
 
 **Layout.** The bundle's `apt/` holds the downloaded `.deb`s and `MANIFEST`,
 which records the runner (`ImageOS`, `ImageVersion`, release, architecture),

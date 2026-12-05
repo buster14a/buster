@@ -6,3 +6,8 @@ arrays-of-16-bytes-aligned-to-16	arrays-of-16-bytes-aligned-to-16.c	-	arrays-of-
 # through parentheses, arrows, anonymous and nested records, unions, #pragma pack and __extension__, in array bounds and
 # enumeration constants too; an rvalue, a comma or an arithmetic operand still its type's.
 alignof-of-declarations-and-members	alignof-of-declarations-and-members.c	-	alignof-of-declarations-and-members
+# __alignof__ of a function as its aligned attributes' largest, a plain one's 4, and of a variable or function as the
+# largest its earlier declarations pass on (#4162): clang's getDeclAlign over the attributes mergeDeclAttributes copies,
+# a block's extern redeclaration's and one before the attribute's declaration too, in array bounds and enumeration
+# constants; the symbols aligned as every declaration asks.
+alignof-of-functions-and-redeclarations	alignof-of-functions-and-redeclarations.c	-	alignof-of-functions-and-redeclarations

@@ -1,3 +1,4 @@
 buster-fixtures v1 checker-sources
 # ID	FILE	FLAGS	NAME
 vla-several-bounds-nested-blocks	vla-several-bounds-nested-blocks.c	-	vla-several-bounds-nested-blocks
+vla-inline-records	vla-inline-records.c	-	vla-inline-records

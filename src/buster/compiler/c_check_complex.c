@@ -211,6 +211,52 @@ static CheckValue check_complex_component(const TypeTable* table, const CheckVal
     return value;
 }
 
+// Form a complex value from two parts already converted to its element type.
+static void check_complex_pack(const TypeTable* table, CheckValue* value, const CheckValue* imaginary, TypeId destination, uint32_t node)
+{
+    const TypeId element = type_element(table, type_strip_aligned(table, destination));
+    check_action_inherit(value, imaginary);
+    if (value->fault == CHECK_FAULT_NONE)
+    {
+        if (value->constant_kind == CHECK_CONSTANT_FLOATING && imaginary->constant_kind == CHECK_CONSTANT_FLOATING)
+        {
+            if (type_unqualified(type_strip_aligned(table, element)) == BUSTER_TYPE_FLOAT128)
+            {
+                check_quad_complex_set(value, value->integer, imaginary->integer);
+            }
+            else
+            {
+                value->constant_kind = CHECK_CONSTANT_COMPLEX;
+                value->imaginary = imaginary->floating;
+            }
+        }
+        else if (value->constant_kind == CHECK_CONSTANT_INTEGER && imaginary->constant_kind == CHECK_CONSTANT_INTEGER)
+        {
+            uint32_t width = 0;
+            bool sign = false;
+            if (check_action_integer_type(table, element, &width, &sign) && width <= 64)
+            {
+                value->constant_kind = CHECK_CONSTANT_COMPLEX;
+                value->integer |= imaginary->integer << 64;
+            }
+            else if (!check_complex_wide_element(table, element, &width, &sign) || !check_complex_wide_set(table, value, value, imaginary, width))
+            {
+                check_action_set_fault(value, CHECK_FAULT_UNSUPPORTED_CONSTANT, node);
+            }
+        }
+        else
+        {
+            value->constant_kind = CHECK_CONSTANT_NONE;
+        }
+    }
+    value->type = destination;
+    value->flags &= ~(BUSTER_CHECK_ICE | BUSTER_CHECK_GNU_ICE_FORM | BUSTER_CHECK_FLOAT_LITERAL | BUSTER_CHECK_ICE_UNEVALUATED | BUSTER_CHECK_NULL_POINTER);
+    if (value->fault != CHECK_FAULT_NONE)
+    {
+        check_action_set_fault(value, value->fault, value->fault_node);
+    }
+}
+
 static void check_complex_convert(const TypeTable* table, CheckValue* value, TypeId destination, uint32_t node)
 {
     const TypeId target = type_unqualified(type_strip_aligned(table, destination));
@@ -232,48 +278,21 @@ static void check_complex_convert(const TypeTable* table, CheckValue* value, Typ
         if (target_complex)
         {
             check_action_convert_plain(table, &imaginary, element, node);
-            check_action_inherit(&real, &imaginary);
         }
         *value = real;
-        value->type = destination;
         value->imaginary = 0;
-        value->flags &= ~(BUSTER_CHECK_ICE | BUSTER_CHECK_GNU_ICE_FORM | BUSTER_CHECK_FLOAT_LITERAL | BUSTER_CHECK_ICE_UNEVALUATED | BUSTER_CHECK_NULL_POINTER);
-        if (target_complex && real.fault == CHECK_FAULT_NONE && imaginary.fault == CHECK_FAULT_NONE)
+        if (target_complex)
         {
-            // A _Complex __float128 constant keeps both parts' bits (#1250, check_quad_complex_set).
-            const bool quad = type_unqualified(type_strip_aligned(table, element)) == BUSTER_TYPE_FLOAT128;
-            if (quad && real.constant_kind == CHECK_CONSTANT_FLOATING && imaginary.constant_kind == CHECK_CONSTANT_FLOATING)
-            {
-                check_quad_complex_set(value, real.integer, imaginary.integer);
-            }
-            else if (real.constant_kind == CHECK_CONSTANT_FLOATING && imaginary.constant_kind == CHECK_CONSTANT_FLOATING)
-            {
-                value->constant_kind = CHECK_CONSTANT_COMPLEX;
-                value->imaginary = imaginary.floating;
-            }
-            else if (real.constant_kind == CHECK_CONSTANT_INTEGER && imaginary.constant_kind == CHECK_CONSTANT_INTEGER)
-            {
-                uint32_t width = 0;
-                bool sign = false;
-                if (check_action_integer_type(table, element, &width, &sign) && width <= 64)
-                {
-                    value->constant_kind = CHECK_CONSTANT_COMPLEX;
-                    value->integer = real.integer | (imaginary.integer << 64);
-                }
-                else if (!check_complex_wide_element(table, element, &width, &sign) || !check_complex_wide_set(table, value, &real, &imaginary, width))
-                {
-                    check_action_set_fault(value, CHECK_FAULT_UNSUPPORTED_CONSTANT, node);
-                }
-            }
-            else
-            {
-                value->constant_kind = CHECK_CONSTANT_NONE;
-            }
+            check_complex_pack(table, value, &imaginary, destination, node);
         }
-        if (value->fault != CHECK_FAULT_NONE)
+        else
         {
-            // A failed imaginary conversion invalidates the whole result, even when the real conversion succeeded.
-            check_action_set_fault(value, value->fault, value->fault_node);
+            value->type = destination;
+            value->flags &= ~(BUSTER_CHECK_ICE | BUSTER_CHECK_GNU_ICE_FORM | BUSTER_CHECK_FLOAT_LITERAL | BUSTER_CHECK_ICE_UNEVALUATED | BUSTER_CHECK_NULL_POINTER);
+            if (value->fault != CHECK_FAULT_NONE)
+            {
+                check_action_set_fault(value, value->fault, value->fault_node);
+            }
         }
     }
 }
