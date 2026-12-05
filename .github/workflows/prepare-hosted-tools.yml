@@ -65,6 +65,9 @@ jobs:
               echo 'hosted-inputs: no verified cache; this attempt publishes its release inputs for its consumers'
           fi
       - name: Acquire missing inputs once and verify the complete set
+        # An exact cache hit that passed the full lock check is already the consumers' immutable handoff.
+        # Every miss or damaged hit still stages and verifies a complete replacement before publication.
+        if: steps.cache.outputs.cache-hit != 'true' || steps.cached.outputs.usable != 'true'
         shell: bash
         run: bash tools/ci/hosted-release.sh prepare "$RUNNER_TEMP/hosted-release-inputs"
       # The jobs' other external inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the apt closure of

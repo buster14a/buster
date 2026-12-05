@@ -38,9 +38,14 @@ runs:
       run: bash tools/ci/hosted-release.sh prepare "$RUNNER_TEMP/hosted-release-inputs"
     - name: Verify handoff before any tool is extracted or executed
       shell: bash
+      env:
+        CACHE_VERIFIED: ${{ steps.verify.outputs.ready }}
       run: |
         set -euo pipefail
-        bash tools/ci/hosted-release.sh verify "$RUNNER_TEMP/hosted-release-inputs"
+        # The two recovery steps are skipped on a verified hit. Check the replacement bytes when either one ran.
+        if [[ "$CACHE_VERIFIED" != true ]]; then
+            bash tools/ci/hosted-release.sh verify "$RUNNER_TEMP/hosted-release-inputs"
+        fi
         printf 'BUSTER_HOSTED_RELEASES=%s\n' "$RUNNER_TEMP/hosted-release-inputs" >> "$GITHUB_ENV"
     # The run's offline inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the preparation job's companion
     # artifact, which holds this run's apt closure, so that every job installs the same versions. A single-job workflow
