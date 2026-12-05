@@ -1008,7 +1008,7 @@ is one test where the code is hot, without a branch inside, and a cold function 
   wait unevaluated on the value stack; wider where the sizeof is only part of the length).
 
 **Under `-w`** the full pipeline prints no warning, so a check of a warning alone must not leave the unit there. These
-checks ask (`tape_cc_bail_warning`, which reads `CDirectRequest.quiet`): a statement's value without an effect, a
+checks ask (`tape_cc_bail_warning`, which reads `CTapeRequest.quiet`): a statement's value without an effect, a
 comma's left operand without one, an object compared with itself (the RAD Debugger's units have hundreds of each), an
 assignment or a parenthesized equality as a condition, a dangling else, a string literal added to or compared, and an
 address, an array or a function compared with null (musl's units have these). Every other check leaves the unit with
