@@ -45,7 +45,10 @@ host=$( { printf '%s\n' "${PAIRED_HOST:?}"; cat /sys/devices/system/cpu/cpu2/cpu
 harness=$(cd "$control" && sha256sum src/buster/compiler/profile.c src/buster/compiler/profile_order.h | hash)
 base_config=$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root" config-id "$base")
 head_config=$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root" config-id "$head")
-recipe=$( { printf '%s\n' "$head_config" "$BUSTER_HOST_ARCH" "$BUSTER_DEBUG_INFO"; cd "$control" && sha256sum tools/ci/paired-checker.sh tools/ci/build-benchmarks.sh; } | hash)
+recipe=$( {
+    printf '%s\n' "$head_config" "$BUSTER_HOST_ARCH" "$BUSTER_DEBUG_INFO" "BUSTER_EXIT_HELPER=${BUSTER_EXIT_HELPER:-auto}"
+    cd "$control" && sha256sum tools/ci/paired-checker.sh tools/ci/build-benchmarks.sh
+} | hash)
 jq -n --arg id "paired-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --arg date "$(date -u +%FT%TZ)" \
    --arg base "$base" --arg head "$head" --arg collector "$collector_revision" --argjson a "$(bins main)" --argjson b "$(bins head)" \
    --arg plan "$(hash < "$plan")" --arg toolchain "$toolchain" --arg corpus "$corpus_hash" \

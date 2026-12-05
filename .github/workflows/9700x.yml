@@ -1556,18 +1556,18 @@ jobs:
         # every CPU. Its linkers' side, most of the step, times GNU ld, lld, mold and wild, which no pull request
         # changes, and link-foreign on the same command lines: it runs where `changes` doesn't rule it out (its
         # baselines).
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines != 'false') }}
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c027
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          ./build/compiler benchmark-link --cpus "$cpu"
+          ./build/compiler benchmark-link --cpus "$cpu" --no-linker-fork
 
       - name: Benchmark the whole link by the direct path
         id: c028
         # Every other pull request's: the direct path's times, and its programs must still run as their models predict.
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
         env:
           BUSTER_CAMPAIGN_CASE: c028
         shell: bash tools/ci/campaign-step.sh {0}
