@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-# Exercise the hosted report boundary with a stand-in reader. No compiler
+# Exercise capture admission and the hosted report boundary. No compiler
 # build, network, native timing or performance machine is used.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -40,6 +40,24 @@ new_case()
     mkdir "$RUNNER_TEMP"
     export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary.md"
 }
+
+# Capture must read the block budget from the sealed record before checking
+# compiler identity. Missing compiler fixtures then leave a retained refusal.
+new_case
+campaign="$temporary/campaign"
+attempt="$campaign/state/blocks/programs/attempts/capture-1"
+mkdir -p "$attempt"
+jq -n --arg uptime "$(awk '{print $1}' /proc/uptime)" \
+    '{record:{budget_ms:120000,started_boottime_ns:(($uptime|tonumber)*1000000000)},sha256:"fixture"}' \
+    > "$attempt/begin.json"
+if BUSTER_CAMPAIGN_CASE=c078 BUSTER_CAMPAIGN_DIRECTORY="$campaign" BUSTER_CAMPAIGN_BLOCK=programs \
+    BUSTER_CAMPAIGN_ATTEMPT=capture-1 BUSTER_BENCHMARK_BUILDS="$temporary/missing-builds" \
+    bash tools/ci/program-quality.sh capture > "$RUNNER_TEMP/capture.log" 2>&1; then
+    echo 'program-quality: capture accepted missing compiler fixtures' >&2
+    exit 1
+fi
+jq -e '.status == "incomplete" and .reason == "Compiler identity or preparation did not complete."' \
+    "$RUNNER_TEMP/program-quality/request.json" > /dev/null
 
 for selection in false:false true:false true:true; do
     new_case

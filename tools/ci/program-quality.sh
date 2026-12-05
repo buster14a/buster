@@ -67,7 +67,7 @@ case "$action" in
             begin="${BUSTER_CAMPAIGN_DIRECTORY:?}/state/blocks/$BUSTER_CAMPAIGN_BLOCK/attempts/$BUSTER_CAMPAIGN_ATTEMPT/begin.json"
             # /proc/uptime's first clock includes suspend, as does the block ledger.
             limit=$(jq -er --arg uptime "$(awk '{print $1}' /proc/uptime)" '
-                (.budget_ms - ((($uptime|tonumber) * 1000) - (.started_boottime_ns/1000000))) | floor
+                .record | (.budget_ms - ((($uptime|tonumber) * 1000) - (.started_boottime_ns/1000000))) | floor
             ' "$begin")
         fi
         if [ "$limit" -gt 180000 ]; then limit=180000; fi
