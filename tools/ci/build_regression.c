@@ -531,7 +531,7 @@ static void check_complete_driver_preprocessing(void)
         { "c_check_literals.c", "static uint32_t check_literal_digit(" },
         { "tier1_frame.c", "static uint32_t tier1_frame_row(" },
         { "tier0.c", "static uint8_t tier0_mask_register(" },
-        { "typed_stream.c", "static bool tier0_fence_valid(" },
+        { "typed_stream.c", "static uint32_t tier0_class_bytes(" },
         { "c_check_program.c", "static void check_program_fail(" },
         { "c_check_prefix.c", "static void* check_prefix_column(" },
         { "baked.c", "static uint64_t bake_section_size(" },
