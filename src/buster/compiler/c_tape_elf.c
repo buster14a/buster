@@ -59,6 +59,10 @@ struct TapeSectionBytes
                                          // (tape_cc_inline_definition)
 #define BUSTER_TAPE_SYM_SECTION    0x80u // a section's own symbol
 
+// TapeObjSym.extra_flags: additional attributes from any of the symbol's declarations.
+#define BUSTER_TAPE_SYM_PROTECTED     0x01u
+#define BUSTER_TAPE_SYM_NAMED_SECTION 0x02u
+
 // What a function's calls are to the full pipeline's checks (TapeCompiled.sym_calls, #3820): one of a noreturn function
 // ends what follows it; one of a const or pure function has no effect; a warn_unused_result one's value must be used.
 // The three are an expression's shapes' bits (TapeCC.last, c_tape_values.c), a pure call's taking the effect away.
@@ -86,7 +90,7 @@ struct TapeObjSym
     uint8_t section;           // TapeSection
     uint8_t flags;             // BUSTER_TAPE_SYM_*
     uint8_t tls;               // a thread-local object's (STT_TLS), defined here or not
-    uint8_t protected_visibility; // 1: STV_PROTECTED (BUSTER_TAPE_SYM_HIDDEN comes first)
+    uint8_t extra_flags;       // BUSTER_TAPE_SYM_PROTECTED and BUSTER_TAPE_SYM_NAMED_SECTION
 };
 
 _Static_assert(sizeof(TapeObjSym) == 32u, "an object symbol is half a cache line");
@@ -308,7 +312,7 @@ static inline void tape_object_fixup(TapeCompiled* compiled, uint64_t offset, ui
 }
 
 // Room for `size` bytes at `align` in a data section: their offset (the bytes are zero), or UINT64_MAX when it is full.
-static uint64_t tape_object_reserve(TapeCompiled* compiled, uint32_t section, uint64_t size, uint32_t align)
+static uint64_t tape_object_try_reserve(TapeCompiled* compiled, uint32_t section, uint64_t size, uint32_t align)
 {
     TapeSectionBytes* const bytes = compiled->sections + section;
     const uint64_t at = (bytes->used + align - 1u) & ~(uint64_t)(align - 1u);
@@ -322,11 +326,17 @@ static uint64_t tape_object_reserve(TapeCompiled* compiled, uint32_t section, ui
             compiled->section_align[section] = align;
         }
     }
-    else
+    return result;
+}
+
+static uint64_t tape_object_reserve(TapeCompiled* compiled, uint32_t section, uint64_t size, uint32_t align)
+{
+    const uint64_t at = tape_object_try_reserve(compiled, section, size, align);
+    if (at == UINT64_MAX)
     {
         compiled->bail = "a section is full";
     }
-    return result;
+    return at;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -536,6 +546,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
         compiled->bail = "a thread-local object initialized with an address";
     }
 
+    // Initialized zeros already occupy the start of .bss. Leave the original tentative-object budget after them,
+    // rounded up to the largest alignment the tape accepts. NOBITS has no backing allocation.
+    TapeSectionBytes* const bss = compiled->sections + TAPE_SECTION_BSS;
+    bss->capacity = BUSTER_TAPE_DATA_MAX + ((bss->used + 4095u) & ~UINT64_C(4095));
     // Tentative objects that stayed so are .bss.
     for (uint32_t i = 1; i < sym_count; i += 1)
     {
@@ -588,13 +602,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
 #else
     Elf64_Sym* const elf_syms = (Elf64_Sym*)tape_arena_span(arena, ((uint64_t)sym_count + 1u) * sizeof(Elf64_Sym));
 #endif
-    uint64_t names_bound = 1;
-    for (uint32_t i = 1; i < sym_count; i += 1)
-    {
-        names_bound += (syms[i].ident != 0 ? tape_ident_length(compiled->idents, syms[i].ident) : 64u) + 1u;
-    }
-    names_bound += compiled->names_used;
-    char* const strtab = (char*)tape_arena_span(arena, names_bound);
+    // The string table is the last arena allocation until both symbol passes finish. Extend it by whole pages
+    // as emitted names fill it, including across the local/global boundary.
+    uint64_t strtab_capacity = BUSTER_TAPE_PAGE;
+    char* const strtab = (char*)tape_arena_span(arena, strtab_capacity);
     uint32_t elf_sym_count = 1;
     uint32_t strtab_used = 1;
     uint32_t first_global = 1;
@@ -606,7 +617,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
     {
         strtab[0] = 0;
         memset(elf_syms, 0, sizeof(Elf64_Sym));
-        for (uint32_t pass = 0; pass < 2; pass += 1)
+        for (uint32_t pass = 0; pass < 2 && compiled->bail == NULL; pass += 1)
         {
             for (uint32_t i = 1; i < sym_count; i += 1)
             {
@@ -625,15 +636,32 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     }
                     else
                     {
-                        const char* name = sym->ident != 0 ? tape_ident_text(compiled->idents, sym->ident) : (const char*)compiled->names + sym->name;
-                        if (sym->name != 0)
+                        const char* name;
+                        uint32_t length;
+                        if (sym->name == 0 && sym->ident != 0)
+                        {
+                            name = tape_ident_text(compiled->idents, sym->ident);
+                            length = tape_ident_length(compiled->idents, sym->ident);
+                        }
+                        else
                         {
                             name = (const char*)compiled->names + sym->name;
+                            length = (uint32_t)strlen(name);
                         }
-                        const uint32_t length = (uint32_t)strlen(name);
+                        const uint64_t end = (uint64_t)strtab_used + length + 1u;
+                        if (__builtin_expect(end > strtab_capacity, 0))
+                        {
+                            const uint64_t grown = (end + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+                            if (end > UINT32_MAX || tape_arena_span(arena, grown - strtab_capacity) == NULL)
+                            {
+                                compiled->bail = "the object's tables don't fit";
+                                break;
+                            }
+                            strtab_capacity = grown < UINT32_MAX ? grown : UINT32_MAX;
+                        }
                         out->st_name = strtab_used;
                         memcpy(strtab + strtab_used, name, length + 1u);
-                        strtab_used += length + 1u;
+                        strtab_used = (uint32_t)end;
                         if (defined)
                         {
                             type = (sym->flags & BUSTER_TAPE_SYM_FUNCTION) != 0 ? STT_FUNC : STT_OBJECT;
@@ -641,7 +669,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     }
                     const uint8_t bind = local ? STB_LOCAL : ((sym->flags & BUSTER_TAPE_SYM_WEAK) != 0 ? STB_WEAK : STB_GLOBAL);
                     out->st_info = (uint8_t)((bind << 4) | type);
-                    out->st_other = (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : sym->protected_visibility != 0 ? STV_PROTECTED : STV_DEFAULT;
+                    out->st_other = (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : (sym->extra_flags & BUSTER_TAPE_SYM_PROTECTED) != 0 ? STV_PROTECTED : STV_DEFAULT;
                     out->st_shndx = defined ? tape_elf_of_section[sym->section] : SHN_UNDEF;
                     out->st_value = defined ? sym->value : 0;
                     out->st_size = defined ? sym->size : 0;
@@ -667,7 +695,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 first_global = elf_sym_count;
             }
         }
-        if (compiled->tls)
+        if (compiled->tls && compiled->bail == NULL)
         {
             // Thread-local objects' symbols, defined or not, are STT_TLS.
             for (uint32_t i = 1; i < sym_count; i += 1)

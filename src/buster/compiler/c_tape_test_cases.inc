@@ -692,6 +692,29 @@
           "}\n",
     },
     {
+        .name = "shared case labels across a sparse switch",
+        .argument = 17,
+        .expected = INT64_C(17),
+        .source =
+          "static long pick(unsigned long v)\n"
+          "{\n"
+          "    switch (v) {\n"
+          "    case 21: case 22: case 23: return 1;\n"
+          "    case 0x8000000000000000ul: case 0x8000000000000001ul: case 0x8000000000000007ul:\n"
+          "    case 0x800000000000000dul: case 0x800000000000002dul: case 0x800000000000003ful: return 2;\n"
+          "    case 8000: return 3; }\n"
+          "    return 4;\n"
+          "}\n"
+          "long run(long x) {\n"
+          "    for (long i = -2; i <= 130; ++i) {\n"
+          "        int bit = i == 0 || i == 1 || i == 7 || i == 13 || i == 45 || i == 63;\n"
+          "        if (pick(0x8000000000000000ul + (unsigned long)i) != (bit ? 2 : 4)) return -1;\n"
+          "        if (pick((unsigned long)i) != (i >= 21 && i <= 23 ? 1 : 4)) return -2;\n"
+          "    }\n"
+          "    return pick(8000) == 3 ? x : -3;\n"
+          "}\n",
+    },
+    {
         .name = "dense switch",
         .argument = 6,
         .expected = INT64_C(852116448016),
@@ -2866,6 +2889,38 @@
           "}\n",
     },
     {
+        .name = "a final long double return and a conditional return from main",
+        .argument = 5,
+        .expected = INT64_C(77),
+        .source =
+          "static int enabled;\n"
+          "int main(void)\n"
+          "{\n"
+          "    if (enabled)\n"
+          "        return 7;\n"
+          "}\n"
+          "static long double magnitude(long x)\n"
+          "{\n"
+          "    if (x < 0)\n"
+          "    {\n"
+          "        return (long double)-x;\n"
+          "    }\n"
+          "    return (long double)x + 0.5L;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    enabled = 0;\n"
+          "    long result = main();\n"
+          "    enabled = 1;\n"
+          "    result += main();\n"
+          "    for (long i = 0; i < 16; ++i)\n"
+          "    {\n"
+          "        result += (long)magnitude(i - x);\n"
+          "    }\n"
+          "    return result;\n"
+          "}\n",
+    },
+    {
         .name = "long double: arguments on the stack, results on the x87 stack, variable arguments",
         .argument = 5,
         .expected = INT64_C(-506561731942268889),
@@ -3294,6 +3349,50 @@
           "    h = h * 31 + (unsigned long)tries;\n"
           "    h = h * 31 + (unsigned long)(long)(d * 8.0);\n"
           "    return (long)(h >> 1);\n"
+          "}\n",
+    },
+    {
+        .name = "sixteen-byte integer and vector results copied through locals",
+        .argument = 17,
+        .expected = INT64_C(7085469308326502342),
+        .source =
+          "struct Words { unsigned long a, b; };\n"
+          "typedef unsigned long V __attribute__((vector_size(16)));\n"
+          "static struct Words words(unsigned long x) { return (struct Words){x+7, 3*x+5}; }\n"
+          "static V vector(unsigned long x) { return (V){5*x+1, 7*x+3}; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long sum = 0;\n"
+          "    for (unsigned i = 0; i < 33; ++i) {\n"
+          "        struct Words p = words((unsigned long)x+i);\n"
+          "        V v = vector((unsigned long)x+i);\n"
+          "        sum = sum*17 + (p.a ^ p.b) + (v[0] ^ v[1]);\n"
+          "    }\n"
+          "    return (long)(sum >> 1);\n"
+          "}\n",
+    },
+    {
+        .name = "unaligned 63-byte record passed and returned alongside nine floating-point arguments",
+        .argument = 17,
+        .expected = INT64_C(1708837627029385738),
+        .source =
+          "struct Row { unsigned char b[63]; };\n"
+          "struct Slot { unsigned char before; struct Row row; unsigned char after; };\n"
+          "static struct Row pass(double a, double b, double c, double d, double e, double f, double g, double h, double i, struct Row row)\n"
+          "{\n"
+          "    row.b[31] += (unsigned int)(a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i);\n"
+          "    return row;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Slot s = { 23, {{ 0 }}, 43 };\n"
+          "    struct Slot t = { 67, {{ 0 }}, 89 };\n"
+          "    for (unsigned i = 0; i < sizeof(s.row.b); i++) s.row.b[i] = (unsigned char)(x + 3*i);\n"
+          "    double v = (double)x;\n"
+          "    t.row = pass(v+1, v+2, v+3, v+4, v+5, v+6, v+7, v+8, v+9, s.row);\n"
+          "    unsigned long sum = s.before + 3*s.after + 5*t.before + 7*t.after;\n"
+          "    for (unsigned i = 0; i < sizeof(s.row.b); i++) sum = 31*sum + 13*s.row.b[i] + t.row.b[i];\n"
+          "    return (long)(sum >> 1);\n"
           "}\n",
     },
     {

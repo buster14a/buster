@@ -5,7 +5,8 @@ int memcmp(const void*, const void*, unsigned long);
 void* memmove(void*, const void*, unsigned long);
 
 #define COMPARE(n) \
-    if (memcmp(a, b, n) != (at < n ? 247 : 0) || __builtin_memcmp(b, a, n) != (at < n ? -247 : 0)) \
+    if (memcmp(a, b, n) != (at < n ? 247 : 0) || __builtin_memcmp(b, a, n) != (at < n ? -247 : 0) || \
+        (memcmp(a, b, n) == 0) != (at >= n) || (0 != __builtin_memcmp(b, a, n)) != (at < n) || (!memcmp(b, a, n)) != (at >= n)) \
     { \
         return 1; \
     }
@@ -38,7 +39,12 @@ static int comparisons(void)
     unsigned char* left = a;
     unsigned char* right = b;
     int equal = memcmp(left++, right++, 0);
-    return equal || left != a + 1 || right != b + 1;
+    if (equal || left != a + 1 || right != b + 1)
+    {
+        return 1;
+    }
+    // The first 31 bytes agree on the last iteration. Each pointer expression runs once even for overlapping end pieces.
+    return !(__builtin_memcmp(left++, right++, 29) == 0) || left != a + 2 || right != b + 2;
 }
 
 // Call each spelling on unaligned ranges that overlap in opposite directions. All source bytes must survive

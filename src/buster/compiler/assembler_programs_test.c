@@ -92,6 +92,13 @@ static const char asm_test_alias_fixture[] =
     ".globl salias\n.lcomm buf,16\n.set balias,buf\n.globl balias\n.local lbuf\n.comm lbuf,24,8\n.set lalias,lbuf\n.globl lalias\n"
     ".section .rodata.tail,\"a\",@progbits\n.globl whole\n.type whole,@object\nwhole: .long 1\n.size whole,4\n.globl tail\n.set tail,whole+2\n"
     ".globl short\nshort: .long 2\n.size short, 8\n";
+// The first walk reaches a target before its aliases have been resolved. On via's own turn early is already
+// defined and supplies its explicit one-byte size. The separate forward chain carries both signs of addend.
+static const char asm_test_alias_chain_fixture[] =
+    ".local .Lprobe\n.globl early,via,target\n.set .Lprobe,via\n.set via,early\n.set early,target\n"
+    ".type early,@function\n.size early,1\n.text\n.type target,@function\ntarget: nop\nret\n.size target,.-target\n"
+    ".globl first,second,third,last\n.set first,second+4\n.set second,third-2\n.set third,last+3\n.data\nlast: .zero 16\n";
+
 #define BUSTER_ASM_TEST_FAR5 "jmp .Lh_far\njmp .Lh_far\njmp .Lh_far\njmp .Lh_far\njmp .Lh_far\n"
 static const char asm_test_relax_fixture[] =
     ".section .text.backward,\"ax\",@progbits\nbackward: jmp .Lb_far\n.skip 13, 0x90\n.Lb_target: .skip 7, 0x90\n.p2align 4, 0xcc, 10\n"
@@ -324,6 +331,7 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
         { asm_test_predicate_fixture, X86_ARCH_V4 },
         { asm_test_relax_fixture, X86_ARCH_BASELINE },
         { asm_test_alias_fixture, X86_ARCH_BASELINE },
+        { asm_test_alias_chain_fixture, X86_ARCH_BASELINE },
         { asm_test_jump_fixture, X86_ARCH_BASELINE },
         { asm_test_undefined_fixture, X86_ARCH_BASELINE },
         { asm_test_section_name_fixture, X86_ARCH_BASELINE },

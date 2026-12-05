@@ -336,7 +336,10 @@ static uint8_t* tape_cc_static_bytes(TapeCC* cc, TapeInitTarget* target, uint64_
         else
         {
             target->size = end;
-            section->used = target->offset + end;
+            if (target->offset + end > section->used)
+            {
+                section->used = target->offset + end;
+            }
         }
     }
     return result;
@@ -536,7 +539,7 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
         if (target->is_static)
         {
             const uint8_t* const source = cc->compiled->sections[TAPE_SECTION_STRINGS].bytes + literal.disp;
-            uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + count);
+            uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + copied);
             memcpy(bytes + offset, source, copied);
             // The literal itself isn't used: the strings' section gives its bytes back.
             cc->compiled->sections[TAPE_SECTION_STRINGS].used = (uint64_t)literal.disp;
@@ -950,10 +953,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             const TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = target->base };
             tape_cc_zero(cc, &place, tape_cc_size(cc, type));
         }
-        else
-        {
-            (void)tape_cc_static_bytes(cc, target, tape_cc_size(cc, type));
-        }
+        // Static callers already reserved the complete object. An unsized array grows as the entries are written.
         while (depth != 0 && cc->bail == NULL)
         {
             const uint32_t kind = tape_cc_peek(cc, 0);
@@ -1473,6 +1473,10 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         }
     }
     TapeObjSym* const symbol = compiled->syms + sym;
+    if ((flags & BUSTER_TAPE_ATTR_RODATA) != 0)
+    {
+        symbol->extra_flags |= BUSTER_TAPE_SYM_NAMED_SECTION;
+    }
     if (__builtin_expect((attributes->format | spec->attributes.format | attributes->nonnull | spec->attributes.nonnull) != 0, 0) && is_function && sym != 0)
     {
         tape_cc_call_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format, attributes->nonnull | spec->attributes.nonnull);
@@ -1511,7 +1515,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     }
     if ((flags & BUSTER_TAPE_ATTR_PROTECTED) != 0)
     {
-        symbol->protected_visibility = 1;
+        symbol->extra_flags |= BUSTER_TAPE_SYM_PROTECTED;
     }
     const uint32_t alias = attributes->alias != 0 ? attributes->alias : spec->attributes.alias;
     if (alias != 0)
@@ -1554,6 +1558,32 @@ static bool tape_cc_object_const(const TapeCC* cc, uint32_t type)
     return (element & BUSTER_TAPE_TYPE_DEPTH) == 0 && (element & BUSTER_TAPE_TYPE_CONST) != 0;
 }
 
+// The initialized prefix is all that can contain nonzero bytes. A relocation can give zero bytes an address at link time.
+static void tape_cc_place_zero_static(TapeCompiled* compiled, TapeObjSym* symbol, uint64_t written, uint32_t align,
+                                      uint64_t previous_size, uint32_t previous_align)
+{
+    TapeSectionBytes* const data = compiled->sections + TAPE_SECTION_DATA;
+    const uint8_t* const bytes = data->bytes + symbol->value;
+    // A sparse nonzero initializer often writes just its last element.
+    uint64_t last_word = 0;
+    if (written >= sizeof(last_word))
+    {
+        memcpy(&last_word, bytes + written - sizeof(last_word), sizeof(last_word));
+    }
+    if (symbol->size != 0 && last_word == 0 && symbol->value + symbol->size == data->used &&
+        (written == 0 || (bytes[0] == 0 && memcmp(bytes, bytes + 1u, written - 1u) == 0)))
+    {
+        const uint64_t at = tape_object_try_reserve(compiled, TAPE_SECTION_BSS, symbol->size, align);
+        if (at != UINT64_MAX)
+        {
+            symbol->section = TAPE_SECTION_BSS;
+            symbol->value = at;
+            data->used = previous_size;
+            compiled->section_align[TAPE_SECTION_DATA] = previous_align;
+        }
+    }
+}
+
 // A static object defined: its place in a section, its initializer if `initialized` (the current token is past the `=`).
 static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool is_const, bool initialized, uint32_t wanted_align)
 {
@@ -1591,13 +1621,22 @@ static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool 
                 align = 16;
             }
             const uint32_t section = is_const ? TAPE_SECTION_RODATA : TAPE_SECTION_DATA;
+            const uint64_t previous_size = compiled->sections[section].used;
+            const uint32_t previous_align = compiled->section_align[section];
+            const uint32_t previous_relocs = compiled->reloc_counts[section];
             const uint64_t at = tape_object_reserve(compiled, section, 0, align);
             TapeInitTarget target = { .is_static = true, .movable = is_const, .section = section, .offset = at, .size = 0 };
             uint32_t count = 0;
             if (at != UINT64_MAX)
             {
                 (void)tape_cc_static_bytes(cc, &target, flexible ? 0 : size);
+                if (!is_const)
+                {
+                    // The entire object is reserved. Track just the initializer's writes for the zero test.
+                    target.size = 0;
+                }
                 tape_cc_initializer(cc, &target, type, &count);
+                const uint64_t written = target.size;
                 uint32_t final_type = type;
                 if (flexible)
                 {
@@ -1614,6 +1653,12 @@ static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool 
                 symbol->type = final_type;
                 symbol->flags |= BUSTER_TAPE_SYM_DEFINED;
                 symbol->flags &= (uint8_t)~BUSTER_TAPE_SYM_TENTATIVE;
+                if (target.section == TAPE_SECTION_DATA && (symbol->extra_flags & BUSTER_TAPE_SYM_NAMED_SECTION) == 0 &&
+                    compiled->reloc_counts[section] == previous_relocs &&
+                    cc->bail == NULL && compiled->bail == NULL)
+                {
+                    tape_cc_place_zero_static(compiled, symbol, written, align, previous_size, previous_align);
+                }
             }
         }
     }
@@ -3100,6 +3145,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .flags = own_const, .sym = sym });
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
+                if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0)
+                {
+                    cc->compiled->syms[sym].extra_flags |= BUSTER_TAPE_SYM_NAMED_SECTION;
+                }
                 tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
                 cc->bindings[name].type = cc->compiled->syms[sym].type;
 #if BUSTER_TAPE_DWARF
@@ -3287,6 +3336,63 @@ static void tape_cc_expression_statement(TapeCC* cc)
     cc->vtop -= 1;
 }
 
+// Adjacent case labels at one address share a destination. A small span of labels is one unsigned range test,
+// or a bounded bit test when the span has holes. RAX remains the switch value for the next group.
+static bool tape_cc_switch_group(TapeCC* cc, const TapeCase* cases, uint32_t count, bool wide)
+{
+    int64_t low = cases[0].value;
+    int64_t high = low;
+    for (uint32_t i = 1; i < count; i += 1)
+    {
+        low = cases[i].value < low ? cases[i].value : low;
+        high = cases[i].value > high ? cases[i].value : high;
+    }
+    const uint64_t span = (uint64_t)high - (uint64_t)low;
+    bool emitted = false;
+    if (span < 64u)
+    {
+        uint64_t mask = 0;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            mask |= UINT64_C(1) << ((uint64_t)cases[i].value - (uint64_t)low);
+        }
+        const bool full = mask == (UINT64_MAX >> (63u - span));
+        if (full || count >= 6u)
+        {
+            const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
+            const uint32_t index = low == 0 ? TAPE_RAX : TAPE_R11;
+            if (low != 0)
+            {
+                const int64_t displacement = (int64_t)(UINT64_C(0) - (uint64_t)low);
+                if (!wide || displacement == (int64_t)(int32_t)displacement)
+                {
+                    tape_x_rb(cc, 0x8d | w, index, TAPE_RAX, (int32_t)displacement);
+                }
+                else
+                {
+                    tape_x_mov_ri(cc, index, displacement, true);
+                    tape_x_rr(cc, 0x01 | w, TAPE_RAX, index);
+                }
+            }
+            tape_x_alu_ri(cc, TAPE_ALU_CMP, index, (int32_t)span, wide);
+            if (full)
+            {
+                tape_cc_jump_back_if(cc, TAPE_CC_BE, cases[0].offset);
+            }
+            else
+            {
+                const uint32_t miss = tape_cc_jump_if(cc, TAPE_CC_A, 0);
+                tape_x_mov_ri(cc, TAPE_RCX, (int64_t)mask, true);
+                tape_x_rr(cc, 0xa3 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, index, TAPE_RCX);
+                tape_cc_jump_back_if(cc, TAPE_CC_B, cases[0].offset);
+                tape_cc_patch_chain(cc, miss, tape_cc_here(cc));
+            }
+            emitted = true;
+        }
+    }
+    return emitted;
+}
+
 // A switch's end: the jump over its dispatch, the dispatch (a table where the cases are dense, compares otherwise).
 static void tape_cc_switch_end(TapeCC* cc, TapeControl* control)
 {
@@ -3397,18 +3503,30 @@ static void tape_cc_switch_end(TapeCC* cc, TapeControl* control)
     }
     else
     {
-        for (uint32_t i = 0; i < count; i += 1)
+        for (uint32_t start = 0; start < count;)
         {
-            if (cases[i].value == (int64_t)(int32_t)cases[i].value)
+            uint32_t end = start + 1u;
+            while (end < count && cases[end].offset == cases[start].offset)
             {
-                tape_x_alu_ri(cc, TAPE_ALU_CMP, TAPE_RAX, (int32_t)cases[i].value, wide);
+                end += 1u;
             }
-            else
+            if (end - start < 3u || !tape_cc_switch_group(cc, cases + start, end - start, wide))
             {
-                tape_x_mov_ri(cc, TAPE_R11, cases[i].value, true);
-                tape_x_rr(cc, 0x39 | w, TAPE_R11, TAPE_RAX);
+                for (uint32_t i = start; i < end; i += 1)
+                {
+                    if (cases[i].value == (int64_t)(int32_t)cases[i].value)
+                    {
+                        tape_x_alu_ri(cc, TAPE_ALU_CMP, TAPE_RAX, (int32_t)cases[i].value, wide);
+                    }
+                    else
+                    {
+                        tape_x_mov_ri(cc, TAPE_R11, cases[i].value, true);
+                        tape_x_rr(cc, 0x39 | w, TAPE_R11, TAPE_RAX);
+                    }
+                    tape_cc_jump_back_if(cc, TAPE_CC_E, cases[i].offset);
+                }
             }
-            tape_cc_jump_back_if(cc, TAPE_CC_E, cases[i].offset);
+            start = end;
         }
         if (control->top != 0)
         {
@@ -3643,7 +3761,6 @@ static TapeLabel* tape_cc_label(TapeCC* cc, uint32_t ident)
     return labels + index;
 }
 
-// return, with its expression if any: the value where the ABI wants it, then the frame's end.
 // A return whose value and function disagree, before its expression: without one in a function that has a result.
 // (With a value in a void function the value's type decides, after it.)
 static __attribute__((cold, noinline)) void tape_cc_return_mismatch(TapeCC* cc, uint32_t result_class)
@@ -3654,7 +3771,8 @@ static __attribute__((cold, noinline)) void tape_cc_return_mismatch(TapeCC* cc, 
     }
 }
 
-static void tape_cc_return(TapeCC* cc)
+// Consume the return statement and place its value where the ABI expects it.
+static void tape_cc_return_value(TapeCC* cc)
 {
     const uint32_t result_type = cc->types[cc->function_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
     const uint32_t result_class = tape_cc_class(cc, result_type);
@@ -3804,8 +3922,6 @@ static void tape_cc_return(TapeCC* cc)
         cc->vtop -= 1;
     }
     tape_cc_expect(cc, TAPE_SEMI, "expected ; after return");
-    tape_x_byte(cc, 0xc9);
-    tape_x_byte(cc, 0xc3);
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
     cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
 }
@@ -4172,6 +4288,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     tape_cc_parameters(cc, function);
     cc->unreachable = 0;
 
+    bool final_return = false;
     bool running = true;
     while (running && cc->bail == NULL)
     {
@@ -4417,10 +4534,21 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 break;
             }
             case TAPE_KW_RETURN:
-                tape_cc_return(cc);
+            {
+                uint8_t* const return_start = cc->cp;
+                tape_cc_return_value(cc);
+                // A final return can use the function's epilogue. A return that emitted no code needs its own
+                // instruction for its line row before the closing brace's row.
+                final_return = cc->cp != return_start && cc->control_count == 1u && tape_cc_peek(cc, 0) == TAPE_RBRACE;
+                if (!final_return)
+                {
+                    tape_x_byte(cc, 0xc9);
+                    tape_x_byte(cc, 0xc3);
+                }
                 cc->unreachable = 1;
                 ended = true;
                 break;
+            }
             case TAPE_KW_GOTO:
             {
                 cc->pos += 1;
@@ -4580,11 +4708,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "control that reaches the end of a function with a result or a noreturn one (-Wreturn-type, -Winvalid-noreturn)");
     }
     // The function's end: main returns 0 where control reaches it; then the frame's size, known at last.
-    if (name == cc->id_main)
+    if (name == cc->id_main && !final_return)
     {
         tape_x_rr(cc, 0x31, TAPE_RAX, TAPE_RAX);
     }
-    if (result_class == TAPE_CLASS_F80)
+    if (result_class == TAPE_CLASS_F80 && !final_return)
     {
         // Control that reaches the end of a function returning a long double leaves a zero for the caller's pop.
         tape_x_x87(cc, 0xd9, 0xee);

@@ -819,9 +819,22 @@ static bool tape_debug_read_lines(TapeDebugInfo* info)
         {
             switch (opcode)
             {
-                case 2: address += tape_debug_uleb(&cursor); break;
+                case 2:
+                {
+                    const uint64_t advance = tape_debug_uleb(&cursor);
+                    const uint64_t constant = (255u - opcode_base) / line_range;
+                    // A special opcode after advance_pc can absorb the remaining address after const_add_pc.
+                    if (cursor.at < cursor.end && *cursor.at >= opcode_base && advance >= constant &&
+                        advance - constant <= (255u - *cursor.at) / line_range)
+                    {
+                        ok = tape_debug_fail(info, "a line row uses an explicit operand for a constant address advance");
+                    }
+                    address += advance;
+                    break;
+                }
                 case 3: line = (uint64_t)((int64_t)line + tape_debug_sleb(&cursor)); break;
                 case 4: file = tape_debug_uleb(&cursor); break;
+                case 8: address += (255u - opcode_base) / line_range; break;
                 case 10: body = true; break;
                 default: ok = tape_debug_fail(info, "a standard opcode the path doesn't write"); break;
             }

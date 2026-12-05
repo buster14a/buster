@@ -2833,10 +2833,55 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
         ok = ok && passed;
     }
+    // The local name and the initial NUL fill one string-table page exactly. The global starts on the next page.
+    if (started)
+    {
+        char name[BUSTER_TAPE_PAGE - 1u];
+        memset(name, 'l', sizeof(name) - 1u);
+        name[sizeof(name) - 1u] = 0;
+        char source[2u * BUSTER_TAPE_PAGE + 128u];
+        const int length = snprintf(source, sizeof(source), "static long %s(long x) { return x + 3; }\nlong run(long x) { return %s(x); }\n", name, name);
+        const bool written = length > 0 && (size_t)length < sizeof(source) && tape_test_write(paths.source, source, (uint64_t)length);
+        uint64_t size = 0;
+        uint8_t* const object = written ? tape_test_objects(&paths, "symbol names across pages", &size) : NULL;
+        Elf64_Sym local;
+        Elf64_Sym global;
+        const bool passed = object != NULL && tape_test_function_symbol(object, size, name, &local) && local.st_name == 1u &&
+                            tape_test_function_symbol(object, size, "run", &global) && global.st_name == BUSTER_TAPE_PAGE &&
+                            tape_test_call(object, size, "symbol names across pages", 5, 8);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: the local and global names did not span string-table pages as expected\n");
+        }
+        free(object);
+        ok = ok && passed;
+    }
     if (started)
     {
         ok = tape_test_search(&paths, directory) && ok;
         ok = tape_test_lazy(&paths, directory) && ok;
+    }
+    if (started && ok)
+    {
+        static const char source[] =
+            "unsigned char arena[65536] __attribute__((aligned(256))) = {0};\n"
+            "unsigned long allzero[] = { 0, 0, 0 }; int counter = 5; int *address = &counter;\n"
+            "extern unsigned char named[8192] __attribute__((section(\".rodata\"))); unsigned char named[8192] = {0};\n"
+            "unsigned char tail[33] = { [32] = 9 }; union F { double d; unsigned long u; };\n"
+            "union F minus = { .d = -0.0 };\n"
+            "long run(long x) { static unsigned char second[4096] = {0};\n"
+            "  if (((unsigned long)arena & 255) || arena[65535] || second[4095] || named[8191] || address != &counter) return -1;\n"
+            "  arena[65535] = x; second[4095] = x + 1; allzero[2] += x;\n"
+            "  return arena[65535] + second[4095] + allzero[2] + *address + tail[32] + (minus.u >> 63); }\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "zero initialized storage", &size) : NULL;
+        const bool passed = object != NULL && size >= 8192u && size < 65536u && tape_test_call(object, size, "zero initialized storage", 7, 37);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: zero initialized storage was materialized or loaded incorrectly\n");
+        }
+        free(object);
+        ok = ok && passed;
     }
     // Trigraphs: where they are replaced a unit with one is left, wherever it lies in a block of 64 bytes and at the
     // text's last bytes; a `??` that starts none, and any unit where they aren't replaced, is compiled.
