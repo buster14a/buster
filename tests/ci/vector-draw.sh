@@ -346,20 +346,32 @@ pass
 FIXTURE_FIND_MISSES=2 product thread || { cat "$work/log"; fail 'a listed product the lookup serves late'; }
 [ "$(find_calls)" -eq 3 ] && [ "$(output name)" = "$products-1-thread-$sha" ] || fail "a late-served product: $(find_calls) lookups, $(output name)"
 grep -q 'lookup served thread.s product after' "$work/log" || fail 'a late-served product without its wait'
+checker_tree="$work/checker-build"
+mkdir -p "$checker_tree"
+cat > "$checker_tree/build-Release.ninja" <<'NINJA'
+rule local_checker
+  command = sh -c 'sleep "$${FIXTURE_CHECKER_SECONDS:-0}" && exit "$${FIXTURE_CHECKER_STATUS:-0}"'
+build Release/codegen/main_unit_checker/native.o: local_checker
+NINJA
 # The helper must belong to this exact attempt and optimization. An ambiguous listing fails closed.
 checker_product()
 {
     : > "$GITHUB_OUTPUT"
     reset_calls
-    VECTOR_DRAW_CHECKER_LIMIT=0 bash "$draw_script" checker-product > "$work/log" 2>&1
+    BUSTER_SANITIZER=memory VECTOR_DRAW_CHECKER_LIMIT=0 bash "$draw_script" checker-product "$checker_tree" > "$work/log" 2>&1
 }
-artifacts "msan-checker-O3-1-$sha" "msan-checker-O3-2-$other" "msan-checker-O2-1-$other"
+artifacts "sanitizer-checker-memory-O3-1-$sha" "sanitizer-checker-memory-O3-2-$other" "sanitizer-checker-memory-O2-1-$other"
 checker_product && [ "$(output digest)" = "$sha" ] && [ ! -s "$FIXTURE/rest-calls" ] || fail 'same-attempt MSan checker selection'
-artifacts "msan-checker-O3-2-$other"
-checker_product && [ -z "$(output name)" ] || fail 'an earlier or missing MSan checker must use local codegen'
-artifacts "msan-checker-O3-1-$sha" "msan-checker-O3-1-$other"
+artifacts "sanitizer-checker-memory-O3-2-$other" "sanitizer-checker-address-O3-1-$sha"
+checker_product && [ -z "$(output name)" ] || fail 'a checker from another attempt or sanitizer must use local codegen'
+artifacts "sanitizer-checker-memory-O3-1-$sha" "sanitizer-checker-memory-O3-1-$other"
 if checker_product; then fail 'an ambiguous MSan checker'; fi
 [ -z "$(output name)" ] || fail 'an ambiguous MSan checker produced an artifact name'
+artifacts "sanitizer-checker-memory-O3-1-$sha"
+FIXTURE_CHECKER_SECONDS=60 FIXTURE_LATE_LISTINGS=2 FIXTURE_LATE="sanitizer-checker-memory-O3-1-$sha" checker_product &&
+    [ "$(output digest)" = "$sha" ] || fail 'a helper that arrives during local code generation'
+artifacts
+if FIXTURE_CHECKER_STATUS=1 checker_product; then fail 'a failed local checker without a helper'; fi
 pass
 # CMake's link input requires both the owner's optimized IR and the exact native object from that manifest.
 package="$work/msan-checker"

@@ -383,14 +383,14 @@ function(buster_codegen_unit name)
         list(APPEND objects "${object}")
     endforeach()
     set(native "${directory}/native.o")
-    if(BUSTER_CI_MSAN_CHECKER AND name STREQUAL "main_unit_checker")
+    if(BUSTER_CI_SANITIZER_CHECKER AND name STREQUAL "main_unit_checker")
         # Keep the ordinary source target and all its Ninja dependencies. Verify its complete optimized,
         # instrumented IR again on every incremental rebuild before the link can consume the helper's object.
         add_custom_command(OUTPUT "${native}"
-            COMMAND bash "${scripts}/../tools/ci/verified-checker.sh" "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CI_MSAN_CHECKER}" "${native}"
-            DEPENDS "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CI_MSAN_CHECKER}/native.o"
-                "${BUSTER_CI_MSAN_CHECKER}/hashes" "${scripts}/../tools/ci/verified-checker.sh"
-            COMMENT "Verifying the MSan checker's optimized IR and native code"
+            COMMAND bash "${scripts}/../tools/ci/verified-checker.sh" "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CI_SANITIZER_CHECKER}" "${native}"
+            DEPENDS "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CI_SANITIZER_CHECKER}/native.o"
+                "${BUSTER_CI_SANITIZER_CHECKER}/hashes" "${scripts}/../tools/ci/verified-checker.sh"
+            COMMENT "Verifying the sanitizer checker's optimized IR and native code"
             ${explicit}
             VERBATIM)
         return()

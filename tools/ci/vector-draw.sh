@@ -695,11 +695,20 @@ served()
 }
 
 # Item 2's native checker is optional. The owner has already built its original optimized checker IR
-# and all other link inputs. A late or absent helper costs at most this short wait before local codegen.
+# and other link inputs. After the head start, keep looking while Ninja builds the ordinary local object.
 checker_product()
-{
-    local prefix="msan-checker-O$optimization-$attempt-" start=$SECONDS names found
+(
+    local prefix="sanitizer-checker-${BUSTER_SANITIZER:?}-O$optimization-$attempt-" start=$SECONDS names found fallback=
+    local tree=${1:?configured owner build tree}
+    # Ninja handles SIGTERM by stopping and reaping its compiler processes and removing unfinished outputs.
+    trap 'if [ -n "$fallback" ]; then kill -TERM "$fallback" 2>/dev/null || true; wait "$fallback" || true; fi' EXIT
     while true; do
+        if [ -n "$fallback" ] && ! kill -0 "$fallback" 2>/dev/null; then
+            wait "$fallback" || die "local checker code generation failed"
+            fallback=
+            summary "the owner finished its native checker locally"
+            return 0
+        fi
         if names=$(artifact_names); then
             found=$(grep -E "^${prefix}[0-9a-f]{64}\$" <<< "$names" || true)
             if [ -n "$found" ]; then
@@ -710,11 +719,13 @@ checker_product()
                 fi
             fi
         fi
-        [ $((SECONDS - start)) -lt "${VECTOR_DRAW_CHECKER_LIMIT:-30}" ] || break
+        if [ -z "$fallback" ] && [ $((SECONDS - start)) -ge "${VECTOR_DRAW_CHECKER_LIMIT:-30}" ]; then
+            ninja -C "$tree" -f build-Release.ninja -j "$(nproc)" Release/codegen/main_unit_checker/native.o &
+            fallback=$!
+        fi
         sleep "$served_poll"
     done
-    summary "the same-attempt MSan checker was unavailable; the owner generates its native code"
-}
+)
 
 product()
 {
@@ -1035,7 +1046,7 @@ case "${1:-}" in
         [ $# -eq 5 ] || { echo 'usage: vector-draw.sh take LEVEL CANDIDATE VERDICT RECORD' >&2; exit 2; }
         take "$2" "$3" "$4" "$5"
         ;;
-    checker-product) checker_product ;;
+    checker-product) checker_product "$2" ;;
     product)
         [ $# -eq 2 ] || { echo 'usage: vector-draw.sh product CONFIGURATION' >&2; exit 2; }
         product "$2"
