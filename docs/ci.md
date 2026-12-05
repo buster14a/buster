@@ -1960,6 +1960,7 @@ multiple commands is not accepted.
 | --- | --- |
 | `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
 | `/bench lexer` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. Other examples include `parser`, `checker`, `ir`, and `tier1_programs`. |
+| `/bench compile_time` | The existing compile-time group plus the paired one-core SQLite shell and cold-runtime cases from the [compiler portfolio](commands/ci.md#end-to-end-compiler-portfolio), within the same request bound. |
 | `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool. |
 | `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
 

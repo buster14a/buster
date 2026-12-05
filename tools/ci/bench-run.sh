@@ -302,6 +302,18 @@ if [ "$checker" = true ]; then
     "$work/paired" report "$control/tools/performance/plans/checker-sqlite.json" "$output/paired-checker/manifest.bmf.json" \
         > "$output/paired-verdict.json" || test -s "$output/paired-verdict.json"
 fi
+if { [ "$mode" = compare ] || { [ "$mode" = named ] && [ "$(request_value selector)" = compile_time ]; }; } &&
+    grep -Fxq compile_time "$output/groups.txt" && [ "$((SECONDS - program_quality_started))" -le 935 ]; then
+    # Keep the existing per-request job ceiling. The targeted profile owns
+    # one matched set of observations for each of its two one-core recipes.
+    mkdir "$work/portfolio"
+    BUSTER_PORTFOLIO_HOST="$(hash < "$output/host.txt")" \
+        timeout --kill-after=12s 120s "$work/build-budget" build \
+        bash "$control/tools/ci/compiler-portfolio-profile.sh" run targeted 1 \
+            "$builds/base" "$work/head" "$BUSTER_CORPUS" "$work/portfolio" "$output/compiler-portfolio" \
+        > "$output/compiler-portfolio.log" 2>&1 || true
+fi
+
 bash "$control/tools/ci/tree-manifest.sh" check "$BUSTER_CORPUS"
 test "$(awk -F '\t' '$1 == "head_binary" {print $2}' "$output/receipts.tsv")" = "$(hash < "$head_binary")"
 test "$(awk -F '\t' '$1 == "base_binary" {print $2}' "$output/receipts.tsv")" = "$(hash < "$base_binary")"

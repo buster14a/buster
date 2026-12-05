@@ -4,7 +4,7 @@
 # the machine lock; this script never acquires or releases that lock.
 set -euo pipefail
 controller=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-action=${1:?usage: campaign.sh prepare-tree|save|begin BLOCK|finish BLOCK OUTCOMES|collect DIRECTORY}
+action=${1:?usage: campaign.sh prepare-tree|save|begin BLOCK|finish BLOCK OUTCOMES|collect DIRECTORY|portfolio-environment}
 job_temp=${RUNNER_TEMP:?}
 corpus_digest=391e729af6587355050881752558e790299cfe638c7dc7803bd028a8535ebcbd
 
@@ -326,6 +326,18 @@ save)
     mkdir -p "$job_temp/campaign-prepare"
     cp "$contract" "$prepared" "$directory/prepared.sha256" "$directory/specification.json" \
         "$directory/environment.json" "$job_temp/campaign-prepare/"
+    ;;
+portfolio-environment)
+    [ "$#" -eq 1 ]
+    load_prepared
+    test "$(jq -er .source "$contract")" = "${GITHUB_SHA:?}"
+    test "$(jq -er .base "$contract")" = "${PAIRED_BASE:?}"
+    builds=$(jq -er .environment.BUSTER_BENCHMARK_BUILDS "$prepared")
+    test "$(git -C "$builds/base" rev-parse HEAD)" = "$PAIRED_BASE"
+    test -x "$builds/base/build/compiler"
+    export_environment
+    environment BUSTER_PORTFOLIO_BASE_TREE "$builds/base"
+    environment BUSTER_PORTFOLIO_HOST "$(jq -er .host "$prepared" | hash)"
     ;;
 begin)
     [ "$#" -eq 2 ]

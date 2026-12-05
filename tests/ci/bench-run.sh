@@ -18,6 +18,11 @@ jq -e '.include == [{group:"block-0"}]' "$work/lexer.json" > /dev/null
 test "$(cat "$work/lexer/blocks.tsv")" = $'block-0\tlexer'
 grep -F 'benchmark-lexer src' "$work/lexer/step-000.sh" > /dev/null
 ! grep -R -F 'benchmark-checker' "$work/lexer" > /dev/null
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$root/tools/ci/bench.c" -lm -o "$work/bench"
+"$work/bench" select --mode named --selector compile_time --output "$work/portfolio-selection"
+"$work/bench-run" plan --mode named --selection "$work/portfolio-selection" --workflow "$root/.github/workflows/9700x.yml" \
+    --directory "$work/portfolio" > "$work/portfolio.json"
+test "$(cat "$work/portfolio/blocks.tsv")" = $'block-0\tcompile_time'
 "$work/bench-run" plan --mode full --selection "$work/selection" --workflow "$root/.github/workflows/9700x.yml" \
     --directory "$work/full" > "$work/full.json"
 jq -e '.include | length == 8' "$work/full.json" > /dev/null
