@@ -2450,9 +2450,11 @@ jobs:
         timeout-minutes: 3
         env:
           BUSTER_CAMPAIGN_CASE: c078
-          PROGRAM_QUALITY_HOST: ${{ steps.host.outputs.host }}
+          PROGRAM_QUALITY_HOST_LABEL: ${{ steps.host.outputs.host }}
         shell: bash tools/ci/campaign-step.sh {0}
-        run: bash tools/ci/program-quality.sh capture
+        run: |
+          host=$(printf '%s\n' "${PROGRAM_QUALITY_HOST_LABEL:?}" | sha256sum | cut -d' ' -f1)
+          PROGRAM_QUALITY_HOST="$host" bash tools/ci/program-quality.sh capture
 
       - name: Time vector code by both tiers and the base's Tier 1, with the moves around Tier 1's machine rows
         id: c074
