@@ -10077,21 +10077,12 @@ static void front_resolve(TapeFront* F)
 // ---------------------------------------------------------------------------------------------------------------------
 // The entry points.
 
-static uint32_t tape_refill(Tape* tape, uint32_t keep)
+// The window's new tokens after its first `kept` (tape->count), to the refill's target or the unit's end, and the
+// padding after them: tape_refill's, and each window of a front on a thread of its own (c_tape_pipe.c), whose windows
+// keep nothing.
+static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t kept)
 {
-    TapeFront* const F = tape_front_of(tape);
-    const uint32_t from = keep < tape->count ? keep : tape->count;
-    const uint32_t kept = tape->count - from;
-    if (from != 0 && kept != 0)
-    {
-        memmove(tape->kinds, tape->kinds + from, kept);
-        memmove(tape->data, tape->data + from, (uint64_t)kept * 4u);
-#if BUSTER_TAPE_DWARF
-        memmove(tape->lines, tape->lines + from, (uint64_t)kept * 4u);
-        memmove(tape->line_files, tape->line_files + from, (uint64_t)kept * 2u);
-#endif
-    }
-    tape->count = kept;
+    Tape* const tape = F->tape;
 #if BUSTER_TAPE_DWARF
     F->tape_lined = kept;
     F->tape_filed = kept;
@@ -10116,6 +10107,24 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
 #endif
     memset(tape->kinds + tape->count, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
     tape->tokens += tape->count - kept;
+}
+
+static uint32_t tape_refill(Tape* tape, uint32_t keep)
+{
+    TapeFront* const F = tape_front_of(tape);
+    const uint32_t from = keep < tape->count ? keep : tape->count;
+    const uint32_t kept = tape->count - from;
+    if (from != 0 && kept != 0)
+    {
+        memmove(tape->kinds, tape->kinds + from, kept);
+        memmove(tape->data, tape->data + from, (uint64_t)kept * 4u);
+#if BUSTER_TAPE_DWARF
+        memmove(tape->lines, tape->lines + from, (uint64_t)kept * 4u);
+        memmove(tape->line_files, tape->line_files + from, (uint64_t)kept * 2u);
+#endif
+    }
+    tape->count = kept;
+    front_window_fill(F, kept);
     return tape->count;
 }
 
@@ -10292,6 +10301,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     tape_front_listing_skips = 0;
 #endif
     tape->arena = arena;
+    tape->names = &tape->idents;
     bool ok = request != NULL && request->input_path != NULL;
     // The main file: its size sets the tables' first sizes, and its mapping is the span's start.
     const int main_fd = ok ? open(request->input_path, O_RDONLY | O_CLOEXEC) : -1;
