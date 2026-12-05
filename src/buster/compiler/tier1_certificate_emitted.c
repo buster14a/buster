@@ -799,6 +799,7 @@ struct Tier1CertEmittedKernel
     // A call's: every register the ABI lets its callee change is killed after its arguments are read.
     bool call;
     bool asynchronous_call;
+    bool swift_error_call;
     // An asm body's (#1839, TIER1_RULE_ASM): its records of forms x86 semantics doesn't cover write only memory, and every
     // register it touches (IrAsmBody.touched, .masks) is killed after it, as the front end's account of its template.
     const IrAsmBody* body;
@@ -1106,10 +1107,11 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
         const IrPassed* record = p < function->parameter_count ? tier1_select_parameter_record(function, p) : 0;
         const bool copied = tier1_emit_cfg_record_copied(record);
         const bool hidden = p == function->parameter_count && function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
-        Tier1SelectPart parts[2] = { { .reg = BUSTER_ABI_RDI, .offset = 0, .bytes = 8 } };
-        const uint32_t part_count = copied ? tier1_select_location_parts(record->location, record->size, parts) : hidden ? 1 : 0;
+        const bool swift_error = tier1_select_swift_error(record);
+        Tier1SelectPart parts[2] = { { .reg = swift_error ? BUSTER_ABI_R12 : BUSTER_ABI_RDI, .offset = 0, .bytes = 8 } };
+        const uint32_t part_count = copied ? tier1_select_location_parts(record->location, record->size, parts) : hidden || swift_error ? 1 : 0;
         int32_t offset = 0;
-        valid = (!copied && !hidden) || (part_count != 0 && tier1_emit_cfg_object(function, emitted, function->slot_count + p, &offset));
+        valid = (!copied && !hidden && !swift_error) || (part_count != 0 && tier1_emit_cfg_object(function, emitted, function->slot_count + p, &offset));
         for (uint32_t k = 0; valid && k < part_count; k += 1)
         {
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
@@ -1402,6 +1404,7 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
     {
         const Tier1SelectPlace place = tier1_select_argument_place(function, call, argument, &places);
         const uint32_t value = emitted->node_values[build->plan->effective_use_values[offset + argument]];
+        kernel->swift_error_call |= place.kind == BUSTER_TIER1_PLACE_GENERAL && place.index == BUSTER_TIER1_SELECT_ERROR_INDEX;
         // A by-value aggregate's (#789) is its parts', below.
         const bool aggregate = place.kind == BUSTER_TIER1_PLACE_AGGREGATE;
         valid = value != BUSTER_TIER1_CFG_NONE && (place.kind == BUSTER_TIER1_PLACE_GENERAL || place.kind == BUSTER_TIER1_PLACE_VECTOR || place.kind == BUSTER_TIER1_PLACE_STACK || aggregate);
@@ -1461,6 +1464,14 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
     {
         kernel->records[kernel->count++] = (X86Instruction){ .form = X86_FORM_VZEROUPPER };
     }
+    Tier1EmitInto error_home = { 0 };
+    if (valid && kernel->swift_error_call)
+    {
+        error_home = tier1_emit_argument_staging(emitted, 0, 8);
+        valid = error_home.valid && emitted->prepared.staging_slots != 0;
+        kernel->records[kernel->count++] = (X86Instruction){ .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_R12, .rm = error_home.base, .mode = BUSTER_X86_MEMORY_BASE, .displacement = error_home.displacement };
+        kernel->records[kernel->count++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = X86_REGISTER_R12, .rm = X86_REGISTER_R12, .mode = BUSTER_X86_MEMORY_BASE };
+    }
     if (valid && indirect)
     {
         kernel->records[kernel->count++] = (X86Instruction){ .form = X86_FORM_CALL_RM64, .rm = tier1_select_callee_register(function, call) };
@@ -1481,6 +1492,11 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
         const uint32_t popped = (uint32_t)abi->call.result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES;
         const uint32_t form = tier0_immediate_form(X86_FORM_SUB_RM64_IMM8, X86_FORM_SUB_RM64_IMM32, popped);
         kernel->records[kernel->count++] = (X86Instruction){ .form = (uint16_t)form, .rm = X86_REGISTER_RSP, .immediate = (int32_t)popped };
+    }
+    if (valid && kernel->swift_error_call)
+    {
+        kernel->records[kernel->count++] = (X86Instruction){ .form = X86_FORM_MOV_R64_RM64, .reg = BUSTER_TIER1_SELECT_SCRATCH, .rm = error_home.base, .mode = BUSTER_X86_MEMORY_BASE, .displacement = error_home.displacement };
+        kernel->records[kernel->count++] = (X86Instruction){ .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_R12, .rm = BUSTER_TIER1_SELECT_SCRATCH, .mode = BUSTER_X86_MEMORY_BASE };
     }
     // The result, by its type: a floating one from xmm0, a narrow one zero-extended from al or ax, any other moved where it
     // isn't in rax. An I32 in rax has no move: its bits past its 32 are unspecified in Tier 1 (#1116), as above.
@@ -1972,6 +1988,7 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
         writes |= BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RAX) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RCX) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RDX) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RSI) |
                   BUSTER_X86_RESOURCE_GPR(X86_REGISTER_RDI) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R8) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R9) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R10) |
                   BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R11) | BUSTER_X86_RESOURCE_VECTORS;
+        writes |= kernel->swift_error_call ? BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R12) : 0;
         writes |= kernel->asynchronous_call ? BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R13) | BUSTER_X86_RESOURCE_GPR(X86_REGISTER_R14) : 0;
         masks |= 0xff00;
         // And the stack below rsp: the call's push of its return address, and the callee's frame, over the red zone's
@@ -3265,7 +3282,7 @@ static bool tier1_cert_emitted_return(Tier1CertEmittedBuild* build, uint32_t nod
     bool valid = build->sp == 0 || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_FRAME, r);
     for (uint32_t k = 0; valid && k < BUSTER_ARRAY_LENGTH(tier1_cert_emitted_callee); k += 1)
     {
-        valid = tier1_cert_emitted_add_use(&kernel, build->pseudo + k, tier1_cert_emitted_gpr(tier1_cert_emitted_callee[k], 8));
+        valid = (build->emitted->prepared.swift_error_parameter != 0 && tier1_cert_emitted_callee[k] == X86_REGISTER_R12) || tier1_cert_emitted_add_use(&kernel, build->pseudo + k, tier1_cert_emitted_gpr(tier1_cert_emitted_callee[k], 8));
     }
     valid = valid && tier1_cert_emitted_add_use(&kernel, build->pseudo + 6, tier1_cert_emitted_entry_frame(build, 0, 8));
     // And an aggregate result (#789, #1284): its parts in their registers, or the hidden pointer in rax.
@@ -3427,6 +3444,21 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
         const bool aggregate = function->result_size != 0;
         const uint32_t address = build->plan->patterns[node].values[0];
         const uint8_t source = kernel.use_count != 0 && build->locations[kernel.use_locations[0]].class == TIER1_CERT_GPR ? build->locations[kernel.use_locations[0]].reg : UINT8_MAX;
+        if (valid && emitted->prepared.swift_error_parameter != 0)
+        {
+            int32_t offset = 0;
+            const uint32_t object = function->slot_count + emitted->prepared.swift_error_parameter - 1;
+            valid = result_first != UINT32_MAX && result_first < result_end && build->saves[X86_REGISTER_R12] == INT64_MIN &&
+                    tier1_emit_cfg_object(function, emitted, object, &offset);
+            const X86Instruction load = { .form = X86_FORM_MOV_R64_RM64, .reg = X86_REGISTER_R12, .rm = build->base, .mode = BUSTER_X86_MEMORY_BASE, .displacement = offset };
+            valid = valid && tier1_cert_emitted_exactly(emitted->code.records[result_end - 1], load);
+            valid = valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, at - 1);
+            if (valid)
+            {
+                result_end -= 1;
+                result_first = result_end == result_first ? UINT32_MAX : result_first;
+            }
+        }
         valid = valid && (aggregate ? tier1_cert_emitted_result(build, node, address, source, result_first != UINT32_MAX ? result_first : at - 1, result_first != UINT32_MAX ? result_end : at - 1) : result_first == UINT32_MAX);
         valid = valid && (!epilogue || tier1_cert_emitted_epilogue(build, epilogue_first, epilogue_end));
         build->sp = epilogue ? build->sp : build->stack;
@@ -4156,8 +4188,13 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
         }
     }
     // The callee-saved registers' values at entry in their registers, and the return address at rsp.
+    const bool swift_error_result = emitted->prepared.swift_error_parameter != 0;
     for (uint32_t k = 0; valid && k < BUSTER_CERT_EMITTED_PSEUDO; k += 1)
     {
+        if (swift_error_result && k < 6 && tier1_cert_emitted_callee[k] == X86_REGISTER_R12)
+        {
+            continue;
+        }
         facts[entry_count] = (Tier1CertFact){
             .value = values + k,
             .location = k < 6 ? tier1_cert_emitted_gpr(tier1_cert_emitted_callee[k], 8) : tier1_cert_emitted_entry_frame(&build, 0, 8),
@@ -4180,7 +4217,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
             fact_offsets[0] = entry_count;
             for (uint32_t b = 0; b < blocks; b += 1)
             {
-                fact_offsets[b + 1] += fact_offsets[b] + (b != 0 && numbers[b] != BUSTER_CERT_NONE ? BUSTER_CERT_EMITTED_PSEUDO : 0);
+                fact_offsets[b + 1] += fact_offsets[b] + (b != 0 && numbers[b] != BUSTER_CERT_NONE ? BUSTER_CERT_EMITTED_PSEUDO - swift_error_result : 0);
                 fill[b] = fact_offsets[b];
             }
             for (uint32_t b = 1; valid && b < blocks; b += 1)
@@ -4188,6 +4225,10 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
                 for (uint32_t k = 0; numbers[b] != BUSTER_CERT_NONE && k < BUSTER_CERT_EMITTED_PSEUDO; k += 1)
                 {
                     const uint32_t reg = k < 6 ? tier1_cert_emitted_callee[k] : 0;
+                    if (swift_error_result && reg == X86_REGISTER_R12)
+                    {
+                        continue;
+                    }
                     const int64_t at = k == 6 ? 0 : build.saves[reg];
                     facts[fill[b]] = (Tier1CertFact){
                         .value = values + k,

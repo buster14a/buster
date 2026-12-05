@@ -2124,11 +2124,13 @@ places `swift_context` in r13 and `swift_async_context` in r14 independently
 of the ordinary argument sequence. A later parameter with the same context
 attribute takes an ordinary location. The same `swift_async_context`
 placement applies to ordinary System V calls. Caller frames preserve the
-context registers across the argument setup. Tier 0 passes the pointer
+context registers across the argument setup. Both native tiers pass the pointer
 stored through a `swift_error_result` parameter in r12. The callee exposes
 the incoming value through its own local slot, and its epilogue loads the
 updated value into r12. The caller copies that value back through the
-original pointer before restoring live registers. An explicitly over-aligned
+original pointer before restoring live registers. Strict Tier 1 represents the
+error pointer explicitly in IR and checks the register transfers in its emitted
+code certificate. An explicitly over-aligned
 error parameter still needs its own parameter object layout.
 
 The interpreter's native bridge places Swift context arguments in their

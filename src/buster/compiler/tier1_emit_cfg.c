@@ -327,7 +327,7 @@ static uint32_t tier1_emit_cfg_record_object_bytes(const IrFunction* function, c
     const IrPassed* record = parameter < function->parameter_count ? tier1_select_parameter_record(function, parameter) : 0;
     const bool copied = tier1_emit_cfg_record_copied(record) || (record != 0 && record->size != 0 && record->location.kind == BUSTER_ABI_LOCATION_IGNORE);
     const bool hidden = parameter == function->parameter_count && function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
-    return staging ? 8 * prepared->staging_slots : x87 ? 16 : copied ? tier1_emit_cfg_copy_bytes(record->location, record->size) : hidden ? 8 : 1;
+    return staging ? 8 * prepared->staging_slots : x87 ? 16 : copied ? tier1_emit_cfg_copy_bytes(record->location, record->size) : hidden || tier1_select_swift_error(record) ? 8 : 1;
 }
 
 // Whether frame object `object` has its address in the caller's frame, past the return address, `*past` bytes into the
@@ -687,7 +687,7 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
             {
                 const IrPassed* argument = tier1_select_argument_record(function, call, a);
                 const uint8_t reg = argument->location.registers[0];
-                if (argument->location.kind == BUSTER_ABI_LOCATION_REGISTERS && (reg == BUSTER_ABI_R13 || reg == BUSTER_ABI_R14))
+                if (argument->location.kind == BUSTER_ABI_LOCATION_REGISTERS && (reg == BUSTER_ABI_R13 || reg == BUSTER_ABI_R14 || reg == BUSTER_ABI_R12))
                 {
                     prepared->context_call_registers |= 1u << reg;
                 }
@@ -738,9 +738,22 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
             returned[operand < count ? operand : count] |= operand < count;
         }
     }
-    // Only calls that overflow the red zone add storage. The last frame object then holds every call's staged parts,
-    // before and after register moves, with a lifetime covering the function so it aliases no spill or local object.
-    prepared->staging_slots = prepared->staging_slots > BUSTER_TIER1_SELECT_STAGING_SLOTS ? prepared->staging_slots : 0;
+    for (uint32_t p = 0; function->parameter_passed != 0 && p < function->parameter_count; p += 1)
+    {
+        if (tier1_select_swift_error(tier1_select_parameter_record(function, p)))
+        {
+            prepared->swift_error_parameter = p + 1;
+        }
+    }
+    // Staged parts fit below rsp until the call. A Swift error pointer must survive it in the frame.
+    if ((prepared->context_call_registers & BUSTER_TIER0_SWIFT_ERROR_REGISTER) != 0)
+    {
+        prepared->staging_slots = prepared->staging_slots != 0 ? prepared->staging_slots : 1;
+    }
+    else if (prepared->staging_slots <= BUSTER_TIER1_SELECT_STAGING_SLOTS)
+    {
+        prepared->staging_slots = 0;
+    }
     // A reference for each call, each symbol's address and each memory operand's folded symbol, and how the symbols are
     // reached.
     emitted->reference_capacity = prepared->call_count + symbols;
@@ -1692,7 +1705,8 @@ static Tier1EmitError tier1_emit_cfg_frame(const Tier1SelectPlan* plan, const Ti
             .calls = &prepared->call_abi,
             .call_count = prepared->call_count + prepared->asm_count != 0,
             // The callee-saved registers an asm body touches (#1839), which the prologue saves as clang's saves cpuid's rbx.
-            .used_callee_saved = emitted->callee_used | prepared->asm_callee | prepared->context_call_registers,
+            .used_callee_saved = (emitted->callee_used | prepared->asm_callee | prepared->context_call_registers) &
+                                 ~(prepared->swift_error_parameter != 0 ? BUSTER_TIER0_SWIFT_ERROR_REGISTER : 0u),
             .flags = tier1_emit_cfg_frame_flags(plan->function, options, prepared->call_count + prepared->asm_count != 0) |
                      (prepared->asynchronous_calls ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0),
         };
@@ -1924,10 +1938,11 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
         const IrPassed* record = p < function->parameter_count ? tier1_select_parameter_record(function, p) : 0;
         const bool copied = tier1_emit_cfg_record_copied(record);
         const bool hidden = p == function->parameter_count && function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
-        Tier1SelectPart parts[2] = { { .reg = BUSTER_ABI_RDI, .offset = 0, .bytes = 8 } };
-        const uint32_t part_count = copied ? tier1_select_location_parts(record->location, record->size, parts) : hidden ? 1 : 0;
+        const bool swift_error = tier1_select_swift_error(record);
+        Tier1SelectPart parts[2] = { { .reg = swift_error ? BUSTER_ABI_R12 : BUSTER_ABI_RDI, .offset = 0, .bytes = 8 } };
+        const uint32_t part_count = copied ? tier1_select_location_parts(record->location, record->size, parts) : hidden || swift_error ? 1 : 0;
         int32_t offset = 0;
-        error = (!copied && !hidden) || (part_count != 0 && tier1_emit_cfg_object(function, emitted, function->slot_count + p, &offset)) ? error : TIER1_EMIT_FRAME;
+        error = (!copied && !hidden && !swift_error) || (part_count != 0 && tier1_emit_cfg_object(function, emitted, function->slot_count + p, &offset)) ? error : TIER1_EMIT_FRAME;
         for (uint32_t k = 0; error == TIER1_EMIT_OK && k < part_count; k += 1)
         {
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
@@ -5333,6 +5348,15 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
                     {
                         const uint32_t address = plan->patterns[node].values[0];
                         error = tier1_emit_cfg_aggregate_result(function, emitted, address < count ? transitions.registers[address] : UINT8_MAX, &buffer);
+                        tier1_emit_mark(&buffer, tier1_origin(TIER1_ORIGIN_OTHER, node), BUSTER_IR_NONE);
+                    }
+                    if (error == TIER1_EMIT_OK && returns_here && r + 1 == selected_records.count && emitted->prepared.swift_error_parameter != 0)
+                    {
+                        int32_t offset = 0;
+                        const uint32_t object = function->slot_count + emitted->prepared.swift_error_parameter - 1;
+                        error = tier1_emit_cfg_object(function, emitted, object, &offset) ? error : TIER1_EMIT_FRAME;
+                        const X86Instruction load = { .form = X86_FORM_MOV_R64_RM64, .reg = X86_REGISTER_R12, .rm = emitted->frame.base_register, .mode = BUSTER_X86_MEMORY_BASE, .displacement = offset };
+                        error = error != TIER1_EMIT_OK || tier1_emit_append(&buffer, load) ? error : TIER1_EMIT_MEMORY;
                         tier1_emit_mark(&buffer, tier1_origin(TIER1_ORIGIN_OTHER, node), BUSTER_IR_NONE);
                     }
                     // A long double result (#141): its object's value into st0, from the frame's base before the epilogue.

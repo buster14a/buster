@@ -1471,6 +1471,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             .frames = emitted.frame_event_count != 0 ? frames : 0,
             .frame_count = emitted.frame_event_count,
             .frame_status = EMITTED_FRAME_DESCRIBED,
+            .swift_error_return = function->swift_error_parameter != 0,
             // An asm body that moves a value into rsp (#1846) leaves the frame to the program, which the verifier doesn't read.
             .assembly = tier0_asm_stack(function),
         };
