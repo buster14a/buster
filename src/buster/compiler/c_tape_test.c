@@ -3820,10 +3820,12 @@ static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_lo
     char directory[sizeof(paths->source) + 16];
     char file[sizeof(paths->source) + 64];
     char forced[sizeof(paths->source) + 64];
+    char predefines[sizeof(paths->source) + 64];
     char system[sizeof(paths->source) + 64];
     char rules[2][sizeof(paths->source) + 16];
     snprintf(directory, sizeof(directory), "%s.dir", paths->source);
     snprintf(forced, sizeof(forced), "%s/forced.h", directory);
+    snprintf(predefines, sizeof(predefines), "%s/predefines.h", directory);
     snprintf(system, sizeof(system), "%s/sys", directory);
     snprintf(rules[0], sizeof(rules[0]), "%s.tape.d", paths->source);
     snprintf(rules[1], sizeof(rules[1]), "%s.full.d", paths->source);
@@ -3834,6 +3836,7 @@ static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_lo
         const char* text;
     } headers[] = {
         { "forced.h", "#define FORCED 2\n" },
+        { "predefines.h", "#define PREDEFINED 5\n" },
         { "user.h", "#pragma once\nlong user_value(long x);\n" },
         { "sys/guarded.h", "#ifndef GUARDED_H\n#define GUARDED_H\n#include \"inner.h\"\n#include \"nested.h\"\n#endif\n" },
         { "sys/nested.h", "#define NESTED 4\n" },
@@ -3862,7 +3865,7 @@ static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_lo
                                 "#endif\n"
                                 "long run(long x)\n"
                                 "{\n"
-                                "    return x + INNER + MARKED + FORCED;\n"
+                                "    return x + INNER + MARKED + FORCED + PREDEFINED;\n"
                                 "}\n",
                                 base, base, base, base);
     ok = ok && length > 0 && (size_t)length < sizeof(source) && tape_test_write(paths->source, source, (uint64_t)length);
@@ -3876,11 +3879,11 @@ static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_lo
         for (uint32_t path = 0; path < 2u; path += 1)
         {
             char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", path == 0 ? (char*)"--tape" : (char*)"--no-direct", (char*)kinds[k], (char*)"-MF", rules[path], (char*)"-isystem", system,
-                                  (char*)"-include", forced, paths->source, (char*)"-o", paths->object, NULL };
+                                  (char*)"-include", forced, (char*)"--predefines", predefines, paths->source, (char*)"-o", paths->object, NULL };
             (void)unlink(paths->object);
             (void)unlink(rules[path]);
             (void)unlink(tape_log);
-            const int status = tape_test_driver(arguments, 14, tape_log, direct_log);
+            const int status = tape_test_driver(arguments, 16, tape_log, direct_log);
             texts[path] = status == 0 ? tape_test_read(rules[path], &sizes[path]) : NULL;
             if (path == 0)
             {
