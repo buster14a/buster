@@ -2161,6 +2161,11 @@ A naturally aligned wrapper around one 128-bit GNU vector, `__float128`,
 `__int128`, or `long double` uses that value's existing ABI on x86-64.
 The integer needs two general registers or a single aligned stack slot.
 The vector and quad-precision float use one SSE register or the stack.
+Records containing these 128-bit components and scalars occupying separate
+eightbytes can return up to four components directly. When the fourth SSE
+component is a half, pinned Clang returns the record through a pointer in rax
+while its arguments retain their register and stack assignments. A spilled 128-bit component
+starts at a sixteen-byte boundary, including after an eight-byte scalar spill.
 The extended-precision argument occupies an aligned stack slot and returns in st0.
 A naturally aligned wrapper around a single binary16 or bfloat16 value uses
 one SSE register or an eight-byte stack slot.
@@ -2197,7 +2202,9 @@ requiring a private argument copy is diagnosed because the copy belongs to
 the departing frame. A tail call with an indirect result forwards the original
 destination in rax after staging its ordinary arguments and checking its stack guard.
 
-The interpreter's native bridge places Swift context arguments in their
+The interpreter's native bridge transports all sixteen bytes of an argument or
+result in a single xmm register, including the upper lanes of a Swift vector wrapper.
+It places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar
 Swift asynchronous calls.
 

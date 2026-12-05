@@ -478,6 +478,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-wide.c", true, true);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-half.c", true, true);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-sparse.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-vector-components.c", true, true);
     // Pinned Clang loses fields in the Clang-only control. Exercise all Buster caller/callee pairs.
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-three-byte.c", true, false);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-packed-odd.c", true, false);

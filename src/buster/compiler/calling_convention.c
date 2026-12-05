@@ -316,8 +316,8 @@ struct AbiReturn
 };
 _Static_assert(sizeof(AbiReturn) == 8, "a result is 8 bytes");
 
-// A mixed Swift record encodes the starts of its scalar components in four-byte units,
-// and a width bit per component. Registers continue to name their real physical register.
+// A mixed Swift record encodes component starts and a width bit per component. A layout
+// with vector parts uses eight-byte units, and a scalar layout uses four-byte units.
 typedef struct AbiSwiftLayout AbiSwiftLayout;
 struct AbiSwiftLayout
 {
@@ -325,6 +325,8 @@ struct AbiSwiftLayout
     uint8_t floating;
     uint8_t wide;
     uint8_t upper_shift;
+    bool vector_parts;
+    bool indirect_result;
 };
 
 // High lanes address a second sixteen-byte region beginning at 16 << upper_shift.
@@ -349,24 +351,26 @@ static inline uint8_t abi_swift_width(uint8_t wide, uint32_t k)
     return (wide & (1u << k)) != 0 ? 8 : 4;
 }
 
+#define BUSTER_ABI_RESULT_SWIFT_VECTOR 0x20u
 #define BUSTER_ABI_RESULT_SWIFT_MIXED 0x30u
 static const uint8_t abi_swift_integer_results[] = { BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_R8 };
 
 static inline bool abi_swift_direct_result(AbiReturn result)
 {
     const uint32_t format = result.flags & 0xf0u;
-    return result.kind == BUSTER_ABI_RESULT_REGISTERS && format >= BUSTER_ABI_RESULT_SWIFT_MIXED &&
+    return result.kind == BUSTER_ABI_RESULT_REGISTERS && format >= BUSTER_ABI_RESULT_SWIFT_VECTOR &&
            format <= BUSTER_ABI_RESULT_SWIFT_MIXED + (BUSTER_ABI_SWIFT_MAX_UPPER_SHIFT << 4);
 }
 
 static inline uint16_t abi_swift_result_offset(AbiReturn result, uint32_t k)
 {
-    return abi_swift_offset(result.part_bytes, k, (result.flags - BUSTER_ABI_RESULT_SWIFT_MIXED) >> 4);
+    return result.flags < BUSTER_ABI_RESULT_SWIFT_MIXED ? 2 * abi_swift_offset(result.part_bytes, k, 0) :
+           abi_swift_offset(result.part_bytes, k, (result.flags - BUSTER_ABI_RESULT_SWIFT_MIXED) >> 4);
 }
 
 static inline uint8_t abi_swift_result_width(AbiReturn result, uint32_t k)
 {
-    return abi_swift_width(result.flags, k);
+    return abi_swift_width(result.flags, k) * (result.flags < BUSTER_ABI_RESULT_SWIFT_MIXED ? 2u : 1u);
 }
 
 static inline uint32_t abi_swift_result_components(AbiReturn result)
@@ -389,7 +393,7 @@ static inline uint32_t abi_swift_result_components(AbiReturn result)
         const uint8_t bytes = abi_swift_result_width(result, k);
         const uint32_t offset = abi_swift_result_offset(result, k);
         valid = reg == (floating ? BUSTER_ABI_REGISTER_VECTOR + vector++ : abi_swift_integer_results[general++]) &&
-                offset >= end && offset % bytes == 0;
+                offset >= end && offset % bytes == 0 && (bytes != 16 || floating);
         end = offset + bytes;
     }
     return valid ? count : 0;
@@ -439,6 +443,7 @@ static inline __attribute__((unused)) uint64_t abi_swift_callee_pop_slots(uint64
 // which part uses four bytes. Their offsets in the C value are zero and eight, independent of the stack layout.
 #define BUSTER_ABI_LOCATION_STACK_PARTS 4
 #define BUSTER_ABI_LOCATION_SWIFT_MIXED 5
+#define BUSTER_ABI_LOCATION_SWIFT_VECTOR (BUSTER_ABI_LOCATION_SWIFT_MIXED + BUSTER_ABI_SWIFT_MAX_UPPER_SHIFT + 1)
 #define BUSTER_ABI_SWIFT_MAX_PARTS 4
 #define BUSTER_ABI_FLAG_SIGN 0x01
 #define BUSTER_ABI_FLAG_ZERO 0x02
@@ -467,11 +472,11 @@ _Static_assert(sizeof(AbiLocation) == 8, "a location is 8 bytes");
 
 // A Swift record keeps its first general and floating register indices in registers[0].
 // The low and high nibbles of registers[1] identify floating and eight-byte components.
-// flags is the mask of component starts, one bit per four object bytes.
+// flags is the mask of component starts in the units selected by the location kind.
 static inline bool abi_swift_direct_location(AbiLocation location)
 {
     return location.kind >= BUSTER_ABI_LOCATION_SWIFT_MIXED &&
-           location.kind <= BUSTER_ABI_LOCATION_SWIFT_MIXED + BUSTER_ABI_SWIFT_MAX_UPPER_SHIFT;
+           location.kind <= BUSTER_ABI_LOCATION_SWIFT_VECTOR;
 }
 
 static inline uint32_t abi_swift_part_count(AbiLocation location)
@@ -481,12 +486,13 @@ static inline uint32_t abi_swift_part_count(AbiLocation location)
 
 static inline uint8_t abi_swift_part_bytes(AbiLocation location, uint32_t k)
 {
-    return abi_swift_width(location.registers[1] >> 4, k);
+    return abi_swift_width(location.registers[1] >> 4, k) * (location.kind == BUSTER_ABI_LOCATION_SWIFT_VECTOR ? 2u : 1u);
 }
 
 static inline uint16_t abi_swift_part_offset(AbiLocation location, uint32_t k)
 {
-    return abi_swift_offset(location.flags, k, location.kind - BUSTER_ABI_LOCATION_SWIFT_MIXED);
+    return location.kind == BUSTER_ABI_LOCATION_SWIFT_VECTOR ? 2 * abi_swift_offset(location.flags, k, 0) :
+           abi_swift_offset(location.flags, k, location.kind - BUSTER_ABI_LOCATION_SWIFT_MIXED);
 }
 
 static inline uint8_t abi_swift_component_register(AbiLocation location, uint32_t k)
@@ -509,6 +515,27 @@ static inline uint32_t abi_swift_spills_before(AbiLocation location, uint32_t k)
     return spilled;
 }
 
+// Stack offset for component k when spilled, or the end of the area when k is the count.
+static inline uint64_t abi_swift_stack_position(AbiLocation location, uint32_t k)
+{
+    if (location.kind != BUSTER_ABI_LOCATION_SWIFT_VECTOR)
+    {
+        return (uint64_t)location.stack_offset + abi_swift_spills_before(location, k) * BUSTER_ABI_SLOT_BYTES;
+    }
+    uint64_t cursor = location.stack_offset;
+    const uint32_t count = abi_swift_part_count(location);
+    for (uint32_t j = 0; j < count && j <= k; j += 1)
+    {
+        if (abi_swift_component_register(location, j) == BUSTER_ABI_REGISTER_NONE)
+        {
+            const uint32_t bytes = abi_swift_part_bytes(location, j);
+            cursor = (cursor + bytes - 1) & ~(uint64_t)(bytes - 1);
+            cursor += j < k ? bytes : 0;
+        }
+    }
+    return cursor;
+}
+
 static inline uint32_t abi_swift_registered(AbiLocation location)
 {
     const uint32_t count = abi_swift_part_count(location);
@@ -521,13 +548,13 @@ static inline bool abi_swift_components_valid(AbiLocation location, uint64_t siz
     const uint32_t count = abi_swift_part_count(location);
     const uint32_t mask = (1u << count) - 1u;
     uint32_t end = 0;
-    bool valid = abi_swift_direct_location(location) && (location.kind == BUSTER_ABI_LOCATION_SWIFT_MIXED || (location.flags & 0xf0u) != 0) && count != 0 && count <= BUSTER_ABI_SWIFT_MAX_PARTS && (first & 15u) <= BUSTER_ABI_INTEGER_ARGUMENTS && (first >> 4) <= BUSTER_ABI_VECTOR_ARGUMENTS &&
+    bool valid = abi_swift_direct_location(location) && (location.kind == BUSTER_ABI_LOCATION_SWIFT_MIXED || location.kind == BUSTER_ABI_LOCATION_SWIFT_VECTOR || (location.flags & 0xf0u) != 0) && count != 0 && count <= BUSTER_ABI_SWIFT_MAX_PARTS && (first & 15u) <= BUSTER_ABI_INTEGER_ARGUMENTS && (first >> 4) <= BUSTER_ABI_VECTOR_ARGUMENTS &&
                  (((location.registers[1] & 15u) | (location.registers[1] >> 4)) & ~mask) == 0;
     for (uint32_t k = 0; valid && k < count; k += 1)
     {
         const uint32_t offset = abi_swift_part_offset(location, k);
         const uint8_t width = abi_swift_part_bytes(location, k);
-        valid = offset >= end && offset % width == 0;
+        valid = offset >= end && offset % width == 0 && (width != 16 || (location.registers[1] & (1u << k)) != 0);
         end = offset + width;
     }
     return valid && end <= size && location.stack_offset % BUSTER_ABI_SLOT_BYTES == 0;
