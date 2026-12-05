@@ -777,7 +777,10 @@ static bool paired_overlap(FILE *out, const PairPlan *p, const char *old_path, c
 #include "canary.c"
 #include "canary_test.c"
 
-int main(int argc, char **argv)
+#ifndef BUSTER_PAIRED_ENTRY
+#define BUSTER_PAIRED_ENTRY main
+#endif
+int BUSTER_PAIRED_ENTRY(int argc, char **argv)
 {
     PairPlan plan = {0};
     bool canary = argc >= 2 && strcmp(argv[1], "canary") == 0;

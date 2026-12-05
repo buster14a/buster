@@ -14328,7 +14328,9 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
                                                                                 libraries->directory_count, libraries->required) : RUNTIME_ERROR_NONE;
         Arena output = arena_reserve(UINT64_C(1) << 34);
         Arena bytes = arena_reserve(UINT64_C(1) << 34);
-        Arena arena = arena_reserve(UINT64_C(1) << 32);
+        // The small static bind's scattered table writes occupy a fraction of a huge page (#2546).
+        const uint64_t bind_small = runtime_kind_is_static(runtime_kind) ? (512ull << 10) : BUSTER_ARENA_SMALL_BYTES;
+        Arena arena = arena_reserve_small(UINT64_C(1) << 32, bind_small);
         const uint64_t mark = scratch->length;
         Bind bind = { 0 };
         CheckProgramBinding binding = {
@@ -19185,6 +19187,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     .predefines_text = predef_buf,
                     .predefines_length = predef_len,
                     .flt_eval_method = flt_eval_method,
+                    .popcnt = (options.target.features & BUSTER_X86_FEATURE(POPCNT)) != 0,
                     .predefines_path = options.predefines_path,
                     .directories = (const char* const*)direct_search.directories,
                     .directory_system = direct_search.directory_system,

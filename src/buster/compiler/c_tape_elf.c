@@ -75,6 +75,7 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_CALL_DEPRECATED 0x10u
 // The library's abs, labs, llabs, fabs, fabsf or fabsl: its argument's type is looked at (-Wabsolute-value, #3820).
 #define BUSTER_TAPE_CALL_ABS      0x20u
+#define BUSTER_TAPE_CALL_TARGET   0x40u // a target attribute on the function or an earlier declaration
 // The driver was asked whether the function is one of the library's builtins that are const or pure (`abs`, `isalpha`).
 #define BUSTER_TAPE_CALL_ASKED    0x80u
 
@@ -602,13 +603,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
 #else
     Elf64_Sym* const elf_syms = (Elf64_Sym*)tape_arena_span(arena, ((uint64_t)sym_count + 1u) * sizeof(Elf64_Sym));
 #endif
-    uint64_t names_bound = 1;
-    for (uint32_t i = 1; i < sym_count; i += 1)
-    {
-        names_bound += (syms[i].ident != 0 ? tape_ident_length(compiled->idents, syms[i].ident) : 64u) + 1u;
-    }
-    names_bound += compiled->names_used;
-    char* const strtab = (char*)tape_arena_span(arena, names_bound);
+    // The string table is the last arena allocation until both symbol passes finish. Extend it by whole pages
+    // as emitted names fill it, including across the local/global boundary.
+    uint64_t strtab_capacity = BUSTER_TAPE_PAGE;
+    char* const strtab = (char*)tape_arena_span(arena, strtab_capacity);
     uint32_t elf_sym_count = 1;
     uint32_t strtab_used = 1;
     uint32_t first_global = 1;
@@ -620,7 +618,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
     {
         strtab[0] = 0;
         memset(elf_syms, 0, sizeof(Elf64_Sym));
-        for (uint32_t pass = 0; pass < 2; pass += 1)
+        for (uint32_t pass = 0; pass < 2 && compiled->bail == NULL; pass += 1)
         {
             for (uint32_t i = 1; i < sym_count; i += 1)
             {
@@ -639,15 +637,32 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     }
                     else
                     {
-                        const char* name = sym->ident != 0 ? tape_ident_text(compiled->idents, sym->ident) : (const char*)compiled->names + sym->name;
-                        if (sym->name != 0)
+                        const char* name;
+                        uint32_t length;
+                        if (sym->name == 0 && sym->ident != 0)
+                        {
+                            name = tape_ident_text(compiled->idents, sym->ident);
+                            length = tape_ident_length(compiled->idents, sym->ident);
+                        }
+                        else
                         {
                             name = (const char*)compiled->names + sym->name;
+                            length = (uint32_t)strlen(name);
                         }
-                        const uint32_t length = (uint32_t)strlen(name);
+                        const uint64_t end = (uint64_t)strtab_used + length + 1u;
+                        if (__builtin_expect(end > strtab_capacity, 0))
+                        {
+                            const uint64_t grown = (end + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+                            if (end > UINT32_MAX || tape_arena_span(arena, grown - strtab_capacity) == NULL)
+                            {
+                                compiled->bail = "the object's tables don't fit";
+                                break;
+                            }
+                            strtab_capacity = grown < UINT32_MAX ? grown : UINT32_MAX;
+                        }
                         out->st_name = strtab_used;
                         memcpy(strtab + strtab_used, name, length + 1u);
-                        strtab_used += length + 1u;
+                        strtab_used = (uint32_t)end;
                         if (defined)
                         {
                             type = (sym->flags & BUSTER_TAPE_SYM_FUNCTION) != 0 ? STT_FUNC : STT_OBJECT;
@@ -681,7 +696,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 first_global = elf_sym_count;
             }
         }
-        if (compiled->tls)
+        if (compiled->tls && compiled->bail == NULL)
         {
             // Thread-local objects' symbols, defined or not, are STT_TLS.
             for (uint32_t i = 1; i < sym_count; i += 1)

@@ -1629,6 +1629,31 @@ static __m512i link_check_gather_words(const uint32_t* column, __m512i index, __
     return _mm512_cvtepu32_epi64(_mm512_mask_i64gather_epi32(_mm256_setzero_si256(), lanes, index, (const int*)column, 4));
 }
 
+// Facts that a fixup needs about its target. The low 32 bits hold the target atom's unit in full.
+#define BUSTER_LINK_TARGET_LOCAL (1ull << 32)
+#define BUSTER_LINK_TARGET_PLACED (1ull << 33)
+#define BUSTER_LINK_TARGET_POOLED (1ull << 34)
+#define BUSTER_LINK_TARGET_TLS (1ull << 35)
+#define BUSTER_LINK_TARGET_SHARED (1ull << 36)
+#define BUSTER_LINK_TARGET_FUNCTION (1ull << 37)
+
+static __m512i link_check_target_facts(const LinkAtoms* atoms, __m512i atom, __m512i class, __m512i flags, __m512i source, __mmask8 placed)
+{
+    const uint64_t shared_sources = (1ull << BUSTER_LINK_SOURCE_RUNTIME_SHARED) | (1ull << BUSTER_LINK_SOURCE_FOREIGN_SHARED);
+    const __mmask8 absolute = _mm512_cmpeq_epi64_mask(source, _mm512_set1_epi64(BUSTER_LINK_SOURCE_ABSOLUTE));
+    const __mmask8 local = _mm512_testn_epi64_mask(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_BINDING)) & (__mmask8)~absolute;
+    const __m512i unit = link_check_gather_words(atoms->unit, atom, placed & local);
+    const __mmask8 pooled = placed & local & _mm512_cmpeq_epi64_mask(class, _mm512_set1_epi64(BUSTER_LINK_CLASS_STRINGS)) & _mm512_testn_epi64_mask(unit, unit);
+    const __m512i type = _mm512_and_si512(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TYPE));
+    const __mmask8 tls = _mm512_cmpeq_epi64_mask(type, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS));
+    const __mmask8 function = _mm512_cmpeq_epi64_mask(type, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_FUNCTION));
+    const __mmask8 shared = link_check_in_set(source, shared_sources);
+    return unit | _mm512_maskz_set1_epi64(local, BUSTER_LINK_TARGET_LOCAL) |
+           _mm512_maskz_set1_epi64(placed, BUSTER_LINK_TARGET_PLACED) | _mm512_maskz_set1_epi64(pooled, BUSTER_LINK_TARGET_POOLED) |
+           _mm512_maskz_set1_epi64(tls, BUSTER_LINK_TARGET_TLS) | _mm512_maskz_set1_epi64(shared, BUSTER_LINK_TARGET_SHARED) |
+           _mm512_maskz_set1_epi64(function, BUSTER_LINK_TARGET_FUNCTION);
+}
+
 // The first error of a batch whose lanes failed as `id`, `binding` and `record` say, by its first failing lane, and
 // that lane's first failing rule in link_check's order (an id, then a binding, then a record); LINK_ERROR_NONE if none.
 static LinkError link_check_first(__mmask8 id, __mmask8 binding, __mmask8 record)
@@ -1641,8 +1666,9 @@ static LinkError link_check_first(__mmask8 id, __mmask8 binding, __mmask8 record
                                             LINK_ERROR_RECORD;
 }
 
-// link_check's symbols, eight at a time (link_check_symbol's rules): the first error, by symbol.
-static LinkError link_check_symbols(const Link* link)
+// link_check's symbols, eight at a time (link_check_symbol's rules): the first error, by symbol. Reuse the loaded
+// columns to publish target facts when several fixups can share them.
+static LinkError link_check_symbols(const Link* link, uint64_t* targets)
 {
     const LinkSymbols* symbols = &link->symbols;
     const LinkAtoms* atoms = &link->atoms;
@@ -1682,6 +1708,10 @@ static LinkError link_check_symbols(const Link* link)
         const __mmask8 ifunc = _mm512_cmpeq_epi64_mask(type, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_IFUNC));
         const __mmask8 record = lanes & (__mmask8) ~id & (__mmask8) ~binding & (__mmask8)((placed & (__mmask8)~fits) | (absolute & (__mmask8)(tls | ifunc)));
         result = link_check_first(id, binding, record);
+        if (targets != NULL && result == LINK_ERROR_NONE)
+        {
+            _mm512_mask_storeu_epi64(targets + first, lanes, link_check_target_facts(atoms, atom, class, flags, source, placed));
+        }
     }
     return result;
 }
@@ -1713,7 +1743,7 @@ static LinkError link_check_priorities(const Link* link)
 // with kinds and targets that exist and wide addends in the side table, and none in an earlier atom's range
 // (link_check_fixups), a record error otherwise; then whether each may refer to its target (link_check_target), a binding
 // error otherwise.
-static LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t* owned)
+static LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t* owned, const uint64_t* targets)
 {
     const LinkFixups* fixups = &link->fixups;
     const LinkSymbols* symbols = &link->symbols;
@@ -1733,7 +1763,6 @@ static LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t*
     const uint64_t got_kinds = (1ull << BUSTER_LINK_FIXUP_CALL_GOT) | (1ull << BUSTER_LINK_FIXUP_LOAD_GOT) | (1ull << BUSTER_LINK_FIXUP_GOTPCREL) |
                                (1ull << BUSTER_LINK_FIXUP_GOTTPOFF);
     const uint64_t shared_reaching_kinds = got_kinds | (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_ABS64);
-    const uint64_t shared_sources = (1ull << BUSTER_LINK_SOURCE_RUNTIME_SHARED) | (1ull << BUSTER_LINK_SOURCE_FOREIGN_SHARED);
     bool binding = false;
     for (uint64_t i = 0; !record && !binding && i < count; i += BUSTER_LINK_CHECK_BATCH)
     {
@@ -1741,25 +1770,33 @@ static LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t*
         const uint64_t first = begin + i;
         const __m512i kind = _mm512_and_si512(_mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, fixups->kind + first)), _mm512_set1_epi64(BUSTER_LINK_FIXUP_KIND));
         const __m512i target = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(lanes, fixups->target + first));
-        const __m512i flags = link_check_gather_bytes(symbols->flags, target, lanes);
-        const __m512i source = link_check_gather_bytes(symbols->source, target, lanes);
-        const __m512i target_atom = link_check_gather_words(symbols->atom, target, lanes);
-        const __mmask8 placed = lanes & _mm512_test_epi64_mask(target_atom, target_atom);
-        const __m512i target_class = link_check_gather_bytes(atoms->class, target_atom, placed);
-        const __m512i target_unit = link_check_gather_words(atoms->unit, target_atom, placed);
-        const __m512i type = _mm512_and_si512(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TYPE));
-        const __mmask8 tls_target = _mm512_cmpeq_epi64_mask(type, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS));
-        const __mmask8 local = _mm512_testn_epi64_mask(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_BINDING));
-        const __mmask8 shared = link_check_in_set(source, shared_sources);
+        __m512i facts;
+        if (targets != NULL)
+        {
+            facts = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), lanes, target, (const long long*)targets, 8);
+        }
+        else
+        {
+            const __m512i flags = link_check_gather_bytes(symbols->flags, target, lanes);
+            const __m512i source = link_check_gather_bytes(symbols->source, target, lanes);
+            const __m512i target_atom = link_check_gather_words(symbols->atom, target, lanes);
+            const __mmask8 placed = lanes & _mm512_test_epi64_mask(target_atom, target_atom);
+            const __m512i target_class = link_check_gather_bytes(atoms->class, target_atom, placed);
+            facts = link_check_target_facts(atoms, target_atom, target_class, flags, source, placed);
+        }
+        const __mmask8 placed = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_PLACED));
+        const __mmask8 local = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_LOCAL));
+        const __m512i target_unit = _mm512_and_si512(facts, _mm512_set1_epi64(UINT32_MAX));
+        const __mmask8 tls_target = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_TLS));
+        const __mmask8 shared = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_SHARED));
         const __mmask8 call = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_LINK_FIXUP_CALL)) &
-                              _mm512_cmpeq_epi64_mask(type, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_FUNCTION));
+                              _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_FUNCTION));
         const __mmask8 reaches_shared = link_check_in_set(kind, shared_reaching_kinds) | call;
-        const __mmask8 absolute = _mm512_cmpeq_epi64_mask(source, _mm512_set1_epi64(BUSTER_LINK_SOURCE_ABSOLUTE));
-        const __mmask8 pooled = placed & _mm512_cmpeq_epi64_mask(target_class, _mm512_set1_epi64(BUSTER_LINK_CLASS_STRINGS)) & _mm512_testn_epi64_mask(target_unit, target_unit);
+        const __mmask8 pooled = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_POOLED));
         const __mmask8 merged = (__mmask8)(unit == BUSTER_LINK_UNIT_SHARED ? 0xff : 0) | (placed & _mm512_cmpeq_epi64_mask(target_unit, shared_unit));
         const __mmask8 same_unit = placed & (__mmask8)(unwind_pool ? 0xff : _mm512_cmpeq_epi64_mask(target_unit, own_unit));
         const __mmask8 typed = link_check_in_set(kind, size_kinds) | (__mmask8) ~(link_check_in_set(kind, tls_kinds) ^ tls_target);
-        const __mmask8 reachable = (__mmask8)(~local | absolute | pooled | merged | same_unit);
+        const __mmask8 reachable = (__mmask8)(~local | pooled | merged | same_unit);
         const __mmask8 allowed = typed & reachable & (__mmask8)(~shared | reaches_shared);
         binding = (lanes & (__mmask8)~allowed) != 0;
     }
@@ -1769,12 +1806,13 @@ static LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t*
 static LinkError link_check(Link* link)
 {
     const LinkAtoms* atoms = &link->atoms;
-    LinkError result = link_groups_valid(link) ? LINK_ERROR_NONE : LINK_ERROR_RECORD;
-    result = result == LINK_ERROR_NONE ? link_check_symbols(link) : result;
-    result = result == LINK_ERROR_NONE ? link_check_priorities(link) : result;
-
     Scratch scratch = scratch_begin(0);
     uint64_t* owned = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, link->fixups.count / 64 + 1);
+    uint64_t* targets = owned != NULL && link->fixups.count > link->symbols.count ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, link->symbols.count) : NULL;
+    LinkError result = link_groups_valid(link) ? LINK_ERROR_NONE : LINK_ERROR_RECORD;
+    result = result == LINK_ERROR_NONE ? link_check_symbols(link, targets) : result;
+    result = result == LINK_ERROR_NONE ? link_check_priorities(link) : result;
+
     if (owned == 0)
     {
         result = result == LINK_ERROR_NONE ? LINK_ERROR_FULL : result;
@@ -1794,7 +1832,7 @@ static LinkError link_check(Link* link)
                   (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(counts, 1)));
         for (uint32_t fixed = _mm512_test_epi32_mask(counts, counts); result == LINK_ERROR_NONE && fixed != 0; fixed &= fixed - 1)
         {
-            result = link_check_atom_fixups(link, first + (AtomId)__builtin_ctz(fixed), owned);
+            result = link_check_atom_fixups(link, first + (AtomId)__builtin_ctz(fixed), owned, targets);
         }
     }
     // Fixups in no atom's range.

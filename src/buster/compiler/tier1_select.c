@@ -955,7 +955,14 @@ static void tier1_select_compare(Tier1SelectRecords* result, const Tier1SelectHo
     if (holes->compare_memory)
     {
         X86Instruction record = holes->memory;
-        if (holes->compare_immediate)
+        if (holes->operation == X86_OPERATION_TEST)
+        {
+            // Memory operands keep the load's exact width, including for a low-byte mask.
+            record.form = holes->width == 1 ? X86_FORM_TEST_RM8_IMM8 : holes->width == 2 ? X86_FORM_TEST_RM16_IMM16 :
+                          holes->width == 4 ? X86_FORM_TEST_RM32_IMM32 : X86_FORM_TEST_RM64_IMM32;
+            record.immediate = (int32_t)holes->immediate;
+        }
+        else if (holes->compare_immediate)
         {
             // The constant at the access's width, sign-extended: a word's, a doubleword's or a quadword's that a signed
             // byte holds takes the sign-extended imm8 form, 3 bytes shorter (2 for a word, #2600), as the register
@@ -976,7 +983,10 @@ static void tier1_select_compare(Tier1SelectRecords* result, const Tier1SelectHo
     }
     else if (holes->compare_immediate)
     {
-        tier1_select_request(result, X86_OPERATION_CMP, holes->width, holes->left, (int64_t)holes->immediate, tier1_select_condition_flags[holes->condition]);
+        const X86Operation operation = holes->operation == X86_OPERATION_TEST ? X86_OPERATION_TEST : X86_OPERATION_CMP;
+        // The masked test consumes only ZF, including when bit 7 is set in its byte mask.
+        const uint32_t width = operation == X86_OPERATION_TEST && holes->immediate <= UINT8_MAX ? 1 : holes->width;
+        tier1_select_request(result, operation, width, holes->left, (int64_t)holes->immediate, tier1_select_condition_flags[holes->condition]);
     }
     else
     {
@@ -5967,6 +5977,26 @@ static inline __attribute__((always_inline)) void tier1_select_add_comparison(co
         IR_ULE,
     };
     const IrFunction* function = forest->function;
+    // TEST supplies exactly the zero flag of (value & mask). Reuse the comparison's normal
+    // register or memory operand, but retain an AND whose result another instruction reads.
+    const uint32_t masked = pattern.values[0];
+    if (pattern.compare_immediate && pattern.immediate == 0 && pattern.condition <= IR_NE &&
+        function->op[masked] == IR_AND && tier1_select_tree_child(forest, node, masked))
+    {
+        const uint32_t a = function->a[masked];
+        const uint32_t b = function->b[masked];
+        const bool right_constant = function->op[b] == IR_CONST;
+        const uint32_t constant = right_constant ? b : a;
+        uint64_t mask = 0;
+        if (tier1_select_constant(function, constant, &mask) && (mask <= UINT32_MAX || tier1_select_immediate_fits(pattern.width, mask)))
+        {
+            pattern.operation = X86_OPERATION_TEST;
+            pattern.immediate = pattern.width == 4 ? (uint32_t)mask : mask;
+            pattern.values[0] = right_constant ? a : b;
+            tier1_select_fold(forest, node, masked, &pattern);
+            tier1_select_fold(forest, masked, constant, &pattern);
+        }
+    }
     const uint32_t left = pattern.values[0];
     const uint32_t right = pattern.values[1];
     const bool immediate = pattern.compare_immediate;
@@ -5994,7 +6024,10 @@ static inline __attribute__((always_inline)) void tier1_select_add_comparison(co
         }
     }
     const uint32_t memory_width = tier1_select_memory_width(function->type[load]);
-    if (representable && memory_width != 0 && (extension != BUSTER_IR_NONE || memory_width == pattern.width) && tier1_select_load_folds(forest, node, load))
+    // TEST r64,imm32 sign-extends. The register chooser can use a dword test for a
+    // zero-extended mask with bit 31 set, but a qword load may not shrink with it.
+    const bool memory_mask_fits = pattern.operation != X86_OPERATION_TEST || memory_width != 8 || tier1_select_immediate_fits(8, bits);
+    if (representable && memory_mask_fits && memory_width != 0 && (extension != BUSTER_IR_NONE || memory_width == pattern.width) && tier1_select_load_folds(forest, node, load))
     {
         Tier1SelectPattern folded = pattern;
         folded.compare_memory = true;
