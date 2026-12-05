@@ -617,6 +617,10 @@ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
         }
     }
     cc->undo_count = mark;
+    if (__builtin_expect(mark < cc->aligned_init_undo, 0))
+    {
+        cc->aligned_init_undo = 0;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

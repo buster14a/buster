@@ -195,6 +195,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    static const long gap = &&second - &&first;\nfirst:\n    x += 1;\nsecond:\n    return x + gap;\n}\n",
     },
     {
+        .name = "a named label reached without entering an over-aligned local's initializer",
+        .source = "long run(long x)\n{\n    if (x != 0) goto after;\n    _Alignas(64) long n = 7;\n    return n;\nafter:\n    n = 1;\n    return n;\n}\n",
+        .reason = "a label that can bypass an initialized over-aligned local",
+    },
+    {
         .name = "a computed goto of an integer",
         .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
     },

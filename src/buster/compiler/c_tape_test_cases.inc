@@ -2405,6 +2405,57 @@
           "}\n",
     },
     {
+        .name = "a 64-byte-aligned local record with a zero initializer",
+        .argument = 9,
+        .expected = INT64_C(7),
+        .source =
+          "typedef struct { _Alignas(64) unsigned long long lanes[24]; unsigned used; } T;\n"
+          "static __attribute__((noinline)) long aligned(const void* p) { return ((unsigned long)p & 63ul) == 0; }\n"
+          "static __attribute__((noinline)) long all_zero(const T* p)\n"
+          "{\n"
+          "    long zero = p->used == 0;\n"
+          "    for (int i = 0; i < 24; i++) zero &= p->lanes[i] == 0;\n"
+          "    return zero;\n"
+          "}\n"
+          "long run(long n)\n"
+          "{\n"
+          "    unsigned char before = (unsigned char)n;\n"
+          "    T x = {0};\n"
+          "    long zero = all_zero(&x);\n"
+          "    x.lanes[23] = (unsigned long long)n;\n"
+          "    return aligned(&x) + 2 * zero + 4 * (x.lanes[23] == before);\n"
+          "}\n",
+    },
+    {
+        .name = "64-byte-aligned locals with calls, string and designated array initializers, and record copies",
+        .argument = 5,
+        .expected = INT64_C(63),
+        .source =
+          "struct V { long seq[10]; char text[7]; unsigned int bits : 5; };\n"
+          "struct Owner { void* pointer; long value; };\n"
+          "static __attribute__((noinline)) long aligned(const void* p) { return ((unsigned long)p & 63ul) == 0; }\n"
+          "static __attribute__((noinline)) long next(long* count, long value) { *count += 1; return 3 * value + 1; }\n"
+          "static long initialized(const struct V* p)\n"
+          "{\n"
+          "    return p->seq[0] == 16 && p->seq[1] == -4 && p->seq[2] == 19 && p->seq[3] == 0 && p->seq[9] == 0 &&\n"
+          "           p->text[0] == 'a' && p->text[2] == 'c' && p->text[6] == 0 && p->bits == 3;\n"
+          "}\n"
+          "long run(long n)\n"
+          "{\n"
+          "    long count = 0;\n"
+          "    _Alignas(64) struct V v = { { next(&count, n), -4, next(&count, n + 1) }, \"abc\", 3 };\n"
+          "    _Alignas(64) struct V copy = v;\n"
+          "    _Alignas(64) long items[6] = { [1] = next(&count, n + 2), [5] = copy.seq[0] };\n"
+          "    _Alignas(64) char text[145] = \"xy\";\n"
+          "    _Alignas(64) long scalar = next(&count, n + 3);\n"
+          "    _Alignas(64) struct Owner owner = { &owner, next(&count, n + 4) };\n"
+          "    long alignment = aligned(&v) && aligned(&copy) && aligned(items) && aligned(text) && aligned(&scalar) && aligned(&owner);\n"
+          "    long arrays = items[0] == 0 && items[1] == 22 && items[2] == 0 && items[3] == 0 && items[4] == 0 && items[5] == 16 && text[0] == 'x' && text[1] == 'y' && text[144] == 0;\n"
+          "    long self = owner.pointer == &owner && owner.value == 28;\n"
+          "    return alignment + 2 * initialized(&v) + 4 * initialized(&copy) + 8 * arrays + 16 * self + 32 * (count == 5 && scalar == 25);\n"
+          "}\n",
+    },
+    {
         .name = "offsetof with a variable index, sizeof of casts and sums in an array's size, __func__, section(\".rodata\"), empty asm barriers",
         .argument = 6,
         .expected = INT64_C(496465),

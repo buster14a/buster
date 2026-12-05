@@ -1847,7 +1847,7 @@ static __attribute__((noinline)) void tape_cc_copy_record(TapeCC* cc, TapeValue*
     }
 }
 
-// `size` bytes of zeros at `target` (LOCAL or GLOBAL: no registers).
+// `size` bytes of zeros at `target` (LOCAL, GLOBAL or IND away from the zero loop's fixed registers).
 static void tape_cc_zero(TapeCC* cc, const TapeValue* target, uint32_t size)
 {
     if (size <= 128u)

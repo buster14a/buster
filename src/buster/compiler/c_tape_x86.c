@@ -593,6 +593,7 @@ struct TapeCC
 
     TapeUndo* undo;
     uint32_t undo_count;
+    uint32_t aligned_init_undo; // first in-scope initialized over-aligned local's binding undo, counted from 1
     uint32_t undo_capacity;
 
     TapeControl* controls;     // BUSTER_TAPE_CONTROL_STACK of them
