@@ -645,7 +645,9 @@ draw, whose candidates would have waited 30 minutes for nothing) starts with
 its draw and polls the run's artifacts every 15 s through the same-run Results
 service used by `upload-artifact` and `download-artifact`. These lookups use the
 job's artifact runtime token and consume no repository REST requests (#2309).
-A failed listing doubles the pause, up to 60 s. A small local Node action,
+On the first attempt, a qualified first-draw candidate also checks for its assignment five seconds into
+each of the first two 15-second intervals. A failed listing ends those extra checks and doubles the
+normal pause, up to 60 s. A small local Node action,
 `.github/actions/vector-runtime`, runs the existing shell with the runtime
 credentials that GitHub supplies to JavaScript actions. It installs no npm
 packages, writes no token to files or workflow outputs, and has no REST
