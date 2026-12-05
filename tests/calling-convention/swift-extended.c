@@ -19,10 +19,18 @@ SYNC struct Three triple(struct Four, struct Three);
 SYNC struct Ints ints(long, long, long, long, long, struct Ints, long);
 ASYNC struct Vec vec(double, double, double, double, double, double, double, double, double, struct Vec);
 
+struct Center { float left; long double middle; float right; };
+SYNC struct Center center(struct Center p, float delta);
+
 #ifdef CALLER
 int main(void)
 {
     long double precise = 0x1.0000000000000002p0L;
+    struct Center c = center((struct Center){3.5f, precise, 7.25f}, 2.0f);
+    if (c.left != 9.25f || c.middle != precise || c.right != 1.5f)
+    {
+        return 6;
+    }
     struct Mixed m = mixed((struct Mixed){1.25f, 3.5f, 11.0L}, (struct Mixed){5.125f, 7.25f, precise});
     if (m.a != 8.5f || m.b != 8.625f || m.x != precise)
     {
@@ -48,6 +56,11 @@ int main(void)
     return v.x != precise || v.v[0] != 36 || v.v[1] != 26 || v.n != 68;
 }
 #else
+SYNC struct Center center(struct Center p, float delta)
+{
+    return (struct Center){p.right + delta, p.middle, p.left - delta};
+}
+
 SYNC struct Mixed mixed(struct Mixed u, struct Mixed v)
 {
     return (struct Mixed){u.a + v.b, u.b + v.a, v.x};
