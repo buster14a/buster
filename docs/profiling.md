@@ -204,8 +204,8 @@ fresh copy sets, interleave the builds, include a matched A/A control, and retai
 `time-runs --copies N` makes N copies per executable **per invocation**, then reuses them across its inner rounds;
 outer `ab` runs make new sets. Inner repeats and the pairwise combinations of a fixed set do not add independent
 copies. A result unresolved by those controls is inconclusive; the historical 0.8% difference is not a universal
-tolerance. [Executable-copy controls](executable-copy-controls.md) gives the evidence, event caveats and remaining
-musl experiment, including the distinction between whole-CPU and per-task counts.
+tolerance. [Executable-copy controls](executable-copy-controls.md) gives the measured musl copy controls and event
+caveats, including the distinction between whole-CPU and per-task counts.
 
 ## Counting in the process
 
