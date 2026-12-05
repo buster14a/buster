@@ -112,6 +112,10 @@ hash < "$directory/prepared.sha256" > "$directory/prepared.complete"
 bash "$repo/tools/ci/campaign.sh" prepare-tree
 grep -qx 'prepare=false' "$GITHUB_OUTPUT"
 grep -qx 'BUSTER_CAMPAIGN_NATIVE_MODE=full' "$GITHUB_ENV"
+: > "$GITHUB_OUTPUT"
+BUSTER_CAMPAIGN_DIRECTORY="$directory" BUSTER_CAMPAIGN_HOST=fixture bash "$repo/tools/ci/campaign.sh" save
+sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -e \
+    '.include == [{"block":"machine","seconds":30,"minutes":13}]' > /dev/null
 
 reject_prepared()
 {

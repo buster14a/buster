@@ -318,7 +318,10 @@ save)
     load_prepared
     test "$(jq -r .host "$prepared")" = "${BUSTER_CAMPAIGN_HOST:?}"
     export_environment
-    matrix=$(jq -c '{include:[.blocks[] | {block:.id,seconds,minutes:((.seconds/60|ceil)+2)}]}' "$contract")
+    # GitHub starts the job timer before the runner hook, which may wait up to ten minutes for the shared lock.
+    # The ledger still limits measurement time from campaign begin, after the hook has acquired the lock.
+    matrix=$(jq -c --argjson lock_wait_minutes 10 \
+        '{include:[.blocks[] | {block:.id,seconds,minutes:((.seconds/60|ceil)+2+$lock_wait_minutes)}]}' "$contract")
     output directory "$directory"
     output campaign "$campaign"
     output matrix "$matrix"

@@ -36,25 +36,31 @@ The source of the inventory is
 
 | Block | Cases | Measurement bound | Hardware job timeout |
 | --- | ---: | ---: | ---: |
-| `machine` | 11 | 300 s | 7 min |
-| `object` | 16 | 300 s | 7 min |
-| `frontend` | 20 | 300 s | 7 min |
-| `paired` | 1 | 150 s | 5 min |
-| `checker-compare` | 1 | 420 s | 9 min |
-| `compiler` | 10 | 300 s | 7 min |
-| `backend` | 14 | 420 s | 9 min |
-| `programs` | 2 | 360 s | 8 min |
-| `vectors` | 1 | 420 s | 9 min |
-| `helpers` | 1 | 360 s | 8 min |
+| `machine` | 11 | 300 s | 17 min |
+| `object` | 16 | 300 s | 17 min |
+| `frontend` | 20 | 300 s | 17 min |
+| `paired` | 1 | 150 s | 15 min |
+| `checker-compare` | 1 | 420 s | 19 min |
+| `compiler` | 10 | 300 s | 17 min |
+| `backend` | 14 | 420 s | 19 min |
+| `programs` | 2 | 360 s | 18 min |
+| `vectors` | 1 | 420 s | 19 min |
+| `helpers` | 1 | 360 s | 18 min |
 
 The measurement bound starts when `campaign begin` reserves an attempt. It
 includes subsequent input verification, command execution, step sealing and
 between-step delays. Final block publication and artifact transport are
 bounded by the outer job timeout. Every step receives only the remaining
 block budget.
-The outer job adds two minutes, rounded up to whole minutes, for its other
-steps. Before setup, the Madrid check requires that timeout plus the existing
-five-minute cleanup allowance to fit before the cycle's 08:00 deadline.
+The outer job rounds the measurement bound up to whole minutes and adds two
+minutes for its other steps. GitHub starts this timer before the runner hook,
+so the outer job also allows the hook's existing ten-minute wait for the
+shared lock. The qualification's backend job waited about four and a half
+minutes and completed whole-link measurement before its former nine-minute
+timer cancelled the next stages. The measurement limits in the ledger still
+start after lock acquisition. Before setup, the Madrid check requires the
+full outer timeout plus the existing five-minute cleanup allowance to fit
+before the cycle's 08:00 deadline. [Backend attempt](https://github.com/buster14a/buster/actions/runs/47535839861/job/145735963576)
 Preparation keeps its existing 20-minute backlog or 25-minute full timeout
 and its existing admission bound. It is not part of the measurement budget.
 
