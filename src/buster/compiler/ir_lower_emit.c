@@ -109,6 +109,7 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
             output->slots[s] = slot;
         }
     }
+    uint32_t error_address = BUSTER_IR_NONE;
     for (uint32_t p = 0; p < input->parameter_count; p += 1)
     {
         // An aggregate (an object parameter: a struct, a union, a long double, an __int128) arrives as a ptr to its
@@ -136,7 +137,13 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
         }
         else
         {
-            const uint32_t value = ir_typed_convert(&sink, parameter, arrival, class);
+            uint32_t value = ir_typed_convert(&sink, parameter, arrival, class);
+            if (input->swift_error_parameter == p + 1)
+            {
+                // In IR the argument is the caller's pointer. Give the C body its own copy and publish it on return.
+                error_address = ir_typed_emit(&sink, IR_INTTOPTR, IR_PTR, parameter, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
+                value = ir_typed_emit(&sink, IR_LOAD, IR_I64, error_address, BUSTER_IR_NONE, BUSTER_IR_NONE, 3);
+            }
             if (BUSTER_TIER1_PRIVATE_VALUES && plan->direct_local != NULL && plan->direct_local[p])
             {
                 plan->direct_value[p] = value;
@@ -515,7 +522,7 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
                 {
                     returned = ir_typed_emit(&sink, IR_INTTOPTR, IR_PTR, returned, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
                 }
-                ir_typed_emit(&sink, IR_RET, IR_VOID, returned, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
+                ir_typed_return(&sink, returned, error_address, input->swift_error_parameter);
                 terminated = true;
                 break;
             }
@@ -582,7 +589,7 @@ static IrSizes BUSTER_IR_TYPED_EMIT_NAME(const Tier0Function* input, IrType resu
                 // returns undef, as the old stream leaves its result unspecified.
                 const IrType returns = input->result_size != 0 ? IR_PTR : result_type;
                 const uint32_t returned = returns == IR_VOID ? BUSTER_IR_NONE : ir_typed_emit(&sink, IR_UNDEF, returns, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
-                ir_typed_emit(&sink, IR_RET, IR_VOID, returned, BUSTER_IR_NONE, BUSTER_IR_NONE, 0);
+                ir_typed_return(&sink, returned, error_address, input->swift_error_parameter);
             }
             else
             {

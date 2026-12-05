@@ -3857,12 +3857,15 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
     }
 }
 
+static const char changes_vector_product_wait[] =
+    "\n      - name: Wait for the vector configuration's product\n        id: product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/vector-runtime\n";
+
 // The hosted rows' workflow, which the test job calls for each row (#2032; docs/ci.md, "Shared row products"). Both its
 // jobs take the row's settings from the workflow's environment and check out the triggering commit with the verified
 // hosted inputs. A native row's shards build their own compiler (the x86-64 rows, whose portable compiler one job built
 // for their shards, are gone with the scalar host, #2924). A vector configuration's item 1 builds,
 // checks ownership, packs and publishes its product under a name with the attempt and the SHA-256, and its other items
-// build nothing: they wait for it (`vector-draw.sh product`), download it by that name and install it by that SHA-256
+// wait for it (`vector-draw.sh product`), download it by name and verify its SHA-256 before installation
 // (#2033). Nothing comes from a cache or another run. This pins the repository's YAML spelling, as the other policies
 // do; it is not a general YAML evaluator.
 static bool changes_row_policy(Text row)
@@ -3883,7 +3886,6 @@ static bool changes_row_policy(Text row)
         { 2, "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')" },
         { 2, "        run: bash tools/ci/feedback.sh build \"$RUNNER_TEMP/feedback-build\"" },
         { 2, "        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'" },
-        { 2, "        uses: ./.github/actions/vector-runtime" },
         { 2, "          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"" },
         { 2, "          name: ${{ steps.product.outputs.name }}" },
         { 2, "          DIGEST: ${{ steps.product.outputs.digest }}" },
@@ -3922,7 +3924,7 @@ static bool changes_row_policy(Text row)
     }
     // Products stay in their run: no cache, and no download of another run's artifacts.
     const char* text = text_terminated(row);
-    return valid && strstr(text, "actions/cache") == NULL && strstr(text, "run-id:") == NULL && strstr(text, "github-token:") == NULL;
+    return valid && strstr(text, changes_vector_product_wait) != NULL && strstr(text, "actions/cache") == NULL && strstr(text, "run-id:") == NULL && strstr(text, "github-token:") == NULL;
 }
 
 static void changes_test_row_policy(ChangesTest* test, Text row)
@@ -3939,7 +3941,7 @@ static void changes_test_row_policy(ChangesTest* test, Text row)
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: false", "native rows unbuilt" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: env.BUSTER_SHARD != '' && inputs.host_arch != 'x86-64'", "every vector item builds its own" },
         { "  draw-1:", "          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"", "          script: 'true'", "a vector item that doesn't wait for its product" },
-        { "  draw-1:", "        uses: ./.github/actions/vector-runtime", "        uses: ./unrelated-action", "a vector product wait without the artifact runtime" },
+        { "  draw-1:", "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a vector product wait without the artifact runtime" },
         { "  draw-1:", "          DIGEST: ${{ steps.product.outputs.digest }}", "          DIGEST: ''", "an unchecked vector digest" },
         { "  draw-1:", "          name: ${{ steps.product.outputs.name }}", "          name: ${{ steps.product.outputs.name }}\n          run-id: 1", "another run's vector product" },
         { "  draw-1:", "          name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}-${{ steps.pack.outputs.digest }}", "          name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}", "a vector product named without its SHA-256" },
@@ -4393,7 +4395,7 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
     static const char* const required[] = {
         "\n          case \" $BUSTER_VECTOR_CONFIGURATIONS \" in\n              *\" $BUSTER_SANITIZER \"*) ;;\n",
         "\n          test \"${BUSTER_VECTOR_ITEM:0:1}\" = \"${BUSTER_SANITIZER:0:1}\"\n          test \"${BUSTER_VECTOR_ITEM:1}\" = \"$BUSTER_SHARD\"\n",
-        "\n      - name: Wait for the vector configuration's product\n        id: product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/vector-runtime\n",
+        changes_vector_product_wait,
         "\n          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"\n",
         "\n      - name: Record that the vector builder has finished publishing\n        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' }}\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended\n          path: ${{ runner.temp }}/vector-draw/record\n          overwrite: false\n",
@@ -4457,7 +4459,7 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         { 0, "            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "            true ", "candidates that take an item without an assignment" },
         { 0, "        uses: ./.vector-draw-script/.github/actions/vector-runtime", "        uses: ./unrelated-action", "a candidate without runtime artifact polling" },
         { 0, "        id: assign\n        uses: ./.vector-draw-script/.github/actions/vector-runtime", "        id: assign\n        uses: ./unrelated-action", "a collector without runtime artifact polling" },
-        { 0, "        uses: ./.github/actions/vector-runtime", "        uses: ./unrelated-action", "a product wait without runtime artifact polling" },
+        { 0, "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a product wait without runtime artifact polling" },
         { 0, "            .github/actions/vector-runtime\n", "", "a sparse checkout without the artifact runtime" },
         { 0, "            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "            rm -rf -- \"$GITHUB_WORKSPACE/.vector-draw-script\"\n            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "a polling step that removes its runtime helper" },
         { 0, "            cat \"$RUNNER_TEMP/vector-assignment\"", "            gh api repos/owner/repo/actions/runs/1/artifacts?per_page=100\n            cat \"$RUNNER_TEMP/vector-assignment\"", "REST artifact polling restored in the collector" },

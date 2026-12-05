@@ -1999,6 +1999,37 @@ static CheckContext check_graph_context(const CheckGraph* graph, uint32_t node, 
     return context;
 }
 
+// The member access an alignof of an expression reads, or BUSTER_CHECK_NONE: its operand through what clang's
+// IgnoreParens looks past (parentheses, which make no node, and the selections of `__extension__`, `_Generic` and
+// `__builtin_choose_expr`). clang answers the access's field's alignment (ASTContext::getDeclAlign, #4134), which the
+// operand's value alone doesn't give. Its action asks check_action_query for it (check_graph_alignof_member); the
+// transitions' table, whose key has the operand's class but not the record it came from, doesn't take such a node
+// (check_transition_statics).
+static inline uint32_t check_graph_alignof_access(const CheckGraph* graph, uint32_t node)
+{
+    const bool query = graph->ops[node] == CHECK_OP_ALIGNOF && (graph->types == NULL || graph->types[node] == 0) && graph->members != NULL;
+    uint32_t operand = query ? graph->operand0[node] : BUSTER_CHECK_NONE;
+    // A selection's operand is a node below it.
+    while (operand < node && graph->ops[operand] == CHECK_OP_SELECT)
+    {
+        operand = graph->operand0[operand];
+    }
+    const bool access = operand < node && (graph->ops[operand] == CHECK_OP_MEMBER || graph->ops[operand] == CHECK_OP_ARROW) && graph->operand0[operand] < operand;
+    return access ? operand : BUSTER_CHECK_NONE;
+}
+
+// An alignof of a member access asks check_action_query for its field's alignment by the access's base, as operand 1,
+// and member; any other alignof keeps an action of its operand alone.
+static __attribute__((noinline)) void check_graph_alignof_member(const CheckGraph* graph, const CheckStream* stream, uint32_t node, CheckAction* action)
+{
+    const uint32_t access = check_graph_alignof_access(graph, node);
+    if (access != BUSTER_CHECK_NONE)
+    {
+        check_stream_value_to(stream, graph->operand0[access], &action->operands[1]);
+        action->member = graph->members[access];
+    }
+}
+
 // Always inlined (#880), as profile-guided builds do; hot caller: check_graph_node_action, once per action.
 static inline __attribute__((always_inline)) void check_graph_action(const CheckGraph* graph, const CheckStream* stream, uint32_t node, CheckValue* arguments, CheckAction* action)
 {
@@ -2039,6 +2070,10 @@ static inline __attribute__((always_inline)) void check_graph_action(const Check
     if (action->op == CHECK_OP_VALUE)
     {
         action->operands[0] = check_graph_leaf_value(graph, node);
+    }
+    if (__builtin_expect(action->op == CHECK_OP_ALIGNOF, 0))
+    {
+        check_graph_alignof_member(graph, stream, node, action);
     }
     if (check_graph_has_arguments(action->op) && graph->argument_counts != 0)
     {

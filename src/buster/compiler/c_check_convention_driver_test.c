@@ -261,7 +261,7 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
     unlink(linked);
 }
 
-static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* fixture, bool tier1, bool clang_interop)
+static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* fixture, bool strict, bool clang_interop)
 {
     char source[PATH_MAX];
     if (!check_test_fixture_path(source, sizeof(source), fixture))
@@ -270,7 +270,7 @@ static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang
         return;
     }
     static const char* const names[] = { "Clang", "Buster vector", "Buster scalar", "Buster Tier 1 vector", "Buster Tier 1 scalar" };
-    const uint32_t compiler_count = tier1 ? BUSTER_ARRAY_LENGTH(names) : 3;
+    const uint32_t compiler_count = BUSTER_ARRAY_LENGTH(names);
     char objects[2][BUSTER_ARRAY_LENGTH(names)][512];
     char program[512];
     snprintf(program, sizeof(program), "%s/swift-abi", directory);
@@ -289,7 +289,7 @@ static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang
         for (uint32_t compiler = 1; compiler < compiler_count; compiler += 1)
         {
             snprintf(objects[role][compiler], sizeof(objects[role][compiler]), "%s/swift-abi-%u-%u.o", directory, role, compiler);
-            char* arguments[] = { (char*)executable, "-std=gnu23", "-Wall", "-c", source, "-o", objects[role][compiler], NULL, NULL, NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu23", "-Wall", "-c", source, "-o", objects[role][compiler], NULL, NULL, NULL, NULL, NULL, NULL };
             uint32_t option = 7;
             if (role == 0)
             {
@@ -298,6 +298,11 @@ static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang
             if (compiler >= 3)
             {
                 arguments[option++] = "--tier1";
+                if (strict)
+                {
+                    arguments[option++] = "--tier1-strict";
+                    arguments[option++] = "--verify";
+                }
             }
             if (compiler % 2 == 0)
             {
@@ -351,7 +356,7 @@ static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang
 
 static void check_test_driver_swift_abi(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* fixture)
 {
-    check_test_driver_swift_abi_paths(test, clang, executable, directory, fixture, true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, fixture, false, true);
 }
 
 // Cross-link the same fixtures in both directions. Keep the ordinary System V control alongside Intel OpenCL's
@@ -467,9 +472,9 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     char path[512];
     char object[512];
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-frame-record.c");
-    check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-record.c");
-    check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-indirect.c");
-    check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-components.c");
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-record.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-indirect.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-components.c", true, true);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-wide.c", true, true);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-half.c", true, true);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-sparse.c", true, true);
@@ -483,7 +488,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-async.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-tail.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-tail-result.c");
-    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-error.c", false, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-error.c", true, true);
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(conventions); c += 1)
     {
         // The definition, a direct call and a call through a pointer, each a unit of its own.

@@ -222,9 +222,6 @@ typedef enum TapeSugarKind
     TAPE_SUGAR_ENUM            // target: its TapeDwarfEnum
 } TapeSugarKind;
 
-#define BUSTER_TAPE_QUALIFIER_CONST 1u
-#define BUSTER_TAPE_QUALIFIER_VOLATILE 2u
-#define BUSTER_TAPE_QUALIFIER_RESTRICT 4u
 
 typedef struct TapeSugar TapeSugar;
 struct TapeSugar
@@ -843,6 +840,32 @@ static inline uint32_t tape_dwarf_pointer(TapeCC* cc, uint32_t dtype)
     return result;
 }
 
+// Keep the small DIE-state rows. Qualifiers other than the base's const use the existing DWARF sugar entries.
+static __attribute__((noinline)) uint32_t tape_dwarf_qualified_handle(TapeCC* cc, uint32_t type)
+{
+    uint32_t dtype = type & ~BUSTER_TAPE_TYPE_DECORATION;
+    const uint32_t depth = type & BUSTER_TAPE_TYPE_DEPTH;
+    for (uint32_t i = 0; i <= depth; i += 1)
+    {
+        const uint32_t qualifiers = tape_cc_own_qualifiers((type & ~BUSTER_TAPE_TYPE_DEPTH) | i);
+        if (i != 0)
+        {
+            dtype = tape_dwarf_pointer(cc, dtype);
+        }
+        if (qualifiers != 0)
+        {
+            dtype = tape_dwarf_qualified(cc, dtype, qualifiers);
+        }
+    }
+    return dtype;
+}
+
+static inline uint32_t tape_dwarf_handle_dtype(TapeCC* cc, uint32_t dtype)
+{
+    const uint32_t qualifiers = BUSTER_TAPE_TYPE_QUALIFIERS & ~BUSTER_TAPE_TYPE_CONST;
+    return __builtin_expect((dtype & qualifiers) != 0 && (dtype & BUSTER_TAPE_DTYPE_SUGAR) == 0, 0) ? tape_dwarf_qualified_handle(cc, dtype) : dtype;
+}
+
 // What a parameter declared as an array or a function is: a pointer to the element or to the function. `adjusted` is
 // the handle its reader made of it. A typedef's name for such a type is not kept: the parameter is a pointer, as the
 // handle says.
@@ -926,17 +949,11 @@ static inline void tape_dwarf_enumerator_used(TapeCC* cc, uint32_t ident)
     }
 }
 
-// The specifiers' dtype, once their handle is known: what a typedef's name or an enum gave (`sugar`), or the handle,
-// with the qualifiers the handle doesn't hold.
+// The specifiers' dtype, once their handle is known: what a typedef's name or an enum gave (`sugar`), or the handle.
 static inline uint32_t tape_dwarf_spec(TapeCC* cc, uint32_t type, uint32_t sugar, uint32_t qualifiers)
 {
     TapeDwarf* const dw = cc->dwarf;
-    uint32_t dtype = sugar != 0 ? sugar : type;
-    if (__builtin_expect(qualifiers != 0, 0))
-    {
-        // (The handle has a base type's const already.)
-        dtype = tape_dwarf_qualified(cc, sugar != 0 ? sugar : (type & ~BUSTER_TAPE_TYPE_CONST) | ((type & BUSTER_TAPE_TYPE_DEPTH) != 0 ? type & BUSTER_TAPE_TYPE_CONST : 0u), qualifiers);
-    }
+    const uint32_t dtype = sugar != 0 ? tape_dwarf_qualified(cc, sugar, qualifiers) : tape_dwarf_handle_dtype(cc, type);
     dw->spec_type = type;
     dw->spec_dtype = dtype;
     return dtype;
@@ -1088,7 +1105,7 @@ static uint32_t tape_dwarf_named_count(const TapeCC* cc, uint32_t dtype)
     return count;
 }
 
-static uint32_t tape_dwarf_named(const TapeCC* cc, uint32_t dtype, uint32_t index)
+static uint32_t tape_dwarf_named(TapeCC* cc, uint32_t dtype, uint32_t index)
 {
     const TapeDwarf* const dw = cc->dwarf;
     uint32_t named = BUSTER_TAPE_T_VOID;
@@ -1131,13 +1148,14 @@ static uint32_t tape_dwarf_named(const TapeCC* cc, uint32_t dtype, uint32_t inde
                 break;
         }
     }
-    return named;
+    return tape_dwarf_handle_dtype(cc, named);
 }
 
 // A reference to `dtype`'s entry, at `p` in the types: its offset, or, for a record not written yet, a link of the
 // chain that waits for it.
 static uint8_t* tape_dwarf_reference(TapeCC* cc, uint8_t* p, uint32_t dtype)
 {
+    dtype = tape_dwarf_handle_dtype(cc, dtype);
     TapeDwarf* const dw = cc->dwarf;
     uint32_t* const die = tape_dwarf_die(dw, dtype);
     uint32_t value = *die;
@@ -1636,6 +1654,7 @@ static __attribute__((noinline)) uint32_t tape_dwarf_type_new(TapeCC* cc, uint32
 // The offset of `dtype`'s entry in the unit, written now where nothing named it before; 0 for void.
 static inline uint32_t tape_dwarf_type(TapeCC* cc, uint32_t dtype)
 {
+    dtype = tape_dwarf_handle_dtype(cc, dtype);
     uint32_t offset = 0;
     if (dtype != BUSTER_TAPE_T_VOID)
     {
