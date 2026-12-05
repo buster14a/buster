@@ -3403,8 +3403,7 @@ built before its parse) and the checker unit's asm matcher's index (#2532,
 `check_asm_index_initialize`, 549 KB, which each unit with asm statements
 made), with their initialized flags, all in a section of their own
 (`buster_baked`, `baked.h`), 6.6 MB of the file (`test-baked-tables` prints
-its size). A compile's process starts with them built, at their fixed
-addresses, and reads the pages it touches from the page cache, shared with
+its size). A compile's process starts with them built and reads the pages it touches from the page cache, shared with
 every other process.
 
 - **Why baked, not a snapshot.** A snapshot in the cache directory, as the C
@@ -3428,10 +3427,13 @@ every other process.
   `bake-tables` recomputes it over the baked bytes, with the note's descriptor
   zeroed. The ID stays stable for a given build and never names bytes other
   than the file's.
-- **Where it isn't.** PIEs (the sanitizers' builds, whose tables would hold
-  their load address if any had a pointer), executables linked without
-  the build's post-link step and builds with `BUSTER_BAKE=0` build the tables when they run, as
-  before. So do the benchmarks' units.
+- **Position-independent builds.** A TSan or MSan PIE stores catalogue row
+  numbers for the assembler's mnemonics. The formatter reads each name from its
+  form description. Before publication, a fresh instrumented process at a
+  different address verifies the mapped bytes, regenerates the tables and checks
+  the build ID. If the host repeats the mapping, the build keeps its cold PIE.
+  Fuzzing builds, benchmark units, links without this step and
+  `BUSTER_BAKE=0` initialize the tables at startup.
 
 Objects are the same bytes, baked or built: `hello.c` and c-testsuite's 220
 programs, each compiled with `-c` by both builds and compared. On a 2.1 GHz
