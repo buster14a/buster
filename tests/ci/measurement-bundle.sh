@@ -351,6 +351,57 @@ printf 'changed compiler\n' > "$work/runtime/compiler"
 reject 'changed installed executable' bash "$root/tools/ci/zen5-bundle.sh" verify-runtime "$work/runtime" "$runtime_digest"
 sha256sum "$work/runtime/compiler" > "$work/runtime/runtime.sha256"
 reject 'replacement runtime manifest' bash "$root/tools/ci/zen5-bundle.sh" verify-runtime "$work/runtime" "$runtime_digest"
+
+# Benchpress starts with a shallow head. A comparison commit fetched by SHA
+# may exist only at FETCH_HEAD, so its runtime worktree must use that object
+# store directly. Stop at capability admission before any fixture can execute.
+(
+    work="$work/shallow-regression"
+    bundle="$work/stage/bundle"
+    mkdir "$work"
+    fixture "$base" checker
+    git init --quiet "$work/upstream"
+    cp -a -- "$bundle/base/src" "$work/upstream/"
+    git -C "$work/upstream" add src
+    git -C "$work/upstream" -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m base
+    base=$(git -C "$work/upstream" rev-parse HEAD)
+    printf 'head resource\n' >> "$work/upstream/src/buster/include/stddef.h"
+    git -C "$work/upstream" -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -am head
+    head=$(git -C "$work/upstream" rev-parse HEAD)
+    git clone --quiet --depth=1 "file://$work/upstream" "$work/shallow"
+    ! git -C "$work/shallow" cat-file -e "$base^{commit}" 2>/dev/null || fail 'comparison present before the fixture fetch'
+    identity "$base" checker
+    sed -i "s/^head_tree.*/head_tree\t$(git -C "$work/upstream" rev-parse "$head^{tree}")/;s/^base_tree.*/base_tree\t$(git -C "$work/upstream" rev-parse "$base^{tree}")/" "$work/expected.tsv"
+    mkdir -p "$bundle/inputs/raddebugger/src/raddbg" "$bundle/harness/program-quality/docs/measurements/generated-programs-2039-2026-12-02"
+    touch "$bundle/inputs/raddebugger/src/raddbg/raddbg_main.c" "$bundle/harness/program-quality/docs/measurements/generated-programs-2039-2026-12-02/capture.c"
+    printf '%s\n' "$head" > "$bundle/inputs/raddebugger.REVISION"
+    printf 'hosted_preparation_seconds\t1\n' > "$bundle/records/preparation.tsv"
+    export GITHUB_SHA=$head BUSTER_BUNDLE_BASE=$base GITHUB_OUTPUT="$work/shallow-output"
+    bash "$root/tools/ci/zen5-bundle.sh" pack "$bundle" "$work/expected.tsv" "$work/shallow-product"
+    archive=$(sed -n 's/^digest=//p' "$GITHUB_OUTPUT")
+    identity_sha=$(sed -n 's/^identity_digest=//p' "$GITHUB_OUTPUT")
+    mkdir "$work/capability-stop"
+    export REAL_CC=$(command -v cc)
+    cat > "$work/capability-stop/cc" <<'CC'
+#!/usr/bin/env bash
+set -euo pipefail
+for argument; do
+    if [[ "$argument" == */zen5-capabilities.c ]]; then
+        printf '#!/bin/sh\nexit 73\n' > "${@: -1}"
+        chmod 755 "${@: -1}"
+        exit 0
+    fi
+done
+exec "$REAL_CC" "$@"
+CC
+    chmod 755 "$work/capability-stop/cc"
+    status=0
+    PATH="$work/capability-stop:$PATH" bash "$root/tools/ci/zen5-bundle.sh" install-runtime "$work/shallow-product" \
+        "$archive" "$identity_sha" "$work/shallow-installed" "$work/shallow" "$work/shallow-runtime" || status=$?
+    test "$status" -eq 73 && test "$(git -C "$work/shallow-runtime/base" rev-parse HEAD)" = "$base" || fail 'shallow comparison did not reach admission'
+    test ! -e "$FIXTURE_EXECUTION" && test ! -e "$work/shallow-runtime/runtime.sha256" || fail 'failed activation executed or published a runtime'
+)
+pass
 # The GitHub ZIP transport must assemble multiple ranges in byte order and
 # publish only the two expected entries, without extracting names from the ZIP.
 mkdir "$work/transport-bin" "$work/transport-source"

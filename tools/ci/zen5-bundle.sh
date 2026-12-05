@@ -479,7 +479,7 @@ activate_verified()
         git -C "$head_root" cat-file -e "$base^{commit}" 2>/dev/null ||
             run git -C "$head_root" fetch --no-tags --no-recurse-submodules --depth=1 origin "$base"
         # Only the Git metadata is needed here. The verified producer supplies the base's source and headers.
-        run git clone --quiet --shared --no-checkout --template= "$head_root" "$builds/base"
+        run git -C "$head_root" worktree add --quiet --detach --no-checkout "$builds/base" "$base"
         cp -a -- "$bundle/base/." "$builds/base/"
         git -C "$builds/base" reset --quiet --mixed "$base"
         [ "$(git -C "$builds/base" rev-parse HEAD 'HEAD^{tree}')" = "$base"$'\n'"$(field "$bundle/identity.tsv" base_tree)" ] ||
@@ -527,6 +527,7 @@ ORACLE
         cp -a -- "$bundle/inputs/$path" "$head_root/build/$path"
     done
     printf 'activation_seconds\t%s\nbaking_and_table_checks_seconds\t%s\n' "$((SECONDS-started))" "$baking_seconds" > "$builds/evidence/activation.tsv"
+    cat -- "$bundle/records/preparation.tsv" "$bundle.verification.tsv" "$builds/evidence/activation.tsv"
     # Bind the derived binaries and runtime resources, including the independent archive and identity receipts.
     {
         find "$builds" -name .git -prune -o -type f -print0
