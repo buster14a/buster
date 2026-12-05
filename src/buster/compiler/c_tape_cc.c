@@ -3182,22 +3182,7 @@ static bool tape_cc_declaration(TapeCC* cc)
     const bool local = cc->scope_depth != 0;
     if (tape_cc_peek(cc, 0) == TAPE_KW_STATIC_ASSERT)
     {
-        cc->pos += 1;
-        tape_cc_expect(cc, TAPE_LPAREN, "expected ( after _Static_assert");
-        if (tape_cc_constant_int(cc) == 0)
-        {
-            tape_cc_bail(cc, "a static assertion that fails");
-        }
-        if (tape_cc_accept(cc, TAPE_COMMA))
-        {
-            while (tape_cc_peek(cc, 0) == TAPE_STRING)
-            {
-                tape_cc_unevaluated_string(cc);
-                cc->pos += 1;
-            }
-        }
-        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after _Static_assert");
-        tape_cc_expect(cc, TAPE_SEMI, "expected ; after _Static_assert");
+        tape_cc_static_assertion(cc);
         return true;
     }
     if (!tape_cc_specifiers_single(cc, &spec) && !tape_cc_specifiers(cc, &spec))

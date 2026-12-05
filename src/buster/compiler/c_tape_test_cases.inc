@@ -76,14 +76,20 @@
           "}\n",
     },
     {
-        .name = "strings clang reads unevaluated with simple escapes, a UCN and a stringizing's, beside evaluated ones with numeric escapes and a u8 prefix",
+        .name = "strings clang reads unevaluated with simple escapes, a UCN and a stringizing's, among a record's members too, beside evaluated ones with numeric escapes, \\e and a u8 prefix",
         .argument = 5,
-        .expected = INT64_C(80106),
+        .expected = INT64_C(80149),
         .source =
           "#define S(x) #x\n"
           "_Static_assert(sizeof(\"\\x61\") == 2, \"simple \\\"escapes\\\" \\\\ \\n \\? \\a and \\u00e9 \" S(stringized \"\\x61\"));\n"
           "static long v __attribute__((aligned(sizeof(\"\\x61\\x62\\x63\\x64\\x65\\x66\\x67\\x68\\x69\\x6a\\x6b\\x6c\\x6d\\x6e\\x6f\")))) = 3;\n"
           "long old(long x) __attribute__((deprecated(\"an old \\\"one\\\"\\t\")));\n"
+          "struct with_assertion\n"
+          "{\n"
+          "    _Static_assert(sizeof(\"\\e\") == 2, \"among \\\"members\\\"\");\n"
+          "    char c;\n"
+          "    long l;\n"
+          "};\n"
           "__attribute__((visibility(\"hidden\"))) long helper(long x);\n"
           "long helper(long x)\n"
           "{\n"
@@ -92,7 +98,7 @@
           "long run(long x)\n"
           "{\n"
           "    _Static_assert(1, \"in a function\" \" \" \"too\");\n"
-          "    return helper(x) + v + (long)((unsigned long)&v % 16u) * 1000 + (long)__alignof__(x + 1) * 10000;\n"
+          "    return helper(x) + v + (long)((unsigned long)&v % 16u) * 1000 + (long)__alignof__(x + 1) * 10000 + (long)sizeof(struct with_assertion) + \"\\e\"[0];\n"
           "}\n",
     },
     {

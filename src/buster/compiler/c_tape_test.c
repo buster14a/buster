@@ -1485,47 +1485,72 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a hex escape in a static assertion's message (clang's error)",
         .source = "_Static_assert(1, \"\\x61\");\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
     },
     {
         .name = "an octal escape a macro joins to a static assertion's message, in a function (clang's error)",
         .source = "#define MESSAGE \"\\141\"\nlong run(long x)\n{\n    _Static_assert(1, \"first \" MESSAGE);\n    return x;\n}\n",
-        .reason = "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
     },
     {
         .name = "a numeric escape a stringizing makes of a stray backslash, in a static assertion's message (clang's error)",
         .source = "#define S(x) #x\n_Static_assert(1, S(\\x61));\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "a hex escape in a static assertion's message among a record's members (clang's error)",
+        .source = "struct S\n{\n    _Static_assert(1, \"\\x61\");\n    long l;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    return s.l;\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "GNU's \\e in a static assertion's message (clang's error)",
+        .source = "_Static_assert(sizeof(\"\\e\") == 2, \"escape \\e\");\nlong run(long x)\n{\n    return x + \"\\E\"[0];\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "__extension__ before a static assertion among a record's members (clang's error)",
+        .source = "struct S\n{\n    __extension__ _Static_assert(1, \"x\");\n    long l;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    return s.l;\n}\n",
+        .reason = "expected a member declaration",
+    },
+    {
+        .name = "an empty attribute before a `;` among a record's members (clang's error)",
+        .source = "struct S\n{\n    long l;\n    __attribute__(()) ;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    return s.l;\n}\n",
+        .reason = "expected a member declaration",
+    },
+    {
+        .name = "a static assertion that fails among a record's members (clang's error)",
+        .source = "struct S\n{\n    char c;\n    _Static_assert(sizeof(long) == 4, \"long\");\n    long l;\n};\nlong run(long x)\n{\n    struct S s = { 1, x };\n    return s.l + s.c;\n}\n",
+        .reason = "a static assertion that fails",
     },
     {
         .name = "a \\0 in a deprecated attribute's message (clang's error)",
         .source = "long old(long x) __attribute__((deprecated(\"\\0\")));\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
     },
     {
         .name = "a section's name spelled with a hex escape (clang's error)",
         .source = "static const long t[2] __attribute__((section(\"\\x2erodata\"))) = { 1, 2 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
-        .reason = "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
     },
     {
         .name = "a visibility spelled with a hex escape (clang's error)",
         .source = "long helper(long x) __attribute__((visibility(\"\\x68idden\")));\nlong helper(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return helper(x);\n}\n",
-        .reason = "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
     },
     {
         .name = "an alias's name spelled with a hex escape (clang's error)",
         .source = "long impl(long x)\n{\n    return x + 1;\n}\nlong other(long x) __attribute__((alias(\"\\x69mpl\")));\nlong run(long x)\n{\n    return impl(x);\n}\n",
-        .reason = "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
     },
     {
         .name = "an octal escape in a u8 static assertion's message, under -w (clang's error)",
         .source = "_Static_assert(1, u8\"\\101\");\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
     },
     {
         .name = "a hex escape in a wide static assertion's message, under -w (clang's error)",
         .source = "_Static_assert(1, L\"\\x61\");\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
     },
     {
         .name = "__alignof__ of an object _Alignas aligned past its type (clang reads its declaration)",

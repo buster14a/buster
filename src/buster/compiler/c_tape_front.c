@@ -1026,6 +1026,13 @@ static uint32_t front_string_add(TapeFront* F, const uint8_t* bytes, uint32_t le
     return index;
 }
 
+// Whether an escape whose backslash `c` follows is one clang refuses in a string it reads unevaluated (#3820): a numeric
+// one (\x, octal) or GNU's \e (BUSTER_TAPE_STRING_NUMERIC).
+static inline uint8_t front_escape_unevaluated_refused(uint8_t c)
+{
+    return (uint8_t)(c == 'x' || (uint8_t)(c - '0') < 8u || (c | 0x20u) == 'e');
+}
+
 // One escape sequence at `*cursor` (after its backslash), which it moves past: the value, or -1 for one the front
 // doesn't take (clang warns of it or refuses it, or it needs a wide character).
 static int32_t front_escape(const uint8_t** cursor, const uint8_t* end)
@@ -1325,7 +1332,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                 else
                 {
                     bool unit = false;
-                    string_flags |= (uint8_t)(*body == '\\' && (body[1] == 'x' || (uint8_t)(body[1] - '0') < 8u));
+                    string_flags |= (uint8_t)(*body == '\\' && front_escape_unevaluated_refused(body[1]));
                     const int64_t value = front_wide_character(&body, close, &unit);
                     decoded = value >= 0 && (width == 4u || value <= 0xffff || (!unit && value <= 0x10ffff));
                     if (decoded && width == 2u && value > 0xffff)
@@ -1450,7 +1457,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                 else if (*body == '\\')
                 {
                     body += 1;
-                    string_flags |= (uint8_t)(*body == 'x' || (uint8_t)(*body - '0') < 8u);
+                    string_flags |= front_escape_unevaluated_refused(*body);
                     const int32_t value = front_escape(&body, close);
                     decoded = value >= 0;
                     out[length] = (uint8_t)value;
@@ -4206,7 +4213,7 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
             {
                 body += 1;
                 // (A stray backslash spelled as it stood can make one: #define S(x) #x, S(\x61).)
-                numeric |= (uint8_t)(*body == 'x' || (uint8_t)(*body - '0') < 8u);
+                numeric |= front_escape_unevaluated_refused(*body);
                 const int32_t value = body < close ? front_escape(&body, close) : -1;
                 ok = value >= 0;
                 out[length] = (uint8_t)value;

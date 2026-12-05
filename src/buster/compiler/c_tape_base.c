@@ -902,8 +902,8 @@ struct TapeString
 };
 
 // What clang's unevaluated strings (a _Static_assert's message, an attribute's string argument) refuse or warn of in a
-// literal (#3820): a numeric escape (\x or octal, its error; \e and other escapes the front doesn't take leave anyway),
-// and a u8 prefix (-Winvalid-unevaluated-string, as `prefix` is for the others).
+// literal (#3820): a numeric escape (\x or octal) or GNU's \e, its error (other escapes the front doesn't take leave
+// anyway), and a u8 prefix (-Winvalid-unevaluated-string, as `prefix` is for the others).
 #define BUSTER_TAPE_STRING_NUMERIC 1u
 #define BUSTER_TAPE_STRING_U8 2u
 

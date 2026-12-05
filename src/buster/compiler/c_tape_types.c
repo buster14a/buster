@@ -158,7 +158,7 @@ static __attribute__((noinline, cold)) void tape_cc_unevaluated_string_check(Tap
 {
     if ((string->flags & BUSTER_TAPE_STRING_NUMERIC) != 0)
     {
-        tape_cc_bail(cc, "a numeric escape in a string that isn't evaluated (a static assertion's message, an attribute's argument)");
+        tape_cc_bail(cc, "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)");
     }
     else
     {
@@ -980,6 +980,7 @@ static const TapeModeName tape_mode_names[] = {
 #define BUSTER_TAPE_MODE_NAMES ((uint32_t)(sizeof(tape_mode_names) / sizeof(tape_mode_names[0])))
 _Static_assert(BUSTER_TAPE_ATTRIBUTE_NAMES * 2u <= 128u, "TapeCC.attribute_ids holds both spellings of each");
 
+static int64_t tape_cc_constant_int(TapeCC* cc);
 static int64_t tape_cc_const_int_value(TapeCC* cc);
 static uint32_t tape_cc_simple_type_name(TapeCC* cc);
 static inline bool tape_cc_starts_type_at(TapeCC* cc, uint32_t ahead);
@@ -2922,6 +2923,28 @@ struct TapeDeclarator
 };
 
 // A qualifier keyword's bit for the star it follows (three bits a star: ten stars fit a word).
+// `_Static_assert ( constant-expression [, string-literal...] ) ;` at the current token: at file scope, in a block or
+// among a record's members. One that fails is clang's error; its message is an unevaluated string.
+static __attribute__((noinline)) void tape_cc_static_assertion(TapeCC* cc)
+{
+    cc->pos += 1;
+    tape_cc_expect(cc, TAPE_LPAREN, "expected ( after _Static_assert");
+    if (tape_cc_constant_int(cc) == 0)
+    {
+        tape_cc_bail(cc, "a static assertion that fails");
+    }
+    if (tape_cc_accept(cc, TAPE_COMMA))
+    {
+        while (tape_cc_peek(cc, 0) == TAPE_STRING)
+        {
+            tape_cc_unevaluated_string(cc);
+            cc->pos += 1;
+        }
+    }
+    tape_cc_expect(cc, TAPE_RPAREN, "expected ) after _Static_assert");
+    tape_cc_expect(cc, TAPE_SEMI, "expected ; after _Static_assert");
+}
+
 static inline uint32_t tape_cc_star_qualifier(uint32_t kind, uint32_t stars)
 {
     const uint32_t bit = kind == TAPE_KW_CONST ? BUSTER_TAPE_QUALIFIER_CONST : kind == TAPE_KW_VOLATILE ? BUSTER_TAPE_QUALIFIER_VOLATILE : kind == TAPE_KW_RESTRICT ? BUSTER_TAPE_QUALIFIER_RESTRICT : 0u;
@@ -4436,6 +4459,8 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     f->outer = spec;
                     depth += 1;
                     memset(&spec, 0, sizeof(spec));
+                    // (Nothing taken yet for the body's first member, as after each member's `;`.)
+                    any = false;
                 }
             }
             else if (tag == 0)
@@ -4528,10 +4553,16 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 any = true;
                 depth -= 1;
             }
-            else if (tape_cc_peek(cc, 0) == TAPE_SEMI && spec.bits == 0 && spec.flags == 0 && spec.storage == 0)
+            else if (tape_cc_peek(cc, 0) == TAPE_SEMI && !any)
             {
                 // A `;` alone among the members: GNU C's empty member declaration, which clang takes quietly (#3820).
+                // (After __extension__ or an attribute it's clang's error, as a static assertion there is.)
                 cc->pos += 1;
+            }
+            else if (tape_cc_peek(cc, 0) == TAPE_KW_STATIC_ASSERT && !any)
+            {
+                // A static assertion among the members (C11's member declaration, #3820).
+                tape_cc_static_assertion(cc);
             }
             else if (!any || (spec.bits == 0 && spec.flags == 0 && spec.storage == 0))
             {
