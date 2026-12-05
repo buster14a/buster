@@ -21,14 +21,27 @@ requirements. [Command index](README.md).
   `./build/compiler test-snapshot` runs them) and `snapshot_benchmark.c`
   provides `benchmark-snapshot`.
 
-Format 9 keeps each piece's 24 binding columns, names and atom bytes in one
-contiguous packet, with the crt objects first and the archive members in
-their existing order. The directory bounds every packet and its record
-ranges before any packet is read. Binding checks the packet's hash, then
-constructs one `RuntimePieceView` for the join; its columns retain the
-runtime's global ids. Whole 512-byte strides of the hash use eight AES
-accumulators, with bounded masked loads for the tail. The full columns that
-binding never reads remain outside the packets and their hashes.
+Format 10 stores each piece's 24 binding columns, names and atom bytes in a
+contiguous packet. CRT objects come first. A static snapshot places the
+archive members reachable from startup together, followed by the other
+members. Archive IDs and binding order stay in their original order. The
+directory bounds both physical runs and each piece's record ranges before a
+packet is read. When the runtime cannot use that layout, it keeps the original
+order. The compiler rebuilds snapshots with an earlier format on first use.
+
+A static snapshot also stores partial bindings for groups of startup members.
+These refer back to the original names and atom bytes. A borrowed binding
+checks the selected members, the original and partial packet hashes, available
+room, and preceding strong definitions before using a partial binding. A group
+that needs different archive or COMDAT decisions follows the ordinary member
+path. Directory and packet corruption, stale probes and retry use the same
+snapshot recovery path as a single piece.
+
+For a single application unit the writer also records which runtime relocation
+targets require a TLS or ordinary symbol. The driver checks the final global
+bindings before it reuses the validation of a runtime range. It checks every
+application relocation and uses the full validator when a target's class or
+binding requires it. [Native fresh-process and warm-link measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/static-link-startup-2546-2026-12-05)
 
 ## Snapshot tests
 
