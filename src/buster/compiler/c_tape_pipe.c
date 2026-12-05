@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The tape path's pipe (#3743): the front on a thread of its own, a few windows ahead of the generator, for a compile
-// that may run on two hardware threads (a core's two, or two cores'). Asked for (CDirectRequest.tape_pipe); a compile
+// that may run on two hardware threads (a core's two, or two cores'). Asked for (CTapeRequest.tape_pipe); a compile
 // that isn't asked, or may run on one CPU alone, has no pipe and is the one-thread path as it was.
 //
 // The front's thread fills windows of final tokens, each from its first token (it keeps none), into a ring of
@@ -24,7 +24,7 @@
 //     a piped compile too), and asks for a name's text through TapeIdents.name_of, which no growth moves.
 //   - A buffer: the front's until it publishes the window in it, the generator's (its headroom too) until
 //     tape_pipe_refill gives it back, which it does only after it has copied what it keeps.
-//   - The driver's feature query (CDirectRequest.feature_query), which both threads may call: it reads the command's
+//   - The driver's feature query (CTapeRequest.feature_query), which both threads may call: it reads the command's
 //     options and static tables alone.
 // The generator joins the front's thread when it takes the unit's last window, so everything after the unit's end
 // (deferred bodies, debug information, the object) runs with the front's state at rest, as on one thread.
@@ -59,7 +59,7 @@ static const uint32_t tape_pipe_scratch_forced = 0;
 #else
 static uint32_t tape_pipe_scratch_forced;
 #endif
-// The ways the generator takes a window, counted for CDirectRequest.out_pipe_windows: in place, behind the tokens it
+// The ways the generator takes a window, counted for CTapeRequest.out_pipe_windows: in place, behind the tokens it
 // kept in the room before the window, copied behind them into the scratch arrays; and the windows among them that
 // the front had grown out of their buffers.
 #define BUSTER_TAPE_PIPE_IN_PLACE 0u

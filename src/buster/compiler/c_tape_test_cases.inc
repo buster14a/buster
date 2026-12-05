@@ -1,4 +1,328 @@
     {
+        .name = "warnings' checks under -w: strings added to, assignments and parentheses as conditions, a dangling else, addresses compared with null; a weak extern declaration in a body",
+        .argument = 5,
+        .expected = INT64_C(123),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    extern long w __attribute__((weak));\n"
+          "    const char* s = \"abcdef\" + 2;\n"
+          "    long y = 0;\n"
+          "    long r = s[1];\n"
+          "    long a[2] = { 1, 2 };\n"
+          "    long n = 3;\n"
+          "    if (y = x - 4)\n"
+          "        r += 1;\n"
+          "    while (n = n - 1)\n"
+          "        r += 2;\n"
+          "    do\n"
+          "        r += 3;\n"
+          "    while ((n == 7));\n"
+          "    for (long i = 0; (i == 0); i += 1)\n"
+          "        r += 4;\n"
+          "    if (x > 1)\n"
+          "        if (x > 2)\n"
+          "            r += 10;\n"
+          "        else\n"
+          "            r += 20;\n"
+          "    r += &y == 0;\n"
+          "    r += a == 0;\n"
+          "    return r + y;\n"
+          "}\n",
+    },
+    {
+        .name = "pointers const themselves written through, a const record's pointer member's pointee, records with const fields initialized and copied, a pointer const itself's address cast",
+        .argument = 5,
+        .expected = INT64_C(2707819070),
+        .source =
+          "struct S { long* p; long n; };\n"
+          "struct M { const long m; };\n"
+          "union V { struct M s; long i; };\n"
+          "struct A { const long a[2]; };\n"
+          "typedef long* LP;\n"
+          "typedef long* const CLP;\n"
+          "static long fill(long a[const 2], long* const out)\n"
+          "{\n"
+          "    a[0] = 7;\n"
+          "    a[1] = a[0] + 1;\n"
+          "    *out = a[1];\n"
+          "    return a[0];\n"
+          "}\n"
+          "static long through(const struct S* s)\n"
+          "{\n"
+          "    s->p[0] += s->n;\n"
+          "    return s->p[0];\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long cell = x;\n"
+          "    long* const p = &cell;\n"
+          "    *p += 1;\n"
+          "    const LP q = p;\n"
+          "    *q *= 2;\n"
+          "    CLP r = q;\n"
+          "    r[0] -= 3;\n"
+          "    long a[2] = { 0, 0 };\n"
+          "    long out = 0;\n"
+          "    long r1 = fill(a, &out);\n"
+          "    struct S s = { &cell, 10 };\n"
+          "    long r2 = through(&s);\n"
+          "    struct M m = { x * 3 };\n"
+          "    union V v = { { x * 5 } };\n"
+          "    struct A ar = { { x, x + 1 } };\n"
+          "    struct M copy = m;\n"
+          "    long via = **(long* const*)&p + (long)sizeof &p;\n"
+          "    return r1 * 1000000 + out * 100000 + r2 * 1000 + copy.m + v.i + ar.a[0] * ar.a[1] + via * 100000000;\n"
+          "}\n",
+    },
+    {
+        .name = "strings clang reads unevaluated with simple escapes, a UCN and a stringizing's, among a record's members too, beside evaluated ones with numeric escapes, \\e and a u8 prefix",
+        .argument = 5,
+        .expected = INT64_C(80149),
+        .source =
+          "#define S(x) #x\n"
+          "_Static_assert(sizeof(\"\\x61\") == 2, \"simple \\\"escapes\\\" \\\\ \\n \\? \\a and \\u00e9 \" S(stringized \"\\x61\"));\n"
+          "static long v __attribute__((aligned(sizeof(\"\\x61\\x62\\x63\\x64\\x65\\x66\\x67\\x68\\x69\\x6a\\x6b\\x6c\\x6d\\x6e\\x6f\")))) = 3;\n"
+          "long old(long x) __attribute__((deprecated(\"an old \\\"one\\\"\\t\")));\n"
+          "struct with_assertion\n"
+          "{\n"
+          "    _Static_assert(sizeof(\"\\e\") == 2, \"among \\\"members\\\"\");\n"
+          "    char c;\n"
+          "    long l;\n"
+          "};\n"
+          "__attribute__((visibility(\"hidden\"))) long helper(long x);\n"
+          "long helper(long x)\n"
+          "{\n"
+          "    return x * 7 + (long)sizeof(u8\"\\101\") + \"\\x41\\102\"[1];\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    _Static_assert(1, \"in a function\" \" \" \"too\");\n"
+          "    return helper(x) + v + (long)((unsigned long)&v % 16u) * 1000 + (long)__alignof__(x + 1) * 10000 + (long)sizeof(struct with_assertion) + \"\\e\"[0];\n"
+          "}\n",
+    },
+    {
+        .name = "universal character names clang passes in a skipped group: a letter's, in literals and comments, past U+10FFFF, with too few digits",
+        .argument = 5,
+        .expected = INT64_C(17),
+        .source =
+          "#if 0\n"
+          "\\u00e9 \"\\u0041\" '\\u0041' x\\U00110000 \\u00\n"
+          "/* \\u0041 */\n"
+          "// \\u0041\n"
+          "\"a\\\" \\u0041\"\n"
+          "#else\n"
+          "const long k = 3;\n"
+          "#endif\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x * k + x / 2;\n"
+          "}\n",
+    },
+    {
+        .name = "divisions by objects clang doesn't fold to zero, with warnings: const nonzero ones, run-time initializers, a parameter, a weak one, a tentative one, ones that aren't const",
+        .argument = 5,
+        .expected = INT64_C(360378),
+        .source =
+          "const long k = 3;\n"
+          "static const int ka[2] = { 0, 4 };\n"
+          "const int ek = 6;\n"
+          "struct P\n"
+          "{\n"
+          "    long a;\n"
+          "    int m;\n"
+          "};\n"
+          "static const struct P kp = { 0, 7 };\n"
+          "__attribute__((weak)) const int wk = 0;\n"
+          "const int tk;\n"
+          "static long data[2] = { 9, 0 };\n"
+          "long divide(const long d)\n"
+          "{\n"
+          "    return 840 / d;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    const long n = x + 1;\n"
+          "    const long z = 0;\n"
+          "    const int la[2] = { 0, (int)x };\n"
+          "    const struct P lp = { 0, (int)x + 2 };\n"
+          "    long nz = 0;\n"
+          "    long r = 1000000 / k + 100000 / ka[1] + 10000 / ek + 1000 / kp.m + 100 / n + z + 70 / la[1] + 7 / lp.m + divide(x) + 1000000 * (ka[0] + lp.a);\n"
+          "    if (x > 100)\n"
+          "    {\n"
+          "        r += x / wk + x / tk;\n"
+          "    }\n"
+          "    data[1] = x;\n"
+          "    nz = x - 1;\n"
+          "    return r + 90 / data[1] + 80 / nz;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "floating values compared for equality with constants clang doesn't question, with warnings",
+        .argument = 5,
+        .expected = INT64_C(35),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    float f = (float)x;\n"
+          "    double d = (double)x;\n"
+          "    int i = (int)x;\n"
+          "    long r = ((double)f) == 0.5;\n"
+          "    r += (double)f != 0.25;\n"
+          "    r += (long double)d == 0.5L;\n"
+          "    r += d != 0.5L;\n"
+          "    r += (double)(f + 1.0f) != 2.0;\n"
+          "    r += (double)d == 0.1;\n"
+          "    r += (double)f + 0.0 == 0.1;\n"
+          "    r += (double)i == 0.1;\n"
+          "    r += (long double)d < 0.1L;\n"
+          "    r += (float)d == 0.5f;\n"
+          "    return r * 10 + (long)f;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "zeros passed for pointer parameters that clang doesn't question, with warnings: literal ones, an operation's for an integer, a variadic one, one in sizeof",
+        .argument = 5,
+        .expected = INT64_C(145),
+        .source =
+          "long take(long a, const long *p)\n"
+          "{\n"
+          "    return p == (const long *)0 ? a : a + *p;\n"
+          "}\n"
+          "long pick(long n, ...)\n"
+          "{\n"
+          "    return n;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = take(1 - 1, 0) + take(x, (0)) + pick(1, 1 - 1) + (long)sizeof(take(0, 1 - 1));\n"
+          "    return r * 10 + take(x, (const long *)(1 - 1));\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "attributes clang takes in a type name, with warnings: a function's noreturn and cdecl, a parameter's unused, may_alias",
+        .argument = 5,
+        .expected = INT64_C(32),
+        .source =
+          "long add(long x)\n"
+          "{\n"
+          "    return x + 3;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    void *p = (void *)add;\n"
+          "    long r = ((long (__attribute__((cdecl)) *)(long))p)(x);\n"
+          "    r += (long)sizeof(long (*)(long __attribute__((unused)) y));\n"
+          "    r += (long)sizeof(long (* __attribute__((may_alias))));\n"
+          "    r += (long)sizeof(void (__attribute__((noreturn)) *)(void));\n"
+          "    return r;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "designators in any order that write nothing twice: a table's, a member's before its record's earlier ones, a braced list's zeros written after it, bit-fields' neighbours, an element's after its array's later one, a compound literal's",
+        .argument = 5,
+        .expected = INT64_C(907),
+        .source =
+          "struct S { int x, y; };\n"
+          "struct P { struct S s; int z; };\n"
+          "struct B { unsigned a : 4, b : 4, c : 4; };\n"
+          "union U { int i; char c; };\n"
+          "struct F { int n; int a[2]; };\n"
+          "static struct F f = { .a[1] = 3, .n = 1, .a[0] = 2 };\n"
+          "static const int table[4] = { [2] = 20, [0] = 1, 2, [3] = 30 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct P p = { .z = (int)x, .s.y = 3, .s.x = 2 };\n"
+          "    struct P q = { .s = { 1 }, .s.y = (int)x };\n"
+          "    struct B b = { .b = 1, .a = 2, .c = 3 };\n"
+          "    struct S a[2] = { [1].y = 5, [0] = (int)x, 2, 3 };\n"
+          "    union U u = { .c = 7 };\n"
+          "    int w[3][2] = { [1] = { 1 }, [0] = { 2 }, [2][1] = (int)x };\n"
+          "    struct S *c = &(struct S){ .y = (int)x, .x = 4 };\n"
+          "    return p.z + p.s.y * 2 + p.s.x * 3 + q.s.x + q.s.y + b.a + b.b * 16 + b.c * 256 + a[0].x + a[0].y + a[1].x + a[1].y + u.c + w[1][0] + w[0][0] + w[2][1] + c->x + c->y + f.n + f.a[1] + f.a[0] + table[0] + table[1] + table[2] + table[3];\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "a function whose transparent union's parameter another declaration makes its first member's type, called with that type",
+        .argument = 5,
+        .expected = INT64_C(10),
+        .source =
+          "typedef union\n"
+          "{\n"
+          "    int *i;\n"
+          "    double *d;\n"
+          "} D __attribute__((transparent_union));\n"
+          "long take(D u);\n"
+          "long take(int *i);\n"
+          "long take(int *i)\n"
+          "{\n"
+          "    return *i;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    int k = (int)x;\n"
+          "    return x + take(&k);\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "transparent unions' parameters clang takes, with warnings: a const member for a const pointer, a member's type",
+        .argument = 5,
+        .expected = INT64_C(29),
+        .source =
+          "struct sa\n"
+          "{\n"
+          "    int x;\n"
+          "};\n"
+          "typedef union\n"
+          "{\n"
+          "    const struct sa *a;\n"
+          "    const int *b;\n"
+          "} C __attribute__((transparent_union));\n"
+          "long take(C c);\n"
+          "long run(long x)\n"
+          "{\n"
+          "    const struct sa s = { 1 };\n"
+          "    struct sa t = { 2 };\n"
+          "    const int k = 3;\n"
+          "    return x + (long)sizeof(take(&s)) + (long)sizeof(take(&t)) + (long)sizeof(take(&k));\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "values that are no objects read: a comma's, a cast's to its own type, a unary +'s, a call's record's and a conditional's members, an assignment's record, a long double cast",
+        .argument = 5,
+        .expected = INT64_C(321841),
+        .source =
+          "struct S { long m; long a[2]; };\n"
+          "static struct S make(long v)\n"
+          "{\n"
+          "    struct S s = { v, { v + 1, v + 2 } };\n"
+          "    return s;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long y = 0;\n"
+          "    long r = (y++, x) * 10 + ((void)0, x);\n"
+          "    r += +x;\n"
+          "    r += (long)x;\n"
+          "    r += make(x).m + make(x).a[1];\n"
+          "    make(x).a[0] = 3;\n"
+          "    struct S s = make(1);\n"
+          "    struct S t = make(2);\n"
+          "    r += (x > 3 ? s : t).m * 100 + (x > 3 ? s : t).a[1] * 10000;\n"
+          "    r += (s = t).m * 1000;\n"
+          "    long double ld = 2.5L;\n"
+          "    r += (long)((long double)ld * 2) + (long)+ld;\n"
+          "    return r * 10 + y;\n"
+          "}\n",
+    },
+    {
         .name = "initialization of a record with a const member and assignment to its mutable member",
         .argument = 5,
         .expected = INT64_C(8),
@@ -43,6 +367,22 @@
           "{\n"
           "    return (x << 1 + 2) + (x & x - 3 == 2) + (!x == x - 3);\n"
           "}\n",
+    },
+    {
+        .name = "valid sizeof divisions with warnings enabled",
+        .argument = 5,
+        .expected = INT64_C(13),
+        .source =
+          "static long sizes[4];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long array[3];\n"
+          "    long* p = &sizes[0];\n"
+          "    return x + (long)(sizeof sizes / sizeof sizes[0])\n"
+          "             + (long)(sizeof array / sizeof(double))\n"
+          "             + (long)(sizeof p / sizeof(double));\n"
+          "}\n",
+        .loud = true,
     },
     {
         .name = "operands that aren't evaluated",
@@ -431,6 +771,65 @@
           "           _Generic(n ? v : (const int*)p, const volatile int*: 32, default: 0) +\n"
           "           64 * (call(*nested) == n && *v == 6) +\n"
           "           _Generic(&a, volatile int (*)[2]: 128, int (*)[2]: 0);\n"
+          "}\n",
+    },
+    {
+        .name = "volatile objects: a volatile record's copy and members, a pointer to volatile in _Generic, const volatile zeros no division warns of",
+        .argument = 5,
+        .expected = INT64_C(40524),
+        .source =
+          "struct S { int a; volatile int b; };\n"
+          "static volatile int g = 5;\n"
+          "static const volatile int seven = 7;\n"
+          "static const volatile int nothing = 0;\n"
+          "static int pick(volatile int *p)\n"
+          "{\n"
+          "    return _Generic(p, volatile int *: 1, int *: 3, default: 2);\n"
+          "}\n"
+          "static int pick2(void)\n"
+          "{\n"
+          "    return _Generic(g, int: 10, default: 20);\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    volatile int t = (int)x;\n"
+          "    t *= 3;\n"
+          "    t += g;\n"
+          "    struct S s = { 1, 2 };\n"
+          "    volatile struct S vs = s;\n"
+          "    s.b += vs.a + vs.b;\n"
+          "    volatile int *p = &t;\n"
+          "    int sum = *p + *p;\n"
+          "    int quotient = (int)x / (seven - 6);\n"
+          "    const volatile int zero = 0;\n"
+          "    int c = x > 3 ? zero + 1 : zero + 2;\n"
+          "    if (x < 0)\n"
+          "    {\n"
+          "        c = (int)x / zero + (int)x / nothing;\n"
+          "    }\n"
+          "    return sum * 1000 + s.b * 100 + pick(p) + pick2() + quotient + seven + c;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "tentative definitions of arrays without their sizes, completed by later declarations (musl's towctrans.c)",
+        .argument = 5,
+        .expected = INT64_C(3303),
+        .source =
+          "static const unsigned char tab[];\n"
+          "static const int rules[];\n"
+          "static long counts[];\n"
+          "static int look(int i)\n"
+          "{\n"
+          "    counts[i] += 1;\n"
+          "    return tab[i] + rules[i];\n"
+          "}\n"
+          "static const unsigned char tab[] = { 1, 2, 3 };\n"
+          "static const int rules[3] = { 10, 20, 30 };\n"
+          "static long counts[4];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return look((int)x % 3) * 100 + tab[2] + counts[3];\n"
           "}\n",
     },
     {
@@ -3725,6 +4124,79 @@
           "}\n",
     },
     {
+        .name = "128-bit comparisons, truth tests, unary - and ~, constants past 64 bits folded and stored",
+        .argument = 1,
+        .expected = INT64_C(-9223369600353194462),
+        .source =
+          "/* Constants past 64 bits are exact (a pool entry of two halves): folded, compared, negated, stored in records,\n"
+          "   arrays and static tables, and added to members. Comparisons of two 128-bit values read both halves (xor and or\n"
+          "   for == and !=, cmp and sbb for the others), a 128-bit truth test ors the halves, and -x and ~x at run time are\n"
+          "   0 - x and ~0 ^ x, with a signed 64-bit operand's high half its sign's copies. */\n"
+          "typedef __int128 S;\n"
+          "typedef unsigned __int128 U;\n"
+          "struct W { U u; S s; long l; };\n"
+          "static const U table[3] = { (U)1 << 64, ((U)1 << 64) - 1, ((U)3 << 100) + 5 };\n"
+          "#define CMP(a, b, c, d) (((a) == (b)) + ((a) != (b)) * 2 + ((a) < (b)) * 4 + ((a) <= (b)) * 8 + ((a) > (b)) * 16 + ((a) >= (b)) * 32 + ((c) < (d)) * 64 + ((c) <= (d)) * 128 + ((c) > (d)) * 256 + ((c) >= (d)) * 512 + ((c) == (d)) * 1024)\n"
+          "long run(long x)\n"
+          "{\n"
+          "    volatile U va = ((U)x << 64) | 7;\n"
+          "    volatile S vs = (S)0 - (((S)x << 70) + 3);\n"
+          "    U a = va;\n"
+          "    S s = vs;\n"
+          "    long r = 0;\n"
+          "    r += (a == ((U)x << 64 | 7)) + (a != 7) * 2 + (a < ((U)1 << 66)) * 4 + (a >= (U)9) * 8 + (((U)1 << 65) > a) * 16 + (a <= ((U)2 << 64)) * 32;\n"
+          "    r += (s < 0) * 64 + (s > (S)0 - ((S)1 << 100)) * 128 + (s <= (S)-3) * 256 + (s >= ((S)1 << 90)) * 512 + (s != 0) * 1024 + ((S)5 > s) * 2048;\n"
+          "    r += (s < (S)a) * 4096 + ((U)s > a) * 8192;\n"
+          "    if (a) { r += 16384; }\n"
+          "    if (!s) { r += 1; }\n"
+          "    r += (a && s) * 32768 + (!a || s) * 65536;\n"
+          "    _Bool t = a, f = (U)0 * a;\n"
+          "    r += t * 131072 + f;\n"
+          "    U k = a;\n"
+          "    int n = 0;\n"
+          "    while (k) { k >>= 9; n++; }\n"
+          "    r += n * 262144;\n"
+          "    r += (s ? 3 : 5) * 1048576;\n"
+          "    U big = ((U)0xabcdef << 80) + ((U)0x1234 << 64) + 0x5678;\n"
+          "    U m = big * 3 - ((U)1 << 127);\n"
+          "    S neg = (S)0 - ((S)0x77 << 100);\n"
+          "    r += (long)(big >> 80) + (long)(m >> 64) + (long)(neg >> 100) + (long)(big ^ m) + (long)((big & ((U)0xff << 72)) >> 72) + (long)((big | 1) >> 120);\n"
+          "    struct W w = { ((U)1 << 100) + 9, (S)0 - ((S)1 << 99), 3 };\n"
+          "    w.u += (U)1 << 66;\n"
+          "    w.s -= ((S)1 << 70) + 1;\n"
+          "    w.u ^= (U)5 << 80;\n"
+          "    r += (long)(w.u >> 66) + (long)(w.s >> 70) + w.l + (long)(table[(x & 1) + 1] >> 64) + (long)table[x & 1];\n"
+          "    r += CMP(a, (U)x << 64, s, -((S)1 << 70)) * 3 + CMP((U)1 << 64, a, (S)x, s) * 5 + CMP(~a, -a, -(S)a, ~s) * 7;\n"
+          "    r += (long)(-((U)3 << 70) >> 64) + (long)(~((S)5 << 66) >> 64) + (long)(+((U)1 << 65) >> 64) + !((U)1 << 100) * 9 + !(U)0;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "static addresses whose offsets pass 32 bits: 64-bit relocation addends, wrapping, and their truth",
+        .argument = 5,
+        .expected = INT64_C(41330),
+        .source =
+          "/* Static addresses whose offsets pass 32 bits (#3820): clang's evaluator keeps the 64-bit offset, wrapping, and the\n"
+          "   relocation adds it; a sum back within 32 bits is an address again, and such an address's truth is 1. */\n"
+          "static char bytes[16];\n"
+          "static int words[4];\n"
+          "char *far_up = bytes + (1ul << 40);\n"
+          "char *far_down = bytes - (1ul << 63);\n"
+          "char *back = bytes + (1ul << 40) - (1ul << 40) + 3;\n"
+          "int *wrapped = words + (1ul << 62) + 1;\n"
+          "char *table[] = { bytes + (1ul << 41), bytes + 5, bytes - (1ul << 50) };\n"
+          "_Bool truth = (_Bool)(bytes + (1ul << 63));\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = (unsigned long)far_up - (unsigned long)bytes == (1ul << 40);\n"
+          "    r += ((unsigned long)far_down - (unsigned long)bytes == (1ul << 63)) * 2;\n"
+          "    r += (back - bytes) * 4 + (wrapped - words) * 64;\n"
+          "    r += ((unsigned long)table[0] - (unsigned long)bytes == (1ul << 41)) * 128 + (table[1] - bytes) * 256;\n"
+          "    r += ((unsigned long)bytes - (unsigned long)table[2] == (1ul << 50)) * 4096 + truth * 8192;\n"
+          "    return r * 3 + x;\n"
+          "}\n",
+    },
+    {
         .name = "__builtin_isnan of a float, a double and a long double: glibc's isnan",
         .argument = 7,
         .expected = INT64_C(32052715),
@@ -4554,5 +5026,179 @@
           "    }\n"
           "    sum = sum * 31 + local.op + local.wide + local.big + local.kind + local.inner.tail + (unsigned long)(long)local.last;\n"
           "    return (long)sum;\n"
+          "}\n",
+    },
+    {
+        .name = "modifications clang sequences: increments through pointers, assignments in conditions, commas, logical operators, conditionals' arms, statement expressions, calls' arguments and designated elements",
+        .argument = 5,
+        .expected = INT64_C(436),
+        .source =
+          "struct N\n"
+          "{\n"
+          "    struct N* next;\n"
+          "    int v;\n"
+          "};\n"
+          "static int twice(int a)\n"
+          "{\n"
+          "    return a * 2;\n"
+          "}\n"
+          "static int pair(int a, int b)\n"
+          "{\n"
+          "    return a * 10 + b;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct N nodes[3] = { { &nodes[1], 1 }, { &nodes[2], 2 }, { 0, 3 } };\n"
+          "    struct N* n = &nodes[0];\n"
+          "    int a[16] = { 0 };\n"
+          "    int s[4] = { 5, 6, 7, 8 };\n"
+          "    int* p = a;\n"
+          "    int* q = s;\n"
+          "    int i = 0;\n"
+          "    int j = 0;\n"
+          "    int rc = 0;\n"
+          "    *p++ = 1;\n"
+          "    int c = *q++;\n"
+          "    if ((rc = twice(rc + 1)) != 0)\n"
+          "    {\n"
+          "        x += rc;\n"
+          "    }\n"
+          "    while ((n = n->next) != 0)\n"
+          "    {\n"
+          "        x += n->v;\n"
+          "    }\n"
+          "    for (i = 0, j = 0; i < 3; i++, j++)\n"
+          "    {\n"
+          "        a[i + 1] = j;\n"
+          "    }\n"
+          "    x = x + 1;\n"
+          "    i = j = 0;\n"
+          "    x += (i++, i++, i);\n"
+          "    x += i++ && i++;\n"
+          "    x += c ? i++ : i++;\n"
+          "    x += ({ int t = i; i = t + 1; t; });\n"
+          "    x += ({ i++; }) + j;\n"
+          "    a[i] = j++;\n"
+          "    x += pair(i++, 3) + pair(twice(j++), 4);\n"
+          "    x += ({ int u = j++; u + j; });\n"
+          "    int b[3] = { [0] = i++, [2] = j };\n"
+          "    x = x * 3 + b[0] + b[2] + i + j + a[1] + a[2] + a[3] + a[i] + c + *p + *q;\n"
+          "    return x;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "accesses C orders in expressions of more than 64 tokens and 16 names, a cast's comma, a conditional's arms, a parenthesized name modified",
+        .argument = 5,
+        .expected = INT64_C(8493),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = x;\n"
+          "    long b = 2;\n"
+          "    long c = 3;\n"
+          "    long d = 4;\n"
+          "    long e = 5;\n"
+          "    long f = 6;\n"
+          "    long g = 7;\n"
+          "    long h = 8;\n"
+          "    long y = 0;\n"
+          "    long z = 0;\n"
+          "    z = (a + b + c + d + e + f + g + h + a + b + c + d + e + f + g + h + a) > 0 && (y = a + b + c + d + e + f + g + h + a + b + c + d + e + f + g + h + y) > 0, z += y;\n"
+          "    y = (long)((z = a + 1), z + 1);\n"
+          "    y += x > 3 ? (z = 1) : z + 2;\n"
+          "    (z) = z + 1, a++;\n"
+          "    a = (c + d + e + f + g + c + d + e + f + g + c + d + e + f + g + c + d + e + f + g + c + d + e + f + g + c + d + e) * 2 + (h = a, h + 1) + (b++, b);\n"
+          "    return y * 1000 + z * 100 + a + h + b;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "a const record qualifies its members, a nested array's too, but a pointer member's pointee stays writable (test-direct's runtime fixture until #3820)",
+        .argument = 0,
+        .expected = INT64_C(63),
+        .source =
+          "struct Inner\n"
+          "{\n"
+          "    int value;\n"
+          "    int values[2];\n"
+          "};\n"
+          "\n"
+          "struct Outer\n"
+          "{\n"
+          "    struct Inner nested;\n"
+          "    int *pointer;\n"
+          "    unsigned bits : 4;\n"
+          "};\n"
+          "\n"
+          "// An outer const record qualifies its members, including a nested array, but a pointer member's\n"
+          "// pointee stays writable. These reads, a write through that pointer and ordinary mutable member stores sum to 63.\n"
+          "int strictness_run(void)\n"
+          "{\n"
+          "    int pointed = 5;\n"
+          "    struct Outer object;\n"
+          "    object.nested.value = 11;\n"
+          "    object.nested.values[0] = 13;\n"
+          "    object.nested.values[1] = 17;\n"
+          "    object.pointer = &pointed;\n"
+          "    object.bits = 3;\n"
+          "    const struct Outer *const p = &object;\n"
+          "    const int *values = ((void)0, p->nested.values);\n"
+          "    *p->pointer = 19;\n"
+          "    return p->nested.value + values[0] + values[1] + *p->pointer + (int)p->bits;\n"
+          "}\n"
+          "\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return strictness_run() + x;\n"
+          "}\n",
+    },
+    {
+        .name = "unsigned and signed __int128 compared with unequal high or low halves, as truth values and with zero (test-direct's runtime fixture until #3820)",
+        .argument = 0,
+        .expected = INT64_C(63),
+        .source =
+          "typedef unsigned __int128 U;\n"
+          "typedef __int128 S;\n"
+          "\n"
+          "// A bit for each group of comparisons. The volatile objects supply runtime values with unequal high or low halves.\n"
+          "int strictness_run(void)\n"
+          "{\n"
+          "    volatile U a = (U)1 << 64;\n"
+          "    volatile U b = (U)1 << 32;\n"
+          "    volatile U c = ((U)1 << 64) + 1;\n"
+          "    volatile S min = (S)((U)1 << 127);\n"
+          "    volatile U zero = (U)0;\n"
+          "    int bits = 0;\n"
+          "    if (a != b && a == ((U)1 << 64) && zero != a)\n"
+          "    {\n"
+          "        bits |= 1;\n"
+          "    }\n"
+          "    if (a > b && b < a && a >= b && b <= a)\n"
+          "    {\n"
+          "        bits |= 2;\n"
+          "    }\n"
+          "    if (a < c && !(a >= c) && c > a && !(c <= a))\n"
+          "    {\n"
+          "        bits |= 4;\n"
+          "    }\n"
+          "    if (min < -1 && min < (S)a && (U)min > a)\n"
+          "    {\n"
+          "        bits |= 8;\n"
+          "    }\n"
+          "    if (a && !zero && (_Bool)b && !(zero || !a))\n"
+          "    {\n"
+          "        bits |= 16;\n"
+          "    }\n"
+          "    if (a > 0 && 0 < b && zero <= 0 && 0 >= zero)\n"
+          "    {\n"
+          "        bits |= 32;\n"
+          "    }\n"
+          "    return bits;\n"
+          "}\n"
+          "\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return strictness_run() + x;\n"
           "}\n",
     },

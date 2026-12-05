@@ -177,8 +177,8 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   every build, `-latomic`, `-lpthread -lm -lrt -ldl`, and for `raddbg`
   `pkg-config --libs x11 xext xfixes xrandr gl egl freetype2`.
 - clang `-O0` builds the reference. `--builds` names the others: `tier0`
-  (`-c --no-direct`), `tier1` (`-c --no-direct --tier1`) and `tape` (`-c
-  --tape`), `tape` by default. On 2026-12-01 the full pipeline compiled none of
+  (`-c --no-tape`), `tier1` (`-c --no-tape --tier1`) and `tape` (`-c
+  --tape`, which `-g` needs), `tape` by default. On 2026-12-01 the full pipeline compiled none of
   the units (AVX-512 intrinsics at AVX-512F without AVX512VL; GNU's 16-byte
   compare-exchange in `lnk.c`; `offsetof` with a runtime index in
   `linux_demon.c`). #3880's fixes make Tier 0 and `--tier1` compile all five,

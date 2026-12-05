@@ -212,13 +212,15 @@ static int qualification_test(void)
         const uint32_t index = qualification_index(&allowed[i]);
         expected[index / 8] |= (uint8_t)(1u << (index % 8));
     }
-    for (uint32_t encoded = 0; expected != NULL && encoded < total; encoded += 1)
+    // Coverage is the last digit of the index. Decode the shared prefix once and still test every tuple
+    // against both its own round-trip index and the independent table of allowed results.
+    for (uint32_t prefix = 0; expected != NULL && prefix < total / RESULT_COUNT; prefix += 1)
     {
-        uint32_t remaining = encoded;
-        Result values[8];
+        uint32_t remaining = prefix;
+        Result values[7];
         for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i += 1)
         {
-            values[7 - i] = (Result)(remaining % RESULT_COUNT);
+            values[6 - i] = (Result)(remaining % RESULT_COUNT);
             remaining /= RESULT_COUNT;
         }
         const Hardware hardware = (Hardware)(remaining % HARDWARE_COUNT);
@@ -242,16 +244,20 @@ static int qualification_test(void)
             .tests = values[4],
             .fuzz = values[5],
             .native = values[6],
-            .coverage = values[7],
         };
-        const bool want = (expected[encoded / 8] >> (encoded % 8)) & 1u;
-        checks += 1;
-        if (qualification_index(&input) != encoded || qualification_pass(&input) != want)
+        for (uint32_t coverage = 0; coverage < RESULT_COUNT; coverage += 1)
         {
-            failures += 1;
-            if (failures <= 5)
+            input.coverage = (Result)coverage;
+            const uint32_t encoded = prefix * RESULT_COUNT + coverage;
+            const bool want = (expected[encoded / 8] >> (encoded % 8)) & 1u;
+            checks += 1;
+            if (qualification_index(&input) != encoded || qualification_pass(&input) != want)
             {
-                fprintf(stderr, "qualification: unexpected result for combination %u\n", encoded);
+                failures += 1;
+                if (failures <= 5)
+                {
+                    fprintf(stderr, "qualification: unexpected result for combination %u\n", encoded);
+                }
             }
         }
     }

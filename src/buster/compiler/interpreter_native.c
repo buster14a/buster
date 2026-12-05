@@ -34,12 +34,13 @@ struct InterpreterNativeFrame
     InterpreterValue integer_result;
     InterpreterValue vector_results[4];
     InterpreterValue x87_result;
-    // 0 for ordinary results, 1 for st0 and 2 for the additional Swift result registers.
+    // Capture st0 (bit 0), additional Swift result registers (bit 1) and st1 (bit 2).
     uint64_t result_mode;
     // The static chain (#148, InterpreterNativeRequest.chain), in r10 at the call.
     uint64_t chain;
     uint64_t contexts[2];
     uint64_t extra_integers[2];
+    InterpreterValue second_x87_result;
 };
 
 _Static_assert(BUSTER_ABI_INTEGER_ARGUMENTS == 6 && BUSTER_ABI_VECTOR_ARGUMENTS == 8, "the native bridge implements SysV x86-64");
@@ -56,10 +57,11 @@ _Static_assert(offsetof(InterpreterNativeFrame, chain) == 312, "native static ch
 _Static_assert(offsetof(InterpreterNativeFrame, contexts) == 320, "native Swift context offset");
 
 _Static_assert(offsetof(InterpreterNativeFrame, extra_integers) == 336, "native extended Swift results offset");
+_Static_assert(offsetof(InterpreterNativeFrame, second_x87_result) == 352, "native st1 result offset");
 
 // r12 owns the frame across the foreign call, and rbp owns the original stack. rsp is aligned before the call and
 // the outgoing area starts exactly at rsp; the call's return address therefore precedes its first stack argument.
-// Only a long-double result is popped from x87, avoiding an exception or an extra value on any other return path.
+// Pop precisely the x87 results produced by the call, after capturing its general and SSE registers.
 static __attribute__((naked, noinline)) void interpreter_native_bridge(InterpreterNativeFrame* frame __attribute__((unused)))
 {
     __asm__(
@@ -95,18 +97,20 @@ static __attribute__((naked, noinline)) void interpreter_native_bridge(Interpret
         "movq %rdx, 216(%r12)\n"
         "movdqu %xmm0, 224(%r12)\n"
         "movdqu %xmm1, 240(%r12)\n"
-        "cmpq $0, 304(%r12)\n"
+        "testb $2, 304(%r12)\n"
         "je 1f\n"
-        "cmpq $2, 304(%r12)\n"
-        "je 2f\n"
-        "fstpt 288(%r12)\n"
-        "jmp 1f\n"
-        "2:\n"
         "movq %rcx, 336(%r12)\n"
         "movq %r8, 344(%r12)\n"
         "movdqu %xmm2, 256(%r12)\n"
         "movdqu %xmm3, 272(%r12)\n"
         "1:\n"
+        "testb $1, 304(%r12)\n"
+        "je 2f\n"
+        "fstpt 288(%r12)\n"
+        "testb $4, 304(%r12)\n"
+        "je 2f\n"
+        "fstpt 352(%r12)\n"
+        "2:\n"
         "leaq -8(%rbp), %rsp\n"
         "popq %r12\n"
         "popq %rbp\n"
@@ -325,14 +329,15 @@ static bool interpreter_native_put(const InterpreterNativeArea* area, AbiLocatio
 }
 
 // Whether the bridge captures every part of an aggregate result in registers: rax, rdx and xmm0's and xmm1's low
-// eightbytes (8-byte parts), and st0's ten bytes (a 16-byte part), not x87's st1; `x87` says whether st0 is one.
-static bool interpreter_native_returns(AbiReturn returned, uint32_t size, bool* x87)
+// eightbytes and the value bytes in st0. Swift records can also return st1 and additional GP or SSE parts.
+static bool interpreter_native_returns(AbiReturn returned, uint32_t size, uint32_t* x87)
 {
     bool result = returned.kind == BUSTER_ABI_RESULT_REGISTERS;
-    *x87 = false;
+    *x87 = 0;
     if (abi_swift_direct_result(returned))
     {
-        return abi_swift_result_components(returned) != 0;
+        *x87 = abi_swift_x87_results(returned);
+        return abi_swift_result_components(returned) != 0 && abi_swift_result_extent(returned) <= size;
     }
     if (result && size >= 16 && interpreter_native_single_xmm(returned.flags, returned.registers))
     {
@@ -345,7 +350,7 @@ static bool interpreter_native_returns(AbiReturn returned, uint32_t size, bool* 
         const bool word = r == BUSTER_ABI_RAX || r == BUSTER_ABI_RDX || r == BUSTER_ABI_REGISTER_VECTOR || r == BUSTER_ABI_REGISTER_VECTOR + 1;
         const bool top = r == BUSTER_ABI_REGISTER_X87;
         result = r == BUSTER_ABI_REGISTER_NONE || (word && (returned.part_bytes == 8 || (returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR && returned.part_bytes == 4))) || (top && returned.part_bytes == 16);
-        *x87 = *x87 || top;
+        *x87 |= (uint32_t)top;
     }
     return result;
 }
@@ -371,9 +376,10 @@ static void interpreter_native_returned(const InterpreterNativeFrame* frame, Abi
             case BUSTER_ABI_R8: source = (const uint8_t*)&frame->extra_integers[1]; break;
             case BUSTER_ABI_REGISTER_VECTOR + 2: source = (const uint8_t*)&frame->vector_results[2]; break;
             case BUSTER_ABI_REGISTER_VECTOR + 3: source = (const uint8_t*)&frame->vector_results[3]; break;
+            case BUSTER_ABI_REGISTER_X87 | 1: source = (const uint8_t*)&frame->second_x87_result; break;
             default: source = (const uint8_t*)&frame->x87_result; break;
         }
-        const uint64_t available = r == BUSTER_ABI_REGISTER_X87 ? 10 : xmm ? 16 : abi_swift_direct_result(returned) ? abi_swift_result_width(returned, part) : returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 4 : 8;
+        const uint64_t available = abi_x87_register(r) ? 10 : xmm ? 16 : abi_swift_direct_result(returned) ? abi_swift_result_width(returned, part) : returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 4 : 8;
         const uint64_t take = r == BUSTER_ABI_REGISTER_NONE || offset >= size ? 0 : size - offset < available ? size - offset : available;
         if (take != 0)
         {
@@ -691,10 +697,10 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         {
             // The callee writes a memory result through its hidden pointer (System V rdi or Swift rax).
             // For a register result the bridge copies the returned parts into the destination.
-            bool x87 = false;
+            uint32_t x87 = 0;
             ok = (request->runtime == 0 || interpreter_native_range(request->runtime, request->destination, request->result_size, true, &destination)) &&
                  (abi->result.kind == BUSTER_ABI_RESULT_MEMORY || interpreter_native_returns(abi->result, request->result_size, &x87));
-            frame.result_mode = x87 ? 1 : abi_swift_direct_result(abi->result) ? 2 : 0;
+            frame.result_mode = (x87 != 0 ? 1u : 0u) | (abi_swift_direct_result(abi->result) ? 2u : 0u) | (x87 == 2 ? 4u : 0u);
             if (abi->result.kind == BUSTER_ABI_RESULT_MEMORY && abi_hidden_register(abi->result) == BUSTER_ABI_RDI)
             {
                 memcpy(frame.registers, &request->destination, sizeof(request->destination));

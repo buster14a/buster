@@ -2,14 +2,12 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The paths' differential (#3577, #3818): every C file under some directories compiled with -c by this executable, by
-// the full pipeline alone (--no-direct) and by each fast path under test, in worker processes of the run's (#2658). A
-// path's run differs from the full pipeline's where the two exit otherwise or print other bytes, standard output and
-// errors together. Part of c_tape.c's unit, through c_tape_test.c: `test-tape --differential` and
-// `test-direct --differential` are both this (c_paths_differential).
+// the full pipeline alone (--no-tape) and by default (the tape path, behind it the full pipeline: #3820), in worker
+// processes of the run's (#2658). The default run differs from the full pipeline's where the two exit otherwise or
+// print other bytes, standard output and errors together. Part of c_tape.c's unit, through c_tape_test.c:
+// `test-tape --differential` (c_paths_differential).
 //
-//   --direct-floor N        the default compile (the direct path, behind it the full pipeline): no file may differ, and
-//                           the direct path must write N of them itself or more (a bail log naming none, exit status 0)
-//   --tape-ceiling N        --tape -c (the tape path, behind it the paths it leaves to): at most N files may differ
+//   --tape-ceiling N        at most N files may differ
 //   --tape-floor N          and the tape path must write N of them itself with the full pipeline's silent output
 //   --jobs N                worker processes (CORES, or the CPUs online, by default)
 //   --list FILE             each file's verdict by each path, a line each: `differs`, `writes` (the path wrote it and
@@ -30,8 +28,8 @@
 #define BUSTER_PATHS_DIFFERENTIAL_CAPTURE_BYTES (UINT64_C(64) << 20)
 #define BUSTER_PATHS_DIFFERENTIAL_REPORTS 20u
 #define BUSTER_PATHS_DIFFERENTIAL_OPTIONS 32u
-// The runs of a file: the full pipeline's first, then each path's.
-#define BUSTER_PATHS_DIFFERENTIAL_RUNS 3u
+// The runs of a file: the full pipeline's first, then the default compile's.
+#define BUSTER_PATHS_DIFFERENTIAL_RUNS 2u
 
 int main_source_command_pooled(int argc, char** argv);
 
@@ -191,16 +189,15 @@ struct PathsDifferentialWorker
 // input /dev/null, its standard output and errors into its capture, its object into its own file, without core files
 // and with 120 s of CPU past what the worker took before it (a run's SIGXCPU ends the worker, whose status the parent
 // then gives the run). The environment is the comparison's own: none of the variables that choose a path
-// (BUSTER_NO_DIRECT, SOURCE_DATE_EPOCH, BUSTER_TAPE) or name a bail log but the run's own path's, naming the run's log.
+// (BUSTER_NO_TAPE, SOURCE_DATE_EPOCH) or name a bail log but the run's own path's, naming the run's log.
 // A run's status is a child's that exited with the command's: the compile's exit status, or, where it ends the process
 // (exit, a signal, a sanitizer's report), the worker's.
 static __attribute__((noreturn)) void paths_differential_work(int input, int output, const PathsDifferential* differential)
 {
     const int null_input = open("/dev/null", O_RDONLY | O_CLOEXEC);
     const struct rlimit core = { 0 };
-    const bool started = null_input >= 0 && dup2(null_input, 0) == 0 && setrlimit(RLIMIT_CORE, &core) == 0 && unsetenv("BUSTER_NO_DIRECT") == 0 &&
-                         unsetenv("SOURCE_DATE_EPOCH") == 0 && unsetenv("BUSTER_TAPE") == 0 && unsetenv("BUSTER_TEST_DIRECT_BAILS") == 0 &&
-                         unsetenv("BUSTER_TEST_TAPE_BAILS") == 0;
+    const bool started = null_input >= 0 && dup2(null_input, 0) == 0 && setrlimit(RLIMIT_CORE, &core) == 0 && unsetenv("BUSTER_NO_TAPE") == 0 &&
+                         unsetenv("SOURCE_DATE_EPOCH") == 0 && unsetenv("BUSTER_TEST_TAPE_BAILS") == 0;
     const int saved_output = dup(1);
     const int saved_errors = dup(2);
     uint32_t run = 0;
@@ -408,7 +405,7 @@ static bool paths_differential_compare(PathsDifferential* differential, uint32_t
         {
             fprintf(stderr, "%s: DIFF %s: ", differential->command, path);
             paths_differential_print_status(candidate->name, statuses[r]);
-            paths_differential_print_status(", with --no-direct it", statuses[0]);
+            paths_differential_print_status(", with --no-tape it", statuses[0]);
             fprintf(stderr, "\n");
             // Each run's line where the outputs part.
             uint64_t common = 0;
@@ -421,7 +418,7 @@ static bool paths_differential_compare(PathsDifferential* differential, uint32_t
                 common -= 1u;
             }
             const uint32_t sides[2] = { r, 0 };
-            const char* const labels[2] = { candidate->option != NULL ? candidate->option : "    default", "--no-direct" };
+            const char* const labels[2] = { candidate->option != NULL ? candidate->option : "  default", "--no-tape" };
             for (uint32_t side = 0; side < 2u; side += 1u)
             {
                 const uint32_t s = sides[side];
@@ -468,10 +465,8 @@ static bool paths_differential_number(const char* command, const char* option, c
 int c_paths_differential(const char* command, int argc, char** argv)
 {
     uint32_t jobs = 0;
-    uint32_t direct_floor = 0;
     uint32_t tape_ceiling = 0;
     uint32_t tape_floor = 0;
-    bool direct = false;
     bool tape_ceiled = false;
     bool tape_floored = false;
     const char* list_path = NULL;
@@ -506,12 +501,6 @@ int c_paths_differential(const char* command, int argc, char** argv)
             ok = paths_differential_number(command, "--jobs", argv[i + 1], &jobs);
             i += 1;
         }
-        else if (valued && strcmp(argv[i], "--direct-floor") == 0)
-        {
-            ok = paths_differential_number(command, "--direct-floor", argv[i + 1], &direct_floor);
-            direct = true;
-            i += 1;
-        }
         else if (valued && strcmp(argv[i], "--tape-ceiling") == 0)
         {
             ok = paths_differential_number(command, "--tape-ceiling", argv[i + 1], &tape_ceiling);
@@ -531,7 +520,7 @@ int c_paths_differential(const char* command, int argc, char** argv)
         }
         else if (argv[i][0] == '-')
         {
-            fprintf(stderr, "%s: --differential takes --jobs N, --direct-floor N, --tape-ceiling N, --tape-floor N, --list FILE, directories and -- OPTION..., not %s\n",
+            fprintf(stderr, "%s: --differential takes --jobs N, --tape-ceiling N, --tape-floor N, --list FILE, directories and -- OPTION..., not %s\n",
                     command, argv[i]);
             ok = false;
         }
@@ -541,40 +530,19 @@ int c_paths_differential(const char* command, int argc, char** argv)
             roots += 1u;
         }
     }
-    const bool tape = tape_ceiled || tape_floored;
-    // test-direct's own: its differential with no option is the default compile's, with no floor (#3577).
-    direct = direct || (!tape && strcmp(command, "test-direct") == 0);
     if (ok && (roots == 0 || file_count == 0))
     {
         fprintf(stderr, "%s: --differential found no C file to compare\n", command);
         ok = false;
     }
-    if (ok && !direct && !tape)
-    {
-        fprintf(stderr, "%s: --differential needs a path to compare: --direct-floor N, or --tape-ceiling N and --tape-floor N\n", command);
-        ok = false;
-    }
-    if (ok && tape && !(tape_ceiled && tape_floored))
+    if (ok && !(tape_ceiled && tape_floored))
     {
         fprintf(stderr, "%s: --differential holds the tape path by both --tape-ceiling N and --tape-floor N\n", command);
         ok = false;
     }
-    differential.paths[0] = (PathsDifferentialPath){ .name = "with --no-direct it", .option = "--no-direct" };
-    differential.path_count = 1u;
-    uint32_t direct_index = UINT32_MAX;
-    uint32_t tape_index = UINT32_MAX;
-    if (direct)
-    {
-        direct_index = differential.path_count;
-        differential.paths[differential.path_count] = (PathsDifferentialPath){ .name = "by default it", .bails = "BUSTER_TEST_DIRECT_BAILS" };
-        differential.path_count += 1u;
-    }
-    if (tape)
-    {
-        tape_index = differential.path_count;
-        differential.paths[differential.path_count] = (PathsDifferentialPath){ .name = "with --tape it", .option = "--tape", .bails = "BUSTER_TEST_TAPE_BAILS" };
-        differential.path_count += 1u;
-    }
+    differential.paths[0] = (PathsDifferentialPath){ .name = "with --no-tape it", .option = "--no-tape" };
+    differential.paths[1] = (PathsDifferentialPath){ .name = "by default it", .bails = "BUSTER_TEST_TAPE_BAILS" };
+    differential.path_count = 2u;
     if (jobs == 0)
     {
         const char* cores = getenv("CORES");
@@ -735,32 +703,14 @@ int c_paths_differential(const char* command, int argc, char** argv)
         ok = fclose(differential.list) == 0 && ok;
     }
     bool held = ok;
-    if (ok && direct)
+    if (ok)
     {
-        const PathsDifferentialPath* const path = &differential.paths[direct_index];
-        if (path->differ > 0)
-        {
-            printf("%s: %u of %u C files differ by default from --no-direct (FAILED)\n", command, path->differ, file_count);
-        }
-        else
-        {
-            printf("%s: %u C files: by default each exits and prints as with --no-direct; the direct path compiled %u of them itself\n", command, file_count,
-                   path->written);
-        }
-        if (path->written < direct_floor)
-        {
-            printf("%s: the direct path compiled %u of the files, fewer than --direct-floor %u (FAILED)\n", command, path->written, direct_floor);
-        }
-        held = held && path->differ == 0 && path->written >= direct_floor;
-    }
-    if (ok && tape)
-    {
-        const PathsDifferentialPath* const path = &differential.paths[tape_index];
-        printf("%s: %u C files: the tape path wrote %u of them itself, %u of those with the full pipeline's silent output; %u differ with --tape from --no-direct\n",
+        const PathsDifferentialPath* const path = &differential.paths[1];
+        printf("%s: %u C files: the tape path wrote %u of them itself, %u of those with the full pipeline's silent output; %u differ by default from --no-tape\n",
                command, file_count, path->written, path->written_same, path->differ);
         if (path->differ > tape_ceiling)
         {
-            printf("%s: %u files differ with --tape from --no-direct, more than --tape-ceiling %u (FAILED): a unit the tape path writes must print what the full pipeline prints, "
+            printf("%s: %u files differ by default from --no-tape, more than --tape-ceiling %u (FAILED): a unit the tape path writes must print what the full pipeline prints, "
                    "and one it can't tell leaves to the full pipeline\n",
                    command, path->differ, tape_ceiling);
         }

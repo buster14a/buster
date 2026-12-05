@@ -672,12 +672,95 @@ static void check_test_driver_unknown_builtins(CheckTest* test, const char* clan
 
 #include "c_check_inner_roots_test.c"
 
+// Each warning has a unit of its own so another warning cannot force the fast paths to fall back for it.
+static void check_test_driver_default_warning_paths(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const char* const sources[] =
+    {
+        "int f(int x) { switch (x) { case 3000000000: return 1; } return 0; }\n",
+        "int f(unsigned char x) { switch (x) { case 300: return 1; } return 0; }\n"
+        "int g(short x) { switch (x) { case 40000: case -40000: return 2; } return 0; }\n"
+        "int h(int x) { switch (x) { case 0x100000000L: return 1; } return 0; }\n",
+        "int f(void) { int a[2]; return sizeof(a) / sizeof(char *); }\n",
+        "int f(int *p) { return sizeof(p) / sizeof(*p); }\n",
+        "int f(long *p) { return sizeof p / sizeof p[0]; }\n",
+        "int f(int x) { return (x < 0) < 0; }\n"
+        "int g(int x) { return (x == 1) > 1; }\n"
+        "int h(int x, int y) { return (x && y) < 0; }\n"
+        "int j(_Bool x) { return x > 1; }\n",
+        "void *memset(void *, int, unsigned long);\n"
+        "void f(int *p) { memset(p, sizeof *p, 0); memset(p, 1, (0)); memset(p, (0), 0); }\n",
+        "void f(int *p) { __builtin_memset(p, sizeof *p, 0); }\n",
+        "void main(void) {}\n",
+        "int f(char *p) { return p == '\\0'; }\n",
+        "int f(void) { return 2 ^ 8; }\n",
+        "int value = 2 ^ 8;\n",
+        "int f(int x) { switch (x) { case 3000000000: return 1; } return 0; }\n"
+        "int g(void) { int a[2]; return sizeof a / sizeof(char *); }\n"
+        "int h(_Bool x) { return x > 1; }\n",
+        "int f(int *p, int x) { int a[2]; return sizeof a / sizeof a[0] + sizeof p / (sizeof *p) + ((x < 0) > 0); }\n"
+        "int g(char *p) { return p == 0 || p == ('\\0'); }\n"
+        "int h(void) { return 0x2 ^ 8; }\n"
+        "int main(void) { return 0; }\n",
+    };
+    // A plain -c (the tape path's since #3820), --tape (the same), and --no-tape (the full pipeline alone).
+    static const char* const modes[] = { NULL, "--tape", "--no-tape" };
+    static const char* const options[] = { NULL, "-Werror", "-w" };
+    char source[512];
+    char object[512];
+    snprintf(source, sizeof(source), "%s/default-warnings.c", directory);
+    snprintf(object, sizeof(object), "%s/default-warnings.o", directory);
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(sources); i += 1)
+    {
+        const bool written = parse_test_write(source, sources[i], strlen(sources[i]));
+        check_test_expect(test, written, "default warning fixture is written");
+        for (uint32_t j = 0; written && j < BUSTER_ARRAY_LENGTH(options); j += 1)
+        {
+            char* expected = NULL;
+            char* reference[] = { (char*)clang, "-std=gnu17", "-c", "-fno-caret-diagnostics", "-fno-color-diagnostics",
+                                  source, "-o", object, (char*)options[j], NULL };
+            unlink(object);
+            const int oracle = check_test_driver_spawn(reference, &expected);
+            char wanted[4096];
+            const bool wanted_fits = check_test_driver_common_output(expected, wanted, sizeof(wanted));
+            free(expected);
+            for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(modes); k += 1)
+            {
+                char* arguments[] = { (char*)executable, "-std=gnu17", "-c", "-fno-caret-diagnostics", source, "-o", object, NULL, NULL, NULL };
+                uint32_t argc = 7;
+                if (modes[k] != NULL)
+                {
+                    arguments[argc++] = (char*)modes[k];
+                }
+                arguments[argc] = (char*)options[j];
+                unlink(object);
+                char* actual = NULL;
+                const int result = check_test_driver_spawn(arguments, &actual);
+                char got[4096];
+                const bool got_fits = check_test_driver_common_output(actual, got, sizeof(got));
+                const bool emitted = access(object, F_OK) == 0;
+                free(actual);
+                const bool same = oracle >= 0 && result == oracle && emitted == (oracle == 0) && wanted_fits && got_fits && strcmp(wanted, got) == 0;
+                check_test_expect(test, same, "default warning diagnostics, status and object publication agree with Clang");
+                if (!same)
+                {
+                    fprintf(stderr, "default warning fixture %u, %s %s\nClang (%d):\n%s\nBuster (%d):\n%s\n", i,
+                            modes[k] != NULL ? modes[k] : "-c", options[j] != NULL ? options[j] : "", oracle, wanted, result, got);
+                }
+            }
+        }
+    }
+    unlink(object);
+    unlink(source);
+}
+
 static void check_test_driver_common_warnings(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     check_test_common_self_candidates(test);
     check_test_common_sizeof_memo(test);
     check_test_common_empty_history(test);
     check_test_driver_inner_roots(test, clang, executable);
+    check_test_driver_default_warning_paths(test, clang, executable, directory);
     static const char defaults[] =
         "#include <stdio.h>\n#include <string.h>\nenum E { A, B, C };\n"
         "int *f(void) { int a = 1; return &a; }\n"

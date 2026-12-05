@@ -522,11 +522,19 @@ take()
             decision='redraw: the CPU does not qualify'
         else
             # The collector decides once enough candidates qualified, or all decided.
+            # Most first-draw assignments appear during the first two normal polling intervals.
+            # Add one listing in each interval. Keep the regular backoff state for any failed listing.
+            local -a early=()
+            local delay short=$((poll / 3))
+            if (( attempt == 1 && level == 1 && short > 0 )); then
+                early=("$short" "$((poll - short))" "$short" "$((poll - short))")
+            fi
             found=''
             while [ -z "$found" ] && [ $((SECONDS - start)) -lt "$take_limit" ]; do
                 if names=$(artifact_names); then
                     next_pause 0
                 else
+                    early=()
                     names=''
                     next_pause 1
                 fi
@@ -534,7 +542,12 @@ take()
                     found=${found:-none}
                 else
                     found=''
-                    sleep "$pause"
+                    delay=$pause
+                    if (( ${#early[@]} )); then
+                        delay=${early[0]}
+                        early=("${early[@]:1}")
+                    fi
+                    sleep "$delay"
                 fi
             done
             item=$(awk -v candidate="$candidate" '$2 == candidate { print $1 }' <<< "$found")
@@ -811,7 +824,7 @@ product()
             die "No candidate holds item $builder, which builds $configuration's product: its last draw assigned it to none. No test failed: re-run all jobs to draw again."
         fi
         [ $((SECONDS - start)) -lt "$product_limit" ] || die "no product of $configuration in $product_limit s (its builder: item $builder, ${holder:-not yet assigned})"
-        sleep "$((pause > product_poll ? pause : product_poll))"
+        sleep "$product_poll"
     done
 }
 

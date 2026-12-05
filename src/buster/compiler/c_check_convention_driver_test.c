@@ -479,6 +479,14 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-half.c", true, true);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-sparse.c", true, true);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-vector-components.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-integer-pairs.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-extended.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-vector-chunks.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-storage.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-x87-vectors.c", true, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-x87-arrays.c", true, true);
+    // Pinned Clang's async caller readjusts rsp by forty bytes for a callee that pops twenty-four.
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-async-integer-pair.c", true, false);
     // Pinned Clang loses fields in the Clang-only control. Exercise all Buster caller/callee pairs.
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-three-byte.c", true, false);
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-packed-odd.c", true, false);
@@ -537,17 +545,16 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
           "__attribute__((swiftasynccall)) struct words f(struct words);\n"
           "__attribute__((swiftasynccall)) struct words g(struct words v) { __attribute__((musttail)) return f(v); }\n",
           "unsupported: a Swift musttail argument requiring a private indirect copy" },
-        { "struct pair { float x; long double y; float z; };\n__attribute__((swiftcall)) struct pair f(float x) { return (struct pair){ x, x + 1, x + 2 }; }\n",
-          "unsupported: functions of the swiftcall calling convention" },
-        { "struct pair { float x; long double y; float z; };\n__attribute__((swiftcall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
-          "unsupported: functions of the swiftcall calling convention" },
         { "__attribute__((swiftcall)) void f(void *__attribute__((swift_context)) c, void **__attribute__((swift_error_result, aligned(32))) e) { *e = c; }\n",
           "unsupported: over-aligned swift_error_result parameters" },
         { "__attribute__((swiftcall)) long f(void *__attribute__((swift_context)));\n"
           "__attribute__((swiftcall)) long g(void *__attribute__((swift_context)) c) { __attribute__((musttail)) return f((char *)c + 1); }\n",
           "unsupported: changing a preserved Swift context in a musttail call" },
-        { "struct pair { float x; long double y; float z; };\n__attribute__((swiftasynccall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
-          "unsupported: functions of the swiftasynccall calling convention" },
+        // A Swift record override applies to its own call only. The other call uses System V.
+        { "typedef long double One __attribute__((ext_vector_type(1))); struct S { One x; };\n"
+          "__attribute__((swiftcall)) struct S swift(struct S); struct S ordinary(struct S);\n"
+          "__attribute__((swiftcall)) struct S both(struct S x) { return ordinary(swift(x)); }\n",
+          "unsupported: this type in a call (its calling convention)" },
     };
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(swift_refusals); c += 1)
     {

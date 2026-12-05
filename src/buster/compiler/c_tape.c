@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The tape path's translation unit (#3743): a one-core -c for a single C file, built for throughput. It owns
+// The tape path's translation unit (#3743): a plain -c of a single C file (#3820), built for throughput. It owns
 // c_tape_base.c (the contract), c_tape_front.c (bytes to windows of final tokens) and c_tape_cc.c (windows to x86-64
 // code and the object) privately, so that the three compile and inline as one unit and their symbols stay local;
 // and c_tape_pipe.c, which runs the front on a thread of its own where a compile asks for that.
 //
-// Entry point: c_tape_try_compile, which takes the direct path's request and answers as c_direct_try_compile does.
+// Entry point: c_tape_try_compile (c_tape.h), which compiles the driver's request or leaves it to the full pipeline.
 // docs/tape-path.md has the design and its measurements.
 //
 // c_tape_g.c is this unit again with BUSTER_TAPE_DWARF set: the path with its debug information's hooks compiled in,
@@ -22,12 +22,9 @@
 #include "buster/compiler/c_tape_cc.c"
 
 #include <stdio.h>
-#include <sys/stat.h>
 
 // The address space every table of a compile is carved from. Nothing of it costs anything until a page is written.
 #define BUSTER_TAPE_RESERVATION (UINT64_C(1) << 34)
-// The main file's size from which the unit's large tables are of huge pages (tape_arena_span_huge).
-#define BUSTER_TAPE_LARGE_UNIT (UINT64_C(1) << 18)
 
 static bool c_tape_default_output_path(const char* input_path, char* buffer, size_t capacity)
 {
@@ -51,9 +48,9 @@ static bool c_tape_default_output_path(const char* input_path, char* buffer, siz
 // The compile. `window_tokens` and `segment_tokens` are the tests' (0: the front's own sizes): a unit's object must
 // not depend on where its tokens fall in the windows.
 #if BUSTER_TAPE_DWARF
-int c_tape_compile_g(const CDirectRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
+int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #else
-static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
+static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #endif
 {
     int status = 1;
@@ -65,22 +62,11 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
         ready = c_tape_default_output_path(request->input_path, default_output, sizeof(default_output));
         output = default_output;
     }
-    // What the path doesn't do yet leaves at once: a dependency rule's records. (The driver then gives the unit to
-    // the direct path, which writes them; a unit this path read and left it gives to the full pipeline.)
-    if (ready && request->dependencies != NULL)
-    {
-        ready = false;
-        if (request->out_bail_reason != NULL)
-        {
-            *request->out_bail_reason = "a dependency rule's records, which the path doesn't write";
-        }
-    }
     TapeArena arena = { 0 };
     if (ready && tape_arena_init(&arena, BUSTER_TAPE_RESERVATION))
     {
-        struct stat status_of_input;
-        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : tape_huge_way();
-        arena.huge = !request->avoid_huge_pages && stat(request->input_path, &status_of_input) == 0 && (uint64_t)status_of_input.st_size >= BUSTER_TAPE_LARGE_UNIT;
+        // (Whether the unit is large, the front decides from the main file it opens.)
+        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : BUSTER_TAPE_HUGE_UNREAD;
         arena.piped = request->tape_pipe;
         Tape tape = { 0 };
         const char* bail = NULL;
@@ -104,6 +90,15 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
                 tape_pipe_close(view, request->out_pipe_windows);
             }
             compiled_ok = compiled_ok && tape.bail == NULL;
+            if (compiled_ok && request->dependencies != NULL)
+            {
+                // -MD and its kin (#3820): the files the front read, before the object is written, as the full pipeline
+                // publishes its rule after its object; a rule the callback can't take leaves the unit.
+                uint32_t count = 0;
+                const CTapeDependency* const files = tape_front_dependencies(&tape, &count);
+                compiled_ok = files != NULL && request->dependencies(request->dependency_context, files, count);
+                tape.bail = compiled_ok ? NULL : "a dependency rule the driver couldn't take";
+            }
             if (request->mark_stage != NULL)
             {
                 // One stage: the front's work happens inside the generator's pulls, or beside them.
@@ -144,12 +139,12 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
 }
 
 #if BUSTER_TAPE_DWARF
-int c_tape_try_compile_g(const CDirectRequest* request)
+int c_tape_try_compile_g(const CTapeRequest* request)
 {
     return c_tape_compile_g(request, 0, 0);
 }
 #else
-int c_tape_try_compile(const CDirectRequest* request)
+int c_tape_try_compile(const CTapeRequest* request)
 {
     return c_tape_compile(request, 0, 0);
 }

@@ -3,7 +3,7 @@ on:
   workflow_call:
     inputs:
       parent-objects:
-        description: Include receipts for object artifacts from the exact first parent of a queue candidate.
+        description: Include object receipts from the nearest passing commit within eight first-parent links of the queue candidate.
         type: boolean
         default: false
       fixtures:
@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
+          fetch-depth: ${{ inputs.parent-objects && github.event_name == 'merge_group' && 9 || 1 }}
           persist-credentials: false
       - name: Name the immutable handoff
         id: identity
@@ -64,6 +65,9 @@ jobs:
               echo 'hosted-inputs: no verified cache; this attempt publishes its release inputs for its consumers'
           fi
       - name: Acquire missing inputs once and verify the complete set
+        # An exact cache hit that passed the full lock check is already the consumers' immutable handoff.
+        # Every miss or damaged hit still stages and verifies a complete replacement before publication.
+        if: steps.cache.outputs.cache-hit != 'true' || steps.cached.outputs.usable != 'true'
         shell: bash
         run: bash tools/ci/hosted-release.sh prepare "$RUNNER_TEMP/hosted-release-inputs"
       # The jobs' other external inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the apt closure of

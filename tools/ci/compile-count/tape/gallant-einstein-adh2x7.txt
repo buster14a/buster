@@ -1,0 +1,4 @@
+# #3820, step 1: detection at zero differences on tests/, c-testsuite, musl, Lua and SQLite (the -Wunsequenced first
+# look by masks, a pointer's own const read from the handle's level by a table, a transparent union's types compared
+# unqualified). Measured with tools/ci/compile-count.sh against main eeb38882: 23,756,469 to 23,752,889.
+-0.02 #3820, step 1's detection at zero differences: the -Wunsequenced first look by masks and the own const by a table of the handle's levels; step 1 stated -0.01 in all before, -0.03 with this

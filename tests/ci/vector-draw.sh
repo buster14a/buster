@@ -286,6 +286,19 @@ take()
 setting() { sed -n "s/^$1=//p" "$GITHUB_ENV"; }
 artifacts "$p-1-assign-1-n1x3-n2x5-n3x9-n4x12"
 jobs 1
+mkdir -p "$work/take-clock"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "$SLEEPS"\n' > "$work/take-clock/sleep"
+chmod +x "$work/take-clock/sleep"
+for failures in 0 1; do
+    : > "$work/take-clock/sleeps"
+    SLEEPS="$work/take-clock/sleeps" PATH="$work/take-clock:$PATH" VECTOR_DRAW_POLL=15 VECTOR_DRAW_TAKE_LIMIT=60 \
+        FIXTURE_ARTIFACT_FAILURES="$failures" FIXTURE_LATE_LISTINGS=5 FIXTURE_LATE="$p-1-assign-1-n1x3-n2x5-n3x9-n4x12" take 1 9 qualified
+    expected='5 10 5 10 15 '
+    if [ "$failures" -eq 1 ]; then expected='30 15 15 15 15 '; fi
+    [ "$(tr '\n' ' ' < "$work/take-clock/sleeps")" = "$expected" ] && [ "$(rest_calls)" -eq 0 ] && \
+        [ "$(setting BUSTER_VECTOR_ITEM)" = n3 ] || fail 'early assignment polling or service-error backoff'
+done
+pass
 take 1 9 qualified || fail 'a candidate that takes its item'
 [ "$(rest_calls)" -eq 0 ] && [ "$(charged take)" -eq 0 ] || fail 'a first-attempt candidate uses REST'
 [ "$(setting BUSTER_VECTOR_ITEM)" = n3 ] && [ "$(setting BUSTER_SHARD)" = 3 ] && [ "$(setting BUSTER_SANITIZER)" = none ] || fail 'the item a candidate takes'
@@ -394,6 +407,17 @@ if verify_checker; then fail 'checker IR built with different inputs'; fi
 pass
 # Restore the normal product fixture for the lookup checks below.
 artifacts "$p-1-assign-1-m1x2-t2x3" "$p-1-assign-2-t1x4" "$products-1-thread-$sha" "$products-1-memory-$other"
+# Two failed listings back off on the service-error schedule. Once listings succeed, the wait for
+# publication uses its own interval, even when the draw's normal poll is longer.
+(
+    sleep() { printf '%s\n' "$1" >> "$FIXTURE/product-pauses"; }
+    export -f sleep
+    VECTOR_DRAW_POLL=15 VECTOR_DRAW_PRODUCT_POLL=10 FIXTURE_ARTIFACT_FAILURES=2 \
+        FIXTURE_LATE_LISTINGS=4 FIXTURE_LATE="$products-1-thread-$sha" product thread || exit 1
+    printf '30\n60\n10\n' | cmp - "$FIXTURE/product-pauses" || exit 1
+    [ "$(output digest)" = "$sha" ]
+) || { cat "$work/log"; fail 'product lookup backoff and recovery'; }
+pass
 # The lookup never serves it, or always fails: it fails closed, naming no product for the download.
 for variant in misses fail; do
     if [ "$variant" = misses ]; then
