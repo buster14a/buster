@@ -46,13 +46,16 @@ leave earlier complete files replaced. Primary objects/executables are not
 rolled back on a later dependency-output error. Existing input/output aliases,
 including hard links, and the same new output spelled through an aliased parent
 directory, are rejected before compilation. Dangling symlink aliases are
-conservatively rejected. Publication replaces a regular-file symlink itself;
-it does not promise to preserve that link. A new depfile gets the mode `fopen`
-would give it (`0666` less the umask), and one replacing a regular file keeps
-that file's permission bits, as clang's truncation does.
-A symlink is not replaced: the bytes are written through it, so the target
-changes and `lstat` still reports the link. `/dev/null` works as a sink and is
-never replaced. Other special destinations are refused. Stdout writes are
+conservatively rejected. A new depfile gets the mode `fopen` would give it
+(`0666` less the umask), and one replacing a regular file keeps that file's
+permission bits, as clang's truncation does.
+A symlink, to a regular file or dangling, is never replaced: publication opens
+the path itself (`fopen` with `"wb"`, no temporary or rename), so the bytes go
+to the link's target, a dangling link's target is created, and `lstat` still
+reports the link afterwards; the #1531 regression in
+`c_driver_compatibility_test.c` checks this. That write happens only after the
+command succeeded, but it is not atomic: a failure while writing can leave the
+target truncated. `/dev/null` works as a sink and is never replaced. Other special destinations are refused. Stdout writes are
 checked but cannot be rolled back.
 
 ### Destination admission complexity (#1314)
