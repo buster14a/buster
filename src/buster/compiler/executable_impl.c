@@ -2830,6 +2830,36 @@ static uint32_t executable_bound_bucket(const LinkAtoms* atoms, AtomId atom, con
                                                : BUSTER_EXECUTABLE_BUCKETS;
 }
 
+// A priority belongs to an init or fini array atom. Each class occupies one bucket, both retain input
+// order within their bucket, and init precedes fini. Compact the remapped entries in that order.
+static void executable_remap_priorities(LinkPriorities* priorities, const AtomId* new_id, AtomId init_end, AtomId* fini_atoms, uint16_t* fini_priorities)
+{
+    uint32_t init = 1;
+    uint32_t fini = 0;
+    for (uint64_t first = 1; first < priorities->count; first += 8)
+    {
+        const uint64_t count = priorities->count - first;
+        const __mmask8 valid = count >= 8 ? 0xff : (__mmask8)((1u << count) - 1);
+        const __m512i old = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(valid, priorities->atom + first));
+        const __m256i atom = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), valid, old, new_id, sizeof(*new_id));
+        const __m128i priority = _mm_maskz_loadu_epi16(valid, priorities->priority + first);
+        const __mmask8 inits = _mm256_mask_cmplt_epu32_mask(valid, atom, _mm256_set1_epi32((int)init_end));
+        const __mmask8 finis = valid ^ inits;
+        // The init stream only overwrites entries already loaded. Append the saved fini stream after it.
+        _mm256_mask_compressstoreu_epi32(priorities->atom + init, inits, atom);
+        _mm_mask_compressstoreu_epi16(priorities->priority + init, inits, priority);
+        _mm256_mask_compressstoreu_epi32(fini_atoms + fini, finis, atom);
+        _mm_mask_compressstoreu_epi16(fini_priorities + fini, finis, priority);
+        init += (uint32_t)__builtin_popcount(inits);
+        fini += (uint32_t)__builtin_popcount(finis);
+    }
+    if (fini != 0)
+    {
+        memcpy(priorities->atom + init, fini_atoms, (uint64_t)fini * sizeof(*fini_atoms));
+        memcpy(priorities->priority + init, fini_priorities, (uint64_t)fini * sizeof(*fini_priorities));
+    }
+}
+
 // Lane 0 before the counts: makes each input section a __start_ or __stop_ reference bounds one run of the layout, so
 // that the two names bracket exactly its atoms, as one output section's do in GNU ld and lld; without this, the atoms
 // of a named section of a class and alignment would be one bucket's, but a non-section atom of the same bucket between
@@ -3077,26 +3107,9 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 const AtomId old = link->symbols.atom[symbol];
                 link->symbols.atom[symbol] = old != 0 ? by_group[old] : 0;
             }
-            // The entries stay by atom in id order, as link_check and the layout's scan of them require.
-            LinkPriorities* priorities = &link->priorities;
-            for (uint32_t p = 1; p < priorities->count; p += 1)
-            {
-                priorities->atom[p] = by_group[priorities->atom[p]];
-            }
-            for (uint32_t i = 2; i < priorities->count; i += 1)
-            {
-                const AtomId atom = priorities->atom[i];
-                const uint16_t priority = priorities->priority[i];
-                uint32_t j = i;
-                while (j > 1 && priorities->atom[j - 1] > atom)
-                {
-                    priorities->atom[j] = priorities->atom[j - 1];
-                    priorities->priority[j] = priorities->priority[j - 1];
-                    j -= 1;
-                }
-                priorities->atom[j] = atom;
-                priorities->priority[j] = priority;
-            }
+            // The scatter advanced each bucket cursor to its exclusive end. The permutation and bucket scratch are free.
+            const uint32_t init_bucket = executable_bucket(BUSTER_LINK_CLASS_INIT_ARRAY, BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2);
+            executable_remap_priorities(&link->priorities, by_group, starts[init_bucket], current, (uint16_t*)buckets);
             shared->bound = bound;
             shared->bound_pad = bound_pad;
             shared->bound_tail = bound_tail;
