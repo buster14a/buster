@@ -3,6 +3,8 @@
  * make the effects, boundary decisions and observed control errors explicit.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  */
+#include <inttypes.h>
+
 typedef struct PairFixture PairFixture;
 struct PairFixture
 {
@@ -23,7 +25,34 @@ struct PairFixture
     bool legacy;
     bool legacy_receipts;
     bool imported;
+    bool bad_output;
+    bool failed_process;
 };
+
+static void paired_fixture_process(FILE *file, const PairPlan *p, PairFixture f)
+{
+    fputs("round\tline\tlabel\trun\twarmup\tstatus\twall_ns\tspan_ns\tsettle_ns\tuser_us\tsys_us\tminflt\tmajflt\tnvcsw\tnivcsw\tmaxrss_kb\tlate_user_us\tlate_sys_us\tlate_minflt\tlate_count\toutput_sha256\n", file);
+    for (size_t r = 0; r < p->warmups + p->rounds; ++r)
+    {
+        bool warmup = r < p->warmups;
+        size_t round = warmup ? r : r - p->warmups;
+        for (size_t position = 0; position < PAIRED_ROLES; ++position)
+        {
+            size_t role = profile_ab_tree(round, position, PAIRED_ROLES);
+            if (f.reorder && r == 1)
+            {
+                role = (role + 1) % PAIRED_ROLES;
+            }
+            if (!f.missing || r + 1 != p->rounds + p->warmups || position + 1 != PAIRED_ROLES)
+            {
+                uint64_t settled = UINT64_C(100000000) * (role == 1 ? f.ratio : role == 2 ? f.control : 1);
+                fprintf(file, "%zu\t0\t%s%s\t0\t0\t%d\t1000\t1000\t%" PRIu64 "\t1000\t2000\t1\t2\t3\t4\t1234\t3000\t4000\t5\t6\t%064x\n",
+                        round + 1, warmup ? "warm-" : "", paired_roles[role], f.failed_process ? 1 : 0, settled,
+                        f.bad_output && role == 1 ? 99 : role == 1 ? f.head : f.base);
+            }
+        }
+    }
+}
 
 static void paired_fixture_session(FILE *file, const PairPlan *p, PairFixture f, size_t session)
 {
@@ -114,9 +143,16 @@ static void paired_fixture(const char *manifest, const PairPlan *p, PairFixture 
     bool valid = file != NULL;
     if (valid)
     {
-        for (size_t session = 0; session < p->sessions; ++session)
+        if (p->process_tree)
         {
-            paired_fixture_session(file, p, f, session);
+            paired_fixture_process(file, p, f);
+        }
+        else
+        {
+            for (size_t session = 0; session < p->sessions; ++session)
+            {
+                paired_fixture_session(file, p, f, session);
+            }
         }
         valid = fclose(file) == 0;
     }
@@ -132,7 +168,8 @@ static void paired_fixture(const char *manifest, const PairPlan *p, PairFixture 
         if (strcmp(f.status, "planned") != 0)
         {
             const char *name = strrchr(raw, '/');
-            fprintf(meta, "{\"id\":\"observations\",\"format\":\"time-runs-v%u\",\"path\":\"%s\",\"bytes\":\"%zu\",\"sha256\":\"%s\"}", f.legacy ? 1u : 2u, name + 1, bytes.size, digest);
+            const char *format = p->process_tree ? "procbench-paired-v1" : f.legacy ? "time-runs-v1" : "time-runs-v2";
+            fprintf(meta, "{\"id\":\"observations\",\"format\":\"%s\",\"path\":\"%s\",\"bytes\":\"%zu\",\"sha256\":\"%s\"}", format, name + 1, bytes.size, digest);
         }
         fprintf(meta, "],\"extensions\":{\"paired\":{\"plan_sha256\":\"%s\",\"host\":\"%064x\",\"corpus\":\"%064x\",\"toolchain\":\"%064x\",\"recipe\":\"%064x\",\"harness\":\"%064x\"",
                 p->digest, f.host + 1, 2, 3, 4, 5);
@@ -144,7 +181,12 @@ static void paired_fixture(const char *manifest, const PairPlan *p, PairFixture 
             {
                 fprintf(meta, "%s\"%064x\"", layout ? "," : "", rev + 16 * (unsigned)layout + (s == 2 && f.broken_control));
             }
-            fputs("]}", meta);
+            fputc(']', meta);
+            if (p->process_tree)
+            {
+                fprintf(meta, ",\"output_sha256\":\"%064x\"", rev);
+            }
+            fputc('}', meta);
         }
         fputs("}}}", meta);
         valid = fclose(meta) == 0;
@@ -181,6 +223,42 @@ static void paired_test_report(const PairPlan *plan, const char *manifest, PairS
     free(text);
     perf_json_free(&json);
     perf_dataset_free(&report.dataset);
+}
+
+static void paired_test_process(const char *manifest)
+{
+    PairPlan plan = {0};
+    bool valid = paired_plan("tools/performance/plans/compiler-portfolio-v1.json", &plan);
+    perf_expect(valid && plan.process_tree && plan.units == 4, "read the compiler portfolio plan");
+    if (valid)
+    {
+        PairFixture fixture = {.base = 1, .head = 2, .ratio = 1, .control = 1, .status = "complete"};
+        paired_fixture(manifest, &plan, fixture);
+        paired_test_report(&plan, manifest, PAIR_PASS, 4, false, false);
+        fixture.ratio = 1.10;
+        paired_fixture(manifest, &plan, fixture);
+        paired_test_report(&plan, manifest, PAIR_REGRESSION, 4, false, false);
+        fixture.control = 1.10;
+        paired_fixture(manifest, &plan, fixture);
+        paired_test_report(&plan, manifest, PAIR_UNCERTAIN, 4, true, false);
+        fixture.control = 1;
+        fixture.reorder = true;
+        paired_fixture(manifest, &plan, fixture);
+        paired_test_report(&plan, manifest, PAIR_INVALID, 0, false, false);
+        fixture.reorder = false;
+        fixture.failed_process = true;
+        paired_fixture(manifest, &plan, fixture);
+        paired_test_report(&plan, manifest, PAIR_INVALID, 0, false, false);
+        fixture.failed_process = false;
+        fixture.bad_output = true;
+        paired_fixture(manifest, &plan, fixture);
+        paired_test_report(&plan, manifest, PAIR_INVALID, 0, false, false);
+        fixture.bad_output = false;
+        fixture.missing = true;
+        paired_fixture(manifest, &plan, fixture);
+        paired_test_report(&plan, manifest, PAIR_INVALID, 3, false, false);
+    }
+    perf_json_free(&plan.json);
 }
 
 // Change one manifest's format at a time while preserving the observation bytes.
@@ -488,6 +566,10 @@ static bool paired_self_test(void)
             }
         }
         perf_json_free(&layout.json);
+    }
+    if (valid)
+    {
+        paired_test_process(a);
     }
     perf_json_free(&p.json);
     char raw[128];
