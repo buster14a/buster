@@ -763,9 +763,7 @@ replay_compiler_portfolio()
     bash "$destination/controller/tools/ci/compiler-portfolio-profile.sh" replay targeted 1 \
         "$(kv "$request" base)" "$(kv "$request" head)" "$destination/input" "$destination/paired" \
         > "$destination/verdicts.jsonl" || return 1
-    jq -r 'if .portfolio then
-            "- \\(.portfolio.case): **\\(.verdict)** (\\(.independent_units) matched blocks)." else
-            "- Acquisition and verification: \\(.profile_ns/1e9) seconds." end' "$destination/verdicts.jsonl"
+    bash "$destination/controller/tools/ci/compiler-portfolio-profile.sh" summary "$destination/verdicts.jsonl"
 }
 
 report()

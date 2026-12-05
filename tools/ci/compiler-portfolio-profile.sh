@@ -4,8 +4,29 @@ set -euo pipefail
 export LC_ALL=C
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cli="$root/tools/ci/compiler-portfolio-run.sh"
-usage='compiler-portfolio-profile.sh run PROFILE CORES BASE_TREE HEAD_TREE CORPUS SCRATCH NEW_OUTPUT | replay PROFILE CORES BASE_SHA HEAD_SHA OUTPUT READER'
+usage='compiler-portfolio-profile.sh run PROFILE CORES BASE_TREE HEAD_TREE CORPUS SCRATCH NEW_OUTPUT | replay PROFILE CORES BASE_SHA HEAD_SHA OUTPUT READER | summary REPORT_JSONL'
 operation=${1:?$usage}
+
+if [[ "$operation" == summary ]]; then
+    [[ $# == 2 ]] || exit 2
+    exec jq -r '
+        def rounded: (. * 1000 | round) / 1000;
+        def median: sort | length as $n | (.[(($n-1)/2 | floor)] + .[($n/2 | floor)]) / 2;
+        if .portfolio then
+            . as $case | ([.metrics[]? | select(.name == "settled_ms")][0]) as $latency |
+            if ($latency.candidate.interval_log | length) == 2 then
+                ($latency.units | map(.[0]) | median | rounded) as $base |
+                ($latency.units | map(.[1]) | median | rounded) as $head |
+                ($latency.candidate.interval_log | map((exp - 1) * 100 | rounded)) as $interval |
+                "- \($case.portfolio.case), \($case.portfolio.cores) cores: **\($case.verdict)**. Base \($base) ms, candidate \($head) ms, effect \($latency.candidate.effect_pct | rounded)% [\($interval[0])%, \($interval[1])%] across \($case.independent_units) blocks."
+            else
+                "- \($case.portfolio.case), \($case.portfolio.cores) cores: **\($case.verdict)**."
+            end
+        else
+            "- \(.cores) cores: \(.profile_ns/1e9 | rounded) seconds for preparation, capture and verification."
+        end' "$2"
+fi
+
 profile=${2:?$usage}
 cores=${3:?$usage}
 case "$profile" in nightly|targeted) ;; *) exit 2 ;; esac
@@ -57,7 +78,7 @@ case "$operation" in
         bounded_ns=$(cat "$output/profile-ns")
         [[ "$bounded_ns" =~ ^[1-9][0-9]{0,11}$ ]]
         cmp "$output/expected.txt" <(cut -f1 "$output/case-status.tsv")
-        awk -F '\t' 'NF != 2 || $2 !~ /^(0|[1-9][0-9]{0,2})$/ {exit 1}' "$output/case-status.tsv"
+        awk -F '\t' 'NF != 2 || $2 !~ /^(0|[1-9][0-9]*)$/ || $2 > 255 {exit 1}' "$output/case-status.tsv"
         while IFS= read -r name; do
             row=$(awk -F '\t' -v name="$name" '$1 == name {print $3, $6, $7}' "$output/catalogue.tsv")
             read -r state work_unit work_units <<< "$row"

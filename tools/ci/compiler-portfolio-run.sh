@@ -179,8 +179,9 @@ capture()
     cat /proc/loadavg > "$result/load-after"
     ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu > "$result/busy-after"
     local wall_ns=$(( $(date +%s%N) - limit_start ))
-    local harness toolchain topology recipe_id
-    harness=$( { cat "$bundle/pin"; sha256sum tools/ci/compiler-portfolio-run.sh src/buster/compiler/profile_order.h; } | stream_hash)
+    local harness toolchain topology recipe_id probe_binary
+    probe_binary=$(file_hash "$prepared/procbench")
+    harness=$( { printf '%s\n' "$pin" "$probe_binary"; sha256sum tools/ci/compiler-portfolio-run.sh src/buster/compiler/profile_order.h; } | stream_hash)
     toolchain=$( { sha256sum < "$clang"; sha256sum < "$(command -v ld)"; } | stream_hash)
     topology=$( { printf '%s\n' "$BUSTER_PORTFOLIO_HOST"; cat "$result/topology.csv" "$result/placement.tsv"; } | stream_hash)
     recipe_id=$( { printf '%s\n' "$base_config" "${BUSTER_EXIT_HELPER:-default}" "${BUSTER_HUGE_PAGES:-default}"; file_hash "$result/plan.json"; } | stream_hash)
@@ -189,14 +190,14 @@ capture()
         --arg base "$base" --arg head "$head" --arg a "${binary_sha[0]}" --arg b "${binary_sha[1]}" \
         --arg oa "${expected[0]}" --arg ob "${expected[1]}" --arg config "$base_config" \
         --arg host "$topology" --arg host_receipt "$BUSTER_PORTFOLIO_HOST" --arg toolchain "$toolchain" --arg pin "$pin" --arg corpus "$corpus_id" \
-        --arg harness "$harness" --arg recipe "$recipe_id" --arg plan "$(file_hash "$result/plan.json")" --argjson wall_ns "$wall_ns" \
+        --arg harness "$harness" --arg probe "$probe_binary" --arg recipe "$recipe_id" --arg plan "$(file_hash "$result/plan.json")" --argjson wall_ns "$wall_ns" \
         --arg sha "$(file_hash "$result/observations.tsv")" --arg bytes "$(stat -c %s "$result/observations.tsv")" '
         {format:"buster-benchmark",version:1,id:$id,kind:"measured",status:"complete",recorded_at:$recorded,
          producer:{name:"compiler-portfolio",version:"1",revision:$revision},
          resources:[{id:"observations",format:"procbench-paired-v1",path:"observations.tsv",sha256:$sha,bytes:$bytes}],
          limitations:["Same executable pair across sequential Williams blocks", "Driver RSS is an individual-process peak", "PMU and aggregate memory require separate diagnostic captures"],
          extensions:{portfolio:{version:1,pin:$pin,case:$case,state:$state,work_unit:$unit,work_units:$units,cores:$cores,cpus:$cpus,
-                     acquisition_ns:$wall_ns,host_receipt:$host_receipt},
+                     acquisition_ns:$wall_ns,host_receipt:$host_receipt,probe_sha256:$probe},
              paired:{plan_sha256:$plan,toolchain:$toolchain,corpus:$corpus,host:$host,harness:$harness,recipe:$recipe,
                build_config:{main:$config,head:$config},
                main:{source:$base,binaries:[$a],output_sha256:$oa},head:{source:$head,binaries:[$b],output_sha256:$ob},

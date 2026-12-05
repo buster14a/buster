@@ -2749,8 +2749,7 @@ jobs:
               report="$RUNNER_TEMP/portfolio-reports/$cores.jsonl"
               input="$RUNNER_TEMP/portfolio-evidence/compiler-portfolio-$cores-$GITHUB_RUN_ATTEMPT"
               if bash tools/ci/compiler-portfolio-profile.sh replay nightly "$cores" "$BASE" "$GITHUB_SHA" "$input" "$RUNNER_TEMP/paired" > "$report"; then
-                  jq -r 'if .portfolio then "- \(.portfolio.case), \(.portfolio.cores) cores: **\(.verdict)** (\(.independent_units) blocks)." else
-                             "- \(.cores) cores: \(.profile_ns/1e9) seconds for preparation, capture and verification." end' "$report" >> "$GITHUB_STEP_SUMMARY"
+                  bash tools/ci/compiler-portfolio-profile.sh summary "$report" >> "$GITHUB_STEP_SUMMARY"
               else
                   printf '{"cores":%s,"verdict":"invalid_incomplete"}\n' "$cores" >> "$report"
                   printf -- '- %s cores: **incomplete or unavailable**.\n' "$cores" >> "$GITHUB_STEP_SUMMARY"

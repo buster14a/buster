@@ -1081,8 +1081,8 @@ cache. The profile keeps that row separate from warm compilation.
 
 The [fixed plan](../../tools/performance/plans/compiler-portfolio-v1.json)
 uses one discarded warmup per role and four six-round Williams blocks for
-each case and core count. Each round runs the base, candidate and a second
-copy of the base binary. The existing paired reader evaluates the 3% settled
+each case and core count. Each round runs the base, candidate and the base
+binary again as a control. The existing paired reader evaluates the 3% settled
 latency budget with the same-base control and reports per-case intervals,
 total tree CPU time, driver peak RSS and useful work per second. It reports
 an inconclusive verdict when the same-base interval crosses the budget.
@@ -1094,9 +1094,9 @@ The nightly snapshot runs 25 case/core pairs in four serial lock acquisitions,
 one per core count. The profile reuses the saved native campaign's compiler
 pair and corpus, and starts after its required coverage completes. Each job
 has a four-minute outer limit and a 150-second profile limit, with the
-existing five-minute cleanup allowance at nightly admission. Optional
-portfolio coverage has its own hosted report. It does not alter the
-first-parent ledger or reserve time ahead of required measurements.
+existing five-minute cleanup allowance at nightly admission. The first-parent
+ledger records the required campaign. The portfolio has its own hosted report
+and acquires Benchpress after required measurement coverage completes.
 
 Use the portfolio guide for a specific case and CPU set under the existing
 host lock. `/bench compile_time` runs the two targeted one-core cases on the
