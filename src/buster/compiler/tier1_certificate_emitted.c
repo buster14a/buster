@@ -332,6 +332,7 @@ struct Tier1CertEmittedBuild
     // By-value aggregates' parts (#789, #1284): the first of the values of the parameters' parts (two each, the hidden
     // pointer's past them), of the function's result parts (two), and each call node's first (`call_first`, by node).
     uint32_t parameter_parts;
+    uint32_t parameter_stride;
     uint32_t result_parts;
     uint32_t* call_first;
     // The entry's steps (its copies), and the next to decode.
@@ -969,7 +970,7 @@ static bool tier1_cert_emitted_call_steps(const Tier1CertEmittedBuild* build, ui
         const Tier1SelectPlace place = tier1_select_argument_place(function, call, argument, &places);
         const IrPassed* record = place.kind == BUSTER_TIER1_PLACE_AGGREGATE ? tier1_select_argument_record(function, call, argument) : 0;
         const uint32_t value = build->plan->effective_use_values[offset + argument];
-        Tier1SelectPart parts[2];
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const bool whole = record != 0 && tier1_select_location_whole(record->location);
         const uint32_t part_count = record != 0 && !whole ? tier1_select_location_parts(record->location, record->size, parts) : 0;
         if (whole)
@@ -1094,7 +1095,7 @@ static bool tier1_cert_emitted_call_steps(const Tier1CertEmittedBuild* build, ui
 
 // The entry's steps (tier1_emit_cfg_entry's copies, in its order): each by-value aggregate parameter's parts into its
 // copy, a part in an incoming slot through the scratch register, and the hidden pointer into its object; their values
-// from `first`, two per parameter (the hidden pointer's past them).
+// from `first`, parameter_stride per parameter (the hidden pointer follows them).
 static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, uint32_t first, Tier1CertEmittedStep* steps, uint32_t capacity, uint32_t* count)
 {
     const IrFunction* function = build->plan->function;
@@ -1106,7 +1107,7 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
         const IrPassed* record = p < function->parameter_count ? tier1_select_parameter_record(function, p) : 0;
         const bool copied = tier1_emit_cfg_record_copied(record);
         const bool hidden = p == function->parameter_count && function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
-        Tier1SelectPart parts[2] = { { .reg = abi_hidden_register(function->result_abi), .offset = 0, .bytes = 8 } };
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS] = { { .reg = abi_hidden_register(function->result_abi), .offset = 0, .bytes = 8 } };
         const uint32_t part_count = copied ? tier1_select_location_parts(record->location, record->size, parts) : hidden ? 1 : 0;
         int32_t offset = 0;
         valid = (!copied && !hidden) || (part_count != 0 && tier1_emit_cfg_object(function, emitted, function->slot_count + p, &offset));
@@ -1115,7 +1116,7 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
             // A PAYLOAD slot's payload (#2798): the slot whole, its register's width, through the vector scratch register.
             const bool payload = slot && parts[k].bytes > 8;
-            const bool narrow = copied && record->location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR;
+            const bool narrow = copied && (record->location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || (record->location.kind == BUSTER_ABI_LOCATION_SWIFT_COMPONENTS && parts[k].bytes == 4));
             const bool vector = payload || (!slot && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR);
             const uint8_t reg = payload ? (uint8_t)BUSTER_TIER1_SELECT_FLOAT_SCRATCH : slot ? (uint8_t)BUSTER_TIER1_SELECT_SCRATCH : (uint8_t)(parts[k].reg & 0x1f);
             const uint8_t width = narrow ? 4 : tier1_cert_emitted_part_width(vector, parts[k].bytes, false);
@@ -1126,7 +1127,7 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
             {
                 steps[n++] = (Tier1CertEmittedStep){
                     .record = { .displacement = incoming, .reg = reg, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = payload ? tier1_select_part_form(parts[k].bytes, true) : narrow ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64 },
-                    .pseudo = first + 2 * p + k,
+                    .pseudo = first + build->parameter_stride * p + k,
                     .to = (int32_t)(8 + tier1_select_part_stack(record->location, k)),
                     .kind = TIER1_CERT_STEP_SLOT,
                     .reg = reg,
@@ -1144,7 +1145,7 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
                         .mode = BUSTER_X86_MEMORY_BASE,
                         .form = narrow ? (vector ? X86_FORM_MOVSS_XM32_X : X86_FORM_MOV_RM32_R32) : vector ? tier1_select_part_form(parts[k].bytes, false) : X86_FORM_MOV_RM64_R64,
                     },
-                    .pseudo = first + 2 * p + k,
+                    .pseudo = first + build->parameter_stride * p + k,
                     .kind = hidden ? TIER1_CERT_STEP_POINTER : TIER1_CERT_STEP_PARAMETER,
                     .reg = reg,
                     .bytes = parts[k].bytes,
@@ -2115,7 +2116,7 @@ static Tier1Origin tier1_cert_emitted_kind(uint32_t origin)
 // part's own, or a PAYLOAD slot's (#2798), which a parameter's copy moves through the vector scratch register.
 static bool tier1_cert_emitted_wide_parts(AbiLocation location, uint32_t size)
 {
-    Tier1SelectPart parts[2];
+    Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
     const uint32_t count = tier1_select_location_parts(location, size, parts);
     bool wide = false;
     for (uint32_t k = 0; k < count; k += 1)
@@ -3228,7 +3229,7 @@ static bool tier1_cert_emitted_result(Tier1CertEmittedBuild* build, uint32_t nod
             .definition_location = BUSTER_CERT_NONE,
         };
         valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) &&
-                tier1_cert_emitted_add_use(&kernel, build->parameter_parts + 2 * function->parameter_count, tier1_cert_emitted_gpr(holder, 8)) &&
+                tier1_cert_emitted_add_use(&kernel, build->parameter_parts + build->parameter_stride * function->parameter_count, tier1_cert_emitted_gpr(holder, 8)) &&
                 tier1_cert_emitted_originals(build, node, &kernel, at, 2 * pieces);
         at += valid ? 2 * pieces : 0;
         const X86Instruction move = tier1_emit_move(holder, X86_REGISTER_RAX, 8);
@@ -3280,7 +3281,7 @@ static bool tier1_cert_emitted_return(Tier1CertEmittedBuild* build, uint32_t nod
         valid = tier1_cert_emitted_add_use(&kernel, build->result_parts + k, vector ? tier1_cert_emitted_vector(build, parts[k].reg & 0x1f, width) : tier1_cert_emitted_gpr(parts[k].reg, 8));
     }
     const bool hidden = function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
-    valid = valid && (!hidden || tier1_cert_emitted_add_use(&kernel, build->parameter_parts + 2 * function->parameter_count, tier1_cert_emitted_gpr(X86_REGISTER_RAX, 8)));
+    valid = valid && (!hidden || tier1_cert_emitted_add_use(&kernel, build->parameter_parts + build->parameter_stride * function->parameter_count, tier1_cert_emitted_gpr(X86_REGISTER_RAX, 8)));
     return valid && tier1_cert_emitted_originals(build, node, &kernel, r, 1);
 }
 
@@ -3708,10 +3709,19 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
     valid = valid && tier1_cert_emitted_prologue(&build, &prologue_end);
     build.pseudo = values;
     build.incoming = values + BUSTER_CERT_EMITTED_PSEUDO;
-    // The by-value aggregates' parts' values (#789, #1284): the parameters', two each, the hidden pointer's past them; the
-    // function's result's, two; and each call's from its first, in its steps' order (tier1_cert_emitted_call_steps).
+    // Reserve values for the incoming aggregate components, the hidden pointer, the result, and then each call.
+    // Ordinary parameters need two component slots. Direct Swift groups can need four.
     build.parameter_parts = build.incoming + function->parameter_count;
-    build.result_parts = build.parameter_parts + 2 * (function->parameter_count + 1);
+    build.parameter_stride = 2;
+    for (uint32_t p = 0; function->parameter_passed != 0 && p < function->parameter_count; p += 1)
+    {
+        if (tier1_select_parameter_record(function, p)->location.kind == BUSTER_ABI_LOCATION_SWIFT_COMPONENTS)
+        {
+            build.parameter_stride = BUSTER_ABI_SWIFT_MAX_PARTS;
+            break;
+        }
+    }
+    build.result_parts = build.parameter_parts + build.parameter_stride * (function->parameter_count + 1);
     build.step_node = BUSTER_IR_NONE;
     uint32_t value_total = build.result_parts + BUSTER_TIER1_SELECT_RESULT_PARTS;
     build.call_first = valid ? arena_push_array(scratch, (uint64_t)count + 1, 4, 4) : 0;
@@ -3742,7 +3752,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
         value_total += pseudos;
     }
     // The entry's steps: its by-value aggregate parameters' copies.
-    const uint32_t entry_capacity = 4 * (function->parameter_count + 1);
+    const uint32_t entry_capacity = 2 * build.parameter_stride * (function->parameter_count + 1);
     build.entry_steps = valid ? arena_push_array(scratch, entry_capacity, sizeof(Tier1CertEmittedStep), _Alignof(Tier1CertEmittedStep)) : 0;
     valid = valid && (build.entry_steps != 0 || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_CAPACITY, UINT32_MAX));
     valid = valid && (tier1_cert_emitted_entry_steps(&build, build.parameter_parts, build.entry_steps, entry_capacity, &build.entry_count) || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_KERNEL, UINT32_MAX));
@@ -3893,7 +3903,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
     const uint64_t parts = valid ? (uint64_t)value_total - build.parameter_parts : 0;
     // A block's entry fact of a spilled value takes a frame location of its own (#1871): fact_capacity, past the carried
     // rows' facts, bounds them.
-    const uint64_t location_capacity = BUSTER_CERT_EMITTED_REGISTERS + 4 * (uint64_t)records + 8 * (uint64_t)blocks + 2 * (uint64_t)function->parameter_count + 64 + fact_capacity + 16 * parts;
+    const uint64_t location_capacity = BUSTER_CERT_EMITTED_REGISTERS + 4 * (uint64_t)records + 8 * (uint64_t)blocks + build.parameter_stride * (uint64_t)function->parameter_count + 64 + fact_capacity + 16 * parts;
     const uint64_t source_capacity = BUSTER_CERT_EMITTED_NODE_SOURCES * (uint64_t)count + 16 + 24 * parts;
     const uint64_t code_capacity = records + source_capacity;
     const uint64_t facts_capacity = fact_capacity + count + BUSTER_CERT_EMITTED_PSEUDO * ((uint64_t)blocks + 1) + build.entry_count + 1;

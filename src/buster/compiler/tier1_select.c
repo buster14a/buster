@@ -4959,6 +4959,10 @@ static bool tier1_select_part_payload(uint32_t bytes)
 // Within a Swift pair both slots are eight bytes wide even though each carries four bytes.
 static uint32_t tier1_select_part_stack(AbiLocation location, uint32_t k)
 {
+    if (location.kind == BUSTER_ABI_LOCATION_SWIFT_COMPONENTS)
+    {
+        return location.stack_offset + (k - abi_swift_registered(location)) * BUSTER_ABI_SLOT_BYTES;
+    }
     return location.stack_offset + (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS ? k * BUSTER_ABI_SLOT_BYTES : 0);
 }
 
@@ -4969,6 +4973,15 @@ static uint32_t tier1_select_part_stack(AbiLocation location, uint32_t k)
 // register; none on the stack whole or ignored.
 static uint32_t tier1_select_location_parts(AbiLocation location, uint32_t size, Tier1SelectPart* parts)
 {
+    if (location.kind == BUSTER_ABI_LOCATION_SWIFT_COMPONENTS)
+    {
+        const uint32_t count = abi_swift_components_valid(location, size) ? abi_swift_part_count(location) : 0;
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k] = (Tier1SelectPart){ .reg = abi_swift_component_register(location, k), .offset = (uint8_t)(abi_swift_part_bytes(location) * k), .bytes = abi_swift_part_bytes(location) };
+        }
+        return count;
+    }
     // A FIRST location's (#1844: a transparent union of a stack slot of its own past 16 bytes, in its member's registers),
     // of the value's first 16 bytes alone.
     size = abi_location_size(location, size);
@@ -5067,6 +5080,19 @@ static bool tier1_select_part_direct(Tier1SelectPart part)
 // function's own return loads straight from the result's address (tier1_select_part_direct). None for any other result. `parts` has room for BUSTER_TIER1_SELECT_RESULT_PARTS.
 static uint32_t tier1_select_result_parts(AbiReturn result, uint32_t size, Tier1SelectPart* parts)
 {
+    if (result.flags == BUSTER_ABI_RESULT_SWIFT_COMPONENTS)
+    {
+        const uint32_t count = abi_swift_result_components(result);
+        if (size != count * result.part_bytes)
+        {
+            return 0;
+        }
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k] = (Tier1SelectPart){ .reg = result.registers[k], .offset = (uint8_t)(k * result.part_bytes), .bytes = result.part_bytes };
+        }
+        return count;
+    }
     uint32_t vectors = 0;
     while (vectors < BUSTER_ABI_RESULT_PARTS && result.registers[vectors] == (uint8_t)(BUSTER_ABI_REGISTER_VECTOR | vectors))
     {
@@ -5113,7 +5139,7 @@ static bool tier1_select_call_wide(const IrFunction* function, const IrCall* cal
     for (uint32_t argument = 0; call->abi != 0 && argument < call->argument_count; argument += 1)
     {
         const IrPassed* record = tier1_select_argument_record(function, call, argument);
-        Tier1SelectPart parts[2];
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const uint32_t count = tier1_select_location_whole(record->location) ? 0 : tier1_select_location_parts(record->location, record->size, parts);
         for (uint32_t k = 0; k < count; k += 1)
         {
@@ -5131,7 +5157,7 @@ static bool tier1_select_parameters_wide(const IrFunction* function)
     for (uint32_t parameter = 0; function->parameter_passed != 0 && parameter < function->parameter_count; parameter += 1)
     {
         const IrPassed* record = tier1_select_parameter_record(function, parameter);
-        Tier1SelectPart parts[2];
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const uint32_t count = tier1_select_location_whole(record->location) ? 0 : tier1_select_location_parts(record->location, record->size, parts);
         for (uint32_t k = 0; k < count; k += 1)
         {
@@ -5206,7 +5232,7 @@ static bool tier1_select_record_supported(const IrPassed* record, uint32_t type)
     const bool floating = tier1_select_float_width(type) != 0;
     const bool vector = reg != BUSTER_ABI_REGISTER_NONE && (reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR;
     const bool stacked = location.kind == BUSTER_ABI_LOCATION_STACK && location.stack_offset % BUSTER_ABI_SLOT_BYTES == 0 && location.stack_offset < BUSTER_TIER1_SELECT_MAX_STACK_OFFSET;
-    Tier1SelectPart parts[2];
+    Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
     bool supported = false;
     if (location.kind == BUSTER_ABI_LOCATION_IGNORE)
     {
@@ -5236,7 +5262,7 @@ static bool tier1_select_record_supported(const IrPassed* record, uint32_t type)
         // So is a FIRST location's (#1844), whose parts are its first 16 bytes' alone; a FIRST location on the stack whole
         // isn't taken (tier1_select_location_whole).
         supported = type == IR_PTR && abi_location_prefix_valid(location, record->size) &&
-                    (location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? count == 2 : (abi_location_flags(location) & ~(BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW | BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) == 0) &&
+                    (location.kind == BUSTER_ABI_LOCATION_SWIFT_COMPONENTS ? count != 0 : location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? count == 2 : (abi_location_flags(location) & ~(BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW | BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) == 0) &&
                     (placed || (whole && stacked && record->size <= BUSTER_TIER1_SELECT_MAX_STACK_AGGREGATE));
     }
     return supported;
@@ -5262,7 +5288,7 @@ static bool tier1_select_result_supported(AbiReturn result, uint32_t size)
 {
     Tier1SelectPart parts[BUSTER_TIER1_SELECT_RESULT_PARTS];
     const uint32_t high = size != 0 ? BUSTER_ABI_FLAG_HIGH : 0;
-    const bool flags = (result.kind == BUSTER_ABI_RESULT_MEMORY && result.flags == BUSTER_ABI_RESULT_SWIFT_INDIRECT) || (result.flags & ~(BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO | high)) == 0;
+    const bool flags = (result.flags == BUSTER_ABI_RESULT_SWIFT_COMPONENTS && abi_swift_result_components(result) != 0) || (result.kind == BUSTER_ABI_RESULT_MEMORY && result.flags == BUSTER_ABI_RESULT_SWIFT_INDIRECT) || (result.flags & ~(BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO | high)) == 0;
     const bool registers = tier1_select_result_parts(result, size, parts) != 0;
     return flags && (size == 0 || registers || tier1_select_x87_parts(result, size) != 0 || result.kind == BUSTER_ABI_RESULT_MEMORY || result.kind == BUSTER_ABI_RESULT_IGNORE);
 }
@@ -5328,7 +5354,7 @@ static bool tier1_select_call_abi(const IrFunction* function, uint32_t node, con
 // on (tier1_select_argument_part_slots).
 static uint32_t tier1_select_argument_slots(const IrPassed* record)
 {
-    Tier1SelectPart parts[2];
+    Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
     const uint32_t count = record != 0 && record->size != 0 && !tier1_select_location_whole(record->location) ? tier1_select_location_parts(record->location, record->size, parts) : 0;
     uint32_t slots = 0;
     for (uint32_t k = 0; k < count; k += 1)

@@ -2142,6 +2142,11 @@ scalar fields with at least one float, including a two-float array, also
 passes in two independent locations. Its fields are four bytes apart in
 memory and eight bytes apart when both spill to the stack.
 
+Three or four contiguous floats, doubles, or integer words of the same
+class each take a register or their own eight-byte stack slot. The result
+uses xmm0 through xmm3 for floating components, or rax, rdx, rcx and r8 for
+integer words. Structs with explicit fields and fixed arrays share this layout.
+
 A flat, naturally aligned struct requiring more than four scalar components
 passes indirectly when its float fields and integer bytes alone establish
 that lower bound. The caller copies each by-value argument to a separate
