@@ -32,7 +32,11 @@ jobs:
       - name: Name the immutable handoff
         id: identity
         shell: bash
-        run: printf 'artifact-name=hosted-inputs-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+        # A merge group's auxiliary build can run this workflow a second time without compiler objects.
+        # Each consumer needs its own preparation's immutable offline handoff, even on the first cold run.
+        env:
+          HANDOFF_SUFFIX: ${{ inputs.parent-objects && github.event_name == 'merge_group' && '-parent-objects' || '' }}
+        run: printf 'artifact-name=hosted-inputs-%s-%s%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$HANDOFF_SUFFIX" >> "$GITHUB_OUTPUT"
       - name: Check acquisition and installation failure fixtures
         if: inputs.fixtures
         shell: bash
