@@ -157,7 +157,8 @@ typedef enum TapeKind
     TAPE_KW_OFFSETOF,      // __builtin_offsetof
     TAPE_KW_TYPES_COMPATIBLE, // __builtin_types_compatible_p
     TAPE_KW_CHOOSE_EXPR,   // __builtin_choose_expr
-    TAPE_KW_LAST = TAPE_KW_CHOOSE_EXPR,
+    TAPE_KW_FUNC_NAME,     // __func__, __FUNCTION__ and __PRETTY_FUNCTION__: clang's keywords, no declaration's name (#3820)
+    TAPE_KW_LAST = TAPE_KW_FUNC_NAME,
     TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
                            // on, 1, or 0 for their own (the front's pragma stack, front_pragma_pack)
     TAPE_PRAGMA_LOOP,      // #pragma clang loop: data its hints (tape_loop_hints_combine); a loop must follow (#3820)
@@ -298,6 +299,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_OFFSETOF] = "__builtin_offsetof",
     [TAPE_KW_TYPES_COMPATIBLE] = "__builtin_types_compatible_p",
     [TAPE_KW_CHOOSE_EXPR] = "__builtin_choose_expr",
+    [TAPE_KW_FUNC_NAME] = "__func__",
     [TAPE_PRAGMA_PACK] = "#pragma pack",
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
 };
@@ -398,6 +400,9 @@ static const TapeKeyword tape_keywords[] = {
     { "__builtin_offsetof", TAPE_KW_OFFSETOF, 0 },
     { "__builtin_types_compatible_p", TAPE_KW_TYPES_COMPATIBLE, 0 },
     { "__builtin_choose_expr", TAPE_KW_CHOOSE_EXPR, 0 },
+    { "__func__", TAPE_KW_FUNC_NAME, 0 },
+    { "__FUNCTION__", TAPE_KW_FUNC_NAME, 0 },
+    { "__PRETTY_FUNCTION__", TAPE_KW_FUNC_NAME, 0 },
 };
 
 #define BUSTER_TAPE_KEYWORD_SPELLINGS ((uint32_t)(sizeof(tape_keywords) / sizeof(tape_keywords[0])))
@@ -431,6 +436,8 @@ struct TapeArena
 #define BUSTER_TAPE_HUGE_NONE 0u   // no huge pages
 #define BUSTER_TAPE_HUGE_ASK 1u    // MADV_HUGEPAGE
 #define BUSTER_TAPE_HUGE_PLAIN 2u  // a mapping of its own, as the system gives every mapping
+#define BUSTER_TAPE_HUGE_UNREAD 3u // the system's mode, not read yet: a unit that never needs a huge page never reads
+                                   // it (three system calls, 1.4 us of an empty unit's compile on the 9700X, #3820)
 
 // A test's: the way every compile takes whatever the system's mode, or 0 for the system's. (The unit with debug
 // information has no tests of its own to set it, and no second copy of the state: the system's mode there.)
@@ -443,6 +450,7 @@ static uint8_t tape_huge_way_forced;
 static uint8_t tape_huge_way(void)
 {
     uint8_t way = tape_huge_way_forced;
+    // (Read where a span first needs it: BUSTER_TAPE_HUGE_UNREAD until then.)
     if (way == BUSTER_TAPE_HUGE_NONE)
     {
         char text[16] = { 0 };
@@ -474,6 +482,8 @@ static bool tape_huge_span(void* start, uint64_t bytes, uint8_t way)
 }
 
 #define BUSTER_TAPE_HUGE_PAGE (UINT64_C(1) << 21)
+// The main file's size from which the unit's large tables are of huge pages (tape_arena_span_huge).
+#define BUSTER_TAPE_LARGE_UNIT (UINT64_C(1) << 18)
 
 #define BUSTER_TAPE_PAGE UINT64_C(4096)
 
@@ -504,6 +514,16 @@ static void tape_arena_destroy(TapeArena* arena)
     arena->used = 0;
 }
 
+// The way the compile's spans are given huge pages, read at the first span that asks (BUSTER_TAPE_HUGE_UNREAD).
+static uint8_t tape_arena_huge_way(TapeArena* arena)
+{
+    if (arena->huge_way == BUSTER_TAPE_HUGE_UNREAD)
+    {
+        arena->huge_way = tape_huge_way();
+    }
+    return arena->huge_way;
+}
+
 // A span of the reservation, page aligned (so that two tables never share a page), NULL when it is spent.
 static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
 {
@@ -530,7 +550,7 @@ static void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
     {
         result = arena->base + arena->used + padding;
         arena->used += padding + rounded;
-        if (arena->huge && !tape_huge_span(result, rounded, arena->huge_way))
+        if (arena->huge && !tape_huge_span(result, rounded, tape_arena_huge_way(arena)))
         {
             result = NULL;
         }
@@ -612,8 +632,9 @@ static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
 // `first`, where the caller gives it, is the first table: a page-aligned block of `first_capacity` slots (a power of
 // two of at least 1024) that the caller has not written. The front gives a block of its heap, whose first huge page
 // its own state's first write has already taken and cleared: a span of the table's own was 64 base pages more that
-// every small unit populated, 60 K of its 1 M kernel cycles on the 9700X (#3743).
-static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity, TapeSlot* first)
+// every small unit populated, 60 K of its 1 M kernel cycles on the 9700X (#3743). `populate`: whether the table's
+// pages are populated here; false where the caller populates them with more of its own (a small unit's front).
+static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity, TapeSlot* first, bool populate)
 {
     uint32_t capacity = 1024;
     while (capacity < first_capacity && capacity < BUSTER_TAPE_IDENT_SLOTS_MAX)
@@ -645,7 +666,10 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
         // reaches every page: the keywords' and the predefined macros' names are some 700, at hashed places. One call
         // for all of them is a fifth of that on the 9700X. A kernel before Linux 5.14 answers EINVAL, and the pages
         // come as before. (A block in a huge page that is mapped already costs the call a walk of one entry.)
-        (void)madvise(idents->slots, (uint64_t)capacity * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
+        if (populate)
+        {
+            (void)madvise(idents->slots, (uint64_t)capacity * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
+        }
     }
     return ok;
 }
@@ -669,6 +693,7 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
     // fresh mapping (tape_huge_span's own) reads as zero, so what an earlier table left in it needs no clearing.
     if (ok && idents->grown_way != BUSTER_TAPE_HUGE_NONE && (uint64_t)capacity * sizeof(TapeSlot) >= BUSTER_TAPE_HUGE_PAGE)
     {
+        idents->grown_way = idents->grown_way == BUSTER_TAPE_HUGE_UNREAD ? tape_huge_way() : idents->grown_way;
         ok = tape_huge_span(slots, (uint64_t)capacity * sizeof(TapeSlot), idents->grown_way);
         used = idents->grown_way == BUSTER_TAPE_HUGE_PLAIN ? 0u : used;
     }
@@ -776,7 +801,7 @@ static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents, 
     return id;
 }
 
-// The slot of a name, made at its first sight: NULL only when the tables are full. `text` has 16 readable bytes.
+// The slot of a name, made at its first sight: NULL only when the tables are full. No byte past the name is read.
 // The slot's address is good until the next new name (the table may grow); its id for good.
 static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text, uint32_t length)
 {
@@ -809,16 +834,15 @@ static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text
     return result;
 }
 
-// A name's id (0 when the tables are full), from text that need not be padded: a copy on the stack is.
+// A name's id (0 when the tables are full), from text that need not be padded: tape_intern_slot reads no byte past
+// the name (its loads are masked to the length), so the name is read where it is. (A padded copy on the stack took a
+// frame of 4 KB, a fresh page of the stack in an empty unit's compile, #3820.)
 static uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t length)
 {
     uint32_t id = 0;
     if (length <= BUSTER_TAPE_IDENT_LENGTH_MAX)
     {
-        uint8_t padded[BUSTER_TAPE_IDENT_LENGTH_MAX + 16];
-        memcpy(padded, text, length);
-        memset(padded + length, 0, 16);
-        const TapeSlot* const slot = tape_intern_slot(idents, padded, length);
+        const TapeSlot* const slot = tape_intern_slot(idents, (const uint8_t*)text, length);
         id = slot != NULL ? slot->id : 0;
     }
     return id;
@@ -895,8 +919,15 @@ struct TapeString
     uint32_t offset;       // in Tape.string_bytes
     uint32_t length;
     uint8_t prefix;
-    uint8_t pad[3];
+    uint8_t flags;         // BUSTER_TAPE_STRING_*
+    uint8_t pad[2];
 };
+
+// What clang's unevaluated strings (a _Static_assert's message, an attribute's string argument) refuse or warn of in a
+// literal (#3820): a numeric escape (\x or octal) or GNU's \e, its error (other escapes the front doesn't take leave
+// anyway), and a u8 prefix (-Winvalid-unevaluated-string, as `prefix` is for the others).
+#define BUSTER_TAPE_STRING_NUMERIC 1u
+#define BUSTER_TAPE_STRING_U8 2u
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The tape: a window of final tokens. kinds[0 .. count) and data[0 .. count) are the tokens; kinds[count] is TAPE_END,

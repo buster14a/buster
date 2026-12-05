@@ -1,0 +1,5 @@
+# #3820, step 1's switch: a plain -c is the tape path's, and the direct path, main's default before, is deleted.
+# Measured with tools/ci/compile-count.sh against main 3807becb: the default compile read 40,074,148 there (the direct
+# path) and 23,757,134 here (the tape path). Main's own tape path (--tape) read 23,818,869 there, so step 1's own move
+# of the tape path's count is -0.26% (#3817's G2: zero or less).
+-40.72 #3820: a plain -c compiled by the tape path, and the direct path deleted

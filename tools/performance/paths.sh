@@ -18,7 +18,7 @@ while (($#)); do
         *) break ;;
     esac
 done
-case "$only" in direct|tier0|tier1|all) ;; *) die "--only takes direct, tier0 or tier1" ;; esac
+case "$only" in tape|tier0|tier1|all) ;; *) die "--only takes tape, tier0 or tier1" ;; esac
 [[ $runs =~ ^[1-9][0-9]{0,3}$ ]] && ((runs <= 1000)) || die "--runs takes 1..1000"
 [[ -z $cpu || $cpu =~ ^[0-9]+$ ]] || die "--cpu takes one logical CPU"
 ((execute || ${#program_args[@]} == 0)) || die "--arg requires --run"
@@ -28,7 +28,7 @@ shift
 if (($#)); then [[ $1 = -- ]] || die "place compiler flags after --"; shift; fi
 for flag in "$@"; do
     case "$flag" in
-        -c|-o*|-E|-S|-fsyntax-only|--tier1|--no-direct|--time-stages|--tier1-report|--lanes*|--list)
+        -c|-o*|-E|-S|-fsyntax-only|--tier1|--no-tape|--tape|--time-stages|--tier1-report|--lanes*|--list)
             die "paths owns compiler mode, lanes and output (got $flag)" ;;
     esac
 done
@@ -73,19 +73,19 @@ compile_args()
     object="$out/$1.o"
     args=("${common[@]}" -o "$object")
     case "$1" in
-        tier0) args=(--no-direct "${args[@]}") ;;
+        tier0) args=(--no-tape "${args[@]}") ;;
         tier1) args=(--tier1 "${args[@]}") ;;
     esac
 }
 
-direct_object()
+tape_object()
 {
     local comment
     comment=$(LC_ALL=C readelf -p .comment "$1") || return 1
-    grep -Eq '][[:space:]]+buster direct$' <<< "$comment"
+    grep -Eq '][[:space:]]+buster tape$' <<< "$comment"
 }
 
-for mode in direct tier0 tier1; do
+for mode in tape tier0 tier1; do
     [[ $only = all || $only = "$mode" ]] || continue
     compile_args "$mode"
     diagnostics=(--time-stages)
@@ -94,11 +94,11 @@ for mode in direct tier0 tier1; do
         cat "$out/$mode.stages" >&2
         die "$mode compile failed"
     fi
-    if [[ $mode = direct ]]; then
-        if ! direct_object "$object"; then
+    if [[ $mode = tape ]]; then
+        if ! tape_object "$object"; then
             mv -- "$object" "$out/fallback.o"
-            mv -- "$out/direct.stages" "$out/fallback.stages"
-            echo "direct: fell back to the full pipeline; skipping direct measurements" | tee "$out/direct.skipped" >&2
+            mv -- "$out/tape.stages" "$out/fallback.stages"
+            echo "tape: fell back to the full pipeline; skipping tape measurements" | tee "$out/tape.skipped" >&2
             [[ $only = all ]] || exit 1
             continue
         fi
@@ -112,7 +112,7 @@ measure "$out/compile.txt" "${lists[@]}"
 list_number=0
 for mode in "${measured[@]}"; do
     compile_args "$mode"
-    if [[ $mode = direct ]] && ! direct_object "$object"; then die "timed compile lost its direct ELF marker"; fi
+    if [[ $mode = tape ]] && ! tape_object "$object"; then die "timed compile lost its tape ELF marker"; fi
     list_number=$((list_number + 1))
     printf '%s\t%s\t%s\n' "$list_number" "$mode" "$(stat -c %s "$object")" >> "$out/paths.tsv"
     size -A "$object" > "$out/$mode.size"

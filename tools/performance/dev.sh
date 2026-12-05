@@ -7,7 +7,7 @@ usage()
     cat <<'EOF'
 Usage: tools/performance/dev.sh [--9700x CHECKOUT] [--out NEW_DIR] COMMAND ...
   build [--trace] [--report] [--config CONFIG] [--jobs N] [--target TARGET]...
-  paths [--only direct|tier0|tier1] [--compiler FILE] [--runs N] [--cpu N]
+  paths [--only tape|tier0|tier1] [--compiler FILE] [--runs N] [--cpu N]
         [--events PERF_EVENTS] [--record] [--run] [--arg ARG]... SOURCE.c [-- CC_FLAGS...]
   asm BINARY SYMBOL [--uops instructions.xml] [--mca znver4] [--mca znver5]
 

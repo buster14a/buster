@@ -703,7 +703,8 @@ static void check_test_driver_default_warning_paths(CheckTest* test, const char*
         "int h(void) { return 0x2 ^ 8; }\n"
         "int main(void) { return 0; }\n",
     };
-    static const char* const modes[] = { NULL, "--tape", "--no-direct" };
+    // A plain -c (the tape path's since #3820), --tape (the same), and --no-tape (the full pipeline alone).
+    static const char* const modes[] = { NULL, "--tape", "--no-tape" };
     static const char* const options[] = { NULL, "-Werror", "-w" };
     char source[512];
     char object[512];

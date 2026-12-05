@@ -4203,7 +4203,7 @@ static bool changes_sqlite_policy(Text workflow, Text row)
         { 1, "\n          git worktree add --detach \"$RUNNER_TEMP/sqlite-base\" \"$base\"\n          cd \"$RUNNER_TEMP/sqlite-base\"\n          ./build.sh --config Release --jobs \"$(nproc)\"\n" },
         { 2, "\n        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'\n        env:\n          SQLITE_EXPECT_STABLE: ${{ inputs.sqlite-stable }}\n        run: |\n" },
         { 2, "\n          sqlite=\"$BUSTER_CORPUS/sqlite\"\n          options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE \"-I$sqlite\" \"$sqlite/sqlite3.c\")\n" },
-        { 2, "\n          \"$RUNNER_TEMP/sqlite-base/build/compiler\" \"${options[@]}\" -o \"$RUNNER_TEMP/base-sqlite.o\"\n          \"$BUSTER_COMPILER\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"\n          bash tools/ci/compare-sqlite-objects.sh \"$RUNNER_TEMP/base-sqlite.o\" \"$RUNNER_TEMP/pr-sqlite.o\" \"$SQLITE_EXPECT_STABLE\"\n" },
+        { 2, "\n          \"$RUNNER_TEMP/sqlite-base/build/compiler\" --tape \"${options[@]}\" -o \"$RUNNER_TEMP/base-sqlite.o\"\n          \"$BUSTER_COMPILER\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"\n          bash tools/ci/compare-sqlite-objects.sh \"$RUNNER_TEMP/base-sqlite.o\" \"$RUNNER_TEMP/pr-sqlite.o\" \"$SQLITE_EXPECT_STABLE\"\n" },
     };
     for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
     {

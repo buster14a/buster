@@ -282,9 +282,9 @@ The path is opt-in because of these, each a place to extend it:
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
   needs clang's order.
-- **Output.** No `-MD` (the direct path takes those units), `-O0`-style code only. A unit compiled with any `-W`
-  option but `-w` goes to the paths behind it without trying this one (the direct path's gate,
-  `check_driver_direct_warnings`, which this path shares). `-g` it takes: [Debug information](#debug-information-3743).
+- **Output.** `-O0`-style code only; `-MD` and its kin it takes since #3820, writing the full pipeline's rule. A unit
+  compiled with any `-W` option but `-w` goes to the full pipeline without trying this one
+  (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743).
 - **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
   type too (`long f(int)`), which an assertion's message shows.
 - **Tests in CI.** `test-tape` runs in the correctness inventory, and the tape path is a build of
@@ -2223,6 +2223,51 @@ before, 44 were the executable's own text, read-only data, data and relocations,
 the generator's start interns some 200 builtin and attribute names and takes 22 spans; the system's huge-page mode
 is read twice (`lane.c`'s policy and `tape_huge_way`), and the input's size is taken twice (`c_tape_compile`'s
 `stat` and the front's `fstat`).
+
+### A small unit's memory (#3820)
+
+At the switch (#3820, #3817's step 1) the empty unit was the one input of G1's four that the tape path compiled slower
+than the direct path it replaced: 500 compiles took 80.87 ms against 74.97, 12 K more of the user's cycles and 53 K
+more of the kernel's a compile ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-switch-g1-3820-2026-12-05)).
+The 9700X gives every mapping huge pages: the front's heap took one at its state's first write, which the kernel
+clears whole, where the direct path's arenas were of base pages and an empty unit wrote some 80 of them.
+
+A unit is **small** (`front_small_unit`) when its main file is under 64 KB, it has no `-include`, and its bytes hold
+no "incl", "impo" or "embe" (one scan, 64 bytes a step, that stops at the first): it reads its main file and the
+predefined macros alone. A small unit's heap is of base pages, its identifier table starts at 2,048 slots and its
+tables at `front_small_sizes`, which grow as any unit's do, and one `MADV_POPULATE_WRITE` brings the pages of its
+slots, its tables and the texts the setup copies in after them, whose first bytes an empty unit writes. A populated
+page costs the kernel about 1.6 K cycles and a fault 2.1 K, so the call pays while more than three of four of its
+pages are written: a small unit's window is 512 tokens and its segment 128, which size the tables no small unit
+grows (the tape, the raw sink, the lexer's word lists), the paste sink is made at its first use, and the call ends
+at the page the texts end in. An empty unit populates 52 pages of the front's heap and writes 47. For every unit:
+one `fstat` fewer, the ELF writer's tables in one span, the front's directory arrays and the generator's fixed
+tables at their states' ends (a unit that uses none of them writes none of their pages), `tape_intern` looks a name
+up in place, without its 4 KB padded copy, and the system's huge-page mode is read where a span first asks for huge
+pages (`BUSTER_TAPE_HUGE_UNREAD`), which an empty unit's spans never do.
+
+On the 9700X, 500 empty compiles and the direct path's in the same rounds (the record's `small3-probe`, 16 rounds):
+71.68 ms against 72.71, with 93.3 M user cycles against 98.4 M and the kernel's the same (293.6 M against 293.5 M).
+Lua's units, which aren't small, were as before. At the switch's last commit, G1's four inputs against c84011a1's
+direct path (the record's `final`, each a Release build of its own tree):
+
+| Corpus (rounds) | Direct path | Tape path | Change | User cycles | Kernel cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `sqlite3.c` (11) | 17.49 ms | 14.28 ms | **-18.4%** | 84.0 M to 69.5 M | 11.7 M to 8.4 M |
+| Lua's 33 units (11) | 54.77 ms | 37.43 ms | **-31.7%** | 212.2 M to 144.2 M | 88.4 M to 61.1 M |
+| musl's 1,355 units (5) | 1,063.7 ms | 919.0 ms | **-13.6%** | 3,478 M to 2,837 M | 2,375 M to 2,213 M |
+| 500 empty units (11) | 76.25 ms | 73.82 ms | **-3.2%** | 99.9 M to 92.5 M | 310.4 M to 304.5 M |
+
+Looked at and left (the record has each probe):
+
+- **Fewer page tables.** The tables every unit writes in the reservation's first 768 MB, aligned to a gigabyte, so
+  that an empty unit's pages need fewer of the kernel's tables of 2 MB entries: the empty unit moved by nothing
+  (72.65 ms against 72.51) and Lua's units by less than their rounds spread.
+- **No populate.** A small unit's pages faulted one at a time cost 4.2 ms more of the 500 compiles.
+- **The start's code order.** An empty unit's `-c` ran 265 functions, 227 of them in `.text` outside the start's
+  order, in 17 windows of 64 KB: the include search's setup, the options the tape path's driver reads, the path's
+  own unit. `cmake/BusterStartOrder.txt` was traced before the switch; tracing it again with the tape path's `-c` is
+  the next step for the executable's faults (4 more than the direct path's on the 9700X, its binaries on tmpfs).
 
 ## What is left to take out
 
