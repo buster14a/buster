@@ -331,6 +331,9 @@ struct AbiSwiftLayout
     uint8_t overlap;
     uint8_t align32;
     uint8_t scalar_bytes[BUSTER_ABI_RESULT_PARTS];
+    uint32_t object_offsets[BUSTER_ABI_RESULT_PARTS];
+    uint8_t value_bytes[BUSTER_ABI_RESULT_PARTS];
+    bool storage;
     uint8_t extended;
     uint8_t count;
     bool indirect_result;

@@ -11,6 +11,8 @@ static struct Pair tagged = { .value = { 3, 4 }, .tag = 5 };
 static Complex array[] = { { 6, 7 }, 8, [3] = { 9, 10 } };
 static const Complex stored = { 18, 19 };
 static Complex copied = stored;
+static const long double _Complex stored_extended = { 1.5L, -2.25L };
+static long double _Complex copied_extended = stored_extended;
 static Complex static_literal = (float _Complex){ 20, 21 };
 static double static_part = __imag__ ((Complex){ 22, 23 });
 
@@ -45,6 +47,7 @@ int tested(int n)
             __real__ single_complex != n || __imag__ single_complex != -n ||
             __real__ literal != n || __imag__ literal != 17 ||
             __real__ copied != 18 || __imag__ copied != 19 ||
+            __real__ copied_extended != 1.5L || __imag__ copied_extended != -2.25L ||
             __real__ static_literal != 20 || __imag__ static_literal != 21 || static_part != 23 ||
             __real__ floats != (float)n || __imag__ floats != 16777216.0f) ? 123456 : n;
 }
