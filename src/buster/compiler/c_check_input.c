@@ -13238,13 +13238,14 @@ static bool check_input_main_arguments(const TypeTable* types, TypeId type)
 // GNU's), and with a prototype more than three parameters, or a first one other than int and others other than char **,
 // at the name. Its warnings (static, _Noreturn, variadic, one parameter) don't change the verdict; an inline main, which
 // clang refuses at the inline before these, is its caller's.
-static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name)
+static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion)
 {
     const Parser* parser = reader->parser;
     const TypeTable* types = reader->types;
     const TypeId function = type_strip_aligned(types, type);
     uint32_t result = BUSTER_CHECK_NONE;
-    if (!parser->language.gnu && type_strip_aligned(types, type_return(types, function)) != BUSTER_TYPE_INT)
+    const TypeId returned = type_strip_aligned(types, type_return(types, function));
+    if ((parser->language.gnu ? type_unqualified(returned) : returned) != BUSTER_TYPE_INT)
     {
         uint32_t token = first;
         uint32_t qualifiers = 0;
@@ -13253,7 +13254,30 @@ static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t
         {
             token = check_input_attribute_starts(parser, token, name) ? check_input_skip_attributes(parser, token, name) : token + 1;
         }
-        result = token < name ? token : first;
+        token = token < name ? token : first;
+        if (parser->language.gnu)
+        {
+            const CheckWarningEvent event = {
+                .id = CHECK_WARNING_ID_MAIN_RETURN_TYPE,
+                .kind = CHECK_WARNING_EVENT_MAIN_RETURN_TYPE,
+                .token = token,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                .completion = completion,
+                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+            };
+            const CheckWarningNote note = {
+                .kind = CHECK_WARNING_NOTE_MAIN_RETURN_TYPE,
+                .token = token,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .payload = { .data = token + 1 == name },
+            };
+            check_input_warning_event(reader, &event, &note, 1);
+        }
+        else
+        {
+            result = token;
+        }
     }
     if (result == BUSTER_CHECK_NONE && (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0)
     {
@@ -14982,7 +15006,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // A hosted program's main, at file scope or in a block, as clang checks it there too: an inline one
                 // first, at its inline.
                 const uint32_t specifier = is_inline ? check_input_inline_token(parser, first, name) : BUSTER_CHECK_NONE;
-                const uint32_t failed = !is_inline ? check_input_main(reader, type, first, name) : specifier != BUSTER_CHECK_NONE ? specifier : name;
+                const uint32_t failed = !is_inline ? check_input_main(reader, type, first, name, i) : specifier != BUSTER_CHECK_NONE ? specifier : name;
                 if (failed != BUSTER_CHECK_NONE)
                 {
                     check_input_report(reader, failed, CHECK_INPUT_DECLARATION);

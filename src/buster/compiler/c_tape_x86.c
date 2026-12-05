@@ -456,7 +456,7 @@ struct TapeControl
 {
     uint8_t kind;              // TapeControlKind
     uint8_t flags;
-    uint16_t pad;
+    uint8_t switch_class;      // the selector before its integer promotion
     uint32_t break_list;       // jumps to its end
     uint32_t continue_list;    // jumps to its continue point, for a loop whose point comes later
     uint32_t top;              // a loop's head, where its back edge goes

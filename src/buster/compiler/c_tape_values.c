@@ -76,6 +76,8 @@ static inline bool tape_cc_diagnosed(const TapeCC* cc)
 // A value whose truth clang knows whatever runs: a conditional whose arms are nonzero integer constants, a shift of 0
 // (-Wtautological-constant-compare where it is a truth).
 #define BUSTER_TAPE_LAST_CONSTANT_TRUTH 0x8000u
+#define BUSTER_TAPE_LAST_SIZEOF 0x10000u
+#define BUSTER_TAPE_LAST_NULL_CHAR 0x20000u
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
