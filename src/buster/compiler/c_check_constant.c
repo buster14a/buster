@@ -3447,8 +3447,9 @@ static bool check_constant_builtin(CheckConstantInput* input, uint32_t token, Ch
     return valid;
 }
 
-// The type an alignof of an expression queries: a name's declaration's alignment (clang's getDeclAlign, #4134), an aligned
-// attribute's alone, which may be less than its type's, as the type aligned so; a function's type takes no alignment.
+// The type an alignof of an expression queries: a name's declaration's alignment (clang's getDeclAlign, #4134), its
+// aligned attributes', its earlier declarations' among them (#4162), alone, which may be less than its type's, as the
+// type aligned so; a function's type takes no alignment, so a function's is a char's aligned so, the same answer.
 static TypeId check_constant_object_alignment(CheckInputReader* reader, uint32_t query, TypeId type)
 {
     const Parser* parser = reader->parser;
@@ -3468,9 +3469,11 @@ static TypeId check_constant_object_alignment(CheckInputReader* reader, uint32_t
     {
         const uint32_t declaration = reader->output->declarations[first];
         const CheckInputAttributes* attributes = declaration < parser->tokens.count ? check_input_attributes_at(reader->output, declaration) : 0;
-        if (attributes != 0 && attributes->alignment_log2 != 0 && type_kind(reader->types, type_strip_aligned(reader->types, type)) != BUSTER_TYPE_KIND_FUNCTION)
+        const uint8_t alignment = check_input_declared_alignment(attributes);
+        const bool function = type_kind(reader->types, type_strip_aligned(reader->types, type)) == BUSTER_TYPE_KIND_FUNCTION;
+        if (alignment != 0 && type != 0)
         {
-            type = check_input_type_result(reader, type_aligned(reader->types, type, attributes->alignment_log2 - 1));
+            type = check_input_type_result(reader, type_aligned(reader->types, function ? BUSTER_TYPE_CHAR : type, alignment - 1u));
         }
     }
     return type;
