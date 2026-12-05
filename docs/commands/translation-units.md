@@ -247,9 +247,17 @@ the census below measures, run in the compile). `--attested=MODE` picks:
   function definition's own hash takes the process's nonce. A command of one
   source file runs the passes with it too (`check_driver_one_unit`): its
   state's arenas are base pages throughout and stay mapped to the exit, it
-  keeps no caches of lists or trees (`CheckAttested.alone`), and its memo is
-  the hashes in an array, read by one call, with a table of their indexes
-  (`check_attested_memo_load_alone`), and it reads its unit as its view only
+  omits the lane's in-memory list and tree caches (`CheckAttested.alone`),
+  and reads its memo hashes into an array with a table of their indexes
+  (`check_attested_memo_load_alone`). For a unit of at least 65,536 tokens it
+  can also reuse the declaration lists and the token part of their own hashes.
+  The memo directory holds one atomically replaced `.syntax` record per input
+  path and command key, with a 16 MiB payload limit. Reuse requires matching
+  parse kinds, roles, parents, name IDs, spelling words and system levels.
+  The reader checks the record length, checksum and column bounds. A miss or
+  unreadable record runs the usual passes. Each compile processes its current
+  literal spellings, pragmas, semantic dependencies, memo hits and reach.
+  The command reads its unit as its view only
   where it skips a third of the unit's tokens or more. Its diagnostics, the
   preprocessor's and the checker's, go to an in-memory stream of their own,
   and a unit that skipped and failed is read again from its start with nothing

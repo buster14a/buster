@@ -694,6 +694,28 @@ served()
     done
 }
 
+# Item 2's native checker is optional. The owner has already built its original optimized checker IR
+# and all other link inputs. A late or absent helper costs at most this short wait before local codegen.
+checker_product()
+{
+    local prefix="msan-checker-O$optimization-$attempt-" start=$SECONDS names found
+    while true; do
+        if names=$(artifact_names); then
+            found=$(grep -E "^${prefix}[0-9a-f]{64}\$" <<< "$names" || true)
+            if [ -n "$found" ]; then
+                [ "$(wc -l <<< "$found")" -eq 1 ] || die "multiple checker objects for this attempt"
+                if [ "$("$VECTOR_ARTIFACT_NODE" "$VECTOR_ARTIFACT_HELPER" find "$found")" = "$found" ]; then
+                    printf 'name=%s\ndigest=%s\n' "$found" "${found#"$prefix"}" >> "${GITHUB_OUTPUT:?}"
+                    return
+                fi
+            fi
+        fi
+        [ $((SECONDS - start)) -lt "${VECTOR_DRAW_CHECKER_LIMIT:-30}" ] || break
+        sleep "$served_poll"
+    done
+    summary "the same-attempt MSan checker was unavailable; the owner generates its native code"
+}
+
 product()
 {
     local configuration=$1 builder start=$SECONDS polls=0 names latest holder level job jobs run_attempt=1 status=unknown conclusion=unknown name found
@@ -1013,6 +1035,7 @@ case "${1:-}" in
         [ $# -eq 5 ] || { echo 'usage: vector-draw.sh take LEVEL CANDIDATE VERDICT RECORD' >&2; exit 2; }
         take "$2" "$3" "$4" "$5"
         ;;
+    checker-product) checker_product ;;
     product)
         [ $# -eq 2 ] || { echo 'usage: vector-draw.sh product CONFIGURATION' >&2; exit 2; }
         product "$2"
