@@ -1975,9 +1975,23 @@ static FixupId executable_stage_chunk(const Link* link, const ExecutableLayout* 
         const ExecutablePiece* piece = &pieces[i];
         const uint64_t from = piece->offset > begin ? piece->offset : begin;
         const uint64_t to = piece->offset + piece->size < end ? piece->offset + piece->size : end;
-        const bool in_text = cursor >= text->offset && cursor < text->offset + text->size;
-        memset(staged + (cursor - begin), in_text ? BUSTER_EXECUTABLE_INT3 : 0, from - cursor);
-        memcpy(staged + (from - begin), piece->bytes + (from - piece->offset), to - from);
+        if (from != cursor)
+        {
+            const bool in_text = cursor >= text->offset && cursor < text->offset + text->size;
+            memset(staged + (cursor - begin), in_text ? BUSTER_EXECUTABLE_INT3 : 0, from - cursor);
+        }
+        const uint8_t* source = piece->bytes + (from - piece->offset);
+        uint8_t* destination = staged + (from - begin);
+        const uint64_t length = to - from;
+        if (length <= 64)
+        {
+            const __mmask64 lanes = _bzhi_u64(UINT64_MAX, length);
+            _mm512_mask_storeu_epi8(destination, lanes, _mm512_maskz_loadu_epi8(lanes, source));
+        }
+        else
+        {
+            memcpy(destination, source, length);
+        }
         cursor = to;
         const AtomId atom = piece->atom;
         if (atom != 0 && link->atoms.fixup_count[atom] != 0)
