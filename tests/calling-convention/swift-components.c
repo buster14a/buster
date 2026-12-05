@@ -8,6 +8,12 @@ struct Floats { float x, y, z; };
 struct Doubles { double x[4]; };
 struct Words { long x[4]; };
 
+typedef float FloatPair __attribute__((vector_size(8)));
+struct Pair { float _Complex z; FloatPair v; };
+struct Padded { _Alignas(64) int x; };
+SWIFT struct Pair channels(struct Pair);
+ASYNC struct Padded padded(struct Padded, long);
+
 struct Nested { struct { double x[3]; long y; } group[2]; };
 union Overlay { struct Nested nested; long words[8]; };
 
@@ -30,6 +36,12 @@ static __attribute__((noinline)) struct Doubles from_swift(struct Doubles d)
 
 int main(void)
 {
+    struct Pair source = { 2.0f + 3.0fi, {5.0f, 7.0f} };
+    struct Pair pair = channels(source);
+    struct Padded pad = {41};
+    struct Padded ret = padded(pad, 5);
+    if (__real__ pair.z != 7 || __imag__ pair.z != 10 || pair.v[0] != 15 || pair.v[1] != 14 || ret.x != 46)
+        return 4;
     union Overlay overlay = { .nested = { .group = {{{1,2,3},4}, {{5,6,7},8}} } };
     union Overlay changed = nested(overlay, overlay.nested);
     if (changed.nested.group[0].y != 12 || changed.nested.group[1].x[2] != 10 ||
@@ -56,6 +68,16 @@ int main(void)
     return split(1, 2, 3, 4, 5, 6, f, d, 12, 16, 20, 24, 28, w, 30) != w.x[3] + 211;
 }
 #else
+SWIFT struct Pair channels(struct Pair p)
+{
+    __real__ p.z += p.v[0];
+    __imag__ p.z += p.v[1];
+    p.v[0] *= 3;
+    p.v[1] *= 2;
+    return p;
+}
+ASYNC struct Padded padded(struct Padded p, long n) { p.x += n; return p; }
+
 ASYNC union Overlay nested(union Overlay v, struct Nested w)
 {
     v.nested.group[0].y += w.group[1].y;

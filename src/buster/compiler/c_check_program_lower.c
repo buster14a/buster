@@ -1383,6 +1383,26 @@ static void check_lower_swift_integer_bytes(uint32_t offset, uint32_t bytes, uin
     *doubles &= ~overlapping;
 }
 
+// Complex values contribute their real and imaginary parts. Short GNU vectors with multiple
+// elements also decompose into scalars, while a legal 16-byte vector is one vector component.
+static TypeId check_lower_swift_element(const TypeTable* types, TypeId type, uint32_t kind)
+{
+    if (kind == BUSTER_TYPE_KIND_ARRAY || kind == BUSTER_TYPE_KIND_COMPLEX)
+    {
+        return type_element(types, type);
+    }
+    if (kind == BUSTER_TYPE_KIND_VECTOR)
+    {
+        const TypeId element = type_element(types, type);
+        const uint64_t size = type_size(types, type);
+        if ((size == 4 || size == 8) && type_size(types, element) < size && type_unqualified(element) != BUSTER_TYPE_BOOL)
+        {
+            return element;
+        }
+    }
+    return 0;
+}
+
 // Classify a record of aligned four- and eight-byte scalars in four-byte units. A union
 // preserves a floating component only when every overlapping member agrees on its type.
 static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId type)
@@ -1391,7 +1411,7 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
     const uint32_t kind = type_kind(types, base);
     const uint64_t size = type_size(types, base);
     AbiSwiftLayout layout = { 0 };
-    if ((kind != BUSTER_TYPE_KIND_STRUCT && kind != BUSTER_TYPE_KIND_UNION) || size == 0 || size > 32 || !type_is_complete(types, base))
+    if ((kind != BUSTER_TYPE_KIND_STRUCT && kind != BUSTER_TYPE_KIND_UNION) || size == 0 || size > UINT16_MAX || !type_is_complete(types, base))
     {
         return layout;
     }
@@ -1401,13 +1421,19 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
     uint32_t integer_starts = 0;
     uint32_t singles = 0;
     uint32_t doubles = 0;
+    uint32_t visits = 0;
     while (left != 0)
     {
+        if (++visits > 1024)
+        {
+            return layout;
+        }
         left -= 1;
         const TypeId field = type_unqualified(type_strip_aligned(types, pending[left].type));
         const uint32_t offset = pending[left].offset;
         const uint32_t field_kind = type_kind(types, field);
         const uint64_t bytes = type_size(types, field);
+        const TypeId element = check_lower_swift_element(types, field, field_kind);
         if (offset > size || bytes > size - offset || bytes == 0)
         {
             return layout;
@@ -1427,7 +1453,7 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
                 if (types->members.flags[m] == BUSTER_TYPE_MEMBER_BIT_FIELD)
                 {
                     const uint32_t width = types->members.bit_width[m];
-                    if (bits > bytes * 8 || width > bytes * 8 - bits)
+                    if (bits > bytes * 8 || width > bytes * 8 - bits || (width != 0 && (uint64_t)offset * 8 + bits + width > 32u * 8u))
                     {
                         return layout;
                     }
@@ -1446,9 +1472,8 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
                 pending[left++].offset = offset + (uint32_t)(bits / 8);
             }
         }
-        else if (field_kind == BUSTER_TYPE_KIND_ARRAY)
+        else if (element != 0)
         {
-            const TypeId element = type_element(types, field);
             const uint64_t item = type_size(types, element);
             if (item == 0 || bytes % item != 0 || bytes / item > BUSTER_ARRAY_LENGTH(pending) - left)
             {
@@ -1462,7 +1487,7 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
         }
         else
         {
-            if (!check_lower_swift_scalar(types, field) || (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8) || offset % bytes != 0 ||
+            if (offset + bytes > 32 || !check_lower_swift_scalar(types, field) || (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8) || offset % bytes != 0 ||
                 type_alignment_log2(types, base) < type_alignment_log2(types, field))
             {
                 return layout;
@@ -1545,9 +1570,9 @@ static uint32_t check_lower_swift_weight(const TypeTable* types, TypeId type, bo
     {
         return !overlay && (base == BUSTER_TYPE_FLOAT || base == BUSTER_TYPE_DOUBLE) ? 8u : (uint32_t)size;
     }
-    if (kind == BUSTER_TYPE_KIND_ARRAY)
+    const TypeId element = check_lower_swift_element(types, base, kind);
+    if (element != 0)
     {
-        const TypeId element = type_element(types, base);
         const uint64_t stride = type_size(types, element);
         if (stride == 0 || size % stride != 0 || type_alignment_log2(types, base) < type_alignment_log2(types, element))
         {

@@ -2148,9 +2148,11 @@ takes the next SSE register and each integer component takes the next general
 register. Either class can spill while the other still has registers free.
 The result uses xmm0 through xmm3 for floating components, and rax, rdx, rcx
 and r8 for integer components. Overlapping union fields with different
-representations use integer storage. For objects up to 32 bytes, the component
-layout records the original field offsets, including holes. Integer bit-field
-storage is coalesced with nearby integer fields.
+representations use integer storage. Complex float and double fields contribute
+their real and imaginary parts, and four- or eight-byte GNU vectors with multiple
+elements contribute their scalar lanes. The layout records component offsets
+within the first 32 bytes, including holes, independently of trailing alignment
+padding. Integer bit-field storage coalesces with nearby integer fields.
 
 A naturally aligned struct or union passes indirectly when its occupied scalar
 storage requires more than four components. The lower bound accounts for
