@@ -538,6 +538,7 @@ static uint8_t* tape_dwarf_static_location(TapeCC* cc, uint8_t* p, uint32_t symb
 #define BUSTER_TAPE_LINE_BASE (-5)
 #define BUSTER_TAPE_LINE_RANGE 14
 #define BUSTER_TAPE_LINE_OPCODES 13
+#define BUSTER_TAPE_LINE_CONST_ADVANCE ((255u - BUSTER_TAPE_LINE_OPCODES) / BUSTER_TAPE_LINE_RANGE)
 
 // One row's opcodes: its line and its address from the row before it (`before`, at `before_address`), which was a
 // function's first if its place says so.
@@ -558,7 +559,13 @@ static uint8_t* tape_dwarf_row_encode(TapeDwarf* dw, uint8_t* p, uint64_t before
         p = tape_dwarf_sleb(p + 1, line);
         line = 0;
     }
-    if (advance > (255u - BUSTER_TAPE_LINE_OPCODES - (uint32_t)(line - BUSTER_TAPE_LINE_BASE)) / BUSTER_TAPE_LINE_RANGE)
+    const uint32_t max_special_advance = (255u - BUSTER_TAPE_LINE_OPCODES - (uint32_t)(line - BUSTER_TAPE_LINE_BASE)) / BUSTER_TAPE_LINE_RANGE;
+    if (advance > max_special_advance && advance <= BUSTER_TAPE_LINE_CONST_ADVANCE + max_special_advance)
+    {
+        *p++ = 8; // DW_LNS_const_add_pc: the address advance of special opcode 255
+        advance -= BUSTER_TAPE_LINE_CONST_ADVANCE;
+    }
+    else if (advance > max_special_advance)
     {
         p[0] = 2; // DW_LNS_advance_pc
         p = tape_dwarf_uleb(p + 1, advance);
@@ -582,6 +589,8 @@ static void tape_dwarf_rows_encode(TapeDwarf* dw, uint32_t count)
     // (The encoded program's span has a batch's room past its limit: tape_dwarf_rows_flush leaves at the limit.)
     const __m512i low_half = _mm512_set1_epi64(0xffffffffll);
     const __m512i file_bits = _mm512_set1_epi64(0x7fffffff00000000ll);
+    const uint32_t last_special = 255u - BUSTER_TAPE_LINE_OPCODES;
+    const uint32_t constant_delta = BUSTER_TAPE_LINE_CONST_ADVANCE * BUSTER_TAPE_LINE_RANGE;
     // What a lane's bytes are picked from: the line's change in bits 0..13, the address's in 16..29, the opcode in 32..39.
     const __m512i picks = _mm512_set1_epi64(0x2017100007000000ll);
     const __m512i picked = _mm512_set1_epi64((long long)0xff7f7f007f7f0000ull);
@@ -600,10 +609,14 @@ static void tape_dwarf_rows_encode(TapeDwarf* dw, uint32_t count)
         const __mmask8 far_line = _mm512_cmpge_epu64_mask(from_base, _mm512_set1_epi64(BUSTER_TAPE_LINE_RANGE));
         const __m512i kept = _mm512_mask_mov_epi64(from_base, far_line, _mm512_set1_epi64(-BUSTER_TAPE_LINE_BASE));
         const __m512i sum = _mm512_add_epi64(kept, _mm512_mullo_epi64(advance, _mm512_set1_epi64(BUSTER_TAPE_LINE_RANGE)));
-        const __mmask8 far_address = _mm512_cmpgt_epu64_mask(sum, _mm512_set1_epi64(255 - BUSTER_TAPE_LINE_OPCODES));
-        const __m512i opcode = _mm512_add_epi64(_mm512_mask_mov_epi64(sum, far_address, kept), _mm512_set1_epi64(BUSTER_TAPE_LINE_OPCODES));
+        const __mmask8 far_address = _mm512_cmpgt_epu64_mask(sum, _mm512_set1_epi64(last_special));
+        // A constant advance takes one byte. The following special opcode carries the rest if its sum fits.
+        const __mmask8 explicit_address = _mm512_cmpgt_epu64_mask(sum, _mm512_set1_epi64(last_special + constant_delta));
+        const __mmask8 constant_address = far_address & ~explicit_address;
+        const __m512i residual = _mm512_mask_sub_epi64(sum, constant_address, sum, _mm512_set1_epi64(constant_delta));
+        const __m512i opcode = _mm512_add_epi64(_mm512_mask_mov_epi64(residual, explicit_address, kept), _mm512_set1_epi64(BUSTER_TAPE_LINE_OPCODES));
         const __mmask8 two_line = far_line & _mm512_cmpge_epu64_mask(_mm512_add_epi64(line, _mm512_set1_epi64(64)), _mm512_set1_epi64(128));
-        const __mmask8 two_address = far_address & _mm512_cmpge_epu64_mask(advance, _mm512_set1_epi64(128));
+        const __mmask8 two_address = explicit_address & _mm512_cmpge_epu64_mask(advance, _mm512_set1_epi64(128));
         const __mmask8 beyond = rows & (_mm512_test_epi64_mask(_mm512_xor_si512(place, before), file_bits) | (far_line & _mm512_cmpge_epu64_mask(_mm512_add_epi64(line, _mm512_set1_epi64(8192)), _mm512_set1_epi64(16384))) |
                                         _mm512_cmpge_epu64_mask(advance, _mm512_set1_epi64(16384)));
         if (__builtin_expect(beyond != 0, 0))
@@ -615,7 +628,10 @@ static void tape_dwarf_rows_encode(TapeDwarf* dw, uint32_t count)
         }
         else
         {
-            const __m512i fields = _mm512_or_si512(_mm512_or_si512(_mm512_and_si512(line, _mm512_set1_epi64(0x3fff)), _mm512_slli_epi64(_mm512_and_si512(advance, _mm512_set1_epi64(0x3fff)), 16)), _mm512_slli_epi64(opcode, 32));
+            // Byte 5 normally holds the first ULEB byte after advance_pc. For a constant advance it holds
+            // DW_LNS_const_add_pc itself and byte 4 (advance_pc) is omitted.
+            const __m512i operand = _mm512_mask_mov_epi64(advance, constant_address, _mm512_set1_epi64(8));
+            const __m512i fields = _mm512_or_si512(_mm512_or_si512(_mm512_and_si512(line, _mm512_set1_epi64(0x3fff)), _mm512_slli_epi64(_mm512_and_si512(operand, _mm512_set1_epi64(0x3fff)), 16)), _mm512_slli_epi64(opcode, 32));
             __m512i lanes = _mm512_or_si512(_mm512_and_si512(_mm512_multishift_epi64_epi8(picks, fields), picked), fixed);
             lanes = _mm512_mask_or_epi64(lanes, two_line, lanes, _mm512_set1_epi64(0x80ll << 16));
             lanes = _mm512_mask_or_epi64(lanes, two_address, lanes, _mm512_set1_epi64(0x80ll << 40));
@@ -624,7 +640,8 @@ static void tape_dwarf_rows_encode(TapeDwarf* dw, uint32_t count)
             has = _mm512_mask_or_epi64(has, rows & _mm512_movepi64_mask(before), has, _mm512_set1_epi64(0x80));
             has = _mm512_mask_or_epi64(has, rows & far_line, has, _mm512_set1_epi64(0x8080ll << 8));
             has = _mm512_mask_or_epi64(has, rows & two_line, has, _mm512_set1_epi64(0x80ll << 24));
-            has = _mm512_mask_or_epi64(has, rows & far_address, has, _mm512_set1_epi64(0x8080ll << 32));
+            has = _mm512_mask_or_epi64(has, rows & explicit_address, has, _mm512_set1_epi64(0x80ll << 32));
+            has = _mm512_mask_or_epi64(has, rows & far_address, has, _mm512_set1_epi64(0x80ll << 40));
             has = _mm512_mask_or_epi64(has, rows & two_address, has, _mm512_set1_epi64(0x80ll << 48));
             const __mmask64 bytes = _mm512_movepi8_mask(has);
             _mm512_storeu_si512(p, _mm512_maskz_compress_epi8(bytes, lanes));

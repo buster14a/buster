@@ -21,6 +21,7 @@
 #: revision 27794e46766807481d7121541243661dad03500c 4
 #: revision 539c558f8606784260bff8157b2041d02e8c5ac6 4
 #: cpu 12 0.83 AMD EPYC 9V45 96-Core Processor
+#: unmeasured Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 #: peak 62 Test the early driver feedback corpus
 #: peak 262 Test deterministic work and growth contracts [1 CPU]
 #: peak 87 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -39,7 +40,6 @@
 #: peak 296 Test the per-file jobs on the frozen sqlite3.c [8 CPUs]
 #: peak 888 Test SQLite's shell by both tiers against clang's [4 CPUs]
 #: peak 818 Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
-#: peak 585 Test the RAD Debugger's programs by the tape path against clang's [4 CPUs]
 #: peak 485 Test the direct path's executables [8 CPUs]
 #: peak 66 Test the fused direct-to-object compiler [1 CPU]
 #: peak 54 Test the tape path [1 CPU]
@@ -211,7 +211,7 @@
 14.5 Test the per-file jobs on the frozen sqlite3.c [8 CPUs]
 59.8 Test SQLite's shell by both tiers against clang's [4 CPUs]
 370.5 Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
-44.4 Test the RAD Debugger's programs by the tape path against clang's [4 CPUs]
+88.8 Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 34.7 Test the direct path's executables [8 CPUs]
 116.6 Test the fused direct-to-object compiler [1 CPU]
 17.6 Test the tape path [1 CPU]

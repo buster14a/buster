@@ -2,12 +2,11 @@
 
 ## Status and scope
 
-This is an evidence audit and a remaining experiment plan for
-[#2942](https://github.com/buster14a/buster/issues/2942), dated 2026-11-30.
-It adds no hardware measurements and schedules no run. **The issue remains
-open:** the archived evidence establishes an executable-instance hazard and
-a practical control, but does not attribute the original musl differences
-to a demonstrated mechanism or establish their remaining uncertainty.
+This guide covers the November 30 evidence audit for
+[#2942](https://github.com/buster14a/buster/issues/2942) and the December 2
+follow-up on benchpress. Verified eviction and refault of the same executable
+inode reduced the cycle gap on two independent copies on the original musl
+workload. The follow-up used reconstructed November builds.
 
 The audit reads the archived records at performance revision
 `16010b2e0f7c774d239aa1eacb31f3ff884f388e` and the existing measurement tools
@@ -202,8 +201,36 @@ it as unresolved and retain the evidence; do not select a different stopping
 point after seeing the results.
 
 The resulting PR-table rule must be checked with matching A/A controls and
-state its tested scope. Until those measurements exist, #2942's original
-musl attribution and uncertainty gate remain open.
+state its tested scope.
+
+## December 2 benchpress follow-up
+
+Two independent sets of five byte-identical copies each ran ten balanced
+rounds over the original 1,336-unit corpus. The largest paired medians were
+0.49% in kernel cycles in the first set and 0.49% in user cycles in the
+second. Within those sets, some pairs kept the same direction in every
+round. Two targeted same-inode evictions reduced the paired kernel-cycle
+gaps from 0.59% to 0.08% and from 0.72% to 0.33%, respectively. The second
+target's user-cycle gap fell from 0.48% to 0.02%. The control in each pair
+kept its inode and reported the same resident-page count through eviction.
+[Measurement record][musl-copy-record]
+
+On the running `6.18.50-2-lts` kernel, the generic instruction-cache alias
+matched raw `0x81` exactly in all 160 simultaneous comparisons. On `aio.c`,
+the legacy counter changed much more than the named Zen 5 tag-miss and
+op-cache events. Verified eviction also changed the high legacy-event count
+on one copy while its untreated same-build control stayed near its original
+count. These observations establish an executable page-cache state effect for
+this workload. The exact November binaries and their original cache state
+were unavailable. [Measurement record][musl-copy-record]
+
+A separate tmpfs comparison verified executable mappings inside the compiler.
+With base pages on all five copies, the largest paired user-cycle median was
+0.66%. Promoting the start and checker sections on two copies reduced their
+kernel cycles by 6.8–7.2% and user cycles by 2.2–2.9% relative to the three
+base-page controls. This comparison isolated explicit promotion of aligned
+code ranges under the tmpfs policy and held the compiler's own executable
+collapse requests off throughout. [Measurement record][musl-copy-record]
 
 ## Apply the control to PR tables now
 
@@ -213,6 +240,12 @@ builds, use fresh copy sets in repeated invocations, balanced order and the
 same-base control (`main-again`) under the same plan. `time-runs --copies N`
 creates copies per invocation; its inner repetitions reuse those copies.
 Linked-code placement and executable-copy residency are separate factors.
+
+For a tenth-percent build comparison on the original musl process-per-unit
+workload, include a matched same-base lane using two independent sets of
+five fresh copies and ten balanced rounds per set, the design used above.
+Retain the per-set results and treat differences inside the matched same-base
+spread as inconclusive.
 
 Record absolute costs, all copy/session results, the A/A result and the
 predeclared practical budget. A difference not resolved against those
@@ -224,6 +257,7 @@ it accepts wall/user/system times, not PMU counters, and its independent-unit
 definition must match the plan. Keep PMU attribution separate from its verdict.
 
 [include-record]: https://github.com/buster14a/buster-performance/blob/16010b2e0f7c774d239aa1eacb31f3ff884f388e/docs/measurements/include-asks-2873-2026-11-17/README.md
+[musl-copy-record]: https://github.com/buster14a/buster-performance/tree/1b48739086d19f14da8ce7f2405c77b018f34b82/docs/measurements/musl-executable-copies-2942-2026-12-02
 [abstat]: https://github.com/buster14a/buster-performance/blob/16010b2e0f7c774d239aa1eacb31f3ff884f388e/docs/measurements/include-asks-2873-2026-11-17/scripts/tools/abstat.c
 [window-record]: https://github.com/buster14a/buster-performance/blob/16010b2e0f7c774d239aa1eacb31f3ff884f388e/docs/measurements/window-tests-calls-2850-2026-11-18/README.md
 [turns]: https://github.com/buster14a/buster-performance/blob/16010b2e0f7c774d239aa1eacb31f3ff884f388e/docs/measurements/window-tests-calls-2850-2026-11-18/scripts/turns.sh

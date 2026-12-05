@@ -74,6 +74,7 @@ struct CDirectRequest
     const char* const* includes;     // -include files
     uint32_t include_count;
     bool pic;
+    bool popcnt;                     // the selected output target permits POPCNT
     bool unwind_tables;
     bool unsigned_char;
     bool c23;

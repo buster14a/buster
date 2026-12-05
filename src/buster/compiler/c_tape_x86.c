@@ -673,6 +673,7 @@ struct TapeCC
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
     uint32_t array_params;     // ... and declared as arrays
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
+    bool function_popcnt;      // the command-line target permits POPCNT and this function has no target override
     // The functions whose calls are checked (BUSTER_TAPE_CALL_FORMAT, #3820), open-addressed by symbol (0: empty): each
     // one's format (kind | its index << 8 | the first data argument's << 16, 0xff: none) and nonnull parameters.
     uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];

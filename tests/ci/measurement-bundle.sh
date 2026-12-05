@@ -122,6 +122,7 @@ mkdir "$work/closure"
 printf resource > "$work/closure/files.tsv"
 dd if=/dev/zero of="$work/closure/large" bs=65536 count=3 status=none
 printf tail >> "$work/closure/large"
+chmod 0644 "$work/closure/files.tsv" "$work/closure/large"
 closure=$("$reader" tree-digest "$work/closure")
 {
     printf 'buster-zen5-files-v1\n'
@@ -336,6 +337,54 @@ reject 'another attempt' env BUSTER_BUNDLE_ATTEMPT=2 bash "$root/tools/ci/zen5-b
 reject 'another head' env GITHUB_SHA="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 reject 'another base' env BUSTER_BUNDLE_BASE="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 test ! -e "$work/refused" || fail 'failed consumer installed a tree'
+pass
+# The GitHub ZIP transport must assemble multiple ranges in byte order and
+# publish only the two expected entries, without extracting names from the ZIP.
+mkdir "$work/transport-bin" "$work/transport-source"
+cat > "$work/transport-bin/gh" <<'GITHUB'
+#!/usr/bin/env bash
+set -euo pipefail
+endpoint=repos/buster14a/buster/actions
+if [[ "$*" == "api $endpoint/runs/42/artifacts?name=zen5-bundle-42-1&per_page=2" ]]; then
+    cat "$FIXTURE_ARTIFACT_METADATA"
+elif [[ $# -eq 4 && "$1" == api && "$2" == -H && "$4" == "$endpoint/artifacts/142/zip" ]]; then
+    [[ "$3" =~ ^Range:\ bytes=([0-9]+)-([0-9]+)$ ]]
+    start=${BASH_REMATCH[1]} end=${BASH_REMATCH[2]}
+    count=$((end - start + 1 - ${FIXTURE_SHORT_RANGE:-0}))
+    dd if="$FIXTURE_ARTIFACT_ZIP" iflag=skip_bytes,count_bytes bs=1M skip="$start" count="$count" status=none
+else
+    exit 2
+fi
+GITHUB
+chmod +x "$work/transport-bin/gh"
+cp -- "$work/product/"* "$work/transport-source/"
+truncate -s "$((24 * 1024 * 1024 + 97))" "$work/transport-source/bundle.tar.zst"
+printf 'last range\n' >> "$work/transport-source/bundle.tar.zst"
+export FIXTURE_ARTIFACT_ZIP="$work/artifact.zip" FIXTURE_ARTIFACT_METADATA="$work/artifacts.json"
+export GITHUB_REPOSITORY=buster14a/buster
+transport=(env PATH="$work/transport-bin:$PATH" bash "$root/tools/ci/zen5-bundle.sh" download)
+artifact_metadata()
+{
+    jq -n --arg sha "$head" --arg digest "sha256:$(sha256sum < "$FIXTURE_ARTIFACT_ZIP" | cut -c 1-64)" \
+        --argjson size "$(stat -c %s "$FIXTURE_ARTIFACT_ZIP")" \
+        '{artifacts:[{id:142, name:"zen5-bundle-42-1", expired:false, size_in_bytes:$size, digest:$digest,
+            workflow_run:{id:42, repository_id:1421805693, head_repository_id:1421805693, head_sha:$sha}}]}' > "$FIXTURE_ARTIFACT_METADATA"
+}
+(cd "$work/transport-source" && zip -0q "$FIXTURE_ARTIFACT_ZIP" bundle.tar.zst identity.tsv)
+artifact_metadata
+accept 'multi-range ZIP transport' "${transport[@]}" zen5-bundle-42-1 "$work/downloaded"
+accept 'ordered range assembly' cmp -- "$work/transport-source/bundle.tar.zst" "$work/downloaded/bundle.tar.zst"
+accept 'transport preserves identity' cmp -- "$work/transport-source/identity.tsv" "$work/downloaded/identity.tsv"
+reject 'short range' env FIXTURE_SHORT_RANGE=1 "${transport[@]}" zen5-bundle-42-1 "$work/refused"
+reject 'ZIP from different source' env GITHUB_SHA="$base" "${transport[@]}" zen5-bundle-42-1 "$work/refused"
+reject 'ZIP from another run' "${transport[@]}" zen5-bundle-43-1 "$work/refused"
+jq --arg digest "sha256:$digest" '.artifacts[0].digest = $digest' "$FIXTURE_ARTIFACT_METADATA" > "$work/wrong.json"
+reject 'ZIP digest mismatch' env FIXTURE_ARTIFACT_METADATA="$work/wrong.json" "${transport[@]}" zen5-bundle-42-1 "$work/refused"
+printf unexpected > "$work/transport-source/extra"
+(cd "$work/transport-source" && zip -0q "$FIXTURE_ARTIFACT_ZIP" extra)
+artifact_metadata
+reject 'unexpected ZIP entry' "${transport[@]}" zen5-bundle-42-1 "$work/refused"
+test ! -e "$work/refused" && test -z "$(find "$RUNNER_TEMP" -name 'zen5-transport.*' -print -quit)" || fail 'failed transport left a download'
 pass
 # Repack a bad payload with a matching outer digest so that the consumer must use
 # the inner manifest and archive grammar, rather than only trusting transport bytes.
