@@ -2159,6 +2159,8 @@ A naturally aligned wrapper around one 128-bit GNU vector, `__float128`,
 The integer needs two general registers or a single aligned stack slot.
 The vector and quad-precision float use one SSE register or the stack.
 The extended-precision argument occupies an aligned stack slot and returns in st0.
+A naturally aligned wrapper around a single binary16 or bfloat16 value uses
+one SSE register or an eight-byte stack slot.
 Dense packed records up to sixteen bytes with integer or unaligned floating-point fields
 use integer argument and result registers. Each integer eightbyte can spill independently.
 In mixed records, a float or double at a naturally aligned offset keeps its SSE
@@ -2181,6 +2183,9 @@ A struct or union passes indirectly when its occupied scalar storage proves
 that more than four components are needed. Unaligned fields and whole bytes
 of bit-field storage contribute to the integer byte count. The lower bound accounts for
 nested records, repeated array elements, and overlapping union members.
+Five half-precision fields need an indirect result even when the record is only
+ten bytes. A naturally aligned 128-bit vector, extended-precision or quad-precision
+value contributes one component to this count, and a 128-bit integer contributes two.
 The caller copies each by-value argument to a separate object. A pointer to that copy occupies an ordinary argument location.
 For an indirect result, the caller supplies the destination in rax, leaving
 rdi available for the first ordinary argument. Both native tiers and the
