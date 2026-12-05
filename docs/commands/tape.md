@@ -398,6 +398,8 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   a set way each, whatever the system's mode (a span that asks for them, a
   span mapped afresh that asks for nothing), as the generated unit's two
   compiles do: an object may not depend on how its tables got their pages.
+  The last is compiled as a small unit (`front_small_unit`, #3820) whatever
+  its main file: its tables start at a small unit's sizes and grow.
 - **Orders.** Three units whose functions `first` and `second` have the same
   statements in another order: the object's symbol table must give both the
   same size. A statement's code may not depend on the statement before it; a

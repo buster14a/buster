@@ -728,6 +728,13 @@ static bool front_sink_init(TapeFront* F, FrontSink* sink, uint32_t capacity, bo
     return sink->kinds != NULL && sink->data != NULL && sink->records != NULL && (!hits || sink->hits != NULL);
 }
 
+// The sink a paste's spelling and _Pragma's string are lexed into, made at its first use: most units have neither,
+// and its 5 KB, nearly all slack for the lexer's stores, were a small unit's populated page it never wrote (#3820).
+static bool front_paste_sink(TapeFront* F)
+{
+    return F->paste.kinds != NULL || front_sink_init(F, &F->paste, 64, false);
+}
+
 // A sink with room for `wanted` tokens (and as many records and hits: a token makes at most one of each).
 static bool front_sink_reserve(TapeFront* F, FrontSink* sink, uint32_t wanted)
 {
@@ -4351,7 +4358,7 @@ static bool front_paste_spellings(TapeFront* F, const FrontTok* left, const Fron
         else
         {
             FrontCursor cursor = { .cur = at, .end = at + length, .start = at, .comment_end = NULL };
-            const FrontStop stop = front_lex_line(F, &F->paste, &cursor);
+            const FrontStop stop = front_paste_sink(F) ? front_lex_line(F, &F->paste, &cursor) : FRONT_STOP_BAIL;
             ok = stop == FRONT_STOP_LINE && F->paste.count == 1 && cursor.cur == cursor.end;
             if (ok)
             {
@@ -7300,7 +7307,7 @@ static void front_pragma_text(TapeFront* F, const uint8_t* bytes, uint32_t lengt
     {
         memcpy(at, bytes, length);
         FrontCursor cursor = { .cur = at, .end = at + length, .start = at, .comment_end = NULL };
-        if (front_lex_line(F, &F->paste, &cursor) == FRONT_STOP_LINE && cursor.cur == cursor.end)
+        if (front_paste_sink(F) && front_lex_line(F, &F->paste, &cursor) == FRONT_STOP_LINE && cursor.cur == cursor.end)
         {
             F->pragma_operator = true;
             front_pragma(F, &F->paste);
@@ -10168,7 +10175,10 @@ static void tape_front_window(Tape* tape, uint32_t window_tokens, uint32_t segme
 }
 
 // The front's first table sizes (tape_front_open): a large unit's, which sqlite3.c's size fills once, and a small
-// unit's, which an empty unit's few writes fill (front_small_unit). Tables of both grow as any.
+// unit's, which an empty unit's few writes fill (front_small_unit). Tables of both grow as any. A small unit's window
+// and segment are short, so that the tables they size (the tape, the raw sink and the lexer's word lists, which no
+// small unit grows) take few of the pages its setup populates, and its macros leave room for some 80 past the
+// predefined ones (#3820).
 typedef struct FrontFirstSizes FrontFirstSizes;
 struct FrontFirstSizes
 {
@@ -10212,13 +10222,13 @@ static const FrontFirstSizes front_large_sizes = {
 };
 
 static const FrontFirstSizes front_small_sizes = {
-    .window = 1024,
-    .segment = 256,
+    .window = 512,
+    .segment = 128,
     .includes = 32,
     .info_paths = 64,
     .line = 128,
     .names = 256,
-    .macros = 384,
+    .macros = 288,
     .body = 256,
     .expansion = 64,
     .contexts = 16,
@@ -10360,7 +10370,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
         F->names_used = 1;
         const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
-        ok = F->includes != NULL && F->info_paths != NULL && front_sink_init(F, &F->raw, first->segment * 2u, true) && front_sink_init(F, &F->line, first->line, false) && front_sink_init(F, &F->paste, 64, false) &&
+        ok = F->includes != NULL && F->info_paths != NULL && front_sink_init(F, &F->raw, first->segment * 2u, true) && front_sink_init(F, &F->line, first->line, false) &&
              front_tape_reserve(F, first->window * 2u) && front_reserve(F, &F->names, &F->names_capacity, 0, first->names, 1, 0) &&
              front_reserve(F, &F->macros, &F->macro_capacity, 0, scale + first->macros, sizeof(FrontMacro), 0) && front_body_reserve(F, scale * 8u + first->body) &&
              front_reserve(F, &F->macro_of, &F->macro_of_capacity, 0, small ? slots / 2u : slots, 4, 0) && front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, first->expansion, sizeof(FrontTok), 0) &&
@@ -10380,13 +10390,19 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         // macros, the predefined ones) are dense: one call populates them all, before the keywords are the table's
         // first names. (The lexer's word lists, which the first segment would take, are taken now to be among them.)
         // One call costs a fifth of the faults that would bring the pages one at a time (tape_idents_init).
+        // The texts' blocks, each with its padding and its alignment (front_text_alloc): __FLT_EVAL_METHOD__'s line,
+        // the predefined macros', and the command line's macros' lines (their block, then its copy). The call's last
+        // page is the one they end in.
         ok = front_words_reserve(F, F->raw.capacity + BUSTER_FRONT_SLACK);
-        uint64_t texts = request->predefines_path == NULL ? request->predefines_length + 2u * BUSTER_FRONT_TEXT_PAD : 0;
+        uint64_t texts = 64u + 2u * BUSTER_FRONT_TEXT_PAD + 64u;
+        texts += request->predefines_path == NULL ? request->predefines_length + 2u * BUSTER_FRONT_TEXT_PAD + 64u : 0;
+        uint64_t macros = 16u;
         for (uint32_t i = 0; i < request->macro_count; i += 1)
         {
-            texts += request->macros[i] != NULL ? strlen(request->macros[i]) + 16u : 0;
+            macros += request->macros[i] != NULL ? strlen(request->macros[i]) + 16u : 0;
         }
-        const uint64_t end = (F->heap_used + texts + 4096u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+        texts += request->macro_count != 0 ? 2u * macros + 2u * BUSTER_FRONT_TEXT_PAD + 128u : 0;
+        const uint64_t end = (F->heap_used + texts + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
         const uint8_t* const start = (const uint8_t*)first_slots;
         if (ok && end <= F->heap_limit)
         {
