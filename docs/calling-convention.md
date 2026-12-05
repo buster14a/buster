@@ -2159,9 +2159,11 @@ A naturally aligned wrapper around one 128-bit GNU vector, `__float128`,
 The integer needs two general registers or a single aligned stack slot.
 The vector and quad-precision float use one SSE register or the stack.
 The extended-precision argument occupies an aligned stack slot and returns in st0.
-A dense packed record of eight or sixteen bytes can use integer registers when
-its fields are integers or unaligned floating-point values. Each integer eightbyte
-can spill independently.
+Dense packed records up to sixteen bytes with integer or unaligned floating-point fields
+use integer argument and result registers. Each integer eightbyte can spill independently.
+In mixed records, a float or double at a naturally aligned offset keeps its SSE
+component even when the record has byte alignment. An unaligned floating-point
+field shares integer storage with adjacent integer fields.
 
 The x86-64 Linux `swiftcall` regression passes two three-byte records, each
 containing the signed bytes `{3, 4, 5}`, with one general argument register
@@ -2170,7 +2172,10 @@ left. Adding the corresponding fields and the offsets 1, 2 and 3 returns
 native tiers. Clang 23.1.4 compiles both translation units without diagnostics.
 When it compiles and links its own caller and callee, the same source returns
 `{4, 10, 13}` at `-O0` and `{0, 0, 0}` at `-O2`.
-[Regression fixture](../tests/calling-convention/swift-three-byte.c)
+The Clang-only control also loses fields for packed five-, nine- and thirteen-byte
+arguments in the second fixture. Buster tests these field values across both native tiers.
+[Three-byte fixture](../tests/calling-convention/swift-three-byte.c) and
+[packed fixture](../tests/calling-convention/swift-packed-odd.c)
 
 A struct or union passes indirectly when its occupied scalar storage proves
 that more than four components are needed. Unaligned fields and whole bytes

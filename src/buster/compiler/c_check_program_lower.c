@@ -1329,7 +1329,7 @@ static uint32_t check_lower_swift_packed_bytes(const TypeTable* types, TypeId ty
 {
     const TypeId base = type_unqualified(type_strip_aligned(types, type));
     const uint64_t size = type_size(types, base);
-    if (type_kind(types, base) != BUSTER_TYPE_KIND_STRUCT || (size != 8 && size != 16) || !type_is_complete(types, base))
+    if (type_kind(types, base) != BUSTER_TYPE_KIND_STRUCT || size == 0 || size > 16 || !type_is_complete(types, base))
     {
         return 0;
     }
@@ -1445,7 +1445,7 @@ static TypeId check_lower_swift_element(const TypeTable* types, TypeId type, uin
     return 0;
 }
 
-// Classify a record of aligned four- and eight-byte scalars in four-byte units. A union
+// Classify a record in four-byte units. An unaligned scalar contributes integer bytes. A union
 // preserves a floating component only when every overlapping member agrees on its type.
 static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId type)
 {
@@ -1529,16 +1529,15 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
         }
         else
         {
-            if (offset + bytes > 32 || !check_lower_swift_scalar(types, field) || (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8) || offset % bytes != 0 ||
-                type_alignment_log2(types, base) < type_alignment_log2(types, field))
+            if (offset + bytes > 32 || !check_lower_swift_scalar(types, field) || (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8))
             {
                 return layout;
             }
             const uint32_t start = 1u << (offset / 4);
             const uint32_t occupied = bytes <= 4 ? start : start | (start << 1);
             const uint32_t overlapping = doubles & (occupied | (occupied >> 1));
-            const bool single = field == BUSTER_TYPE_FLOAT && overlapping == 0 && (integers & occupied) == 0;
-            const bool wide = field == BUSTER_TYPE_DOUBLE && ((singles | integers) & occupied) == 0;
+            const bool single = field == BUSTER_TYPE_FLOAT && offset % bytes == 0 && overlapping == 0 && (integers & occupied) == 0;
+            const bool wide = field == BUSTER_TYPE_DOUBLE && offset % bytes == 0 && ((singles | integers) & occupied) == 0;
             if (single)
             {
                 singles |= start;

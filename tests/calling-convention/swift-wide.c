@@ -10,6 +10,8 @@ ASYNC struct Wrap vector_stack(double, double, double, double, double, double, d
 struct __attribute__((packed)) Packed8 { char first; int value; char tail[3]; };
 struct __attribute__((packed)) Packed16 { char first; double value; char tail[7]; };
 ASYNC struct Packed16 packed(long, long, long, long, long, struct Packed16, struct Packed8);
+struct __attribute__((packed)) Mixed { float first; double unaligned; int last; };
+SYNC struct Mixed mixed(double, double, double, double, double, double, double, long, long, long, long, long, struct Mixed, struct Mixed);
 struct __attribute__((packed)) BigPacked { unsigned int flags:8; long data[5]; };
 SYNC struct BigPacked packed_copy(struct BigPacked, const long *);
 struct Integer { unsigned __int128 h; };
@@ -33,6 +35,13 @@ int main(void)
     {
         return 3;
     }
+    struct Mixed x = { 1.5f, 3.25, 19 };
+    struct Mixed y = { 7.5f, 4.25, 29 };
+    struct Mixed both = mixed(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, x, y);
+    if (both.first != 16.0f || both.unaligned != 28.5 || both.last != 98)
+    {
+        return 5;
+    }
     struct BigPacked original = { 3, {2, 5, 7, 11, 13} };
     const long delta = 17;
     struct BigPacked copied = packed_copy(original, &delta);
@@ -54,6 +63,15 @@ int main(void)
            s.a[0].v[0] != 23 || s.a[0].v[1] != 11 || s.a[0].v[2] != 13 || s.a[0].v[3] != 17;
 }
 #else
+SYNC struct Mixed mixed(double a, double b, double c, double d, double e, double f, double g,
+                        long h, long i, long j, long k, long l, struct Mixed x, struct Mixed y)
+{
+    x.first += y.first + g;
+    x.unaligned += y.unaligned + a + b + c + d + e + f;
+    x.last += y.last + h + i + j + k + l;
+    return x;
+}
+
 SYNC struct BigPacked packed_copy(struct BigPacked v, const long *delta)
 {
     v.flags += (unsigned)v.data[4];
