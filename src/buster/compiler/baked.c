@@ -63,6 +63,7 @@ static bool bake_node_machine_ready(void)
 #define BUSTER_BAKE_REPORTED 16
 #define BUSTER_BAKE_RANGES 16
 #define BUSTER_BAKE_SKIPPED 77
+#define BUSTER_BAKE_VERIFY_STAGED_PIE 78
 // ThreadSanitizer and MemorySanitizer keep their runtimes' state (the metadata of the globals they instrument, among it)
 // in the executable's .bss and write it as instrumented accesses run, so the initializers' writes outside buster_baked
 // can't be told from theirs there. The outside check is the compiler's annotation of its tables, which every other build
@@ -531,10 +532,12 @@ static int run_bake_command(int argc, char** argv)
 {
     BakeImage image;
     memset(&image, 0, sizeof(image));
-    int result = argc == 2 ? bake_read_image(&image) : 1;
-    if (argc != 2)
+    const bool stage = argc == 3 && strcmp(argv[2], "--stage-pie") == 0;
+    const bool valid = argc == 2 || stage;
+    int result = valid ? bake_read_image(&image) : 1;
+    if (!valid)
     {
-        fprintf(stderr, "usage: compiler bake-tables OUTPUT\n");
+        fprintf(stderr, "usage: compiler bake-tables OUTPUT [--stage-pie]\n");
     }
     else if (result == BUSTER_BAKE_SKIPPED)
     {
@@ -563,10 +566,20 @@ static int run_bake_command(int argc, char** argv)
     }
     if (result == 0 && image.position_independent)
     {
-        result = bake_verify_pie(argv[1]);
-        if (result != 0)
+        // The build driver owns the unpublished partial file. Give it the address from this instrumented run so
+        // it can start the verifier independently, including when the sanitizer relaunched this process.
+        if (stage)
         {
-            unlink(argv[1]);
+            printf("%p\n", (void*)__start_buster_baked);
+            result = BUSTER_BAKE_VERIFY_STAGED_PIE;
+        }
+        else
+        {
+            result = bake_verify_pie(argv[1]);
+            if (result != 0)
+            {
+                unlink(argv[1]);
+            }
         }
     }
     free(image.bytes);
@@ -595,7 +608,7 @@ static int run_baked_tables_test(int argc, char** argv)
         }
         else if (strcmp(address, argv[2]) == 0)
         {
-            fprintf(stderr, "test-baked-tables: the verifier mapped at the baker's address; using cold tables\n");
+            fprintf(stderr, "test-baked-tables: the verifier mapped at the baker's address\n");
             result = BUSTER_BAKE_SKIPPED;
         }
     }
