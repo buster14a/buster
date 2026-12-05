@@ -539,8 +539,8 @@ jobs:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
-  # Opt-in qualification only. Preparation finishes on hosted resources before this run can request the host.
-  # Ordinary PRs, merge candidates and nightly states retain their existing contract and never take this path.
+  # Produce the immutable bundle on hosted resources before the native job can request Benchpress.
+  # Explicit pilots and eligible nightly dispatches use the bundle mode selected by evidence.
   prepare-zen5:
     needs: [changes, evidence, prepare-hosted-tools]
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.evidence.outputs.bundle != 'host' && needs.evidence.result == 'success' && (needs.prepare-hosted-tools.result == 'success' || needs.prepare-hosted-tools.result == 'skipped') && needs.evidence.outputs.hardware == 'admit' }}
