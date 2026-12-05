@@ -3,7 +3,7 @@ on:
   workflow_call:
     inputs:
       parent-objects:
-        description: Include receipts for object artifacts from the exact first parent of a queue candidate.
+        description: Include object receipts from the nearest passing commit within eight first-parent links of the queue candidate.
         type: boolean
         default: false
       fixtures:
@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
+          fetch-depth: ${{ inputs.parent-objects && github.event_name == 'merge_group' && 9 || 1 }}
           persist-credentials: false
       - name: Name the immutable handoff
         id: identity
